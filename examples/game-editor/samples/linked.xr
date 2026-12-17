@@ -1,0 +1,11 @@
+export component ActorLogic inherits Object {
+    callback linked-read-int(via: string, link: string, owner: string, path: string) -> int;
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    public function tick(frame: int, hp: int) {
+        let facing = root.linked-read-int("Skill", "target", "Appearance", "yaw");
+        root.pose.emit(facing, 100);
+    }
+}

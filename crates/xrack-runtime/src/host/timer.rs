@@ -382,6 +382,7 @@ impl TimerRegistration {
             frame: Some(frame),
             canvas_frame_cutoff: Some(cutoff),
             fixed_tick: None,
+            interpolation: None,
         }
     }
 }
@@ -426,10 +427,29 @@ pub struct TimerDelivery {
     frame: Option<FrameTick>,
     canvas_frame_cutoff: Option<i64>,
     fixed_tick: Option<Rc<Cell<i64>>>,
+    interpolation: Option<f64>,
+}
+
+thread_local! {
+    static STEP_FRACTION:Cell<Option<f64>>=const{Cell::new(None)};
+}
+
+/// Fraction of the next fixed step already accumulated on this display
+/// frame. Available only inside the final fixed-step callback of a batch.
+/// Use for visual interpolation, never to advance the simulation.
+pub fn current_step_interpolation() -> Option<f64> {
+    STEP_FRACTION.get()
 }
 
 impl TimerDelivery {
     pub fn fire(self) -> bool {
+        struct Restore(Option<f64>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                STEP_FRACTION.set(self.0);
+            }
+        }
+        let _restore = Restore(STEP_FRACTION.replace(self.interpolation));
         let _canvas_frame = self
             .canvas_frame_cutoff
             .map(CanvasFrameDeliveryScope::enter);
@@ -697,13 +717,20 @@ impl TimerQueue {
                     max_steps,
                     scale,
                     ..
-                } => deliveries.extend(entry.clock.fixed_steps(now, rate, max_steps, scale).map(
-                    |(step, tick)| {
-                        let mut delivery = entry.registration.frame_tick_delivery(step, cutoff);
-                        delivery.fixed_tick = Some(tick);
-                        delivery
-                    },
-                )),
+                } => {
+                    let first = deliveries.len();
+                    deliveries.extend(entry.clock.fixed_steps(now, rate, max_steps, scale).map(
+                        |(step, tick)| {
+                            let mut delivery = entry.registration.frame_tick_delivery(step, cutoff);
+                            delivery.fixed_tick = Some(tick);
+                            delivery
+                        },
+                    ));
+                    if let Some(last) = deliveries[first..].last_mut() {
+                        last.interpolation =
+                            Some(entry.clock.fixed_fraction as f64 / FIXED_STEP_DENOMINATOR as f64);
+                    }
+                }
                 _ => {
                     if let Some(frame) = entry.clock.sample(now) {
                         deliveries.extend(entry.registration.frame_delivery_at(frame, cutoff));
@@ -769,6 +796,7 @@ impl TimerQueue {
             frame: None,
             canvas_frame_cutoff: None,
             fixed_tick: None,
+            interpolation: None,
         })
     }
 }
@@ -890,6 +918,34 @@ mod tests {
         assert_eq!(&*ticks.borrow(), &[(1, 0.1), (2, 0.1), (3, 0.1), (4, 0.1)]);
     }
 
+    #[test]
+    fn only_final_step_sees_the_remainder_and_nested_callbacks_restore_it() {
+        let start = Instant::now();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let samples = seen.clone();
+        let fixed = TimerSlot::frame();
+        let animation = TimerSlot::frame();
+        let nested = animation.register(TimerConfig::frame(), |_| {
+            assert_eq!(current_step_interpolation(), None);
+            true
+        });
+        let mut queue = TimerQueue::default();
+        let registration =
+            fixed.register(TimerConfig::scaled_fixed_step(20, 3, 0.5), move |tick| {
+                let fraction = current_step_interpolation();
+                samples.borrow_mut().push(fraction);
+                nested.frame_delivery(tick.frame.unwrap()).unwrap().fire();
+                assert_eq!(current_step_interpolation(), fraction);
+                true
+            });
+        queue.sync(start, [&registration]);
+        queue.set_frame_baselines(start);
+        for d in queue.frame_deliveries(start + Duration::from_millis(425)) {
+            d.fire();
+            assert_eq!(current_step_interpolation(), None);
+        }
+        assert_eq!(seen.borrow().as_slice(), &[None, None, Some(0.25)]);
+    }
     #[test]
     fn restored_fixed_tick_invalidates_the_old_batch_and_resumes_from_the_seed() {
         let start = Instant::now();

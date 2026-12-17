@@ -1,0 +1,557 @@
+//! The scene owns the authored timeline. Only selection, preview clock and
+//! the camera to restore on exit belong to a particular editing session.
+use super::{Editor, Studio, WorldMap, invalid, play};
+use std::{collections::BTreeMap, fmt::Write, io};
+use studio_ui::FilmLane;
+use xrack_game::view::{
+    CameraCurve, OrbitRig,
+    cinematic::{ActorTrack, Cinematic, ClipKey, MAX_FRAME, Shot, TransformKey},
+};
+
+#[derive(Default)]
+pub(super) struct Preview {
+    origin: Option<OrbitRig>,
+    frame: u32,
+    actor: u32,
+    lane: i64,
+}
+fn keys(film: &Cinematic, id: u32, lane: i64) -> Vec<u32> {
+    if lane == 0 {
+        return film.camera.keys().copied().collect();
+    }
+    let Some(track) = film.actors.get(&id) else {
+        return vec![];
+    };
+    match lane {
+        1 => track.poses.keys().copied().collect(),
+        2 => track.clips.keys().copied().collect(),
+        _ => track.cues.keys().copied().collect(),
+    }
+}
+fn edit<T>(track: &mut BTreeMap<u32, T>, from: u32, to: u32, remove: bool) -> io::Result<()> {
+    if !remove && track.contains_key(&to) {
+        return Err(invalid("目标帧已有关键帧"));
+    }
+    let value = track
+        .remove(&from)
+        .ok_or_else(|| invalid("请先定位到关键帧"))?;
+    if !remove {
+        track.insert(to, value);
+    }
+    Ok(())
+}
+fn curve(c: CameraCurve) -> CameraCurve {
+    match c {
+        CameraCurve::Linear => CameraCurve::Cut,
+        CameraCurve::Cut => CameraCurve::Smooth,
+        CameraCurve::Smooth => CameraCurve::Linear,
+    }
+}
+fn number(text: &str) -> io::Result<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && n.abs() <= 1e7)
+        .ok_or_else(|| invalid("请输入有限数值"))
+}
+
+pub(super) fn validate(
+    map: &WorldMap,
+    assets: &BTreeMap<String, xrack_runtime::scene3d::MeshAsset3D>,
+) -> io::Result<()> {
+    let Some(film) = &map.scene.cinematic else {
+        return Ok(());
+    };
+    film.validate(|id| map.objects.iter().any(|p| p.id == id))?;
+    for (&id, t) in &film.actors {
+        if !t.cues.is_empty()
+            && !map
+                .scene
+                .components(id)
+                .is_some_and(|m| m.contains_key("Appearance"))
+        {
+            return Err(io::Error::other(format!(
+                "对象 #{id} 的过场事件需要 Appearance"
+            )));
+        }
+        let visual = play::visual(map, id);
+        let key = visual.as_ref().and_then(|v| v.model.key()).or_else(|| {
+            map.objects
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.kind.as_str())
+        });
+        for clip in t.clips.values() {
+            if !key
+                .and_then(|v| assets.get(v))
+                .is_some_and(|m| m.animation_duration(&clip.name) > 0.)
+            {
+                return Err(io::Error::other(format!(
+                    "对象 #{id} 没有动画片段 {}",
+                    clip.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Editor {
+    pub(super) fn film_time(&self) -> Option<f64> {
+        if let Some(s) = &self.session {
+            let time = s.runtime.app.time();
+            return s
+                .scene
+                .scene
+                .cinematic
+                .as_ref()?
+                .frame_at(time.tick.saturating_mul(time.delta.as_millis() as u64));
+        }
+        self.film.origin.map(|_| f64::from(self.film.frame))
+    }
+    pub(super) fn leave_film(&mut self, ui: &mut Studio) {
+        if let Some(origin) = self.film.origin.take() {
+            self.camera = origin;
+        }
+        ui.set_film_open(false);
+        ui.set_film_running(false);
+    }
+    pub(super) fn show_film(&mut self, ui: &mut Studio) {
+        self.publish_film(ui, true);
+        self.seek_camera();
+    }
+    fn seek_camera(&mut self) {
+        let Some(origin) = self.film.origin else {
+            return;
+        };
+        let frame = f64::from(self.film.frame);
+        if let Some(pose) = self
+            .doc
+            .current()
+            .scene
+            .cinematic
+            .as_ref()
+            .and_then(|v| v.camera_at(frame))
+        {
+            self.camera.restore(pose);
+        } else {
+            self.camera = origin;
+        }
+    }
+    fn publish_film(&mut self, ui: &mut Studio, refresh_lanes: bool) {
+        let map = self.doc.current();
+        let preview = &mut self.film;
+        if preview.origin.is_none() {
+            return;
+        }
+        let empty = Cinematic::default();
+        let film = map.scene.cinematic.as_ref().unwrap_or(&empty);
+        if preview.actor != 0 && !map.objects.iter().any(|o| o.id == preview.actor) {
+            preview.actor = 0;
+            preview.lane = 0;
+        }
+        preview.frame = preview.frame.min(film.end);
+        let at = preview.frame;
+        let id = preview.actor;
+        let t = film.actors.get(&id);
+        if refresh_lanes {
+            let mut rows = Vec::new();
+            let mut add = |key: u32, kind: i64, label: String, muted: bool| {
+                let mut dots = String::new();
+                let frames = keys(film, key, kind);
+                for f in &frames {
+                    let x = 6. + *f as f64 * 600. / film.end as f64;
+                    let _ = write!(dots, "M{x:.1} 6 l6 6 l-6 6 l-6 -6 Z ");
+                }
+                rows.push(FilmLane {
+                    slot: rows.len() as i64,
+                    actor: key.into(),
+                    kind,
+                    label,
+                    dots,
+                    muted,
+                    chosen: kind == preview.lane && id == key,
+                    count: frames.len() as i64,
+                });
+            };
+            add(0, 0, "镜头".into(), false);
+            for (&key, track) in &film.actors {
+                for (kind, label) in [(1, "变换"), (2, "片段"), (3, "事件")] {
+                    add(key, kind, format!("#{key}   {label}"), track.muted);
+                }
+            }
+            ui.set_film_lanes(rows);
+        }
+        ui.set_film_frame(at.into());
+        ui.set_film_end(film.end.into());
+        ui.set_film_actor(id.into());
+        ui.set_film_lane(preview.lane);
+        ui.set_film_loop(film.repeat);
+        ui.set_film_auto(film.autoplay);
+        ui.set_film_muted(t.is_some_and(|t| t.muted));
+        ui.set_film_key(match preview.lane {
+            0 => film.camera.contains_key(&at),
+            1 => t.is_some_and(|t| t.poses.contains_key(&at)),
+            2 => t.is_some_and(|t| t.clips.contains_key(&at)),
+            _ => t.is_some_and(|t| t.cues.contains_key(&at)),
+        });
+        let interpolation = if preview.lane == 0 {
+            film.camera.get(&at).map(|k| k.curve)
+        } else {
+            t.and_then(|v| v.poses.get(&at)).map(|k| k.curve)
+        };
+        ui.set_film_curve(
+            match interpolation {
+                Some(CameraCurve::Linear) => "线性",
+                Some(CameraCurve::Cut) => "切换",
+                Some(CameraCurve::Smooth) => "平滑",
+                None => "插值",
+            }
+            .into(),
+        );
+        if let Some(p) = map.objects.iter().find(|p| p.id == id) {
+            let initial = play::appearance(map, id);
+            let pose = t.and_then(|v| v.placement(at as f64));
+            let position = pose.map_or_else(|| play::position(map, p), |p| p.position);
+            ui.set_film_x(format!("{:.3}", position[0]));
+            ui.set_film_y(format!("{:.3}", position[1]));
+            ui.set_film_z(format!("{:.3}", position[2]));
+            ui.set_film_yaw(format!(
+                "{:.0}",
+                pose.map_or(f64::from(initial.yaw), |s| s.yaw)
+            ));
+            ui.set_film_scale(format!(
+                "{:.0}",
+                pose.map_or(f64::from(initial.scale), |s| s.scale * 100.)
+            ));
+            ui.set_film_visible(pose.is_none_or(|v| v.visible));
+            let clip = t
+                .and_then(|v| v.clips.range(..=at).next_back())
+                .map(|(_, k)| k);
+            ui.set_film_clip(clip.map_or("Idle", |k| k.name.as_str()).into());
+            ui.set_film_fade(clip.map_or(6, |k| k.fade).to_string());
+            ui.set_film_repeat(clip.is_none_or(|v| v.looping));
+            ui.set_film_code(
+                t.and_then(|v| v.cues.get(&at))
+                    .copied()
+                    .unwrap_or(1)
+                    .to_string(),
+            );
+        }
+    }
+    pub(super) fn film_action(
+        &mut self,
+        ui: &mut Studio,
+        verb: &str,
+        values: [f64; 3],
+    ) -> io::Result<&'static str> {
+        if self.session.is_some()
+            || self.peer.is_some()
+            || ui.get_player()
+            || !values.iter().all(|v| v.is_finite())
+        {
+            return Err(invalid("请在本地编辑场景中过场编排"));
+        }
+        if verb == "film-close" {
+            self.leave_film(ui);
+            return Ok("已返回场景");
+        }
+        let running = ui.get_film_running();
+        if verb != "film-step" {
+            ui.set_film_running(false);
+        }
+        if verb == "film-open" {
+            self.preview = true;
+            self.panels.mode = 0;
+            self.film = Preview {
+                origin: Some(self.deck.track_origin.take().unwrap_or(self.camera)),
+                ..Default::default()
+            };
+            ui.set_film_open(true);
+            ui.set_sequencing(false);
+            ui.set_track_running(false);
+            self.show_film(ui);
+            return Ok("选择对象后添加轨道，拖动时间轴预览。更改随场景保存。");
+        }
+        if self.film.origin.is_none() {
+            return Err(invalid("请先打开过场时间线"));
+        }
+        // Scrub and playback only touch the cursor. Replacing all rows on
+        // every pointer move can lose capture and would copy off-screen tracks.
+        if matches!(
+            verb,
+            "film-play" | "film-step" | "film-select" | "film-seek" | "film-prev" | "film-next"
+        ) {
+            let default = Cinematic::default();
+            let film = self
+                .doc
+                .current()
+                .scene
+                .cinematic
+                .as_ref()
+                .unwrap_or(&default);
+            let frame = |v: f64| v.round().clamp(0., f64::from(film.end)) as u32;
+            let f = &mut self.film.frame;
+            let mut refresh = false;
+            match verb {
+                "film-select" => {
+                    let id = values[0] as u32;
+                    let lane = values[1] as i64;
+                    if !((id == 0 && lane == 0)
+                        || ((1..=3).contains(&lane) && film.actors.contains_key(&id)))
+                    {
+                        return Err(invalid("轨道已变化"));
+                    }
+                    refresh = self.film.actor != id || self.film.lane != lane;
+                    self.film.actor = id;
+                    self.film.lane = lane;
+                    if values[2] >= 0. {
+                        *f = frame(values[2]);
+                    }
+                }
+                "film-prev" | "film-next" => {
+                    let times = keys(film, self.film.actor, self.film.lane);
+                    let n = if verb == "film-next" {
+                        times.into_iter().find(|v| *v > *f)
+                    } else {
+                        times.into_iter().rev().find(|v| *v < *f)
+                    };
+                    if let Some(at) = n {
+                        *f = at;
+                    }
+                }
+                "film-play" => {
+                    if running {
+                        return Ok("已暂停过场预览");
+                    }
+                    if *f >= film.end {
+                        *f = 0;
+                    }
+                    ui.set_film_running(true);
+                }
+                "film-step" => {
+                    if !running {
+                        return Ok("已暂停");
+                    }
+                    *f = if *f == film.end && film.repeat {
+                        0
+                    } else {
+                        (*f + 1).min(film.end)
+                    };
+                    if *f == film.end && !film.repeat {
+                        ui.set_film_running(false);
+                    }
+                }
+                _ => *f = frame(values[0]),
+            }
+            if verb != "film-select" || values[2] >= 0. {
+                self.seek_camera();
+            }
+            self.publish_film(ui, refresh);
+            return Ok("预览时间线 · 不触发游戏事件");
+        }
+        let mut film = self
+            .doc
+            .current()
+            .scene
+            .cinematic
+            .clone()
+            .unwrap_or_default();
+        let mut f = self.film.frame;
+        let mut id = self.film.actor;
+        let mut lane = self.film.lane;
+        let mut changed = false;
+        let mut seek = false;
+        let frame = |n: f64| n.round().clamp(0., f64::from(film.end)) as u32;
+        match verb {
+            "film-add" => {
+                id = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
+                lane = 1;
+                if let std::collections::btree_map::Entry::Vacant(e) = film.actors.entry(id) {
+                    let map = self.doc.current();
+                    let p = map
+                        .objects
+                        .iter()
+                        .find(|p| p.id == id)
+                        .ok_or_else(|| invalid("目标已移除"))?;
+                    let a = play::appearance(map, id);
+                    e.insert(ActorTrack {
+                        poses: [(
+                            f,
+                            TransformKey {
+                                mm: play::position(map, p).map(|v| (v * 1000.).round() as i64),
+                                yaw: a.yaw,
+                                scale: a.scale,
+                                visible: true,
+                                curve: CameraCurve::Smooth,
+                            },
+                        )]
+                        .into(),
+                        ..Default::default()
+                    });
+                    changed = true;
+                }
+            }
+            "film-import" => {
+                let keys = self.local_camera_keys()?;
+                if !film.camera.is_empty() {
+                    return Err(invalid("已有场景镜头，请先移除对应的关键帧"));
+                }
+                film.camera = keys;
+                lane = 0;
+                id = 0;
+                changed = true;
+                seek = true;
+            }
+            "film-duration" => {
+                film.end = values[0].round().clamp(1., MAX_FRAME.into()) as u32;
+                f = f.min(film.end);
+                changed = true;
+            }
+            "film-autoplay" => {
+                film.autoplay = !film.autoplay;
+                changed = true;
+            }
+            "film-loop" => {
+                film.repeat = !film.repeat;
+                changed = true;
+            }
+            "film-mute" | "film-remove" => {
+                let t = film
+                    .actors
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("请选择对象轨道"))?;
+                if verb == "film-mute" {
+                    t.muted = !t.muted;
+                } else {
+                    film.actors.remove(&id);
+                    lane = 0;
+                    id = 0;
+                }
+                changed = true;
+            }
+            "film-curve" => {
+                let c = match lane {
+                    0 => film.camera.get_mut(&f).map(|k| &mut k.curve),
+                    1 => film
+                        .actors
+                        .get_mut(&id)
+                        .and_then(|t| t.poses.get_mut(&f))
+                        .map(|k| &mut k.curve),
+                    _ => None,
+                }
+                .ok_or_else(|| invalid("请先定位镜头或变换关键帧"))?;
+                *c = curve(*c);
+                changed = true;
+            }
+            "film-move" | "film-delete" => {
+                let remove = verb == "film-delete";
+                let to = frame(values[0]);
+                if lane == 0 {
+                    edit(&mut film.camera, f, to, remove)?;
+                } else {
+                    let t = film
+                        .actors
+                        .get_mut(&id)
+                        .ok_or_else(|| invalid("对象轨道不存在"))?;
+                    match lane {
+                        1 => edit(&mut t.poses, f, to, remove)?,
+                        2 => edit(&mut t.clips, f, to, remove)?,
+                        _ => edit(&mut t.cues, f, to, remove)?,
+                    }
+                }
+                if !remove {
+                    f = to;
+                }
+                changed = true;
+                seek = true;
+            }
+            "film-record" => {
+                if lane == 0 {
+                    let interp = film.camera.get(&f).map_or(CameraCurve::Smooth, |k| k.curve);
+                    film.camera
+                        .insert(f, Shot::capture(self.camera.pose(), interp));
+                } else {
+                    let t = film
+                        .actors
+                        .get_mut(&id)
+                        .ok_or_else(|| invalid("请选择轨道"))?;
+                    match lane {
+                        1 => {
+                            let mm = [
+                                number(&ui.get_film_x())?,
+                                number(&ui.get_film_y())?,
+                                number(&ui.get_film_z())?,
+                            ]
+                            .map(|n| (1000. * n).round() as i64);
+                            let yaw = number(&ui.get_film_yaw())?.round() as i32;
+                            let scale = number(&ui.get_film_scale())?.round() as i32;
+                            let curve = t.poses.get(&f).map_or(CameraCurve::Smooth, |k| k.curve);
+                            t.poses.insert(
+                                f,
+                                TransformKey {
+                                    mm,
+                                    yaw,
+                                    scale,
+                                    visible: ui.get_film_visible(),
+                                    curve,
+                                },
+                            );
+                        }
+                        2 => {
+                            t.clips.insert(
+                                f,
+                                ClipKey {
+                                    name: ui.get_film_clip().trim().into(),
+                                    looping: ui.get_film_repeat(),
+                                    fade: ui
+                                        .get_film_fade()
+                                        .parse()
+                                        .map_err(|_| invalid("过渡帧需要非负整数"))?,
+                                },
+                            );
+                        }
+                        _ => {
+                            if !self
+                                .doc
+                                .current()
+                                .scene
+                                .components(id)
+                                .is_some_and(|d| d.contains_key("Appearance"))
+                            {
+                                return Err(invalid("事件轨道需要 Appearance 组件"));
+                            }
+                            t.cues.insert(
+                                f,
+                                ui.get_film_code()
+                                    .parse()
+                                    .map_err(|_| invalid("事件编号需要整数"))?,
+                            );
+                        }
+                    }
+                }
+                changed = true;
+            }
+            _ => return Err(invalid("未知时间线命令")),
+        }
+        if changed {
+            self.doc.edit(|m| {
+                m.scene.cinematic = Some(film);
+                validate(m, &self.assets)?;
+                m.validate()
+            })?;
+        }
+        self.film.actor = id;
+        self.film.lane = lane;
+        self.film.frame = f;
+        if seek {
+            self.seek_camera();
+        }
+        self.publish_film(ui, true);
+        Ok(if changed {
+            "已更新场景过场，可撤销"
+        } else {
+            "预览时间线 · 不触发游戏事件"
+        })
+    }
+}

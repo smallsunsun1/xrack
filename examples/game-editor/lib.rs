@@ -9,19 +9,25 @@ mod imports;
 mod inspector;
 mod landscape;
 mod levels;
+mod logic;
 mod materials;
+mod motion_debug;
 mod nodes;
 mod panels;
 mod play;
 mod plugins;
-pub use plugins::{EditorPlugin, open_project_with_plugins};
+pub use plugins::{
+    EditorPlugin, PluginCommand, PluginEvent, PluginInput, open_project_with_plugins,
+};
 use xrack_ecs::{FieldEdit, Fields, ListEdit, Registry};
 mod preferences;
 mod project;
-mod scripts;
-pub use project::{cook, create as create_project, install, merge};
+mod review;
+mod sequencer;
+pub use project::{cook, create as create_project, install, merge, repair_model};
 mod viewports;
 mod watch;
+mod workbench;
 mod workspace;
 mod world;
 use std::{
@@ -68,6 +74,12 @@ fn starter() -> io::Result<WorldMap> {
     Ok(map)
 }
 struct Editor {
+    bench: workbench::Bench,
+    film: sequencer::Preview,
+    motion_monitor: motion_debug::Monitor,
+    edited_models: workbench::motion::Cache,
+    mix_grids: workbench::blend::Grids,
+    empty_joints: xrack_runtime::VecModel<studio_ui::JointEdit>,
     surfaces: materials::Surfaces,
     images: project::Images,
     copied_material: Option<xrack_game::graph::Graph>,
@@ -78,10 +90,10 @@ struct Editor {
     work: workspace::Workspace,
     plugins: Vec<Box<dyn EditorPlugin>>,
     plugin: usize,
+    tools: plugins::Tools,
     tree_model: xrack_runtime::VecModel<studio_ui::Branch>,
     levels: levels::Levels,
     panels: panels::Panels,
-    flow: scripts::Tools,
     file: MapFile,
     peer: Option<xrack_game::collaboration::Collaborator>,
     offline: bool,
@@ -117,6 +129,12 @@ struct Editor {
     colliders: bool,
     districts: bool,
     road_start: Option<u32>,
+}
+fn actor_effect(map:&WorldMap,id:u32,session:Option<&play::Session>,resident:Option<xrack_ecs::Entity>)->Option<xrack_game::effects::ParticleEffect> {
+    if let Some(session)=session {
+        let e=resident.or_else(||session.entity(id))?;
+        session.runtime.app.world.get::<xrack_game::effects::ParticleEffect>(e).cloned()
+    }else{play::read(map,id,workbench::effects::NAME)}
 }
 fn dimensions(map: &WorldMap) -> (f64, f64, f64) {
     let [w, h] = map.extent().unwrap_or([1, 1]).map(f64::from);
@@ -542,10 +560,16 @@ impl Editor {
             work: Default::default(),
             plugins: vec![Box::new(plugins::Align)],
             plugin: 0,
+            tools: Default::default(),
             tree_model: Default::default(),
             levels: Default::default(),
             panels: Default::default(),
-            flow: Default::default(),
+            bench: Default::default(),
+            film: Default::default(),
+            motion_monitor: Default::default(),
+            edited_models: Default::default(),
+            mix_grids: Default::default(),
+            empty_joints: Default::default(),
             file,
             peer: None,
             offline: false,
@@ -617,7 +641,9 @@ impl Editor {
         if !self.region().contains(obj.at) {
             return None;
         }
-        let pos = play::position(map, obj);
+        let pos = self
+            .joint_handle(map)
+            .map_or_else(|| play::position(map, obj), |v| v.0);
         if !(0.01..=1000.).contains(&self.camera.depth(pos)) {
             return None;
         }
@@ -638,6 +664,20 @@ impl Editor {
             return Err(invalid("请等待资源导入完成或取消当前批次"));
         }
         let command = workspace::Command::decode(action, a, b)?;
+        if self.bench.solo.is_some()
+            && matches!(
+                action,
+                "show-all"
+                    | "load"
+                    | "recover"
+                    | "cell-focus"
+                    | "scene-change"
+                    | "open-scene"
+                    | "play"
+            )
+        {
+            self.leave_prefab();
+        }
         if let Some(peer) = self.peer.as_mut() {
             if matches!(action, "lease" | "release") {
                 let key = self
@@ -721,6 +761,13 @@ impl Editor {
         {
             return Ok(message);
         }
+        if matches!(action, "drag" | "canvas")
+            && self.brush.is_none()
+            && self.road_start.is_none()
+            && let Some(message) = self.move_anchor(action, a, b)?
+        {
+            return Ok(message);
+        }
         if action == "drag" && self.brush.is_some() {
             return Ok("松开放置资源");
         }
@@ -765,9 +812,6 @@ impl Editor {
             return Ok(message);
         }
         let key = a[0] as u32;
-        if action.starts_with("flow-") {
-            return self.script_action(action, a, b);
-        }
         if action.starts_with("graph-") {
             return self.graph_action(action, a, b);
         }
@@ -835,8 +879,12 @@ impl Editor {
                     || self.file.path().with_extension("xrsave"),
                     |d| d.path().join("preview.xrsave"),
                 );
-                let mut restored =
-                    play::Session::load(self.doc.current(), self.inspector.registry(), &path)?;
+                let mut restored = play::Session::load(
+                    self.doc.current(),
+                    self.inspector.registry(),
+                    &path,
+                    self.debug_plan(),
+                )?;
                 restored.preview_dir = preview;
                 self.inspector.validate(&restored.scene)?;
                 if self.selected.is_none_or(|k| restored.entity(k).is_none()) {
@@ -963,27 +1011,27 @@ impl Editor {
                     return Ok("已设置移动目标");
                 }
                 "restart" => {
+                    let plan = session.actors.monitor.plan.clone();
                     if let Some(d) = session.preview_dir.clone() {
                         let map = project::stream_map(
                             self.doc.current(),
                             self.inspector.registry(),
                             &d.path().join("preview.tmj"),
                         )?;
-                        let mut next = play::Session::start(&map, self.inspector.registry())?;
+                        let mut next =
+                            play::Session::start_watching(&map, self.inspector.registry(), plan)?;
                         next.preview_dir = Some(d);
                         self.session = Some(next);
                         self.panels.mode = 0;
                         return Ok("已重新开始分区试玩");
                     }
-                    self.session = Some(play::Session::start(
+                    self.session = Some(play::Session::start_watching(
                         self.doc.current(),
                         self.inspector.registry(),
+                        plan,
                     )?);
                     self.panels.mode = 0;
                     return Ok("已重新试玩");
-                }
-                "pause" if session.scripts.pending => {
-                    return self.script_action("flow-continue", a, b);
                 }
                 "pause" => {
                     session.runtime.app.pause(!session.runtime.app.paused());
@@ -996,25 +1044,28 @@ impl Editor {
                         "继续运行"
                     });
                 }
-                "step" if session.scripts.pending => return self.script_action("flow-into", a, b),
                 "tick" | "step" => {
                     if action == "step" {
                         session.runtime.app.pause(true);
                     } else if session.runtime.app.paused() {
                         return Ok("已暂停");
                     }
-                    self.flow.arm(self.levels.index, &mut session.scripts);
-                    let result = session.step();
-                    if result.is_err() {
+                    if let Err(e) = session.step() {
                         session.runtime.app.pause(true);
+                        return Err(io::Error::other(e));
                     }
-                    if session.scripts.stopped.is_some() {
-                        self.focus_script_stop();
-                        return result
-                            .map(|_| "脚本已暂停，当前节点尚未执行")
-                            .map_err(io::Error::other);
+                    if let Some((id, node)) =
+                        self.motion_monitor.collect(session, self.levels.index)
+                    {
+                        self.selected = Some(id);
+                        self.panels.mode = 6;
+                        self.panels.graph = nodes::Selection {
+                            object: Some(id),
+                            node,
+                            ..Default::default()
+                        };
+                        return Ok("动画状态断点已命中，当前帧已完成");
                     }
-                    result.map_err(io::Error::other)?;
                     return Ok("点击地面移动 spawn  ·  P 暂停  ·  R 重新试玩  ·  Esc 返回草稿");
                 }
                 "model" | "flat" | "select" | "properties" | "next" | "prev" | "component"
@@ -1031,7 +1082,7 @@ impl Editor {
                 {
                     self.selected_set.insert(id);
                 }
-                return Ok("多选用于批量修改组件，层级与变换操作只影响主选对象");
+                return Ok("多选后可批量编辑属性，使用「排列」预览对齐、分布或层级操作");
             }
             "watch" => {
                 self.watch = if self.watch.is_some() {
@@ -1048,6 +1099,9 @@ impl Editor {
             "refresh-assets" => {
                 let models = project::models(&self.sources)?;
                 self.images = project::images(&self.sources)?;
+                for (_, map) in self.documents() {
+                    workbench::motion::validate(map, &models)?;
+                }
                 self.assets = models;
                 self.surfaces = Default::default();
                 return Ok("已重新导入模型和材质，草稿保持不变");
@@ -1056,9 +1110,12 @@ impl Editor {
                 self.multiple = false;
                 self.selected_set.clear();
                 self.inspector.validate(self.doc.current())?;
-                self.session = Some(play::Session::start(
+                self.validate_plugins(self.doc.current())?;
+                workbench::motion::validate(self.doc.current(), &self.assets)?;
+                self.session = Some(play::Session::start_watching(
                     self.doc.current(),
                     self.inspector.registry(),
+                    self.debug_plan(),
                 )?);
                 if let Some(s) = &mut self.session {
                     s.runtime
@@ -1432,22 +1489,9 @@ impl Editor {
                     }
                     "prefab" => {
                         self.doc.edit(|map| {
-                            let rows = map.hierarchy();
-                            let index = rows
-                                .iter()
-                                .position(|v| v.0 == id)
-                                .ok_or_else(|| invalid("对象不存在"))?;
-                            let ids = std::iter::once(id)
-                                .chain(
-                                    rows[index + 1..]
-                                        .iter()
-                                        .take_while(|row| row.1 > rows[index].1)
-                                        .map(|row| row.0),
-                                )
-                                .collect::<Vec<_>>();
-                            map.capture_registered(
+                            map.capture_hierarchy(
                                 format!("预制体 {:02}", map.scene.prefabs().len() + 1),
-                                &ids,
+                                id,
                                 self.inspector.registry(),
                             )?;
                             map.validate()
@@ -1513,6 +1557,8 @@ impl Editor {
         }
     }
     fn draw(&mut self, ui: &mut Studio, simulation_only: bool) {
+        let hit = self.show_breakpoint(ui);
+        let simulation_only = simulation_only && !hit;
         let source = self.source_cell();
         let temporary = self
             .session
@@ -1546,10 +1592,25 @@ impl Editor {
             ui.set_scenery_error(String::new());
             ui.set_high_tiles(0);
         }
+        self.sync_isolation(ui);
         self.draw_panel(ui);
-        self.draw_script(ui);
+        if hit {
+            ui.invoke_show_xr_hit();
+        }
         self.plugin_panel(ui);
-        let camera = self.camera_drag.unwrap_or(self.camera);
+        let film_time = self.film_time();
+        let mut camera = self.camera_drag.unwrap_or(self.camera);
+        if let Some(s) = self.session.as_ref()
+            && let Some(frame) = film_time
+            && let Some(pose) = s
+                .scene
+                .scene
+                .cinematic
+                .as_ref()
+                .and_then(|film| film.camera_at(frame))
+        {
+            camera.restore(pose);
+        }
         let [ex, ey, ez] = camera.eye();
         let [cx, cy, cz] = camera.center();
         ui.set_eye_x(ex);
@@ -1646,9 +1707,15 @@ impl Editor {
             ui.set_focus_id(self.selected.map(i64::from).unwrap_or(-1));
             let branches: Vec<_> = rows
                 .iter()
+                .filter(|(id, _)| self.in_scope(*id))
                 .map(|&(id, _)| studio_ui::Branch {
                     key: i64::from(id),
-                    parent: map.scene.parent_id(id).map(i64::from).unwrap_or(-1),
+                    parent: map
+                        .scene
+                        .parent_id(id)
+                        .filter(|p| self.in_scope(*p))
+                        .map(i64::from)
+                        .unwrap_or(-1),
                     label: format!("#{}  {}", id, map.label(id).unwrap_or(&lookup[&id].kind)),
                     hidden: self.session.is_none() && self.work.hidden.contains(&id),
                     chosen: self.selected == Some(id) || self.selected_set.contains(&id),
@@ -1835,13 +1902,22 @@ impl Editor {
                     .is_some_and(|id| self.work.hidden.contains(&id))
             }),
         );
-        let origin = selected_position
+        let joint = selected_position.and_then(|_| self.joint_handle(map));
+        let pivot = joint.map(|v| v.0).or(selected_position);
+        ui.set_joint_path(if let (Some(start),Some((anchor,end)))=(selected_position,joint)
+            && [start,anchor,end].iter().all(|p|(0.01..=1000.).contains(&camera.depth(*p))) {
+            let mut start=start;
+            start[1]+=self.selected.and_then(|id|play::collider(map,id)).map_or(0.,|c|c.extent());
+            let [[x,y],[a,b],[u,v]]=[start,anchor,end].map(|p|camera.project(p));
+            format!("M{x:.2} {y:.2} L{a:.2} {b:.2} L{u:.2} {v:.2} M{a:.2} {:.2} l6 6 l-6 6 l-6 -6 Z",b-6.)
+        } else {String::new()});
+        let origin = pivot
             .filter(|p| (0.01..=1000.).contains(&camera.depth(*p)))
             .map(|p| camera.project(p));
         ui.set_axes(
             (0..3)
                 .map(|i| {
-                    let [x, y] = camera.handle_at(selected_position.unwrap_or(camera.center()), i);
+                    let [x, y] = camera.handle_at(pivot.unwrap_or(camera.center()), i);
                     studio_ui::AxisArrow {
                         dx: x,
                         dy: y,
@@ -1907,12 +1983,27 @@ impl Editor {
         }));
         self.surfaces.refresh(ui, map, self.selected, &self.images);
         ui.set_texture_count(self.images.len() as i64);
+        let mut effects=Vec::new();
+        let effect_time=self.session.as_ref().map_or(0.85,|s|{let clock=s.runtime.app.time();clock.tick as f64*clock.delta.as_secs_f64()});
+        ui.set_effect_time(film_time.map_or(effect_time,|f|f/30.));
         ui.set_points(
             map.objects
                 .iter()
                 .filter(|p| self.session.is_some() || !self.work.hidden.contains(&p.id))
                 .filter(|p| {
                     region.contains(p.at) || self.drag.as_ref().is_some_and(|(id, _)| *id == p.id)
+                })
+                .filter(|p| {
+                    film_time
+                        .and_then(|at| {
+                            map.scene
+                                .cinematic
+                                .as_ref()?
+                                .actors
+                                .get(&p.id)?
+                                .placement(at)
+                        })
+                        .is_none_or(|v| v.visible)
                 })
                 .map(|p| (map, p, None))
                 .chain(
@@ -1940,20 +2031,42 @@ impl Editor {
                             }
                         })
                         .unwrap_or_else(|| play::position(map, p));
+                    let track = film_time.and_then(|at| {
+                        Some((map.scene.cinematic.as_ref()?.actors.get(&p.id)?, at))
+                    });
+                    let stage = track.and_then(|(track, at)| track.placement(at));
+                    let [x, alt, z] = stage.map_or([x, alt, z], |s| s.position);
+                    if let Some(effect)=actor_effect(map,p.id,self.session.as_ref(),static_entity) {
+                        workbench::effects::append(&mut effects,&effect,[x,alt,z]);
+                    }
                     let chosen = self.drag.as_ref().map(|(key, _)| *key).or(self.selected)
                         == Some(p.id)
                         || self.selected_set.contains(&p.id);
-                    let appearance = play::appearance(map, p.id);
-                    let size_factor = f64::from(appearance.scale) * 0.01;
+                    let actor = self
+                        .session
+                        .as_ref()
+                        .and_then(|s| Some((&s.runtime.app.world, s.entity(p.id)?)));
+                    let appearance = actor
+                        .and_then(|(world, e)| world.get::<play::Appearance>(e).copied())
+                        .unwrap_or_else(|| play::appearance(map, p.id));
+                    let appearance = self
+                        .session
+                        .as_ref()
+                        .and_then(|s| s.actors.get(p.id))
+                        .map_or(appearance, |out| out.apply(appearance));
+                    let size_factor = stage.map_or(f64::from(appearance.scale) * 0.01, |s| s.scale);
                     let seconds = self.session.as_ref().map_or(0., |s| {
                         s.runtime.app.time().tick as f64 * s.runtime.app.time().delta.as_secs_f64()
                     });
                     let yaw =
                         (f64::from(appearance.yaw) + seconds * f64::from(appearance.spin)) % 360.;
 
+                    let yaw = stage.map_or(yaw, |s| s.yaw);
                     let collider = play::collider(map, p.id);
                     let radius = collider.map_or(0., |c| c.extent());
-                    let visual = play::visual(map, p.id);
+                    let visual = actor
+                        .and_then(|(world, e)| world.get::<play::Visual>(e).cloned())
+                        .or_else(|| play::visual(map, p.id));
                     let surface = self.surfaces.get(p.id);
                     let tint = if let Some(mat) = surface {
                         u32::from_be_bytes([mat.swatch[0], mat.swatch[1], mat.swatch[2], 255])
@@ -1973,7 +2086,14 @@ impl Editor {
                         .as_ref()
                         .and_then(|v| v.model.key())
                         .unwrap_or(&p.kind);
-                    let model = self.assets.get(model_key).cloned().unwrap_or_default();
+                    let model = self
+                        .assets
+                        .get(model_key)
+                        .map(|base| {
+                            self.edited_models
+                                .model(map, p.id, model_key, base, &self.assets)
+                        })
+                        .unwrap_or_default();
                     let actor = self
                         .session
                         .as_ref()
@@ -1983,14 +2103,29 @@ impl Editor {
                     let health = vitals.zip(attrs).map_or(-1., |(v, a)| {
                         f64::from(v.health) / f64::from(a.health.max(1))
                     });
-                    let sample = actor.and_then(|(w, e)| {
-                        let player = w.get::<xrack_game::animation::Player>(e)?;
-                        let config = w.get::<xrack_game::animation::Animator>(e)?;
-                        Some(player.sample_graph(
-                            config,
-                            w.get::<xrack_game::graph::MotionGraph>(e),
-                            std::time::Duration::from_millis(20),
-                        ))
+                    let section = track.and_then(|(track, at)| track.animation(at));
+                    let mix = actor.filter(|_| section.is_none()).and_then(|(w, e)| {
+                        let clock = self.session.as_ref()?.runtime.app.time();
+                        workbench::blend::playback(
+                            &mut self.mix_grids,
+                            p.id,
+                            &model,
+                            w,
+                            e,
+                            clock,
+                            seconds,
+                        )
+                    });
+                    let sample = section.or_else(|| {
+                        actor.and_then(|(w, e)| {
+                            let player = w.get::<xrack_game::animation::Player>(e)?;
+                            let config = w.get::<xrack_game::animation::Animator>(e)?;
+                            Some(player.sample_graph(
+                                config,
+                                w.get::<xrack_game::graph::MotionGraph>(e),
+                                std::time::Duration::from_millis(20),
+                            ))
+                        })
                     });
                     let tint = if vitals.is_some_and(|v| v.hurt > 4) {
                         0xff483dff
@@ -2031,7 +2166,39 @@ impl Editor {
                         0.,
                         -bounds.center().z * factor,
                     ));
+                    let overrides = actor
+                        .and_then(|(world, e)| {
+                            let controls = world
+                                .get::<xrack_game::motion::ControlRig>(e)
+                                .filter(|r| r.live)?;
+                            let space = workbench::motion::controls::Space {
+                                map,
+                                origin: [
+                                    x + offset.x,
+                                    alt + offset.y - bounds.min().y * factor,
+                                    z + offset.z,
+                                ],
+                                rotation,
+                                scale: factor,
+                            };
+                            workbench::motion::controls::live(
+                                controls,
+                                &model,
+                                sample.as_ref()?,
+                                mix.as_ref(),
+                                space,
+                            )
+                            .ok()
+                        })
+                        .unwrap_or_default();
                     Marker {
+                        // VecModel equality tracks identity. Keep unrigged
+                        // instances stable across non-destructive previews.
+                        overrides: if overrides.is_empty() {
+                            self.empty_joints.clone()
+                        } else {
+                            overrides.into()
+                        },
                         screen_x: px,
                         screen_y: py,
                         hx,
@@ -2044,13 +2211,31 @@ impl Editor {
                         roll: appearance.roll.into(),
                         health,
                         guard: vitals.map_or(0, |v| i64::from(v.shield.amount)),
-                        clip: sample.as_ref().map_or("", |p| p.source).to_owned(),
-                        clip_time: sample.as_ref().map_or(0., |p| p.source_time),
-                        looping: sample.as_ref().is_some_and(|p| p.source_loop),
-                        target_clip: sample.as_ref().map_or("", |p| p.target).to_owned(),
-                        target_time: sample.as_ref().map_or(0., |p| p.target_time),
-                        target_loop: sample.as_ref().is_some_and(|p| p.target_loop),
-                        blend: sample.as_ref().map_or(0., |p| p.blend),
+                        clip: mix.as_ref().map_or_else(
+                            || sample.as_ref().map_or("", |p| p.source).to_owned(),
+                            |m| m.center.clone(),
+                        ),
+                        clip_time: if let Some(m) = &mix {
+                            m.base_time
+                        } else {
+                            sample.as_ref().map_or(0., |p| p.source_time)
+                        },
+                        looping: mix.is_some() || sample.as_ref().is_some_and(|p| p.source_loop),
+                        target_clip: mix.as_ref().map_or_else(
+                            || sample.as_ref().map_or("", |p| p.target).to_owned(),
+                            |m| m.side.clone(),
+                        ),
+                        target_time: mix.as_ref().map_or_else(
+                            || sample.as_ref().map_or(0., |p| p.target_time),
+                            |m| m.side_time,
+                        ),
+                        target_loop: mix.is_some()
+                            || sample.as_ref().is_some_and(|p| p.target_loop),
+                        blend: mix.as_ref().map_or_else(
+                            || sample.as_ref().map_or(0., |p| p.blend),
+                            |m| m.side_weight,
+                        ),
+                        mix: mix.unwrap_or_default(),
                         class_id: match p.kind.as_str() {
                             _ if model.is_loaded() => 0,
                             "oak" | "wood" => 1,
@@ -2092,6 +2277,7 @@ impl Editor {
                 })
                 .collect(),
         );
+        if !effects.is_empty()||!ui.get_effects().is_empty(){ui.set_effects(effects);}
     }
     fn set_terrain(&mut self, ui: &mut Studio) -> io::Result<()> {
         let map = self.doc.current();
@@ -2146,6 +2332,7 @@ pub fn check_project(directory: &Path, steps: u32) -> io::Result<u64> {
     editor.inspector.validate(editor.doc.current())?;
     for (_, map) in editor.documents() {
         editor.inspector.validate(map)?;
+        workbench::motion::validate(map, &editor.assets)?;
         let mut session = play::Session::start(map, editor.inspector.registry())?;
         for _ in 0..steps {
             session.step().map_err(io::Error::other)?;
@@ -2170,6 +2357,7 @@ pub fn open_project(directory: &Path, play: bool) -> io::Result<(Studio, SceneSc
     )
 }
 fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
+    editor.plugin_event(PluginEvent::Opened);
     if play {
         editor.preview = true;
         editor.handle("play", [0.; 2], [0.; 2])?;
@@ -2202,20 +2390,6 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     editor.draw(&mut ui, false);
     let editor = std::rc::Rc::new(std::cell::RefCell::new(editor));
     Editor::bind_documents(&editor, &mut ui, &mut scope);
-    let scripts = editor.clone();
-    scope.keep(ui.script_edit().connect_component(
-        ui.as_weak(),
-        move |ui, (actor, node, key, value)| {
-            if ui.get_player() {
-                return;
-            }
-            let mut state = scripts.borrow_mut();
-            let result = state.script_edit(*actor, *node, key, value);
-            state.draw(ui, false);
-            ui.set_failed(result.is_err());
-            ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
-        },
-    ));
     let palette_state = editor.clone();
     scope.keep(
         ui.graph_tint()
@@ -2490,7 +2664,7 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     action.as_str(),
                     "world-begin" | "world-trace" | "world-cancel"
                 ) {
-                    if ui.get_landscape() && ui.get_ground_mode() == 1 {
+                    if ui.get_landscape() && ui.get_ground_mode() != 2 {
                         if action == "world-cancel" {
                             editor.world_view.cancel_trace(ui)
                         } else {
@@ -2528,7 +2702,78 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     }
                     return;
                 }
+                if matches!(
+                    action.as_str(),
+                    "step"
+                        | "pause"
+                        | "stop"
+                        | "play"
+                        | "restart"
+                        | "restore-game"
+                        | "reload-logic"
+                ) {
+                    editor.panels.xr.clear_trace();
+                }
+                let pending_xr =
+                    editor.panels.mode == 10 && ui.get_xr_source() != ui.get_xr_buffer();
+                if ui.get_film_open()
+                    && matches!(
+                        action.as_str(),
+                        "play"
+                            | "open-scene"
+                            | "scene-change"
+                            | "new-scene"
+                            | "duplicate-scene"
+                            | "flat"
+                            | "panel"
+                            | "xr-open"
+                            | "wb-open"
+                            | "plugin"
+                            | "load"
+                            | "recover"
+                    )
+                {
+                    editor.leave_film(ui);
+                }
+                if matches!(
+                    action.as_str(),
+                    "play"
+                        | "stop"
+                        | "restart"
+                        | "restore-game"
+                        | "select"
+                        | "open-scene"
+                        | "scene-change"
+                ) {
+                    editor.motion_monitor.cursor = None;
+                }
                 let result = match action.as_str() {
+                    "plugin-command" | "plugin-input" | "plugin-preview" | "plugin-cancel" => {
+                        editor.tool_action(action, *a as i64)
+                    }
+                    name if name.starts_with("motion-") => editor.debug_motion(name),
+                    name if name.starts_with("film-") => editor.film_action(ui, name, [*a, *b, *c]),
+                    "play" | "save" | "save-all" | "undo" | "redo" | "panel" | "load"
+                    | "close-panel"
+                        if pending_xr =>
+                    {
+                        Err(invalid("请先应用或还原 .xr 文本，再离开、保存或试玩"))
+                    }
+                    name if name.starts_with("wb-") => {
+                        if pending_xr {
+                            Err(invalid("请先应用或还原蓝图源码"))
+                        } else {
+                            editor.work_action(ui, name, *a as i64, [*b, *c])
+                        }
+                    }
+                    name if name.starts_with("xr-") => {
+                        editor.xr_action(ui, name, [*a, *b], [*c, *d])
+                    }
+                    name if name.starts_with("review-") => {
+                        editor.review_action(ui, name, *a as usize)
+                    }
+                    "source-dependents" => editor.source_dependents(ui, *a as usize),
+                    "open-dependent" => editor.open_dependent(ui, *a as usize),
                     "references" => editor.show_references(ui),
                     "jump-reference" if a.is_finite() && *a >= 0. && a.fract() == 0. => {
                         editor.jump_reference(ui, *a as usize)
@@ -2536,6 +2781,31 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     _ => editor.handle(action, [*a, *b], [*c, *d]),
                 }
                 .and_then(|message| {
+                    if let Some(event) = match action.as_str() {
+                        "select" | "canvas" => Some(PluginEvent::Selection),
+                        "open-scene" | "scene-change" | "new-scene" | "duplicate-scene" => {
+                            Some(PluginEvent::SceneChanged)
+                        }
+                        "undo" | "wb-undo" => Some(PluginEvent::Undo),
+                        "redo" | "wb-redo" => Some(PluginEvent::Redo),
+                        "plugin-run" => Some(PluginEvent::CommandApplied),
+                        "save" | "save-all" if editor.session.is_none() => Some(PluginEvent::Saved),
+                        "play" | "restart" => Some(PluginEvent::PlayStarted),
+                        "stop" => Some(PluginEvent::PlayStopped),
+                        _ => None,
+                    } {
+                        editor.plugin_event(event);
+                    }
+                    editor.sync_documents(ui, action)?;
+                    if ui.get_film_open() && matches!(action.as_str(), "undo" | "redo" | "delete") {
+                        editor.show_film(ui);
+                    }
+                    if !matches!(
+                        action.as_str(),
+                        "tick" | "drag" | "wb-rig-preview" | "wb-space-pad"
+                    ) {
+                        editor.refresh_pins(ui);
+                    }
                     if matches!(
                         action.as_str(),
                         "load"
@@ -2553,15 +2823,29 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     }
                     Ok(message)
                 });
-                let quick = matches!(action.as_str(), "tick" | "step" | "drag" | "cancel-drag")
-                    && !editor
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.scripts.stopped.is_some());
-                editor.draw(ui, quick);
+                editor.draw(
+                    ui,
+                    matches!(
+                        action.as_str(),
+                        "tick" | "step" | "drag" | "cancel-drag" | "film-step" | "film-seek"
+                    ),
+                );
                 if action != "tick" || result.is_err() || !ui.get_failed() {
                     ui.set_failed(result.is_err());
-                    ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
+                    if result.is_ok()
+                        && matches!(action.as_str(), "tick" | "step" | "play" | "restart")
+                        && ui.get_paused()
+                        && ui.get_xr_hit()
+                        && editor.panels.mode == 10
+                    {
+                        ui.set_notice(format!(
+                            "已在模拟帧结束时暂停    ·    {}    ·    {}",
+                            ui.get_xr_sample_name(),
+                            ui.get_xr_selection()
+                        ));
+                    } else {
+                        ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
+                    }
                 }
             }),
     );

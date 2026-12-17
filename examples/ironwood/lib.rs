@@ -39,11 +39,26 @@ use xrack_runtime::SceneScope;
 
 const CELL_SIZE: f64 = 5.;
 
+// Replacing a VecModel changes its row identities even when every value is
+// equal. Only reuse interactive rows while their owning selection is stable.
+fn publish_rows<T: PartialEq>(
+    ui: &mut Ironwood,
+    same_owner: bool,
+    read: fn(&Ironwood) -> Vec<T>,
+    write: fn(&mut Ironwood, Vec<T>),
+    rows: Vec<T>,
+) {
+    if !same_owner || read(ui) != rows {
+        write(ui, rows);
+    }
+}
+
 /// Typed hosts patch the stable ECS projection. The live ABI exposes
 /// value snapshots, so avoid publishing identical snapshots there.
 #[derive(Default)]
 struct PublishedFigures {
     motion: Motion,
+    selection: Option<(Vec<xrack_ecs::Entity>, Option<Kind>, usize, usize)>,
     sample_phase: f64,
     #[cfg(not(feature = "live-ui"))]
     projection: xrack_game::presentation::SceneRows<Figure>,
@@ -62,7 +77,9 @@ impl PublishedFigures {
             let phase = if self.motion.tick == Some(tick) {
                 self.sample_phase
             } else {
-                0.
+                // The final step can directly publish the pose that the
+                // following animation callback will sample on this frame.
+                xrack_runtime::current_step_interpolation().unwrap_or(0.)
             };
             self.motion.advance(ids, rows, tick);
             self.sample(ui, phase);
@@ -76,7 +93,11 @@ impl PublishedFigures {
         let Some(tick) = self.motion.tick else { return };
         self.sample_phase = alpha;
         let rows = self.motion.sample(alpha);
-        ui.set_flight(
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_flight,
+            Ironwood::set_flight,
             rows.iter()
                 .filter(|f| f.kind == Kind::Kite as i64)
                 .cloned()
@@ -196,6 +217,8 @@ struct Landscape {
     map: vision::MapCache,
     terrain: Option<std::sync::Arc<xrack_game::terrain::Terrain>>,
     cells: Option<TerrainStream<Vec<Figure>>>,
+    #[cfg(not(feature = "live-ui"))]
+    props: xrack_game::presentation::SceneRows<Figure, (i64, i64, u8, usize)>,
     view: Option<(Pos, f64)>,
 }
 impl Landscape {
@@ -227,6 +250,10 @@ impl Landscape {
             ui.set_ground_mesh(asset.unwrap_or_default());
             self.terrain.clone_from(current);
             self.cells = None;
+            #[cfg(not(feature = "live-ui"))]
+            {
+                self.props = Default::default();
+            }
             self.view = None;
         }
         if let Some((veil, map)) = self.map.update(&game.blue.vision) {
@@ -258,7 +285,27 @@ impl Landscape {
             Ok(changed) => {
                 self.view = Some(view);
                 if changed {
-                    ui.set_scenery(cells.cells().flat_map(|(_, v)| v.iter().cloned()).collect());
+                    let rows = cells.cells().flat_map(|(_, v)| v.iter().cloned()).collect();
+                    #[cfg(feature = "live-ui")]
+                    ui.set_scenery(rows);
+                    #[cfg(not(feature = "live-ui"))]
+                    {
+                        let ids = cells
+                            .cells()
+                            .flat_map(|(cell, v)| {
+                                (0..v.len()).map(move |slot| (cell.x, cell.z, cell.lod, slot))
+                            })
+                            .collect();
+                        if let Err(reason) = self.props.update(ids, rows) {
+                            self.view = None;
+                            ui.set_hint(reason);
+                            return;
+                        }
+                        let model = self.props.model();
+                        if ui.model_scenery() != model {
+                            ui.bind_model_scenery(model);
+                        }
+                    }
                 }
             }
             Err(message) => ui.set_hint(message),
@@ -460,7 +507,7 @@ impl Battle {
                 );
             }
         }
-        ui.set_guides(guides);
+        publish_rows(ui, true, Ironwood::get_guides, Ironwood::set_guides, guides);
         ui.set_queue_note(note);
         let aim = self.ground(Pos(ui.get_aim_x(), ui.get_aim_y()));
         let reason = if self.blast {
@@ -471,7 +518,7 @@ impl Battle {
         ui.set_aim_error(reason.unwrap_or_default().into());
     }
 
-    fn draw_roster(&self, ui: &mut Ironwood, producer: Option<&battle::Unit>) {
+    fn draw_roster(&self, ui: &mut Ironwood, producer: Option<&battle::Unit>, same_owner: bool) {
         use orders::PAGE_SIZE;
         let focus = self.focused();
         let pages = self.picked.len().div_ceil(PAGE_SIZE);
@@ -481,7 +528,11 @@ impl Battle {
         } else {
             String::new()
         });
-        ui.set_roster(
+        publish_rows(
+            ui,
+            same_owner,
+            Ironwood::get_roster,
+            Ironwood::set_roster,
             self.picked
                 .iter()
                 .enumerate()
@@ -500,7 +551,11 @@ impl Battle {
                 })
                 .collect(),
         );
-        ui.set_recruits(
+        publish_rows(
+            ui,
+            same_owner,
+            Ironwood::get_recruits,
+            Ironwood::set_recruits,
             producer
                 .into_iter()
                 .flat_map(|u| u.queue.iter())
@@ -592,7 +647,21 @@ impl Battle {
     fn draw(&self, ui: &mut Ironwood) {
         self.draw_updates(ui, None);
     }
-    fn draw_updates(&self, ui: &mut Ironwood, published: Option<&mut PublishedFigures>) {
+    fn draw_updates(&self, ui: &mut Ironwood, mut published: Option<&mut PublishedFigures>) {
+        let same_owner = published.as_deref_mut().is_some_and(|state| {
+            let next = (
+                self.picked.clone(),
+                self.focus,
+                self.active,
+                self.roster_page,
+            );
+            if state.selection.as_ref() == Some(&next) {
+                true
+            } else {
+                state.selection = Some(next);
+                false
+            }
+        });
         ui.set_realms(self.expanded);
         ui.set_keep_tier(self.blue.realm.tier.into());
         ui.set_foe_tier(self.red.realm.tier.into());
@@ -688,7 +757,11 @@ impl Battle {
         } else {
             0
         });
-        ui.set_fallen(
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_fallen,
+            Ironwood::set_fallen,
             self.fallen
                 .iter()
                 .filter(|f| self.blue.vision.sees(f.pos))
@@ -734,7 +807,11 @@ impl Battle {
             self.sites.iter().filter(|s| s.claimed()).count(),
             self.sites.len()
         ));
-        ui.set_sites(
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_sites,
+            Ironwood::set_sites,
             layout
                 .sites
                 .iter()
@@ -761,7 +838,11 @@ impl Battle {
             "营地 {}/8    C",
             self.wilds.camps.iter().filter(|c| c.seen_cleared).count()
         ));
-        ui.set_camps(
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_camps,
+            Ironwood::set_camps,
             layout
                 .wilds
                 .camps
@@ -785,7 +866,11 @@ impl Battle {
                 })
                 .collect(),
         );
-        ui.set_pack(
+        publish_rows(
+            ui,
+            same_owner,
+            Ironwood::get_pack,
+            Ironwood::set_pack,
             self.profile()
                 .bag
                 .iter()
@@ -820,7 +905,11 @@ impl Battle {
                 })
                 .collect(),
         );
-        ui.set_treasures(
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_treasures,
+            Ironwood::set_treasures,
             self.wilds
                 .drops
                 .iter()
@@ -870,7 +959,10 @@ impl Battle {
         ui.set_treasury(format!("{count} / {cap}"));
         ui.set_timber(i64::from(self.blue.stock));
         ui.set_gold(i64::from(self.blue.gold));
-        ui.set_world_time(self.tick as f64 / 20.);
+        let interpolating = published.is_some() && ui.get_smooth_motion();
+        if !interpolating {
+            ui.set_world_time(self.tick as f64 / 20.);
+        }
         ui.set_hint(self.hint.clone());
         ui.set_raid(format!(
             "{}  ·  {}",
@@ -957,7 +1049,11 @@ impl Battle {
             commands::Page::Main if hero_selected => "英雄属性".into(),
             commands::Page::Main => focus.map_or("等待选择", Kind::name).into(),
         });
-        ui.set_commands(
+        publish_rows(
+            ui,
+            same_owner,
+            Ironwood::get_commands,
+            Ironwood::set_commands,
             self.commands()
                 .into_iter()
                 .map(|c| {
@@ -1073,7 +1169,11 @@ impl Battle {
         } else {
             focus.map_or("", Kind::matchup).into()
         });
-        ui.set_squads(
+        publish_rows(
+            ui,
+            same_owner,
+            Ironwood::get_squads,
+            Ironwood::set_squads,
             groups
                 .iter()
                 .enumerate()
@@ -1231,7 +1331,7 @@ impl Battle {
             .find(|(_, u)| Some(u.kind) == focus)
             .or_else(|| selected.first().copied());
         let primary = lead.map(|(_, unit)| unit);
-        self.draw_roster(ui, primary);
+        self.draw_roster(ui, primary, same_owner);
         let inspection = self.inspected_unit();
         let inspired = lead
             .and_then(|(id, _)| self.world.get::<Status>(id))
@@ -1482,8 +1582,18 @@ impl Battle {
                     phase: f64::from(c.windup) / 24.,
                 }),
         );
-        ui.set_effects(effects);
-        ui.set_marks(
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_effects,
+            Ironwood::set_effects,
+            effects,
+        );
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_marks,
+            Ironwood::set_marks,
             self.numbers
                 .iter()
                 .filter(|n| !self.multiplayer || self.blue.vision.sees(n.pos))
@@ -1587,14 +1697,24 @@ impl Battle {
                 })
             })
             .collect();
-        ui.set_flight(
-            figures
-                .iter()
-                .filter(|f| f.kind == Kind::Kite as i64)
-                .cloned()
-                .collect(),
-        );
-        ui.set_forts(
+        if !interpolating {
+            publish_rows(
+                ui,
+                true,
+                Ironwood::get_flight,
+                Ironwood::set_flight,
+                figures
+                    .iter()
+                    .filter(|f| f.kind == Kind::Kite as i64)
+                    .cloned()
+                    .collect(),
+            );
+        }
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_forts,
+            Ironwood::set_forts,
             figures
                 .iter()
                 .filter(|f| f.kind == Kind::Keep as i64 || f.kind == Kind::Citadel as i64)
@@ -1623,8 +1743,12 @@ impl Battle {
                 });
             }
         }
-        ui.set_sparks(sparks);
-        ui.set_altars(
+        publish_rows(ui, true, Ironwood::get_sparks, Ironwood::set_sparks, sparks);
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_altars,
+            Ironwood::set_altars,
             figures
                 .iter()
                 .filter(|f| f.kind == Kind::Altar as i64)
@@ -1874,7 +1998,10 @@ fn launch_player(
                     // FrameAnimation and the fixed clock share the same
                     // monotonic sample. Use integer substeps at tick boundaries.
                     let ns = std::time::Duration::from_secs_f64(*seconds).as_nanos();
-                    projection.sample(ui, (ns % 50_000_000) as f64 / 50_000_000.);
+                    let phase = (ns % 50_000_000) as f64 / 50_000_000.;
+                    if projection.sample_phase != phase {
+                        projection.sample(ui, phase);
+                    }
                 }
             }),
     );

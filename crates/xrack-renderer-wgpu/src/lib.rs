@@ -566,7 +566,7 @@ impl RenderDevice {
             & (wgpu::Features::TEXTURE_COMPRESSION_BC
                 | wgpu::Features::TEXTURE_COMPRESSION_ETC2
                 | wgpu::Features::TEXTURE_COMPRESSION_ASTC);
-        // Timestamp queries are only recorded when viewport statistics are enabled.
+        // Query scopes are only opened for diagnostics or explicit calibration.
         required_features |= features & wgpu::Features::TIMESTAMP_QUERY;
         required_features |= features & wgpu::Features::BGRA8UNORM_STORAGE;
         let normalized_targets = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
@@ -1097,6 +1097,38 @@ impl Renderer {
         self.scene3d.world_textures.configure(limits)
     }
 
+    /// Select the opaque resident mesh policy before drawing the scene.
+    /// Unsupported materials and device configurations retain native draws.
+    pub fn set_triangle_path(&mut self, path: gpu_world::TrianglePath) {
+        if path != gpu_world::TrianglePath::Auto {
+            self.scene3d.triangle_calibration = None;
+        }
+        self.scene3d.triangle_path = path;
+    }
+
+    /// Calibrate the automatic resident geometry path with GPU timestamps.
+    /// Enable before rendering. An MLIR frame experiment owns the same query
+    /// stream while tuning, so the two experiments never bias one another.
+    pub fn set_triangle_calibration(&mut self, enabled: bool) -> bool {
+        let supported = self
+            .device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let supported = supported
+            && !self
+                .scene3d
+                .frame_controller
+                .as_ref()
+                .is_some_and(|c| c.is_tuning());
+        let enabled =
+            enabled && supported && self.scene3d.triangle_path == gpu_world::TrianglePath::Auto;
+        if enabled != self.scene3d.triangle_calibration.is_some() {
+            self.scene3d.triangle_calibration = enabled.then(Default::default);
+        }
+        enabled
+    }
+
     /// Shared by all GPU worlds using this render device on the owner thread.
     pub fn set_world_memory_limit(&mut self, bytes: u64) -> Result<(), String> {
         self.scene3d.world_textures.set_memory_limit(bytes)
@@ -1545,6 +1577,9 @@ impl Renderer {
             self.canvas_font_context = Rc::new(());
         }
         self.scene3d.transient_textures.finish_frame(&self.queue);
+        if let Some(t) = &mut self.scene3d.triangle_calibration {
+            t.end(result.is_ok());
+        }
         #[cfg(all(xrg_experiment, xrg_live))]
         if let Some(controller) = self.scene3d.frame_controller.as_mut() {
             controller.end(&self.queue, result.is_ok());
@@ -1645,6 +1680,20 @@ impl Renderer {
         self.poll_viewport_gpu_timing();
         self.viewport_gpu_timing
             .start_frame(self.scene3d.viewport_collector.gpu_frame());
+        if let Some(t) = &mut self.scene3d.triangle_calibration
+            && let Some(tx) = t.begin(&mut self.scene3d.stats)
+        {
+            self.viewport_gpu_timing.measure_geometry(tx);
+        }
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if let Some(tx) = self
+            .scene3d
+            .frame_controller
+            .as_mut()
+            .and_then(|c| c.begin_measurement())
+        {
+            self.viewport_gpu_timing.measure(tx);
+        }
         self.custom_encoder = None;
         self.viewport_submitted_early = false;
         #[cfg(any(target_os = "android", target_os = "ios"))]

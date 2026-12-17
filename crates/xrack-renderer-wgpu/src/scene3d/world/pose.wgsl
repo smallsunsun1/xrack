@@ -107,10 +107,7 @@ fn cull(actor:Actor)->bool{
 }
 // A visible range is stored one-based. The high bit marks a voxel
 // contributor, including objects outside the main camera's frustum.
-@compute @workgroup_size(64)
-fn classify(@builtin(global_invocation_id) gid:vec3u){
-    let id=gid.x;
-    if id>=frame.counts.x{return;}
+fn desired_level(id:u32)->u32{
     let a=actors[id];
     let r=a.root.w*a.tint.w;
     let previous=flags[id]&0x7fffffffu;
@@ -137,6 +134,14 @@ fn classify(@builtin(global_invocation_id) gid:vec3u){
             if all(p>=vec3f(-extent))&&all(p<=vec3f(frame.dims.xyz-1u)+extent){flag|=0x80000000u;break;}
         }
     }
+    return flag;
+}
+@compute @workgroup_size(64)
+fn classify(@builtin(global_invocation_id) gid:vec3u){
+    let id=gid.x;
+    if id>=frame.counts.x{return;}
+    let a=actors[id];
+    let flag=desired_level(id);
     flags[id]=flag;
     if (frame.work.w&16u)==0u && (flag!=0u||(frame.work.w&2u)!=0u){atomicMax(&ownership[bucket(a)],id+1u);}
 }
@@ -188,4 +193,21 @@ fn assemble(@builtin(global_invocation_id) gid:vec3u){
         parent=rig[parent].info.x;
     }
     poses[base+j]=result*rig[j].inverse_bind;
+}
+
+// Only streamed batches create this pipeline. Keep requested LOD separate
+// from the complete level used for color, meshlet culling and picking.
+@group(0) @binding(11) var<storage,read_write> geometry_demand:array<atomic<u32>>;
+@compute @workgroup_size(64)
+fn classify_streamed(@builtin(global_invocation_id) gid:vec3u){
+    if gid.x>=frame.counts.x{return;}
+    let original=desired_level(gid.x);
+    let wanted=original&0x7fffffffu;
+    if wanted==0u{flags[gid.x]=original;return;}
+    var level=wanted-1u;
+    atomicAdd(&geometry_demand[level],1u);
+    let last=ranges[level].end-1u;
+    while level<last && ranges[level].count==0u{level++;}
+    if level!=wanted-1u {atomicAdd(&geometry_demand[frame.scene.y],1u);}
+    flags[gid.x]=(original&0x80000000u)|(level+1u);
 }

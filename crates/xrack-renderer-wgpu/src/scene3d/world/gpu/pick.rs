@@ -94,6 +94,11 @@ impl Resources {
         if queries.is_empty() {
             return;
         }
+        let selection = self
+            .paging
+            .as_ref()
+            .filter(|s| s.clustered())
+            .and(self.meshlets.as_ref());
         let device = &self.device;
         let pick = self.picker.get_or_insert_with(|| {
             let module = shader(
@@ -115,7 +120,11 @@ impl Resources {
                 label: Some("Pick world geometry"),
                 layout: None,
                 module: &module,
-                entry_point: Some("pick_actor"),
+                entry_point: Some(if selection.is_some() {
+                    "pick_clusters"
+                } else {
+                    "pick_actor"
+                }),
                 cache: None,
                 compilation_options: Default::default(),
             });
@@ -139,7 +148,7 @@ impl Resources {
                     (2, &self.mesh),
                     (3, &self.poses),
                     (4, &self.flags),
-                    (5, &self.ranges),
+                    selection.map_or((5, &self.ranges), |m| (9, &m.clusters)),
                     (6, &ray),
                     (7, &pick.hits),
                     (8, &mask),

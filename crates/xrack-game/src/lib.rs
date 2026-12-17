@@ -9,6 +9,7 @@ pub mod brain;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod collaboration;
 pub mod combat;
+pub mod effects;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod content;
 pub mod physics;

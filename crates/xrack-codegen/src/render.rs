@@ -1474,6 +1474,8 @@ impl<'a> Generator<'a> {
                 let rows = if repeat.uses_row_identity() {
                     let factory = self.repeat_delegate_factory(repeat, repeat_op, None)?;
                     quote!(#receiver.#field.render_resolved_indices(&**__xr_group_model, 0..4096, None, #factory, #row))
+                } else if repeat.projects_fields() {
+                    quote!(#receiver.#field.render_context_indices(__xr_group_model,0..4096,#row))
                 } else {
                     quote!(#receiver.#field.render_resolved_indices(__xr_group_model, 0..4096, #row))
                 };

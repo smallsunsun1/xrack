@@ -1460,6 +1460,27 @@ impl Instance {
         self.write(&member, value)
     }
 
+    /// Emit a signal declared by this root component. The host holds the
+    /// component itself, not just a receiver. Use the DSL delivery path so
+    /// argument checks, local handlers, reentrancy and ordering agree.
+    pub fn emit_signal(&self, name: &str, arguments: &[Value]) -> Result<()> {
+        let member = Member::root(name);
+        if !self
+            .definition()
+            .callbacks
+            .get(&member)
+            .is_some_and(|info| info.signal && !info.private)
+        {
+            return Err(Error::Evaluation(format!("unknown root signal {name}")));
+        }
+        let args = arguments
+            .iter()
+            .cloned()
+            .map(evaluate::callback_value)
+            .collect();
+        self.call(&member, args).map(|_| ())
+    }
+
     /// Subscribe to a component signal without granting permission to emit it.
     /// The payload uses the same host values as a callback argument list.
     pub fn signal(&self, name: &str) -> Result<xrack_runtime::SignalReceiver<Vec<Value>>> {

@@ -213,3 +213,56 @@ fn offline_merge_writes_a_new_validated_file() -> io::Result<()> {
     assert_eq!(fs::read_to_string(root.join("base/scene.tmj"))?, source);
     fs::remove_dir_all(root)
 }
+
+#[test]
+fn workbench_repairs_a_missing_source_without_changing_its_key_or_scenes() -> io::Result<()> {
+    let dir = std::env::temp_dir().join(format!("studio-repair-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let project = dir.join("project");
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_EDITOR").unwrap()).canonicalize()?;
+    assert!(
+        Command::new(&editor)
+            .arg("--new")
+            .arg(&project)
+            .args(["--template", "patrol"])
+            .output()?
+            .status
+            .success()
+    );
+    let scene = fs::read(project.join("scene.tmj"))?;
+    let before = fs::read(project.join("assets.json"))?;
+    fs::remove_file(project.join("assets/beacon.obj"))?;
+    let check = || {
+        Command::new(&editor)
+            .arg("--project")
+            .arg(&project)
+            .args(["--check", "2"])
+            .output()
+    };
+    assert!(!check()?.status.success());
+    let replace = dir.join("replacement.obj");
+    let repair = || {
+        Command::new(&editor)
+            .arg("--project")
+            .arg(&project)
+            .args(["--repair-model", "beacon.obj", "--replacement"])
+            .arg(&replace)
+            .output()
+    };
+    assert!(!repair()?.status.success());
+    assert_eq!(fs::read(project.join("assets.json"))?, before);
+    fs::write(&replace, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")?;
+    let out = repair()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::remove_file(&replace)?;
+    assert!(check()?.status.success());
+    assert_eq!(fs::read(project.join("scene.tmj"))?, scene);
+    let manifest = fs::read_to_string(project.join("assets.json"))?;
+    assert!(manifest.contains("beacon.obj") && manifest.contains("replacement.obj"));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

@@ -1,4 +1,4 @@
-//! Optional compute stages for a directional sun and emissive box proxies.
+//! Optional directional shadows and indirect light for proxies and triangle surfaces.
 //! Inputs may be written directly by a G-buffer pass. No CPU visibility or
 //! history readback. Each view owns a separate table and temporal history.
 use super::{Buffer, Compute, Device, Use, buffer, floats, words};
@@ -69,6 +69,9 @@ impl Pixel {
         floats(out, self.eye_slope);
     }
 }
+mod surface;
+mod tree;
+pub use surface::Triangle;
 const MAX_BOXES: usize = 128;
 pub struct View {
     device: Device,
@@ -77,6 +80,9 @@ pub struct View {
     input: Buffer,
     params: Buffer,
     obstacles: Buffer,
+    atlas: Buffer,
+    color: Buffer,
+    cache: Option<surface::Cache>,
     table: Buffer,
     output: [Buffer; 2],
     request: Compute,
@@ -143,7 +149,14 @@ impl View {
         let output = std::array::from_fn(|_| alloc("Temporal output", dst * 16, storage));
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack world lighting"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../resolve.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    "fn mesh_surface(p:vec3f)->vec4f{return vec4f(0.,0.,0.,1.e30);}\n",
+                    "fn mesh_height(p:vec2f)->f32{return -1.e20;}\n",
+                    include_str!("../resolve.wgsl")
+                )
+                .into(),
+            ),
         });
         let request = Compute::new(
             d,
@@ -188,6 +201,9 @@ impl View {
             input,
             params,
             obstacles,
+            atlas,
+            color,
+            cache: None,
             table,
             output,
             request,
@@ -224,6 +240,10 @@ impl View {
     }
     /// Discard CPU history if a recorded frame will never be submitted.
     pub fn reset(&mut self) {
+        if let Some(cache) = &mut self.cache {
+            cache.dirty = true;
+            cache.rebuild = true;
+        }
         self.previous = None;
     }
     /// Return the HDR RGB + linear depth buffer for downstream GPU consumers.
@@ -267,6 +287,10 @@ impl View {
                 }
             }
         }
+        let changed = self.cache.as_ref().is_some_and(|c| c.dirty);
+        if let Some(cache) = &self.cache {
+            cache.expand_shadow_damage(&mut dirty);
+        }
         let c = Config {
             source: self.source,
             ..self.cfg
@@ -283,7 +307,7 @@ impl View {
         floats(&mut data, s.sun);
         floats(
             &mut data,
-            [if s.cut || self.previous.is_none() {
+            [if s.cut || changed || self.previous.is_none() {
                 0.
             } else {
                 s.history
@@ -309,12 +333,18 @@ impl View {
         let groups = |[x, y]: [u32; 2]| [x.div_ceil(8), y.div_ceil(8), 1];
         self.request.dispatch(encoder, 0, groups(c.source));
         self.assign.dispatch(encoder, 0, [1, 1, 1]);
-        self.raster.dispatch(
+        let (raster, light) = if let Some(cache) = &mut self.cache {
+            cache.prepare(&self.device, encoder);
+            (&cache.raster, &cache.light)
+        } else {
+            (&self.raster, &self.light)
+        };
+        raster.dispatch(
             encoder,
             0,
             [c.edge.div_ceil(8), c.edge.div_ceil(8), c.slots],
         );
-        self.light.dispatch(encoder, 0, groups(c.source));
+        light.dispatch(encoder, 0, groups(c.source));
         self.temporal.dispatch(encoder, self.head, groups(c.output));
         let image = &self.output[self.head];
         self.head = 1 - self.head;
@@ -460,6 +490,119 @@ mod tests {
             0.,
         )?;
         assert_eq!(full, color);
+
+        // One triangle spans more than eight shadow texels and the other
+        // fits into a single compute workgroup. They cover disjoint probes.
+        let large = Triangle {
+            points: [[0., 0.4, 0.], [1.3, 0.4, 0.], [0., 0.4, 1.5]],
+            emission: [1., 0., 0.],
+        };
+        let tiny = Triangle {
+            points: [[1.25, 0.4, 0.25], [1.95, 0.4, 0.25], [1.6, 0.4, 0.95]],
+            emission: [1., 0., 0.],
+        };
+        assert!(view.set_surface_mesh(0., 0, &[large]).is_err());
+        assert!(view.set_surface_mesh(1., 16, &[tiny]).is_err());
+        view.set_surface_mesh(0., 16, &[large])?;
+        let (_, left) = render(&mut view, &[], settings, 1., 0.)?;
+        assert_eq!(left, color);
+        view.set_surface_mesh(0., 16, &[tiny])?;
+        let (_, right) = render(&mut view, &[], settings, 1., 0.)?;
+        assert_eq!(right, cut);
+        view.set_surface_mesh(0., 16, &[large, tiny])?;
+        let (_, both) = render(&mut view, &[], settings, 1., 0.)?;
+        assert_eq!(both, [0.; 4]);
+        view.set_surface_mesh(0., 16, &[large, tiny])?;
+        assert!(!view.cache.as_ref().unwrap().dirty);
+        let (stats, lit) = render(
+            &mut view,
+            &[],
+            Settings {
+                sun: [0.; 3],
+                bounce: 1.,
+                cut: true,
+                ..settings
+            },
+            1.,
+            0.,
+        )?;
+        assert_eq!(stats[0], 0);
+        assert!(
+            lit[0] > 0.2 && lit[3] > 0.2,
+            "missing surface bounce {lit:?}"
+        );
+        let read_cells = |v: &View| -> Result<(u32, Vec<u8>), Box<dyn std::error::Error>> {
+            let cells = &v.cache.as_ref().unwrap().cells;
+            let read = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: cells.size() + 8,
+                usage: Use::COPY_DST | Use::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(v.surface_counters().unwrap(), 0, &read, 0, 8);
+            enc.copy_buffer_to_buffer(cells, 0, &read, 8, cells.size());
+            queue.submit([enc.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            read.slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely())?;
+            rx.recv()??;
+            let data = read.slice(..).get_mapped_range()?;
+            Ok((
+                u32::from_ne_bytes(data[..4].try_into().unwrap()),
+                data[8..].to_vec(),
+            ))
+        };
+        assert_eq!(read_cells(&view)?.0, 0);
+        let dim = Triangle {
+            emission: [0.15, 0.6, 0.9],
+            ..tiny
+        };
+        view.set_surface_mesh(0., 16, &[large, dim])?;
+        let (shadow, _) = render(&mut view, &[], settings, 1., 0.)?;
+        assert_eq!(
+            shadow[0], 0,
+            "emission-only edits should preserve shadow pages"
+        );
+        let (dirty, partial) = read_cells(&view)?;
+        assert!(dirty > 0 && dirty < 4096);
+        view.reset();
+        render(&mut view, &[], settings, 1., 0.)?;
+        let (total, fresh) = read_cells(&view)?;
+        assert_eq!(total, 4096);
+        assert!(partial == fresh);
+        let moved = Triangle {
+            points: dim.points.map(|[x, y, z]| [x - 0.1, y + 0.7, z]),
+            ..dim
+        };
+        view.set_surface_mesh(0., 16, &[large, moved])?;
+        render(&mut view, &[], settings, 1., 0.)?;
+        let (touched, repaired) = read_cells(&view)?;
+        assert!(touched > 0 && touched < total);
+        view.reset();
+        render(&mut view, &[], settings, 1., 0.)?;
+        assert!(
+            repaired == read_cells(&view)?.1,
+            "moved surface diverged from a fresh field"
+        );
+        let wide: Vec<_> = (0..5000)
+            .map(|i| {
+                let p = [(i % 100) as f32 * 0.019, 0.4, (i / 100) as f32 * 0.039];
+                Triangle {
+                    points: [p, [p[0] + 0.01, p[1], p[2]], [p[0], p[1], p[2] + 0.01]],
+                    emission: [1.; 3],
+                }
+            })
+            .collect();
+        view.set_surface_mesh(0., 16, &wide)?;
+        render(&mut view, &[], settings, 1., 0.)?;
+        assert_eq!(read_cells(&view)?.0, 4096);
+        view.reset();
+        assert!(view.cache.as_ref().unwrap().dirty);
+        view.set_surface_mesh(0., 16, &[])?;
+        let (_, empty) = render(&mut view, &[], settings, 1., 0.)?;
+        assert_eq!(empty, [1.; 4]);
         Ok(())
     }
 }

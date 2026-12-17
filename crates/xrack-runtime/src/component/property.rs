@@ -937,6 +937,16 @@ impl<T> Property<T> {
         self.dependency.dirty.get()
     }
 
+    /// A row is synchronized before rendering. The field reader tracks
+    /// its own signal, so it must not subscribe to the complete record.
+    pub(crate) fn read_row_value<R>(&self, read: impl FnOnce(&T) -> R) -> R {
+        let value = self.value.borrow();
+        let Stored::Explicit(current) = &*value else {
+            unreachable!("row input has not been initialized")
+        };
+        read(current.value())
+    }
+
     /// Inspect the current explicit or clean cached value without evaluating a binding.
     pub(crate) fn matches_current(&self, predicate: impl FnOnce(&T) -> bool) -> bool {
         match &*self.value.borrow() {

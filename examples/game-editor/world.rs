@@ -83,6 +83,12 @@ impl Board {
     }
 }
 impl View {
+    pub fn take_path(&mut self,first:[f64;2],last:[f64;2])->Vec<[f64;2]>{
+        let mut points=std::mem::take(&mut self.trace);
+        if points.first()!=Some(&first){points.clear();points.push(first);}
+        points.push(last);
+        points
+    }
     pub fn cancel_trace(&mut self, ui: &mut Studio) {
         self.trace.clear();
         ui.set_paint_trail(String::new());
@@ -212,6 +218,7 @@ impl Editor {
             let mut session = super::play::Session::partition_preview(
                 self.doc.current(),
                 self.inspector.registry(),
+                self.debug_plan(),
             )?;
             session.runtime.set_profiling(self.panels.detached);
             self.session = Some(session);
@@ -316,7 +323,7 @@ impl Editor {
         b: [f64; 2],
         erase: bool,
     ) -> io::Result<&'static str> {
-        let points = std::mem::take(&mut self.world_view.trace);
+        let points = self.world_view.take_path(a,b);
         let map = self.doc.current();
         let extent = map.extent().ok_or_else(|| invalid("无效地图"))?;
         let (w, h, k) = dimensions(map);
@@ -328,13 +335,7 @@ impl Editor {
             }
             Ok([x as u32, z as u32])
         };
-        let mut path = vec![convert(a)?];
-        if points.first() == Some(&a) {
-            for point in points.into_iter().skip(1) {
-                path.push(convert(point)?);
-            }
-        }
-        path.push(convert(b)?);
+        let path=points.into_iter().map(convert).collect::<io::Result<Vec<_>>>()?;
         let region = self.region();
         let species = *Species::ALL
             .get(ui.get_species() as usize)
@@ -349,6 +350,13 @@ impl Editor {
             mirror: ui.get_mirror_brush(),
             erase: erase || ui.get_erasing(),
         };
+        let palette=match ui.get_biome(){
+            1=>vec![Species::Fir,Species::Oak,Species::Grass],
+            2=>vec![Species::Rock,Species::Grass],
+            3=>Species::ALL.to_vec(),
+            _=>vec![species],
+        };
+        let height=[ui.get_low_altitude(),ui.get_high_altitude()].map(|h|h.clamp(-32768,32767) as i32);
         let changed = self.doc.edit(|draft| {
             let ground = Ground {
                 extent,
@@ -357,7 +365,7 @@ impl Editor {
             let n = draft
                 .scene
                 .foliage
-                .stroke_path(ground, &path, brush, |at| region.contains(at))?;
+                .paint_palette(ground,&path,brush,&palette,height, |at| region.contains(at))?;
             if n != 0 {
                 draft.to_tiled()?;
             }
@@ -366,7 +374,7 @@ impl Editor {
         Ok(if !changed {
             "没有匹配的位置，请检查地表、密度和分区"
         } else if brush.erase {
-            "已擦除该类型的植被"
+            "已擦除所选组合范围内的植被"
         } else {
             "已绘制植被，撤销可恢复整笔"
         })

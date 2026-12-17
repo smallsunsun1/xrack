@@ -21,7 +21,16 @@ use std::{
     rc::Rc,
 };
 
+// A visual binding may depend on just one scalar in a row. Keep whole-row
+// dependencies for calls, edits, detached handles and unprojected expressions.
+struct FieldRead<Item> {
+    name: Box<str>,
+    changed: fn(&Item, &Item, &str) -> bool,
+    signal: crate::ChangeSignal,
+}
+
 struct Input<Item> {
+    fields: RefCell<Vec<FieldRead<Item>>>,
     key: Cell<RowKey>,
     item: Property<Item>,
     index: Property<i64>,
@@ -47,6 +56,7 @@ impl<Item: Clone> RowContext<Item> {
 
     fn create(key: RowKey, index: usize, sample: Option<Item>) -> Self {
         let context = Self(Rc::new(Input {
+            fields: Default::default(),
             key: Cell::new(key),
             item: Property::default(),
             index: Property::default(),
@@ -84,6 +94,36 @@ impl<Item: Clone> RowContext<Item> {
 
     pub fn item(&self) -> Item {
         self.read(&self.0.item)
+    }
+
+    /// Read a generated field under its own signal. The selector and
+    /// comparator must describe the same field and may not evaluate DSL code.
+    #[doc(hidden)]
+    pub fn project_field<F>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&Item) -> F,
+        changed: fn(&Item, &Item, &str) -> bool,
+    ) -> F {
+        if self.0.sampled || self.0.detached.get() {
+            return read(&self.item());
+        }
+        if crate::ChangeSignal::is_tracking() {
+            let mut fields = self.0.fields.borrow_mut();
+            let slot = match fields.iter().position(|field| &*field.name == name) {
+                Some(slot) => slot,
+                None => {
+                    fields.push(FieldRead {
+                        name: name.into(),
+                        changed,
+                        signal: Default::default(),
+                    });
+                    fields.len() - 1
+                }
+            };
+            fields[slot].signal.track();
+        }
+        self.0.item.read_row_value(read)
     }
 
     #[doc(hidden)]
@@ -295,7 +335,7 @@ impl<Item: Clone + PartialEq> RowContext<Item> {
             return false;
         }
         if let Some(item) = model.project_row(index, project) {
-            self.0.item.set_if_changed(item);
+            self.set_item(item);
         }
         true
     }
@@ -303,7 +343,17 @@ impl<Item: Clone + PartialEq> RowContext<Item> {
 
 impl<Item: Clone + PartialEq> RowContext<Item> {
     pub(crate) fn set_item(&self, item: Item) {
-        self.0.item.set_if_changed(item);
+        self.0.item.set_if_changed_by(item, |old, new| {
+            if old == new {
+                return true;
+            }
+            for field in self.0.fields.borrow().iter() {
+                if (field.changed)(old, new, &field.name) {
+                    field.signal.notify();
+                }
+            }
+            false
+        });
     }
 
     fn sync_item(&self, synchronize: &Property<()>, item: impl FnOnce() -> Item) {

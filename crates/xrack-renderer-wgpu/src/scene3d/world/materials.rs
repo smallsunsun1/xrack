@@ -220,6 +220,30 @@ impl GpuWorld {
         self.registration.invalidate();
         Ok(())
     }
+    /// A uniform material stays valid across physical page relocations.
+    /// Only this slot may be used without a per-triangle ID table.
+    pub fn set_stream_material(&self, material: WorldMaterial) -> Result<(), String> {
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "recursive stream material edit")?;
+        if state.catalog.stream.is_none() || !state.catalog.palette.layers.is_empty() {
+            return Err("expected streamed geometry without material layers".into());
+        }
+        material.validate()?;
+        if state.catalog.uniform_stream_material
+            && state.catalog.palette.surfaces.as_slice() == [material]
+        {
+            return Ok(());
+        }
+        state.catalog.uniform_stream_material = true;
+        state.catalog.palette.surfaces = vec![material];
+        state.changes.material_span = Some(0..2);
+        drop(state);
+        self.registration.invalidate();
+        Ok(())
+    }
+
     /// Validate and replace the complete table atomically on the UI thread.
     /// Unassigned triangles retain the batch's original appearance.
     pub fn set_materials(
@@ -231,6 +255,9 @@ impl GpuWorld {
             .state
             .try_borrow_mut()
             .map_err(|_| "recursive material edit")?;
+        if s.catalog.stream.is_some() {
+            return Err("streamed meshes require baked materials".into());
+        }
         let next = Palette::build(&s.catalog, surfaces, ranges)?;
         if s.catalog.palette.triangles == next.triangles
             && s.catalog.palette.surfaces == next.surfaces

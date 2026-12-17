@@ -47,8 +47,9 @@ fn transform_vertex(id:u32,v:Vertex,vi:u32)->Pixel{
     var pbr=vec2f(-1.,1.);
     var surface=0u;
     var atlas_rect=vec4f(0.,0.,1.,1.);
-    if (frame.work.w&1u)!=0u {
-        surface=material_ids[vi/3u];
+    if (frame.work.w&129u)!=0u {
+        if (frame.work.w&128u)!=0u {surface=1u;}
+        else {surface=material_ids[vi/3u];}
         let material=surfaces[surface];
         pbr=vec2f(material.albedo.w,material.emission.w);
         tint*=material.albedo.rgb;
@@ -205,6 +206,34 @@ fn weight_color(color:vec4f,world:vec3f)->WeightedColor{
     let desc=packed_clusters[packed_order[start+ii]];
     let original=desc.y+min(vi%192u,desc.z-1u);
     return transform_vertex(desc.x,mesh[original],original);
+}
+
+// The compute rasterizer packs covered single-sample triangles in
+// original order beside the ordinary indexed triangles. A conservative
+// subpixel primitive delivers one pre-interpolated sample to the same
+// material, lighting, and depth stages as the hardware triangles.
+@vertex fn ordered_vertex(@builtin(vertex_index) index:u32)->Pixel{
+    let vi=index&0x7fffffffu;
+    let desc=packed_clusters[vi/96u];
+    let start=desc.y+vi%96u;
+    if index==vi{return transform_vertex(desc.x,mesh[start],start);}
+    let lane=vi%3u;
+    let base=start-lane;
+    let i=(vi/3u)*4u;
+    let packed=packed_order[i];
+    let uv=vec2f(bitcast<f32>(packed_order[i+1u]),bitcast<f32>(packed_order[i+2u]));
+    let a=transform_vertex(desc.x,mesh[base],base);
+    let b=transform_vertex(desc.x,mesh[base+1u],base+1u);
+    let c=transform_vertex(desc.x,mesh[base+2u],base+2u);
+    var pixel=a;
+    pixel.world=a.world+(b.world-a.world)*uv.x+(c.world-a.world)*uv.y;
+    pixel.normal=a.normal+(b.normal-a.normal)*uv.x+(c.normal-a.normal)*uv.y;
+    pixel.uv=a.uv+(b.uv-a.uv)*uv.x+(c.uv-a.uv)*uv.y;
+    let corner=array<vec2f,3>(vec2f(-0.4375,-0.4375),vec2f(0.4375,-0.4375),vec2f(0.,0.4375));
+    let screen=vec2f(f32(packed&65535u),f32(packed>>16u))+0.5+corner[lane];
+    let ndc=screen/vec2f(frame.screen.xy)*vec2f(2.,-2.)+vec2f(-1.,1.);
+    pixel.clip=vec4f(ndc,bitcast<f32>(packed_order[i+3u]),1.);
+    return pixel;
 }
 
 // Auxiliary material data is only bound for layered fragment entry points.

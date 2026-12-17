@@ -242,12 +242,159 @@ def grid(
     }
 
 
+def geometry(
+    path: Path, render: list[Row], samples: list[Row], trim: float
+) -> dict[str, object]:
+    """A geometry callback observes counters up to the preceding draw."""
+    if not render or len(render) != len(samples):
+        raise ValueError("incomplete geometry capture")
+    for i, (s, f) in enumerate(zip(samples, render)):
+        if (
+            s["prior_draws"] != i
+            or f["frame"] != i + 1
+            or not f["draws"]
+            or s["failures"]
+        ):
+            raise ValueError(f"incomplete geometry draw at {i + 1}")
+        if not (
+            0
+            <= s.get("predicted_hits", 0)
+            <= s.get("predicted_uploads", 0)
+            <= s["uploads"]
+            and 0
+            <= s.get("predicted_read_hits", 0)
+            <= s.get("predicted_reads", 0)
+            <= s["reads"]
+        ):
+            raise ValueError("invalid prediction accounting")
+        if s["resident_pages"] * 192 * 112 > s["cache_bytes"]:
+            raise ValueError("physical geometry pool exceeded")
+        depth = s.get("depth_builds", 0)
+        hidden = s.get("hidden_clusters", 0)
+        shadows = s.get("virtual_shadow_draws", 0)
+        if (
+            min(hidden, depth, shadows) < 0
+            or hidden > s.get("cluster_nodes", 0)
+            or (hidden and not depth)
+        ):
+            raise ValueError("invalid cluster occlusion feedback")
+        if i and (
+            depth < samples[i - 1].get("depth_builds", 0)
+            or shadows < samples[i - 1].get("virtual_shadow_draws", 0)
+        ):
+            raise ValueError("cluster pass counters reset")
+        if i:
+            prev = samples[i - 1]
+            n = s["uploads"] - prev["uploads"]
+            b = s["upload_bytes"] - prev["upload_bytes"]
+            if n < 0 or b < 0 or b % 336 or not n * 336 <= b <= n * 192 * 112:
+                raise ValueError("inconsistent page or byte counters")
+    start = round(trim * 1e6)
+    end = samples[-1]["at_us"] - start
+    ids = [i for i, r in enumerate(samples[:-1]) if start <= r["at_us"] < end]
+    if trim < 0 or len(ids) < 2 or end <= 14_000_000 or start > 2_000_000:
+        raise ValueError("missing part of the camera tour")
+    frames = [render[i] for i in ids]
+    # GPU visibility/LOD readbacks are asynchronous. These counts describe
+    # successive sampled observations, not an exact camera-frame timestamp.
+    seen = [samples[i + 1] for i in ids]
+    streaming = bool(samples[-1]["cache_bytes"])
+    if streaming and not (samples[-1]["uploads"] and samples[-1]["geometry_feedback"]):
+        raise ValueError("no geometry transfers")
+    if not streaming and any(s["uploads"] for s in samples):
+        raise ValueError("unexpected geometry uploads")
+    feedback = [s for s in seen if s["geometry_feedback"]]
+    demand = sum(s.get("demanded_instances", 0) for s in feedback)
+    fallback = sum(s["fallback_instances"] for s in feedback)
+    if demand and fallback > demand:
+        raise ValueError("invalid fallback count")
+    clustered = any(s.get("cluster_nodes", 0) > 0 for s in seen)
+    selected = sum(s.get("selected", 0) for s in seen)
+    mixed = sum(s.get("mixed", 0) for s in seen)
+    missing = sum(s.get("missing_splits", 0) for s in seen)
+    # A tour may mix resident, whole-level and clustered batches. Only
+    # visible clustered instances can contribute to the selected cut.
+    cluster_demand = 0
+    if clustered:
+        for s in seen:
+            visible = s.get("cluster_demand", s["demanded_instances"])
+            cluster_demand += visible
+            if (
+                not 0 <= s["mixed"] <= visible <= s["demanded_instances"]
+                or s["missing_splits"] > s["selected"]
+                or s.get("max_shard_pages", 0) > s["resident_pages"]
+                # Actor bounds are conservative. Every individual cluster
+                # may still be culled. A mixed cut requires at least two
+                # selected nodes per instance and must never be empty.
+                or s["selected"] < 2 * s["mixed"]
+                or (not s["selected"] and "cluster_demand" not in s)
+                or s["selected"] > s["cluster_nodes"]
+            ):
+                raise ValueError("invalid cluster cut counters")
+        if not cluster_demand or not selected:
+            raise ValueError("missing cluster demand")
+    ready = next(
+        (
+            s["at_us"] / 1000
+            for s in samples
+            if (s["resident_levels"] or s.get("selected", 0))
+            and not s["fallback_instances"]
+        ),
+        None,
+    )
+    displayed = sorted({f["presented_us"] for f in frames if "presented_us" in f})
+    complete = all("presented_us" in f for f in frames) and len(displayed) > 1
+    return {
+        "frames": len(ids),
+        "raster": sorted(
+            {(r["raster_width"], r["raster_height"], r["samples"]) for r in frames}
+        ),
+        "surface": sorted({(r["width"], r["height"]) for r in frames}),
+        "submit": intervals([r["at_us"] for r in frames]),
+        "display": intervals(displayed) if complete else None,
+        "gpu_completion": markers(path, frames),
+        "first_draw_ms": render[0]["draw_us"] / 1000,
+        "clustered": clustered,
+        "cluster_nodes": max(s.get("cluster_nodes", 0) for s in samples),
+        "selected_per_frame": selected / len(seen),
+        "empty_cluster_cut_samples": sum(
+            bool(s.get("cluster_demand")) and not s["selected"] for s in seen
+        ),
+        "hidden_per_frame": sum(s.get("hidden_clusters", 0) for s in seen) / len(seen),
+        "depth_builds": samples[-1].get("depth_builds", 0),
+        "virtual_shadow_draws": samples[-1].get("virtual_shadow_draws", 0),
+        "mixed_instance_pct": 100 * mixed / cluster_demand if cluster_demand else None,
+        "unresolved_selected_pct": 100 * missing / selected
+        if clustered and selected
+        else None,
+        "peak_shard_pages": max(s.get("max_shard_pages", 0) for s in samples),
+        "predicted_reads": samples[-1].get("predicted_reads", 0),
+        "predicted_read_hits": samples[-1].get("predicted_read_hits", 0),
+        "predicted_uploads": samples[-1].get("predicted_uploads", 0),
+        "predicted_hits": samples[-1].get("predicted_hits", 0),
+        "fine_pages_read": samples[-1]["reads"],
+        "fine_pages_uploaded": samples[-1]["uploads"],
+        "fine_upload_bytes": samples[-1]["upload_bytes"],
+        "pool_bytes": max(s["cache_bytes"] for s in samples),
+        "evicted": samples[-1]["evicted"],
+        "first_observed_ready_ms": ready,
+        "fallback_sample_pct": 100 * fallback / demand if demand else None,
+        "fallback_observations": sum(s["fallback_instances"] > 0 for s in seen),
+        "peak_pages": max(s["resident_pages"] for s in seen),
+        "peak_levels": max(s["resident_levels"] for s in seen),
+        "sampled_triangles_mean": sum(s["prior_triangles"] for s in seen) / len(seen),
+        "sampled_visible_mean": sum(s["prior_visible"] for s in seen) / len(seen),
+    }
+
+
 def summarize(path: Path, trim: float = 1.0) -> dict[str, object]:
     render = read(path)
     with (path / "city.csv").open() as f:
         samples: list[Row] = [
             {k: int(v) for k, v in row.items()} for row in csv.DictReader(f)
         ]
+    if samples and "prior_triangles" in samples[0]:
+        return geometry(path, render, samples, trim)
     if samples and "origin_x" in samples[0]:
         return grid(path, render, samples, trim)
     if samples and samples[0].get("center"):

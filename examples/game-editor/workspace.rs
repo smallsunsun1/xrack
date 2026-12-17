@@ -260,6 +260,7 @@ impl Editor {
                 || self.levels.pending.contains(&i)
                 || all && self.levels.parked.get(&i).is_some_and(|p| p.doc.dirty())
             {
+                self.validate_plugins(map)?;
                 file.check_revision()?;
                 file.snapshot(map)?;
             }

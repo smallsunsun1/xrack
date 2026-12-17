@@ -53,6 +53,7 @@ impl Strategy {
     fn apply(self, mut plan: Plan) -> Plan {
         if self != Self::Joint {
             plan.ao_first = false;
+            plan.geometry_first = false;
         }
         if self == Self::Original {
             plan.receiver_taps = 0;
@@ -63,7 +64,7 @@ impl Strategy {
 }
 struct Pending {
     ticket: u64,
-    ns: mpsc::Receiver<u64>,
+    ns: mpsc::Receiver<Option<u64>>,
     age: u8,
 }
 
@@ -78,11 +79,12 @@ impl Signature {
     fn add(&mut self, plan: Plan, shape: impl Hash) {
         self.views += 1;
         self.receiver |= plan.receiver_taps != 0;
-        self.reorder |= plan.ao_first;
+        self.reorder |= plan.ao_first || plan.geometry_first;
         (
             shape,
             plan.tasks,
             plan.ao_first,
+            plan.geometry_first,
             plan.receiver_taps,
             plan.single_shadow,
         )
@@ -96,6 +98,8 @@ impl Signature {
 
 pub(crate) struct Controller {
     tune: bool,
+    timestamps: bool,
+    measurement: Option<mpsc::Receiver<Option<u64>>>,
     trace: bool,
     cache: Option<Cache>,
     selector: Selector<u64, Strategy>,
@@ -120,6 +124,7 @@ impl Controller {
         if !active && budget.is_none() {
             return None;
         }
+        let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let cache = if active {
             std::env::var_os("XRACK_XRG_PROFILE_CACHE").and_then(|dir| {
                 Cache::open(
@@ -128,7 +133,15 @@ impl Controller {
                     "frame",
                     true,
                     (
-                        "forward-v2",
+                        "forward-v5",
+                        timestamps,
+                        // Vertex addressing and occlusion are part of the measured work.
+                        (
+                            include_str!("render_world/triangles.wgsl"),
+                            include_str!("render_world/resident.wgsl"),
+                            include_str!("render_world/stream.wgsl"),
+                            include_str!("render_world/depth.wgsl"),
+                        ),
                         std::env::var("XRACK_XRG_PROFILE_TAG").unwrap_or_default(),
                         budget,
                         include_str!("scene.wgsl"),
@@ -142,6 +155,8 @@ impl Controller {
         };
         Some(Box::new(Self {
             tune,
+            timestamps,
+            measurement: None,
             budget,
             cache,
             trace: std::env::var_os("XRACK_XRG_TRACE").is_some(),
@@ -162,7 +177,7 @@ impl Controller {
             return;
         };
         let ns = match job.ns.try_recv() {
-            Ok(v) => Some(v),
+            Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) if job.age < 120 => {
                 job.age += 1;
                 self.pending = Some(job);
@@ -170,6 +185,13 @@ impl Controller {
             }
             _ => None,
         };
+        if self.trace {
+            eprintln!(
+                "xrg-frame-sample ticket={} clock={} ns={ns:?}",
+                job.ticket,
+                if self.timestamps { "gpu" } else { "host" }
+            );
+        }
         if let Some(report) = self.selector.complete(job.ticket, ns) {
             if self.trace {
                 eprintln!("xrg-frame-decision {report:?}");
@@ -188,6 +210,7 @@ impl Controller {
         self.frames = self.frames.wrapping_add(1);
         self.poll();
         self.current = None;
+        self.measurement = None;
         self.choice = Strategy::Joint;
         self.shape = Signature::default();
         // Host-update and renderer-only intervals are not interchangeable.
@@ -196,7 +219,8 @@ impl Controller {
             target.height(),
             target.format(),
             scale.to_bits(),
-            start.is_some(),
+            self.timestamps,
+            !self.timestamps && start.is_some(),
         )
             .hash(&mut self.shape.digest);
         let Some(key) = self.previous else {
@@ -228,9 +252,34 @@ impl Controller {
         }
     }
 
-    pub(super) fn view(&mut self, plan: Plan, shape: impl Hash) -> Plan {
+    pub(crate) fn is_tuning(&self) -> bool {
+        self.tune
+    }
+    pub(crate) fn begin_measurement(&mut self) -> Option<mpsc::SyncSender<Option<u64>>> {
+        if !self.timestamps || self.current.as_ref()?.1.ticket.is_none() {
+            return None;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.measurement = Some(rx);
+        Some(tx)
+    }
+    pub(super) fn view(
+        &mut self,
+        planner: Option<&mut super::render_world::Planner>,
+        plan: Plan,
+        shape: impl Hash,
+    ) -> Plan {
+        use xrg_plans::graph::view::ForwardChoice;
         self.shape.add(plan, shape);
-        self.choice.apply(plan)
+        let Some(planner) = planner.filter(|_| plan.tasks > 0) else {
+            return plan;
+        };
+        let choice = match self.choice {
+            Strategy::Original => ForwardChoice::Original,
+            Strategy::Receiver => ForwardChoice::Receiver,
+            Strategy::Joint => ForwardChoice::Joint,
+        };
+        planner.measured(choice, self.choice.apply(plan))
     }
 
     pub fn end(&mut self, queue: &wgpu::Queue, submitted: bool) {
@@ -249,11 +298,19 @@ impl Controller {
             return;
         }
         if let Some(ticket) = decision.ticket {
+            if self.timestamps {
+                if let Some(ns) = self.measurement.take() {
+                    self.pending = Some(Pending { ticket, ns, age: 0 });
+                } else {
+                    self.selector.defer(expected, decision);
+                }
+                return;
+            }
             let start = self.started;
             let (tx, ns) = mpsc::sync_channel(1);
             queue.on_submitted_work_done(move || {
                 let elapsed = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                let _ = tx.try_send(elapsed);
+                let _ = tx.try_send(Some(elapsed));
             });
             self.pending = Some(Pending { ticket, ns, age: 0 });
         }
@@ -314,6 +371,7 @@ mod tests {
     fn view_order_and_scopes_are_part_of_the_frame() {
         let plan = Plan {
             ao_first: true,
+            geometry_first: false,
             receiver_taps: 16,
             single_shadow: true,
             tasks: 6,

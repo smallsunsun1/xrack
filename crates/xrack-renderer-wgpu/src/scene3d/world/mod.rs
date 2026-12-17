@@ -1,6 +1,7 @@
 //! Hardware-only opaque world batches for SceneView3D. The host submits
 //! transforms, packed animation samples, light bounds and requested file
 //! bytes. Visibility, skinning, page selection and radiance stay on the GPU.
+pub use super::render_world::triangles::TrianglePath;
 use crate::{
     SceneExtensionPreColor, SceneExtensionPrepare, SceneExtensionRegistration, SceneExtensionStage,
     SceneRenderExtension,
@@ -11,8 +12,14 @@ pub(crate) mod budget;
 pub use animation::{Skin, Tracks};
 pub use budget::{DeviceUsage, TextureLimits, TextureUsage};
 mod damage;
+mod paging;
+pub use paging::{
+    Cluster, ClusterOcclusion, GeometryBudget, GeometryDetail, GeometryRequest, GeometryStream,
+    PAGE_VERTICES,
+};
 mod gpu;
 pub(crate) use gpu::lighting::{Participant, finish_lighting};
+pub(crate) use gpu::meshlet::{DepthBatch, ViewDepth, finish_depth};
 pub use gpu::pick::{WorldHit, WorldPick};
 pub use gpu::resolve;
 pub(crate) use gpu::shadow::ShadowBatch;
@@ -30,6 +37,8 @@ mod tiles;
 use gpu::Resources;
 #[cfg(not(target_family = "wasm"))]
 pub use tiles::TileDirectory;
+/// Fixed storage stride of a world Vertex in GPU buffers.
+pub const VERTEX_BYTES: u64 = 112;
 pub type Float3 = [f32; 3];
 pub type Quaternion = [f32; 4];
 #[derive(Clone, Copy, Debug)]
@@ -189,6 +198,29 @@ impl Frame {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Statistics {
+    pub geometry_feedback: u64,
+    pub geometry_requested: u64,
+    pub geometry_page_uploads: u64,
+    pub geometry_upload_bytes: u64,
+    pub geometry_evictions: u64,
+    pub geometry_failures: u64,
+    pub geometry_fallback_instances: u32,
+    pub geometry_visible_instances: u32,
+    pub cluster_nodes: u32,
+    pub cluster_selected: u32,
+    pub cluster_mixed_instances: u32,
+    pub cluster_missing_splits: u32,
+    /// Speculative pages uploaded into otherwise idle slots.
+    pub predicted_uploads: u64,
+    /// Speculative pages still resident when first requested by the real view.
+    pub predicted_hits: u64,
+    pub predicted_reads: u64,
+    pub predicted_read_hits: u64,
+    pub geometry_resident_pages: u32,
+    pub geometry_resident_levels: u32,
+    pub geometry_pool_bytes: u64,
+    pub geometry_loading: bool,
+    pub geometry_error: Option<String>,
     pub device: String,
     pub draws: u64,
     pub uploads: u64,
@@ -229,10 +261,16 @@ pub struct Statistics {
     pub rejected_frustum: u32,
     pub rejected_hiz: u32,
     pub submitted_triangles: u32,
+    /// Triangles routed through the ordered GPU index path. Micro samples
+    /// are a subset and are shaded by the ordinary opaque pass.
+    pub ordered_triangles: u32,
+    pub micro_samples: u32,
     pub visible_meshlets: u32,
     pub meshlet_vertex_slots: u32,
     pub meshlet_unbinned_slots: u32,
+    /// Physical reductions. A shared pyramid is charged to the first batch.
     pub depth_builds: u64,
+    pub viewport_depth_tests: u64,
     pub occupied_voxels: u32,
     pub view_triangles: u64,
     pub view_geometry_uploads: u64,
@@ -247,6 +285,10 @@ pub struct Statistics {
     pub shadow_grid_updates: u64,
     pub shared_light_frames: u64,
     pub native_shadow_casters: u32,
+    /// Completed recording of fine shadow views, sampled at the next prepare.
+    pub virtual_shadow_draws: u64,
+    /// Fine page selections informed by actual GPU receiver coverage.
+    pub receiver_shadow_pages: u64,
     pub partial_voxel_updates: u64,
     pub cleared_voxel_cells: u64,
     pub cleared_voxel_tiles: u64,
@@ -410,7 +452,7 @@ impl WorldReservation {
         let vt = &b.texture;
         let pages = u64::from((vt.side * vt.side * 4 - 1) / 3);
         let grids = b.volume.size.map(u64::from).iter().product::<u64>();
-        let geometry = cat.vertices as u64 * 112
+        let geometry = cat.vertices as u64 * VERTEX_BYTES
             + b.skin.payload_bytes()
             + (cat.palette.layers.len() + 1) as u64 * 64
             + cat.palette.surfaces.len() as u64 * 48
@@ -435,7 +477,23 @@ impl WorldReservation {
         let particles =
             u64::from(cat.count()) * 128 + if cat.count() > 0 { forces::BYTES } else { 0 };
         let layers = u64::from(cat.scene.light_levels);
+        let pool = cat.stream.as_ref().map_or(0, |s| {
+            let tables = s
+                .tree
+                .as_ref()
+                .map_or(2 * (cat.ranges.len() as u64 + 1) * 4, |tree| {
+                    // Node metadata, physical offsets, feedback and its readback.
+                    let n = tree.nodes.len() as u64;
+                    48 * n + 4 * n + 8 * (n + 5) + 16
+                });
+            let ordered = s
+                .color_blocks(b.capacity)
+                .filter(|_| vt.side == 1)
+                .map_or(0, |n| super::render_world::triangles::bytes(n.into(), true));
+            s.vertex_capacity() as u64 * VERTEX_BYTES + tables + ordered
+        });
         let buffers = geometry
+            + pool
             + if cat.indexed && !cat.scene.meshlets {
                 cat.vertices as u64 * 4
             } else {
@@ -455,7 +513,11 @@ impl WorldReservation {
             + pages * 4 * (1 + u64::from(vt.feedback_lanes()))
             + u64::from(vt.slots) * 4
             + if cat.native_shadows {
-                cat.ranges.len() as u64 * (cap * 4 + 32)
+                if cat.virtual_shadows {
+                    cap * u64::from(cat.max_triangles.div_ceil(64)) * 12 + 32
+                } else {
+                    cat.ranges.len() as u64 * (cap * 4 + 32)
+                }
             } else {
                 0
             }
@@ -464,7 +526,11 @@ impl WorldReservation {
             + 24 * 1024
             + if cat.scene.voxelize { 70 * 1024 } else { 0 };
         WorldReservation {
-            source_bytes: geometry + vt.root.len() as u64 + cap * 128 + particles,
+            source_bytes: geometry
+                + vt.root.len() as u64
+                + cap * 128
+                + particles
+                + cat.stream.as_ref().map_or(0, |s| s.cpu_bytes() as u64),
             buffer_bytes: buffers,
             atlas_bytes: vt.root.len() as u64 * u64::from(vt.slots),
         }
@@ -582,6 +648,30 @@ impl GpuWorld {
         }
         Ok(())
     }
+    /// Add sparse higher-resolution directional shadow pages near the
+    /// lighting focus. The base map remains valid without resident details.
+    /// Call before allocation, on a cluster stream with native casters.
+    pub fn set_virtual_shadows(&self, enabled: bool) -> Result<(), String> {
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "recursive shadow configuration")?;
+        if state.gpu.is_some()
+            || enabled
+                && (!state.catalog.native_shadows
+                    || !state
+                        .catalog
+                        .stream
+                        .as_ref()
+                        .is_some_and(|s| s.tree.is_some()))
+        {
+            return Err(
+                "configure virtual shadows on native clustered casters before allocation".into(),
+            );
+        }
+        state.catalog.virtual_shadows = enabled;
+        Ok(())
+    }
     /// Select an authored shadow proxy without changing picking, shading or
     /// voxelization. Mesh chains shorter than the requested level clamp.
     pub fn set_shadow_lod(&self, level: u8) -> Result<(), String> {
@@ -596,6 +686,9 @@ impl GpuWorld {
             .any(|&i| i + u32::from(level) < s.catalog.ranges[i as usize][3])
         {
             return Err("unknown shadow level".into());
+        }
+        if s.catalog.stream.is_some() && s.catalog.shadow_lod != level {
+            return Err("streaming uses pinned shadow meshes".into());
         }
         if s.catalog.shadow_lod != level {
             s.catalog.shadow_lod = level;
@@ -616,7 +709,7 @@ impl GpuWorld {
         if s.catalog.voxel_lod == level {
             return Ok(());
         }
-        if s.gpu.is_some() || !s.catalog.scene.voxelize {
+        if s.catalog.stream.is_some() || s.gpu.is_some() || !s.catalog.scene.voxelize {
             return Err("configure voxel geometry before allocation on a voxel world".into());
         }
         let cat = &mut s.catalog;
@@ -775,6 +868,9 @@ impl GpuWorld {
             .map_err(|_| "recursive indexing edit")?;
         if state.gpu.is_some() {
             return Err("configure indices before GPU allocation".into());
+        }
+        if enabled && state.catalog.stream.is_some() {
+            return Err("streamed geometry is triangle addressed".into());
         }
         state.catalog.indexed = enabled;
         Ok(())
@@ -1139,6 +1235,19 @@ impl GpuWorld {
         state.stats.atlas_bytes = 0;
         state.stats.index_bytes = 0;
         state.stats.indexed_vertices = 0;
+        state.stats.geometry_loading = false;
+        state.stats.geometry_resident_pages = 0;
+        state.stats.geometry_resident_levels = 0;
+        state.stats.geometry_pool_bytes = 0;
+        state.stats.geometry_fallback_instances = 0;
+        state.stats.geometry_visible_instances = 0;
+        state.stats.geometry_error = None;
+        state.stats.virtual_shadow_draws = 0;
+        state.stats.receiver_shadow_pages = 0;
+        state.stats.cluster_nodes = 0;
+        state.stats.cluster_selected = 0;
+        state.stats.cluster_mixed_instances = 0;
+        state.stats.cluster_missing_splits = 0;
         drop(state);
         self.registration.invalidate();
     }
@@ -1151,6 +1260,7 @@ impl GpuWorld {
             gpu.reset_pages = true;
         }
         state.stats.last_error = None;
+        state.stats.geometry_error = None;
         drop(state);
         self.registration.invalidate();
     }
@@ -1206,6 +1316,13 @@ impl SceneRenderExtension for Extension {
                 stats.device = ctx.device.adapter_info().name;
             }
             *ctx.world_alpha = catalog.opacity < 1.;
+            if catalog.cluster_occlusion == ClusterOcclusion::Viewport
+                && ctx.single_sample
+                && ctx.frame.size != [1, 1]
+                && !ctx.world_depth.iter().any(|m| Rc::ptr_eq(&m.0, &self.0))
+            {
+                ctx.world_depth.push(DepthBatch(self.0.clone()));
+            }
             if catalog.light_group.is_some() {
                 ctx.world_lighting
                     .push(Participant(self.1.clone(), self.0.clone()));

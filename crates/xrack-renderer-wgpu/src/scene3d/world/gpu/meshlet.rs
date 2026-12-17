@@ -2,6 +2,46 @@
 //! participates in choosing the geometry sent to the color pass.
 use super::*;
 
+#[derive(Default)]
+pub(super) struct History {
+    active: bool,
+    next: u64,
+}
+impl History {
+    // Only the decision to spend work is historical. Every rejection
+    // uses the current resident cut, camera, and freshly written depth.
+    pub fn sample(&mut self, hidden: u32, visible: u32) {
+        let total = hidden + visible;
+        let factor = if self.active { 8 } else { 4 };
+        self.active = total >= 32 && hidden * factor >= total;
+    }
+    pub fn schedule(&mut self, draws: u64, lease: &budget::Lease) -> bool {
+        if self.active {
+            return true;
+        }
+        if draws < self.next || !lease.admit_depth_probe() {
+            return false;
+        }
+        self.next = draws.saturating_add(96);
+        true
+    }
+}
+#[cfg(test)]
+#[test]
+fn adaptive_occlusion_hysteresis_is_relative_to_the_drawn_cut() {
+    let mut state = History::default();
+    state.sample(16, 0);
+    assert!(!state.active);
+    state.sample(24, 76);
+    assert!(!state.active);
+    state.sample(25, 75);
+    assert!(state.active);
+    state.sample(13, 87);
+    assert!(state.active);
+    state.sample(12, 88);
+    assert!(!state.active);
+}
+
 pub(super) struct Inputs<'a> {
     pub uniforms: &'a Buffer,
     pub actors: &'a Buffer,
@@ -23,12 +63,20 @@ struct Pyramid {
     size: [u32; 2],
     reverse: bool,
     data: Buffer,
+    scratch: Option<Rc<budget::DepthScratch>>,
     levels: Vec<Level>,
     test: wgpu::BindGroup,
     select: wgpu::BindGroup,
+    cut: Option<wgpu::BindGroup>,
 }
 impl Pyramid {
-    fn new(d: &Device, size: [u32; 2], reverse: bool, pass: &Meshlets) -> Result<Self> {
+    fn new(
+        d: &Device,
+        size: [u32; 2],
+        reverse: bool,
+        pass: &Meshlets,
+        lease: &budget::Lease,
+    ) -> Result<Self> {
         let mut input = size;
         let mut read = 0u32;
         let mut write = 0u32;
@@ -60,7 +108,15 @@ impl Pyramid {
         {
             return Err("depth pyramid exceeds hardware storage limit".into());
         }
-        let data = storage(d, "Depth interval pyramid", bytes, Use::empty());
+        let scratch = if pass.cut.is_some() && size != [1, 1] {
+            Some(lease.cluster_depth(d, bytes)?)
+        } else {
+            None
+        };
+        let data = scratch.as_ref().map_or_else(
+            || storage(d, "Depth interval pyramid", bytes, Use::empty()),
+            |v| v.buffer.clone(),
+        );
         for level in levels.iter_mut().skip(1) {
             level.group = Some(bind(
                 d,
@@ -78,15 +134,161 @@ impl Pyramid {
             .collect::<Vec<_>>();
         requested.push((7, &data));
         let select = bind(d, &pass.select.get_bind_group_layout(0), &requested);
+        let cut = pass.cut.as_ref().map(|pipeline| {
+            resources.retain(|(k, _)| *k != 5);
+            resources.push((10, &pass.order));
+            bind(d, &pipeline.get_bind_group_layout(0), &resources)
+        });
         Ok(Self {
+            cut,
             select,
             size,
             reverse,
             data,
+            scratch,
             levels,
             test,
         })
     }
+}
+
+pub(crate) struct ViewDepth {
+    pub view: wgpu::TextureView,
+    pub intervals: Buffer,
+    pub dirty: bool,
+    pub size: [u32; 2],
+    pub reverse: bool,
+}
+pub(crate) struct DepthBatch(pub(in crate::scene3d::world) Rc<RefCell<State>>);
+pub(super) struct DepthDraw {
+    pipeline: wgpu::RenderPipeline,
+    raster: wgpu::BindGroup,
+    args: Buffer,
+}
+
+// The viewport owns this barrier. An ordinary local reduction may have
+// overwritten scratch while preparing other extensions. Rebuild it from
+// all participating batches before any of their occlusion kernels run.
+pub(crate) fn finish_depth(
+    d: &Device,
+    enc: &mut wgpu::CommandEncoder,
+    targets: &mut crate::transient_textures::TransientTextures,
+    members: Vec<DepthBatch>,
+    redraw: &std::cell::Cell<bool>,
+) -> Option<ViewDepth> {
+    let mut states = members.iter().map(|m| m.0.borrow_mut()).collect::<Vec<_>>();
+    let n = states.len();
+    let dirty = states.iter().any(|s| {
+        s.gpu
+            .as_ref()
+            .is_some_and(|r| r.depth_dirty || r.depth_members != n)
+    });
+    let result = combined_depth(d, enc, targets, &mut states);
+    for mut s in states {
+        let State {
+            gpu: Some(resources),
+            frame,
+            picks,
+            stats,
+            ..
+        } = &mut *s
+        else {
+            continue;
+        };
+        let count = frame.actors.len() as u32;
+        let Some(mesh) = &resources.meshlets else {
+            continue;
+        };
+        let outcome = result
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|_| mesh.occlude_cut(enc, count));
+        match outcome {
+            Ok(()) => stats.viewport_depth_tests += 1,
+            Err(error) => stats.last_error = Some(error),
+        }
+        if resources.use_ordered
+            && let Some((pipelines, packet)) = &resources.ordered
+        {
+            pipelines.record(
+                d,
+                enc,
+                packet,
+                count * mesh.stride,
+                &[
+                    (0, &resources.uniforms),
+                    (1, &resources.actors),
+                    (2, &resources.mesh),
+                    (3, &resources.poses),
+                    (14, &resources.pose_map),
+                    (4, &mesh.clusters),
+                ],
+            );
+            enc.copy_buffer_to_buffer(&packet.args, 20, &mesh.args, 40, 8);
+        }
+        let readback = resources.plan.is_some_and(|p| p.feedback);
+        let t = &mut resources.transfer;
+        if readback {
+            // The staging buffer maps only after command submission.
+            enc.copy_buffer_to_buffer(&mesh.args, 0, &t.staging, t.list.size() + 16, 48);
+        } else if dirty {
+            t.needed = true;
+            redraw.set(true);
+        }
+        resources.depth_members = n;
+        resources.pick(enc, count, picks);
+    }
+    result.ok().map(|depth| ViewDepth { dirty, ..depth })
+}
+fn combined_depth(
+    d: &Device,
+    enc: &mut wgpu::CommandEncoder,
+    targets: &mut crate::transient_textures::TransientTextures,
+    states: &mut [std::cell::RefMut<'_, State>],
+) -> Result<ViewDepth> {
+    let Some((first, peers)) = states.split_first_mut() else {
+        return Err("empty occlusion group".into());
+    };
+    let State {
+        gpu: Some(resources),
+        stats,
+        ..
+    } = &mut **first
+    else {
+        return Err("missing depth source".into());
+    };
+    let mesh = resources.meshlets.as_mut().ok_or("missing depth prepass")?;
+    let p = mesh.pyramid.as_ref().ok_or("missing viewport pyramid")?;
+    let mut draws = Vec::with_capacity(peers.len());
+    for peer in peers.iter() {
+        let next = peer
+            .gpu
+            .as_ref()
+            .and_then(|r| r.meshlets.as_ref())
+            .ok_or("missing depth peer")?;
+        let q = next.pyramid.as_ref().ok_or("missing depth target")?;
+        if p.size != q.size || p.reverse != q.reverse || p.data != q.data || next.cut.is_none() {
+            return Err("incompatible viewport depth resources".into());
+        }
+        let k = usize::from(p.reverse);
+        draws.push(DepthDraw {
+            pipeline: next.depth[k].clone(),
+            raster: next.raster[k].clone(),
+            args: next.args.clone(),
+        });
+    }
+    let (intervals, size, reverse) = (p.data.clone(), p.size, p.reverse);
+    mesh.depth(d, enc, targets, &resources.indirect, &draws)?;
+    let surface = mesh.view.as_ref().ok_or("missing receiver depth")?.clone();
+    mesh.reduce(d, enc)?;
+    stats.depth_builds += 1;
+    Ok(ViewDepth {
+        view: surface,
+        intervals,
+        size,
+        reverse,
+        dirty: false,
+    })
 }
 
 pub(super) struct Meshlets {
@@ -101,6 +303,7 @@ pub(super) struct Meshlets {
     reduce: wgpu::ComputePipeline,
     test: wgpu::ComputePipeline,
     select: wgpu::ComputePipeline,
+    cut: Option<wgpu::ComputePipeline>,
     selection: Vec<(u32, Buffer)>,
     grid: Buffer,
     pack: Compute,
@@ -198,16 +401,24 @@ impl Meshlets {
             concat!(
                 include_str!("../geometry.wgsl"),
                 "\n",
-                include_str!("../meshlet.wgsl")
+                include_str!("../meshlet.wgsl"),
+                "\n",
+                include_str!("../../render_world/depth.wgsl")
             ),
         );
+        let clustered =
+            !occluders.is_empty() && catalog.stream.as_ref().is_some_and(|s| s.tree.is_some());
         let depth = [false, true].map(|reverse| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Occluder depth"),
                 layout: None,
                 vertex: wgpu::VertexState {
                     module: &src,
-                    entry_point: Some("depth_vertex"),
+                    entry_point: Some(if clustered {
+                        "cut_depth"
+                    } else {
+                        "depth_vertex"
+                    }),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
@@ -230,18 +441,19 @@ impl Meshlets {
             })
         });
         let raster = std::array::from_fn(|k| {
-            bind(
-                device,
-                &depth[k].get_bind_group_layout(0),
-                &[
-                    (0, i.uniforms),
-                    (1, i.actors),
-                    (2, i.mesh),
-                    (3, i.poses),
-                    (14, i.pose_map),
-                    (4, i.visible),
-                ],
-            )
+            let mut inputs = vec![
+                (0, i.uniforms),
+                (1, i.actors),
+                (2, i.mesh),
+                (3, i.poses),
+                (14, i.pose_map),
+            ];
+            if clustered {
+                inputs.extend([(12, &clusters), (13, &order)]);
+            } else {
+                inputs.push((4, i.visible));
+            }
+            bind(device, &depth[k].get_bind_group_layout(0), &inputs)
         });
         let hz = shader(device, "Hi-Z reduction", include_str!("../hiz.wgsl"));
         let make = |module: &wgpu::ShaderModule, name: &str| {
@@ -309,6 +521,7 @@ impl Meshlets {
         Ok(Self {
             select,
             selection,
+            cut: clustered.then(|| make(&src, "occlude_cut")),
             grid,
             stride,
             clusters,
@@ -344,17 +557,23 @@ impl Meshlets {
             let mut bytes = 0u64;
             loop {
                 dims = dims.map(|n| n.div_ceil(2));
-                bytes += u64::from(dims[0]) * u64::from(dims[1]) * 8 + 32;
+                if self.cut.is_none() || size == [1, 1] {
+                    bytes += u64::from(dims[0]) * u64::from(dims[1]) * 8;
+                }
+                bytes += 32;
                 if dims == [1, 1] {
                     break;
                 }
             }
-            let old = self
-                .pyramid
-                .as_ref()
-                .map_or(0, |p| p.data.size() + 32 * p.levels.len() as u64);
+            let old = self.pyramid.as_ref().map_or(0, |p| {
+                (if p.scratch.is_none() {
+                    p.data.size()
+                } else {
+                    0
+                }) + 32 * p.levels.len() as u64
+            });
             lease.charge(budget::Storage::Depth, bytes)?;
-            match Pyramid::new(d, size, reverse, self) {
+            match Pyramid::new(d, size, reverse, self, lease) {
                 Ok(p) => self.pyramid = Some(p),
                 Err(e) => {
                     lease.charge(budget::Storage::Depth, old)?;
@@ -370,6 +589,7 @@ impl Meshlets {
         enc: &mut wgpu::CommandEncoder,
         targets: &mut crate::transient_textures::TransientTextures,
         indirect: &Buffer,
+        peers: &[DepthDraw],
     ) -> Result<()> {
         let p = self.pyramid.as_ref().ok_or("depth pyramid unavailable")?;
         let (texture, _) = targets.acquire_render_view(d, p.size, DEPTH);
@@ -394,8 +614,17 @@ impl Meshlets {
         let mut raw = pass.untracked();
         raw.set_pipeline(&self.depth[k]);
         raw.set_bind_group(0, &self.raster[k], &[]);
-        for &offset in &self.occluders {
-            raw.draw_indirect(indirect, offset);
+        if self.cut.is_some() {
+            raw.draw_indirect(&self.args, 0);
+            for peer in peers {
+                raw.set_pipeline(&peer.pipeline);
+                raw.set_bind_group(0, &peer.raster, &[]);
+                raw.draw_indirect(&peer.args, 0);
+            }
+        } else {
+            for &offset in &self.occluders {
+                raw.draw_indirect(indirect, offset);
+            }
         }
         drop(raw);
         self.view = Some(view);
@@ -436,6 +665,32 @@ impl Meshlets {
             );
         }
         Ok(())
+    }
+    pub(super) fn occlude_cut(&self, enc: &mut wgpu::CommandEncoder, count: u32) -> Result<()> {
+        let (Some(kernel), Some(group)) = (
+            &self.cut,
+            self.pyramid.as_ref().and_then(|p| p.cut.as_ref()),
+        ) else {
+            return Err("missing cluster Hi-Z resources".into());
+        };
+        if count != 0 {
+            dispatch(
+                enc,
+                kernel,
+                group,
+                "Occlude resident cut",
+                [(count * self.stride).div_ceil(64), 1],
+            );
+        }
+        // Recompute the longest surviving piece and draw counters, keeping
+        // the selection and rejection statistics from the two prior passes.
+        enc.clear_buffer(&self.args, 0, Some(16));
+        enc.clear_buffer(&self.args, 36, Some(4));
+        self.pack_selected(enc);
+        Ok(())
+    }
+    pub(super) fn pack_selected(&self, enc: &mut wgpu::CommandEncoder) {
+        self.pack.dispatch(enc, 0, [1; 3]);
     }
     pub fn cull(&self, enc: &mut wgpu::CommandEncoder, count: u32) -> Result<()> {
         let p = self.pyramid.as_ref().ok_or("missing meshlet pyramid")?;

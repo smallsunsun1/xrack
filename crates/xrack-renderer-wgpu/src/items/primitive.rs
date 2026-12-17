@@ -928,6 +928,10 @@ impl Renderer {
                     &recording.commands,
                 )
             });
+            let _gpu_scope = _gpu_scope.or_else(|| {
+                self.viewport_gpu_timing
+                    .tune_view(&self.device, effect_owner.path, effect_owner.id)
+            });
             let encoder = native_encoder(&mut self.custom_encoder, &self.device);
             self.scene3d.draw_inline(
                 node,
@@ -1036,6 +1040,10 @@ impl Renderer {
                 &recording.samples,
                 &recording.commands,
             )
+        });
+        let _gpu_scope = _gpu_scope.or_else(|| {
+            self.viewport_gpu_timing
+                .tune_view(&self.device, effect_owner.path, effect_owner.id)
         });
         let history = crate::scene3d::has_effect_history(node);
         let feedback = history || crate::scene3d::has_effect_clock(node);

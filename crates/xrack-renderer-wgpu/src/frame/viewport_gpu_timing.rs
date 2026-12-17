@@ -15,12 +15,52 @@ const QUERY_COUNT: u32 = 2 * MAX_PASSES as u32;
 
 #[derive(Default)]
 pub(crate) struct ViewportGpuTimer {
+    feedback: Option<Feedback>,
     slots: [Option<Slot>; 3],
     recording: Option<Recording>,
     frame: Option<u64>,
     epoch: u64,
 }
 
+struct Feedback {
+    tx: mpsc::SyncSender<Option<u64>>,
+    single_view: bool,
+}
+/// Span of actual viewport work. Raster and compute can overlap, and the
+/// last recorded pass need not be the last one to retire.
+fn gpu_span(bytes: &[u8], period: f32) -> Option<u64> {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(16) || !period.is_finite() || period <= 0. {
+        return None;
+    }
+    let mut first = u64::MAX;
+    let mut last = 0;
+    for pair in bytes.as_chunks::<16>().0 {
+        let start = u64::from_ne_bytes(pair[..8].try_into().ok()?);
+        let end = u64::from_ne_bytes(pair[8..].try_into().ok()?);
+        if start == 0 || end < start {
+            return None;
+        }
+        first = first.min(start);
+        last = last.max(end);
+    }
+    let duration = ((last - first) as f64 * f64::from(period)).round() as u64;
+    (1..=1_000_000_000).contains(&duration).then_some(duration)
+}
+#[cfg(test)]
+#[test]
+fn frame_span_handles_overlap_and_bad_samples() {
+    let ticks = |values: &[u64]| {
+        values
+            .iter()
+            .flat_map(|x| x.to_ne_bytes())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(gpu_span(&ticks(&[10, 80, 20, 50]), 2.), Some(140));
+    assert_eq!(gpu_span(&ticks(&[10, 20, 40, 60]), 1.), Some(50));
+    assert_eq!(gpu_span(&ticks(&[40, 30]), 1.), None);
+    assert_eq!(gpu_span(&ticks(&[10, 20, 0, 80]), 1.), None);
+    assert_eq!(gpu_span(&ticks(&[10, 20, 30]), 1.), None);
+}
 struct Slot {
     queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,
@@ -35,6 +75,8 @@ struct Recording {
 }
 
 struct Pending {
+    feedback: Option<Feedback>,
+    private: bool,
     frame: u64,
     epoch: u64,
     passes: Passes,
@@ -57,7 +99,7 @@ struct Viewport {
 }
 
 struct ActiveViewport {
-    commands: ViewportCommands,
+    commands: Option<ViewportCommands>,
     timing: Option<ActiveTiming>,
 }
 
@@ -111,9 +153,25 @@ impl Slot {
 impl ViewportGpuTimer {
     pub fn start_frame(&mut self, frame: Option<u64>) {
         self.recording = None;
+        self.feedback = None;
         self.frame = frame;
     }
 
+    pub(crate) fn measure_geometry(&mut self, tx: mpsc::SyncSender<Option<u64>>) {
+        if self.feedback.is_none() {
+            self.feedback = Some(Feedback {
+                tx,
+                single_view: true,
+            });
+        }
+    }
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub(crate) fn measure(&mut self, tx: mpsc::SyncSender<Option<u64>>) {
+        self.feedback = Some(Feedback {
+            tx,
+            single_view: false,
+        });
+    }
     pub fn invalidate(&mut self) {
         self.start_frame(None);
         self.epoch = self.epoch.wrapping_add(1);
@@ -130,10 +188,28 @@ impl ViewportGpuTimer {
         let timing = self.timed_view(device, path, id, samples);
         ViewportScope(ACTIVE.with(|active| {
             active.replace(Some(ActiveViewport {
-                commands: commands.clone(),
+                commands: Some(commands.clone()),
                 timing,
             }))
         }))
+    }
+
+    // A tuner may need timestamps when no user-facing inspector is open.
+    // Do not start command tracking or suppress the render-bundle fast path.
+    pub(crate) fn tune_view(
+        &mut self,
+        d: &wgpu::Device,
+        path: &[usize],
+        id: Option<&str>,
+    ) -> Option<ViewportScope> {
+        self.feedback.as_ref()?;
+        let timing = self.timed_view(d, path, id, &[])?;
+        Some(ViewportScope(ACTIVE.with(|active| {
+            active.replace(Some(ActiveViewport {
+                commands: None,
+                timing: Some(timing),
+            }))
+        })))
     }
 
     fn timed_view(
@@ -143,7 +219,9 @@ impl ViewportGpuTimer {
         id: Option<&str>,
         samples: &[RenderSampleTarget],
     ) -> Option<ActiveTiming> {
-        let frame = self.frame?;
+        let frame = self.frame;
+        let frame = frame.or_else(|| self.feedback.as_ref().map(|_| 0));
+        let frame = frame?;
         if self.recording.is_none() {
             let index = self
                 .slots
@@ -176,6 +254,7 @@ impl ViewportGpuTimer {
     }
 
     pub fn finish(&mut self, device: &wgpu::Device, encoder: &mut Option<wgpu::CommandEncoder>) {
+        let feedback = self.feedback.take();
         let Some(recording) = self.recording.take() else {
             return;
         };
@@ -207,6 +286,8 @@ impl ViewportGpuTimer {
             },
         );
         slot.pending = Some(Pending {
+            feedback,
+            private: self.frame.is_none(),
             frame: recording.frame,
             epoch: self.epoch,
             passes,
@@ -266,6 +347,16 @@ impl ViewportGpuTimer {
             if pending.epoch == self.epoch {
                 let bytes = pending.passes.entries.len() as u64 * 2 * u64::from(wgpu::QUERY_SIZE);
                 if let Ok(mapped) = slot.readback.slice(0..bytes).get_mapped_range() {
+                    if let Some(Feedback { tx, single_view }) = pending.feedback {
+                        let ns = if pending.passes.truncated
+                            || single_view && pending.passes.viewports.len() != 1
+                        {
+                            None
+                        } else {
+                            gpu_span(&mapped, queue.get_timestamp_period())
+                        };
+                        let _ = tx.try_send(ns);
+                    }
                     let (frame, published) = sum_passes(
                         pending.frame,
                         pending.passes,
@@ -273,9 +364,10 @@ impl ViewportGpuTimer {
                         queue.get_timestamp_period(),
                     );
                     sampled |= published;
-                    if latest
-                        .as_ref()
-                        .is_none_or(|latest| latest.frame < frame.frame)
+                    if !pending.private
+                        && latest
+                            .as_ref()
+                            .is_none_or(|latest| latest.frame < frame.frame)
                     {
                         latest = Some(frame);
                     }
@@ -357,8 +449,8 @@ fn sum_passes(frame: u64, passes: Passes, bytes: &[u8], period: f32) -> (Viewpor
 
 pub(crate) fn mark_untracked_commands() {
     ACTIVE.with(|active| {
-        if let Some(active) = active.borrow().as_ref() {
-            active.commands.mark_incomplete();
+        if let Some(commands) = active.borrow().as_ref().and_then(|a| a.commands.as_ref()) {
+            commands.mark_incomplete();
         }
     });
 }
@@ -373,7 +465,10 @@ fn observe_pass(
         let Some(active) = active.as_ref() else {
             return (None, None);
         };
-        let counts = active.commands.begin_pass(kind, label);
+        let counts = active
+            .commands
+            .as_ref()
+            .map(|commands| commands.begin_pass(kind, label));
         let query = active
             .timing
             .as_ref()
@@ -390,7 +485,7 @@ fn observe_pass(
                     .push((timing.view, label.unwrap_or("3D pass").to_owned()));
                 Some((passes.queries.clone(), begin))
             });
-        (Some(counts), query)
+        (counts, query)
     })
 }
 

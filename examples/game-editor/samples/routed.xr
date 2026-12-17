@@ -1,0 +1,16 @@
+export component ActorLogic inherits Object {
+    callback via-skill-target-turn-by(degrees: int) -> int;
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    public function tick(frame: int, hp: int) {
+        let angle = root.via-skill-target-turn-by(1);
+        root.pose.emit(angle, 100);
+    }
+
+    signal via-skill-target-ready(id: int);
+    on root.via-skill-target-ready(id) => {
+        root.tilt.emit(id, 0);
+    }
+}

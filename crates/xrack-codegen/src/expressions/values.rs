@@ -242,6 +242,28 @@ impl<'a> Generator<'a> {
             return Ok(quote!((#record).__xr_discriminant()));
         }
         let field = ident(value);
+        if let Some((item, index)) = context.projected_row
+            && let source = self.operand(op, 0)?
+            && source.kind() == OperationKind::Param
+            && source.attr("value")? == item
+            && matches!(
+                value_type(op)?,
+                Type::Int | Type::Float | Type::Bool | Type::String | Type::Color | Type::Length
+            )
+        {
+            let row = format_ident!("__xr_projection_{index}");
+            let read = if value_type(op)? == Type::String {
+                quote!(v.#field.clone())
+            } else {
+                quote!(v.#field)
+            };
+            let compare = match value_type(op)? {
+                Type::Float => quote!(a.#field.to_bits()!=b.#field.to_bits()),
+                Type::Length => quote!(a.#field.0.to_bits()!=b.#field.0.to_bits()),
+                _ => quote!(a.#field!=b.#field),
+            };
+            return Ok(quote!(#row.project_field(#value, |v|#read,|a,b,_|#compare)));
+        }
         Ok(quote!((#record).#field))
     }
 }

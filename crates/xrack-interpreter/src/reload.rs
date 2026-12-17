@@ -223,6 +223,11 @@ impl ReloadableInstance {
         Ok(())
     }
 
+    /// Target the current root even after the component was replaced.
+    pub fn emit_signal(&self, name: &str, arguments: &[xrack_runtime::Value]) -> Result<()> {
+        self.current().emit_signal(name, arguments)
+    }
+
     /// The connection follows successful compatible reloads.
     pub fn signal(
         &self,

@@ -59,7 +59,9 @@ impl LocalSubtree {
 
     fn matches(self, saved: &Node, current: &Node) -> bool {
         match self {
-            Self::SharedRow => saved.shares_storage_with(current),
+            // The row key, metadata and descendant measurements remain in
+            // the comparison. Only the placement of the root may differ.
+            Self::SharedRow => saved.same_local_layout_inputs(current),
             Self::AnimatedGroup | Self::Container => saved.same_local_layout_inputs(current),
         }
     }

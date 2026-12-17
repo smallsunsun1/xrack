@@ -97,7 +97,7 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
             if callback.attribute("xr.private") == Some("true") {
                 continue;
             }
-            methods.extend(callback_methods(callback)?);
+            methods.extend(callback_methods(component, callback)?);
         }
         output.extend(quote! {
             pub struct #rust_name(::xrack_preview::LiveComponent<Self>);
@@ -347,7 +347,10 @@ fn property_methods(property: OperationRef<'_>, writable: bool) -> Result<TokenS
     Ok(methods)
 }
 
-fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
+fn callback_methods(
+    component: OperationRef<'_>,
+    callback: OperationRef<'_>,
+) -> Result<TokenStream, String> {
     let name = callback.attr("name")?;
     let parameters = callback.parameters()?;
     let types: Vec<_> = parameters
@@ -373,8 +376,14 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
             }
         })
         .collect();
+    let packed_args = parameters
+        .iter()
+        .zip(&args)
+        .zip(&variants)
+        .map(|((parameter, arg), variant)| pack_value(&parameter.ty, variant, quote!(#arg)));
     if callback.attribute("xr.signal") == Some("true") {
         let accessor = ident(name);
+        let emit = crate::types::signal_emitter(component, name);
         let payload = crate::types::signal_payload(&types);
         let values = parameters
             .iter()
@@ -393,6 +402,10 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
             .collect::<Vec<_>>();
         let event = crate::types::signal_payload(&values);
         return Ok(quote! {
+            pub fn #emit(&mut self #(, #args: #types)*) {
+                self.0.current().emit_signal(#name,&[#(#packed_args),*])
+                    .unwrap_or_else(|error| ::core::panic!("XRack live signal {}: {}",#name,error));
+            }
             pub fn #accessor(&self) -> ::xrack_runtime::SignalReceiver<#payload> {
                 self.0.current().signal(#name)
                     .unwrap_or_else(|error| ::core::panic!("XRack live signal {}: {}", #name, error))
@@ -436,11 +449,6 @@ fn callback_methods(callback: OperationRef<'_>) -> Result<TokenStream, String> {
     } else {
         quote! { let _ = result; ::core::result::Result::Ok(()) }
     };
-    let packed_args = parameters
-        .iter()
-        .zip(&args)
-        .zip(&variants)
-        .map(|((parameter, arg), variant)| pack_value(&parameter.ty, variant, quote!(#arg)));
     let register = (callback.attribute("xr.method") != Some("true")).then(|| {
         let on = format_ident!("on_{name_rust}");
         let unpacked_args = parameters.iter().zip(&args).map(|(parameter, arg)| {

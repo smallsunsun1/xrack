@@ -79,6 +79,7 @@ pub struct Repeater<Model: ListModel, State> {
     model: Property<Rc<Model>>,
     columns: RefCell<TableColumnWindow>,
     columns_changed: ChangeSignal,
+    group: Property<Node>,
 }
 
 impl<Model: ListModel, State> Default for Repeater<Model, State> {
@@ -88,6 +89,7 @@ impl<Model: ListModel, State> Default for Repeater<Model, State> {
             model: Property::default(),
             columns: RefCell::default(),
             columns_changed: ChangeSignal::default(),
+            group: Property::default(),
         }
     }
 }
@@ -163,6 +165,31 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
         self.model.get(|| Rc::new(model())).row_count()
     }
 
+    /// Cache the complete inline repeat only. A virtualized view must
+    /// resolve its current range and mounted delegates retain their lifecycle.
+    #[doc(hidden)]
+    pub fn try_inline_scene<E>(
+        &self,
+        positioned: bool,
+        build: impl FnOnce() -> Result<Vec<Node>, E>,
+    ) -> Result<Node, E> {
+        self.group
+            .try_get(|| Ok(repeat_scene(build()?, positioned).into_shared()))
+    }
+
+    #[doc(hidden)]
+    pub fn render_inline(
+        &self,
+        model: impl Fn() -> Model,
+        positioned: bool,
+        render_row: impl Fn(usize, &RowContext<Model::Item>, &State) -> Node,
+    ) -> Node {
+        self.try_inline_scene(positioned, || {
+            Ok::<_, std::convert::Infallible>(self.render_context_range(model, 0..4096, render_row))
+        })
+        .unwrap_or_else(|error| match error {})
+    }
+
     pub fn render(
         &self,
         model: impl Fn() -> Model,
@@ -186,6 +213,18 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
         range: Range<usize>,
         render_row: impl Fn(usize, &dyn Fn() -> Model::Item, &State) -> Node,
     ) -> Vec<Node> {
+        self.render_context_range(model, range, |i, row, state| {
+            render_row(i, &|| row.item(), state)
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn render_context_range(
+        &self,
+        model: impl Fn() -> Model,
+        range: Range<usize>,
+        render_row: impl Fn(usize, &RowContext<Model::Item>, &State) -> Node,
+    ) -> Vec<Node> {
         try_render_rows_from_source(
             || Ok(self.resolve_model(model)),
             |resolved| {
@@ -194,7 +233,7 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
                     .borrow_mut()
                     .retain(|index, _| range.contains(index));
                 self.try_render_rows(&resolved, range, |index, context, state| {
-                    Ok::<_, std::convert::Infallible>(render_row(index, &|| context.item(), state))
+                    Ok::<_, std::convert::Infallible>(render_row(index, context, state))
                 })
             },
         )
@@ -223,6 +262,19 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
     ) -> Vec<Node> {
         self.try_render_resolved_indices(resolved, indices, |index, context, state| {
             Ok::<_, std::convert::Infallible>(render_row(index, &|| context.item(), state))
+        })
+        .unwrap_or_else(|error| match error {})
+    }
+
+    #[doc(hidden)]
+    pub fn render_context_indices(
+        &self,
+        resolved: &Rc<Model>,
+        indices: impl IntoIterator<Item = usize>,
+        render_row: impl Fn(usize, &RowContext<Model::Item>, &State) -> Node,
+    ) -> Vec<Node> {
+        self.try_render_resolved_indices(resolved, indices, |i, row, state| {
+            Ok::<_, std::convert::Infallible>(render_row(i, row, state))
         })
         .unwrap_or_else(|error| match error {})
     }
@@ -273,5 +325,89 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
                 Ok(node)
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VecModel;
+    use std::cell::Cell;
+
+    #[test]
+    fn inline_group_survives_unrelated_work_but_tracks_structure_and_row_dependencies() {
+        let rows = VecModel::from(vec![1_i64, 2, 3]);
+        let repeat = Repeater::<_, ()>::default();
+        let offset = Property::default();
+        let visits = Cell::new(0);
+        let render = || {
+            repeat.render_inline(
+                || rows.clone(),
+                true,
+                |_, row, _| {
+                    visits.set(visits.get() + 1);
+                    let mut node = Node::new("Rectangle", None);
+                    node.set_property(
+                        crate::PropertyId::X,
+                        crate::Value::Int(row.item() + offset.get(|| 0)),
+                    );
+                    node
+                },
+            )
+        };
+        let first = render();
+        assert!(render().shares_storage_with(&first));
+        rows.set_row(1, 7);
+        let next = render();
+        assert_eq!(visits.get(), 4);
+        assert_eq!(next.children[1].int("x"), Some(7));
+        assert_eq!(first.children[1].int("x"), Some(2));
+        offset.set(10);
+        assert_eq!(render().children[2].int("x"), Some(13));
+        rows.move_row(0, 2);
+        let moved = render();
+        assert_eq!(moved.children[2].row_key, first.children[0].row_key);
+        assert_eq!(moved.children[2].int("x"), Some(11));
+        rows.clear();
+        assert!(render().children.is_empty());
+    }
+
+    #[test]
+    fn changing_a_coordinate_keeps_the_style_and_invalidates_whole_row_reads() {
+        #[derive(Default)]
+        struct State {
+            style: Property<String>,
+            x: Property<i32>,
+        }
+        let rows = VecModel::from(vec![(1i32, String::from("blue"))]);
+        let repeat = Repeater::<_, State>::default();
+        let styles = Cell::new(0);
+        let coords = Cell::new(0);
+        let render = || {
+            repeat.render_context_range(
+                || rows.clone(),
+                0..2,
+                |_, r, s| {
+                    let x = s.x.get(|| {
+                        coords.set(coords.get() + 1);
+                        r.project_field("x", |v| v.0, |a, b, _| a.0 != b.0)
+                    });
+                    let style = s.style.get(|| {
+                        styles.set(styles.get() + 1);
+                        r.project_field("style", |v| v.1.clone(), |a, b, _| a.1 != b.1)
+                    });
+                    assert_eq!(r.item(), (x, style));
+                    Node::new("Rectangle", None)
+                },
+            )
+        };
+        let first = render();
+        rows.set_row(0, (2, "blue".into()));
+        let second = render();
+        assert_eq!(first[0].row_key, second[0].row_key);
+        assert_eq!((styles.get(), coords.get()), (1, 2));
+        rows.set_row(0, (2, "red".into()));
+        render();
+        assert_eq!((styles.get(), coords.get()), (2, 2));
     }
 }

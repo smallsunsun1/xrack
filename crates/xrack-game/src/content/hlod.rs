@@ -2,6 +2,8 @@
 //! readable. Never bake dynamic actors or use a proxy as a gameplay collider.
 use super::*;
 use crate::partition::{CELL_METERS, SimulationTier};
+mod merge;
+pub use merge::{BakeMaterial, MergeLevel, MergeSettings, MergedProxy};
 
 /// Divide a cell into bins per axis and choose a mesh for each occupied bin.
 /// Assets absent from the table keep their individual placements.
@@ -28,6 +30,8 @@ pub struct Hlod {
     version: u32,
     revision: String,
     cells: Vec<Layers>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    merged: BTreeMap<u32, MergedProxy>,
 }
 #[derive(Default)]
 struct Cluster {
@@ -89,6 +93,55 @@ impl Hlod {
     /// Write immutable payloads followed by a revision-bound index. Existing
     /// readers keep the earlier blob references until explicitly reopened.
     pub fn bake(snapshot: &Snapshot, medium: &Layer, far: &Layer) -> io::Result<Self> {
+        Self::build(snapshot, medium, far, None)
+    }
+    /// Merge selected static assets per spatial bin and layer mask. Other
+    /// assets follow the original instance grouping rules.
+    pub fn bake_merged(
+        snapshot: &Snapshot,
+        medium: &Layer,
+        far: &Layer,
+        settings: &MergeSettings,
+    ) -> io::Result<Self> {
+        Self::build(
+            snapshot,
+            medium,
+            far,
+            Some(merge::Baker::new(snapshot, settings)?),
+        )
+    }
+    /// Bake the same material atlas and whole-LOD proxies plus independently
+    /// refinable geometry. Existing v1 meshes remain readable unchanged.
+    pub fn bake_clustered(
+        snapshot: &Snapshot,
+        medium: &Layer,
+        far: &Layer,
+        settings: &MergeSettings,
+    ) -> io::Result<Self> {
+        let mut baker = merge::Baker::new(snapshot, settings)?;
+        baker.clustered = true;
+        Self::build(snapshot, medium, far, Some(baker))
+    }
+    /// Allow adjoining coarse pieces to share one atomic refinement page.
+    pub fn bake_cluster_dag(
+        snapshot: &Snapshot,
+        medium: &Layer,
+        far: &Layer,
+        settings: &MergeSettings,
+    ) -> io::Result<Self> {
+        let mut baker = merge::Baker::new(snapshot, settings)?;
+        baker.dag = true;
+        Self::build(snapshot, medium, far, Some(baker))
+    }
+    pub fn merged(&self) -> &BTreeMap<u32, MergedProxy> {
+        &self.merged
+    }
+    fn build(
+        snapshot: &Snapshot,
+        medium: &Layer,
+        far: &Layer,
+        mut baker: Option<merge::Baker<'_>>,
+    ) -> io::Result<Self> {
         let revision = snapshot
             .revision()
             .ok_or_else(|| bad("empty HLOD input"))?
@@ -102,11 +155,26 @@ impl Hlod {
                 return Err(bad("invalid HLOD bin or mesh rule"));
             }
         }
+        let mut used: BTreeSet<_> = medium
+            .values()
+            .chain(far.values())
+            .map(|r| r.asset)
+            .collect();
         let mut cells = Vec::with_capacity(snapshot.cells().len());
         for e in snapshot.cells() {
             let rows = snapshot.read(e.cell)?;
-            let bake = |layer: &Layer| -> io::Result<Proxy> {
-                let group = group(&rows, layer);
+            if baker.is_some() {
+                used.extend(rows.iter().map(|r| r.asset));
+            }
+            let mut bake = |layer: &Layer, far: bool| -> io::Result<Proxy> {
+                let group = if let Some(b) = baker.as_mut() {
+                    b.merge(&rows, layer, far)?
+                } else {
+                    group(&rows, layer)
+                };
+                for object in &group {
+                    object.check(e.cell)?;
+                }
                 let blob = snapshot.cache.store(&serde_json::to_vec(&group)?)?;
                 Ok(Proxy {
                     blob,
@@ -115,25 +183,63 @@ impl Hlod {
             };
             cells.push(Layers {
                 cell: e.cell,
-                levels: [bake(medium)?, bake(far)?],
+                levels: [bake(medium, false)?, bake(far, true)?],
             });
+        }
+        let merged = baker.map(|b| b.assets).unwrap_or_default();
+        if merged.keys().any(|k| used.contains(k)) {
+            return Err(bad("merged mesh key overlaps instance key"));
         }
         let result = Self {
             revision,
-            version: 1,
+            version: if merged.is_empty() { 1 } else { 2 },
             cells,
+            merged,
         };
         let bytes = serde_json::to_vec(&result)?;
         if bytes.len() > MAX_CHUNK {
             return Err(bad("oversized HLOD catalog"));
         }
-        replace(&snapshot.cache.root.join("hlod.json"), &bytes)?;
+        replace(&Self::path(snapshot), &bytes)?;
         Ok(result)
     }
+    pub(super) fn installed_path(snapshot: &Snapshot) -> PathBuf {
+        snapshot.cache.root.join(format!(
+            "hlod-{}.json",
+            snapshot.revision().unwrap_or("empty")
+        ))
+    }
+    fn path(snapshot: &Snapshot) -> PathBuf {
+        let path = Self::installed_path(snapshot);
+        if path.exists() {
+            path
+        } else {
+            snapshot.cache.root.join("hlod.json")
+        }
+    }
     pub fn open(snapshot: &Snapshot) -> io::Result<Self> {
-        let bytes = limited(&snapshot.cache.root.join("hlod.json"), MAX_CHUNK)?;
-        let index: Self = serde_json::from_slice(&bytes)?;
-        if index.version != 1
+        Self::decode(snapshot, &limited(&Self::path(snapshot), MAX_CHUNK)?)
+    }
+    pub(super) fn decode(snapshot: &Snapshot, bytes: &[u8]) -> io::Result<Self> {
+        if bytes.len() > MAX_CHUNK {
+            return Err(bad("oversized HLOD index"));
+        }
+        let index: Self = serde_json::from_slice(bytes)?;
+        for (&key, asset) in &index.merged {
+            if key == 0
+                || snapshot.asset(key).is_some()
+                || asset.sources == 0
+                || asset.sources > MAX_OBJECTS
+                || asset.tiles == 0
+                || asset.tiles > asset.sources
+                || !(1..=500_000).contains(&asset.triangles)
+            {
+                return Err(bad("invalid HLOD mesh"));
+            }
+            asset.geometry.check()?;
+            asset.atlas.check()?;
+        }
+        if index.version != if index.merged.is_empty() { 1 } else { 2 }
             || !index.matches(snapshot)
             || index.cells.len() != snapshot.cells().len()
         {
@@ -151,6 +257,11 @@ impl Hlod {
             }
         }
         Ok(index)
+    }
+    pub(super) fn payloads(&self) -> impl Iterator<Item = &Blob> {
+        self.cells
+            .iter()
+            .flat_map(|s| s.levels.iter().map(|l| &l.blob))
     }
     pub fn matches(&self, snapshot: &Snapshot) -> bool {
         Some(self.revision.as_str()) == snapshot.revision()

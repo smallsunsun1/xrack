@@ -1,7 +1,9 @@
 //! Fixed-step locomotion and action state machine. The renderer samples
 //! the outgoing and incoming glTF clips using the same simulation clock.
 use crate::graph::{MotionGraph, NodeKind};
+mod space;
 use crate::{Plugin, combat::Vitals, transform::GlobalTransform};
+pub use space::{BlendPoint, BlendSpace, SpaceSample, Triangulation};
 use xrack_ecs::{Component, Entity, Reflect, Schedule, Stage, System, World};
 
 #[derive(Clone, Copy, Default, Reflect, Debug, PartialEq, Eq)]
@@ -93,6 +95,19 @@ pub struct ClipSample<'a> {
 fn repeats(pose: Pose) -> bool {
     matches!(pose, Pose::Idle | Pose::Travel)
 }
+/// Provenance of an actual MotionGraph state entry. A debugger can inspect
+/// the edge chosen by the fixed step without replaying guard evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MotionTransition {
+    pub entity: Entity,
+    pub from: u32,
+    pub to: u32,
+    pub requested: Pose,
+    pub guard: Option<crate::graph::Guard>,
+    pub elapsed: u32,
+    pub blend: u32,
+}
+
 impl Player {
     pub fn sample<'a>(&self, settings: &'a Animator, step: std::time::Duration) -> ClipSample<'a> {
         let seconds = step.as_secs_f64();
@@ -173,7 +188,7 @@ impl Player {
         vitals: Option<&Vitals>,
         graph: Option<&MotionGraph>,
         mut emit: impl FnMut(AnimationEvent),
-    ) {
+    ) -> Option<MotionTransition> {
         let moving = self
             .last_position
             .is_some_and(|p| p.iter().zip(position).any(|(a, b)| (a - b).abs() > 1e-7));
@@ -185,6 +200,7 @@ impl Player {
             _ if moving => Pose::Travel,
             _ => Pose::Idle,
         };
+        let mut transition = None;
         let (node, next, blend) = if let Some(graph) = graph {
             let graph = &graph.graph;
             let current = if graph.node(self.node).is_some() {
@@ -195,8 +211,19 @@ impl Player {
             let edge = graph.transition(current, next, self.ticks);
             let node = edge.map_or(current, |e| e.to);
             let Some(NodeKind::State { pose, .. }) = graph.node(node).map(|n| &n.kind) else {
-                return;
+                return None;
             };
+            if self.node != node || self.state != *pose {
+                transition = Some(MotionTransition {
+                    entity: id,
+                    from: current,
+                    to: node,
+                    requested: next,
+                    elapsed: self.ticks,
+                    guard: edge.map(|e| e.guard),
+                    blend: edge.map_or(0, |e| e.blend),
+                });
+            }
             (node, *pose, edge.map_or(0, |e| e.blend))
         } else {
             (0, next, settings.blend_ticks)
@@ -242,6 +269,7 @@ impl Player {
                 state: self.state,
             });
         }
+        transition
     }
 }
 pub struct AnimatorPlugin;
@@ -262,14 +290,16 @@ impl Plugin for AnimatorPlugin {
                         continue;
                     };
                     let mut player = world.get::<Player>(id).cloned().unwrap_or_default();
-                    player.advance(
+                    if let Some(transition) = player.advance(
                         id,
                         settings,
                         [position.x, position.y, position.z],
                         world.get::<Vitals>(id),
                         world.get::<MotionGraph>(id),
                         |event| out.send(event),
-                    );
+                    ) {
+                        out.send(transition);
+                    }
                     let _ = world.insert(id, player);
                 }
             })

@@ -92,6 +92,7 @@ impl VertexTransfers {
         let stage_uploads = SceneUploads::supported(device);
         let previous_buffer = previous.as_ref().map(|(buffer, _)| *buffer);
         if let Some((previous, old_rows)) = previous
+            && previous.size() >= rows.len() as u64 * T::STRIDE
             && let Some(ranges) = changed_rows(old_rows, rows.clone())
         {
             if ranges.is_empty() {
@@ -198,14 +199,14 @@ fn changed_rows<T: PartialEq>(
     old: impl ExactSizeIterator<Item = T>,
     new: impl ExactSizeIterator<Item = T>,
 ) -> Option<Vec<Range<usize>>> {
-    if old.len() != new.len() {
-        return None;
-    }
+    // Draw counts limit consumers to the live prefix. Shrinking that prefix
+    // needs no writes. On regrowth the tail must be written unconditionally.
     let budget = new.len() / 2;
+    let mut old = old;
     let mut ranges: Vec<Range<usize>> = Vec::new();
     let mut changed = 0;
-    for (index, (old, new)) in old.zip(new).enumerate() {
-        if old == new {
+    for (index, new) in new.enumerate() {
+        if old.next().is_some_and(|previous| previous == new) {
             continue;
         }
         changed += 1;
@@ -224,6 +225,20 @@ fn changed_rows<T: PartialEq>(
         }
     }
     Some(ranges)
+}
+
+#[test]
+fn shrinking_and_regrowing_instance_streams_only_patch_live_rows() {
+    let old = [1, 2, 3, 4, 5, 6];
+    assert_eq!(changed_rows(old.iter(), old[..4].iter()), Some(vec![]));
+    let tail = changed_rows(old[..4].iter(), old.iter()).unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0], 4..6);
+    assert_eq!(
+        changed_rows(old[..5].iter(), [1, 7, 3, 4, 5, 6].iter()),
+        Some(vec![1..2, 5..6])
+    );
+    assert_eq!(changed_rows(old[..2].iter(), old.iter()), None);
 }
 
 pub(super) struct InstanceBuffers {
@@ -628,10 +643,13 @@ impl InstanceBuffers {
                         let previous = self
                             .sets
                             .iter()
-                            .find(|set| {
+                            .filter(|set| {
                                 set.view.is_none()
-                                    && set.vertices.len() == vertices.len()
+                                    && set.buffer.size() >= vertices.len() as u64 * INSTANCE_STRIDE
                                     && !self.transfers.protected.contains(&set.buffer)
+                            })
+                            .min_by_key(|set| {
+                                (set.vertices.len() != vertices.len(), set.buffer.size())
                             })
                             .map(|set| (&set.buffer, set.vertices.iter().copied()));
                         let (buffer, update) = self.transfers.upload(

@@ -1086,6 +1086,52 @@ impl Instance {
                 Ok(Value::Bool(handle.pressed()))
             }
             RecordField(input, name) => {
+                // Ordinary visual repeats have no mounted delegate or event
+                // inputs to re-resolve. Keep whole-record reads for nested or
+                // mutable values, just as the generated host does.
+                if let RowParam(parameter) = input.as_ref()
+                    && let Some(row) = self.0.row.as_ref()
+                    && !row.mounted
+                    && !row.sampled
+                    && row.item == *parameter
+                {
+                    fn field<'a>(item: &'a Value, name: &str) -> Option<&'a Value> {
+                        let Value::Record(record) = item else {
+                            return None;
+                        };
+                        record.field(name)
+                    }
+                    let scalar = row.context.project_field(
+                        name,
+                        |item| match field(item, name) {
+                            Some(
+                                v @ (Value::Int(_)
+                                | Value::Float(_)
+                                | Value::Bool(_)
+                                | Value::Color(_)
+                                | Value::Length(_)
+                                | Value::String(_)),
+                            ) => Some(v.clone()),
+                            _ => None,
+                        },
+                        |a, b, name| match (field(a, name), field(b, name)) {
+                            (Some(Value::Float(a)), Some(Value::Float(b))) => {
+                                a.to_bits() != b.to_bits()
+                            }
+                            (Some(Value::Length(a)), Some(Value::Length(b))) => {
+                                a.0.to_bits() != b.0.to_bits()
+                            }
+                            (Some(Value::Int(a)), Some(Value::Int(b))) => a != b,
+                            (Some(Value::String(a)), Some(Value::String(b))) => a != b,
+                            (Some(Value::Bool(a)), Some(Value::Bool(b))) => a != b,
+                            (Some(Value::Color(a)), Some(Value::Color(b))) => a != b,
+                            _ => true,
+                        },
+                    );
+                    if let Some(value) = scalar {
+                        return Ok(value);
+                    }
+                }
                 let value = match self.evaluate(input, args)? {
                     Value::Record(record) => record.field(name).cloned(),
                     _ => None,

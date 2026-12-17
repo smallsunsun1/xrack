@@ -10,6 +10,119 @@ fn scene_editor_renders_both_views() -> Result<(), Box<dyn std::error::Error>> {
         None,
     ))?;
     let a = scene.render(&mut renderer)?.to_vec();
+    let (mut visual, _visual_scope) = studio::open(&path, &[])?;
+    visual.invoke_send("select".into(), 1., 0., 0., 0.);
+    visual.invoke_action("xr-open".into());
+    visual.invoke_action("xr-create".into());
+    assert!(visual.get_xr_attached(), "{}", visual.get_notice());
+    let view = visual.as_weak();
+    let mut canvas = PreviewScene::new(Box::new(visual));
+    let graph = canvas.render(&mut renderer)?.to_vec();
+    let mut view = view.upgrade().ok_or("released blueprint")?;
+    view.invoke_action("xr-preview".into());
+    assert!(
+        !view.get_xr_hot().is_empty(),
+        "{} / {}",
+        view.get_notice(),
+        view.get_xr_result()
+    );
+    let trace = canvas.render(&mut renderer)?.to_vec();
+    assert_ne!(graph, trace);
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::write(format!("{dir}/xr-graph.png"), graph)?;
+        std::fs::write(format!("{dir}/xr-preview.png"), trace)?;
+    }
+    view.invoke_action("close-panel".into());
+    view.invoke_action("properties".into());
+    view.invoke_send("component".into(), 1., 0., 0., 0.);
+    assert!(
+        view.get_component_name().starts_with("Appearance"),
+        "{}",
+        view.get_component_name()
+    );
+    view.invoke_action("toggle-component".into());
+    view.invoke_action("xr-open".into());
+    view.set_xr_buffer(include_str!("samples/field-actor.xr").into());
+    view.invoke_action("xr-apply".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    view.invoke_action("xr-preview".into());
+    assert!(
+        view.get_xr_result().contains("Appearance.yaw"),
+        "{}",
+        view.get_xr_result()
+    );
+    let output = canvas.render(&mut renderer)?.to_vec();
+    view.set_xr_palette(true);
+    view.invoke_action("xr-search".into());
+    assert_eq!(view.get_xr_field_count(), 5);
+    let fields = canvas.render(&mut renderer)?.to_vec();
+    assert_ne!(fields, output);
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::write(format!("{dir}/fields.png"), fields)?;
+        std::fs::write(format!("{dir}/field-output.png"), output)?;
+    }
+    view.set_xr_palette(false);
+    view.set_xr_buffer(include_str!("samples/events.xr").into());
+    view.invoke_action("xr-apply".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    view.invoke_send("xr-select".into(), 2., 0., 0., 0.);
+    view.set_xr_frame("2".into());
+    view.invoke_action("xr-preview".into());
+    assert!(
+        view.get_xr_result().contains("resize(150)"),
+        "{} / {}",
+        view.get_xr_result(),
+        view.get_notice()
+    );
+    let preview = canvas.render(&mut renderer)?.to_vec();
+    view.set_xr_palette(true);
+    view.set_xr_mode(1);
+    view.invoke_action("xr-search".into());
+    let methods = canvas.render(&mut renderer)?.to_vec();
+    view.set_xr_mode(2);
+    view.invoke_action("xr-search".into());
+    let events = canvas.render(&mut renderer)?.to_vec();
+    assert_ne!(methods, events);
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::write(format!("{dir}/methods.png"), methods)?;
+        std::fs::write(format!("{dir}/events.png"), events)?;
+        std::fs::write(format!("{dir}/event-preview.png"), preview)?;
+    }
+    view.set_xr_mode(0);
+    view.invoke_action("xr-search".into());
+    for path in ["yaw", "scale"] {
+        let row = view
+            .get_xr_fields()
+            .iter()
+            .position(|f| f.path == path)
+            .unwrap();
+        view.invoke_send("xr-watch".into(), row as f64, 0., 0., 0.);
+        assert!(view.get_xr_fields()[row].watching, "{}", view.get_notice());
+    }
+    view.set_xr_palette(false);
+    view.invoke_send("xr-line".into(), 3., 0., 0., 0.);
+    assert!(view.get_xr_marked(), "{}", view.get_notice());
+    view.invoke_action("play".into());
+    for _ in 0..50 {
+        view.invoke_action("tick".into());
+    }
+    assert!(
+        view.get_paused() && view.get_xr_hit(),
+        "{}",
+        view.get_notice()
+    );
+    let debug = canvas.render(&mut renderer)?.to_vec();
+    view.invoke_action("xr-older".into());
+    let history = canvas.render(&mut renderer)?.to_vec();
+    assert_ne!(debug, history);
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::copy(
+            path.with_added_extension("layout"),
+            format!("{dir}/workspace.layout"),
+        )?;
+        std::fs::write(format!("{dir}/breakpoint.png"), debug)?;
+        std::fs::write(format!("{dir}/history.png"), history)?;
+    }
     let (mut editor, _road_scope) = studio::open(&path, &[])?;
     editor.invoke_action("flat".into());
     editor.invoke_send("select".into(), 1., 0., 0., 0.);
@@ -715,10 +828,6 @@ fn png_material_survives_paging_and_relocation() -> Result<(), Box<dyn std::erro
     editor.invoke_send("select".into(), 1., 0., 0., 0.);
     paint_demo(&mut editor);
     editor.invoke_toggle_landscape();
-    editor.invoke_action("flow-open".into());
-    editor.invoke_action("flow-example".into());
-    assert!(editor.get_script_attached(), "{}", editor.get_notice());
-    editor.invoke_action("close-panel".into());
     editor.invoke_action("save-all".into());
     assert!(!editor.get_failed(), "{}", editor.get_notice());
     for path in inputs {
@@ -778,60 +887,408 @@ fn paint_demo(app: &mut studio_ui::Studio) {
 }
 
 #[test]
-fn script_graph_and_paused_call_stack_render_on_gpu() -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("script-graph-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
-    let (mut app, _scope) = studio::open_project(&root, false)?;
-    app.invoke_action("model".into());
+fn authoring_panels_render_staged_changes_and_function_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("author-gpu-{}", std::process::id()));
+    std::fs::create_dir(&root)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut editor, _scope) = studio::open(&root.join("scene.tmj"), &[])?;
+    editor.invoke_action("model".into());
+    editor.invoke_send("select".into(), 1., 0., 0., 0.);
+    editor.emit_commit_transform(1, "yaw".into(), "15".into());
+    editor.invoke_action("prefab".into());
+    editor.emit_commit_transform(1, "yaw".into(), "90".into());
+    editor.emit_commit_transform(1, "scale".into(), "150".into());
+    editor.invoke_send("select".into(), 2., 0., 0., 0.);
+    editor.emit_commit_transform(2, "x".into(), "395".into());
+    editor.invoke_send("select".into(), 3., 0., 0., 0.);
+    editor.emit_commit_transform(3, "z".into(), "372".into());
+    editor.invoke_send("select".into(), 1., 0., 0., 0.);
+    editor.invoke_show_review("review-prefab".into());
+    assert_eq!(editor.get_review_rows().len(), 4, "{}", editor.get_notice());
+    let weak = editor.as_weak();
+    let mut scene = PreviewScene::new(Box::new(editor));
+    let prefab = scene.render(&mut renderer)?.to_vec();
+    let mut app = weak.upgrade().ok_or("missing editor")?;
+    app.invoke_action("review-close".into());
+    app.invoke_action("multi".into());
+    for id in [4, 5, 6, 7, 8] {
+        app.invoke_send("select".into(), id as f64, 0., 0., 0.);
+    }
+    app.invoke_show_review("review-arrange".into());
+    app.invoke_arrange(2);
+    assert!(app.get_review_ready(), "{}", app.get_notice());
+    let arrange = scene.render(&mut renderer)?.to_vec();
+    assert_ne!(prefab, arrange);
+    app.invoke_action("review-close".into());
+    app.invoke_action("multi".into());
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    app.invoke_action("xr-open".into());
+    app.set_xr_buffer(include_str!("samples/functions.xr").into());
+    app.invoke_action("xr-apply".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.invoke_action("xr-preview".into());
+    app.set_xr_palette(true);
+    app.invoke_xr_category(3);
+    app.invoke_send("xr-edit-function".into(), 0., 0., 0., 0.);
+    assert_eq!(
+        app.get_xr_expression(),
+        "frame * 2 % 360",
+        "{}",
+        app.get_notice()
+    );
+    let functions = scene.render(&mut renderer)?.to_vec();
+    let project = root.join("arena.xrgame");
+    studio::create_project(&project, "arena")?;
+    let (mut arena, _scope) = studio::open_project(&project, false)?;
+    arena.invoke_open_drawer();
+    arena.invoke_action("references".into());
+    arena.invoke_show_review("review-model".into());
+    arena.set_review_all(true);
+    arena.invoke_send("review-target".into(), 0., 0., 0., 0.);
+    assert!(arena.get_review_ready(), "{}", arena.get_notice());
+    let mut gallery = PreviewScene::new(Box::new(arena));
+    let models = gallery.render(&mut renderer)?.to_vec();
+    assert_ne!(models, functions);
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        for (name, image) in [
+            ("prefab", prefab),
+            ("arrange", arrange),
+            ("models", models),
+            ("functions", functions),
+        ] {
+            std::fs::write(format!("{dir}/{name}.png"), image)?;
+        }
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn workbench_renders_real_assets_curves_links_and_preview_colliders()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("xr-workbench-render-{}", std::process::id()));
+    studio::create_project(&dir, "arena")?;
+    let source = std::fs::read_to_string(dir.join("assets/prism.gltf"))?
+        .replace("[-0.22,0.65,0]", "[-0.44,0.58,0]")
+        .replace("[0.22,0.65,0]", "[0.44,0.58,0]");
+    std::fs::write(dir.join("assets/donor.gltf"), source)?;
+    let manifest = dir.join("assets.json");
+    std::fs::write(&manifest,std::fs::read_to_string(&manifest)?.replacen(r#""assets": {"#,r#""assets": {"donor.gltf":{"file":"assets/donor.gltf","inputs":["assets/donor.gltf"],"revision":1},"#,1))?;
+    let (mut app, _scope) = studio::open_project(&dir, false)?;
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    app.invoke_action("graph-material".into());
+    app.invoke_action("graph-example".into());
+    app.invoke_action("close-panel".into());
+    app.invoke_open_workbench();
     let weak = app.as_weak();
     let mut scene = PreviewScene::new(Box::new(app));
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
-    let mut frame = |key: &str| -> Result<_, Box<dyn std::error::Error>> {
-        let bytes = scene.render(&mut renderer)?.to_vec();
-        if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
-            std::fs::write(format!("{dir}/arena-{key}.png"), &bytes)?;
+    let mut view = weak.upgrade().ok_or("workbench released")?;
+    let mut frames = vec![];
+    for (name, page) in [
+        ("commands", 1),
+        ("dependencies", 3),
+        ("materials", 4),
+        ("animation", 5),
+        ("physics", 6),
+    ] {
+        view.invoke_send("wb-tab".into(), page as f64, 0., 0., 0.);
+        assert_eq!(view.get_work_mode(), page, "{}", view.get_notice());
+        if page == 3 {
+            view.invoke_send("wb-pick".into(), 0., 0., 0., 0.);
         }
-        Ok(xrack_assets::decode_png(&bytes)?)
-    };
-    let mut app = weak.upgrade().ok_or("no editor")?;
-    app.invoke_action("flow-open".into());
-    frame("script-start")?;
-    app.invoke_action("flow-example".into());
-    app.invoke_action("save-all".into());
-    app.invoke_action("flow-break".into());
-    let graph = frame("script")?;
-    app.set_script_menu(true);
-    frame("script-add")?;
-    app.set_script_menu(false);
-    app.invoke_action("play".into());
-    for _ in 0..25 {
-        app.invoke_action("tick".into());
+        if page == 4 {
+            assert!(
+                view.get_work_data().finish.valid,
+                "{} / {}",
+                view.get_notice(),
+                view.get_work_data().info
+            );
+        }
+        if page == 5 {
+            assert!(
+                !view.get_work_data().curve.is_empty(),
+                "{}",
+                view.get_work_data().info
+            );
+            let frame = scene.render(&mut renderer)?.to_vec();
+            view.set_work_seconds(view.get_work_data().duration * 0.43);
+            frames.push(("first", frame));
+            assert_eq!(view.get_work_bones().len(), 6);
+            let channel = view.get_work_bones()[0].track;
+            view.invoke_send("wb-channel".into(), channel as f64, 0., 0., 0.);
+            view.invoke_send("wb-axis".into(), 2., 0., 0., 0.);
+            let before = xrack_assets::decode_png(scene.render(&mut renderer)?)?;
+            view.set_work_text("0.88".into());
+            view.invoke_action("wb-key-set".into());
+            assert!(!view.get_failed(), "{}", view.get_notice());
+            let after = xrack_assets::decode_png(scene.render(&mut renderer)?)?;
+            // Same clock, camera and rig overlay. Only count the model area,
+            // excluding the timeline, track labels and the status line.
+            let changed = (260..460)
+                .flat_map(|y| (440..714).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let i = (y * before.size[0] as usize + x) * 4;
+                    before.rgba[i..i + 3] != after.rgba[i..i + 3]
+                })
+                .count();
+            assert!(changed > 100, "only {changed} updated skin pixels");
+        }
+        if page == 6 {
+            view.invoke_send("wb-radius".into(), 125., 0., 0., 0.);
+        }
+        let rendered = scene.render(&mut renderer)?.to_vec();
+        if let Some((_, prev)) = frames.last() {
+            assert_ne!(prev, &rendered);
+        }
+        frames.push((name, rendered));
     }
-    assert_eq!(app.get_script_cursor(), 4, "{}", app.get_notice());
-    let paused = frame("script-stop")?;
-    app.invoke_action("flow-into".into());
-    app.invoke_action("flow-into".into());
-    assert_eq!(app.get_script_cursor(), 7);
-    assert!(app.get_script_stack().contains("ApplyYaw"));
-    let stepped = frame("script-step")?;
-    let changed = |a: &xrack_assets::Raster,
-                   b: &xrack_assets::Raster,
-                   xs: std::ops::Range<usize>,
-                   ys: std::ops::Range<usize>| {
-        xs.flat_map(|x| ys.clone().map(move |y| (x + y * a.size[0] as usize) * 4))
-            .filter(|&i| a.rgba[i..i + 3] != b.rgba[i..i + 3])
+    view.invoke_send("wb-tab".into(), 5., 0., 0., 0.);
+    let tip = view
+        .get_work_bones()
+        .iter()
+        .find(|n| n.label == "Left tip")
+        .ok_or("no tip")?
+        .node;
+    view.invoke_send("wb-bone".into(), tip as f64, 0., 0., 0.);
+    view.invoke_send("wb-rig-mode".into(), 2., 0., 0., 0.);
+    view.set_work_seconds(0.25);
+    let before = xrack_assets::decode_png(scene.render(&mut renderer)?)?;
+    view.invoke_send("wb-rig-preview".into(), 0., 14., 9., 0.);
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    let preview = xrack_assets::decode_png(scene.render(&mut renderer)?)?;
+    let changed = |a: &xrack_assets::Raster, b: &xrack_assets::Raster| {
+        (282..446)
+            .flat_map(|y| (463..689).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let start = (y * a.size[0] as usize + x) * 4;
+                a.rgba[start..start + 3] != b.rgba[start..start + 3]
+            })
             .count()
     };
-    assert!(changed(&graph, &paused, 975..1195, 82..622) > 1000);
-    assert!(changed(&paused, &stepped, 250..938, 230..543) > 300);
-    app.invoke_action("flow-continue".into());
-    assert!(!app.get_paused());
-    app.invoke_action("close-panel".into());
-    assert_eq!(app.get_points()[0].yaw, 45.);
-    frame("script-live")?;
-    std::fs::remove_dir_all(root)?;
+    assert!(changed(&before, &preview) > 100);
+    view.invoke_send("wb-rig-bake".into(), 0., 14., 9., 0.);
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    let baked = scene.render(&mut renderer)?.to_vec();
+    assert_eq!(changed(&preview, &xrack_assets::decode_png(&baked)?), 0);
+    frames.push(("rig", baked));
+    view.invoke_action("wb-control-foot".into());
+    let right = view
+        .get_work_bones()
+        .iter()
+        .find(|n| n.label == "Right tip")
+        .ok_or("tip missing")?
+        .node;
+    view.invoke_send("wb-bone".into(), right as f64, 0., 0., 0.);
+    view.invoke_action("wb-control-foot".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    view.invoke_action("wb-control-preview".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    frames.push(("contacts", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("wb-pin".into());
+    {
+        use xrack_runtime::Component;
+        let windows = view.secondary_windows().ok_or("no child registration")?;
+        assert_eq!(windows.len(), 1);
+        let mut pin = PreviewScene::new(windows[0].mount().ok_or("mount failed")?);
+        frames.push(("independent", pin.render(&mut renderer)?.to_vec()));
+        windows[0].closed();
+    }
+    view.invoke_send("wb-tab".into(), 7., 0., 0., 0.);
+    view.invoke_send("wb-space-slot".into(), 2., 0., 0., 0.);
+    view.invoke_send("wb-pick".into(), 2., 0., 0., 0.);
+    view.set_work_seconds(0.15);
+    let center = xrack_assets::decode_png(scene.render(&mut renderer)?)?;
+    view.invoke_send("wb-space-pad".into(), 0., 0.3, 0.47, 0.);
+    let blended = scene.render(&mut renderer)?.to_vec();
+    assert!(changed(&center, &xrack_assets::decode_png(&blended)?) > 100);
+    frames.push(("blend", blended));
+    view.invoke_action("wb-space-free".into());
+    view.invoke_action("wb-space-add".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    view.invoke_send("wb-pick".into(), 3., 0., 0., 0.);
+    view.invoke_send("wb-space-pad".into(), 0., -0.45, 0.56, 0.);
+    view.invoke_action("wb-space-add".into());
+    view.invoke_send("wb-pick".into(), 1., 0., 0., 0.);
+    view.invoke_send("wb-space-pad".into(), 0., 0.18, 0.31, 0.);
+    assert_eq!(view.get_work_lines().len(), 7);
+    frames.push(("triangles", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("wb-space-apply".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    view.set_work_side(2);
+    frames.push(("docked", scene.render(&mut renderer)?.to_vec()));
+    view.set_work_side(0);
+    view.invoke_action("wb-close".into());
+    view.invoke_send("select".into(), 2., 0., 0., 0.);
+    view.invoke_open_workbench();
+    view.invoke_send("wb-tab".into(), 8., 0., 0., 0.);
+    view.invoke_send("wb-map-input".into(), 1., 0., 0., 0.);
+    view.invoke_send("wb-map-weight".into(), 80., 0., 0., 0.);
+    view.set_work_seconds(0.4);
+    assert!(
+        !view.get_work_data().warning,
+        "{}",
+        view.get_work_data().info
+    );
+    view.invoke_action("wb-map-apply".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    frames.push(("mapping", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("wb-close".into());
+    view.invoke_send("select".into(), 1., 0., 0., 0.);
+    view.invoke_action("model".into());
+    view.invoke_action("film-open".into());
+    view.invoke_action("film-record".into());
+    view.invoke_action("film-add".into());
+    let x = view.get_film_x().parse::<f64>()?;
+    view.invoke_send("film-seek".into(), 120., 0., 0., 0.);
+    view.set_film_x((x + 5.).to_string());
+    view.set_film_yaw("160".into());
+    view.invoke_action("film-record".into());
+    view.invoke_send("film-select".into(), 1., 2., 0., 0.);
+    view.set_film_clip("Travel".into());
+    view.invoke_action("film-record".into());
+    view.invoke_send("film-seek".into(), 82., 0., 0., 0.);
+    view.set_film_clip("Cast".into());
+    view.set_film_fade("12".into());
+    view.invoke_action("film-record".into());
+    view.invoke_send("film-select".into(), 1., 3., 90., 0.);
+    view.set_film_code("32".into());
+    view.invoke_action("film-record".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    view.invoke_send("select".into(), 2., 0., 0., 0.);
+    view.invoke_send("film-seek".into(), 0., 0., 0., 0.);
+    view.invoke_action("film-add".into());
+    view.invoke_send("film-select".into(), 0., 0., 120., 0.);
+    view.invoke_nav("truck".into(), 0, 115., 26., 0., 0.);
+    view.invoke_action("film-record".into());
+    view.invoke_action("film-autoplay".into());
+    view.invoke_send("film-duration".into(), 150., 0., 0., 0.);
+    view.invoke_send("film-select".into(), 1., 2., 87., 0.);
+    assert_eq!(view.get_film_lanes().len(), 7);
+    assert_eq!(view.get_points()[0].target_clip, "Cast");
+    frames.push(("cinematic", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("film-close".into());
+    view.invoke_send("select".into(), 1., 0., 0., 0.);
+    view.invoke_action("plugin".into());
+    view.invoke_send("plugin-command".into(), 1., 0., 0., 0.);
+    view.invoke_action("plugin-preview".into());
+    assert!(view.get_plugin_staged(), "{}", view.get_notice());
+    frames.push(("extensions", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("plugin-cancel".into());
+    view.invoke_action("close-panel".into());
+    view.invoke_action("animation-view".into());
+    view.invoke_action("graph-open".into());
+    view.invoke_action("graph-enable".into());
+    view.invoke_action("motion-break".into());
+    view.invoke_action("play".into());
+    view.invoke_action("tick".into());
+    assert!(view.get_paused(), "{}", view.get_notice());
+    frames.push(("motion", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("stop".into());
+    view.invoke_action("close-panel".into());
+    view.invoke_action("save".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+
+    // Gravity uses the flat scene. The entry scene has sculpted terrain.
+    view.invoke_send("open-scene".into(), 0., 0., 0., 0.);
+    // Create both bodies through the same commands as a local edit session.
+    for id in [9, 8] {
+        view.invoke_send("select".into(), f64::from(id), 0., 0., 0.);
+        view.invoke_open_workbench();
+        view.invoke_send("wb-tab".into(), 6., 0., 0., 0.);
+        if id == 8 {
+            let target = view
+                .get_work_rows()
+                .iter()
+                .position(|r| r.key == 9)
+                .ok_or("missing joint target")?;
+            view.invoke_send("wb-pick".into(), target as f64, 0., 0., 0.);
+            view.invoke_action("wb-gravity".into());
+            view.invoke_send("wb-spherical".into(), 1., 0., 0., 0.);
+        }
+        view.invoke_action("wb-apply".into());
+        assert!(!view.get_failed(), "{}", view.get_notice());
+        view.invoke_action("wb-close".into());
+    }
+    assert!(!view.get_joint_path().is_empty());
+    let x = view.get_axis_x() + view.get_axes()[0].dx;
+    let y = view.get_axis_y() + view.get_axes()[0].dy;
+    let before = view.get_joint_path();
+    view.invoke_send("canvas".into(), x, y, x + 40., y);
+    assert_ne!(before, view.get_joint_path());
+    frames.push(("joint", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_send("open-scene".into(), 1., 0., 0., 0.);
+    view.invoke_send("select".into(), 1., 0., 0., 0.);
+    view.invoke_action("xr-open".into());
+    view.invoke_action("xr-create".into());
+    view.set_xr_palette(true);
+    view.invoke_xr_category(1);
+    let method = view
+        .get_xr_fields()
+        .iter()
+        .find(|r| r.path == "via-skill-target-turn-by")
+        .ok_or("missing method")?
+        .slot;
+    view.invoke_send("xr-call".into(), method as f64, 0., 0., 0.);
+    view.set_xr_palette(true);
+    view.invoke_xr_category(2);
+    let event = view
+        .get_xr_fields()
+        .iter()
+        .find(|r| r.path == "via-skill-target-ready")
+        .ok_or("missing event")?
+        .slot;
+    view.invoke_send("xr-subscribe".into(), event as f64, 0., 0., 0.);
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    frames.push(("route", scene.render(&mut renderer)?.to_vec()));
+    view.set_xr_component_name("PatrolTurn".into());
+    view.invoke_action("xr-publish".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    view.set_xr_shelf(true);
+    frames.push(("library", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("xr-unique".into());
+    let template = view.get_xr_source().replace(
+        "let angle = frame * 2 % 360;",
+        "let speed = 2; let angle = frame * speed % 360;",
+    );
+    view.set_xr_buffer(template);
+    view.invoke_action("xr-apply".into());
+    view.invoke_action("xr-bp-open".into());
+    view.set_bp_name("Spinner".into());
+    view.invoke_action("xr-bp-create".into());
+    assert_eq!(view.get_bp_params().len(), 1, "{}", view.get_notice());
+    view.invoke_action("xr-bp-param".into());
+    view.set_bp_value("5".into());
+    view.set_bp_name("Fast".into());
+    view.invoke_action("xr-bp-derive".into());
+    view.invoke_action("xr-bp-mount".into());
+    view.invoke_action("xr-bp-param".into());
+    view.set_bp_value("6".into());
+    view.invoke_action("xr-bp-override".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    frames.push(("project", scene.render(&mut renderer)?.to_vec()));
+    if let Ok(output) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::copy(dir.join("assets.json"), format!("{output}/assets.json"))?;
+        std::fs::copy(
+            dir.join("assets/donor.gltf"),
+            format!("{output}/donor.gltf"),
+        )?;
+        std::fs::copy(dir.join("arena.tmj"), format!("{output}/arena.tmj"))?;
+        std::fs::copy(
+            dir.join("blueprints.json"),
+            format!("{output}/blueprints.json"),
+        )?;
+        for (name, frame) in frames {
+            std::fs::write(format!("{output}/{name}.png"), frame)?;
+        }
+    }
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

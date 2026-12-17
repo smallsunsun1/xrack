@@ -145,7 +145,7 @@ impl SceneRenderer {
                             self.postprocess.effects.projections.clone(),
                             self.native_anisotropy,
                         ),
-                        self.compute_instances,
+                        (self.compute_instances, self.storage_geometry),
                     )
                 });
                 if let Mesh3D::Imported(data) = mesh

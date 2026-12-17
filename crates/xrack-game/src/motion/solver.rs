@@ -200,20 +200,18 @@ pub struct JointMap {
     pub basis: Quaternion3D,
 }
 impl JointMap {
+    /// Transfer a local rotation while keeping the destination's bind pose.
+    pub fn rotation(&self, pose: Quaternion3D) -> Quaternion3D {
+        let delta = self.source_rest.inverse().then(pose);
+        let local = self.basis.inverse().then(delta).then(self.basis);
+        self.destination_rest.then(local)
+    }
     /// Map the animated rotation delta between local bone frames.
     pub fn retarget(&self, pose: Quaternion3D, weight: f64) -> Option<MeshAnimationNodeOverride> {
         if !(0.0..=1.).contains(&weight) || self.node.is_empty() {
             return None;
         }
-        let delta = self.source_rest.inverse().then(pose);
-        let local = self.basis.inverse().then(delta).then(self.basis);
-        MeshAnimationNodeOverride::new(
-            &self.node,
-            None,
-            Some(self.destination_rest.then(local)),
-            None,
-            weight,
-        )
+        MeshAnimationNodeOverride::new(&self.node, None, Some(self.rotation(pose)), None, weight)
     }
 }
 impl Fabric {
@@ -237,6 +235,86 @@ impl Fabric {
         Some(hits)
     }
 }
+/// A joint in the same coordinate frame as the IK target.
+#[derive(Clone, Copy)]
+pub struct JointFrame {
+    pub origin: Position,
+    pub rotation: Quaternion3D,
+}
+
+pub(super) fn swing(from: Position, to: Position) -> Option<Quaternion3D> {
+    let cross =
+        |[x, y, z]: Position, [a, b, c]: Position| [y * c - z * b, z * a - x * c, x * b - y * a];
+    let a = unit(from)?;
+    let b = unit(to)?;
+    let [x, y, z] = cross(a, b);
+    let w = 1. + dot(a, b).clamp(-1., 1.);
+    if w < 1e-12 {
+        let [x, y, z] = unit(cross(a, [1., 0., 0.])).or_else(|| unit(cross(a, [0., 1., 0.])))?;
+        return Some(Quaternion3D::new(x, y, z, 0.));
+    }
+    Some(Quaternion3D::new(x, y, z, w))
+}
+
+/// Aim a chain with uniform positive scale. Returns local rotations for
+/// every joint except the end effector and the remaining distance to target.
+/// A two-segment chain uses the pole. Longer chains use their initial bend.
+pub fn solve_chain(
+    chain: &[JointFrame],
+    parent: Quaternion3D,
+    target: Position,
+    pole: Position,
+) -> Option<(Vec<Quaternion3D>, f64)> {
+    if !(3..=256).contains(&chain.len()) || !valid(pole) {
+        return None;
+    }
+    let mut solved = chain.iter().map(|f| f.origin).collect::<Vec<_>>();
+    let error = if let [a, b, c] = chain {
+        let points = two_bone(
+            a.origin,
+            target,
+            pole,
+            [norm(sub(b.origin, a.origin)), norm(sub(c.origin, b.origin))],
+        )?;
+        solved.copy_from_slice(&points);
+        norm(sub(points[2], target))
+    } else {
+        reach(&mut solved, target, 32, 1e-6)?
+    };
+    let mut local = Vec::with_capacity(chain.len() - 1);
+    let mut parent = parent;
+    for (old, new) in chain.windows(2).zip(solved.windows(2)) {
+        let delta = swing(sub(old[1].origin, old[0].origin), sub(new[1], new[0]))?;
+        let world = old[0].rotation.then(delta);
+        local.push(world.then(parent.inverse()));
+        parent = world;
+    }
+    Some((local, error))
+}
+
+#[test]
+fn solved_local_rotations_reconstruct_targets_in_a_rotated_parent() {
+    let q = Quaternion3D::from_axis_angle(Vector3D::new(0., 0., 1.), 90.);
+    let points =
+        [[0., 0., 0.], [0., 1., 0.], [0., 2., 0.], [0., 3., 0.]].map(|origin| JointFrame {
+            origin,
+            rotation: q,
+        });
+    for (count, target) in [(3, [1., 1., 0.]), (4, [1.5, 1.5, 0.]), (3, [0., -4., 0.])] {
+        let (rotations, error) = solve_chain(&points[..count], q, target, [0., 0., 1.]).unwrap();
+        let mut parent = q;
+        let mut tip = [0.; 3];
+        for local in rotations {
+            parent = local.then(parent);
+            let d = parent.rotate(Vector3D::new(1., 0., 0.));
+            tip = add(tip, [d.x, d.y, d.z]);
+        }
+        assert!((norm(sub(tip, target)) - error).abs() < 1e-6);
+        assert!(error < 1e-4 || target[1] < 0.);
+    }
+    assert!(solve_chain(&[points[0]; 3], q, [1., 0., 0.], [0., 1., 0.]).is_none());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

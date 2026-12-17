@@ -13,6 +13,8 @@ pub struct DeviceUsage {
     /// Bytes in shared immutable vertex streams and duplicate uploads avoided.
     pub geometry_bytes: u64,
     pub geometry_saved_bytes: u64,
+    pub cluster_pool_bytes: u64,
+    pub cluster_depth_bytes: u64,
     pub rejected: u64,
 }
 impl Default for DeviceUsage {
@@ -25,6 +27,8 @@ impl Default for DeviceUsage {
             scratch_saved_bytes: 0,
             geometry_bytes: 0,
             geometry_saved_bytes: 0,
+            cluster_pool_bytes: 0,
+            cluster_depth_bytes: 0,
             rejected: 0,
         }
     }
@@ -87,6 +91,7 @@ struct SharedGeometry {
 }
 #[derive(Default)]
 struct Book {
+    depth: std::collections::BTreeMap<u64, std::rc::Weak<DepthScratch>>,
     geometry: std::collections::BTreeMap<u64, std::rc::Weak<SharedGeometry>>,
     device: Option<wgpu::Device>,
     usage: TextureUsage,
@@ -94,6 +99,7 @@ struct Book {
     #[cfg(not(xrg_experiment))]
     scratch: std::collections::BTreeMap<u64, std::rc::Weak<Scratch>>,
     tick: u64,
+    last_depth_probe: Option<u64>,
     waiting: VecDeque<(u64, u64)>,
 }
 #[derive(Clone, Default)]
@@ -220,7 +226,81 @@ impl Pool {
         ok
     }
 }
+// Reduction and cut rejection finish in command order before the next
+// batch starts its prepass. Share only the scratch interval array, never
+// parameters, selection, indirect arguments or asynchronous readbacks.
+pub(super) struct DepthScratch {
+    pool: Pool,
+    pub buffer: wgpu::Buffer,
+}
+impl Drop for DepthScratch {
+    fn drop(&mut self) {
+        let bytes = self.buffer.size();
+        let mut book = self.pool.0.borrow_mut();
+        book.memory.cluster_depth_bytes -= bytes;
+        book.memory.reserved_bytes -= bytes;
+        book.depth.remove(&bytes);
+    }
+}
+pub(super) struct PageCharge {
+    pool: Pool,
+    bytes: u64,
+}
+impl PageCharge {
+    pub fn tick(&self) -> u64 {
+        self.pool.0.borrow().tick
+    }
+}
+impl Drop for PageCharge {
+    fn drop(&mut self) {
+        let mut b = self.pool.0.borrow_mut();
+        b.memory.cluster_pool_bytes -= self.bytes;
+        b.memory.reserved_bytes -= self.bytes;
+    }
+}
 impl Lease {
+    /// Spread cold probes across this device. Established high-yield
+    /// batches continue independently and never compete for this slot.
+    pub(super) fn admit_depth_probe(&self) -> bool {
+        let mut book = self.pool.0.borrow_mut();
+        if book.last_depth_probe == Some(book.tick) {
+            return false;
+        }
+        book.last_depth_probe = Some(book.tick);
+        true
+    }
+    pub(super) fn cluster_depth(
+        &self,
+        d: &wgpu::Device,
+        bytes: u64,
+    ) -> Result<Rc<DepthScratch>, String> {
+        let mut book = self.pool.0.borrow_mut();
+        if let Some(scratch) = book.depth.get(&bytes).and_then(std::rc::Weak::upgrade) {
+            return Ok(scratch);
+        }
+        book.memory.resize(0, bytes)?;
+        book.memory.cluster_depth_bytes += bytes;
+        let scratch = Rc::new(DepthScratch {
+            pool: self.pool.clone(),
+            buffer: d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Shared cluster depth intervals"),
+                size: bytes,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+        });
+        book.depth.insert(bytes, Rc::downgrade(&scratch));
+        Ok(scratch)
+    }
+    pub(super) fn reserve_pages(&self, bytes: u64) -> Result<PageCharge, String> {
+        let mut b = self.pool.0.borrow_mut();
+        b.memory.resize(0, bytes)?;
+        b.memory.cluster_pool_bytes += bytes;
+        Ok(PageCharge {
+            pool: self.pool.clone(),
+            bytes,
+        })
+    }
     pub(super) fn geometry(
         &mut self,
         d: &wgpu::Device,

@@ -1,5 +1,6 @@
 //! The editor owns only authoring data. Each preview has its own ECS and physics world.
-use super::{dimensions, invalid};
+use super::{dimensions, invalid, logic};
+use logic::host::live::Plan;
 use std::path::Path;
 use std::{collections::BTreeMap, io, time::Duration};
 use xrack_ecs::Optional;
@@ -36,13 +37,13 @@ const STEP: Duration = Duration::from_millis(20);
 const NAME: &str = "Motion";
 
 #[derive(Component, Reflect, Default, Clone, Copy)]
-struct Motion {
+pub(super) struct Motion {
     #[inspect(label="速度",min=-8,max=8)]
     speed: i32,
     #[inspect(label = "高度", min = 0, max = 10)]
     height: i32,
     #[inspect(label = "重力")]
-    gravity: bool,
+    pub(super) gravity: bool,
 }
 #[derive(Component, Reflect, Clone, Copy)]
 pub struct Appearance {
@@ -83,6 +84,25 @@ pub struct Collider {
     pub radius: i32,
     #[inspect(label = "回弹 %", min = 0, max = 100, step = 10)]
     pub bounce: i32,
+}
+#[derive(Component, Reflect, Clone, Default)]
+pub struct JointLink {
+    #[inspect(label = "刚体目标")]
+    pub target: EntityRef,
+    #[inspect(label = "球形关节")]
+    pub spherical: bool,
+    #[inspect(label = "锚点 X cm", min=-10000, max=10000)]
+    pub anchor_x: i32,
+    #[inspect(label = "锚点 Y cm", min=-10000, max=10000)]
+    pub anchor_y: i32,
+    #[inspect(label = "锚点 Z cm", min=-10000, max=10000)]
+    pub anchor_z: i32,
+}
+impl JointLink {
+    pub(super) fn anchor(&self, target: [f64; 3]) -> [f64; 3] {
+        let delta = [self.anchor_x, self.anchor_y, self.anchor_z];
+        std::array::from_fn(|i| target[i] + f64::from(delta[i]) * 0.01)
+    }
 }
 impl Default for Collider {
     fn default() -> Self {
@@ -240,10 +260,112 @@ impl Cursor {
         }
     }
 }
+struct Ready(xrack_ecs::Entity, u32);
+struct Second(xrack_ecs::Entity, i64);
+struct SceneCue(xrack_ecs::Entity, i32);
+fn scene_cues(
+    world: &mut World,
+    map: &WorldMap,
+    layer: &ObjectLayer,
+    tick: u64,
+    initial: bool,
+) -> io::Result<()> {
+    if let Some(film) = &map.scene.cinematic {
+        let now = tick.saturating_mul(STEP.as_millis() as u64);
+        for (id, code) in film.cues_between(
+            (!initial).then(|| now.saturating_sub(STEP.as_millis() as u64)),
+            now,
+        )? {
+            if let Some(entity) = layer.entity(id).filter(|id| world.contains(*id)) {
+                world.send(SceneCue(entity, code));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn expose(r: &mut Registry) -> Result<(), EditError> {
+    r.register_method::<Appearance, (i64,), i64>(
+        "Appearance",
+        "turn-by",
+        &["degrees"],
+        |a, (degrees,)| {
+            a.yaw = (a.yaw + (degrees % 360) as i32).rem_euclid(360);
+            Ok(a.yaw.into())
+        },
+    )?;
+    r.register_method::<Appearance, (i64,), ()>(
+        "Appearance",
+        "resize",
+        &["percent"],
+        |a, (percent,)| {
+            a.scale = percent.try_into().map_err(|_| EditError::InvalidValue)?;
+            Ok(())
+        },
+    )?;
+    r.register_method::<Appearance, (i64, i64), ()>(
+        "Appearance",
+        "orient",
+        &["pitch", "roll"],
+        |a, (pitch, roll)| {
+            a.pitch = pitch.try_into().map_err(|_| EditError::InvalidValue)?;
+            a.roll = roll.try_into().map_err(|_| EditError::InvalidValue)?;
+            Ok(())
+        },
+    )?;
+    r.register_method::<Appearance, (), ()>("Appearance", "reset-pose", &[], |a, ()| {
+        *a = Appearance::default();
+        Ok(())
+    })?;
+    r.register_event::<Appearance, SceneCue, (i64,)>("Appearance", "scene-cue", &["code"], |e| {
+        Some((e.0, (i64::from(e.1),)))
+    })?;
+    r.register_event::<Appearance, Ready, (i64,)>("Appearance", "ready", &["id"], |e| {
+        Some((e.0, (e.1.into(),)))
+    })?;
+    r.register_event::<Appearance, Second, (i64,)>("Appearance", "second", &["seconds"], |e| {
+        Some((e.0, (e.1,)))
+    })?;
+    use xrack_game::combat::{CombatEvent, SkillActivation, SkillKind};
+    r.register_event::<Attributes, CombatEvent, (i64, i64)>(
+        "Attributes",
+        "damaged",
+        &["amount", "absorbed"],
+        |e| match *e {
+            CombatEvent::Cast {
+                target,
+                kind: SkillKind::Damage,
+                amount,
+                absorbed,
+                ..
+            } => Some((target, (amount.into(), absorbed.into()))),
+            _ => None,
+        },
+    )?;
+    r.register_event::<Attributes, CombatEvent, ()>("Attributes", "defeated", &[], |e| match *e {
+        CombatEvent::Defeated { target, .. } => Some((target, ())),
+        _ => None,
+    })?;
+    r.register_event::<Skill, SkillActivation, ()>("Skill", "cast", &[], |e| Some((e.source, ())))?;
+    r.register_event::<Brain, xrack_game::brain::RuleChanged, (i64, i64)>(
+        "Brain",
+        "rule-changed",
+        &["previous", "current"],
+        |e| {
+            Some((
+                e.entity,
+                (
+                    e.from.map_or(-1, |i| i as i64),
+                    e.to.map_or(-1, |i| i as i64),
+                ),
+            ))
+        },
+    )?;
+    Ok(())
+}
+
 pub fn registry() -> io::Result<Registry> {
     let mut r = Registry::default();
-    r.register::<xrack_game::rules::flow::Script>("Script")
-        .map_err(io::Error::other)?;
     r.register::<Sequence>("Sequence")
         .map_err(io::Error::other)?;
     r.register::<Junction>("Junction")
@@ -253,10 +375,21 @@ pub fn registry() -> io::Result<Registry> {
     r.register::<CharacterMotor>("CharacterMotor")
         .map_err(io::Error::other)?;
     r.register::<Vehicle>("Vehicle").map_err(io::Error::other)?;
+    r.register::<logic::ActorSource>(logic::NAME)
+        .map_err(io::Error::other)?;
     r.register::<Motion>(NAME).map_err(io::Error::other)?;
     r.register::<Appearance>("Appearance")
         .map_err(io::Error::other)?;
     r.register_versioned::<Collider>("Collider", &[upgrade_collider])
+        .map_err(io::Error::other)?;
+    r.register::<crate::workbench::motion::Edits>(crate::workbench::motion::NAME)
+        .map_err(io::Error::other)?;
+    r.register::<crate::workbench::transfer::Mapping>(crate::workbench::transfer::NAME)
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::effects::ParticleEffect>("ParticleEffect").map_err(io::Error::other)?;
+    r.register::<JointLink>("JointLink")
+        .map_err(io::Error::other)?;
+    r.require("JointLink", "Collider")
         .map_err(io::Error::other)?;
     r.register::<Patrol>("Patrol").map_err(io::Error::other)?;
     r.register::<Visual>("Visual").map_err(io::Error::other)?;
@@ -268,9 +401,15 @@ pub fn registry() -> io::Result<Registry> {
     r.register::<Brain>("Brain").map_err(io::Error::other)?;
     r.register::<Animator>("Animator")
         .map_err(io::Error::other)?;
-    r.require("Skill", "Attributes").map_err(io::Error::other)?;
-    r.require("Script", "Appearance")
+    r.register::<xrack_game::motion::ControlRig>("ControlRig")
         .map_err(io::Error::other)?;
+    r.require("ControlRig", "Animator")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::animation::BlendSpace>("BlendSpace")
+        .map_err(io::Error::other)?;
+    r.require("BlendSpace", "Animator")
+        .map_err(io::Error::other)?;
+    r.require("Skill", "Attributes").map_err(io::Error::other)?;
     r.require("Brain", "Skill").map_err(io::Error::other)?;
     r.register::<xrack_game::graph::DecisionGraph>("DecisionGraph")
         .map_err(io::Error::other)?;
@@ -291,12 +430,11 @@ pub fn registry() -> io::Result<Registry> {
     r.require("MotionGraph", "Animator")
         .map_err(io::Error::other)?;
     r.require("Behavior", "Motion").map_err(io::Error::other)?;
+    expose(&mut r).map_err(io::Error::other)?;
     Ok(r)
 }
 fn runtime_registry(reg: &Registry) -> io::Result<Registry> {
     let mut r = reg.clone();
-    r.register::<xrack_game::rules::flow::State>("studio.script")
-        .map_err(io::Error::other)?;
     r.register::<SquadGoal>("studio.squad")
         .map_err(io::Error::other)?;
     r.register::<Spawned>("studio.spawned")
@@ -490,6 +628,9 @@ fn behaviors(world: &mut World, _: &mut xrack_ecs::Commands) {
 }
 #[derive(Component, Default, Clone, Reflect)]
 struct Destination([f64; 2]);
+// Rebuilt on load. Only the Rust slot writes this transient velocity.
+#[derive(Component, Default)]
+pub(super) struct Drive(pub [i32; 2]);
 struct Movement;
 impl Plugin for Movement {
     fn build(self, _: &mut World, plan: &mut Schedule) {
@@ -513,8 +654,30 @@ impl Plugin for Movement {
             ),
         );
         plan.system(
-            "studio.patrol",
+            "studio.xr-drive",
             &["studio.motion"],
+            System::each::<(
+                Read<Drive>,
+                Write<LocalTransform>,
+                Optional<Vitals>,
+                Optional<Destination>,
+                Optional<SquadGoal>,
+            )>(|_, (drive, mut t, life, dest, goal), _| {
+                if drive.0 == [0, 0]
+                    || dest.is_some()
+                    || goal.is_some()
+                    || life.is_some_and(|v| !v.alive())
+                {
+                    return;
+                }
+                let p = t.0.origin();
+                let [dx, dz] = drive.0.map(|v| f64::from(v) * STEP.as_secs_f64());
+                *t = LocalTransform::at(p.x + dx, p.y, p.z + dz);
+            }),
+        );
+        plan.system(
+            "studio.patrol",
+            &["studio.xr-drive"],
             System::each::<(
                 Write<LocalTransform>,
                 Read<Patrol>,
@@ -568,6 +731,12 @@ fn configure_actor(
     } else if !world.has::<LocalTransform>(e) {
         return Err(invalid("存档缺少变换"));
     }
+    // The scene can render at tick zero, before the first PostUpdate step.
+    if world.has::<Animator>(e) && !world.has::<Player>(e) {
+        world
+            .insert(e, Player::default())
+            .map_err(|_| invalid("无法初始化动画播放器"))?;
+    }
     if world.get::<Sequence>(e).is_some_and(|s| !s.valid()) {
         return Err(invalid("时间线分支只能指向后续节点"));
     }
@@ -577,6 +746,21 @@ fn configure_actor(
         world.has::<CharacterMotor>(e),
         world.has::<Vehicle>(e),
     ];
+    if world.has::<logic::ActorSource>(e)
+        && parent.is_none()
+        && !special.contains(&true)
+        && !world.has::<Brain>(e)
+        && !world.has::<Behavior>(e)
+        && !world.has::<Patrol>(e)
+        && !world.has::<Collider>(e)
+        && !world
+            .get::<Motion>(e)
+            .is_some_and(|m| m.gravity || m.speed != 0)
+    {
+        world
+            .insert(e, Drive::default())
+            .map_err(|_| invalid("无法初始化 XRack 速度"))?;
+    }
     if special.iter().any(|&b| b) {
         if special.iter().filter(|&&b| b).count() > 1
             || parent.is_some()
@@ -697,7 +881,10 @@ pub struct SessionStats {
     pub defeats: u64,
 }
 pub struct Session {
-    pub(crate) scripts: crate::scripts::Runner,
+    pub(super) transitions: std::collections::VecDeque<crate::motion_debug::Entry>,
+    pending_ready: Vec<Ready>,
+    pub(super) transient_marks: logic::SceneMarks,
+    pub(super) actors: logic::host::Actors,
     pub(super) scenery: super::world::Resident,
     pub(super) preview_dir: Option<std::sync::Arc<tempfile::TempDir>>,
     pub pool: SpawnPool,
@@ -712,17 +899,20 @@ pub struct Session {
     pivots: BTreeMap<u32, f64>,
 }
 impl Session {
-    pub fn partition_preview(map: &WorldMap, reg: &Registry) -> io::Result<Self> {
+    pub fn partition_preview(map: &WorldMap, reg: &Registry, plan: Plan) -> io::Result<Self> {
         let folder = std::sync::Arc::new(tempfile::tempdir()?);
         let packed = super::project::stream_map(map, reg, &folder.path().join("preview.tmj"))?;
-        let mut session = Self::start(&packed, reg)?;
+        let mut session = Self::start_watching(&packed, reg, plan)?;
         session.preview_dir = Some(folder);
         Ok(session)
     }
     pub fn start(map: &WorldMap, reg: &Registry) -> io::Result<Self> {
+        Self::start_watching(map, reg, Plan::default())
+    }
+    pub fn start_watching(map: &WorldMap, reg: &Registry, plan: Plan) -> io::Result<Self> {
         super::materials::validate(map)?;
         let (world, layer) = map.instantiate_world(reg)?;
-        Self::build(map, world, layer, reg, None)
+        Self::build(map, world, layer, reg, None, plan)
     }
     pub fn save(&self, source: &WorldMap, path: &Path) -> io::Result<()> {
         let mut save = SceneSave::capture_live(
@@ -737,14 +927,21 @@ impl Session {
         save.capture_resource::<Facts>(&self.runtime.app.world, "facts")?;
         save.write(path)
     }
-    pub fn load(source: &WorldMap, reg: &Registry, path: &Path) -> io::Result<Self> {
+    pub fn load(source: &WorldMap, reg: &Registry, path: &Path, plan: Plan) -> io::Result<Self> {
         let mut data = SceneSave::read(path)?.restore(source, &runtime_registry(reg)?)?;
         data.restore_resource::<Facts>("facts")?;
         data.restore_resource::<SessionStats>("session")?;
         if data.time.delta != STEP {
             return Err(invalid("存档时间步长不匹配"));
         }
-        Self::build(&data.map, data.world, data.layer, reg, Some(data.time))
+        Self::build(
+            &data.map,
+            data.world,
+            data.layer,
+            reg,
+            Some(data.time),
+            plan,
+        )
     }
     fn build(
         map: &WorldMap,
@@ -752,6 +949,7 @@ impl Session {
         layer: ObjectLayer,
         reg: &Registry,
         restore: Option<FixedTime>,
+        plan: Plan,
     ) -> io::Result<Self> {
         let pivots: BTreeMap<_, _> = map
             .objects
@@ -798,7 +996,6 @@ impl Session {
                 Shape::Box(Vector3D::new(w / scale, 1., h / scale)),
             ),
         ));
-        let scripts = crate::scripts::Runner::build(&mut world, reg)?;
         let host =
             PhysicsBridge::new(Vector3D::new(0., -9.81, 0.), STEP).map_err(io::Error::other)?;
         let mut app = GameApp::resume_world(
@@ -827,6 +1024,10 @@ impl Session {
         app.add_plugin(BrainPlugin).map_err(io::Error::other)?;
         app.add_plugin(AnimatorPlugin).map_err(io::Error::other)?;
         app.propagate();
+        for &key in points.keys() {
+            let entity = layer.entity(key).ok_or_else(|| invalid("关节主体未挂载"))?;
+            configure_joint(&mut app.world, &layer, entity)?;
+        }
         let mut scene = map.clone();
         for obj in &map.objects {
             let id = layer.entity(obj.id).ok_or_else(|| invalid("对象不存在"))?;
@@ -836,10 +1037,33 @@ impl Session {
                     .map_err(io::Error::other)?,
             )?;
         }
+        let mut actors = logic::host::Actors::load(&scene, reg)?;
+        actors.monitor.configure(plan, &scene, reg)?;
+        let frame = app.time().tick;
+        if restore.is_none() && actors.listens("ready") {
+            let initial: Vec<_> = app
+                .world
+                .join::<Appearance, Placement>()
+                .map(|(e, _, p)| Ready(e, p.id))
+                .collect();
+            for event in initial {
+                app.world.send(event);
+            }
+        }
+        if restore.is_none() {
+            scene_cues(&mut app.world, &scene, &layer, frame, true)?;
+        }
+        actors.update(&mut app.world, frame, reg, restore.is_none(), &layer)?;
+        if actors.monitor.hit.is_some() {
+            app.pause(true);
+        }
         Ok(Self {
+            pending_ready: vec![],
+            transitions: Default::default(),
+            transient_marks: Default::default(),
+            actors,
             scenery: Default::default(),
             preview_dir: None,
-            scripts,
             pool: SpawnPool::new(128),
             navigation: None,
             runtime: xrack::engine::GameRuntime::new(app),
@@ -892,7 +1116,7 @@ impl Session {
             [x, y + pivot, z],
             false,
         )
-        .and_then(|_| self.scripts.attach(&mut self.runtime.app.world, reg, id))
+        .and_then(|_| configure_joint(&mut self.runtime.app.world, &self.layer, id))
         {
             self.pool.retire(
                 &mut self.runtime.app.world,
@@ -902,6 +1126,9 @@ impl Session {
                 key,
             )?;
             return Err(err);
+        }
+        if self.actors.listens("ready") && self.runtime.app.world.has::<Appearance>(id) {
+            self.pending_ready.push(Ready(id, key));
         }
         self.pivots.insert(key, pivot);
         if let Some(s) = self.runtime.app.world.resource_mut::<SessionStats>() {
@@ -925,8 +1152,9 @@ impl Session {
             reg,
             id,
         )?;
-        self.scripts.remove(id);
         self.pivots.remove(&id);
+        self.actors.monitor.forget(id);
+        self.transient_marks.remove(&id);
         if let Some(s) = self.runtime.app.world.resource_mut::<SessionStats>() {
             s.retired = s.retired.saturating_add(1);
         }
@@ -947,26 +1175,7 @@ impl Session {
         }
         Ok(())
     }
-    pub(crate) fn run_script(&mut self, mode: crate::scripts::Drive) -> Result<(), String> {
-        let tick = self.runtime.app.time().tick;
-        let result = self.scripts.drive(
-            &mut self.runtime.app.world,
-            &self.registry,
-            &mut self.scene,
-            tick,
-            mode,
-        );
-        if self.scripts.stopped.is_some() || result.is_err() {
-            self.runtime.app.pause(true);
-        }
-        result
-    }
     pub fn step(&mut self) -> Result<(), xrack_game::GameError> {
-        if self.scripts.pending {
-            return self
-                .run_script(crate::scripts::Drive::Continue)
-                .map_err(xrack_game::GameError::Host);
-        }
         use xrack_game::{animation::AnimationEvent, brain::RuleChanged, combat::CombatEvent};
         if self.runtime.app.world.query::<SquadGoal>().next().is_some() {
             self.navigation()
@@ -977,6 +1186,34 @@ impl Session {
             }
         }
         self.sample = Some(self.runtime.step()?);
+        let frame = self.runtime.app.time().tick;
+        let world = &mut self.runtime.app.world;
+        scene_cues(world, &self.scene, &self.layer, frame, false)
+            .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
+        for event in self.pending_ready.drain(..) {
+            if world.contains(event.0) {
+                world.send(event);
+            }
+        }
+        let per_second = 1000 / STEP.as_millis() as u64;
+        if self.actors.listens("second") && frame.is_multiple_of(per_second) {
+            let ids: Vec<_> = world.query::<Appearance>().map(|(e, _)| e).collect();
+            for id in ids {
+                world.send(Second(id, (frame / per_second) as i64));
+            }
+        }
+        self.actors
+            .update(
+                &mut self.runtime.app.world,
+                frame,
+                &self.registry,
+                true,
+                &self.layer,
+            )
+            .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
+        if self.actors.monitor.hit.is_some() {
+            self.runtime.app.pause(true);
+        }
         let events = self.runtime.app.world.current_events::<CombatEvent>();
         let casts = self
             .runtime
@@ -1043,13 +1280,6 @@ impl Session {
                     record(format!("#{}  {reason:?}", key(source)))
                 }
             }
-        }
-        self.scripts
-            .schedule(&mut self.runtime.app.world, tick)
-            .map_err(xrack_game::GameError::Host)?;
-        if self.scripts.pending {
-            self.run_script(crate::scripts::Drive::Continue)
-                .map_err(xrack_game::GameError::Host)?;
         }
         Ok(())
     }
@@ -1213,12 +1443,14 @@ impl Session {
         reg: &Registry,
     ) -> io::Result<()> {
         const KEYS: &[&str] = &[
-            "Script",
+            logic::NAME,
             "Skill",
             "Brain",
             "DecisionGraph",
             "Animator",
             "MotionGraph",
+            "BlendSpace",
+            "ControlRig",
             "StatSheet",
             "EffectChain",
             "Behavior",
@@ -1227,7 +1459,6 @@ impl Session {
         let mut baseline = next.clone();
         let mut live = self.scene.clone();
         let mut updates = Vec::new();
-        let mut replacements = Vec::new();
         for object in &source.objects {
             let id = object.id;
             let old = source.scene.components(id).cloned().unwrap_or_default();
@@ -1245,14 +1476,6 @@ impl Session {
                 };
                 reg.inspect_live(&self.runtime.app.world, actor, name)
                     .map_err(io::Error::other)?;
-                if name == "Script" {
-                    let script =
-                        super::scripts::read(next, id)?.ok_or_else(|| invalid("缺少脚本图"))?;
-                    let program =
-                        self.scripts
-                            .replacement(&self.runtime.app.world, id, &script, reg)?;
-                    replacements.push((id, program));
-                }
                 current.insert(name.to_owned(), record.clone());
                 patch.insert(name.to_owned(), record);
                 candidate.insert(name.to_owned(), prior.clone());
@@ -1269,15 +1492,25 @@ impl Session {
             return Err(invalid("层级、模型或地图已变化，请先停止试玩"));
         }
         live.validate_references(reg)?;
+        let mut actors = logic::host::Actors::load(&live, reg)?;
+        actors
+            .monitor
+            .configure(self.actors.monitor.plan.clone(), &live, reg)?;
+        actors.reload(
+            &self.runtime.app.world,
+            self.runtime.app.time().tick,
+            reg,
+            &live,
+            &self.layer,
+        )?;
         self.registry
             .apply_batch(
                 &mut self.runtime.app.world,
                 updates.iter().map(|(id, data)| (*id, data)),
             )
             .map_err(io::Error::other)?;
-        for (id, program) in replacements {
-            self.scripts.replace(id, program);
-        }
+        actors.apply_motion(&mut self.runtime.app.world);
+        self.actors = actors;
         self.scene = live;
         Ok(())
     }
@@ -1332,7 +1565,13 @@ impl Session {
             return false;
         };
         match name {
-            "Script" | "Collider" | "DecisionGraph" | "MotionGraph" => false,
+            logic::NAME
+            | "Retarget"
+            | "ClipEdits"
+            | "Collider"
+            | "JointLink"
+            | "DecisionGraph"
+            | "MotionGraph" => false,
             "Brain" if self.runtime.app.world.has::<Destination>(entity) => false,
             "Attributes" if matches!(path, "health" | "mana") => false,
             "Motion" => {
@@ -1363,4 +1602,75 @@ impl Session {
             .origin();
         Some([p.x, p.y - self.pivots.get(&id)?, p.z])
     }
+}
+
+// Runtime joint handles belong to this world. Keep only the reflected stable
+// target in the scene and rebuild after every body has been configured.
+fn joint_target(
+    world: &World,
+    layer: &ObjectLayer,
+    entity: xrack_ecs::Entity,
+) -> io::Result<Option<(xrack_ecs::Entity, bool)>> {
+    let Some(link) = world.get::<JointLink>(entity) else {
+        return Ok(None);
+    };
+    let Some(key) = link.target.id() else {
+        return Ok(None);
+    };
+    let target = layer.entity(key).ok_or_else(|| invalid("关节目标不存在"))?;
+    if entity == target {
+        return Err(invalid("关节不能连接自身"));
+    }
+    let (Some(a), Some(b)) = (world.get::<Body>(entity), world.get::<Body>(target)) else {
+        return Err(invalid("关节两端均需有碰撞体"));
+    };
+    if !matches!(a.mode, BodyMode::Dynamic { .. }) && !matches!(b.mode, BodyMode::Dynamic { .. }) {
+        return Err(invalid("关节至少一端需要启用重力"));
+    }
+    let spherical = link.spherical;
+    Ok(Some((target, spherical)))
+}
+pub(super) fn validate_bodies(map: &WorldMap, reg: &Registry) -> io::Result<()> {
+    let (mut world, layer) = map.instantiate_world(reg)?;
+    for obj in &map.objects {
+        let e = layer
+            .entity(obj.id)
+            .ok_or_else(|| invalid("未找到碰撞体"))?;
+        configure_actor(&mut world, map, e, obj.id, position(map, obj), false)?;
+    }
+    for (e, _) in world.query::<JointLink>() {
+        joint_target(&world, &layer, e)?;
+    }
+    Ok(())
+}
+fn configure_joint(
+    world: &mut World,
+    layer: &ObjectLayer,
+    entity: xrack_ecs::Entity,
+) -> io::Result<()> {
+    let Some((target, spherical)) = joint_target(world, layer, entity)? else {
+        return Ok(());
+    };
+    let anchor = world
+        .get::<GlobalTransform>(target)
+        .ok_or_else(|| invalid("关节目标缺少世界变换"))?
+        .current
+        .origin();
+    let [x, y, z] = world
+        .get::<JointLink>(entity)
+        .ok_or_else(|| invalid("关节已移除"))?
+        .anchor([anchor.x, anchor.y, anchor.z]);
+    let anchor = xrack_runtime::scene3d::Point3D::new(x, y, z);
+    world
+        .insert(
+            entity,
+            xrack_game::physics::Joint {
+                first: entity,
+                second: target,
+                anchor,
+                spherical,
+            },
+        )
+        .map_err(|_| invalid("安装关节失败"))?;
+    Ok(())
 }

@@ -335,6 +335,16 @@ impl RepeatState {
         Ok(model)
     }
 
+    pub(crate) fn render_inline(
+        &self,
+        owner: &Instance,
+        template: &Element,
+        positioned: bool,
+    ) -> Result<Node> {
+        self.display_rows
+            .try_inline_scene(positioned, || self.render(owner, template, 0..4096))
+    }
+
     pub fn render(
         &self,
         owner: &Instance,

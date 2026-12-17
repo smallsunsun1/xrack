@@ -184,6 +184,11 @@ impl Instance {
                     evaluation,
                 );
             }
+            if !repeat.uses_row_identity {
+                return self
+                    .repeat_state(element)
+                    .render_inline(self, element, repeat.positioned);
+            }
             let children = self.repeat_state(element).render(self, element, 0..4096)?;
             return Ok(xrack_runtime::repeat_scene(children, repeat.positioned));
         }

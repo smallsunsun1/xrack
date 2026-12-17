@@ -12,12 +12,14 @@ use xrack_game::{
 
 #[derive(Default)]
 pub(super) struct Panels {
+    pub review: super::review::Review,
     pub mode: u8,
     pub detached: bool,
     selected_frame: Option<u64>,
     render_stage: usize,
     last_view: Option<xrack_runtime::RenderStats3D>,
     pub graph: super::nodes::Selection,
+    pub xr: super::logic::Canvas,
     pub rule: usize,
     pub asset: usize,
     pub scene_page: usize,
@@ -528,12 +530,42 @@ impl Editor {
             || "未选择对象".into(),
             |p| format!("#{}   {}", p.id, short(&p.kind, 22)),
         ));
+        if state.mode == 10 {
+            levels.blueprints.display(ui, map, selected);
+            state.xr.draw(
+                ui,
+                map,
+                selected,
+                runtime,
+                self.inspector.registry(),
+                runtime
+                    .and_then(|s| s.transient_marks.get(&selected))
+                    .or_else(|| {
+                        self.prefs
+                            .blueprints
+                            .get(&levels.catalog.names()[levels.index])
+                            .and_then(|scene| scene.get(&selected))
+                    }),
+            );
+        }
         if state.mode == 7 {
             render_graph(ui, state.render_stage);
             return;
         }
         if matches!(state.mode, 5 | 6 | 9) {
-            super::nodes::draw(ui, map, selected, state.mode, &mut state.graph, runtime);
+            super::nodes::draw(
+                ui,
+                map,
+                selected,
+                state.mode,
+                &mut state.graph,
+                runtime,
+                self.motion_monitor.cursor,
+            );
+            if state.mode == 6 {
+                self.motion_monitor
+                    .publish(ui, runtime, levels.index, selected, state.graph.node);
+            }
         }
         let state_pair = world.zip(entity);
         if state.mode == 2 {

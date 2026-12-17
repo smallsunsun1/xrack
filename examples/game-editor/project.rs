@@ -167,17 +167,24 @@ impl Editor {
     }
     fn write_project(&self, output: &Path, stream: bool) -> io::Result<()> {
         let mut db = AssetDatabase::default();
-        let copies = plan(&self.sources, &mut db, Path::new("assets"))?;
+        let copies = plan(
+            &self.sources,
+            &mut db,
+            Path::new("assets"),
+            &Default::default(),
+        )?;
         let manifest = db.manifest()?;
         fs::create_dir(output)?;
         let result = (|| {
             copy_assets(output, copies)?;
             let resolved = db.resolve(output)?;
-            models(&resolved)?;
+            let exported = models(&resolved)?;
             images(&resolved)?;
             for (index, (file, map)) in self.documents().enumerate() {
                 let registry = self.inspector.registry();
+                self.validate_plugins(map)?;
                 self.inspector.validate(map)?;
+                super::workbench::motion::validate(map, &exported)?;
                 super::play::Session::start(map, registry)?;
                 let target = output.join(self.levels.catalog.file(index)?);
                 let bytes = if stream {
@@ -188,6 +195,7 @@ impl Editor {
                 };
                 fs::write(target, bytes)?;
             }
+            self.levels.blueprints.export(output)?;
             fs::write(output.join("scenes.json"), self.levels.catalog.encode()?)?;
             fs::write(output.join("assets.json"), manifest)?;
             Ok(())
@@ -329,11 +337,12 @@ fn plan<'a>(
     sources: &'a AssetDatabase,
     db: &mut AssetDatabase,
     base_dir: &Path,
+    remapped: &std::collections::BTreeSet<String>,
 ) -> io::Result<BTreeMap<PathBuf, &'a PathBuf>> {
     let mut copies = BTreeMap::new();
     for (i, (key, src)) in sources.iter().enumerate() {
         let base = src.file.parent().ok_or_else(|| invalid("无效资源路径"))?;
-        if db.source(key).is_some() {
+        if db.source(key).is_some() && !remapped.contains(key) {
             continue;
         }
         let prefix = base_dir.join(format!("{i:04}"));
@@ -373,13 +382,14 @@ pub(super) fn save_imports(
     root: &Path,
     sources: &AssetDatabase,
     original: &mut Vec<u8>,
+    remapped: &std::collections::BTreeSet<String>,
 ) -> io::Result<AssetDatabase> {
     use io::Write;
     let path = root.join("assets.json");
     let mut db = AssetDatabase::from_manifest(original)?;
     let folder = destination(&root.join("import"), "models")?;
     let rel = folder.strip_prefix(root).map_err(io::Error::other)?;
-    let copies = plan(sources, &mut db, rel)?;
+    let copies = plan(sources, &mut db, rel, remapped)?;
     let bytes = db.manifest()?;
     fs::create_dir(&folder)?;
     let result = (|| {
@@ -418,11 +428,15 @@ pub fn cook(root: &Path, profile: &str, previous: Option<&Path>, out: &Path) -> 
         db.register(&key, file.into(), Default::default())
     };
     add("assets.json")?;
+    if root.join(crate::logic::assets::FILE).try_exists()? {
+        add(crate::logic::assets::FILE)?;
+    }
     if root.join("scenes.json").try_exists()? {
         add("scenes.json")?;
     }
     for (i, (_, map)) in editor.documents().enumerate() {
         editor.inspector.validate(map)?;
+        super::workbench::motion::validate(map, &editor.assets)?;
         super::play::Session::start(map, editor.inspector.registry())?;
         add(&editor.levels.catalog.file(i)?)?;
     }
@@ -443,4 +457,40 @@ pub fn merge(base: &Path, local: &Path, other: &Path, output: &Path) -> io::Resu
     xrack_game::map::MapFile::merge_into(base, local, other, output, &registry, |map| {
         super::play::Session::start(map, &registry).map(|_| ())
     })
+}
+
+pub(super) fn load_replacement(
+    db: &mut AssetDatabase,
+    key: &str,
+    file: &Path,
+) -> io::Result<MeshAsset3D> {
+    if image_key(key) {
+        return Err(invalid("请选择网格资源"));
+    }
+    let canonical = file.canonicalize()?;
+    let loaded = xrack_scene_import::load_mesh_file(&canonical, Default::default())
+        .map_err(io::Error::other)?;
+    if loaded
+        .inputs
+        .iter()
+        .any(|p| !p.starts_with(canonical.parent().unwrap_or(&canonical)))
+    {
+        return Err(invalid("模型依赖必须与源文件同目录或位于其子目录"));
+    }
+    db.register(key, canonical, loaded.inputs)?;
+    Ok(loaded.asset)
+}
+/// Recover the project manifest without trying to load the missing source.
+/// Reuse the editor's checked, non-overwriting import transaction.
+pub fn repair_model(root: &Path, key: &str, file: &Path) -> io::Result<()> {
+    let root = root.canonicalize()?;
+    let mut manifest = fs::read(root.join("assets.json"))?;
+    let db = AssetDatabase::from_manifest(&manifest)?;
+    if db.source(key).is_none() {
+        return Err(invalid("项目中不存在此资源键"));
+    }
+    let mut updates = AssetDatabase::default();
+    load_replacement(&mut updates, key, file)?;
+    save_imports(&root, &updates, &mut manifest, &[key.into()].into())?;
+    Ok(())
 }

@@ -693,6 +693,7 @@ impl<'a> Generator<'a> {
             ExpressionContext {
                 receiver,
                 repeat_parameters: scope.row_index.is_some(),
+                projected_row: scope.projected_item.zip(scope.row_index),
                 hoist_repeat_subexpressions: scope.row_index.is_some(),
                 row_toggle_owner: None,
                 row_delegates: Some(&scope.row_delegates),

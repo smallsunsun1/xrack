@@ -6,6 +6,10 @@
 
 ## 如何启用
 
+原生几何也可[单独校准三角形筛选阈值](../../docs/engine-production.md#普通模型与流送几何共用主颜色管线)。它复用视口 GPU 时间戳机制，普通构建无需链接 MLIR。进行 XRG `tune` 实验时不能同时启用几何校准。使用 `auto` 恢复已选方案后再测几何，可以固定着色器和通道顺序。
+
+启用可选 MLIR 的大网格视口可以在 `view.forward` 前生成 `geometry.classify`、`geometry.prefix`、`geometry.emit` 三个连续任务。联合方案允许独立的索引准备与阴影、环境光遮蔽分支调整先后次序。输入依赖世界深度时，图中有显式的 `world.pre_color` 前驱。执行器验证任务顺序、数量和接收着色器选择，无法满足约束时保留常规执行次序。已命中常驻索引缓存的批次不再发出三个计算命令。该优化调整命令录制顺序，不保证硬件并行执行。用 `XRACK_XRG_DUMP=1` 查看优化前后图和 `geometry_first`，再通过 `--profile` 对照实际派发。
+
 普通渲染目标使用 Rust 规划器，运行时调优仍可选。下表中的实验路径需要 `//crates/xrack-renderer-wgpu:xrg_renderer` 和 `--define=xrg_live=true`。只设置环境变量不会把它链接进普通渲染目标。
 
 | `XRACK_XRG_VIEW` | 行为 |
@@ -21,10 +25,29 @@
 
 [整帧控制器](../../crates/xrack-renderer-wgpu/src/scene3d/xrg_frame.rs)由 Renderer 持有。在本次绘制前使用上一帧的签名预测候选，依次记录各个视图的尺寸、灯光数量、材质作用域、MSAA、接收端、依赖形状及实例数量档位。输出尺寸、格式、缩放和时间起点类别也参与签名。只有整帧提交成功且实际签名匹配，才接受样本。首帧或结构变化时保留合法输出，跳过不匹配的测量。仅有一个有效候选或缺少比较条件时不探索。
 
-- 宿主可在渲染前传入游戏更新开始时的 `Instant`，调用 `Renderer::xrg_frame_start`。下一次绘制消耗该标记。没有标记时从绘制入口计时。两类记录分开使用。
-- 使用 `Queue::on_submitted_work_done` 异步回传耗时。控制器最多保留一个等待中的样本，不增加绘制或等待。回调可能包含先前排队工作及驱动轮询延迟。这里测量端到端完成时间，GPU 内核时间仍用视口时间戳单独分析。
+- 设备支持时间戳时，校准使用视口 GPU 通道的最早起始时间到最晚结束时间。一次绘制只有一个待回传样本。复用视口的查询与读回缓冲，不打开命令记录器，不为采样额外提交帧。通道可并行，直接相加会重复计算重叠时段。未记录、被截断、无效或与签名不匹配的时间戳都不能作为有效样本。
+- 不支持时间戳的设备使用 `Queue::on_submitted_work_done` 作为异步回退。宿主可以通过 `Renderer::xrg_frame_start` 提供模拟开始时刻，未提供时从绘制入口开始。该耗时包含排队和回调延迟。GPU 时间戳和两种宿主计时分别使用不同的缓存键。更新后的缓存不会读取旧的整帧计时记录。
+- [前向图](../bindings/rust/graph/view.rs) 为原始顺序、接收端特化和联合调度分别生成候选，验证每个结果的任务数量、AO 依赖顺序和接收端资格。每个视图只编译缺少的候选。Rust 计划作为校验和失败回退，未开启实时 MLIR 的渲染器不引入 MLIR 运行依赖。`XRACK_XRG_TRACE=1` 的 `xrg-frame-sample` 标明计时来源。
 - [选择器](../bindings/rust/graph/adaptive.rs)交错执行候选，复核稳定优势再切换。对延迟回调和结构变化丢弃过期样本，并周期性检查性能漂移。缓存只持久化策略编号和耗时基线。设备、后端、驱动、能力、程序版本、着色器源和预算参与隔离。通过已有的 [Tokio 后台缓存](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_profile.rs)读写。
 - 三种候选都必须可用才做完整比较。决策不会更改采样次数或分辨率。一个视图变化会使整帧签名变化，避免拿不同数量或顺序的视口直接对比。低频画面和频繁变化的场景可能没有足够时间收敛。
+
+### 在 Ironwood 核对 GPU 反馈
+
+```sh
+export CARGO_BAZEL_ISOLATED=false
+bazel build --define=xrg_live=true //examples/ironwood:xrg_frame_bench
+bench="$(bazel info bazel-bin)/examples/ironwood/xrg_frame_bench"
+dir="$(mktemp -d)"
+export XRACK_XRG_DUMP=1 XRACK_XRG_TRACE=1
+export XRACK_XRG_PROFILE_CACHE="$dir/cache"
+export XRACK_XRG_PROFILE_TAG=ironwood-production
+for mode in tune auto
+do
+  XRACK_XRG_VIEW="$mode" "$bench" --uhd --skip 101 --warmup 24 --frames 200 >"$dir/$mode.csv" 2>"$dir/$mode.log"
+done
+```
+
+本次 M1 Max / Metal 测试在 `tune` 记录中收到 69 个有效的 GPU 样本。首个完成决策的签名下，原始顺序和通用着色器为 24.973 ms，仅接收端特化为 11.060 ms，联合调度和特化为 11.092 ms，均为候选中位数。后两者的差距不足以支持替换，保留了联合方案。独立的 `auto` 进程恢复相同的签名和选择。该数据用于验证测量、调度和恢复流程，不直接代表窗口吞吐或全部场景的优化幅度。只要没有可用记录，`auto` 继续使用默认联合方案。
 
 ## 镜头切换
 

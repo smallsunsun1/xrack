@@ -123,6 +123,12 @@ impl<'a> Generator<'a> {
                 out.extend(quote!(let #name = #scene;));
                 return Ok(name);
             }
+            if repeat.projects_fields() {
+                out.extend(quote! {
+                    let #name = #receiver.#field.render_inline(|| #expression, #positioned, #row);
+                });
+                return Ok(name);
+            }
             let render = if positioned {
                 quote!(render_positioned)
             } else {
@@ -219,6 +225,12 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let parameters = RepeatRef::from_operation(model)?;
         let item = parameter_ident(parameters.item);
+        let (source, whole_item) = if repeat.projects_fields() {
+            let read = format_ident!("__xr_projection_{}", repeat.index());
+            (quote!(#read), quote!(let #item=||#read.item();))
+        } else {
+            (quote!(#item), TokenStream::new())
+        };
         let row_index = repeat.uses_row_identity().then(|| quote!(__xr_row_index,));
         let index_binding = parameters.index.map(|index| {
             let index = parameter_ident(index);
@@ -232,10 +244,21 @@ impl<'a> Generator<'a> {
         let delegate = repeat.uses_row_identity().then(|| quote!(__xr_delegates,));
         let track_columns = (repeat.table && !repeat.uses_row_identity())
             .then(|| quote!(__xr_columns_changed.track();));
-        let checked = self.row_button_reads(&repeat.row)?;
+        // Only this renderer binds the projection. Event routing and live
+        // availability checks share the indexed scope but bind an item getter.
+        let projected;
+        let scope = if repeat.projects_fields() {
+            projected = VisualScope {
+                projected_item: Some(parameters.item),
+                ..repeat.row.clone()
+            };
+            &projected
+        } else {
+            &repeat.row
+        };
+        let checked = self.row_button_reads(scope)?;
         let mut body = TokenStream::new();
-        let child =
-            self.render_element(element, &repeat.row, &mut body, next, RenderContent::Inline)?;
+        let child = self.render_element(element, scope, &mut body, next, RenderContent::Inline)?;
         if parameters.item == xrack_ir::semantic::LOADER_REPEAT_ITEM {
             body.extend(quote! {
                 #child.set_loader_mount(__xr_delegates.0.__state.__binding_lifetime.loader_mount().clone());
@@ -259,7 +282,7 @@ impl<'a> Generator<'a> {
             }
         }
         Ok(
-            quote!(|#delegate __xr_index, #item, #row_index #row_local| { #track_columns #index_binding #checked #body #child }),
+            quote!(|#delegate __xr_index, #source, #row_index #row_local| { #whole_item #track_columns #index_binding #checked #body #child }),
         )
     }
 
@@ -460,7 +483,9 @@ impl<'a> Generator<'a> {
                 .filter(|_| !repeat.delegates.is_empty());
             let reads_index = cache == Some(RowSceneCache::Indexed);
             let render_resolved = |model: TokenStream, indices: TokenStream| {
-                if !repeat.uses_row_identity() {
+                if repeat.projects_fields() {
+                    quote!(repeater.render_context_indices(#model,#indices,#row_expr))
+                } else if !repeat.uses_row_identity() {
                     quote!(repeater.render_resolved_indices(#model, #indices, #row_expr))
                 } else {
                     let cache = if cache.is_some() {

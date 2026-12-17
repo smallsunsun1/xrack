@@ -34,6 +34,25 @@ fn sample(track: &Track, frame: u16) -> Option<CameraPose> {
 }
 
 impl Editor {
+    pub(crate) fn local_camera_keys(
+        &self,
+    ) -> io::Result<BTreeMap<u32, xrack_game::view::cinematic::Shot>> {
+        let keys = self
+            .prefs
+            .tracks
+            .get(self.scene_key())
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| invalid("本地还没有镜头关键帧"))?;
+        Ok(keys
+            .iter()
+            .map(|(&n, k)| {
+                (
+                    u32::from(n),
+                    xrack_game::view::cinematic::Shot::capture(k.pose, k.curve),
+                )
+            })
+            .collect())
+    }
     fn record_key(&mut self, action: &str, frame: u16) -> io::Result<()> {
         let mut prefs = self.prefs.clone();
         let track = prefs.tracks.entry(self.scene_key().to_owned()).or_default();

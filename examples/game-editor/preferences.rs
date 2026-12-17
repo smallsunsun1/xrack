@@ -15,6 +15,8 @@ const LIMIT: usize = 256 * 1024;
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Layout {
+    work_side: i64,
+    work_fraction: f64,
     split: String,
     ratio: f64,
     quad: bool,
@@ -26,6 +28,8 @@ struct Layout {
 impl Layout {
     fn capture(ui: &Studio, split: &str, ratio: f64, previous: &Layout) -> Self {
         Self {
+            work_side: ui.get_work_side(),
+            work_fraction: ui.get_work_fraction(),
             split: split.into(),
             ratio,
             quad: ui.get_quad(),
@@ -41,6 +45,15 @@ impl Layout {
     }
     fn apply(&self, ui: &mut Studio) {
         let tabs = self.tabs.as_ref().filter(|t| t.valid());
+        ui.set_work_side(match self.work_side {
+            1 | 2 | 4 | 5 => self.work_side,
+            _ => 0,
+        });
+        ui.set_work_fraction(if (0.30..=0.72).contains(&self.work_fraction) {
+            self.work_fraction
+        } else {
+            0.49
+        });
         ui.set_tabbed(tabs.is_some());
         if let Some(t) = tabs {
             t.apply(ui);
@@ -78,6 +91,8 @@ impl Layout {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Preferences {
     layout: Layout,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) blueprints: BTreeMap<String, super::logic::SceneMarks>,
     layouts: [Option<Layout>; 3],
     cameras: BTreeMap<String, [Option<CameraPose>; 4]>,
     stars: BTreeSet<String>,
@@ -124,7 +139,7 @@ impl Editor {
         }
         self.prefs.layout.apply(ui);
     }
-    fn persist(&mut self, mut next: Preferences) -> io::Result<()> {
+    pub(super) fn persist(&mut self, mut next: Preferences) -> io::Result<()> {
         let data = serde_json::to_vec(&next).map_err(io::Error::other)?;
         if data.len() > LIMIT {
             return Err(invalid("本地布局文件超出容量"));

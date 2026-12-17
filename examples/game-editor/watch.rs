@@ -97,6 +97,9 @@ impl Editor {
             watch.map = current;
         }
         if let Some((models, images)) = models {
+            for (_, map) in self.documents() {
+                super::workbench::motion::validate(map, &models)?;
+            }
             self.assets = models;
             self.images = images;
             self.surfaces = Default::default();

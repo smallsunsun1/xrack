@@ -1,6 +1,8 @@
 //! Offline spatial clustering for rigid triangle soups. A page contains
 //! at most 64 triangles. The coarsest complete LOD is the fallback.
 use super::*;
+mod clusters;
+pub use clusters::{ClusterNode, ClusterTree};
 const STRIDE: usize = 32;
 const PAGE: usize = 64 * 3;
 const MAX: usize = 1_500_000;
@@ -51,6 +53,8 @@ pub struct Geometry {
     version: u32,
     radius: f64,
     levels: Vec<Level>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clusters: Option<ClusterTree>,
 }
 pub struct Resident {
     pub index: usize,
@@ -76,13 +80,34 @@ fn length(p: [f32; 3]) -> f64 {
 impl Geometry {
     /// Immutable page references can be included in a patch manifest.
     pub fn pages(&self) -> impl Iterator<Item = &Blob> {
-        self.levels.iter().flat_map(|l| &l.pages)
+        self.levels
+            .iter()
+            .flat_map(|l| &l.pages)
+            .chain(self.clusters.iter().flat_map(ClusterTree::pages))
+    }
+    /// Read exactly one immutable page. Fallback and publication are
+    /// decided by the caller after the complete level is available.
+    pub fn read_page(&self, cache: &Cache, level: usize, page: usize) -> io::Result<Vec<Vertex>> {
+        let blob = self
+            .levels
+            .get(level)
+            .and_then(|l| l.pages.get(page))
+            .ok_or_else(|| bad("unknown geometry page"))?;
+        let raw = cache.read(blob)?;
+        raw.as_chunks::<STRIDE>()
+            .0
+            .iter()
+            .map(|bytes| Vertex::decode(bytes))
+            .collect()
     }
     pub fn levels(&self) -> usize {
         self.levels.len()
     }
     pub fn radius(&self) -> f64 {
         self.radius
+    }
+    pub fn vertex_count(&self, index: usize) -> Option<usize> {
+        self.bytes(index).map(|n| n as usize / STRIDE)
     }
     pub fn bytes(&self, index: usize) -> Option<u64> {
         Some(self.levels.get(index)?.pages.iter().map(|p| p.bytes).sum())
@@ -92,7 +117,7 @@ impl Geometry {
             return Err(bad("oversized mesh index"));
         }
         let g: Self = serde_json::from_slice(data)?;
-        if g.version != 1
+        if g.version != g.clusters.as_ref().map_or(1, ClusterTree::version)
             || !(1..=10).contains(&g.levels.len())
             || !g.radius.is_finite()
             || g.radius <= 0.
@@ -109,7 +134,10 @@ impl Geometry {
             {
                 return Err(bad("invalid LOD"));
             }
-            for p in &l.pages {
+            for (j, p) in l.pages.iter().enumerate() {
+                if j + 1 < l.pages.len() && p.bytes != (PAGE * STRIDE) as u64 {
+                    return Err(bad("short interior geometry page"));
+                }
                 p.check()?;
                 if p.bytes == 0
                     || !p.bytes.is_multiple_of((3 * STRIDE) as u64)
@@ -123,6 +151,9 @@ impl Geometry {
                 return Err(bad("nondecreasing LOD"));
             }
             previous = bytes;
+        }
+        if let Some(tree) = &g.clusters {
+            tree.validate(g.vertex_count(0).ok_or_else(|| bad("missing geometry"))?)?;
         }
         Ok(g)
     }
@@ -205,6 +236,7 @@ impl Geometry {
             }
             Ok(serde_json::to_vec(&Self {
                 version: 1,
+                clusters: None,
                 levels,
                 radius,
             })?)

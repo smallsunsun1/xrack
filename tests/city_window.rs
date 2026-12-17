@@ -16,6 +16,51 @@ struct Options {
     /// Two independent observers in an irregular-density 2D world.
     #[arg(long, conflicts_with_all=["travel","cuts","interval","synchronous"])]
     grid: bool,
+    /// Fly through merged city blocks using GPU-selected geometry pages.
+    #[arg(long, conflicts_with_all=["travel","grid","cuts","interval","synchronous"])]
+    geometry: bool,
+    /// Select a resident, whole-level or clustered path per proxy. Includes
+    /// pinned vertices, in KiB of expanded GPU vertices per batch.
+    #[arg(long,requires="geometry",conflicts_with_all=["cook","clusters","resident_geometry","geometry_pages"],value_parser=clap::value_parser!(u32).range(1..=164063))]
+    geometry_kib: Option<u32>,
+    /// Combine the pinned and detail vertex budgets of all merged blocks.
+    #[arg(long,requires="geometry",conflicts_with_all=["cook","clusters","resident_geometry","geometry_pages","geometry_kib"],value_parser=clap::value_parser!(u32).range(1..=164063))]
+    geometry_total_kib: Option<u32>,
+    /// Predict translation for clustered meshes. Never changes the drawn pose.
+    #[arg(long, requires="geometry", conflicts_with_all=["cook","resident_geometry"],value_parser=clap::value_parser!(u32).range(1..=500))]
+    lookahead_ms: Option<u32>,
+    /// Use independently refinable, boundary-preserving cluster groups.
+    #[arg(long, requires = "geometry", conflicts_with = "resident_geometry")]
+    clusters: bool,
+    /// Pool physical refinement slots across all twelve blocks.
+    #[arg(long, requires = "clusters", conflicts_with = "cook")]
+    shared_pages: bool,
+    /// Build same-frame depth from the exact selected cluster geometry.
+    #[arg(long, requires = "clusters", conflicts_with = "cook")]
+    cluster_hiz: bool,
+    /// Amortize cluster Hi-Z using GPU rejection feedback.
+    #[arg(long, requires = "clusters", conflicts_with_all = ["cook","cluster_hiz"])]
+    adaptive_hiz: bool,
+    /// One prepass and reduction for all visible cluster batches.
+    #[arg(long, requires = "clusters", conflicts_with_all = ["cook","cluster_hiz","adaptive_hiz"])]
+    viewport_hiz: bool,
+    /// Request fine directional shadow pages at the lighting focus.
+    #[arg(long, requires = "clusters", conflicts_with = "cook")]
+    virtual_shadows: bool,
+    /// Bake co-parent groups where a single proxy would break a seam.
+    #[arg(long, requires_all = ["clusters","cook"])]
+    cluster_dag: bool,
+    /// Upper bound for all page writes in this pool per renderer frame.
+    #[arg(long,requires="geometry",default_value_t=192,value_parser=clap::value_parser!(u32).range(1..=768))]
+    pool_uploads: u32,
+    /// A/B control. Install every LOD before the first frame.
+    #[arg(long, requires = "geometry", conflicts_with = "cook")]
+    resident_geometry: bool,
+    /// Fine pages per merged asset. The coarse root always stays resident.
+    #[arg(long,requires="geometry",default_value_t=160,value_parser=clap::value_parser!(u32).range(1..=4096))]
+    geometry_pages: u32,
+    #[arg(long,requires="geometry",default_value_t=16,value_parser=clap::value_parser!(u32).range(1..=64))]
+    geometry_uploads: u32,
     /// Disable HLOD on the same route; keep streaming boundaries unchanged.
     #[arg(long, requires = "grid", conflicts_with = "cook")]
     full_detail: bool,
@@ -66,7 +111,9 @@ fn main() -> Result<(), String> {
     let opt = Options::parse();
     if opt.cook {
         let t = Instant::now();
-        let world = if opt.grid {
+        let world = if opt.geometry {
+            district::buildings::cook(&opt.world, opt.clusters, opt.cluster_dag)
+        } else if opt.grid {
             district::grid::cook(&opt.world)
         } else if opt.travel {
             route::cook(&opt.world)
@@ -555,6 +602,9 @@ impl Session {
 }
 
 fn run(opt: Options) -> Result<(), String> {
+    if opt.geometry {
+        return district::buildings::run(opt);
+    }
     if opt.grid {
         return district::grid::run(opt);
     }

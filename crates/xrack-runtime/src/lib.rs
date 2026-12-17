@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 123;
+pub const CODEGEN_ABI_VERSION: u32 = 124;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -422,6 +422,7 @@ pub use text_input::{
 pub use time_picker::Time;
 #[doc(hidden)]
 pub use time_picker::{TimePickerOptions, TimePopupState};
+pub use timer::current_step_interpolation;
 #[doc(hidden)]
 pub use timer::{
     FrameTick, TimerCommand, TimerConfig, TimerDelivery, TimerQueue, TimerRegistration, TimerSlot,

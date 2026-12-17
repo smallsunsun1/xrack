@@ -12,6 +12,12 @@ use xrack_runtime::shader_uniforms::ShaderUniformField;
 
 pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
     let source = crate::scene_effect::load_source(path, "material")?;
+    prepare_material_shader(&source)
+}
+
+/// Validate an in-memory material against the same XRack shader interface,
+/// texture stubs and Naga validation rules as imported material files.
+pub fn prepare_material_shader(source: &str) -> Result<Arc<str>, String> {
     if source
         .lines()
         .any(|line| line.starts_with(CAPTURE_AUGMENT_UNIFORM_HEADER))
@@ -78,7 +84,7 @@ pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
     }
     let augment = indexed_augment || !outputs.is_empty();
     let tokens = if augment || source.contains(CAPTURE_AUGMENT_PREFIX) {
-        wgsl_tokens(&source)
+        wgsl_tokens(source)
     } else {
         Vec::new()
     };
@@ -103,7 +109,7 @@ pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
             return Err("a capture augment shader must define scene_capture_augment separately from model material hooks".into());
         }
         return load_augment(
-            &source,
+            source,
             &tokens,
             &outputs,
             &override_metadata(&module, true),
@@ -144,10 +150,10 @@ pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
     if !hooks.fragment() && !hooks.vertex {
         return Err("material shader must define scene_material, scene_vertex, scene_light, scene_ambient, scene_material_data or scene_material_data_at".into());
     }
-    let mut prepared = hooks.prepare(&source);
+    let mut prepared = hooks.prepare(source);
     let metadata = override_metadata(&module, false);
     if let Some(end) = prepared.find('\n') {
-        prepared.insert_str(end + 1, metadata_prefix(&source, &metadata));
+        prepared.insert_str(end + 1, metadata_prefix(source, &metadata));
     }
     let wgsl = format!(
         "{prepared}\n{INTERFACE}\n{CAPTURE_POSITION}\n{VALIDATION_TEXTURES}\n{VERTEX_APPLICATION}\n{VALIDATION_ENTRY}\n{VALIDATION_VERTEX_ENTRY}"

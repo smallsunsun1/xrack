@@ -11,11 +11,21 @@ use std::{
 };
 use xrack_ecs::ComponentData;
 
+mod arrange;
+pub use arrange::PlacementEdit;
+mod assets;
+pub use assets::ModelChanges;
+mod nested;
+mod overrides;
+mod variant;
+pub use overrides::{OverrideKey, PrefabOverride};
 const KEY: &str = "xrack.scene.v1";
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cinematic: Option<crate::view::cinematic::Cinematic>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     components: BTreeMap<u32, ComponentData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,7 +52,11 @@ pub struct Scene {
 #[serde(deny_unknown_fields)]
 pub struct Prefab {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<usize>,
     parts: Vec<Part>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    nested: Vec<nested::Child>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<(usize, usize)>,
 }
@@ -131,6 +145,9 @@ impl Instance {
     }
 }
 impl Prefab {
+    pub fn nested_count(&self) -> usize {
+        self.nested.len()
+    }
     pub fn len(&self) -> usize {
         self.parts.len()
     }
@@ -219,6 +236,9 @@ impl Scene {
         old != self.instances.len()
     }
     pub(crate) fn validate(&self, map: &WorldMap) -> io::Result<()> {
+        if let Some(film) = &self.cinematic {
+            film.validate(|id| map.objects.iter().any(|p| p.id == id))?;
+        }
         self.foliage
             .validate(map.extent().ok_or_else(|| invalid("invalid map size"))?)?;
         if self
@@ -248,7 +268,31 @@ impl Scene {
             return Err(invalid("scene capacity exceeded"));
         }
         let extent = map.extent().ok_or_else(|| invalid("invalid map extent"))?;
-        for prefab in &self.prefabs {
+        let mut expanded = Vec::<usize>::new();
+        for (index, prefab) in self.prefabs.iter().enumerate() {
+            if let Some(parent) = prefab.base
+                && (parent >= index
+                    || self.prefabs[parent].len() != prefab.len()
+                    || self.prefabs[parent].links != prefab.links
+                    || self.prefabs[parent].nested != prefab.nested)
+            {
+                return Err(invalid("invalid prefab variant parent"));
+            }
+            let mut size = prefab.len();
+            for child in &prefab.nested {
+                if child.parent >= prefab.len()
+                    || child.prefab >= index
+                    || self.prefabs[child.prefab].links.len() + 1
+                        != self.prefabs[child.prefab].len()
+                {
+                    return Err(invalid("invalid nested prefab reference"));
+                }
+                size = size.saturating_add(expanded[child.prefab]);
+            }
+            if size > 8192 {
+                return Err(invalid("nested prefab exceeds scene capacity"));
+            }
+            expanded.push(size);
             if prefab
                 .links
                 .iter()
@@ -533,7 +577,13 @@ impl WorldMap {
                 Some((i, ids.iter().position(|&v| v == parent)?))
             })
             .collect();
-        draft.scene.prefabs.push(Prefab { name, parts, links });
+        draft.scene.prefabs.push(Prefab {
+            name,
+            base: None,
+            parts,
+            links,
+            nested: vec![],
+        });
         draft.scene.instances.push(Instance {
             prefab,
             origin,
@@ -562,36 +612,6 @@ impl WorldMap {
         }
         *self = draft;
         Ok(index)
-    }
-    pub fn instantiate(&mut self, prefab: usize, origin: [u32; 2]) -> io::Result<Vec<u32>> {
-        let template = self
-            .scene
-            .prefabs
-            .get(prefab)
-            .ok_or_else(|| invalid("missing prefab"))?;
-        let mut draft = self.clone();
-        let mut members = Vec::new();
-        for part in &template.parts {
-            let member = draft.place(&part.kind, absolute(origin, part.offset)?)?;
-            members.push(member);
-        }
-        for (part, &member) in template.parts.iter().zip(&members) {
-            draft.scene.assign(member, part.resolved(&members));
-        }
-        for &(child, parent) in &template.links {
-            let (Some(&c), Some(&p)) = (members.get(child), members.get(parent)) else {
-                return Err(invalid("unknown prefab link"));
-            };
-            draft.scene.parents.insert(c, p);
-        }
-        draft.scene.instances.push(Instance {
-            prefab,
-            origin,
-            members: members.clone(),
-        });
-        draft.validate()?;
-        *self = draft;
-        Ok(members)
     }
     pub fn translate_group(&mut self, id: u32, delta: [i64; 2]) -> io::Result<()> {
         let mut draft = self.clone();
@@ -649,7 +669,6 @@ impl WorldMap {
             .scene
             .parent(id)
             .ok_or_else(|| invalid("no parent instance"))?;
-        let mut draft = self.clone();
         let index = group.prefab;
         let old = &self.scene.prefabs[index].parts;
         let points: BTreeMap<_, _> = self.objects.iter().map(|p| (p.id, p)).collect();
@@ -670,8 +689,17 @@ impl WorldMap {
         } else if old.iter().any(|part| !part.references.is_empty()) {
             return Err(invalid("use apply_registered for linked entity references"));
         }
+        self.replace_defaults(index, new)
+    }
+    fn replace_defaults(&mut self, index: usize, new: Vec<Part>) -> io::Result<()> {
+        let changes = self.inherited_changes(index, new);
+        let mut draft = self.clone();
         let mut targets: BTreeMap<_, _> = draft.objects.iter_mut().map(|p| (p.id, p)).collect();
-        for instance in self.scene.instances.iter().filter(|g| g.prefab == index) {
+        for instance in &self.scene.instances {
+            let Some(new) = changes.get(&instance.prefab) else {
+                continue;
+            };
+            let old = &self.scene.prefabs[instance.prefab].parts;
             for (i, member) in instance.members.iter().enumerate() {
                 let point = targets
                     .get_mut(member)
@@ -682,31 +710,24 @@ impl WorldMap {
                 let mut values = local.components;
                 let previous = old[i].resolved(&instance.members);
                 let promoted = new[i].resolved(&instance.members);
-                for (name, defaults) in &previous {
-                    let Some(fields) = values.get_mut(name) else {
-                        continue;
-                    };
-                    if let Some(next) = promoted.get(name) {
-                        merge_fields(fields, defaults, next);
-                    } else if fields == defaults {
-                        values.remove(name);
-                    }
-                }
-                for (name, fields) in &promoted {
-                    if !previous.contains_key(name) {
-                        values.entry(name.clone()).or_insert_with(|| fields.clone());
-                    }
-                }
+                variant::inherit_fields(&mut values, &previous, &promoted);
                 draft.scene.assign(*member, values);
-                if local.offset == old[i].offset {
-                    point.at = absolute(instance.origin, new[i].offset)?;
-                }
+                let offset = std::array::from_fn(|axis| {
+                    if local.offset[axis] == old[i].offset[axis] {
+                        new[i].offset[axis]
+                    } else {
+                        local.offset[axis]
+                    }
+                });
+                point.at = absolute(instance.origin, offset)?;
                 if local.kind == old[i].kind {
                     point.kind.clone_from(&new[i].kind);
                 }
             }
         }
-        draft.scene.prefabs[index].parts = new;
+        for (key, parts) in changes {
+            draft.scene.prefabs[key].parts = parts;
+        }
         draft.validate()?;
         *self = draft;
         Ok(())
@@ -963,3 +984,6 @@ mod links {
         map.validate()
     }
 }
+
+#[cfg(test)]
+mod tests;

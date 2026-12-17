@@ -1,9 +1,11 @@
 use super::graph::{Plan, Work};
 use super::*;
 use crate::scene3d::render_world::draws::DrawTable;
+use crate::scene3d::render_world::triangles;
 mod index;
 pub(crate) mod lighting;
-mod meshlet;
+pub(crate) mod meshlet;
+mod paging;
 pub(crate) mod pick;
 pub mod resolve;
 pub(crate) mod shadow;
@@ -127,6 +129,7 @@ impl Compute {
 }
 #[derive(Clone, PartialEq)]
 struct Key {
+    ordered: bool,
     single_sided: bool,
     color: Vec<wgpu::TextureFormat>,
     depth: wgpu::TextureFormat,
@@ -150,6 +153,7 @@ struct Transfer {
     waiting: Vec<Request>,
     needed: bool,
     stalled: u8,
+    measured_depth: bool,
 }
 pub(super) struct Resources {
     pub device: Device,
@@ -159,6 +163,7 @@ pub(super) struct Resources {
     actors: Buffer,
     scatter: Option<Compute>,
     mesh: Buffer,
+    paging: Option<paging::Residency>,
     indices: Option<index::Indices>,
     surfaces: Buffer,
     material_ids: Buffer,
@@ -185,6 +190,9 @@ pub(super) struct Resources {
     ranges: Buffer,
     picker: Option<pick::Picker>,
     last_hiz: bool,
+    depth_dirty: bool,
+    depth_members: usize,
+    depth_history: meshlet::History,
     casting: bool,
     classify: Compute,
     pose: Compute,
@@ -208,6 +216,8 @@ pub(super) struct Resources {
     bounce: Compute,
     accumulate: Compute,
     resolve: Compute,
+    ordered: Option<(triangles::Pipelines, triangles::Packet)>,
+    use_ordered: bool,
     draw_module: wgpu::ShaderModule,
     draw: Option<Draw>,
     initialized: bool,
@@ -293,7 +303,12 @@ impl Resources {
             pose_bytes,
             light_bytes,
             cache_bytes,
-            catalog.vertices as u64 * 112,
+            (catalog.vertices
+                + catalog
+                    .stream
+                    .as_ref()
+                    .map_or(0, GeometryStream::vertex_capacity)) as u64
+                * 112,
             keys.len() as u64,
             n * 80,
             (n + 1) * 4 * catalog.ranges.len() as u64,
@@ -311,9 +326,27 @@ impl Resources {
         let fixed = fixed - 3 * probes;
         // The immutable vertex stream is charged once per device after
         // packing. Visibility, poses, materials and history remain private.
+        let arena = catalog
+            .arena
+            .as_ref()
+            .map(|m| m.acquire(d, &lease))
+            .transpose()?;
         lease.charge(
             budget::Storage::Batch,
-            fixed - catalog.vertices as u64 * 112,
+            if arena.is_some() {
+                fixed
+                    - (catalog.vertices
+                        + catalog
+                            .stream
+                            .as_ref()
+                            .map_or(0, GeometryStream::vertex_capacity))
+                        as u64
+                        * 112
+            } else if catalog.stream.is_some() {
+                fixed
+            } else {
+                fixed - catalog.vertices as u64 * 112
+            },
         )?;
         let uniforms = alloc(
             "World parameters",
@@ -325,21 +358,50 @@ impl Resources {
         let groups = catalog.ranges.len() as u32;
         let visible = alloc("Crowd indices", (n + 1) * 4 * u64::from(groups), storage);
         let mut bytes = Vec::new();
-        for &range in &catalog.ranges {
-            words(&mut bytes, range);
-        }
-        let ranges = buffer(d, "Geometry ranges", &bytes, storage);
-        let mut data = Vec::with_capacity(catalog.vertices * 112);
-        for (level, vertices) in catalog.geometry(b).enumerate() {
-            for v in vertices {
-                xyz(&mut data, v.position, 1.);
-                xyz(&mut data, v.normal, 0.);
-                floats(&mut data, [v.uv[0], v.uv[1], level as f32, 0.]);
-                words(&mut data, v.bones);
-                floats(&mut data, v.weights);
+        for (i, &range) in catalog.ranges.iter().enumerate() {
+            let mut initial = range;
+            if let Some(shared) = &arena {
+                initial[0] += shared.root() as u32;
             }
+            if catalog.stream.is_some() && i + 1 < range[3] as usize {
+                initial[1] = 0;
+            }
+            words(&mut bytes, initial);
         }
-        let mesh = lease.geometry(d, data)?;
+        let ranges = buffer(
+            d,
+            "Geometry ranges",
+            &bytes,
+            if catalog.stream.is_some() {
+                input
+            } else {
+                storage
+            },
+        );
+        let mut data = Vec::with_capacity(catalog.vertices * 112);
+        for (i, vertices) in catalog.geometry(b).enumerate() {
+            let level = if catalog.stream.is_some() {
+                catalog.ranges[catalog.roots[i] as usize][3] as usize - 1
+            } else {
+                i
+            };
+            paging::pack(&mut data, level, vertices);
+        }
+        let mesh = if let Some(shared) = &arena {
+            let mesh = shared.buffer();
+            q.write_buffer(&mesh, shared.root() as u64 * 112, &data);
+            mesh
+        } else if let Some(source) = &catalog.stream {
+            let buffer = alloc(
+                "Pinned roots and virtual geometry pages",
+                ((catalog.vertices + source.vertex_capacity()) * 112) as u64,
+                input,
+            );
+            q.write_buffer(&buffer, 0, &data);
+            buffer
+        } else {
+            lease.geometry(d, data)?
+        };
         let clips = buffer(d, "Raw animation curves", &keys, storage);
         let rig = (!nodes.is_empty()).then(|| buffer(d, "Skin hierarchy", &nodes, storage));
         let indirect = alloc(
@@ -354,16 +416,24 @@ impl Resources {
             8 + 8 * n,
             input | Use::COPY_SRC,
         );
+        let mut paging = catalog
+            .stream
+            .clone()
+            .map(|source| paging::Residency::new(d, source, catalog, arena));
+        let (entry, feedback) = match paging.as_ref().filter(|p| !p.clustered()) {
+            Some(stream) => ("classify_streamed", (11, &stream.demand)),
+            None => ("classify", (10, &pose_map)),
+        };
         let classify = Compute::new(
             d,
             &animation,
-            "classify",
+            entry,
             &[&[
                 (0, &uniforms),
                 (1, &actors),
                 (8, &flags),
                 (9, &ranges),
-                (10, &pose_map),
+                feedback,
             ]],
         );
         // Longer actor lists otherwise serialize hundreds of flag reads
@@ -458,6 +528,17 @@ impl Resources {
         } else {
             None
         };
+        if let Some(stream) = paging.as_mut().filter(|p| p.clustered()) {
+            stream.bind_clusters(
+                d,
+                &uniforms,
+                &actors,
+                &flags,
+                meshlets
+                    .as_ref()
+                    .ok_or("cluster meshlet resources missing")?,
+            );
+        }
         let lights = alloc("Point lights", light_bytes, input);
         let solids = alloc("GI blockers and emitters", 128 * 64, input);
         #[cfg(not(xrg_experiment))]
@@ -774,6 +855,7 @@ impl Resources {
             waiting: vec![],
             needed: false,
             stalled: 0,
+            measured_depth: false,
         };
         Ok(Self {
             device: d.clone(),
@@ -795,6 +877,7 @@ impl Resources {
                 )
             }),
             mesh,
+            paging,
             indices: None,
             surfaces: buffer(d, "World surface palette", &catalog.palette.bytes(), input),
             layers: None,
@@ -826,6 +909,9 @@ impl Resources {
             ranges,
             picker: None,
             last_hiz: false,
+            depth_dirty: false,
+            depth_members: 0,
+            depth_history: Default::default(),
             casting: false,
             classify,
             pose,
@@ -849,6 +935,18 @@ impl Resources {
             bounce,
             accumulate,
             resolve,
+            ordered: catalog
+                .stream
+                .as_ref()
+                .and_then(|s| s.color_blocks(b.capacity))
+                .filter(|&blocks| vt.side == 1 && triangles::supported(d, blocks))
+                .map(|blocks| {
+                    (
+                        triangles::Pipelines::new(d, true),
+                        triangles::Packet::new(d, blocks, true),
+                    )
+                }),
+            use_ordered: false,
             draw_module: {
                 let shadow = if catalog.scene.voxelize {
                     include_str!("visibility.wgsl")
@@ -904,7 +1002,13 @@ impl Resources {
                         stats.tested_meshlets = word(offset + 8);
                         stats.rejected_frustum = word(offset + 9);
                         stats.rejected_hiz = word(offset + 10);
+                        if t.measured_depth {
+                            self.depth_history
+                                .sample(stats.rejected_hiz, stats.visible_meshlets);
+                        }
                         stats.submitted_triangles = word(offset + 11);
+                        stats.ordered_triangles = word(offset + 14);
+                        stats.micro_samples = word(offset + 15);
                         stats.refined_meshlets = word(offset + 12);
                         stats.meshlet_vertex_slots = word(offset + 13);
                         stats.meshlet_unbinned_slots = word(offset + 4) * stats.visible_meshlets;
@@ -1022,7 +1126,17 @@ impl Resources {
                 reserved - b.volume.size.into_iter().map(u64::from).product::<u64>() * 48;
             // Palette storage grows in place. Retain the maximum charge
             // while the backing buffers outlive a shortened material list.
-            self.lease.grow_batch(reserved)?;
+            let shared = if catalog.arena.is_some() {
+                (catalog.vertices
+                    + catalog
+                        .stream
+                        .as_ref()
+                        .map_or(0, GeometryStream::vertex_capacity)) as u64
+                    * 112
+            } else {
+                0
+            };
+            self.lease.grow_batch(reserved - shared)?;
         }
         if first || changes.layers {
             self.draw = None;
@@ -1074,6 +1188,14 @@ impl Resources {
             }
         }
         let casting = ctx.native_shadows && catalog.native_shadows && catalog.opacity == 1.;
+        let residency_changed = if let Some(stream) = self.paging.as_mut() {
+            if self.reset_pages {
+                stream.retry();
+            }
+            stream.update(q, catalog, b, &self.mesh, &self.ranges, stats)?
+        } else {
+            false
+        };
         let changed = first || changes.geometry || casting != self.casting;
         let moved = changed || (changes.animated > 0 && self.time != Some(f.seconds));
         let levels = catalog.scene.light_levels;
@@ -1096,6 +1218,7 @@ impl Resources {
             }
         }
         let classify = changed
+            || residency_changed
             || shifted != 0
             || self.camera != Some(camera)
             || self.viewport != Some(ctx.frame.size);
@@ -1111,12 +1234,40 @@ impl Resources {
                 &mut self.lease,
             )?;
         }
-        let hiz = !catalog.scene.occluders.is_empty() && ctx.single_sample;
+        let eligible = !catalog.scene.occluders.is_empty() && ctx.single_sample;
+        let adaptive_hiz = catalog.cluster_occlusion == ClusterOcclusion::Adaptive;
+        let viewport_depth = eligible
+            && catalog.cluster_occlusion == ClusterOcclusion::Viewport
+            && ctx.frame.size != [1, 1];
+        let hiz = eligible
+            && (!adaptive_hiz
+                || if moved || classify {
+                    self.depth_history.schedule(stats.draws, &self.lease)
+                } else {
+                    self.last_hiz
+                });
         let reverse = ctx.frame.camera.depth_clear() != 1.;
         if let Some(pass) = &mut self.meshlets {
-            pass.resize(&self.device, ctx.frame.size, reverse, hiz, &mut self.lease)?;
+            // Keep shared scratch hot between probes. Its contents are
+            // overwritten before the next batch consumes them.
+            pass.resize(
+                &self.device,
+                ctx.frame.size,
+                reverse,
+                eligible,
+                &mut self.lease,
+            )?;
         }
-        let retest = self.meshlets.is_some() && (moved || classify || self.last_hiz != hiz);
+        let ordered = self.ordered.is_some()
+            && ctx.single_sample
+            && !catalog.single_sided
+            && catalog.opacity == 1.
+            && self.layers.is_none()
+            && ctx.frame.size.iter().all(|&v| v <= 65535);
+        let retest = self.meshlets.is_some()
+            && (moved || classify || self.last_hiz != hiz || ordered != self.use_ordered);
+        self.use_ordered = ordered;
+        self.depth_dirty = retest;
         let enc = ctx.encoder;
         let all = (1u8 << levels) - 1;
         let repair = if catalog.scene.voxelize {
@@ -1180,8 +1331,10 @@ impl Resources {
         let grid_enabled = catalog.use_light_grid(&f.lights);
         let work = Work {
             light_grid: grid_enabled && (changes.lights || first),
-            meshlets: retest,
-            hiz: hiz && retest,
+            // Reconstruct the unoccluded cut even for a static member. A
+            // moving or removed peer may have hidden it on the last frame.
+            meshlets: retest || viewport_depth,
+            hiz: hiz && retest && !viewport_depth,
             classify,
             pose: !catalog.rigid && (moved || classify),
             rig: self.assemble.is_some(),
@@ -1274,6 +1427,8 @@ impl Resources {
                     | (u32::from(grid_enabled) << 3)
                     | (u32::from(catalog.rigid) << 4)
                     | (u32::from(catalog.cache_shadows && grid_enabled) << 5)
+                    | (u32::from(self.paging.as_ref().is_some_and(|p| p.clustered())) << 6)
+                    | (u32::from(catalog.uniform_stream_material) << 7)
                     | (u32::from(catalog.voxel_lod) << 8),
             ],
         );
@@ -1483,7 +1638,7 @@ impl Resources {
             }
         }
         let work = Work {
-            feedback: self.transfer.needed
+            feedback: (self.transfer.needed || adaptive_hiz && hiz && retest)
                 && self.transfer.result.is_none()
                 && self.transfer.waiting.is_empty(),
             ..work
@@ -1570,7 +1725,13 @@ impl Resources {
                 }
                 Classify => {
                     enc.clear_buffer(&self.pose_map, 0, None);
+                    if let Some(stream) = self.paging.as_ref().filter(|p| !p.clustered()) {
+                        enc.clear_buffer(&stream.demand, 0, None);
+                    }
                     self.classify.dispatch(enc, 0, [count.div_ceil(64), 1, 1]);
+                    if let Some(stream) = self.paging.as_mut().filter(|p| !p.clustered()) {
+                        stream.readback(enc);
+                    }
                 }
                 Animate => {
                     if !classify {
@@ -1588,10 +1749,17 @@ impl Resources {
                     .ok_or("missing hierarchy pass")?
                     .dispatch(enc, 0, pose_grid),
                 Occluders => {
+                    if let Some(stream) = self.paging.as_mut().filter(|p| p.clustered()) {
+                        let m = self
+                            .meshlets
+                            .as_ref()
+                            .ok_or("missing cluster depth resources")?;
+                        stream.select_clusters(enc, m, count, retest)?;
+                    }
                     self.meshlets
                         .as_mut()
                         .ok_or("missing depth producer")?
-                        .depth(&self.device, enc, ctx.targets, &self.indirect)?;
+                        .depth(&self.device, enc, ctx.targets, &self.indirect, &[])?;
                     stats.depth_builds += 1;
                 }
                 DepthPyramid => self
@@ -1599,11 +1767,38 @@ impl Resources {
                     .as_mut()
                     .ok_or("missing Hi-Z")?
                     .reduce(&self.device, enc)?,
-                MeshletCull => self
-                    .meshlets
-                    .as_ref()
-                    .ok_or("missing meshlet culling")?
-                    .cull(enc, count)?,
+                MeshletCull => {
+                    let m = self.meshlets.as_ref().ok_or("missing meshlet culling")?;
+                    if let Some(stream) = self.paging.as_mut().filter(|p| p.clustered()) {
+                        if hiz && !viewport_depth {
+                            m.occlude_cut(enc, count)?;
+                        } else {
+                            stream.select_clusters(enc, m, count, retest)?;
+                        }
+                    } else {
+                        m.cull(enc, count)?;
+                    }
+                    if !viewport_depth
+                        && self.use_ordered
+                        && let Some((pipelines, packet)) = &self.ordered
+                    {
+                        pipelines.record(
+                            &self.device,
+                            enc,
+                            packet,
+                            count * m.stride,
+                            &[
+                                (0, &self.uniforms),
+                                (1, &self.actors),
+                                (2, &self.mesh),
+                                (3, &self.poses),
+                                (14, &self.pose_map),
+                                (4, &m.clusters),
+                            ],
+                        );
+                        enc.copy_buffer_to_buffer(&packet.args, 20, &m.args, 40, 8);
+                    }
+                }
                 ProbeGrid(next) => {
                     level = next;
                     grid = regions[level as usize].groups(v);
@@ -1723,7 +1918,7 @@ impl Resources {
                         t.staging.size() - 8 - bins,
                         bins,
                     );
-                    if let Some(pass) = &self.meshlets {
+                    if !viewport_depth && let Some(pass) = &self.meshlets {
                         enc.copy_buffer_to_buffer(
                             &pass.args,
                             0,
@@ -1736,6 +1931,7 @@ impl Resources {
                     enc.map_buffer_on_submit(&t.staging, wgpu::MapMode::Read, .., move |r| {
                         let _ = tx.send(r);
                     });
+                    t.measured_depth = adaptive_hiz && hiz && retest;
                     t.result = Some(rx);
                     t.needed = false;
                 }
@@ -1777,7 +1973,15 @@ impl Resources {
         if t.needed || t.result.is_some() || !t.waiting.is_empty() {
             ctx.frame.request_redraw();
         }
-        self.pick(enc, count, picks);
+        if let Some(stream) = &self.paging {
+            stats.geometry_loading = stream.pending();
+            if stats.geometry_loading {
+                ctx.frame.request_redraw();
+            }
+        }
+        if !viewport_depth {
+            self.pick(enc, count, picks);
+        }
         self.time = Some(f.seconds);
         stats.grid_origins = grid_origins;
         stats.voxel_lod = catalog.voxel_lod;
@@ -1787,12 +1991,22 @@ impl Resources {
         stats.native_shadow_casters = 0;
         if !casting {
             self.shadow = None;
-        } else if let Some(shadow) = self.prepare_shadows(
+        } else if let Some(mut shadow) = self.prepare_shadows(
             f,
             bindings,
             catalog,
             moved || changes.material_layout || classify && catalog.coarse_hz != 0,
+            residency_changed,
         ) {
+            if catalog.virtual_shadows {
+                shadow.focus = focus.or_else(|| {
+                    Some(std::array::from_fn(|axis| {
+                        shadow.bounds[0][axis] * 0.5 + shadow.bounds[1][axis] * 0.5
+                    }))
+                });
+                stats.virtual_shadow_draws = shadow.fine_draws.get();
+                stats.receiver_shadow_pages = shadow.receiver_pages.get();
+            }
             stats.native_shadow_casters = shadow.count;
             ctx.world_casters.push(shadow);
         }
@@ -1811,6 +2025,7 @@ impl Resources {
         single_sided: bool,
     ) -> Result<()> {
         let key = Key {
+            ordered: self.use_ordered,
             single_sided,
             color: ctx.color_formats.to_vec(),
             depth: ctx.depth_format,
@@ -1822,7 +2037,9 @@ impl Resources {
                 ctx.device,
                 &self.draw_module,
                 &key,
-                if self.meshlets.is_some() {
+                if self.use_ordered {
+                    "ordered_vertex"
+                } else if self.meshlets.is_some() {
                     "cluster_vertex"
                 } else {
                     "vertex"
@@ -1877,7 +2094,13 @@ impl Resources {
                 });
                 entries.push(wgpu::BindGroupEntry {
                     binding: 13,
-                    resource: p.order.as_entire_binding(),
+                    resource: self
+                        .ordered
+                        .as_ref()
+                        .filter(|_| self.use_ordered)
+                        .and_then(|(_, p)| p.samples.as_ref())
+                        .unwrap_or(&p.order)
+                        .as_entire_binding(),
                 });
             } else {
                 entries.push(wgpu::BindGroupEntry {
@@ -1920,7 +2143,13 @@ impl Resources {
                     let draw = self.draw.as_ref().ok_or("missing world pipeline")?;
                     ctx.pass.set_pipeline(&draw.pipeline);
                     ctx.pass.set_bind_group(0, &draw.group, &[]);
-                    if let Some(meshlets) = &self.meshlets {
+                    if self.use_ordered
+                        && let Some((_, packet)) = &self.ordered
+                    {
+                        ctx.pass
+                            .set_index_buffer(packet.elements.slice(..), wgpu::IndexFormat::Uint32);
+                        ctx.pass.draw_indexed_indirect(&packet.args, 0);
+                    } else if let Some(meshlets) = &self.meshlets {
                         DrawTable::MESHLETS.draw(ctx.pass, &meshlets.args, self.groups, false);
                     } else {
                         if let Some(indices) = &self.indices {

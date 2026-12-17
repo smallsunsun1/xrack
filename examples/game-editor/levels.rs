@@ -29,12 +29,14 @@ pub(super) struct ViewState {
 }
 #[derive(Default)]
 pub(super) struct Levels {
+    pub blueprints: crate::logic::assets::Catalog,
     pub catalog: SceneCatalog,
     pub index: usize,
     pub parked: BTreeMap<usize, Parked>,
     pub directory: Option<PathBuf>,
     pub asset_manifest: Vec<u8>,
     pub imported: bool,
+    pub remapped: std::collections::BTreeSet<String>,
     pub pending: std::collections::BTreeSet<usize>,
     pub original: Option<Vec<u8>>,
 }
@@ -101,12 +103,14 @@ impl Editor {
             );
         }
         editor.levels = Levels {
+            blueprints: crate::logic::assets::Catalog::load(&root, editor.inspector.registry())?,
             index,
             catalog,
             parked,
             asset_manifest: fs::read(root.join("assets.json"))?,
             directory: Some(root),
             imported: false,
+            remapped: Default::default(),
             pending: Default::default(),
             original,
         };
@@ -123,6 +127,7 @@ impl Editor {
         })
     }
     pub(super) fn switch_level(&mut self, index: usize) -> io::Result<()> {
+        self.leave_prefab();
         if index == self.levels.index {
             return Ok(());
         }
@@ -135,12 +140,17 @@ impl Editor {
         super::terrain_mesh(map)?;
         let next = if let Some(old) = &self.session {
             self.inspector.validate(map)?;
+            super::workbench::motion::validate(map, &self.assets)?;
+            let plan = super::logic::host::live::Plan::new(self.scene_marks(index), None);
             let mut session = if old.preview_dir.is_some() {
-                play::Session::partition_preview(map, self.inspector.registry())?
+                play::Session::partition_preview(map, self.inspector.registry(), plan)?
             } else {
-                play::Session::start(map, self.inspector.registry())?
+                play::Session::start_watching(map, self.inspector.registry(), plan)?
             };
-            session.runtime.app.pause(old.runtime.app.paused());
+            session
+                .runtime
+                .app
+                .pause(old.runtime.app.paused() || session.actors.monitor.hit.is_some());
             Some(session)
         } else {
             None
@@ -166,6 +176,7 @@ impl Editor {
         });
         self.levels.parked.insert(self.levels.index, slot);
         self.levels.index = index;
+        self.edited_models = Default::default();
         self.session = next;
         self.properties = false;
         self.catalog = false;
@@ -256,8 +267,13 @@ impl Editor {
             return Err(invalid("场景目录已被外部修改，保留本地草稿"));
         }
         if self.levels.imported {
-            self.sources =
-                project::save_imports(root, &self.sources, &mut self.levels.asset_manifest)?;
+            self.sources = project::save_imports(
+                root,
+                &self.sources,
+                &mut self.levels.asset_manifest,
+                &self.levels.remapped,
+            )?;
+            self.levels.remapped.clear();
             self.levels.imported = false;
             if self.watch.is_some() {
                 self.watch = Some(watch::Watch::new(self.file.path(), &self.sources));

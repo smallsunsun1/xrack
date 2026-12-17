@@ -276,6 +276,20 @@ component Brush inherits Button {
 struct FieldClip { x: length, y: length, width: length, height: length, enabled: bool }
 
 export component Ironwood inherits Window {
+    // Warm the meshes that appear as fog lifts and units enter combat.
+    // The renderer spreads geometry and material transfers across frames.
+    private property <[string]> battle-meshes: [
+        @mesh-url("assets/Skeleton_Warrior.glb"), @mesh-url("assets/Skeleton_Mage.glb"),
+        @mesh-url("assets/Knight.glb"), @mesh-url("assets/Mage.glb"),
+        @mesh-url("assets/Barbarian.glb"), @mesh-url("assets/warden.glb"),
+        @mesh-url("assets/building_castle_red.glb"), @mesh-url("assets/building_tower_A_red.glb"),
+        @mesh-url("assets/hearth.glb"), @mesh-url("assets/reliquary.glb"),
+        @mesh-url("assets/spring.glb"), @mesh-url("assets/outpost.glb"),
+        @mesh-url("assets/beacon.glb"), @mesh-url("assets/caravan.glb"),
+        @mesh-url("assets/building_blacksmith_blue.glb"), @mesh-url("assets/building_home_A_blue.glb"),
+        @mesh-url("assets/building_barracks_blue.glb"),
+    ];
+    preload-meshes <- root.battle-meshes;
     title: "铁木 · 暮岭围城    IRONWOOD";
     width: 1280px; height: 720px; background: #101918;
     in property <[Figure]> figures;

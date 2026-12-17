@@ -1030,3 +1030,110 @@ fn display_motion_tracks_the_army_without_advancing_simulation()
     assert_eq!(ticks.get(), start);
     Ok(())
 }
+
+#[test]
+fn combat_labels_follow_sparse_updates_and_reordering_in_both_hosts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ironwood_ui::Mark;
+    use xrack_runtime::{Node, RecordList, RecordValue, VecModel};
+    const PATH: &str = "examples/ironwood/bundle/ironwood.xr";
+    let preview =
+        xrack_compiler::prepare_preview(include_str!("ironwood.xr"), PATH, Default::default())?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, None)?;
+    let live = program.create("Ironwood")?;
+    let mut native = Ironwood::new();
+    let mark = |s: &str| Mark {
+        x: 1.,
+        z: 2.,
+        text: s.into(),
+        heal: false,
+        phase: 0.,
+    };
+    let dynamic = |row: &Mark| {
+        RecordValue::new(
+            "Mark",
+            [
+                ("x".into(), Value::Float(row.x)),
+                ("z".into(), Value::Float(row.z)),
+                ("text".into(), Value::String(row.text.clone())),
+                ("phase".into(), Value::Float(row.phase)),
+                ("heal".into(), Value::Bool(row.heal)),
+            ]
+            .into(),
+        )
+    };
+    let mut changed = mark("test-mark-one");
+    let other = mark("test-mark-two");
+    let a = VecModel::from(vec![changed.clone(), other.clone()]);
+    let b = VecModel::from(vec![dynamic(&changed), dynamic(&other)]);
+    native.bind_model_marks(a.clone());
+    live.set(
+        "marks",
+        Value::RecordList(RecordList::from_model("Mark", b.clone())),
+    )?;
+    fn collect<'a>(scene: &'a Node, out: &mut Vec<&'a Node>) {
+        if scene
+            .text("text")
+            .is_some_and(|t| t.starts_with("test-mark-"))
+        {
+            out.push(scene);
+        }
+        for child in &scene.children {
+            collect(child, out);
+        }
+    }
+    let mut first = None;
+    for step in 0..5 {
+        match step {
+            1 => changed.x = 2.,
+            2 => {
+                changed.heal = true;
+                changed.text = "test-mark-edit".into();
+                changed.phase = 0.5;
+            }
+            3 => {
+                a.move_row(0, 1);
+                b.move_row(0, 1);
+            }
+            4 => {
+                a.clear();
+                b.clear();
+            }
+            _ => {}
+        }
+        if matches!(step, 1 | 2) {
+            assert!(a.set_row(0, changed.clone()));
+            assert!(b.set_row(0, dynamic(&changed)));
+        }
+        let (a, b) = (native.render_shared(), live.render_shared());
+        let (mut compiled, mut interpreted) = (vec![], vec![]);
+        collect(&a, &mut compiled);
+        collect(&b, &mut interpreted);
+        assert_eq!(compiled.len(), if step == 4 { 0 } else { 2 });
+        assert_eq!(compiled.len(), interpreted.len());
+        if step == 4 {
+            break;
+        }
+        let i = usize::from(step == 3);
+        for (left, right) in compiled.iter().zip(&interpreted) {
+            assert_eq!(left.length("x"), right.length("x"));
+            assert_eq!(left.color("color"), right.color("color"));
+            assert_eq!(left.text("text"), right.text("text"));
+            assert_eq!(left.opacity(), right.opacity());
+        }
+        let n = compiled[i];
+        assert_eq!(n.text("text"), Some(changed.text.as_str()));
+        assert_eq!(n.row_key, native.model_marks().row_key(i));
+        if let Some((x, color, key)) = first {
+            assert_ne!(n.length("x"), x);
+            assert_eq!(n.row_key, key);
+            if step >= 2 {
+                assert_ne!(n.color("color"), color);
+                assert_eq!(n.opacity(), 0.75);
+            }
+        } else {
+            first = Some((n.length("x"), n.color("color"), n.row_key));
+        }
+    }
+    Ok(())
+}

@@ -86,6 +86,7 @@ impl Editor {
         next.plugins = std::mem::take(&mut self.plugins);
         next.preview = matches!(current, Target::Project(_));
         *self = next;
+        self.plugin_event(super::PluginEvent::Opened);
         self.inspector.bind(ui);
         ui.bind_model_tree(self.tree_model.clone());
         ui.bind_model_projections(self.projection_model.clone());

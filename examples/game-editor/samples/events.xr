@@ -1,0 +1,16 @@
+export component ActorLogic inherits Object {
+    callback turn-by(degrees: int) -> int;
+    callback resize(percent: int);
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    public function tick(frame: int, hp: int) {
+        let angle = root.turn-by(1);
+    }
+
+    signal second(seconds: int);
+    on root.second(seconds) => {
+        root.resize(100 + seconds % 3 * 25);
+    }
+}

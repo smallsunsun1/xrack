@@ -21,7 +21,11 @@ use xrack_game::{
 use xrack_runtime::MeshAsset3D;
 
 pub(crate) fn eligible(map: &WorldMap, p: &Placement) -> bool {
-    !matches!(p.kind.as_str(), "spawn" | "goal")
+    !map.scene
+        .cinematic
+        .as_ref()
+        .is_some_and(|film| film.actors.contains_key(&p.id))
+        && !matches!(p.kind.as_str(), "spawn" | "goal")
         && map.scene.components(p.id).is_none_or(|fields| {
             fields
                 .keys()

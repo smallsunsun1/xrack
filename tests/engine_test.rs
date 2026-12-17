@@ -1793,3 +1793,1406 @@ fn fragmented_gpu_writes_match_full_submission_and_deduplicate_slots() -> TestRe
     assert_eq!(draw(&mut renderer, &app)?.rgba, sparse.rgba);
     Ok(())
 }
+
+fn subdivided_quad(side: u32, z: f32) -> Vec<Vertex> {
+    let mut out = Vec::new();
+    for y in 0..side {
+        for x in 0..side {
+            for [s, t] in [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]] {
+                let u = (x + s) as f32 / side as f32;
+                let v = (y + t) as f32 / side as f32;
+                out.push(Vertex {
+                    position: [2. * u - 1., 2. * v - 1., z],
+                    normal: [0., 0., 1.],
+                    uv: [u, v],
+                    bones: [0; 8],
+                    weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+                });
+            }
+        }
+    }
+    out
+}
+
+fn paging_fixture(
+    name: &str,
+    load: impl Fn(GeometryRequest) -> Result<Vec<Vertex>, String> + Send + Sync + 'static,
+) -> TestResult<GpuWorld> {
+    let gpu = quad_world(name, subdivided_quad(1, 0.))?;
+    gpu.set_geometry_stream(GeometryStream::new(
+        GeometryBudget {
+            pages: 2,
+            uploads_per_frame: 1,
+        },
+        vec![
+            vec![GeometryDetail {
+                vertices: 384,
+                below_pixels: 0.05
+            }];
+            2
+        ],
+        load,
+    )?)?;
+    gpu.set_native_shadows(true)?;
+    Ok(gpu)
+}
+
+#[test]
+fn streamed_lod_commit_evict_and_failure_keep_a_pickable_root() -> TestResult {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut ui = SceneExtensionProbe::new();
+    ui.set_world_shadows(true);
+    let fail = Arc::new(AtomicBool::new(false));
+    let source = fail.clone();
+    let gpu = paging_fixture("world/paged", move |r| {
+        if source.load(Ordering::Relaxed) {
+            return Err("bad page checksum".into());
+        }
+        let data = subdivided_quad(8, if r.mesh == 0 { 0.5 } else { -0.5 });
+        Ok(data[r.page * 192..(r.page + 1) * 192].to_vec())
+    })?;
+    ui.set_extensions(vec![gpu.name().into()]);
+    let actor = Actor {
+        position: [0.75, 0., 1.25],
+        radius: 1.6,
+        scale: 0.23,
+        ..Default::default()
+    };
+    let show = |mesh| {
+        gpu.submit_scene(
+            Frame {
+                actors: vec![actor],
+                ambient: [1.; 3],
+                ..Default::default()
+            },
+            vec![Instance {
+                mesh,
+                ..Default::default()
+            }],
+        )
+    };
+    let mut draw = |mesh: u32| -> TestResult<(Statistics, WorldHit)> {
+        let before = gpu.statistics().geometry_page_uploads;
+        let pick = gpu.pick(ray(0.75), &[])?;
+        renderer.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())?;
+        let after = gpu.statistics();
+        assert!(after.geometry_page_uploads - before <= 1);
+        assert!(after.geometry_resident_pages <= 2);
+        assert_eq!(after.native_shadow_casters, 1);
+        let Poll::Ready(Ok(Some(hit))) = pick.poll() else {
+            return Err(format!("no hit during streaming: {after:?}").into());
+        };
+        assert!((mesh * 2..=mesh * 2 + 1).contains(&hit.geometry));
+        Ok((after, hit))
+    };
+    for mesh in [0, 1] {
+        show(mesh)?;
+        let mut partial = false;
+        let mut ready = false;
+        for _ in 0..80 {
+            let (s, hit) = draw(mesh)?;
+            if hit.geometry == mesh * 2 {
+                assert!(partial);
+                assert_eq!(s.geometry_resident_pages, 2);
+                assert!(
+                    (hit.distance - (3.75 + if mesh == 0 { -0.115 } else { 0.115 })).abs() < 0.001
+                );
+                ready = true;
+                break;
+            }
+            partial |= s.geometry_resident_pages == 1;
+            assert!((hit.distance - 3.75).abs() < 0.001);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(ready);
+    }
+    assert!(gpu.statistics().geometry_evictions >= 2);
+    gpu.release_gpu();
+    fail.store(true, Ordering::Relaxed);
+    show(0)?;
+    for _ in 0..50 {
+        let (s, hit) = draw(0)?;
+        assert_eq!(hit.geometry, 1);
+        if s.geometry_failures > 0 && !s.geometry_loading {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let s = gpu.statistics();
+    assert!(s.geometry_failures > 0 && !s.geometry_loading);
+    assert_eq!(s.geometry_error.as_deref(), Some("bad page checksum"));
+    assert_eq!(s.geometry_resident_pages, 0);
+    fail.store(false, Ordering::Relaxed);
+    gpu.reset_stream();
+    let mut recovered = false;
+    for _ in 0..80 {
+        let (s, hit) = draw(0)?;
+        if hit.geometry == 0 {
+            assert_eq!(s.geometry_error, None);
+            recovered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(recovered);
+    Ok(())
+}
+
+fn quad_world(name: &str, coarse: Vec<Vertex>) -> TestResult<GpuWorld> {
+    meshlet_world(
+        name,
+        coarse.clone(),
+        vec![Geometry {
+            vertices: coarse,
+            lods: vec![],
+        }],
+    )
+}
+fn meshlet_world(name: &str, coarse: Vec<Vertex>, meshes: Vec<Geometry>) -> TestResult<GpuWorld> {
+    let gpu = GpuWorld::register_scene(
+        name,
+        Batch {
+            vertices: coarse,
+            capacity: 2,
+            skin: Skin::Baked {
+                joints: 1,
+                palette: vec![Joint::default()],
+            },
+            texture: VirtualTexture {
+                side: 1,
+                edge: 1,
+                slots: 2,
+                uploads_per_frame: 1,
+                root: vec![255; 4],
+            },
+            volume: Volume {
+                origin: [-4.; 3],
+                size: [9; 3],
+                spacing: 1.,
+                bounces: 2,
+                reflectance: 0.6,
+            },
+        },
+        GpuScene {
+            meshlets: true,
+            meshes,
+            ..Default::default()
+        },
+        |_| Ok(None),
+    )?;
+
+    Ok(gpu)
+}
+
+#[test]
+fn gpu_partial_pages_draw_only_the_root_then_match_eager_pixels() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    let mut fine = subdivided_quad(8, 0.);
+    for v in &mut fine {
+        v.position[1] *= 0.5;
+    }
+    let direct = quad_world("geometry/eager", fine.clone())?;
+    let root = quad_world("geometry/root", subdivided_quad(1, 0.))?;
+    let stream = paging_fixture("geometry/stream", move |r| {
+        Ok(fine[r.page * 192..r.page * 192 + 192].to_vec())
+    })?;
+    let mut draw = |gpu: &GpuWorld| -> TestResult<Vec<u8>> {
+        app.set_extensions(vec![gpu.name().to_owned()]);
+        Ok(renderer
+            .snapshot(&app.render_shared(), 160, 128, 1., &Interaction::default())?
+            .rgba
+            .to_vec())
+    };
+    for gpu in [&root, &direct, &stream] {
+        gpu.set_native_shadows(false)?;
+        gpu.submit(Frame {
+            actors: vec![Actor {
+                position: [0.75, 0., 1.25],
+                scale: 0.23,
+                radius: 1.6,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+    }
+    let tint = WorldMaterial {
+        albedo: [0.2, 0.8, 0.5],
+        ..Default::default()
+    };
+    assert!(direct.set_stream_material(tint).is_err());
+    stream.set_stream_material(tint)?;
+    for (gpu, count) in [(&root, 2), (&direct, 128)] {
+        gpu.set_materials(
+            vec![tint],
+            &[MaterialRange {
+                mesh: 0,
+                lod: 0,
+                triangles: 0..count,
+                material: 0,
+            }],
+        )?;
+    }
+    let full = draw(&direct)?;
+    let coarse = draw(&root)?;
+    assert_ne!(full, coarse);
+    let mut partial = false;
+    for _ in 0..64 {
+        let pixels = draw(&stream)?;
+        let s = stream.statistics();
+        if s.geometry_resident_levels == 1 {
+            assert!(partial);
+            assert_eq!(pixels, full);
+            direct.update_material(0, WorldMaterial::default())?;
+            stream.update_material(0, WorldMaterial::default())?;
+            let changed = draw(&direct)?;
+            assert_ne!(changed, full);
+            assert_eq!(draw(&stream)?, changed);
+            return Ok(());
+        }
+        partial |= s.geometry_resident_pages == 1;
+        assert_eq!(pixels, coarse);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Err("stream never published the fine quadrant".into())
+}
+
+#[test]
+fn ordered_color_raster_keeps_large_and_subpixel_fragments_in_original_order() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut ui = SceneExtensionProbe::new();
+    ui.set_actor(false);
+    let make = |path: TrianglePath, name: &str| -> TestResult<GpuWorld> {
+        let mut v = subdivided_quad(1, 0.);
+        // One large triangle on the left. The second triangle covers the
+        // center of pixel (48,39) in a 96x80 perspective viewport.
+        for (point, xy) in v.iter_mut().zip([
+            [-1., -1.],
+            [-0.3, -0.8],
+            [-0.4, 0.7],
+            [0.004, 0.004],
+            [0.035, 0.004],
+            [0.0194, 0.035],
+        ]) {
+            point.position = [xy[0], xy[1], 0.];
+        }
+        let w = meshlet_world(name, v, vec![])?;
+        let root = Cluster {
+            center: [0.; 3],
+            radius: 1.5,
+            vertices: 6,
+            error: 0.,
+            children: None,
+        };
+        w.set_geometry_stream(
+            GeometryStream::clustered(
+                GeometryBudget {
+                    pages: 1,
+                    uploads_per_frame: 1,
+                },
+                vec![root],
+                1.,
+                |_| unreachable!(),
+            )?
+            .with_triangle_path(path),
+        )?;
+        w.set_cluster_occlusion(ClusterOcclusion::Viewport)?;
+        w.submit(Frame {
+            actors: vec![Actor {
+                position: [0., 0., 1.25],
+                scale: 1.,
+                radius: 1.6,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+        Ok(w)
+    };
+    let native = make(TrianglePath::Hardware, "triangle/direct")?;
+    let mixed = make(TrianglePath::Hybrid, "triangle/mixed")?;
+    ui.set_extensions(vec![native.name().into()]);
+    let original = renderer.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())?;
+    assert_ne!(
+        &original.rgba[(39 * 96 + 48) * 4..(39 * 96 + 49) * 4],
+        &original.rgba[..4],
+        "expected an opaque single pixel in the hardware reference"
+    );
+    ui.set_extensions(vec![mixed.name().into()]);
+    for tick in 0..8 {
+        ui.set_extension_revision(tick);
+        let actual = renderer.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())?;
+        let s = mixed.statistics();
+        assert!(s.last_error.is_none(), "{s:?}");
+        assert!(
+            actual.rgba == original.rgba,
+            "mismatched pixels: {}",
+            actual
+                .rgba
+                .chunks_exact(4)
+                .zip(original.rgba.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count()
+        );
+        if s.micro_samples > 0 {
+            break;
+        }
+    }
+    let stats = mixed.statistics();
+    assert_eq!(
+        (stats.ordered_triangles, stats.micro_samples),
+        (2, 1),
+        "{stats:?}"
+    );
+    ui.set_msaa(true);
+    let aa = renderer.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())?;
+    ui.set_extensions(vec![native.name().into()]);
+    assert!(
+        aa.rgba
+            == renderer
+                .snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())?
+                .rgba
+    );
+    Ok(())
+}
+
+#[test]
+fn cluster_cut_has_no_crack_and_pick_uses_the_drawn_sibling_pair() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    let half = |x: f32, side: u32| {
+        let mut result = subdivided_quad(side, 0.);
+        for v in &mut result {
+            v.position[0] = v.position[0] * 0.5 + x;
+        }
+        result
+    };
+    let pinned = || [half(-0.5, 1), half(0.5, 1)].concat();
+    let reference = meshlet_world("cut/reference", pinned(), vec![])?;
+    let gpu = meshlet_world("cut/stream", pinned(), vec![])?;
+    let root = |x, first, score| Cluster {
+        center: [x, 0., 0.],
+        radius: 1.13,
+        error: score,
+        vertices: 6,
+        children: Some(first),
+    };
+    let leaf = |x, y| Cluster {
+        center: [x, y, 0.],
+        radius: 0.72,
+        error: 0.,
+        vertices: 12,
+        children: None,
+    };
+    let nodes = vec![
+        root(-0.5, 2, 1.),
+        root(0.5, 4, 0.5),
+        leaf(-0.5, -0.5),
+        leaf(-0.5, 0.5),
+        leaf(0.5, -0.5),
+        leaf(0.5, 0.5),
+    ];
+    gpu.set_geometry_stream(GeometryStream::clustered(
+        GeometryBudget {
+            pages: 1,
+            uploads_per_frame: 1,
+        },
+        nodes,
+        0.01,
+        move |page| {
+            if page != 0 {
+                return Err("lower-priority side should not evict the retained half".into());
+            }
+            Ok(half(-0.5, 2))
+        },
+    )?)?;
+    let actor = Actor {
+        position: [0.75, 0., 1.25],
+        scale: 0.23,
+        radius: 1.6,
+        ..Default::default()
+    };
+    for g in [&reference, &gpu] {
+        g.submit(Frame {
+            actors: vec![actor],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+    }
+    app.set_extensions(vec![reference.name().into()]);
+    let flat = renderer.snapshot(&app.render_shared(), 160, 128, 1., &Interaction::default())?;
+    app.set_extensions(vec![gpu.name().into()]);
+    let mut settled = false;
+    for _ in 0..80 {
+        let left = gpu.pick(ray(0.65), &[])?;
+        let right = gpu.pick(ray(0.85), &[])?;
+        let image =
+            renderer.snapshot(&app.render_shared(), 160, 128, 1., &Interaction::default())?;
+        assert_eq!(flat.rgba, image.rgba);
+        let s = gpu.statistics();
+        assert!(s.geometry_resident_pages <= 1);
+        let Poll::Ready(Ok(Some(a))) = left.poll() else {
+            return Err("left side disappeared".into());
+        };
+        let Poll::Ready(Ok(Some(b))) = right.poll() else {
+            return Err("right side disappeared".into());
+        };
+        assert_eq!(b.triangle / 32, 1);
+        if s.geometry_resident_pages == 0 {
+            assert_eq!(a.triangle / 32, 0);
+        } else {
+            assert!((2..=3).contains(&(a.triangle / 32)));
+        }
+        if s.cluster_mixed_instances > 0 {
+            assert_eq!((s.cluster_selected, s.cluster_missing_splits), (3, 1));
+            assert_eq!(s.geometry_page_uploads, 1);
+            settled = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(settled);
+    gpu.release_gpu();
+    assert_eq!(gpu.statistics().cluster_selected, 0);
+    Ok(())
+}
+
+#[test]
+fn cluster_depth_uses_the_visible_cut_and_preserves_color() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    let make = |name: &str, enabled: bool| -> TestResult<GpuWorld> {
+        let mut rear = subdivided_quad(1, -0.5);
+        for v in &mut rear {
+            v.position[0] *= 0.06;
+            v.position[1] *= 0.06;
+        }
+        let gpu = meshlet_world(name, [subdivided_quad(1, 0.), rear].concat(), vec![])?;
+        let node = |z, radius| Cluster {
+            center: [0., 0., z],
+            radius,
+            error: 0.,
+            vertices: 6,
+            children: None,
+        };
+        gpu.set_geometry_stream(GeometryStream::clustered(
+            GeometryBudget {
+                pages: 1,
+                uploads_per_frame: 1,
+            },
+            vec![node(0., 1.5), node(-0.5, 0.1)],
+            1.,
+            |_| panic!("no pages expected"),
+        )?)?;
+        gpu.set_cluster_occlusion(if enabled {
+            ClusterOcclusion::Always
+        } else {
+            ClusterOcclusion::Disabled
+        })?;
+        if enabled {
+            assert!(gpu.set_single_sided(true).is_err());
+        }
+        gpu.submit(Frame {
+            actors: vec![Actor {
+                position: [0., 0., 1.25],
+                scale: 1.2,
+                radius: 1.6,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+        Ok(gpu)
+    };
+    let reference = make("cut/flat", false)?;
+    let gpu = make("cut/hiz", true)?;
+    app.set_extensions(vec![reference.name().into()]);
+    let flat = renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+    app.set_extensions(vec![gpu.name().into()]);
+    for frame in 1..=12 {
+        app.set_extension_revision(frame);
+        let actual =
+            renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+        assert_eq!(flat.rgba, actual.rgba);
+        if gpu.statistics().rejected_hiz > 0 {
+            break;
+        }
+    }
+    let s = gpu.statistics();
+    assert!(s.depth_builds > 0, "{:?}", s.last_error);
+    let bytes = renderer.world_memory_usage().cluster_depth_bytes;
+    assert!(bytes > 0);
+    let second = make("cut/hiz/second", true)?;
+    app.set_extensions(vec![gpu.name().into(), second.name().into()]);
+    renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+    assert!(second.statistics().depth_builds > 0);
+    assert_eq!(renderer.world_memory_usage().cluster_depth_bytes, bytes);
+    app.set_extensions(vec![gpu.name().into()]);
+    second.release_gpu();
+    assert_eq!(renderer.world_memory_usage().cluster_depth_bytes, bytes);
+    assert_eq!(
+        (s.rejected_hiz, s.visible_meshlets, s.submitted_triangles),
+        (1, 1, 2)
+    );
+    app.set_msaa(true);
+    let previous = s.depth_builds;
+    renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+    assert_eq!(gpu.statistics().depth_builds, previous);
+    assert_eq!(renderer.world_memory_usage().cluster_depth_bytes, 0);
+    let adaptive = make("cut/adaptive", false)?;
+    adaptive.set_cluster_occlusion(ClusterOcclusion::Adaptive)?;
+    app.set_msaa(false);
+    app.set_extensions(vec![adaptive.name().into()]);
+    for i in 0..10 {
+        adaptive.submit(Frame {
+            actors: vec![Actor {
+                position: [0.001 * i as f32, 0., 1.25],
+                scale: 1.2,
+                radius: 1.6,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+        let image = renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+        if i == 0 {
+            assert!(image.rgba == flat.rgba);
+        }
+    }
+    assert_eq!(
+        adaptive.statistics().depth_builds,
+        1,
+        "a tiny batch should back off"
+    );
+    Ok(())
+}
+
+#[test]
+fn adaptive_cluster_depth_keeps_testing_a_dense_occluded_batch() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut ui = SceneExtensionProbe::new();
+    ui.set_actor(false);
+    let mut vertices = subdivided_quad(1, 0.);
+    let node = |z, radius| Cluster {
+        center: [0., 0., z],
+        radius,
+        vertices: 6,
+        error: 0.,
+        children: None,
+    };
+    let mut nodes = vec![node(0., 1.5)];
+    for i in 0..48 {
+        let z = -0.3 - i as f32 * 0.01;
+        let mut rear = subdivided_quad(1, z);
+        for v in &mut rear {
+            v.position[0] *= 0.05;
+            v.position[1] *= 0.05;
+        }
+        vertices.extend(rear);
+        nodes.push(node(z, 0.1));
+    }
+    let world = meshlet_world("cut/occluded", vertices, vec![])?;
+    world.set_geometry_stream(GeometryStream::clustered(
+        GeometryBudget {
+            pages: 1,
+            uploads_per_frame: 1,
+        },
+        nodes,
+        1.,
+        |_| unreachable!(),
+    )?)?;
+    world.set_cluster_occlusion(ClusterOcclusion::Adaptive)?;
+    ui.set_extensions(vec![world.name().into()]);
+    for frame in 0..15 {
+        world.submit(Frame {
+            actors: vec![Actor {
+                position: [0.001 * frame as f32, 0., 1.25],
+                scale: 1.2,
+                radius: 1.6,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+        renderer.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())?;
+    }
+    let s = world.statistics();
+    assert!(
+        s.depth_builds >= 8,
+        "dense occlusion was not retained: {s:?}"
+    );
+    assert_eq!(
+        (s.rejected_hiz, s.visible_meshlets, s.submitted_triangles),
+        (48, 1, 2)
+    );
+    Ok(())
+}
+
+#[test]
+fn viewport_hiz_shares_one_pyramid_and_removing_an_occluder_restores_static_geometry() -> TestResult
+{
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut ui = SceneExtensionProbe::new();
+    ui.set_actor(false);
+    let make = |name: &str, z: f32, scale: f32, tint| -> TestResult<GpuWorld> {
+        let w = meshlet_world(name, subdivided_quad(1, 0.), vec![])?;
+        w.set_geometry_stream(GeometryStream::clustered(
+            GeometryBudget {
+                pages: 1,
+                uploads_per_frame: 1,
+            },
+            vec![Cluster {
+                center: [0.; 3],
+                radius: 1.5,
+                error: 0.,
+                vertices: 6,
+                children: None,
+            }],
+            1.,
+            |_| unreachable!(),
+        )?)?;
+        w.set_cluster_occlusion(ClusterOcclusion::Viewport)?;
+        w.submit(Frame {
+            actors: vec![Actor {
+                position: [0., 0., z],
+                scale,
+                tint,
+                radius: 1.6,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+        Ok(w)
+    };
+    let front = make("depth/front", 1.25, 1.2, [0.9, 0., 0.])?;
+    let rear = make("depth/rear", 0.65, 0.08, [0., 0.9, 0.])?;
+    let draw = |r: &mut Renderer, u: &SceneExtensionProbe| {
+        r.snapshot(&u.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    ui.set_extensions(vec![rear.name().into()]);
+    let open = draw(&mut renderer, &ui)?;
+    for i in 0..6 {
+        let order = if i % 2 == 0 {
+            vec![front.name().into(), rear.name().into()]
+        } else {
+            vec![rear.name().into(), front.name().into()]
+        };
+        ui.set_extensions(order);
+        let a = front.pick(ray(if i % 2 == 0 { 0. } else { 0.019 }), &[])?;
+        let b = rear.pick(ray(0.019), &[])?;
+        let before = front.statistics().depth_builds + rear.statistics().depth_builds;
+        let covered = draw(&mut renderer, &ui)?;
+        assert!(covered.rgba != open.rgba);
+        assert_eq!(
+            front.statistics().depth_builds + rear.statistics().depth_builds,
+            before + 1
+        );
+        let f = a.poll();
+        assert!(
+            matches!(f, Poll::Ready(Ok(Some(_)))),
+            "front {i} {f:?} {:?}",
+            front.statistics()
+        );
+        assert!(matches!(b.poll(), Poll::Ready(Ok(None))));
+    }
+    assert_eq!(rear.statistics().rejected_hiz, 1);
+    ui.set_extensions(vec![rear.name().into()]);
+    let b = rear.pick(ray(0.019), &[])?;
+    assert!(draw(&mut renderer, &ui)?.rgba == open.rgba);
+    assert!(matches!(b.poll(), Poll::Ready(Ok(Some(_)))));
+    assert!(rear.statistics().last_error.is_none());
+    Ok(())
+}
+
+#[test]
+fn opening_a_gap_in_resident_geometry_reveals_the_rear_piece() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    let mut rear = subdivided_quad(1, -0.5);
+    for v in &mut rear {
+        v.position[0] *= 0.06;
+        v.position[1] *= 0.06;
+    }
+    let roots = [subdivided_quad(1, 0.), rear.clone()].concat();
+    let strip = |x: f32| {
+        let mut strip = subdivided_quad(1, 0.);
+        for v in &mut strip {
+            v.position[0] = 0.3 * v.position[0] + x;
+        }
+        strip
+    };
+    let strips = [strip(-0.7), strip(0.7)].concat();
+    let reference = meshlet_world(
+        "cut/open-reference",
+        [strips.clone(), rear].concat(),
+        vec![],
+    )?;
+    let w = meshlet_world("cut/open-door", roots, vec![])?;
+    let leaf = |x, z, radius| Cluster {
+        center: [x, 0., z],
+        radius,
+        vertices: 6,
+        children: None,
+        error: 0.,
+    };
+    let root = Cluster {
+        children: Some(2),
+        error: 1.,
+        ..leaf(0., 0., 1.5)
+    };
+    w.set_geometry_stream(GeometryStream::clustered(
+        GeometryBudget {
+            pages: 1,
+            uploads_per_frame: 1,
+        },
+        vec![
+            root,
+            leaf(0., -0.5, 0.1),
+            leaf(-0.7, 0., 1.1),
+            leaf(0.7, 0., 1.1),
+        ],
+        1.,
+        move |_| Ok(strips.clone()),
+    )?)?;
+    w.set_cluster_occlusion(ClusterOcclusion::Always)?;
+    for gpu in [&reference, &w] {
+        gpu.submit(Frame {
+            actors: vec![Actor {
+                position: [0., 0., 1.25],
+                scale: 1.2,
+                radius: 1.6,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+    }
+    app.set_extensions(vec![reference.name().into()]);
+    let flat = renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+    app.set_extensions(vec![w.name().into()]);
+    for i in 0..50 {
+        app.set_extension_revision(i);
+        let hit = w.pick(ray(0.), &[])?;
+        let draw = renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+        if w.statistics().geometry_page_uploads > 0 {
+            assert!(draw.rgba == flat.rgba, "stale proxy depth hid the opening");
+            let Poll::Ready(Ok(Some(h))) = hit.poll() else {
+                return Err("gap should reveal a pickable triangle".into());
+            };
+            assert_eq!(h.triangle / 32, 1);
+            return Ok(());
+        }
+        assert!(draw.rgba != flat.rgba);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Err("door page never loaded".into())
+}
+
+#[test]
+fn paired_cluster_roots_publish_once_and_preserve_the_complete_surface() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    let w = meshlet_world("cut/dag", subdivided_quad(1, 0.), vec![])?;
+    let parent = Cluster {
+        center: [0.; 3],
+        radius: 1.5,
+        vertices: 3,
+        error: 1.,
+        children: Some(2),
+    };
+    let child = Cluster {
+        vertices: 12,
+        children: None,
+        error: 0.,
+        ..parent
+    };
+    let budget = GeometryBudget {
+        pages: 1,
+        uploads_per_frame: 1,
+    };
+    let invalid = Cluster {
+        radius: 0.5,
+        ..parent
+    };
+    assert!(
+        GeometryStream::cluster_dag(
+            budget,
+            vec![parent, invalid, child, child],
+            1.,
+            |_| unreachable!()
+        )
+        .is_err()
+    );
+    w.set_geometry_stream(GeometryStream::cluster_dag(
+        budget,
+        vec![parent, parent, child, child],
+        1.,
+        |i| {
+            if i != 0 {
+                return Err("co-parent requested a second page".into());
+            }
+            Ok(subdivided_quad(2, 0.))
+        },
+    )?)?;
+    w.set_cluster_occlusion(ClusterOcclusion::Always)?;
+    app.set_extensions(vec![w.name().into()]);
+    w.submit(Frame {
+        actors: vec![Actor {
+            position: [0., 0., 1.25],
+            scale: 0.7,
+            radius: 1.5,
+            ..Default::default()
+        }],
+        ambient: [1.; 3],
+        ..Default::default()
+    })?;
+    let mut first = None;
+    for i in 0..50 {
+        app.set_extension_revision(i);
+        let draw = renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+        assert_eq!(first.get_or_insert_with(|| draw.rgba.clone()), &draw.rgba);
+        let s = w.statistics();
+        if s.submitted_triangles == 8
+            && s.cluster_missing_splits == 0
+            && s.geometry_page_uploads == 1
+        {
+            assert_eq!(
+                (
+                    s.geometry_failures,
+                    s.geometry_requested,
+                    s.cluster_selected
+                ),
+                (0, 1, 2)
+            );
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Err("shared refinement never published".into())
+}
+
+#[test]
+fn virtual_shadow_pages_cache_and_fall_back_to_the_native_map() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_world_shadows(true);
+    let w = meshlet_world("cut/shadow", subdivided_quad(1, 0.), vec![])?;
+    w.set_native_shadows(true)?;
+    assert!(w.set_virtual_shadows(true).is_err());
+    let node = Cluster {
+        center: [0.; 3],
+        radius: 1.5,
+        vertices: 6,
+        error: 0.,
+        children: None,
+    };
+    w.set_geometry_stream(GeometryStream::clustered(
+        GeometryBudget {
+            pages: 1,
+            uploads_per_frame: 1,
+        },
+        vec![node],
+        1.,
+        |_| unreachable!(),
+    )?)?;
+    w.set_virtual_shadows(true)?;
+    app.set_extensions(vec![w.name().into()]);
+    w.submit(Frame {
+        actors: vec![Actor {
+            position: [0.75, 0., 1.25],
+            scale: 0.23,
+            radius: 1.6,
+            ..Default::default()
+        }],
+        ambient: [1.; 3],
+        ..Default::default()
+    })?;
+    let draw = |r: &mut Renderer, ui: &SceneExtensionProbe| {
+        r.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    w.focus_lighting(Some([0., 0., 0.]))?;
+    let before = renderer.scene_shadow_passes();
+    let fine = draw(&mut renderer, &app)?;
+    let first = renderer.scene_shadow_passes();
+    assert_eq!(first - before, 2, "{:?}", w.statistics().last_error);
+    app.set_extension_revision(1);
+    assert_eq!(draw(&mut renderer, &app)?.rgba, fine.rgba);
+    assert_eq!(renderer.scene_shadow_passes(), first);
+    assert_eq!(w.statistics().virtual_shadow_draws, 1);
+    w.focus_lighting(Some([500., 0., 0.]))?;
+    let base = draw(&mut renderer, &app)?;
+    assert_eq!(
+        renderer.scene_shadow_passes(),
+        first,
+        "base view must stay cached"
+    );
+    w.focus_lighting(Some([0., 0., 0.]))?;
+    assert_eq!(draw(&mut renderer, &app)?.rgba, fine.rgba);
+    assert_eq!(renderer.scene_shadow_passes(), first + 1);
+    w.set_native_shadows(false)?;
+    assert!(
+        base.rgba != draw(&mut renderer, &app)?.rgba,
+        "base silhouette lost"
+    );
+    Ok(())
+}
+
+#[test]
+fn shadow_pages_follow_gpu_receivers_when_focus_is_outside_the_light() -> TestResult {
+    let mut r = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut ui = SceneExtensionProbe::new();
+    ui.set_world_shadows(true);
+    let w = meshlet_world("cut/receiver-demand", subdivided_quad(1, 0.), vec![])?;
+    let node = Cluster {
+        center: [0.; 3],
+        radius: 1.5,
+        vertices: 6,
+        error: 0.,
+        children: None,
+    };
+    w.set_geometry_stream(GeometryStream::clustered(
+        GeometryBudget {
+            pages: 1,
+            uploads_per_frame: 1,
+        },
+        vec![node],
+        1.,
+        |_| unreachable!(),
+    )?)?;
+    w.set_cluster_occlusion(ClusterOcclusion::Viewport)?;
+    w.set_native_shadows(true)?;
+    w.set_virtual_shadows(true)?;
+    w.focus_lighting(Some([500., 0., 0.]))?;
+    ui.set_extensions(vec![w.name().into()]);
+    w.submit(Frame {
+        actors: vec![Actor {
+            position: [0.75, 0., 1.25],
+            scale: 0.5,
+            radius: 1.6,
+            ..Default::default()
+        }],
+        ambient: [1.; 3],
+        ..Default::default()
+    })?;
+    for tick in 0..12 {
+        ui.set_extension_revision(tick);
+        r.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())?;
+        let stats = w.statistics();
+        assert!(stats.last_error.is_none(), "{:?}", stats.last_error);
+        if stats.receiver_shadow_pages > 0 && stats.virtual_shadow_draws > 0 {
+            return Ok(());
+        }
+    }
+    Err(format!("no receiver page: {:?}", w.statistics()).into())
+}
+
+#[test]
+fn two_page_refinement_never_publishes_a_half_transition() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut ui = SceneExtensionProbe::new();
+    ui.set_actor(false);
+    let half = |x: f32, n: u32| {
+        let mut v = subdivided_quad(n, 0.);
+        for a in &mut v {
+            a.position[0] = a.position[0] * 0.5 + x;
+        }
+        v
+    };
+    let leaf = |x| Cluster {
+        center: [x, 0., 0.],
+        radius: 1.2,
+        vertices: 12,
+        error: 0.,
+        children: None,
+    };
+    let parent = |x, first, error| Cluster {
+        vertices: 6,
+        children: Some(first),
+        error,
+        ..leaf(x)
+    };
+    let nodes = vec![
+        parent(-0.5, 2, 1.),
+        parent(0.5, 4, 0.),
+        leaf(-0.5),
+        leaf(-0.5),
+        leaf(0.5),
+        leaf(0.5),
+    ];
+    let stream = GeometryStream::cluster_dag(
+        GeometryBudget {
+            pages: 2,
+            uploads_per_frame: 1,
+        },
+        nodes,
+        1.,
+        move |i| Ok(half(if i == 0 { -0.5 } else { 0.5 }, 2)),
+    )?;
+    assert!(stream.clone().with_refinement_pairs(&[0, 0]).is_err());
+    assert!(stream.clone().with_refinement_pairs(&[1]).is_err());
+    let w = meshlet_world("cut/linked", [half(-0.5, 1), half(0.5, 1)].concat(), vec![])?;
+    w.set_geometry_stream(stream.with_refinement_pairs(&[0])?)?;
+    w.set_cluster_occlusion(ClusterOcclusion::Viewport)?;
+    ui.set_extensions(vec![w.name().into()]);
+    w.submit(Frame {
+        actors: vec![Actor {
+            position: [0., 0., 1.25],
+            scale: 0.7,
+            radius: 1.6,
+            ..Default::default()
+        }],
+        ambient: [1.; 3],
+        ..Default::default()
+    })?;
+    let mut partial = false;
+    for tick in 0..50 {
+        ui.set_extension_revision(tick);
+        let a = w.pick(ray(-0.33), &[])?;
+        let b = w.pick(ray(0.33), &[])?;
+        renderer.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())?;
+        let (Poll::Ready(Ok(Some(left))), Poll::Ready(Ok(Some(right)))) = (a.poll(), b.poll())
+        else {
+            return Err("missing geometry at coupled cut".into());
+        };
+        let resident = w.statistics().geometry_resident_pages;
+        let pieces = (left.triangle / 32, right.triangle / 32);
+        if resident == 2 {
+            assert!(partial);
+            assert!((2..4).contains(&pieces.0) && (4..6).contains(&pieces.1));
+            return Ok(());
+        }
+        partial |= resident == 1;
+        assert_eq!(pieces, (0, 1));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Err("two-page transition never completed".into())
+}
+
+#[test]
+fn streamed_skin_uses_joint_weights_for_color_occlusion_and_picking() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut ui = SceneExtensionProbe::new();
+    ui.set_actor(false);
+    let vertices = |n| {
+        let mut v = subdivided_quad(n, 0.);
+        for p in &mut v {
+            p.bones[1] = 1;
+            p.weights[0] = 0.25;
+            p.weights[1] = 0.75;
+        }
+        v
+    };
+    let w = GpuWorld::register_scene(
+        "depth/rig",
+        Batch {
+            vertices: vertices(1),
+            capacity: 1,
+            skin: Skin::Baked {
+                joints: 2,
+                palette: vec![
+                    Joint::default(),
+                    Joint::default(),
+                    Joint::default(),
+                    Joint {
+                        translation: [2., 0., 0.5],
+                        ..Joint::default()
+                    },
+                ],
+            },
+            texture: VirtualTexture {
+                side: 1,
+                edge: 1,
+                slots: 2,
+                uploads_per_frame: 1,
+                root: vec![255; 4],
+            },
+            volume: Volume {
+                origin: [-4.; 3],
+                size: [9; 3],
+                spacing: 1.,
+                bounces: 1,
+                reflectance: 0.5,
+            },
+        },
+        GpuScene {
+            meshlets: true,
+            ..Default::default()
+        },
+        |_| Ok(None),
+    )?;
+    let leaf = Cluster {
+        center: [0.; 3],
+        radius: 1.5,
+        vertices: 12,
+        children: None,
+        error: 0.,
+    };
+    let root = Cluster {
+        vertices: 6,
+        children: Some(1),
+        error: 1.,
+        ..leaf
+    };
+    let stream = GeometryStream::clustered(
+        GeometryBudget {
+            pages: 1,
+            uploads_per_frame: 1,
+        },
+        vec![root, leaf, leaf],
+        1.,
+        move |_| Ok(vertices(2)),
+    )?;
+    assert!(w.set_geometry_stream(stream.clone()).is_err());
+    w.set_geometry_stream(stream.with_skinning()?)?;
+    w.set_cluster_occlusion(ClusterOcclusion::Viewport)?;
+    ui.set_extensions(vec![w.name().into()]);
+    let submit = |seconds| {
+        w.submit(Frame {
+            actors: vec![Actor {
+                position: [-0.3, 0., 1.25],
+                scale: 0.4,
+                radius: 3.,
+                samples: 2,
+                fps: 1.,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            seconds,
+            ..Default::default()
+        })
+    };
+    submit(0.)?;
+    let draw = |r: &mut Renderer, ui: &SceneExtensionProbe| {
+        r.snapshot(&ui.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    let first = draw(&mut renderer, &ui)?;
+    for tick in 0..40 {
+        ui.set_extension_revision(tick + 1);
+        draw(&mut renderer, &ui)?;
+        if w.statistics().geometry_resident_pages == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(w.statistics().geometry_resident_pages, 1);
+    submit(1.)?;
+    let hit = w.pick(ray(0.35), &[])?;
+    let miss = w.pick(ray(-0.35), &[])?;
+    let moved = draw(&mut renderer, &ui)?;
+    assert!(first.rgba != moved.rgba);
+    let Poll::Ready(Ok(Some(h))) = hit.poll() else {
+        return Err("animated child not hit".into());
+    };
+    assert!((h.distance - 3.6).abs() < 0.001 && h.triangle >= 32);
+    assert!(matches!(miss.poll(), Poll::Ready(Ok(None))));
+    assert!(!w.statistics().rigid);
+    Ok(())
+}
+
+#[test]
+fn cluster_provider_rejects_duplicate_parents_before_reading_data() {
+    let parent = Cluster {
+        center: [0.; 3],
+        radius: 1.,
+        vertices: 3,
+        error: 1.,
+        children: Some(2),
+    };
+    let leaf = Cluster {
+        children: None,
+        error: 0.,
+        ..parent
+    };
+    let budget = GeometryBudget {
+        pages: 2,
+        uploads_per_frame: 1,
+    };
+    assert!(
+        GeometryStream::clustered(budget, vec![parent, parent, leaf, leaf], 1., |_| panic!(
+            "unexpected page request"
+        ))
+        .is_err()
+    );
+    assert!(
+        GeometryStream::clustered(
+            budget,
+            vec![
+                Cluster {
+                    children: Some(0),
+                    ..parent
+                },
+                leaf
+            ],
+            1.,
+            |_| panic!("unexpected page request")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn cluster_arena_lends_pages_without_aliasing_or_charging_twice() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    let half = |x: f32, z: f32, n: u32| {
+        let mut verts = subdivided_quad(n, z);
+        for v in &mut verts {
+            v.position[0] = v.position[0] * 0.5 + x;
+        }
+        verts
+    };
+    let make = |name: &str, z: f32| -> TestResult<GpuWorld> {
+        let w = meshlet_world(name, [half(-0.5, 0., 1), half(0.5, 0., 1)].concat(), vec![])?;
+        let root = |first| Cluster {
+            center: [0.; 3],
+            radius: 1.6,
+            error: 1.,
+            vertices: 6,
+            children: Some(first),
+        };
+        let leaf = Cluster {
+            vertices: 12,
+            children: None,
+            error: 0.,
+            ..root(0)
+        };
+        let nodes = vec![root(2), root(4), leaf, leaf, leaf, leaf];
+        w.set_geometry_stream(GeometryStream::clustered(
+            GeometryBudget {
+                pages: 1,
+                uploads_per_frame: 1,
+            },
+            nodes,
+            0.01,
+            move |key| Ok(half(if key == 0 { -0.5 } else { 0.5 }, z, 2)),
+        )?)?;
+        Ok(w)
+    };
+    let a = make("pool/left", 0.5)?;
+    let b = make("pool/right", -0.5)?;
+    assert!(GpuWorld::share_cluster_pool(&[&a, &a], 1).is_err());
+    GpuWorld::share_cluster_pool(&[&a, &b], 1)?;
+    app.set_extensions(vec![a.name().into(), b.name().into()]);
+    let show = |world: &GpuWorld, x| {
+        world.submit(Frame {
+            actors: vec![Actor {
+                position: [x, 0., 1.25],
+                scale: 0.23,
+                radius: 1.6,
+                ..Default::default()
+            }],
+            ambient: [1.; 3],
+            ..Default::default()
+        })
+    };
+    assert!(a.set_geometry_lookahead([f32::NAN, 0., 0.]).is_err());
+    show(&a, 100.)?;
+    show(&b, 100.)?;
+    a.set_geometry_lookahead([99.25, 0., 0.])?;
+    let mut previous = 0;
+    for _ in 0..100 {
+        renderer.snapshot(&app.render_shared(), 160, 128, 1., &Interaction::default())?;
+        let s = a.statistics();
+        assert_eq!(
+            s.cluster_selected, 0,
+            "prediction must not draw a future view"
+        );
+        assert!(s.geometry_page_uploads - previous <= 1);
+        previous = s.geometry_page_uploads;
+        if s.predicted_uploads == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(a.statistics().predicted_uploads, 2);
+    a.set_geometry_lookahead([0.; 3])?;
+    for (active, other, z) in [(&a, &b, 0.5f32), (&b, &a, -0.5), (&a, &b, 0.5)] {
+        show(active, 0.75)?;
+        show(other, 100.)?;
+        let mut loaded = false;
+        for _ in 0..100 {
+            let hit = active.pick(ray(0.65), &[])?;
+            renderer.snapshot(&app.render_shared(), 160, 128, 1., &Interaction::default())?;
+            let x = active.statistics();
+            let y = other.statistics();
+            assert!(x.geometry_resident_pages + y.geometry_resident_pages <= 2);
+            let writes = x.geometry_page_uploads + y.geometry_page_uploads;
+            assert!(writes - previous <= 1);
+            previous = writes;
+            assert_eq!(
+                renderer.world_memory_usage().cluster_pool_bytes,
+                (24 + 2 * 192) * 112
+            );
+            let Poll::Ready(Ok(Some(hit))) = hit.poll() else {
+                return Err("cluster pool lost a visible mesh".into());
+            };
+            if x.geometry_resident_pages == 2 && x.cluster_selected != 0 {
+                if std::ptr::eq(active, &a) {
+                    assert_eq!(x.predicted_hits, 2);
+                }
+                assert_eq!(y.geometry_resident_pages, 0);
+                assert!((hit.distance - (3.75 - z * 0.23)).abs() < 0.001);
+                loaded = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(loaded);
+    }
+    a.release_gpu();
+    assert_ne!(renderer.world_memory_usage().cluster_pool_bytes, 0);
+    b.release_gpu();
+    assert_eq!(renderer.world_memory_usage().cluster_pool_bytes, 0);
+    Ok(())
+}

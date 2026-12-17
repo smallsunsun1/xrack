@@ -88,7 +88,7 @@ fn map_pages(){
 
 }
 fn sun_height(p:vec2f)->f32{
-    var h=-1e20;
+    var h=mesh_height(p);
     for(var i=0u;i<params.grid.w;i++){
         let b=boxes[i];
         if all(p>=b.lo.xz)&&all(p<=b.hi.xz){h=max(h,b.hi.y);}
@@ -124,8 +124,9 @@ fn direct(p:vec3f)->f32{
 fn radiance(p:vec3f,d:vec3f)->vec3f{
     var t=0.01;
     for(var step=0u;step<32u;step++){
-        var distance_to_geometry=params.domain.z;
-        var color=vec3f(0.);
+        let mesh_sample=mesh_surface(p+d*t);
+        var distance_to_geometry=min(params.domain.z,mesh_sample.w);
+        var color=mesh_sample.rgb;
         for(var i=0u;i<params.grid.w;i++){
             let box=boxes[i];
             let q=abs(p+d*t-(box.lo.xyz+box.hi.xyz)*0.5)-(box.hi.xyz-box.lo.xyz)*0.5;

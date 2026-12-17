@@ -123,6 +123,59 @@ pub struct MotionGraph {
 pub struct MaterialGraph {
     pub graph: Graph,
 }
+/// Stable node IDs keep an override attached across graph layout edits.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Reflect)]
+pub enum MaterialChannel {
+    #[default]
+    Red,
+    Green,
+    Blue,
+    Mix,
+    Density,
+    Texture,
+    ScaleU,
+    ScaleV,
+    QuarterTurns,
+    NormalStrength,
+}
+#[derive(Default, Clone, Debug, PartialEq, Eq, Reflect)]
+pub struct MaterialOverride {
+    pub node: u32,
+    pub channel: MaterialChannel,
+    #[inspect(min = 0, max = 255)]
+    pub value: u8,
+    pub image: xrack_ecs::AssetRef,
+}
+impl MaterialOverride {
+    fn apply(&self, graph: &mut MaterialGraph) -> Result<(), &'static str> {
+        use MaterialChannel::*;
+        let node = graph
+            .graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == self.node)
+            .ok_or("父材质已移除被覆盖的节点")?;
+        let v = self.value;
+        match (&mut node.kind, self.channel) {
+            (NodeKind::Color(rgb), Red) => rgb[0] = v,
+            (NodeKind::Color(rgb), Green) => rgb[1] = v,
+            (NodeKind::Color(rgb), Blue) => rgb[2] = v,
+            (NodeKind::Mix(k), Mix) => *k = v,
+            (NodeKind::Checker(k) | NodeKind::Stripes(k), Density) if v > 0 => *k = v,
+            (NodeKind::Texture { image, .. } | NodeKind::NormalMap { image, .. }, Texture)
+                if self.image.key().is_some() =>
+            {
+                *image = self.image.clone()
+            }
+            (NodeKind::Texture { u, .. }, ScaleU) if (1..=32).contains(&v) => *u = v,
+            (NodeKind::Texture { v: tile, .. }, ScaleV) if (1..=32).contains(&v) => *tile = v,
+            (NodeKind::Texture { turn, .. }, QuarterTurns) if v <= 3 => *turn = v,
+            (NodeKind::NormalMap { strength, .. }, NormalStrength) => *strength = v,
+            _ => return Err("材质参数超出范围或与父节点类型不匹配"),
+        }
+        Ok(())
+    }
+}
 /// A local reference to an authored output. -1 keeps the parent's value.
 /// Instances cannot chain, so resolving a shared graph never recurses.
 #[derive(Clone, Debug, Component, Reflect, PartialEq, Eq)]
@@ -135,6 +188,8 @@ pub struct MaterialInstance {
     pub metal: i32,
     #[inspect(label="自发光",min=-1,max=255)]
     pub glow: i32,
+    #[inspect(label = "节点参数")]
+    pub overrides: Vec<MaterialOverride>,
 }
 impl Default for MaterialInstance {
     fn default() -> Self {
@@ -143,6 +198,7 @@ impl Default for MaterialInstance {
             roughness: -1,
             metal: -1,
             glow: -1,
+            overrides: Vec::new(),
         }
     }
 }
@@ -169,6 +225,13 @@ impl MaterialInstance {
             if value != -1 {
                 *field = u8::try_from(value).map_err(|_| "材质实例参数无效")?
             }
+        }
+        let mut keys = BTreeSet::new();
+        for entry in &self.overrides {
+            if !keys.insert((entry.node, entry.channel)) {
+                return Err("材质参数重复");
+            }
+            entry.apply(&mut graph)?;
         }
         Ok(graph)
     }

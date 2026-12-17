@@ -100,7 +100,7 @@ impl Editor {
             ui.set_content_items(cards);
         }
     }
-    fn users_of(&self, map: &WorldMap, key: usize) -> Vec<u32> {
+    pub(super) fn users_of(&self, map: &WorldMap, key: usize) -> Vec<u32> {
         if let Some(name) = self.palette.get(key) {
             let mesh = self.assets.contains_key(name);
             map.objects
@@ -128,7 +128,7 @@ impl Editor {
         }
     }
 
-    fn level_map(&self, level: usize) -> Option<&WorldMap> {
+    pub(super) fn level_map(&self, level: usize) -> Option<&WorldMap> {
         if level == self.levels.index {
             Some(self.doc.current())
         } else {
@@ -187,6 +187,8 @@ impl Editor {
                 });
             }
         }
+        ui.set_dependency_slot(-1);
+        ui.set_dependents(vec![]);
         ui.set_layer_uses(layers as i64);
         ui.set_usage_rows(rows);
         ui.set_input_files(inputs);
@@ -287,5 +289,81 @@ impl Editor {
             return Err(invalid("请先载入目标分区"));
         }
         Ok(at)
+    }
+}
+
+impl Editor {
+    pub(super) fn source_dependents(
+        &self,
+        ui: &mut Studio,
+        slot: usize,
+    ) -> io::Result<&'static str> {
+        if self.session.is_some()
+            || self.peer.is_some()
+            || !ui.get_viewing_references()
+            || !ui.get_drawer()
+        {
+            return Err(invalid("请先打开引用查看器"));
+        }
+        let title = ui.get_content_title();
+        let source = self
+            .sources
+            .source(&title)
+            .ok_or_else(|| invalid("找不到源文件"))?;
+        let path = source
+            .inputs
+            .iter()
+            .nth(slot)
+            .ok_or_else(|| invalid("依赖文件已改变"))?;
+        let mut entries = vec![];
+        for model in self.sources.affected(path) {
+            let Some(key) = self.palette.iter().position(|n| n == model) else {
+                continue;
+            };
+            let count = (0..self.levels.catalog.names().len())
+                .filter_map(|index| self.level_map(index))
+                .map(|map| self.users_of(map, key).len())
+                .sum::<usize>();
+            entries.push(studio_ui::Dependent {
+                slot: entries.len() as i64,
+                key: key as i64,
+                name: model.into(),
+                count: count as i64,
+                current: model == title,
+            });
+        }
+        ui.set_dependency_slot(slot as i64);
+        ui.set_dependents(entries);
+        Ok("右侧显示使用该文件的模型和对象数量，点击模型可查看其场景引用")
+    }
+    pub(super) fn open_dependent(&self, ui: &mut Studio, slot: usize) -> io::Result<&'static str> {
+        let list = ui.get_dependents();
+        let target = list.get(slot).ok_or_else(|| invalid("未找到模型"))?;
+        if self.session.is_some()
+            || self.peer.is_some()
+            || !ui.get_viewing_references()
+            || !ui.get_drawer()
+            || self.palette.get(target.key as usize) != Some(&target.name)
+            || !self.assets.contains_key(&target.name)
+        {
+            return Err(invalid("资源选择已变化"));
+        }
+        let source = self
+            .sources
+            .source(&ui.get_content_title())
+            .ok_or_else(|| invalid("源模型已移除"))?;
+        let path = source
+            .inputs
+            .iter()
+            .nth(ui.get_dependency_slot() as usize)
+            .ok_or_else(|| invalid("依赖已变化"))?;
+        if !self.sources.affected(path).any(|m| m == target.name) {
+            return Err(invalid("依赖已变化"));
+        }
+        ui.set_content_search(String::new());
+        ui.set_content_filter(1);
+        ui.set_content_key(target.key);
+        self.draw_content(ui, self.doc.current());
+        self.show_references(ui)
     }
 }

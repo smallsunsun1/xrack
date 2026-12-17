@@ -729,7 +729,7 @@ pub enum MeshInterpolation {
     CubicSpline,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MeshAnimationTrack {
     pub node: usize,
     pub property: MeshAnimationProperty,
@@ -804,6 +804,22 @@ impl MeshAnimationTrack {
         }]
     }
 
+    /// Sample a validated channel for editing, including glTF cubic tangents.
+    pub fn sample_at(&self, time: f32) -> Option<[f32; 4]> {
+        let stride = if self.interpolation == MeshInterpolation::CubicSpline {
+            3
+        } else {
+            1
+        };
+        if !time.is_finite()
+            || self.times.is_empty()
+            || self.times.len().checked_mul(stride)? != self.values.len()
+        {
+            return None;
+        }
+        self.sample(time)
+    }
+
     fn sample(&self, time: f32) -> Option<[f32; 4]> {
         let after = self.times.partition_point(|key| *key <= time);
         if after == 0 {
@@ -854,7 +870,7 @@ fn cubic_weights(t: f32, delta: f32) -> [f32; 4] {
     ]
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MorphAnimationTrack {
     pub node: usize,
     pub width: usize,
@@ -947,7 +963,7 @@ impl MorphAnimationTrack {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MeshAnimationClip {
     pub index: usize,
     pub name: Option<String>,
@@ -1591,32 +1607,7 @@ impl AnimatedMesh {
         }) {
             return Err("invalid default glTF morph weights");
         }
-        let mut keys = 0usize;
-        let mut clip_indices = BTreeSet::new();
-        for clip in &mut clips {
-            let mut channels = BTreeSet::new();
-            let mut weight_nodes = BTreeSet::new();
-            if !clip_indices.insert(clip.index)
-                || clip.tracks.iter().any(|track| {
-                    keys = keys.saturating_add(track.times.len());
-                    keys > MAX_ANIMATION_KEYS
-                        || !channels.insert((track.node, track.property))
-                        || !track.valid(&nodes)
-                })
-                || clip.morph_tracks.iter().any(|track| {
-                    keys = keys.saturating_add(track.times.len().saturating_mul(track.width));
-                    keys > MAX_ANIMATION_KEYS
-                        || !weight_nodes.insert(track.node)
-                        || !track.valid(&nodes)
-                })
-            {
-                return Err("invalid glTF animation channels or keyframes");
-            }
-            clip.tracks
-                .sort_unstable_by_key(|track| (track.node, track.property));
-            clip.morph_tracks.sort_unstable_by_key(|track| track.node);
-        }
-        let clip_durations = clips.iter().map(MeshAnimationClip::duration).collect();
+        let clip_durations = Self::validate_clips(&nodes, &mut clips)?;
         let camera_settings = cameras
             .iter()
             .map(|camera| camera.lens.settings())
@@ -1639,6 +1630,50 @@ impl AnimatedMesh {
             camera_settings: camera_settings.into(),
             attachment_frames,
             node_catalog: None,
+        })
+    }
+
+    fn validate_clips(
+        nodes: &[MeshAnimationNode],
+        clips: &mut [MeshAnimationClip],
+    ) -> Result<Arc<[f32]>, &'static str> {
+        let mut keys = 0usize;
+        let mut clip_indices = BTreeSet::new();
+        for clip in clips.iter_mut() {
+            let mut channels = BTreeSet::new();
+            let mut weight_nodes = BTreeSet::new();
+            if !clip_indices.insert(clip.index)
+                || clip.tracks.iter().any(|track| {
+                    keys = keys.saturating_add(track.times.len());
+                    keys > MAX_ANIMATION_KEYS
+                        || !channels.insert((track.node, track.property))
+                        || !track.valid(nodes)
+                })
+                || clip.morph_tracks.iter().any(|track| {
+                    keys = keys.saturating_add(track.times.len().saturating_mul(track.width));
+                    keys > MAX_ANIMATION_KEYS
+                        || !weight_nodes.insert(track.node)
+                        || !track.valid(nodes)
+                })
+            {
+                return Err("invalid glTF animation channels or keyframes");
+            }
+            clip.tracks
+                .sort_unstable_by_key(|track| (track.node, track.property));
+            clip.morph_tracks.sort_unstable_by_key(|track| track.node);
+        }
+        Ok(clips.iter().map(MeshAnimationClip::duration).collect())
+    }
+
+    /// Validate authored channels with the same limits as glTF import. The
+    /// returned rig shares the original geometry, skeleton and node catalog.
+    pub fn with_clips(&self, mut clips: Vec<MeshAnimationClip>) -> Result<Self, &'static str> {
+        let clip_durations = Self::validate_clips(&self.nodes, &mut clips)?;
+        Ok(Self {
+            clips: clips.into(),
+            clip_durations,
+            clip_selectors: Arc::new(OnceLock::new()),
+            ..self.clone()
         })
     }
 
@@ -1979,6 +2014,25 @@ impl AnimatedMesh {
             .map(|mesh| {
                 mesh.morph_geometry()
                     .and_then(|geometry| geometry.overrides(fields.iter().copied()))
+            })
+            .collect()
+    }
+
+    /// Asset-space node transforms, in the same order as `nodes()`. This uses
+    /// the renderer's crossfade, layer masks and node overrides so a rig
+    /// controller can solve against the pose being displayed.
+    pub fn sampled_transforms(
+        &self,
+        motion: &MeshAnimationBlend,
+    ) -> Vec<Option<crate::scene3d::Transform3D>> {
+        self.sample_pose(motion, false)
+            .matrices
+            .into_iter()
+            .map(|matrix| {
+                let m = matrix?;
+                Some(crate::scene3d::Transform3D::from_coefficients(
+                    std::array::from_fn(|i| f64::from(m[(i % 3, i / 3)])),
+                ))
             })
             .collect()
     }

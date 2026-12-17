@@ -18,22 +18,45 @@ fn point(id:u32,vi:u32)->vec3f{
     let v=mesh[vi];
     return world_point(actors[id],v,skin_matrix(id,v));
 }
-fn intersect(id:u32,level:u32,tri:u32)->Hit{
-    let vi=ranges[level].first+3u*tri;
+// Evaluate each edge in a canonical order. Reversing the shared edge
+// must reverse exactly the same computed sign even on FMA hardware.
+fn edge_side(a:vec2f,b:vec2f)->f32 {
+    let flip=a.x>b.x || (a.x==b.x && a.y>b.y);
+    let x=select(a,b,flip);
+    let y=select(b,a,flip);
+    let w=x.x*y.y-x.y*y.x;
+    return select(w,-w,flip);
+}
+fn in_triangle(a:vec3f,b:vec3f,c:vec3f)->bool {
+    let dir=ray.dir.xyz;
+    let d=abs(dir);
+    var k=select(0u,1u,d.y>d.x);
+    if d.z>d[k]{k=2u;}
+    let x=(k+1u)%3u;
+    let y=(k+2u)%3u;
+    let shear=vec2f(dir[x],dir[y])/dir[k];
+    let p=vec2f(a[x],a[y])-a[k]*shear;
+    let q=vec2f(b[x],b[y])-b[k]*shear;
+    let r=vec2f(c[x],c[y])-c[k]*shear;
+    let edges=vec3f(edge_side(p,q),edge_side(q,r),edge_side(r,p));
+    return all(edges>=vec3f(0.)) || all(edges<=vec3f(0.));
+}
+fn intersect(id:u32,level:u32,tri:u32,vi:u32)->Hit{
     let a=point(id,vi);
-    let ab=point(id,vi+1u)-a;
-    let ac=point(id,vi+2u)-a;
+    let b=point(id,vi+1u);
+    let c=point(id,vi+2u);
+    let ab=b-a;
+    let ac=c-a;
     let n=cross(ab,ac);
     let p=cross(ray.dir.xyz,ac);
     let det=dot(ab,p);
     if (frame.work.w&4u)!=0u && det<0. {return Hit();}
     if abs(det)<=1e-7*length(n){return Hit();}
     let s=ray.start.xyz-a;
-    let u=dot(s,p)/det;
+    if !in_triangle(-s,b-ray.start.xyz,c-ray.start.xyz){return Hit();}
     let q=cross(s,ab);
-    let v=dot(ray.dir.xyz,q)/det;
     let t=dot(ac,q)/det;
-    if u<0.||v<0.||u+v>1.||t<ray.start.w||t>ray.dir.w{return Hit();}
+    if t<ray.start.w||t>ray.dir.w{return Hit();}
     return Hit(t,id+1u,level,tri,vec4f(normalize(n),0.));
 }
 var<workgroup> candidates:array<Hit,64>;
@@ -55,7 +78,25 @@ fn pick_actor(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index
     var hit=Hit();
     if visible!=0u&&(ignore[id/32u]&(1u<<(id%32u)))==0u&&length(to_ray)<=a.root.w*a.tint.w+1.e-5{
         for(var k=lane;k<ranges[visible-1u].count/3u;k+=64u){
-            hit=nearest(hit,intersect(id,visible-1u,k));
+            hit=nearest(hit,intersect(id,visible-1u,k,ranges[visible-1u].first+3u*k));
+        }
+    }
+    reduce_hits(lane,hit);
+    if lane==0u{hits[1u+id]=candidates[0];}
+}
+// Read exactly the node descriptors that the color pass compacted.
+// The returned triangle ID is stable across physical page relocations.
+@group(0) @binding(9) var<storage,read> pieces:array<vec4u>;
+@compute @workgroup_size(64)
+fn pick_clusters(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
+    let id=group.x;
+    var hit=Hit();
+    if (flags[id]&0x7fffffffu)!=0u && (ignore[id/32u]&(1u<<(id%32u)))==0u{
+        for(var i=0u;i<frame.work.x;i++){
+            let node=pieces[id*frame.work.x+i];
+            if lane<node.z/3u{
+                hit=nearest(hit,intersect(id,0u,i*32u+lane,node.y+3u*lane));
+            }
         }
     }
     reduce_hits(lane,hit);

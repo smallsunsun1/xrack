@@ -7,6 +7,8 @@ struct Package {
     target: String,
     base: Option<String>,
     manifest: Manifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hlod: Option<Blob>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
@@ -19,6 +21,9 @@ pub struct Review {
 }
 fn review(pkg: &Package, raw: &[u8]) -> io::Result<Review> {
     pkg.manifest.validate()?;
+    if let Some(index) = &pkg.hlod {
+        index.check()?;
+    }
     if pkg.target.trim().is_empty()
         || pkg.target.len() > 128
         || pkg.base.as_ref().is_some_and(|id| !valid_key(id))
@@ -126,7 +131,43 @@ impl Snapshot {
     }
     /// Publish the complete target catalog and only the objects not in base.
     pub fn publish(&self, target: &str, base: Option<&Snapshot>, dir: &Path) -> io::Result<Review> {
+        self.publish_impl(target, base, dir, None)
+    }
+    /// Include the reviewed HLOD index and all of its immutable dependencies.
+    /// The base world revision alone cannot guarantee that optional proxy
+    /// data was installed, so ship the proxy dependencies with each patch.
+    pub fn publish_with_hlod(
+        &self,
+        target: &str,
+        base: Option<&Snapshot>,
+        dir: &Path,
+        proxies: &hlod::Hlod,
+    ) -> io::Result<Review> {
+        if !proxies.matches(self) {
+            return Err(bad("stale release proxies"));
+        }
+        self.publish_impl(target, base, dir, Some(proxies))
+    }
+    fn publish_impl(
+        &self,
+        target: &str,
+        base: Option<&Snapshot>,
+        dir: &Path,
+        proxies: Option<&hlod::Hlod>,
+    ) -> io::Result<Review> {
+        let destination = Cache::new(dir);
+        let index = if let Some(proxies) = proxies {
+            let bytes = serde_json::to_vec(proxies)?;
+            hlod::Hlod::decode(self, &bytes)?;
+            self.copy_proxies(proxies, |b| {
+                destination.store(&self.cache.read(b)?).map(|_| ())
+            })?;
+            Some(destination.store(&bytes)?)
+        } else {
+            None
+        };
         let package = Package {
+            hlod: index,
             target: target.into(),
             base: base
                 .map(|s| s.revision.clone().ok_or_else(|| bad("unpublished base")))
@@ -139,7 +180,6 @@ impl Snapshot {
         }
         let review = review(&package, &raw)?;
         let known = base.map(Self::closure).transpose()?.unwrap_or_default();
-        let destination = Cache::new(dir);
         for (hash, blob) in self.closure()? {
             if !known.contains_key(&hash) {
                 destination.store(&self.cache.read(&blob)?)?;
@@ -147,6 +187,33 @@ impl Snapshot {
         }
         replace(&dir.join("release.json"), &raw)?;
         Ok(review)
+    }
+    fn copy_proxies(
+        &self,
+        index: &hlod::Hlod,
+        mut copy: impl FnMut(&Blob) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for blob in index.payloads() {
+            copy(blob)?;
+        }
+        for item in index.merged().values() {
+            copy(&item.geometry)?;
+            copy(&item.atlas)?;
+            Texture::decode(&self.cache.read(&item.atlas)?)?;
+            let geometry = geometry::Geometry::decode(&self.cache.read(&item.geometry)?)?;
+            for page in geometry.pages() {
+                copy(page)?;
+            }
+        }
+        for entry in self.cells() {
+            for tier in [
+                crate::partition::SimulationTier::Reduced,
+                crate::partition::SimulationTier::Background,
+            ] {
+                index.read(self, entry.cell, tier)?;
+            }
+        }
+        Ok(())
     }
     pub fn inspect(dir: &Path) -> io::Result<Review> {
         Ok(package(dir)?.1)
@@ -172,16 +239,24 @@ impl Snapshot {
         for id in &pkg.manifest.geometry {
             copy(&pkg.manifest.assets[id])?;
         }
+        let raw = serde_json::to_vec(&pkg.manifest)?;
         let staged = Self {
             cache: output.clone(),
             manifest: pkg.manifest,
-            revision: None,
+            revision: Some(digest(&raw)),
         };
         for item in staged.closure()?.values() {
             copy(item)?;
         }
         staged.validate()?;
-        let raw = serde_json::to_vec(&staged.manifest)?;
+        let index = if let Some(blob) = &pkg.hlod {
+            let bytes = input.read(blob)?;
+            let index = hlod::Hlod::decode(&staged, &bytes)?;
+            staged.copy_proxies(&index, copy)?;
+            Some(bytes)
+        } else {
+            None
+        };
         fs::create_dir_all(out)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -192,6 +267,9 @@ impl Snapshot {
         lock.lock()?;
         if Self::open(out)?.revision != pkg.base {
             return Err(bad("concurrent installation"));
+        }
+        if let Some(bytes) = index {
+            replace(&hlod::Hlod::installed_path(&staged), &bytes)?;
         }
         replace(&out.join("world.json"), &raw)?;
         Self::open(out)

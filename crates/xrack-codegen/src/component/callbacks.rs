@@ -95,6 +95,7 @@ impl<'a> Generator<'a> {
                 }
                 let input_field = callback_input_field(name);
                 let accessor = ident(name);
+                let emit = crate::types::signal_emitter(component, name);
                 let inputs = callback_method("listeners", owner, name);
                 let payload = crate::types::signal_payload(&types);
                 let event = crate::types::signal_payload(&args);
@@ -124,6 +125,9 @@ impl<'a> Generator<'a> {
                 methods.extend(quote! {
                     pub fn #accessor(&self) -> ::xrack_runtime::SignalReceiver<#payload> {
                         self.__state.#field.receiver()
+                    }
+                    pub fn #emit(&mut self #(, #args: #types)*) {
+                        self.#invoke_internal(#(#args),*);
                     }
                     fn #invoke_internal(&self #(, #args: #types)*) {
                         let __xr_event = #event;

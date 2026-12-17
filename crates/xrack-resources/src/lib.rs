@@ -12,6 +12,7 @@ mod lightmap_samples;
 pub mod literal;
 mod localization;
 mod material_shader;
+pub use material_shader::prepare_material_shader;
 mod particle_shape;
 mod scene_effect;
 mod scene_plan;

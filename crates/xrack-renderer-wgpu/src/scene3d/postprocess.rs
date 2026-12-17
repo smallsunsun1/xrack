@@ -265,6 +265,7 @@ pub(super) struct PostProcess {
     colors: [VecDeque<Attachment>; 4],
     supersampling: Option<Supersampling>,
     tone_maps: [[Option<ToneMap>; 16]; 5],
+    identity: Option<IdentityResolve>,
     reinhard_map: Option<ToneMap>,
     reinhard_bindings: VecDeque<ReinhardBindings>,
     resolve_sampler: Option<wgpu::Sampler>,
@@ -710,7 +711,10 @@ impl PostProcess {
             && !use_grade
             && ctx.format == COLOR_FORMAT
             && settings.hdr
-            && settings.tone_map == SceneToneMap::Reinhard
+            && matches!(
+                settings.tone_map,
+                SceneToneMap::Reinhard | SceneToneMap::None
+            )
             && !settings.composite_alpha
             && settings.adjustments.is_none()
             && !settings.finish.active()
@@ -722,6 +726,18 @@ impl PostProcess {
             && [texture.width(), texture.height()] == ctx.size
             && u64::from(ctx.size[0]) * u64::from(ctx.size[1]) >= 512 * 512
         {
+            if settings.tone_map == SceneToneMap::None {
+                let builds = u64::from(self.identity.is_none());
+                let resolve = self
+                    .identity
+                    .get_or_insert_with(|| IdentityResolve::new(ctx.device));
+                resolve.draw(ctx, &frame.color);
+                return PostStats {
+                    display_resolves: 1,
+                    display_pipeline_builds: builds,
+                    ..Default::default()
+                };
+            }
             return self.resolve_reinhard(ctx, &frame.color, settings.exposure);
         }
         let lut = settings.lut.as_ref().and_then(|lut| {
@@ -954,6 +970,49 @@ pub(super) fn color_target(
     })
 }
 
+// The source is already a single-sample, linear HDR image. With no curve,
+// grade, coverage or resampling, the sRGB color attachment does the encode.
+struct IdentityResolve {
+    map: ToneMap,
+    last: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+}
+impl IdentityResolve {
+    fn new(device: &wgpu::Device) -> Self {
+        if std::env::var_os("XRACK_XRG_DUMP").is_some() {
+            eprintln!("xrg-display exact opaque linear resolve");
+        }
+        Self {
+            map: ToneMap::pipeline(
+                device,
+                COLOR_FORMAT,
+                false,
+                false,
+                (
+                    wgpu::ShaderSource::Wgsl(DISPLAY_LIBRARY.into()),
+                    "fragment_identity",
+                ),
+            ),
+            last: None,
+        }
+    }
+    fn draw(&mut self, ctx: &mut GpuPaintContext<'_>, source: &wgpu::TextureView) {
+        if self.last.as_ref().is_none_or(|(old, _)| old != source) {
+            let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Opaque HDR resolve input"),
+                layout: &self.map.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                }],
+            });
+            self.last = Some((source.clone(), group));
+        }
+        if let Some((_, group)) = &self.last {
+            self.map.draw(ctx, group);
+        }
+    }
+}
+
 struct ReinhardBindings {
     source: wgpu::TextureView,
     exposure: u32,
@@ -1120,9 +1179,23 @@ impl ToneMap {
         composite_alpha: bool,
         packed: bool,
     ) -> Self {
+        Self::pipeline(
+            device,
+            format,
+            composite_alpha,
+            packed,
+            display_shader(mode),
+        )
+    }
+    fn pipeline(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        composite_alpha: bool,
+        packed: bool,
+        (source, fragment): (wgpu::ShaderSource<'static>, &'static str),
+    ) -> Self {
         let linear_output =
             !packed && matches!(format, HDR_FORMAT | wgpu::TextureFormat::Rgba32Float);
-        let (source, fragment) = display_shader(mode);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 3D tone mapping"),
             source,

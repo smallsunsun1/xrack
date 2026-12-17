@@ -1314,3 +1314,118 @@ fn enum_payloads_options_and_dynamic_dependencies() -> Result<(), EditError> {
     );
     Ok(())
 }
+
+#[test]
+fn reflected_patch_batch_retains_private_state_and_rejects_partial_publication() {
+    #[derive(Default, Clone, Component, Reflect)]
+    struct Stats {
+        #[inspect(min = 0, max = 10)]
+        count: i32,
+        #[inspect(read_only)]
+        total: u32,
+        #[ecs(skip)]
+        opaque: u32,
+    }
+    let mut w = World::new();
+    let a = w.spawn((Stats {
+        count: 1,
+        total: 4,
+        opaque: 42,
+    },));
+    let b = w.spawn((Stats::default(),));
+    let mut r = Registry::default();
+    r.register::<Stats>("Stats").unwrap();
+    let before = w.revision();
+    for (key, text) in [("count", "11"), ("total", "3"), ("opaque", "0")] {
+        assert!(
+            r.patch_batch(
+                &mut w,
+                [
+                    (a, "Stats", FieldEdit::Set("count", "6")),
+                    (b, "Stats", FieldEdit::Set(key, text))
+                ]
+            )
+            .is_err()
+        );
+        assert_eq!(w.revision(), before);
+        assert_eq!(w.get::<Stats>(a).unwrap().count, 1);
+    }
+    r.patch_batch(
+        &mut w,
+        [
+            (a, "Stats", FieldEdit::Set("count", "5")),
+            (b, "Stats", FieldEdit::Set("count", "7")),
+            (a, "Stats", FieldEdit::Adjust("count", 1)),
+        ],
+    )
+    .unwrap();
+    let s = w.get::<Stats>(a).unwrap();
+    assert_eq!((s.count, s.total, s.opaque), (6, 4, 42));
+    assert_eq!(w.get::<Stats>(b).unwrap().count, 7);
+}
+
+#[test]
+fn reflected_methods_work_on_detached_values_and_events_filter_generations() {
+    #[derive(Component, Reflect, Default, Clone)]
+    struct Meter {
+        #[inspect(max = 10)]
+        value: i32,
+        #[ecs(skip)]
+        hits: u32,
+    }
+    struct Changed(Entity, i64);
+    let mut registry = Registry::default();
+    registry.register::<Meter>("Meter").unwrap();
+    registry
+        .register_method::<Meter, (i64,), i64>("Meter", "bump", &["amount"], |m, (amount,)| {
+            m.value += amount as i32;
+            m.hits += 1;
+            Ok(i64::from(m.value))
+        })
+        .unwrap();
+    registry
+        .register_event::<Meter, Changed, (i64,)>("Meter", "changed", &["amount"], |c| {
+            Some((c.0, (c.1,)))
+        })
+        .unwrap();
+    assert!(
+        registry
+            .register_event::<Meter, Changed, ()>("Meter", "bump", &[], |_| None)
+            .is_err()
+    );
+    assert!(
+        registry
+            .register_event::<Position, Changed, ()>("Meter", "unrelated", &[], |_| None)
+            .is_err()
+    );
+    let mut w = World::new();
+    let old = w.spawn((Meter::default(),));
+    w.send(Changed(old, 7));
+    w.despawn(old);
+    let id = w.spawn((Meter { value: 1, hits: 21 },));
+    let f = registry.callable("bump").unwrap();
+    assert_eq!(f.parameters()[0].ty, ScalarType::Int);
+    let mut receiver = f.receiver(&w, id).unwrap();
+    assert!(f.invoke(&mut receiver, &[]).is_err());
+    assert!(f.invoke(&mut receiver, &[Scalar::Bool(true)]).is_err());
+    assert_eq!(
+        f.invoke(&mut receiver, &[Scalar::Int(5)]).unwrap(),
+        Some(Scalar::Int(6))
+    );
+    assert!(f.invoke(&mut receiver, &[Scalar::Int(5)]).is_err());
+    assert_eq!(receiver.read("value").as_deref(), Some("6"));
+    assert_eq!(w.get::<Meter>(id).unwrap().value, 1);
+    let mut edits = Commands::default();
+    receiver.stage(&mut edits);
+    edits.apply(&mut w);
+    assert_eq!(w.get::<Meter>(id).unwrap().hits, 22);
+    assert_eq!(w.get::<Meter>(id).unwrap().value, 6);
+    w.send(Changed(id, 8));
+    w.send(Changed(id, 9));
+    let event = registry.callable("changed").unwrap();
+    let mut seen = vec![];
+    event.events(&w, |key, args| seen.push((key, args[0])));
+    assert_eq!(seen, [(id, Scalar::Int(8)), (id, Scalar::Int(9))]);
+    w.advance_events();
+    event.events(&w, |_, _| panic!("must not replay"));
+}

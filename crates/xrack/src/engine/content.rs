@@ -71,6 +71,197 @@ impl CompiledWorld {
             },
         )
     }
+    /// Select a residency path per tagged asset. Preserve all previously
+    /// registered keys if any source, budget or registration is invalid.
+    pub fn register_adaptive_geometry(
+        &self,
+        render: &mut RenderWorld,
+        policy: GeometryPolicy,
+    ) -> Result<BTreeMap<u32, GeometryPlan>, String> {
+        let mut choices = BTreeMap::new();
+        self.register_filtered(
+            render,
+            |key| self.snapshot.is_geometry(key),
+            |key, bytes| {
+                let mesh = crate::game::content::geometry::Geometry::decode(bytes)
+                    .map_err(|e| e.to_string())?;
+                let prepared = PreparedMesh::load(self.snapshot.cache(), &mesh, policy)?;
+                choices.insert(key, prepared.plan());
+                prepared.into_asset()
+            },
+        )?;
+        Ok(choices)
+    }
+    /// Opt-in GPU demand paging. The original eager registration remains
+    /// available for small or fully resident meshes.
+    pub fn register_paged_geometry(
+        &self,
+        render: &mut RenderWorld,
+        budget: GeometryBudget,
+        max_error: f64,
+        capacity: u32,
+    ) -> Result<(), String> {
+        self.register_filtered(
+            render,
+            |key| self.snapshot.is_geometry(key),
+            |_, bytes| {
+                let mesh = crate::game::content::geometry::Geometry::decode(bytes)
+                    .map_err(|e| e.to_string())?;
+                Ok(
+                    RenderAsset::paged_geometry(self.snapshot.cache(), &[mesh], budget, max_error)?
+                        .capacity(capacity),
+                )
+            },
+        )
+    }
+    /// Each generated mesh carries its own baked albedo atlas. Register
+    /// all keys atomically, leaving GPU allocation lazy until first use.
+    pub fn register_hlod(
+        &self,
+        render: &mut RenderWorld,
+        hlod: &crate::game::content::hlod::Hlod,
+        pages: Option<GeometryBudget>,
+        error_pixels: f64,
+    ) -> Result<(), String> {
+        self.install_proxies(render, hlod, |_, mesh| {
+            if let Some(budget) = pages {
+                RenderAsset::paged_geometry(self.snapshot.cache(), &[mesh], budget, error_pixels)
+            } else {
+                RenderAsset::geometry(self.snapshot.cache(), &mesh, u64::MAX, error_pixels)
+            }
+        })
+    }
+    pub fn register_clustered_hlod(
+        &self,
+        render: &mut RenderWorld,
+        hlod: &crate::game::content::hlod::Hlod,
+        budget: GeometryBudget,
+        error_pixels: f64,
+    ) -> Result<(), String> {
+        self.install_proxies(render, hlod, |_, mesh| {
+            RenderAsset::clustered_geometry(self.snapshot.cache(), &mesh, budget, error_pixels)
+        })
+    }
+    pub fn register_adaptive_hlod(
+        &self,
+        render: &mut RenderWorld,
+        hlod: &crate::game::content::hlod::Hlod,
+        policy: GeometryPolicy,
+    ) -> Result<BTreeMap<u32, GeometryPlan>, String> {
+        let mut choices = BTreeMap::new();
+        self.install_proxies(render, hlod, |key, mesh| {
+            // Merged HLOD proxies are always mounted one per batch.
+            let prepared = PreparedMesh::load(
+                self.snapshot.cache(),
+                &mesh,
+                GeometryPolicy {
+                    capacity: 1,
+                    ..policy
+                },
+            )?;
+            choices.insert(key, prepared.plan());
+            prepared.into_asset()
+        })?;
+        Ok(choices)
+    }
+    /// Allocate one aggregate vertex budget for a working set of HLOD keys.
+    /// Pass hlod.merged().keys().copied() to include every tier. Coalesce
+    /// repeated observations before reserving any fallback or installing rows.
+    pub fn register_budgeted_hlod(
+        &self,
+        render: &mut RenderWorld,
+        hlod: &crate::game::content::hlod::Hlod,
+        keys: impl IntoIterator<Item = u32>,
+        policy: GeometryPolicy,
+    ) -> Result<BTreeMap<u32, GeometryPlan>, String> {
+        if !hlod.matches(&self.snapshot) {
+            return Err("foreign HLOD catalog".into());
+        }
+        let cache = self.snapshot.cache();
+        let keys = keys.into_iter().collect::<std::collections::BTreeSet<_>>();
+        let metadata = keys
+            .iter()
+            .map(|&key| {
+                let proxy = hlod.merged().get(&key).ok_or("missing HLOD proxy")?;
+                let raw = cache.read(&proxy.geometry).map_err(|e| e.to_string())?;
+                let mesh = crate::game::content::geometry::Geometry::decode(&raw)
+                    .map_err(|e| e.to_string())?;
+                Ok((key, mesh))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        let shares = policy.distribute(metadata.values())?;
+        let mut budgets = metadata
+            .into_iter()
+            .zip(shares)
+            .map(|((key, mesh), share)| (key, (mesh, share)))
+            .collect::<BTreeMap<_, _>>();
+        let mut plans = BTreeMap::new();
+        self.install_proxy_assets(render, hlod, keys, |key, _| {
+            let (mesh, policy) = budgets.remove(&key).ok_or("unknown HLOD proxy")?;
+            let prepared = PreparedMesh::load(
+                cache,
+                &mesh,
+                GeometryPolicy {
+                    capacity: 1,
+                    ..policy
+                },
+            )?;
+            plans.insert(key, prepared.plan());
+            prepared.into_asset()
+        })?;
+        Ok(plans)
+    }
+
+    fn install_proxies(
+        &self,
+        render: &mut RenderWorld,
+        hlod: &crate::game::content::hlod::Hlod,
+        mut decode: impl FnMut(
+            u32,
+            crate::game::content::geometry::Geometry,
+        ) -> Result<RenderAsset, String>,
+    ) -> Result<(), String> {
+        if !hlod.matches(&self.snapshot) {
+            return Err("foreign HLOD catalog".into());
+        }
+        let cache = self.snapshot.cache();
+        self.install_proxy_assets(render, hlod, hlod.merged().keys().copied(), |key, blob| {
+            let raw = cache.read(blob).map_err(|e| e.to_string())?;
+            let geometry = crate::game::content::geometry::Geometry::decode(&raw)
+                .map_err(|e| e.to_string())?;
+            decode(key, geometry)
+        })
+    }
+    fn install_proxy_assets(
+        &self,
+        render: &mut RenderWorld,
+        hlod: &crate::game::content::hlod::Hlod,
+        keys: impl IntoIterator<Item = u32>,
+        mut decode: impl FnMut(u32, &crate::game::content::Blob) -> Result<RenderAsset, String>,
+    ) -> Result<(), String> {
+        let mut installed = vec![];
+        let cache = self.snapshot.cache();
+        for key in keys {
+            let result = (|| -> Result<(), String> {
+                let proxy = hlod.merged().get(&key).ok_or("missing HLOD proxy")?;
+                let mesh = decode(key, &proxy.geometry)?;
+                let data = cache.read(&proxy.atlas).map_err(|e| e.to_string())?;
+                let texture =
+                    crate::game::content::Texture::decode(&data).map_err(|e| e.to_string())?;
+                let edge = texture.levels[0].0[0];
+                let mesh = mesh.capacity(1).cooked_texture(data.into(), edge, 2, 1)?;
+                render.add_asset(key, mesh)
+            })();
+            if let Err(e) = result {
+                for k in installed {
+                    render.unregister(k)?;
+                }
+                return Err(e);
+            }
+            installed.push(key);
+        }
+        Ok(())
+    }
     /// Load region-independent render assets once, before joining the world.
     /// Roll back this call's registrations if any binding is rejected.
     pub fn register(

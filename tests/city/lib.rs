@@ -374,3 +374,8 @@ impl City {
         ))
     }
 }
+
+/// Offline proxy fixtures reuse the exact high-detail source mesh.
+pub fn tower_vertices() -> Vec<Vertex> {
+    mesh::tower(0).finish(0, &mut vec![])
+}

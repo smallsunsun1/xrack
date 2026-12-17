@@ -50,7 +50,10 @@ impl Editor {
             return Err(invalid("请进入本地 3D 地形模式"));
         }
         let (w, h, k) = dimensions(self.doc.current());
-        let [a, b] = [self.ground_point(first)?, self.ground_point(last)?];
+        let screen=self.world_view.take_path(first,last);
+        ui.set_paint_trail(String::new());
+        let path=screen.into_iter().map(|p|self.ground_point(p)).collect::<io::Result<Vec<_>>>()?;
+        let hardness=ui.get_hardness().clamp(0,100) as f64/100.;
         let size = ui.get_brush_radius().clamp(1, 12) as f64;
         let strength = ui.get_brush_strength().clamp(1, 100) as i16;
         let mode = ui.get_ground_tool();
@@ -68,7 +71,7 @@ impl Editor {
                 .ok_or_else(|| invalid("缺少地形"))?;
             let [nx, nz] = t.size().map(|n| n as f64 * t.spacing());
             let convert = |[x, z]: [f64; 2]| [x * k / w * nx, z * k / h * nz];
-            for [x, z] in [a, b] {
+            for &[x,z] in &path {
                 if x.abs() * 2. * k > w + 1e-6 || z.abs() * 2. * k > h + 1e-6 {
                     return Err(invalid("笔刷超出地图"));
                 }
@@ -77,16 +80,20 @@ impl Editor {
                 0 => Brush::Raise(strength),
                 1 => Brush::Raise(-strength),
                 2 => Brush::Smooth,
-                3 => Brush::Flatten((t.elevation(convert(a)) * 100.).round() as i16),
+                3 => Brush::Flatten((t.elevation(convert(path[0])) * 100.).round() as i16),
                 4 => Brush::Paint(Surface::Grass),
                 5 => Brush::Paint(Surface::Earth),
                 6 => Brush::Paint(Surface::Rock),
                 7 => Brush::Paint(Surface::Road),
                 8 => Brush::Paint(Surface::Water),
                 9 => Brush::Paint(Surface::Bridge),
+                10=>Brush::Ramp,
+                11=>Brush::Terrace(strength as u16),
+                12=>Brush::Noise{amplitude:strength as u16,seed:ui.get_plant_seed() as u32},
                 _ => return Err(invalid("未知地形工具")),
             };
-            t.stroke(convert(a), convert(b), size * t.spacing(), brush, mirror)?;
+            let path=path.iter().copied().map(convert).collect::<Vec<_>>();
+            t.stroke_path(&path,size*t.spacing(),brush,mirror,hardness)?;
             map.to_tiled()?;
             prepared = Some(terrain_mesh(map)?);
             Ok::<_, io::Error>(())

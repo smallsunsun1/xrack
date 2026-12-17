@@ -1,5 +1,87 @@
 # XRack Game Editor
 
+## Object workbench
+
+Click **工作台** in the status bar or press Cmd/Ctrl+K in a local edit session. Search for a tool or scene object, press Enter to use the first result, or click an entry. Escape closes the workbench. Drag the 3D preview to orbit. The preview shares the editor's GPU renderer.
+
+The second row holds open documents for this scene. Click a document to focus its object or mesh. Click × to close it. Each document remembers its viewing angle. Animation documents also remember the clip, track, axis and cursor position. These settings last for the current editing session. Apply physics and blend space changes before leaving their page. Switching tabs reloads component values from the scene so an old document cannot silently overwrite undo or reload results.
+
+Use **靠左**, **靠右**, **靠上** or **靠下** in the document strip to place the workbench on any edge of the scene. Drag the divider to change the split. The edge and divider ratio are stored in local workspace settings and layout presets. Opening the same project restores the edge and ratio when the workbench next opens. **居中** restores the centered overlay. **浮动** moves the active document group to a resizable secondary window. Click **停靠** in that window to return to the main view. The document cursor, orbit and editor history belong to the main session. Selecting another object changes the active document. Starting Play closes the asset editor.
+
+Use **独立窗口** in the model preview to pin an asset to its object. Up to two inspectors can be open at once. Each has an independent orbit, clip selection, playback clock and scrubber. Change heading or scale, assign a clip as Idle, or return the object to the dock at the same animation time. The view fits each model to the window so scale changes are most visible in the main scene. Object properties and clip assignments use the regular scene history. Changing levels or entering Play closes these inspectors.
+
+| Tab | Operation |
+|---|---|
+| 预制体 | Focus a member, isolate its linked instance and descendants, compare overrides, or create a named variant. Exit isolation from the status bar. Play still uses the entire scene. |
+| 资源依赖 | Follow input files through a model to scene and vegetation uses. Open **查看全部引用** to locate users. Missing files are marked in the graph. |
+| 材质 | Compare the generated material on a sphere, box or assigned mesh, adjust the key light, inspect WGSL, missing textures and inactive nodes. **编辑材质图** opens the existing graph. Material validation uses the resource loader's shader interface and Naga checks. |
+| 动画 | Choose a glTF clip and a transform channel. Scrub, loop, change speed, or step 1/30 second at a time. The plot connects key values, including scene overrides. It initially selects the component with the largest range. Switch X/Y/Z/W to inspect other components. **节点与骨架** shows the first 512 nodes and labels skin joints. |
+| 混合空间 | Open from the animation preview, map five directional clips and preview the velocity blend. |
+| 物理 | Preview a box or sphere in green, adjust its radius and restitution, enable gravity and select a joint target. **应用物理设置** commits one undoable change. |
+
+### Editing skeletal animation
+
+In the arena template select **#1 spawn → 工作台 → 动画**. The included prism has two skinned wings. Click the Left joint in **骨骼叠加**, select Z, scrub between two existing keys and enter 0.35. **写入键** adds or replaces a key. An empty field samples the whole transform channel at the cursor. Inspect the original motion on a different instance of the same mesh. Use ‹ and › to jump to exact key times, **删键** to remove the current key, or **重置全部** to remove all animation overrides on this object. Use **撤销** or **重做** on the animation page for scene history. Close the workbench to save.
+
+These edits affect imported translation, rotation and scale channels. The editor normalizes quaternion rotations after changing a component. Linear and step channels support insertion. Cubic spline edits retain existing tangents and require at least two keys. New cubic keys and morph channel editing are unavailable. The overlay displays up to 128 joints. Clicking a joint selects its first transform channel when one exists.
+
+The reflected `ClipEdits` component stores up to 64 overrides per object using the model key, clip selector, glTF source node, property and time in seconds. A deleted imported key counts towards this limit. Removing a newly authored key frees its slot. Preview, Play and the exported desktop player use the same validated mesh copy. The original glTF stays untouched. If an external tool renumbers nodes, inspect the affected poses before accepting a new source. Rebuilds with missing tracks fail validation.
+
+### Posing a rig
+
+The arena model has a shoulder, a bend joint and a tip for each wing. Select **Idle** and scrub to an interior time. In **环绕** mode drag to turn the view. Use **骨骼叠加** to select a joint.
+
+- **FK** rotates the selected joint around a local X, Y or Z axis. Drag horizontally in the preview for positive or negative rotation. Each pixel to the right or up adds one degree.
+- **IK** moves the selected end effector in the camera plane. Choose two links. Drag **Left tip** directly, or select the tip and drag the preview background. **翻转弯曲方向** changes the analytic solver's pole. A target beyond the reachable annulus clamps to the closest reachable position. Chains of three to eight links use FABRIK with a pinned root and the current bend as the initial pose.
+- Drag outside the preview to cancel. Release inside to key all affected local rotations at once. Undo restores the entire previous pose. Missing TRS rotation channels get rest rotations at the beginning and end of the original clip. Authoring requires a nondegenerate chain with positive uniform scale. The saved component contains rotation keys. Solving happens in the editor and the player samples the baked result.
+
+### Constraints and ground contacts
+
+Open **动画 → 骨骼与约束**. In the arena example select **Left tip**, choose IK with a chain length of two and click **贴地**. Repeat for **Right tip**. These tips act as stand-ins for two feet. A character model uses its actual foot joints. **固定** instead stores the current model-space position. **解除** removes the selected joint's contacts, limits and incoming or outgoing drivers.
+
+**设为驱动源** remembers the selected joint. Select a second joint and press **连接旋转** to transfer the local rotation delta relative to each joint's rest pose. Multiple links are evaluated in dependency order. Cycles are rejected. **旋转限制** bounds the angle from the authored rest orientation. A value of 180 degrees clears that limit.
+
+**预览解算** previews the current instant. **写入当前帧** bakes the solved local rotations as one undoable scene edit and turns off live solving. **试玩实时求解** samples the rendered animation blend at runtime and applies Model3D joint overrides. The reflected ControlRig exposes weights, contact offsets and rotation limits to the existing XRack field bridge. The ground query uses the terrain height field, with a zero-height plane in a flat scene.
+
+The multi-effector solver supports up to 16 targets and 512 participating nodes with positive uniform scale. It rotates subtrees about a fixed root using 24 CCD passes at most. Rotation drivers run after the contact solver and can move a contact. Conflicting targets and joint limits can leave a residual. This solver does not move the pelvis or raycast moving platforms.
+
+### Locomotion blend space
+
+Open **动画 → 混合空间**. Select one of the five slots under the viewport and then pick a clip on the left. Drag in the diamond to preview a direction, click **播放** and choose **应用混合空间**. The same five-sample mixer runs in Play and in the exported player. **移除混合** restores normal Animator playback.
+
+The sample positions are fixed at center, left, right, forward and back. Each quadrant blends a triangle of three clips using barycentric weights. Inputs beyond the diamond project along their direction onto its edge. The clips play at a shared cycle phase with the center clip as the time reference. **按世界速度** reads fixed-step displacement along world X and negative Z and uses the full speed in centimeters per second. **固定输入** uses the stored horizontal and vertical percentages. The reflected numeric fields can be driven by XRack logic. Cast, hurt and fallen states keep the existing state machine playback.
+
+### Free sampling
+
+Switch **混合空间 → 自由采样** to copy the five directional slots into an editable grid. Move the cursor, click **加点**, then choose its animation from the clip list. Select an existing sample in the horizontal strip to move it to the cursor or remove it. **恢复五点** discards the custom grid in the draft. **应用混合空间** commits the draft to the object.
+
+The grid supports up to 64 distinct integer locations in the range −100 to +100 on each axis. The editor draws the same Delaunay triangles used during Play. A point outside the convex hull samples its closest edge. A line of samples interpolates between adjacent points. A single sample is constant. All clips use the original center clip as the shared phase reference. The runtime caches triangulation by sample positions.
+
+### Character retargeting
+
+Select the destination character, then **工作台 → 动画 → 重定向**. Choose a source model on the left, cycle the two clip selectors and preview the result. Distinct matching joint names are paired automatically. In the right column select a target joint and use **‹ 源** or **源 ›** to choose its source, including an unassigned slot. Adjust the blend weight and click **应用映射**. The source and destination files remain unchanged.
+
+Each Retarget component stores one source asset reference, the source and target clip selectors, up to 64 joint pairs and a weight. A bind-pose basis change transfers local rotation deltas to the destination. The target retains its own bone lengths, translation, scale, morph tracks and unmapped rotations. Full-weight stepped tracks preserve their steps. Other tracks are sampled at up to 60 Hz with at most 3,600 intervals. Destination ClipEdits apply after retargeting. The cache observes both imports and the mapping. **移除重定向** returns to the original animation plus local edits.
+
+### Variant and simulation details
+
+A variant points to an earlier template with the same topology. Applying the base's new defaults propagates through derived templates, retaining variant and per-instance overrides. Entity links compare by template slot. **恢复当前变体的基础默认值** removes the variant-level differences and keeps instance overrides. As with instance promotion, a field equal to its parent's old default follows future parent changes.
+
+Select an animation pose button to bind the chosen clip to Animator. If an active MotionGraph has exactly one state for the pose, the same edit updates that state. Resolve ambiguous or missing states in the node editor. The workbench does not modify animation keys in the source file.
+
+A JointLink stores an EntityRef and selects a fixed or spherical joint. The default anchor is the target body's center when the session builds. After applying a joint, close the workbench. In 3D move mode with **碰撞** enabled, drag the colored handles on the amber diamond. The scene stores offsets from the target center along world axes in centimeters, with a 10 cm snap interval when snapping is enabled. Release to commit one change or drag out of the viewport to cancel. **锚点归零** followed by **应用物理设置** clears the offsets. Hide colliders to move the object using its regular handles. Both bodies need a collider and at least one must be dynamic. Gravity requires a root object on a flat scene without a conflicting controller. Play reconstructs native joint handles on load. Removing the link from the workbench leaves the colliders intact.
+
+### Repairing a model source
+
+Choose a new file in **资源依赖** by entering its path, then click **重新关联**. This stages the new mesh at the existing logical key. Save to copy the model and dependencies into a fresh project directory and replace the manifest after validation. The previous files remain available. If the original file is already missing and the project cannot open, use the desktop CLI.
+
+```sh
+bazel run //examples/game-editor:editor -- --project /path/to/Workshop.xrgame \
+  --repair-model beacon.obj --replacement /path/to/replacement.obj
+```
+
+The CLI repair writes the manifest immediately and leaves the scene files unchanged. The replacement and the remaining assets must be loadable. The manifest revision is checked before replacement.
+
 ## Level editing
 
 When launched without a file, the desktop editor opens the project hub if there is no default map or recoverable draft. Projects open in 3D. Use **文件** to open a project folder with `assets.json` and its scene catalog, or open a standalone Tiled point map. Choose an empty, patrol or arena template to create a new project in a fresh directory. **导出项目副本** packages the current drafts to another directory and leaves the current editor open. The four most recent locations are kept for the lifetime of the window. Standalone files opened from the file panel must be self-contained. Use the project folder to resolve imported assets.
@@ -39,6 +121,25 @@ In 3D, **四视图** shows the main camera plus top (XZ), front (XY) and side (Z
 Choose **视角 → 镜头轨道** for a local camera preview. Set the first view, click **＋ 关键帧**, scrub to a later time, adjust the camera and record another key. Click **播放** to play between the first and last key or pause. At a key, use the left or right arrow to move one frame or Shift+arrow to jump to the previous or next key. Click the curve button to cycle the outgoing segment between smooth, linear and cut. A change of projection always cuts. **还原视角** or Escape returns to the opening view. **×** keeps the current view. Neither operation discards saved keys.
 
 Each scene has four bookmarks and one ten-second track at 30 frames per second, with up to 64 keys. The track only previews the editor camera. It does not simulate gameplay or export a cutscene. Layouts, favorites, bookmarks and tracks share the workspace layout file, outside map history and exported game content. The editor also reads the old split-only layout format. If another window has changed the settings, reopen the project before editing them again.
+
+### Scene sequencer
+
+Open **3D 编辑 → 视角 → 过场编排**. The sequencer shares one 30 fps clock across the camera and all objects. It starts with ten seconds. Adjust the range in one-second increments up to ten minutes. Shortening the range fails if it would cut off a key. The timeline is stored in the scene and travels with export and packaging. The original **镜头轨道** remains a local camera sketch. **导入本地镜头** copies that sketch into an empty scene camera track.
+
+- Choose the camera lane, orbit or move the camera and click **写入当前键**. Use **平滑**, **线性** or **切换** for the outgoing interval. Projection changes cut between shots.
+- Select an object in the outliner and click **＋ 所选对象轨道**. This captures an initial transform and adds clip and event lanes for the same stable object ID. Select additional objects to stage them together. **静音** suppresses all three lanes. Removing a group leaves the scene object intact.
+- Click a lane or scrub the ruler. The transform fields use absolute 3D coordinates, heading in degrees, scale in percent and visibility. Heading follows the shortest turn. Visibility holds until the next key. A clip section starts at its key and can fade from the preceding clip over the specified frame count. The workbench lists available glTF clip names.
+- Use **‹** and **›** to jump between keys on the current lane. Move the key one frame with **−1** or **+1**, or delete it. Moves onto another key fail. Edits use the shared scene undo history.
+- Click **开场播放** to enable playback in Play and the exported player. This is presentation animation. Physics, AI and the underlying transforms keep running independently. Before the first key and after the inclusive last frame, playback falls back to the game's presentation. **循环** starts over at frame zero. Scene objects with tracks stay resident in streamed packages.
+
+A numeric event key sends the registered Appearance event `scene-cue(code: int)` to that object at the first fixed step crossing its frame. Preview and scrubbing are silent. Saving and restoring does not replay an already delivered key. Add a normal XRack signal and slot after the tick function to receive these cues.
+
+```xr
+signal scene-cue(code: int);
+on root.scene-cue(code) => {
+    root.tilt.emit(code, 0);
+}
+```
 
 ### Docking and extra windows
 
@@ -94,31 +195,165 @@ The horizontal split has a scene tree, a fit-to-panel viewport and an inspector.
 - **邻区** expands the selected source cell and its eight neighbors into full viewport objects. Other occupied cells show count buttons to jump to a new neighborhood. The complete hierarchy stays available. This is editor visualization filtering over an in-memory map. Playing and exporting still use the whole map. The single-map limits remain 8,192 objects and 2 MiB.
 - Use **ECS 诊断** while playing to inspect simulation and extraction history. Click a bar, **CPU 峰值** or **最新** to inspect the retained frame. Viewport statistics, event log and selected entity are live observations and may be newer than the pinned CPU sample. **浮动监视** opens a secondary diagnostics window while returning to the viewport.
 
+### Prefab override review
+
+Create a prefab from a subtree with **创建预制体**. Select any member and open **覆盖差异** below the viewport to compare the whole instance against its template. The left column lists the members. Click one to focus it in the viewport. A filled diamond marks a modified member. Dimensions X and Z are offsets from the instance origin in source-map units.
+
+- **应用此项** promotes the selected offset, class, component or field. Other copies inherit that change only where they still use the previous default. Internal entity links resolve to the corresponding member of each copy.
+- **还原** restores just that change in this copy. A change to a component's presence or stored structure is grouped so it cannot leave half a list or a variant without its payload.
+- **应用全部到模板** and **还原全部** operate on the entire instance. One action creates one undo entry. Close and reopen the review after an external edit. Each object belongs to exactly one template instance.
+
+To nest templates, link the innermost subtree first. Select an unlinked parent and choose **创建预制体** again. The new definition records child template references and placement offsets. Placing the outer template creates new, independently linked child instances and restores parent edges. Promote or revert a child by selecting a member of that child. Only the child's shared defaults are inherited by new copies. Existing child overrides stay local. Capture requires complete child trees with their original internal structure. Parent templates can only reference earlier definitions. Entity references within a template are remapped to the corresponding copies. External references retain their explicit scene IDs.
+
+### Arrange a selection
+
+Use **多选** in the outliner or box selection, then **排列**. The last selected object is the primary anchor. The panel previews all changed objects, including children. **确认应用** commits the entire preview as one undoable scene edit. A failed preview leaves the scene unchanged.
+
+| Operation | Effect |
+|---|---|
+| 对齐 X / Z | Share the primary root's X or Z coordinate. |
+| 等距 X / Z | Keep the two outermost roots in place and space at least three roots evenly, rounded to map pixels. |
+| ↶ / ↷ | Turn the layout a quarter turn around the primary root. Each subtree moves rigidly and keeps its authored orientation. |
+| 网格吸附 / 间距 % | Snap each root to a positive pixel interval or scale offsets from the primary root by 1–1000 percent. |
+| 局部 X / Z | Translate by the signed pixel distance along the primary object's yaw axes. |
+| 挂到主选 / 移至根级 | Reparent independent selected roots without changing their world coordinates. |
+
+When a parent and its descendant are selected, the parent determines the translation for the whole subtree. A prefab origin follows when all of its members move by the same delta.
+
+### Replace model references
+
+In **内容浏览器**, select an imported mesh and open **引用查看器 → 替换模型引用**. Click a source file to list the models built from that input, then choose one to return to its object references. For replacement, choose the current scene or the entire project and pick a different loaded model. The viewer compares the two meshes at normalized preview scales. Review the affected scenes and counts for point objects, template members and vegetation layers. Confirmation requires the same source, scope and unchanged affected drafts. All staged replacements are checked before the first document is updated. Each affected scene receives its own undo entry. Use **全部保存** to persist the project. Model files stay in the asset catalog. Replacements preserve placement classes and tint, including when the original model was implicitly chosen by class.
+
+## XRack visual logic
+
+Use **蓝图** in the top bar with one object selected. A new object shows the [actor.xr](samples/actor.xr) template. **添加到此对象** attaches it unchanged. An edit or import also attaches it. Ordinary **撤销**, **重做**, **保存** and project export include the source. **从对象移除逻辑** detaches it. Node positions are saved with the local workspace layout.
+
+1. Run **运行预览** with frame 24 and hp 45. The true branch emits a 48° yaw and 125% scale. Set hp to 50 and run again to reach the other branch. **下一语句** walks the recorded interpreter stops and local values from this invocation. The two preview inputs are independent of the live world.
+2. Click a triangular output and choose a toolbar entry. A branch has three insertion points. **真** and **假** append inside that block, while **之后** inserts after the complete conditional. Drag a triangle to another statement's execution input to move that statement (including its children). To insert first, use the tick output. Deleting a conditional also removes its two blocks.
+3. Round outputs represent parameters and local variables. Drag one onto a round input to replace that entire expression. Both kinds of wire also accept two clicks. Select a node to edit its expressions, then use **应用表达式**. Drag a card to move it, scroll to pan, and use the zoom buttons or **自动排列** to reset the view.
+4. Use **源码 .xr** to edit the same component, then **检查并应用到对象**. The compiler checks each edit before it enters scene history. Repair a rejected text draft or use **还原文本**. Apply before changing objects, saving the scene or playing. **另存为 .xr** writes a new file from the text buffer and refuses to overwrite an existing path. Edit it in the XRack LSP and use **导入到对象** to apply the file as one edit. A scene stores its own copy, so moving a project requires no external source file.
+5. To try movement, select a root with no collider or other motion controller, insert **移动** after tick, then use **试玩** and **返回场景**. The two inputs are velocities on X and Z. Stop to return to the authored position.
+
+The editable subset is a standalone, stateless XRack Object with the signal declarations and public tick signature in the sample. It supports immutable local bindings, integer, float and Boolean literals, references, unary and binary expressions, explicit if/else blocks, reflected field reads, registered host methods, event slots and host signal emissions. Limits are 8 KiB of source per object, 40 nodes including the entry, eight levels of statements and 64 distinct sources per scene. Imports, resource lookups, loops and general function bodies are outside this view. Use the regular XRack toolchain for other documents.
+
+The editor projects parser spans and token offsets onto cards. It stores only the XRack source in the reflected XRack component. The compiler and MLIR interpreter run the component, and Rust slots receive signals synchronously. Play and the bundled desktop player share an instance per distinct source within a session. Tests also compile the sample with Rust AOT. Saving a scene does not generate a native executable for its edited source.
+
+| Host interface | Meaning |
+| --- | --- |
+| `tick(frame: int, hp: int)` | Called at frame zero and after each 20 ms simulation step. Objects without Vitals receive hp 100. |
+| `pose(yaw: int, scale: int)` | Override displayed yaw in degrees and scale in percent, clamped to 25–300. |
+| `tilt(pitch: int, roll: int)` | Override pitch and roll in degrees, clamped to ±180. |
+| `drive(vx: int, vz: int)` | Request planar velocity for the next step, clamped to ±8 units per second on each axis. This simple controller yields to a manual destination or squad goal. |
+
+For pose, tilt and drive, the last emission of each signal in the tick wins. With no emission, appearance falls back to the current component value and requested velocity returns to zero.
+
+### Debugging a running blueprint
+
+Open **蓝图** on an attached actor, then click **调试** to record its real invocations in Play. **运行预览** still runs an isolated input example. With a clean source buffer, place the caret inside a statement in **源码 .xr** and click **定位光标所在节点** or press Ctrl/Cmd+Enter. The editor uses UTF-8 source ranges and selects the innermost enclosing statement.
+
+1. Click the line number on a card or select it and press F8 to toggle a breakpoint. Event entries, tick and individual statements can all be marked. The sidebar lists breakpoints before Play. **清空** removes the current actor's breakpoints. Closing the debugger leaves armed breakpoints in effect.
+2. Under **组件接口 → 字段**, click ☆ next to up to three scalar fields. The strip above the graph shows their values at the end of the recorded frame. An invocation's argument values and the locals at each statement are shown separately. A watch added during Play begins with the next recorded frame.
+3. Start **试玩**. When the interpreter passes a marked node, the editor finishes the current fixed step, commits the ECS changes and pauses on the first hit. It selects the actor, reveals the card and opens its real call history, even when the graph was closed. Local variables correspond to the instant before the selected statement ran. No statement or method is re-executed to build the trace.
+4. The timeline holds the latest 120 invocations per tracked actor. A single simulation frame can contain both tick and multiple signal deliveries. Blue bars represent ticks, green bars represent events, and red bars indicate calls that hit a breakpoint. Select a bar, use **上一条** or **下一条**, or return to **回到最新**. Select a statement in the right panel to see its inputs, locals and the results of that invocation.
+5. History navigation pauses Play without rewinding the world. **上一语句** and **下一语句** move through recorded statements. The top-level **单步** advances the simulation by one frame. **继续** resumes until the next breakpoint. Stop, restart, checkpoint restore or logic reload discard old execution history.
+
+For the [event example](samples/events.xr), mark the call to `resize` in `second` and watch `Appearance.yaw` and `Appearance.scale`. At frame 50, `seconds` is 1 and the scale is 125%. Select the preceding tick to compare the two calls in that frame.
+
+The workspace layout file stores positions, breakpoints and watch choices by scene and placement. Node keys use the entry, branch path, operation and occurrence among similar siblings. Whitespace, line changes and unrelated insertions preserve those keys. After rearranging multiple identical calls, check their markers. **自动排列** clears custom positions for this actor. Temporary spawn settings expire with the simulation. Debug history stays in memory. The exported desktop player runs the ordinary interpreter without editor tracing or pauses.
+
+### Finding nodes and reusing expressions
+
+Open **蓝图 → 组件接口 → 节点** or press Ctrl/Cmd+F in a graph. Search by entry, node title, field path, expression or line number (for example, `L8`). Click **定位** to reveal a result.
+
+To extract a reusable calculation, select an ordinary `let` node, switch to **函数**, enter a unique name and choose **提取函数**. The editor asks the XRack compiler for the inferred scalar types. It moves the initializer into a private pure function and replaces it with a call in one edit. **调用** inserts a call with editable inputs and an output pin. **编辑** shows the return expression. **检查并更新所有调用** recompiles the entire object and leaves the previous source intact on failure. A function may be deleted after removing its last call.
+
+See [functions.xr](samples/functions.xr) for the extracted angle calculation. Functions are local to one source, with up to two integer, Boolean or float parameters. They contain one return expression. Side effects, external resources and further calls are outside this subset. Use **源码 .xr** to edit the complete declaration.
+
+### Reflected component fields
+
+Select an object with **Appearance** attached, open **蓝图** and attach the template. In **组件接口 → 字段**, search for `yaw` or `角度`. The palette displays each scalar's type, value, label and declared bounds. During Play it shows the live values. To reproduce the rotating example directly, import [field-actor.xr](samples/field-actor.xr) on that object. Its tick reads the current yaw, adds two degrees, wraps at 360 and writes the result back.
+
+- Choose a triangular output before inserting a field node. **读取** adds a local binding with an output pin. **写入** starts with the current value. Replace the input with an expression or connect another node's round output.
+- The editor inserts ordinary typed XRack declarations on first use. A read uses a callback such as `root.read-int("Appearance", "yaw")`. A write emits a signal such as `root.write-int.emit("Appearance", "yaw", next)`. The component and path must be string literals. Field reads appear as standalone `let` bindings so the graph has a source pin for each read.
+- **运行预览** reports reads and proposed writes in execution order without publishing them to the world. **下一语句** steps through the recorded graph statements. During **试玩**, reads see earlier writes by that object in the same invocation. Field writes across objects are committed at the end of the tick only if all of them pass reflection checks. A failed batch pauses Play without rolling back the physics step. Stopping discards the live world. Reload and checkpoint restore do not apply a second field increment for the current frame.
+- The `pose` and `tilt` signals override the displayed appearance for their tick. Remove those calls to see the underlying Appearance values directly. Writes target the current actor only.
+
+Rust components registered through `studio::open_with` or `open_project_with` participate through the same `Registry` used by the inspector. Integer, float and Boolean leaves are supported, including nested properties and indexed array elements. The interface checks the field path and scalar kind against the target actor, and the registry enforces numeric ranges and read-only metadata. Skipped fields are absent. Native controllers, graph structure and other fields that need rebuilding are protected against runtime writes. Custom component types must also be registered by the host running the scene.
+
+### Reusing a blueprint
+
+Choose an object with an XRack component, open **蓝图 → 蓝图组件库**, give the component a name, then click **发布为共享组件**. On a second object choose **挂载组件** or **替换为此组件**. The library shows the number of instances. **转为独立实例** keeps a local copy of the current source. Each operation is a single scene history entry.
+
+Graph and text edits to a shared component are compiled with the existing XRack toolchain. Every affected instance must provide the required fields, typed callbacks and event targets. An incompatible instance prevents the entire edit. The scene stores the group name and ordinary `.xr` source on each instance so copies and exported projects remain self-contained. Play rejects inconsistent copies of a shared component. Removing or unlinking the last instance removes the name from this scene's library. Use **另存为 .xr** and **导入到对象** to transfer the logic between scenes.
+
+### Project blueprint assets
+
+Choose **蓝图 → 项目蓝图** in a local project. The catalog in `blueprints.json` stores ordinary XRack sources and parent references with typed defaults. It travels with project export, desktop bundles and cooked releases. Standalone maps can play a materialized instance without a catalog.
+
+1. Add a top-level scalar literal to the tick function of an independent blueprint, for example `let speed = 2;`, and use it in an expression. Apply the source and choose **发布当前源码**.
+2. Choose a parameter in the catalog. Change its value, give the new asset a name and click **派生变体**. Integers, floats and booleans retain their type. Computed expressions and event-local values stay private.
+3. Open another scene, choose the asset and click **替换当前对象逻辑并挂载**. Use **应用实例覆盖** to change only this instance. **还原当前参数** returns to its inherited default. With no parameter selected, reset clears every override.
+4. To edit the graph or text of a linked instance, first use **转为独立源码**. To publish a revision, select the base asset and confirm **用当前源码更新**. The editor checks the hierarchy and affected scene objects before replacing the catalog. **拉取更新** updates an instance while retaining its overrides.
+
+Publishing, deriving and revising are immediate project-file operations. The catalog rejects stale concurrent saves. Instance edits belong to scene history and require a scene save. The catalog supports 128 assets, 16 inheritance levels and a 2 MiB file limit. The scene stores a resolved source snapshot, so an asset revision never silently changes existing gameplay.
+
+### Linked actor reads
+
+**蓝图 → 组件接口 → 关联** lists scalar fields one reflected EntityRef away. For example, [linked.xr](samples/linked.xr) follows Skill.target and reads Appearance.yaw. The component names and field paths are static string literals. Retargeting the entity reference changes the observed object without a source edit. Preview resolves against the draft or the current session. Play resolves a live handle through the object layer and reads the target before that frame's blueprint writes commit. This prevents object iteration order from changing the result. Missing or incompatible targets produce an error. Direct linked field writes remain disabled. Use a registered method to change another object.
+
+### Reflected Rust methods and events
+
+Open **蓝图 → 组件接口** on an object with an attached XRack component. Switch between **字段**, **方法** and **事件**. The lists include registered interfaces on the object and on objects referenced by a top-level EntityRef. Search by owner, reference path, name or signature.
+
+The [routed example](samples/routed.xr) calls `via-skill-target-turn-by` on the object referenced by `Skill.target` and receives its `via-skill-target-ready` event. The palette generates ordinary XRack callbacks and signals. The alias format is `via-<component>-<field>-<registered name>`. Components use their unique lowercase spelling. Use simple component and field identifiers without hyphens. Exact registry names take priority over aliases. A target needs the registered component and can receive calls and publish events without its own XRack logic.
+
+Each fixed step resolves the references to live entity handles. The host executes actors by stable placement ID. Each actor runs tick followed by its subscribed events. Multiple calls and local field writes to the same component share one draft for the frame. Failed invocations discard the pending changes. Linked field reads still use the frame-start snapshot. Use a return value if a caller needs the immediate result. The generated Rust host for the example can bind `on_via_skill_target_turn_by` and emit `emit_via_skill_target_ready` directly.
+
+- Choose an execution output, then click **＋ 调用** on a method. Returning calls produce a local variable with an output pin. Void calls only affect execution. An ordinary XRack callback declaration connects each method to Rust.
+- Click **＋ 订阅** to insert an independent event entry. Each entry consists of a signal declaration and a local `on root` slot after `tick`. Add statements using its triangular pin. The round pins expose the payload. Variables belong to that entry only. **定位** selects an existing entry. **取消订阅** removes the declaration and its block as one undoable edit.
+- Select a node in an entry and run **运行预览**. The editor invokes only that entry with the values entered in the inspector. It shows the interpreter trace and method return values. The receiver is a detached component copy. Play invokes tick, then dispatches matching ECS events through the root signals. Methods and field writes on the same component see the same pending state. A failed invocation discards the component changes for that frame. Physics that has already advanced stays at the new frame.
+
+The [events example](samples/events.xr) calls `turn-by` every fixed step and subscribes to `second` to change scale. The generated Rust host can send the same event with `actor.emit_second(2)`. The interpreter uses `instance.emit_signal("second", &[Value::Int(2)])`. Both reach the XRack slot.
+
+| Owner | Methods | Events |
+|---|---|---|
+| Appearance | turn-by, resize, orient, reset-pose | ready, second |
+| Attributes | | damaged, defeated |
+| Skill | | cast |
+| Brain | | rule-changed |
+
+The **ready** event carries the placement ID at world start or on the first step after spawning. **second** carries elapsed whole simulation seconds. Restoring a checkpoint or reloading logic does not replay old events. Events match full ECS handles, including generation. The registry observes current-step events without consuming them. Event types dispatch in name order and messages within one event type follow the producer's order.
+
+#### Registering a plugin interface
+
+After registering the component, expose methods and map ECS payloads to a target entity. Names are unique within a registry. Use XRack-compatible identifiers. Signatures support zero to two `i64`, `f64` or `bool` parameters and either a single scalar result or `()`.
+
+```rust
+registry.register_method::<Meter, (i64,), i64>(
+    "Meter", "raise-by", &["amount"],
+    |meter, (amount,)| {
+        meter.level = meter.level.checked_add(amount)
+            .ok_or(xrack_ecs::EditError::InvalidValue)?;
+        Ok(meter.level)
+    },
+)?;
+registry.register_event::<Meter, LevelChanged, (i64,)>(
+    "Meter", "level-changed", &["level"],
+    |event| Some((event.entity, (event.level,))),
+)?;
+```
+
+The event mapping runs against typed events published with `world.send(...)` by a Rust system during the simulation step. Return `None` to filter a payload. Registering a method explicitly authorizes its Rust implementation to modify the receiver. Keep the implementation confined to the supplied copy. External I/O, shared mutable handles and other side effects cannot be undone by preview or rollback. The same plugin registrations are needed when opening and running the project.
+
 ## Node tools
 
 The behavior, animation and material editors share a scrollable 4096 × 4096 canvas. Zoom from 25% to 200%, click the percentage to return home, click an output number to select an edge, or use **自动排列** for a breadth-first layout. Ctrl/Cmd+D duplicates the selected node without its edges. Node creation and wire changes remain subject to the graph limits below.
 
-### Event scripts
+### Debugging a motion graph
 
-Open **行为图 → 事件脚本** for the selected actor. Choose **空白脚本** to start with a Begin event or **使用旋转示例** to create a runnable graph. The example fires every 25 simulation ticks, adds 45 to `Angle`, resets it at 360 and calls `ApplyYaw`. The function writes `Appearance.yaw` and records the value. It also has a manual event for testing. In the distributed Arena example, select **#1 spawn** to open the existing script.
+With a character selected, open **动画 → 节点图** and enable the graph. Select a state, click **进入断点** and start Play. The animator records the requested pose, actual guard, source and destination nodes, dwell ticks and transition duration. The editor pauses after the fixed step that entered a marked state. The highlighted transition and live blend indicator use the running animator. During a cinematic clip section, the graph still reports the underlying game animation.
 
-1. Click **添加节点**. Drag from the right port to the receiving node, or click the port and then the receiver. Connecting another target replaces that output. **真** and **假** are independent outputs. The details pane can disconnect each one. Drag a body to move it. Ctrl/Cmd+D duplicates a node without its links. Use **自动排列** or zoom between 25% and 200%.
-2. Add and name integer variables in the details pane, set their initial values and select a binding on each operation. Click a target to cycle available fields or functions. On a call node, **转到函数定义** focuses its function. A function returns at **返回** or when its last connected instruction finishes. Calls use the owning actor’s variables.
-3. Use **校验** and save the scene. Each successful graph edit is one undo step. The editor checks the candidate before committing it. Recursive calls, execution cycles, missing functions, invalid values, writing a read-only input and removing a referenced variable are rejected.
-4. Click a node number or press F9 to toggle a breakpoint before that instruction. Click **调试脚本**. With the example, break on #4 and choose **步入** twice to pause at #7 before the yaw write. Check the variable watch, stack and recent node history. **步过** (F10) runs through a call, **步出** runs until the caller and **继续** (F5) resumes. In the script panel F9 and F5 have debugger precedence when applicable. The simulation clock stays still while stepping through instructions.
-5. To test the other branch, break on #3, select `Angle` in the watch list and set **临时改值** to 360. Step once to see #5. Run-time edits affect just that instance. Stopping discards the simulated changes. Use **关卡视图** to see the object or **定位断点** to refocus the stopped actor.
-6. **刷新逻辑** can replace an existing script from a saved scene when its variable names and order are unchanged and it has no suspended or waiting work. The existing values and tick are retained. Incompatible edits reject the reload batch.
-
-| Event or operation | Semantics |
-|---|---|
-| 开始, 定时事件 | First fixed tick for this instance, or a positive interval on the scene clock |
-| 施放技能, 受到伤害 | Successful cast by this actor, or positive damage received by this actor |
-| 手动事件 | Explicit trigger in the editor or through the Rust program API |
-| 赋值, 累加, 相乘, 条件分支 | Signed 32-bit values, checked arithmetic and a less-than test |
-| 读取属性, 写入属性 | Tick, health and mana are readable. Actor yaw, spin, uniform scale, pitch and roll are readable and writable |
-| 函数入口, 调用函数, 返回, 等待, 输出日志 | Nonrecursive local calls, fixed-tick suspension and trace messages |
-
-The [Rust runtime](../../crates/xrack-game/src/rules/flow.rs) stores the next node, call sites, remaining waits and variables in the ECS checkpoint. Each event entry has at most one active invocation. Repeated triggers on a waiting entry are coalesced. Events and subjects run in stable ID order. The current limits are 48 nodes, eight variables, eight event entries, 12 nested calls, 512 instructions per event and 32,768 instructions per simulation tick across all actors. The editor keeps breakpoints local to the open workspace. Player bundles contain script data and never inherit the editor’s breakpoints.
+Use **上次切换** and **下次切换** to browse the last 256 state entries retained across the session. **跟随实时** selects the newest entry for this object. Reviewing history leaves the simulation at its current tick. Breakpoints are local to the editor session and are scoped by scene, object and state ID.
 
 ### GPU material graphs
 
@@ -151,6 +386,12 @@ Missing inputs use the authored Visual tint, defaulting to white. Meshes with de
 Use [EditorPlugin](plugins.rs) and `studio::open_project_with_plugins` to supply a set of trusted Rust extensions. The host can register reflected components, describe a tool panel, convert a dropped source into an importable file and modify a candidate map. The editor validates the result before recording a single undo step. Keep external side effects out of the map-edit callback. A stock player does not load arbitrary Rust extensions. Use a player with the same registry for custom components.
 
 The built-in **文件 → 扩展工具 → 对齐到对象中心线** tool aligns selected root objects along X. The first selected key in the ordered selection supplies the coordinate. Extensions run only in local edit mode. Projects cannot load native code by filename.
+
+### Extending the command panel
+
+`EditorPlugin::commands` returns stable command keys, titles and optional bounded integer inputs. Implement `run` to dispatch them. Existing single-action plugins continue to use `apply`. The editor rejects duplicate command keys and inconsistent ranges on registration. **预览变更** executes the command against a private copy. **执行工具** revalidates and commits the staged copy in one history entry without repeating the command. Direct execution without a preview is supported. **取消预览** discards the candidate.
+
+The `validate` hook checks draft edits, saves, Play and project export. `on_event` provides read-only access to the current map and selection for project open, scene and selection changes, tool commits, undo, redo, saves, and Play transitions. See the built-in alignment and X/Z offset commands in [plugins.rs](plugins.rs). Keep preview code free of external side effects. A scene transaction can undo map edits only. Hosts register trusted Rust plugins at startup. No native library is loaded from a project file.
 
 ## Asset reservations
 
@@ -224,7 +465,7 @@ The default file is `~/xrack-level.tmj`. A missing file starts with a small edit
 - Click a marker or hierarchy row to select it. Drag a marker in 2D or a model in the orthographic 3D view to move its entire subtree. The inspector's X and Z controls move it one Tiled pixel at a time.
 - Choose **设置父级** and click the new parent. **移到根级** detaches the selected node. Reparenting preserves world positions. Deleting a parent promotes its children to root nodes.
 - Pick a class in the library and click the board, or drag an entry directly to the board. The map stores the filename as the object class. Reopen with the same asset list to render those models. Missing models use proxy geometry.
-- Choose **子树创建预制体** to capture a selection and all descendants. Place the new library entry again to create linked copies. **应用共享** promotes class, position and component field overrides while preserving local differences. **还原实例** resets a copy and **解除关联** preserves its points. The original parent relationships are copied at placement time. Later hierarchy changes stay local to each instance.
+- Choose **创建预制体** to capture a selection and all descendants. Place the new library entry again to create linked copies. **应用共享** promotes class, position and component field overrides while preserving local differences. **还原实例** resets a copy and **解除关联** preserves its points. The original parent relationships are copied at placement time. Later hierarchy changes stay local to each instance.
 - Switch to **3D 编辑** to select by projected center and drag parallel to the XZ plane. Use the 2D board for precise placement. Ctrl or Command + Z undoes an edit. Shift adds redo. Ctrl or Command + S saves and Escape cancels.
 
 ## Preview and export

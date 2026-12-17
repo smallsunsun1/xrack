@@ -1,6 +1,8 @@
 //! Per-device planning for the common SceneGpu. SceneView3D owns ordinary streams;
 //! streamed actors join the same viewport via its pre-color stage. Native and
 //! optional MLIR scheduling are checked against the same immutable view facts.
+pub(super) mod calibration;
+pub(in crate::scene3d) mod triangles;
 use super::shadow::ShadowAtlas;
 use crate::render_graph::PassGraph;
 use std::collections::VecDeque;
@@ -11,12 +13,14 @@ pub(super) mod receiver;
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) struct Plan {
     pub ao_first: bool,
+    pub geometry_first: bool,
     pub receiver_taps: u8,
     pub single_shadow: bool,
     pub tasks: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct View {
+    geometry: bool,
     world: bool,
     shadow: bool,
     depth: bool,
@@ -106,7 +110,11 @@ impl View {
             ao_first: self.shadow && previous.is_some() && order.first() != Some(&Shadow),
             receiver_taps,
             single_shadow: receiver_taps != 0 && self.single_shadow,
-            tasks: order.len(),
+            geometry_first: self.geometry
+                && overlap
+                && !self.world
+                && (self.shadow || self.evaluate || self.soften),
+            tasks: order.len() + 3 * usize::from(self.geometry),
         })
     }
 }
@@ -119,6 +127,10 @@ pub(super) struct Planner {
     trace: bool,
     #[cfg(all(xrg_experiment, xrg_live))]
     mlir: Option<xrg_plans::graph::cost::Device>,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    measured: VecDeque<(View, xrg_plans::graph::view::ForwardChoice, Plan)>,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    previous: Option<View>,
     entries: VecDeque<(View, Plan)>,
 }
 impl Planner {
@@ -142,16 +154,60 @@ impl Planner {
             overlap,
             #[cfg(all(xrg_experiment, xrg_live))]
             mlir: use_mlir().then(|| super::xrg_view::profile(device)),
+            #[cfg(all(xrg_experiment, xrg_live))]
+            measured: VecDeque::new(),
+            #[cfg(all(xrg_experiment, xrg_live))]
+            previous: None,
             trace: std::env::var_os("XRACK_XRG_DUMP").is_some(),
             entries: VecDeque::new(),
         })
     }
     fn compile(&self, view: View) -> Result<Plan, String> {
-        let reference = view.schedule(self.overlap)?;
+        self.lower(
+            view,
+            view.schedule(self.overlap)?,
+            #[cfg(all(xrg_experiment, xrg_live))]
+            xrg_plans::graph::view::ForwardChoice::Joint,
+        )
+    }
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub(super) fn measured(
+        &mut self,
+        choice: xrg_plans::graph::view::ForwardChoice,
+        reference: Plan,
+    ) -> Plan {
+        let Some(view) = self.previous else {
+            return reference;
+        };
+        if self.mlir.is_none()
+            || choice == xrg_plans::graph::view::ForwardChoice::Joint
+            || reference.tasks == 0
+        {
+            return reference;
+        }
+        if let Some((_, _, plan)) = self
+            .measured
+            .iter()
+            .find(|(v, c, _)| *v == view && *c == choice)
+        {
+            return *plan;
+        }
+        let plan = self.lower(view, reference, choice).unwrap_or(reference);
+        self.measured.truncate(31);
+        self.measured.push_front((view, choice, plan));
+        plan
+    }
+    fn lower(
+        &self,
+        view: View,
+        reference: Plan,
+        #[cfg(all(xrg_experiment, xrg_live))] choice: xrg_plans::graph::view::ForwardChoice,
+    ) -> Result<Plan, String> {
         #[cfg(all(xrg_experiment, xrg_live))]
         if let Some(device) = self.mlir {
             use xrg_plans::graph::{Backend, view::View as MlirView};
             let View {
+                geometry,
                 world,
                 shadow,
                 depth,
@@ -175,9 +231,10 @@ impl Planner {
                 pcf,
                 single_shadow,
             };
-            match input.compile(device, Backend::Mlir, self.trace) {
-                Ok((opt, t)) => {
+            match input.compile_geometry(device, Backend::Mlir, self.trace, choice, geometry) {
+                Ok((opt, t, geometry_first)) => {
                     let plan = Plan {
+                        geometry_first,
                         ao_first: opt.ao_first,
                         receiver_taps: opt.receiver_taps,
                         single_shadow: opt.single_shadow,
@@ -186,7 +243,7 @@ impl Planner {
                     if plan == reference {
                         if self.trace {
                             eprintln!(
-                                "xrg-view MLIR {view:?} {plan:?} compile_ns={}\n{}",
+                                "xrg-view MLIR {view:?} {plan:?} choice={choice:?} compile_ns={}\n{}",
                                 t.total_ns, t.dump
                             );
                         }
@@ -203,16 +260,27 @@ impl Planner {
         Ok(reference)
     }
 
+    pub fn schedules_geometry(&self) -> bool {
+        #[cfg(all(xrg_experiment, xrg_live))]
+        {
+            self.mlir.is_some() && self.reorder
+        }
+        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        {
+            false
+        }
+    }
     pub fn plan(
         &mut self,
         lights: &[SceneLight],
-        world: bool,
+        (world, geometry): (bool, bool),
         shadow: bool,
         frame: Option<&super::occlusion::OcclusionFrame>,
         samples: u32,
         resolve: bool,
     ) -> Plan {
         let view = View {
+            geometry,
             world,
             shadow,
             depth: frame.is_some_and(|f| f.depth_dirty),
@@ -224,6 +292,10 @@ impl Planner {
             single_shadow: one_sun(lights, |i| lights[i].casts_shadow),
             pcf: taps(lights, |i| lights[i].casts_shadow),
         };
+        #[cfg(all(xrg_experiment, xrg_live))]
+        {
+            self.previous = Some(view);
+        }
         if let Some((_, plan)) = self.entries.iter().find(|(k, _)| k == &view) {
             return *plan;
         }
@@ -263,6 +335,11 @@ pub(super) struct Receiver {
 }
 impl Plan {
     pub fn bind(self, lights: &[SceneLight], atlas: &ShadowAtlas, reuse: bool) -> Receiver {
+        // The unrolled fixed-layer PCF kernel cannot translate individual
+        // taps across virtual pages. Keep the page-aware receiver in that case.
+        if atlas.paged {
+            return Receiver::default();
+        }
         let taps = certified(self.receiver_taps, lights, &atlas.slots);
         if taps == 0 {
             return Receiver::default();
@@ -452,6 +529,7 @@ mod tests {
     #[test]
     fn cached_imports_and_world_preserve_the_forward_boundary() -> Result<(), String> {
         let mut view = View {
+            geometry: false,
             world: false,
             depth: true,
             evaluate: true,
@@ -516,6 +594,19 @@ mod tests {
                             single_shadow: view.single_shadow,
                         };
                         let (other, _) = input.compile(device, Backend::Mlir, false)?;
+                        use xrg_plans::graph::view::ForwardChoice;
+                        for variant in [ForwardChoice::Original, ForwardChoice::Receiver] {
+                            let (specialized, _) =
+                                input.compile_choice(device, Backend::Mlir, false, variant)?;
+                            assert!(!specialized.ao_first);
+                            assert_eq!(specialized.tasks, plan.tasks);
+                            let allow = variant == ForwardChoice::Receiver;
+                            assert_eq!(
+                                specialized.receiver_taps,
+                                if allow { plan.receiver_taps } else { 0 }
+                            );
+                            assert_eq!(specialized.single_shadow, allow && plan.single_shadow);
+                        }
                         assert_eq!(plan.single_shadow, other.single_shadow);
                         assert_eq!(
                             (plan.ao_first, plan.tasks, plan.receiver_taps),

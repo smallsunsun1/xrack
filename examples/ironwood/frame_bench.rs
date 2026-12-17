@@ -12,8 +12,29 @@ use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Siz
 type Game = UiDriver<ironwood_ui::Ironwood>;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Triangles {
+    Auto,
+    Hardware,
+    Hybrid,
+}
+impl From<Triangles> for xrack_renderer_wgpu::gpu_world::TrianglePath {
+    fn from(value: Triangles) -> Self {
+        match value {
+            Triangles::Auto => Self::Auto,
+            Triangles::Hardware => Self::Hardware,
+            Triangles::Hybrid => Self::Hybrid,
+        }
+    }
+}
 #[derive(Parser)]
 struct Args {
+    /// Compare the shared primary geometry path without changing the game.
+    #[arg(long, value_enum, default_value = "auto")]
+    triangles: Triangles,
+    /// Profile the automatic native geometry choice on the actual GPU.
+    #[arg(long)]
+    calibrate_triangles: bool,
     #[arg(long, default_value_t = 24)]
     warmup: u32,
     #[arg(long, default_value_t = 96)]
@@ -206,6 +227,13 @@ fn main() -> Result<()> {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
+    gpu.set_triangle_path(args.triangles.into());
+    if args.calibrate_triangles && !gpu.set_triangle_calibration(true) {
+        return Err(
+            "triangle calibration requires auto, GPU timestamps and no concurrent XRG tuning"
+                .into(),
+        );
+    }
     gpu.set_viewport_statistics_enabled(args.profile);
     let scale = if args.uhd { 3 } else { 1 };
     if let Some(dir) = &args.capture {
@@ -218,7 +246,9 @@ fn main() -> Result<()> {
             args.queue_depth,
             scale
         );
-        return throughput(&mut gpu, &mut game, &args, scale);
+        throughput(&mut gpu, &mut game, &args, scale)?;
+        geometry_stats(&gpu, &args);
+        return Ok(());
     }
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Ironwood full frame"),
@@ -306,6 +336,21 @@ fn main() -> Result<()> {
             gpu.scene_shadow_passes().saturating_sub(shadow)
         );
         if args.profile {
+            eprintln!(
+                "triangles,{tick},{},{},{},{}",
+                after
+                    .gpu_triangle_tests
+                    .saturating_sub(before.gpu_triangle_tests),
+                after
+                    .gpu_triangle_reuses
+                    .saturating_sub(before.gpu_triangle_reuses),
+                after
+                    .gpu_triangle_batches
+                    .saturating_sub(before.gpu_triangle_batches),
+                after
+                    .preloaded_meshes
+                    .saturating_sub(before.preloaded_meshes)
+            );
             let pool = gpu.transient_usage();
             #[cfg(xrg_frame_bench)]
             eprintln!(
@@ -381,5 +426,20 @@ fn main() -> Result<()> {
             )?;
         }
     }
+    geometry_stats(&gpu, &args);
     Ok(())
+}
+
+fn geometry_stats(gpu: &Renderer, args: &Args) {
+    if args.calibrate_triangles || args.profile {
+        let stats = gpu.scene_draw_stats();
+        eprintln!(
+            "geometry calibration samples={} decisions={} medians_ns={:?} threshold={} saved_source_bytes={}",
+            stats.triangle_profile_samples,
+            stats.triangle_profile_decisions,
+            stats.triangle_profile_ns,
+            stats.triangle_profile_min_blocks,
+            stats.gpu_triangle_source_bytes_saved,
+        );
+    }
 }

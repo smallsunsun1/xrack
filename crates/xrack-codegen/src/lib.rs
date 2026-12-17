@@ -228,10 +228,11 @@ fn trace_location((file, line, column): (&str, usize, usize)) -> TokenStream {
 
 type VisualCacheKey<'a> = xrack_mlir::VisualCacheKey<ValueRef<'a>>;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct VisualScope<'a> {
     static_scene: bool,
     mounted_row: bool,
+    projected_item: Option<&'a str>,
     row_index: Option<usize>,
     combo_option: bool,
     bindings: HashMap<VisualCacheKey<'a>, usize>,
@@ -243,6 +244,7 @@ struct VisualScope<'a> {
     row_checks: BTreeMap<&'a str, OperationRef<'a>>,
 }
 
+#[derive(Clone)]
 struct RepeatScope<'a> {
     model: Type,
     row: VisualScope<'a>,
@@ -259,6 +261,10 @@ impl RepeatScope<'_> {
     )]
     fn index(&self) -> usize {
         self.row.row_index.expect("repeat row index")
+    }
+
+    fn projects_fields(&self) -> bool {
+        !self.uses_row_identity() && matches!(self.model, Type::RecordList(_))
     }
 
     fn uses_row_identity(&self) -> bool {
@@ -289,6 +295,7 @@ impl RepeatScope<'_> {
 struct ExpressionContext<'a> {
     receiver: &'a TokenStream,
     repeat_parameters: bool,
+    projected_row: Option<(&'a str, usize)>,
     hoist_repeat_subexpressions: bool,
     row_toggle_owner: Option<&'a str>,
     row_delegates: Option<&'a BTreeMap<&'a str, usize>>,
@@ -301,6 +308,7 @@ impl<'a> ExpressionContext<'a> {
         Self {
             receiver,
             repeat_parameters: false,
+            projected_row: None,
             hoist_repeat_subexpressions: false,
             row_toggle_owner: None,
             row_delegates: None,
@@ -792,7 +800,7 @@ fn generate_with_resources(
     let with_appearance = module.operations().any(uses_system_appearance);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 123,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 124,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

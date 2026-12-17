@@ -333,3 +333,45 @@ impl Foliage {
         Ok(count)
     }
 }
+
+impl Foliage {
+    /// Scatter the selected species in one transaction. Each pass respects
+    /// previously occupied positions and a deterministic seed per species.
+    pub fn paint_palette(
+        &mut self,
+        ground: Ground<'_>,
+        path: &[[u32; 2]],
+        brush: Brush,
+        palette: &[Species],
+        height_cm: [i32; 2],
+        allowed: impl Fn([u32; 2]) -> bool,
+    ) -> io::Result<usize> {
+        if palette.is_empty()
+            || palette.len() > Species::ALL.len()
+            || height_cm[0] > height_cm[1]
+            || palette.iter().copied().collect::<BTreeSet<_>>().len() != palette.len()
+            || brush.density > 100
+        {
+            return Err(invalid("无效的植被组合或海拔范围"));
+        }
+        let mut draft = self.clone();
+        let mut total = 0;
+        for &species in palette {
+            let mut pass = brush;
+            pass.species = species;
+            if palette.len() > 1 {
+                pass.seed ^= (species as u32 + 1).wrapping_mul(0x9e3779b9);
+                pass.density = brush.density.div_ceil(palette.len() as u8);
+            }
+            total += draft.stroke_path(ground, path, pass, |at| {
+                if !allowed(at) {
+                    return false;
+                }
+                let h = (ground.height(at) * 100.).round() as i32;
+                (height_cm[0]..=height_cm[1]).contains(&h)
+            })?;
+        }
+        *self = draft;
+        Ok(total)
+    }
+}

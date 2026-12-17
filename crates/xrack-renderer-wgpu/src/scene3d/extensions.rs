@@ -172,6 +172,7 @@ pub struct SceneExtensionPrepare<'a> {
     pub(crate) world_alpha: &'a mut bool,
     pub(crate) allow_world_alpha: bool,
     pub(crate) world_lighting: &'a mut Vec<super::world::Participant>,
+    pub(crate) world_depth: &'a mut Vec<super::world::DepthBatch>,
     pub(crate) world_casters: &'a mut Vec<super::world::ShadowBatch>,
     pub(crate) world_textures: &'a super::world::budget::Pool,
     pub(crate) targets: &'a mut crate::transient_textures::TransientTextures,
@@ -879,12 +880,15 @@ impl ViewExtensions {
         let mut takeovers = Vec::new();
         let mut mesh_draws = Vec::new();
         let mut world_casters = Vec::new();
+        let mut world_depth = Vec::new();
         let mut world_lighting = Vec::new();
         let mut alpha = Vec::new();
         let mut ready = Vec::with_capacity(self.0.len());
         for entry in &self.0 {
             let already_requested = redraw.get();
             let pending = world_lighting.len();
+            let depth_start = world_depth.len();
+            let caster_start = world_casters.len();
             let mut world_alpha = false;
             let mut requests = Vec::new();
             let mut draws = Vec::new();
@@ -909,6 +913,7 @@ impl ViewExtensions {
                 mesh_draws: &mut draws,
                 world_lighting: &mut world_lighting,
                 world_casters: &mut world_casters,
+                world_depth: &mut world_depth,
             });
             match result {
                 Ok(()) => {
@@ -922,13 +927,21 @@ impl ViewExtensions {
                 }
                 Err(error) => {
                     world_lighting.truncate(pending);
+                    world_depth.truncate(depth_start);
+                    world_casters.truncate(caster_start);
                     redraw.set(already_requested);
                     tracing::warn!(extension = %entry.name, %error, "XRack scene render extension prepare failed");
                 }
             }
         }
+        let receiver_depth = if world_depth.is_empty() {
+            None
+        } else {
+            super::world::finish_depth(ctx.device, ctx.encoder, targets, world_depth, redraw)
+        };
         super::world::finish_lighting(ctx.encoder, world_lighting);
         Some(PreparedExtensions {
+            receiver_depth,
             frame,
             ready,
             alpha,
@@ -941,7 +954,8 @@ impl ViewExtensions {
 
 pub(super) struct PreparedExtensions<'a> {
     pub world_casters: Vec<super::world::ShadowBatch>,
-    frame: SceneExtensionFrame<'a>,
+    pub(super) receiver_depth: Option<super::world::ViewDepth>,
+    pub(super) frame: SceneExtensionFrame<'a>,
     ready: Vec<Rc<Entry>>,
     alpha: Vec<Rc<Entry>>,
     takeovers: Vec<ModelTakeover>,

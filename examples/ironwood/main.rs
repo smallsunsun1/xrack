@@ -6,6 +6,9 @@ struct Options {
     /// Set XRACK_FRAME_PROFILE_DIR to save Metal presentation timestamps.
     #[arg(long, value_parser=clap::value_parser!(u32).range(8..=120),conflicts_with_all=["room_host","room_join","duel_host","join","bot","map","seed","house","opponent","record","replay","host","watch","resume","edit_map","map_file"])]
     window_bench: Option<u32>,
+    /// Add Metal completion markers to a separate diagnostic window run.
+    #[arg(long, requires = "window_bench")]
+    gpu_timing: bool,
     /// Maximum number of queued game frames. One favors input latency.
     #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(1..=2))]
     queue_depth: u8,
@@ -103,7 +106,11 @@ fn main() -> Result<(), String> {
         let scale = ui.get_map_scale();
         ui.invoke_send("map-order".into(), 0., 0., 61. / scale, -10. / scale);
         let profile = FrameProfileOptions {
-            presentation: PresentationProfile::Presented,
+            presentation: if options.gpu_timing {
+                PresentationProfile::PresentedAndGpu
+            } else {
+                PresentationProfile::Presented
+            },
             ..Default::default()
         };
         eprintln!(

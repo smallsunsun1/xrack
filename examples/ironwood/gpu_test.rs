@@ -22,6 +22,53 @@ use std::time::Instant;
 use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
 
 #[test]
+fn resident_triangle_path_keeps_the_battle_pixels_and_preloads_hidden_units()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_renderer_wgpu::gpu_world::TrianglePath;
+    let (mut game, _session) = ironwood_game::launch(false);
+    game.set_playing(false);
+    let weak = game.as_weak();
+    let mut scene = PreviewScene::new(Box::new(game));
+    scene.set_simulation_paused(true);
+    let make = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let mut direct = make()?;
+    direct.set_triangle_path(TrianglePath::Hardware);
+    let expected = scene.render(&mut direct)?.to_vec();
+    let mut candidate = make()?;
+    candidate.set_triangle_path(TrianglePath::Hybrid);
+    let actual = scene.render(&mut candidate)?.to_vec();
+    assert!(
+        candidate.scene_draw_stats().gpu_triangle_batches > 0,
+        "ordinary mesh did not use the shared path"
+    );
+    assert!(candidate.scene_draw_stats().gpu_triangle_source_bytes_saved > 0);
+    assert!(candidate.scene_draw_stats().preloaded_meshes > 0);
+    assert_eq!(
+        candidate.scene_draw_stats().color_instances,
+        direct.scene_draw_stats().color_instances
+    );
+    let mut game = weak.upgrade().ok_or("window released")?;
+    game.set_glow(1.3);
+    scene.render(&mut candidate)?;
+    assert!(candidate.scene_draw_stats().gpu_triangle_reuses > 0);
+    let tested = candidate.scene_draw_stats().gpu_triangle_tests;
+    game.set_uhd(true);
+    scene.advance_at(&mut candidate, Instant::now());
+    scene.draw_prepared_scaled(&mut candidate, 3.)?;
+    assert!(candidate.scene_draw_stats().gpu_triangle_tests > tested);
+    assert!(
+        expected == actual,
+        "GPU triangle visibility changed the battle"
+    );
+    Ok(())
+}
+
+#[test]
 fn dynamic_last_light_and_uhd_scene() -> Result<(), Box<dyn std::error::Error>> {
     let (mut ui, _session) = ironwood_game::launch(false);
     ui.set_playing(false);

@@ -226,6 +226,12 @@ fn flare_glow(position: vec4<f32>) -> vec3<f32> {
 }
 
 @fragment
+fn fragment_identity(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let rgb = textureLoad(source, vec2<i32>(position.xy), 0).rgb;
+    return vec4(clamp(rgb, vec3(0.0), vec3(1.0)), 1.0);
+}
+
+@fragment
 fn fragment_reinhard(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let radiance = textureLoad(source, vec2<i32>(position.xy), 0).rgb;
     let exposed = max(vec3<f32>(0.0), radiance * reinhard_exposure);

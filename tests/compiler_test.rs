@@ -16288,3 +16288,25 @@ fn world_payload_adapters_are_selected_by_fields_and_do_not_box_rows() {
     assert!(!text.contains("__xr_into_record"));
     assert!(compile(&source.replace("count: int", "count: bool"), "bad-save.xr").is_err());
 }
+
+#[test]
+fn large_visual_state_is_boxed_without_adding_an_allocation_to_small_components() {
+    use std::fmt::Write;
+    let generate = |rows: usize| {
+        let mut source =
+            String::from("export component Wide inherits Window { in property <int> shift;\n");
+        for row in 0..rows {
+            let i = row * 4;
+            writeln!(source,"Rectangle {{ x <- (root.shift+{})*1px; y <- (root.shift+{})*1px; width <- (root.shift+{})*1px; height <- (root.shift+{})*1px; }}",i,i+1,i+2,i+3).unwrap();
+        }
+        source.push('}');
+        compile(&source, "wide.xr")
+            .unwrap()
+            .rust
+            .to_string()
+            .split_whitespace()
+            .collect::<String>()
+    };
+    assert!(generate(1).contains("__visuals:__Visuals_Wide,"));
+    assert!(generate(180).contains("__visuals:::std::boxed::Box<__Visuals_Wide>,"));
+}

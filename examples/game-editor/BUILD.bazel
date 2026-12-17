@@ -7,9 +7,46 @@ xr_ui_library(
     component = "Studio",
 )
 
+xr_ui_library(
+    name = "actor_ui",
+    src = "samples/actor.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "field_actor_ui",
+    src = "samples/field-actor.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "events_ui",
+    src = "samples/events.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "functions_ui",
+    src = "samples/functions.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "linked_ui",
+    src = "samples/linked.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "routed_ui",
+    src = "samples/routed.xr",
+    component = "ActorLogic",
+)
+
 rust_library(
     name = "studio",
     compile_data = [
+        "samples/actor.xr",
         "samples/arena.tmj",
         "samples/beacon.mtl",
         "samples/beacon.obj",
@@ -26,7 +63,20 @@ rust_library(
         "lib.rs",
         "landscape.rs",
         "levels.rs",
+        "logic.rs",
+        "logic/assets.rs",
+        "logic/debug.rs",
+        "logic/fields.rs",
+        "logic/functions.rs",
+        "logic/host.rs",
+        "logic/library.rs",
+        "logic/host/live.rs",
+        "logic/marks.rs",
+        "logic/ports.rs",
+        "logic/source.rs",
+        "logic/view.rs",
         "materials.rs",
+        "motion_debug.rs",
         "nodes.rs",
         "online.rs",
         "panels.rs",
@@ -36,12 +86,21 @@ rust_library(
         "preferences/docks.rs",
         "preferences/track.rs",
         "project.rs",
-        "scripts.rs",
-        "scripts/runtime.rs",
-        "scripts/view.rs",
+        "review.rs",
+        "sequencer.rs",
         "viewports.rs",
         "watch.rs",
         "workspace.rs",
+        "workbench.rs",
+        "workbench/inspect.rs",
+        "workbench/blend.rs",
+        "workbench/effects.rs",
+        "workbench/motion.rs",
+        "workbench/motion/rig.rs",
+        "workbench/motion/controls.rs",
+        "workbench/tabs.rs",
+        "workbench/transfer.rs",
+        "workbench/windows.rs",
         "world.rs",
         "world/cells.rs",
         "world/stream.rs",
@@ -55,10 +114,14 @@ rust_library(
         "@crates//:tokio",
         "//crates/xrack:xrack_with_game",
         "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-parser:xrack_parser",
         "//crates/xrack-ecs:xrack_ecs",
         "//crates/xrack-game:xrack_game",
         "//crates/xrack-painter:xrack_painter",
         "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-resources:xrack_resources",
         "//crates/xrack-scene-import:xrack_scene_import",
     ],
 )
@@ -78,9 +141,15 @@ rust_binary(
 rust_test(
     name = "studio_test",
     srcs = ["studio_test.rs"],
-    compile_data = ["studio.xr"],
+    compile_data = ["samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/actor.xr", "samples/field-actor.xr", "studio.xr"],
     edition = "2024",
     deps = [
+        ":actor_ui",
+        ":field_actor_ui",
+        ":functions_ui",
+        ":linked_ui",
+        ":routed_ui",
+        ":events_ui",
         ":studio",
         ":studio_ui",
         "//crates/xrack-compiler:xrack_compiler",
@@ -107,6 +176,7 @@ _SAMPLE_ENV = {
 
 rust_test(
     name = "gpu_test",
+    compile_data = ["samples/functions.xr", "samples/events.xr", "samples/field-actor.xr"],
     srcs = ["gpu_test.rs"],
     data = _SAMPLE,
     edition = "2024",
@@ -117,6 +187,7 @@ rust_test(
         ":studio_ui",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-runtime:xrack_runtime",
         "@crates//:pollster",
         "@crates//:wgpu",
     ],

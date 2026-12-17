@@ -9,11 +9,13 @@ pub type Position = [f64; 3];
 /// Persistent link between an ordered ECS projection and a typed scene model.
 /// Entity includes the originating world and generation, so a recycled slot
 /// never inherits a despawned object's row or visual state.
-pub struct SceneRows<T> {
-    ids: Vec<Entity>,
+/// Non-ECS streams may supply a stable key such as a terrain cell and a
+/// local prop index. Reset the projection when the source identity changes.
+pub struct SceneRows<T, K = Entity> {
+    ids: Vec<K>,
     rows: xrack_runtime::VecModel<T>,
 }
-impl<T> Default for SceneRows<T> {
+impl<T, K> Default for SceneRows<T, K> {
     fn default() -> Self {
         Self {
             ids: Vec::new(),
@@ -21,7 +23,7 @@ impl<T> Default for SceneRows<T> {
         }
     }
 }
-impl<T: PartialEq> SceneRows<T> {
+impl<T: PartialEq, K: Copy + Eq + std::hash::Hash> SceneRows<T, K> {
     pub fn model(&self) -> xrack_runtime::VecModel<T>
     where
         T: Clone,
@@ -31,7 +33,7 @@ impl<T: PartialEq> SceneRows<T> {
 
     /// Reject malformed frames before making any changes. The common case
     /// with stable membership needs no key map and touches only changed rows.
-    pub fn update(&mut self, ids: Vec<Entity>, rows: Vec<T>) -> Result<(), String> {
+    pub fn update(&mut self, ids: Vec<K>, rows: Vec<T>) -> Result<(), String> {
         if ids.len() != rows.len() {
             return Err("different entity and scene row counts".into());
         }
@@ -67,7 +69,7 @@ impl<T: PartialEq> SceneRows<T> {
             }
             self.rows.set_row(i, value);
         }
-        debug_assert_eq!(self.ids, ids);
+        debug_assert!(self.ids == ids);
         Ok(())
     }
 }
@@ -330,6 +332,22 @@ pub fn audible(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cell_rows_keep_only_the_overlapping_scenery() {
+        let mut state = super::SceneRows::default();
+        state
+            .update(vec![(1, 0), (2, 0), (2, 1)], vec![4, 5, 6])
+            .unwrap();
+        let model = state.model();
+        let keys = [model.row_key(1), model.row_key(2)];
+        state
+            .update(vec![(2, 0), (2, 1), (3, 0)], vec![5, 7, 1])
+            .unwrap();
+        assert_eq!([model.row_key(0), model.row_key(1)], keys);
+        assert_eq!(model.snapshot(), [5, 7, 1]);
+        assert!(state.update(vec![(1, 0), (1, 0)], vec![1, 2]).is_err());
+        assert_eq!(model.snapshot(), [5, 7, 1]);
+    }
     #[test]
     fn scene_rows_preserve_live_ids_across_births_moves_and_deaths() {
         let mut w = xrack_ecs::World::new();

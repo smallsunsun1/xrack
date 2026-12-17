@@ -1,6 +1,8 @@
 //! Opt-in, checked component editing for tools, scene documents and plugins.
+mod calls;
 use super::{Commands, Component, Entity, ListEdit, Reflect, Variant, World};
 use crate::value::document_key;
+pub use calls::{ArgumentList, CallResult, Callable, Parameter, Receiver, Scalar, ScalarType};
 use std::{any::TypeId, borrow::Cow, collections::BTreeMap, fmt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +181,7 @@ fn edit_value<T: Reflect>(value: &mut T, edits: &[FieldEdit<'_>]) -> Result<(), 
     Ok(())
 }
 type Inspect = fn(Option<&Fields>, &[FieldEdit<'_>]) -> Result<Inspection, EditError>;
-type Patch = fn(&mut World, Entity, &[FieldEdit<'_>]) -> Result<(), EditError>;
+type Patch = fn(&World, Entity, &[FieldEdit<'_>], &mut Commands) -> Result<(), EditError>;
 #[derive(Clone)]
 struct Entry {
     requires: Vec<String>,
@@ -227,7 +229,7 @@ impl Entry {
 }
 /// Explicit stable names, with per-component opt-in and no pointer offsets.
 #[derive(Default, Clone)]
-pub struct Registry(BTreeMap<String, Entry>);
+pub struct Registry(BTreeMap<String, Entry>, BTreeMap<String, Callable>);
 impl Registry {
     pub fn register<T: Component + Reflect + Default + Clone>(
         &mut self,
@@ -262,13 +264,13 @@ impl Registry {
                 },
                 properties: T::PROPERTIES,
                 read: |w, id, field| w.get::<T>(id)?.read_field(document_key::<T>(field)),
-                patch: |w, id, edits| {
+                patch: |w, id, edits, out| {
                     let mut item = w.get::<T>(id).ok_or(EditError::MissingComponent)?.clone();
                     if edits.is_empty() {
                         return Ok(());
                     }
                     edit_value(&mut item, edits)?;
-                    w.insert(id, item).map_err(|_| EditError::InvalidEntity)?;
+                    out.insert(id, item);
                     Ok(())
                 },
                 stage: |id, fields, out| {
@@ -456,14 +458,48 @@ impl Registry {
         component: &str,
         edits: &[FieldEdit<'_>],
     ) -> Result<(), EditError> {
+        let mut pending = Commands::default();
+        self.stage_patch(w, id, component, edits, &mut pending)?;
+        pending.apply(w);
+        Ok(())
+    }
+
+    fn stage_patch(
+        &self,
+        w: &World,
+        id: Entity,
+        component: &str,
+        edits: &[FieldEdit<'_>],
+        pending: &mut Commands,
+    ) -> Result<(), EditError> {
         if !w.contains(id) {
             return Err(EditError::InvalidEntity);
         }
-        (self
-            .0
-            .get(component)
-            .ok_or(EditError::UnknownComponent)?
-            .patch)(w, id, edits)
+        let entry = self.0.get(component).ok_or(EditError::UnknownComponent)?;
+        (entry.patch)(w, id, edits, pending)
+    }
+
+    /// Apply ordered edits to existing components, across entities, as one batch.
+    /// Each live value is cloned once so private and runtime-only state survives.
+    /// No component or change revision is published if any edit is invalid.
+    pub fn patch_batch<'a>(
+        &self,
+        w: &mut World,
+        edits: impl IntoIterator<Item = (Entity, &'a str, FieldEdit<'a>)>,
+    ) -> Result<(), EditError> {
+        let mut groups = BTreeMap::new();
+        for (id, component, edit) in edits {
+            groups
+                .entry((id, component))
+                .or_insert_with(Vec::new)
+                .push(edit);
+        }
+        let mut pending = Commands::default();
+        for ((id, component), edits) in groups {
+            self.stage_patch(w, id, component, &edits, &mut pending)?;
+        }
+        pending.apply(w);
+        Ok(())
     }
     pub fn remove(&self, w: &mut World, id: Entity, component: &str) -> Result<bool, EditError> {
         if !w.contains(id) {

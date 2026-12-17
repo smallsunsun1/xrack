@@ -88,6 +88,14 @@ impl RenderGraph {
         }
     }
 }
+/// A measured alternative limits scheduling freedom, never resources or dependencies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ForwardChoice {
+    Original,
+    Receiver,
+    #[default]
+    Joint,
+}
 impl View {
     pub fn compile(
         self,
@@ -95,6 +103,30 @@ impl View {
         backend: Backend,
         dump: bool,
     ) -> Result<(Plan, Timing), String> {
+        self.compile_choice(device, backend, dump, ForwardChoice::Joint)
+    }
+    pub fn compile_choice(
+        self,
+        device: Device,
+        backend: Backend,
+        dump: bool,
+        choice: ForwardChoice,
+    ) -> Result<(Plan, Timing), String> {
+        self.compile_geometry(device, backend, dump, choice, false)
+            .map(|(p, t, _)| (p, t))
+    }
+
+    /// A native index producer must finish before the forward pass. Its
+    /// three dispatches are contiguous and consume no shading resources.
+    /// An imported world can provide depth, so keep that dependency explicit.
+    pub fn compile_geometry(
+        self,
+        device: Device,
+        backend: Backend,
+        dump: bool,
+        choice: ForwardChoice,
+        geometry: bool,
+    ) -> Result<(Plan, Timing, bool), String> {
         if self.depth && !self.evaluate {
             return Err("a new AO depth must be evaluated".into());
         }
@@ -111,7 +143,7 @@ impl View {
         if self.evaluate {
             // An early dispatch can overlap the independent shadow raster.
             // Without known overlap keep the original branch order.
-            let cost = if device.supports_overlap() {
+            let cost = if device.supports_overlap() && choice == ForwardChoice::Joint {
                 self.samples.clamp(2, 32)
             } else {
                 1
@@ -130,13 +162,40 @@ impl View {
             .world
             .then(|| g.weighted("world.pre_color", &[], 0))
             .transpose()?;
-        let inputs = [shadow, ao, cluster, world]
+        let geometry_chain = if geometry {
+            // 1,024 blocks (32,768 triangles) is the large-mesh threshold.
+            // Only the joint variant may move independent selection ahead
+            // of the entire AO region (maximum branch cost 34).
+            let weight = if device.supports_overlap()
+                && choice == ForwardChoice::Joint
+                && !self.world
+                && (self.shadow || self.evaluate || self.soften)
+            {
+                35
+            } else {
+                0
+            };
+            let classify = g.weighted("geometry.classify", world.as_slice(), weight)?;
+            let prefix = g.weighted("geometry.prefix", &[classify], 0)?;
+            let emit = g.weighted("geometry.emit", &[prefix], 0)?;
+            Some((classify, prefix, emit))
+        } else {
+            None
+        };
+        let inputs = [shadow, ao, cluster, world, geometry_chain.map(|v| v.2)]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
         let opaque = g.add("view.forward", Op::Raster, &inputs)?;
         if let Some(id) = shadow {
-            g.nodes[id.index()].role = Role::Atlas(self.pcf, self.single_shadow);
+            g.nodes[id.index()].role = Role::Atlas(
+                if choice == ForwardChoice::Original {
+                    0
+                } else {
+                    self.pcf
+                },
+                self.single_shadow,
+            );
         }
         if let Some(id) = cluster {
             g.nodes[id.index()].role = Role::Clusters(self.lights);
@@ -159,6 +218,23 @@ impl View {
         if schedule.order.last() != Some(&output) || schedule.order.len() != g.count() {
             return Err("invalid frame plan".into());
         }
+        let geometry_first = if let Some((a, b, c)) = geometry_chain {
+            let begin = rank(a)?;
+            if rank(b)? != begin + 1
+                || rank(c)? != begin + 2
+                || rank(c)? >= rank(opaque)?
+                || world.is_some_and(|w| rank(w).is_ok_and(|v| v >= begin))
+            {
+                return Err("invalid native index schedule".into());
+            }
+            let first = begin == 0 && !self.world && (self.shadow || self.evaluate || self.soften);
+            if !first && rank(c)? + 1 != rank(opaque)? {
+                return Err("split auxiliary region".into());
+            }
+            first
+        } else {
+            false
+        };
         let ao_first = if let (Some(a), Some(s)) = (ao, shadow) {
             let before = rank(a)? < rank(s)?;
             if let Some(d) = depth
@@ -183,6 +259,7 @@ impl View {
                 tasks: g.count(),
             },
             t,
+            geometry_first,
         ))
     }
 }
@@ -320,6 +397,84 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn resident_index_schedule_obeys_world_depth() -> Result<(), String> {
+        let device = Device {
+            memory: Memory::Tile,
+            shared: 16384,
+            lanes: 256,
+            wave: 0,
+        };
+        for world in [false, true] {
+            let view = View {
+                world,
+                shadow: true,
+                depth: true,
+                evaluate: true,
+                soften: true,
+                resolve: true,
+                lights: 24,
+                pcf: 16,
+                single_shadow: true,
+                samples: 32,
+            };
+            let simple = View {
+                depth: false,
+                evaluate: false,
+                soften: false,
+                shadow: false,
+                ..view
+            };
+            let (simple_plan, _, early) = simple.compile_geometry(
+                device,
+                Backend::Rust,
+                false,
+                ForwardChoice::Joint,
+                true,
+            )?;
+            assert!(!early);
+            #[cfg(xrg_live)]
+            {
+                let (actual, _, early) = simple.compile_geometry(
+                    device,
+                    Backend::Mlir,
+                    false,
+                    ForwardChoice::Joint,
+                    true,
+                )?;
+                assert_eq!(actual, simple_plan);
+                assert!(!early);
+            }
+            assert_eq!(
+                simple_plan.tasks,
+                simple.compile(device, Backend::Rust, false)?.0.tasks + 3
+            );
+            for choice in [
+                ForwardChoice::Original,
+                ForwardChoice::Receiver,
+                ForwardChoice::Joint,
+            ] {
+                let (plan, _, early) =
+                    view.compile_geometry(device, Backend::Rust, false, choice, true)?;
+                assert_eq!(early, !world && choice == ForwardChoice::Joint);
+                assert_eq!(
+                    plan.tasks,
+                    view.compile_choice(device, Backend::Rust, false, choice)?
+                        .0
+                        .tasks
+                        + 3
+                );
+                #[cfg(xrg_live)]
+                {
+                    let (actual, _, order) =
+                        view.compile_geometry(device, Backend::Mlir, true, choice, true)?;
+                    assert_eq!((actual, order), (plan, early));
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn view_imports_and_weighted_branches_agree() {
         for memory in [

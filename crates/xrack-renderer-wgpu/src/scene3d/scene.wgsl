@@ -885,12 +885,28 @@ fn shadow_compare(coordinate: ShadowCoordinate, hard: bool) -> f32 {
     return compare_filtered(coordinate.uv, coordinate.reference, tile);
 }
 
+// Resolve each filter tap independently. Out-of-page taps see the
+// complete base map, never the neighboring physical tile.
+fn planar_page(c:ShadowCoordinate, uv:vec2f) -> ShadowCoordinate {
+    if c.layer < 0 {return c;}
+    let route=shadows.uv_scales[c.layer].zw;
+    if route.x>0. {
+        let cell=u32(route.y);
+        let local=uv*4.-vec2f(f32(cell%4u),f32(cell/4u));
+        if all(local>=vec2f(0.)) && all(local<vec2f(1.)) {
+            let layer=i32(route.x)-1;
+            let side=f32(shadows.tiles[layer].z);
+            return ShadowCoordinate((local*(side-2.)+1.)/side,c.reference,layer,c.clip_w);
+        }
+    }
+    return ShadowCoordinate(uv,c.reference,c.layer,c.clip_w);
+}
 fn sample_planar_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>, face: u32) -> f32 {
     let coordinate = shadow_coordinate(map, world, face, false, sampling.w);
     let filter_flags = u32(sampling.z);
     let taps = filter_flags & 127u;
     if coordinate.layer < 0 || taps <= 1u || sampling.y == 0.0 {
-        return shadow_compare(coordinate, taps == 0u);
+        return shadow_compare(planar_page(coordinate,coordinate.uv), taps == 0u);
     }
     let tile = shadows.tiles[coordinate.layer];
     var radius = vec2(sampling.y / f32(tile.z));
@@ -901,6 +917,15 @@ fn sample_planar_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>,
         radius = min(-sampling.y * uv_per_world, vec2(1.0));
     }
     var sum = 0.0;
+    if shadows.uv_scales[coordinate.layer].z>0. {
+        let rotation=shadow_noise_rotation(coordinate.uv,tile.z);
+        for(var i=0u; i<taps;i+=1u) {
+            var offset=shadow_offset(i,taps);
+            if (filter_flags & 128u)!=0u {offset=rotate_shadow_offset(offset,rotation);}
+            sum+=shadow_compare(planar_page(coordinate,coordinate.uv+radius*offset),false);
+        }
+        return sum/f32(taps);
+    }
     if (filter_flags & 128u) == 0u {
         for (var i = 0u; i < taps; i += 1u) {
             sum += compare_filtered(coordinate.uv + radius * shadow_offset(i, taps), coordinate.reference, tile);

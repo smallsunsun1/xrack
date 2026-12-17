@@ -2839,8 +2839,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         } else if row_children.is_none()
             && camera_projection.is_none()
             && self.row_layouts.is_some()
-            && self.space.is_none()
             && let Some(kind) = row_layout::LocalSubtree::for_node(node)
+            && (self.space.is_none()
+                || (matches!(kind, row_layout::LocalSubtree::SharedRow)
+                    && node.kind == ItemKind::Rectangle
+                    && self
+                        .space
+                        .as_ref()
+                        .is_some_and(|space| space.inverse.is_some())))
         {
             self.place_local_subtree(node, bounds, clip, parent_visible, parent_enabled, kind)
         } else {
@@ -3098,6 +3104,15 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         enabled: bool,
         kind: row_layout::LocalSubtree,
     ) -> LayoutNode {
+        // Only untransformed, non-clipping descendants enter this cache.
+        // A scaled HUD can reuse a local template, but its current parent
+        // transform must reach every descendant including hit-test targets.
+        fn inherit_space(layout: &mut LayoutNode, space: &Rc<TransformSpace>) {
+            layout.space = Some(space.clone());
+            for child in &mut layout.children {
+                inherit_space(child, space);
+            }
+        }
         let inputs = row_layout::RowInputs {
             size: Size::new(bounds.width, bounds.height),
             visible,
@@ -3109,13 +3124,17 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             .as_deref_mut()
             .and_then(|cache| cache.local_layout(&self.path, node, inputs, kind))
         {
-            return row_layout::clone_in_view_reusing(
+            let mut placed = row_layout::clone_in_view_reusing(
                 local,
                 bounds,
                 clip,
                 self.ancestor_shapes.as_ref(),
                 reuse,
             );
+            if let Some(space) = &self.space {
+                inherit_space(&mut placed, space);
+            }
+            return placed;
         }
         let Some(nodes) = self
             .row_layouts
@@ -3124,6 +3143,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         else {
             return self.place_node(node, bounds, clip, visible, enabled, None, None);
         };
+        let inherited = self.space.take();
         let mut local = self.place_without_ancestor_clip(
             node,
             Rect::new(0.0, 0.0, bounds.width, bounds.height),
@@ -3131,6 +3151,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             visible,
             enabled,
         );
+        self.space = inherited;
         if node.boolean("cache-rendering-hint", false) {
             row_layout::prepare_local_translation(&mut local);
         }
@@ -3138,6 +3159,9 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             cache.store_local_layout(&self.path, node, inputs, &local, nodes);
         }
         row_layout::place_in_view(&mut local, bounds, clip, self.ancestor_shapes.as_ref());
+        if let Some(space) = &self.space {
+            inherit_space(&mut local, space);
+        }
         local
     }
 

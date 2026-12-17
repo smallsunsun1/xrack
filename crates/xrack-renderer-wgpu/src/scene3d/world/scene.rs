@@ -104,10 +104,16 @@ impl Default for GpuScene {
     }
 }
 pub(super) struct Catalog {
+    pub stream: Option<GeometryStream>,
+    pub arena: Option<paging::arena::Member>,
     pub program: ParticleProgram,
     pub scene: GpuScene,
     pub palette: materials::Palette,
+    pub uniform_stream_material: bool,
     pub native_shadows: bool,
+    pub virtual_shadows: bool,
+    pub cluster_occlusion: ClusterOcclusion,
+    pub prediction: Float3,
     pub indexed: bool,
     pub light_grid: bool,
     pub cache_shadows: bool,
@@ -199,8 +205,14 @@ impl Catalog {
         Ok(Self {
             scene,
             palette: Default::default(),
+            uniform_stream_material: false,
+            stream: None,
+            arena: None,
             program: Default::default(),
             native_shadows: false,
+            virtual_shadows: false,
+            cluster_occlusion: ClusterOcclusion::Disabled,
+            prediction: [0.; 3],
             indexed: true,
             light_grid: true,
             rigid,

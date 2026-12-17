@@ -351,3 +351,18 @@ pub(super) fn binary_operator(operator: BinaryOperator) -> TokenStream {
         Or => quote!(||),
     }
 }
+
+// A previously valid signal named emit-foo keeps its accessor when foo is
+// also declared. AOT and live hosts choose the same disambiguated emitter.
+pub(super) fn signal_emitter(component: OperationRef<'_>, name: &str) -> Ident {
+    let mut candidate = format!("emit_{}", rust_name(name));
+    while component.children_of(OperationKind::Callback).any(|op| {
+        op.attribute("xr.signal") == Some("true")
+            && op
+                .attribute("name")
+                .is_some_and(|n| rust_name(n) == candidate)
+    }) {
+        candidate.push('_');
+    }
+    format_ident!("{candidate}")
+}

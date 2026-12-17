@@ -7236,3 +7236,71 @@ fn texture_only_source_has_its_own_size_without_consuming_layout_space() {
     );
     assert_eq!(placed.children[1].bounds.y, 0.0);
 }
+
+#[test]
+fn moving_shared_hud_rows_reuse_measurements_without_reusing_an_ancestor_transform() {
+    struct Stable(Rc<()>);
+    impl TextMeasurer for Stable {
+        fn measure(&mut self, text: &str, size: f32, width: f32) -> Size {
+            Text.measure(text, size, width)
+        }
+        fn typography_revision(&self) -> Option<Rc<()>> {
+            Some(self.0.clone())
+        }
+    }
+    let mut cache = RowLayoutCache::default();
+    let mut text = Stable(Rc::new(()));
+    let input = Interaction::default();
+    let viewport = Size::new(280., 180.);
+    let model = xrack_runtime::VecModel::from(vec![1i64, 2]);
+    let mut prior = None;
+    for (i, (x, angle, hp, slot)) in [
+        (8., 12., 22., 0),
+        (24., 24., 22., 0),
+        (28., 24., 14., 0),
+        (30., 14., 14., 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut root = node("Window", "root");
+        let mut group = node("Rectangle", "hud");
+        length(&mut group, "width", 160.);
+        length(&mut group, "height", 90.);
+        group.properties.insert(
+            "transform",
+            xrack_runtime::Transform2D::rotation(angle).into(),
+        );
+        group.properties.insert("clip", Value::Bool(true));
+        length(&mut group, "border-radius", 10.);
+        let mut bar = node("Rectangle", "bar");
+        length(&mut bar, "width", 44.);
+        length(&mut bar, "height", 12.);
+        length(&mut bar, "x", x);
+        bar.set_row_key(model.row_key(slot));
+        let mut inner = node("Rectangle", "hp");
+        length(&mut inner, "x", 1.);
+        length(&mut inner, "width", hp);
+        length(&mut inner, "height", 8.);
+        bar.children.push(inner);
+        group.children.push(bar.into_shared());
+        root.children.push(group);
+        let root = Rc::new(root);
+        let before = cache.stats().subtree_reuses;
+        let layout = layout_with_input_cached(&root, viewport, &mut text, &input, &mut cache);
+        let direct = layout_with_input(&root, viewport, &mut Text, &input);
+        assert_eq!(layout, direct, "frame {i}");
+        let nested = &layout.children[0].children[0].children[0];
+        assert_eq!(
+            nested.window_bounds(nested.bounds),
+            direct.children[0].children[0].children[0].window_bounds(nested.bounds)
+        );
+        if i == 1 {
+            assert!(cache.stats().subtree_reuses > before);
+        }
+        if let Some((last, snapshot)) = prior.take() {
+            assert_eq!(last, snapshot);
+        }
+        prior = Some((layout, direct));
+    }
+}

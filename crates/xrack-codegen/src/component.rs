@@ -76,6 +76,15 @@ impl<'a> Generator<'a> {
         self.visuals
             .declare(&component_key, &mut visual_declarations);
         let visuals = self.visuals.state_name(&component_key);
+        // The unoptimized Rc::new_cyclic constructor may retain multiple
+        // copies of its return value while recursively creating children.
+        // Keep large visual caches out of that aggregate, and leave small
+        // components and repeated rows free of extra allocations.
+        let visuals = if self.visuals.binding_types.len() >= 512 {
+            quote!(::std::boxed::Box<#visuals>)
+        } else {
+            quote!(#visuals)
+        };
         let fields = quote! {
             __binding_lifetime: ::xrack_runtime::ComponentLifetime,
             __scene: ::xrack_runtime::Property<::std::rc::Rc<::xrack_runtime::Node>>,

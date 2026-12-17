@@ -149,6 +149,9 @@ impl WorldMap {
         self.objects.iter_mut().find(|o| o.id == id)
     }
     pub fn remove(&mut self, id: u32) -> bool {
+        if let Some(film) = &mut self.scene.cinematic {
+            film.actors.remove(&id);
+        }
         self.scene.detach(id);
         self.scene.unlink(id);
         self.labels.remove(&id);

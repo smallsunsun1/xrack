@@ -23,6 +23,7 @@ use xrack::{
     renderer::gpu_world::Frame,
     scene3d::{Point3D, Transform3D, Vector3D},
 };
+pub mod buildings;
 pub mod grid;
 mod motion;
 pub mod route;

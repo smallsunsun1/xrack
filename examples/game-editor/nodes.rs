@@ -106,7 +106,20 @@ pub(super) fn validate(map: &WorldMap, id: u32, component: &str) -> io::Result<(
     }
 }
 pub(super) fn locked(name: &str, path: &str) -> bool {
-    name == "Script"
+    if name == "Retarget" {
+        return true;
+    }
+    if name == "BlendSpace" && path.starts_with("points") {
+        return true;
+    }
+    if name == "ControlRig" {
+        return !(path.ends_with(".weight")
+            || path.ends_with(".degrees")
+            || path.ends_with(".offset_cm")
+            || path == "live"
+            || path.contains(".target["));
+    }
+    matches!(name, super::logic::NAME | super::workbench::motion::NAME)
         || matches!(name, "MotionGraph" | "DecisionGraph" | "MaterialGraph")
             && (path == "graph.entry"
                 || path.ends_with(".id")
@@ -152,6 +165,7 @@ pub(super) fn draw(
     mode: u8,
     selection: &mut Selection,
     session: Option<&play::Session>,
+    cursor: Option<u64>,
 ) {
     let (g, attached) = graph(map, id, mode);
     if selection.object != Some(id)
@@ -167,6 +181,13 @@ pub(super) fn draw(
     selection.wire = selection
         .wire
         .filter(|&i| g.wires.get(i).is_some_and(|w| w.from == selection.node));
+    let transition = if mode == 6 {
+        session
+            .and_then(|s| s.transition(id, cursor))
+            .map(|t| t.event)
+    } else {
+        None
+    };
     let current = session.and_then(|s| {
         let e = s.entity(id)?;
         if mode == 6 {
@@ -302,7 +323,9 @@ pub(super) fn draw(
     let mut paths = Vec::new();
     let mut rank = 0;
     for (i, w) in g.wires.iter().enumerate() {
-        if mode == 6 && w.from != selection.node {
+        let traversed = transition
+            .is_some_and(|e| e.from == w.from && e.to == w.to && e.guard == Some(w.guard));
+        if mode == 6 && w.from != selection.node && !traversed {
             continue;
         }
         let (Some(a), Some(b)) = (g.node(w.from), g.node(w.to)) else {
@@ -340,7 +363,11 @@ pub(super) fn draw(
                 ty + 5
             ),
             chosen: selection.wire == Some(i),
-            lit: w.from == selection.node,
+            lit: if mode == 6 && session.is_some() {
+                traversed
+            } else {
+                w.from == selection.node
+            },
             label: if w.from == selection.node {
                 rank.to_string()
             } else {

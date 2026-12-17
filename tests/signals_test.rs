@@ -419,3 +419,101 @@ fn composed_and_inherited_signals_keep_their_lexical_owners() {
         assert_eq!(*events.borrow(), [Value::Int(2)]);
     }
 }
+
+#[test]
+fn host_emission_runs_root_handlers_before_listeners_and_checks_arguments() {
+    macro_rules! check {
+        ($app:expr) => {{
+            let mut app = $app;
+            let calls = Rc::new(RefCell::new(vec![]));
+            let record = calls.clone();
+            let connection = app
+                .scored()
+                .connect(move |(name, value)| record.borrow_mut().push((name.clone(), *value)));
+            app.emit_scored("host".into(), 3);
+            connection.disconnect();
+            app.emit_scored("again".into(), 4);
+            assert_eq!(app.get_log(), "D3E3D4E4");
+            assert_eq!(*calls.borrow(), [("host".to_string(), 3)]);
+        }};
+    }
+    check!(signals_ui::Arena::new());
+    check!(signals_live::Arena::try_new().unwrap());
+    for optimize in [false, true] {
+        let root = program(SOURCE, optimize).create("Arena").unwrap();
+        assert!(root.emit_signal("attack", &[Value::Int(2)]).is_err());
+        assert!(root.emit_signal("vitals.retired", &[]).is_err());
+        assert!(root.emit_signal("scored", &[]).is_err());
+        assert!(
+            root.emit_signal("scored", &[Value::Int(1), Value::Int(2)])
+                .is_err()
+        );
+        assert_eq!(root.get("log").unwrap(), Value::String(String::new()));
+        let seen = Rc::new(RefCell::new(vec![]));
+        let log = seen.clone();
+        let weak = root.as_weak();
+        let guard = root
+            .connect("scored", move |_| {
+                log.borrow_mut()
+                    .push(weak.upgrade().unwrap().get("log").unwrap())
+            })
+            .unwrap();
+        root.emit_signal("scored", &[Value::String("host".into()), Value::Int(3)])
+            .unwrap();
+        drop(guard);
+        assert_eq!(*seen.borrow(), [Value::String("D3E3".into())]);
+    }
+}
+
+#[test]
+fn emit_after_reload_targets_new_root_and_preserves_the_listener() {
+    let host = ReloadableInstance::new(program(SOURCE, true).create("Arena").unwrap());
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let record = calls.clone();
+    let connection = host
+        .connect("scored", move |args| {
+            record.borrow_mut().push(args.to_vec())
+        })
+        .unwrap();
+    let args = [Value::String("host".into()), Value::Int(8)];
+    host.emit_signal("scored", &args).unwrap();
+    assert_eq!(
+        host.current().get("log").unwrap(),
+        Value::String("D8E8".into())
+    );
+    let replacement = program(
+        &SOURCE.replace("+= \"D\" + value", "+= \"X\" + value"),
+        true,
+    );
+    host.reload(&replacement).unwrap();
+    host.emit_signal("scored", &args).unwrap();
+    assert!(
+        matches!(host.current().get("log").unwrap(),Value::String(log) if log.ends_with("X8E8"))
+    );
+    assert_eq!(calls.borrow().len(), 2);
+    connection.disconnect();
+    host.emit_signal("scored", &args).unwrap();
+    assert_eq!(calls.borrow().len(), 2);
+}
+
+#[test]
+fn typed_host_send_preserves_existing_accessors_even_with_prefix_collisions() {
+    macro_rules! check {
+        ($ui:expr) => {{
+            let mut ui = $ui;
+            let called = Rc::new(std::cell::Cell::new(0));
+            let counter = called.clone();
+            let _one = ui.ping().connect(move |()| counter.set(counter.get() + 1));
+            let counter = called.clone();
+            let _two = ui
+                .emit_ping()
+                .connect(move |()| counter.set(counter.get() + 2));
+            ui.emit_ping_();
+            assert_eq!(called.get(), 1);
+            ui.emit_emit_ping();
+            assert_eq!(called.get(), 3);
+        }};
+    }
+    check!(signals_ui::EmitterNames::new());
+    check!(signals_live::EmitterNames::try_new().unwrap());
+}

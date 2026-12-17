@@ -1,5 +1,6 @@
 //! Editor orbit rig. Rendering, HUD anchors, picking and
 //! world-space drags share the same basis in logical viewport pixels.
+pub mod cinematic;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitRig {
     center: [f64; 3],

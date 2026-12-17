@@ -1,6 +1,5 @@
 //! Checked dataflow for reflected component fields and fixed-tick abilities.
 //! Graph edges refer to an earlier node. Only the final write mutates the ECS.
-pub mod flow;
 use crate::combat::{self, CombatEvent, Rejected, Skill};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

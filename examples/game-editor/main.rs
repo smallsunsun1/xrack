@@ -82,6 +82,12 @@ struct Options {
     /// Run a packaged scene for this many ticks without opening a window.
     #[arg(long, conflicts_with_all = ["play", "map", "assets", "export"])]
     check: Option<u32>,
+    /// Re-import an existing mesh under its current key, even if the old source is missing.
+    #[arg(long,requires_all=["project","replacement"],conflicts_with_all=["play","check","export","serve_project","cook","install","join","create"])]
+    repair_model: Option<String>,
+    /// New source for --repair-model. Dependencies are copied into a fresh folder.
+    #[arg(long, requires = "repair_model")]
+    replacement: Option<PathBuf>,
     /// A Tiled point map. A new file is created only on Save.
     #[arg(long)]
     map: Option<PathBuf>,
@@ -91,6 +97,13 @@ struct Options {
 }
 fn main() -> Result<(), String> {
     let options = Options::parse();
+    if let (Some(root), Some(key), Some(file)) = (
+        &options.project,
+        &options.repair_model,
+        &options.replacement,
+    ) {
+        return studio::repair_model(root, key, file).map_err(|e| e.to_string());
+    }
     if options.tls_dir.is_some()
         && options
             .serve_map

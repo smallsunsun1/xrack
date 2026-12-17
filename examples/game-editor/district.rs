@@ -123,7 +123,7 @@ pub(super) enum Region {
 }
 impl super::Editor {
     pub(super) fn region(&self) -> Region {
-        if self.session.is_some() {
+        if self.session.is_some() || self.bench.solo.is_some() {
             return Region::All;
         }
         if self.work.isolate

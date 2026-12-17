@@ -23,6 +23,9 @@ pub enum Surface {
 pub enum Brush<'a> {
     Restore(&'a Terrain),
     Raise(i16),
+    Ramp,
+    Terrace(u16),
+    Noise { amplitude: u16, seed: u32 },
     Flatten(i16),
     Smooth,
     Paint(Surface),
@@ -227,15 +230,84 @@ impl Terrain {
         brush: Brush<'_>,
         mirror: bool,
     ) -> io::Result<()> {
-        if !a.into_iter().chain(b).all(f64::is_finite) || !radius.is_finite() || radius <= 0. {
+        self.stroke_path(&[a, b], radius, brush, mirror, 0.)
+    }
+
+    /// Sample the union of the brush discs once. Hardness is the radius of
+    /// the full-strength core, expressed as a fraction of the total radius.
+    pub fn stroke_path(
+        &mut self,
+        path: &[Point],
+        radius: f64,
+        brush: Brush<'_>,
+        mirror: bool,
+        hardness: f64,
+    ) -> io::Result<()> {
+        if !(2..=256).contains(&path.len())
+            || !path
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite() && v.abs() <= 1e10)
+            || !radius.is_finite()
+            || radius <= 0.
+            || !(0.0..=1.).contains(&hardness)
+            || matches!(brush, Brush::Terrace(0))
+        {
             return Err(invalid("invalid terrain stroke"));
         }
-        let falloff = |p: Point| {
-            let mut d = distance(p, a, b);
-            if mirror {
-                d = d.min(distance([-p[0], -p[1]], a, b));
+        let mut total = 0.;
+        let segments = path
+            .windows(2)
+            .map(|s| {
+                let [x, z] = s[0];
+                let (dx, dz) = (s[1][0] - x, s[1][1] - z);
+                let len = dx.hypot(dz);
+                let start = total;
+                total += len;
+                (
+                    x,
+                    z,
+                    dx,
+                    dz,
+                    start,
+                    len,
+                    1. / (dx * dx + dz * dz).max(f64::MIN_POSITIVE),
+                )
+            })
+            .collect::<Vec<_>>();
+        let (start_height, end_height) = if matches!(brush, Brush::Ramp) {
+            if total <= 1e-8 {
+                return Err(invalid("坡道需要不同的起点和终点"));
             }
-            (1. - d / radius).clamp(0., 1.)
+            (
+                self.elevation(path[0]) * 100.,
+                self.elevation(path[path.len() - 1]) * 100.,
+            )
+        } else {
+            (0., 0.)
+        };
+        let nearest = |p: Point| {
+            let mut best = radius * radius;
+            let mut along = 0.;
+            for sign in [1., -1.].into_iter().take(if mirror { 2 } else { 1 }) {
+                for &(x, z, dx, dz, start, len, inv) in &segments {
+                    let (a, b) = (sign * p[0] - x, sign * p[1] - z);
+                    let t = ((a * dx + b * dz) * inv).clamp(0., 1.);
+                    let d = (a - t * dx).powi(2) + (b - t * dz).powi(2);
+                    if d < best {
+                        best = d;
+                        along = start + len * t;
+                    }
+                }
+            }
+            let weight = if best >= radius * radius {
+                0.
+            } else if hardness >= 1. {
+                1.
+            } else {
+                ((1. - best.sqrt() / radius) / (1. - hardness)).clamp(0., 1.)
+            };
+            (weight, along)
         };
         let [w, h] = self.size();
         if let Brush::Restore(base) = brush {
@@ -244,7 +316,7 @@ impl Terrain {
             }
             for z in 0..h {
                 for x in 0..w {
-                    if falloff(self.world(x as f64 + 0.5, z as f64 + 0.5)) > 0. {
+                    if nearest(self.world(x as f64 + 0.5, z as f64 + 0.5)).0 > 0. {
                         self.0.surfaces[z * w + x] = base.0.surfaces[z * w + x];
                     }
                 }
@@ -253,7 +325,7 @@ impl Terrain {
         if let Brush::Paint(surface) = brush {
             for z in 0..h {
                 for x in 0..w {
-                    if falloff(self.world(x as f64 + 0.5, z as f64 + 0.5)) > 0. {
+                    if nearest(self.world(x as f64 + 0.5, z as f64 + 0.5)).0 > 0. {
                         self.0.surfaces[z * w + x] = surface;
                     }
                 }
@@ -263,7 +335,7 @@ impl Terrain {
         let source = self.0.heights.clone();
         for z in 0..=h {
             for x in 0..=w {
-                let t = falloff(self.world(x as f64, z as f64));
+                let (t, along) = nearest(self.world(x as f64, z as f64));
                 if t <= 0. {
                     continue;
                 }
@@ -274,6 +346,19 @@ impl Terrain {
                     Brush::Restore(base) => f64::from(base.heights()[i]),
                     Brush::Raise(delta) => old + f64::from(delta),
                     Brush::Flatten(level) => f64::from(level),
+                    Brush::Ramp => start_height + (end_height - start_height) * along / total,
+                    Brush::Terrace(step) => (old / f64::from(step)).round() * f64::from(step),
+                    Brush::Noise { amplitude, seed } => {
+                        let index = if mirror {
+                            i.min(source.len() - 1 - i)
+                        } else {
+                            i
+                        };
+                        let mut v = (index as u32 ^ seed).wrapping_mul(0x9e3779b9);
+                        v = (v ^ (v >> 16)).wrapping_mul(0x7feb352d);
+                        old + f64::from(amplitude)
+                            * (f64::from(v ^ (v >> 15)) / f64::from(u32::MAX) * 2. - 1.)
+                    }
                     Brush::Smooth => {
                         let mut total = 0i32;
                         let mut count = 0;
@@ -549,5 +634,38 @@ fn segment_intersects_nearest_terrain_triangle_and_respects_edges() -> io::Resul
         .intersect_segment([0.25, 3., 0.25], [0.25, -1., 0.25])
         .unwrap();
     assert!((hit[1] - 1.).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn polyline_visits_overlap_once_and_follows_bends_and_ramps() -> io::Result<()> {
+    let mut t = Terrain::sample([12, 12], 100, |_| 0, |_| Surface::Grass)?;
+    let p = [[-4., -4.], [-4., 4.], [4., 4.]];
+    t.stroke_path(&p, 1.25, Brush::Raise(100), false, 1.)?;
+    assert_eq!(t.elevation(p[1]), 1.);
+    assert_eq!(t.elevation([0., 0.]), 0.);
+    t.stroke_path(&[p[0], p[0]], 0.5, Brush::Raise(100), false, 0.)?;
+    t.stroke_path(&p, 1., Brush::Ramp, false, 0.)?;
+    assert_eq!(t.elevation(p[1]), 1.5);
+    t.stroke_path(&p, 1., Brush::Terrace(100), false, 0.)?;
+    assert_eq!(t.elevation(p[1]), 2.);
+    let before = t.clone();
+    assert!(
+        t.stroke_path(&p, 1., Brush::Raise(1), false, f64::NAN)
+            .is_err()
+    );
+    assert_eq!(t, before);
+    let mut noise = Terrain::sample([12, 12], 100, |_| 0, |_| Surface::Grass)?;
+    noise.stroke_path(
+        &p,
+        2.,
+        Brush::Noise {
+            amplitude: 75,
+            seed: 37,
+        },
+        true,
+        0.2,
+    )?;
+    assert!(noise.symmetric());
     Ok(())
 }

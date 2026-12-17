@@ -98,7 +98,7 @@ impl ModelBlendBuffers {
             self.source_uploads += 1;
             (
                 Arc::downgrade(streams),
-                mesh_buffer(device, mesh, true, None),
+                mesh_buffer(device, mesh, true, None, false),
             )
         });
         let output = if let Some(entry) = self

@@ -18,28 +18,16 @@ fn clip(id:u32,i:u32)->vec4f{
     return clip(id,vi);
 }
 
-fn depth_bounds(lo:vec2f,hi:vec2f)->vec2f{
-    let size=frame.screen.xy;
-    let min_pixel=vec2f(lo.x,-hi.y)*0.5+0.5;
-    let max_pixel=vec2f(hi.x,-lo.y)*0.5+0.5;
-    var a=vec2u(clamp(floor(min_pixel*vec2f(size))-1.,vec2f(0.),vec2f(size-1u)));
-    var b=vec2u(clamp(ceil(max_pixel*vec2f(size))+1.,vec2f(0.),vec2f(size-1u)));
-    var width=size;
-    var offset=0u;
-    loop {
-        a/=2u;b/=2u;
-        width=(width+1u)/2u;
-        if all(b-a<=vec2u(1u)){break;}
-        offset+=width.x*width.y;
-    }
-    let top=offset+width.x*a.y;
-    let bottom=offset+width.x*b.y;
-    let tl=pyramid[top+a.x];
-    let tr=pyramid[top+b.x];
-    let bl=pyramid[bottom+a.x];
-    let br=pyramid[bottom+b.x];
-    return vec2f(min(min(tl.x,tr.x),min(bl.x,br.x)),max(max(tl.y,tr.y),max(bl.y,br.y)));
+// Depth and color must use the identical resident cut. A coarse proxy
+// can bridge a door that the resident child geometry leaves open.
+@group(0) @binding(12) var<storage,read> depth_pieces:array<vec4u>;
+@group(0) @binding(13) var<storage,read> depth_order:array<u32>;
+@vertex fn cut_depth(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->@builtin(position) vec4f{
+    let piece=depth_pieces[depth_order[ii]];
+    return clip(piece.x,piece.y+min(vi,piece.z-1u));
 }
+
+fn depth_extent()->vec2u{return frame.screen.xy;}
 
 // 0 = refine individual triangles, 1 = wholly visible, 2 = wholly hidden.
 // For a point p + delta the deviation of the projected coordinate from
@@ -98,7 +86,7 @@ fn select_meshlets(@builtin(global_invocation_id) gid:vec3u){
         }else{
             for(var j=0u;j<num;j++){
                 let start=j*192u;
-                clusters[index+j]=vec4u(id,geo.first+start,min(geo.count-start,192u),0u);
+                clusters[index+j]=vec4u(id,geo.first+start,min(geo.count-start,192u),level);
             }
             atomicAdd(&args[7],geo.count/3u);
         }
@@ -145,18 +133,42 @@ fn test_meshlets(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_in
         atomicAdd(&args[6],1u);
         return;
     }
-    clusters[index]=vec4u(id,job.z+start,count,0u);
+    clusters[index]=vec4u(id,job.z+start,count,u32(mesh[job.z].uv.z));
     atomicAdd(&args[7],count/3u);
 }
 
-// Stable compaction preserves the ranges' monotonically increasing vertex
-// addresses. A pair of searches per LOD avoids atomic increments per cluster.
-fn first_cluster(vertex:u32,total:u32)->u32 {
+// One invocation per packed piece. The order array is immutable until
+// the subsequent compaction dispatch. No delayed readback gates drawing.
+@compute @workgroup_size(64)
+fn occlude_cut(@builtin(global_invocation_id) gid:vec3u){
+    if gid.x>=atomicLoad(&args[1]){return;}
+    let index=order[gid.x];
+    let piece=clusters[index];
+    var lo=vec3f(1.e30);
+    var hi=vec3f(-1.e30);
+    for(var i=0u;i<piece.z;i++){
+        let p=clip(piece.x,piece.y+i);
+        if p.w<=1.e-6{return;}
+        let ndc=p.xyz/p.w;
+        let q=vec3f(ndc.xy,select(ndc.z,1.-ndc.z,frame.screen.z!=0u));
+        lo=min(lo,q);
+        hi=max(hi,q);
+    }
+    if lo.z>0. && lo.z<=1. && lo.z>depth_bounds(lo.xy,hi.xy).y+0.00002{
+        clusters[index]=vec4u(0u);
+        atomicAdd(&args[6],1u);
+        atomicSub(&args[7],piece.z/3u);
+    }
+}
+
+// Order follows logical LOD bins, not the physical addresses of the pages.
+// Relocation can reverse the address order of two visible levels.
+fn first_cluster(level:u32,total:u32)->u32 {
     var lo=0u;
     var hi=total;
     while lo<hi {
         let mid=(lo+hi)/2u;
-        if clusters[order[mid]].y<vertex {lo=mid+1u;} else {hi=mid;}
+        if clusters[order[mid]].w<level {lo=mid+1u;} else {hi=mid;}
     }
     return lo;
 }
@@ -198,11 +210,11 @@ fn pack_meshlets(@builtin(local_invocation_index) lane:u32){
     if lane<frame.scene.y{
         let total=atomicLoad(&args[1]);
         let range=ranges[lane];
-        let left=first_cluster(range.first,total);
-        let right=first_cluster(range.first+range.count,total);
+        let left=first_cluster(lane,total);
+        let right=first_cluster(lane+1u,total);
         order[frame.scene.x*frame.work.x+lane]=left;
         let base=12u+lane*4u;
-        let vertices=min(range.count,192u);
+        let vertices=select(min(range.count,192u),atomicLoad(&args[0]),(frame.work.w&64u)!=0u);
         atomicStore(&args[base],vertices);
         atomicStore(&args[base+1u],right-left);
         atomicStore(&args[base+2u],lane*192u);

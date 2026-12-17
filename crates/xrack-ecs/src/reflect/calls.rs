@@ -1,0 +1,362 @@
+//! Explicit, typed host interfaces. There is no method discovery by address,
+//! mutable world capture or dynamic library loading.
+use super::*;
+use std::{any::Any, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarType {
+    Int,
+    Float,
+    Bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scalar {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parameter {
+    pub name: String,
+    pub ty: ScalarType,
+}
+pub trait ArgumentList: Sized {
+    const TYPES: &'static [ScalarType];
+    fn decode(args: &[Scalar]) -> Result<Self, EditError>;
+    fn encode(self) -> Vec<Scalar>;
+}
+pub trait CallResult: Sized {
+    const TYPE: Option<ScalarType>;
+    fn encode(self) -> Result<Option<Scalar>, EditError>;
+}
+impl CallResult for () {
+    const TYPE: Option<ScalarType> = None;
+    fn encode(self) -> Result<Option<Scalar>, EditError> {
+        Ok(None)
+    }
+}
+trait Atom: Sized + Copy {
+    const KIND: ScalarType;
+    fn scalar(self) -> Scalar;
+    fn get(value: Scalar) -> Result<Self, EditError>;
+}
+macro_rules! atom {
+    ($rust:ty,$variant:ident) => {
+        impl Atom for $rust {
+            const KIND: ScalarType = ScalarType::$variant;
+            fn scalar(self) -> Scalar {
+                Scalar::$variant(self)
+            }
+            fn get(value: Scalar) -> Result<Self, EditError> {
+                match value {
+                    Scalar::$variant(v) if value.valid() => Ok(v),
+                    _ => Err(EditError::InvalidValue),
+                }
+            }
+        }
+        impl CallResult for $rust {
+            const TYPE: Option<ScalarType> = Some(<Self as Atom>::KIND);
+            fn encode(self) -> Result<Option<Scalar>, EditError> {
+                let v = self.scalar();
+                if v.valid() {
+                    Ok(Some(v))
+                } else {
+                    Err(EditError::InvalidValue)
+                }
+            }
+        }
+    };
+}
+atom!(i64, Int);
+atom!(f64, Float);
+atom!(bool, Bool);
+impl Scalar {
+    fn valid(self) -> bool {
+        !matches!(self,Self::Float(v) if !v.is_finite())
+    }
+}
+impl ArgumentList for () {
+    const TYPES: &'static [ScalarType] = &[];
+    fn decode(args: &[Scalar]) -> Result<Self, EditError> {
+        if args.is_empty() {
+            Ok(())
+        } else {
+            Err(EditError::InvalidValue)
+        }
+    }
+    fn encode(self) -> Vec<Scalar> {
+        vec![]
+    }
+}
+impl<A: Atom> ArgumentList for (A,) {
+    const TYPES: &'static [ScalarType] = &[A::KIND];
+    fn decode(args: &[Scalar]) -> Result<Self, EditError> {
+        let [one] = args else {
+            return Err(EditError::InvalidValue);
+        };
+        Ok((A::get(*one)?,))
+    }
+    fn encode(self) -> Vec<Scalar> {
+        vec![self.0.scalar()]
+    }
+}
+impl<A: Atom, B: Atom> ArgumentList for (A, B) {
+    const TYPES: &'static [ScalarType] = &[A::KIND, B::KIND];
+    fn decode(args: &[Scalar]) -> Result<Self, EditError> {
+        let [one, two] = args else {
+            return Err(EditError::InvalidValue);
+        };
+        Ok((A::get(*one)?, B::get(*two)?))
+    }
+    fn encode(self) -> Vec<Scalar> {
+        vec![self.0.scalar(), self.1.scalar()]
+    }
+}
+
+trait Draft: Send {
+    fn value(&self) -> &dyn Any;
+    fn read(&self, path: &str) -> Option<String>;
+    fn set(&mut self, path: &str, text: &str) -> Result<(), EditError>;
+    fn stage(self: Box<Self>, origin: u64, id: Entity, pending: &mut Commands);
+}
+struct CopyOf<T>(T);
+impl<T: Component + Reflect + Clone> Draft for CopyOf<T> {
+    fn value(&self) -> &dyn Any {
+        &self.0
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.read_field(document_key::<T>(path))
+    }
+    fn set(&mut self, path: &str, text: &str) -> Result<(), EditError> {
+        let mut next = self.0.clone();
+        next.write_field(document_key::<T>(path), text)?;
+        self.0 = next;
+        Ok(())
+    }
+    fn stage(self: Box<Self>, origin: u64, id: Entity, pending: &mut Commands) {
+        pending.defer(move |world| {
+            if world.id == origin && world.has::<T>(id) {
+                let _ = world.insert(id, self.0);
+            }
+        });
+    }
+}
+
+/// An isolated component value. Only a successful live invocation can publish
+/// it. A receiver created from document fields is always preview-only.
+pub struct Receiver {
+    owner: String,
+    entity: Option<(u64, Entity)>,
+    draft: Box<dyn Draft>,
+    dirty: bool,
+}
+impl Receiver {
+    pub fn read(&self, path: &str) -> Option<String> {
+        self.draft.read(path)
+    }
+    pub fn write(&mut self, path: &str, value: &str) -> Result<(), EditError> {
+        self.draft.set(path, value)?;
+        self.dirty = true;
+        Ok(())
+    }
+    pub fn stage(self, out: &mut Commands) {
+        if self.dirty
+            && let Some((origin, id)) = self.entity
+        {
+            self.draft.stage(origin, id, out);
+        }
+    }
+}
+type Invoke = dyn Fn(&dyn Any, &[Scalar]) -> Result<(Box<dyn Draft>, Option<Scalar>), EditError>
+    + Send
+    + Sync;
+type Route = dyn Fn(&World, &mut dyn FnMut(Entity, Vec<Scalar>)) + Send + Sync;
+type Make = fn(&World, Entity) -> Option<Box<dyn Draft>>;
+type Preview = fn(&Fields) -> Result<Box<dyn Draft>, EditError>;
+#[derive(Clone)]
+enum Action {
+    Method {
+        live: Make,
+        preview: Preview,
+        invoke: Arc<Invoke>,
+    },
+    Event(Arc<Route>),
+}
+/// Names are unique in a registry. Parameter names are author-facing metadata.
+#[derive(Clone)]
+pub struct Callable {
+    owner: String,
+    name: String,
+    params: Vec<Parameter>,
+    result: Option<ScalarType>,
+    action: Action,
+}
+impl Callable {
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn parameters(&self) -> &[Parameter] {
+        &self.params
+    }
+    pub fn result(&self) -> Option<ScalarType> {
+        self.result
+    }
+    pub fn is_event(&self) -> bool {
+        matches!(self.action, Action::Event(_))
+    }
+    pub fn receiver(&self, world: &World, id: Entity) -> Result<Receiver, EditError> {
+        let Action::Method { live, .. } = &self.action else {
+            return Err(EditError::InvalidValue);
+        };
+        let draft = live(world, id).ok_or(EditError::MissingComponent)?;
+        Ok(Receiver {
+            owner: self.owner.clone(),
+            entity: Some((world.id, id)),
+            draft,
+            dirty: false,
+        })
+    }
+    pub fn preview(&self, registry: &Registry, fields: &Fields) -> Result<Receiver, EditError> {
+        let Action::Method { preview, .. } = &self.action else {
+            return Err(EditError::InvalidValue);
+        };
+        let entry = registry
+            .0
+            .get(&self.owner)
+            .ok_or(EditError::UnknownComponent)?;
+        let draft = preview(entry.prepare(fields)?.as_ref())?;
+        Ok(Receiver {
+            owner: self.owner.clone(),
+            entity: None,
+            draft,
+            dirty: false,
+        })
+    }
+    pub fn invoke(
+        &self,
+        receiver: &mut Receiver,
+        args: &[Scalar],
+    ) -> Result<Option<Scalar>, EditError> {
+        if receiver.owner != self.owner {
+            return Err(EditError::UnknownComponent);
+        }
+        let Action::Method { invoke, .. } = &self.action else {
+            return Err(EditError::InvalidValue);
+        };
+        let (next, result) = invoke(receiver.draft.value(), args)?;
+        receiver.draft = next;
+        receiver.dirty = true;
+        Ok(result)
+    }
+    /// Non-consuming view of the current fixed step, in producer order.
+    pub fn events(&self, world: &World, mut visit: impl FnMut(Entity, Vec<Scalar>)) {
+        if let Action::Event(route) = &self.action {
+            route(world, &mut visit);
+        }
+    }
+}
+impl Registry {
+    pub fn callables(&self) -> impl Iterator<Item = &Callable> {
+        self.1.values()
+    }
+    pub fn callable(&self, name: &str) -> Option<&Callable> {
+        self.1.get(name)
+    }
+    fn expose<T: Component, A: ArgumentList>(
+        &mut self,
+        owner: &str,
+        name: &str,
+        params: &[&str],
+        result: Option<ScalarType>,
+        action: Action,
+    ) -> Result<(), EditError> {
+        if self.0.get(owner).is_none_or(|e| e.ty != TypeId::of::<T>()) {
+            return Err(EditError::UnknownComponent);
+        }
+        if self.1.contains_key(name)
+            || name.trim().is_empty()
+            || params.len() != A::TYPES.len()
+            || params
+                .iter()
+                .enumerate()
+                .any(|(i, n)| n.trim().is_empty() || params[..i].contains(n))
+        {
+            return Err(EditError::InvalidValue);
+        }
+        let params = params
+            .iter()
+            .zip(A::TYPES)
+            .map(|(name, &ty)| Parameter {
+                name: (*name).into(),
+                ty,
+            })
+            .collect();
+        self.1.insert(
+            name.into(),
+            Callable {
+                owner: owner.into(),
+                name: name.into(),
+                params,
+                result,
+                action,
+            },
+        );
+        Ok(())
+    }
+    /// Methods operate on a detached copy. They must only modify that value
+    /// and avoid external side effects, including in preview.
+    pub fn register_method<T, A: ArgumentList, R: CallResult>(
+        &mut self,
+        owner: &str,
+        name: &str,
+        params: &[&str],
+        method: impl Fn(&mut T, A) -> Result<R, EditError> + Send + Sync + 'static,
+    ) -> Result<(), EditError>
+    where
+        T: Component + Reflect + Clone + Default,
+    {
+        let invoke = move |value: &dyn Any, args: &[Scalar]| {
+            let mut item = value
+                .downcast_ref::<T>()
+                .ok_or(EditError::UnknownComponent)?
+                .clone();
+            let result = method(&mut item, A::decode(args)?)?.encode()?;
+            // Native setters may have skipped the schema's range checks.
+            T::from_fields(&Inspection::collect(&item).stored)?;
+            Ok((Box::new(CopyOf(item)) as Box<dyn Draft>, result))
+        };
+        self.expose::<T, A>(
+            owner,
+            name,
+            params,
+            R::TYPE,
+            Action::Method {
+                live: |w, id| Some(Box::new(CopyOf(w.get::<T>(id)?.clone()))),
+                preview: |fields| Ok(Box::new(CopyOf(T::from_fields(fields)?))),
+                invoke: Arc::new(invoke),
+            },
+        )
+    }
+    /// Project typed ECS events to a component on one exact entity generation.
+    pub fn register_event<T: Component, E: 'static, A: ArgumentList>(
+        &mut self,
+        owner: &str,
+        name: &str,
+        params: &[&str],
+        project: impl Fn(&E) -> Option<(Entity, A)> + Send + Sync + 'static,
+    ) -> Result<(), EditError> {
+        let route = move |world: &World, visit: &mut dyn FnMut(Entity, Vec<Scalar>)| {
+            for event in world.current_events::<E>() {
+                if let Some((id, args)) = project(event)
+                    && world.has::<T>(id)
+                {
+                    visit(id, args.encode());
+                }
+            }
+        };
+        self.expose::<T, A>(owner, name, params, None, Action::Event(Arc::new(route)))
+    }
+}

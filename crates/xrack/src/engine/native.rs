@@ -1,11 +1,13 @@
 //! Convert the rigid, uniform-opacity subset of native Scene3D into a render asset.
 //! Materials outside the explicit world palette stay on the native path.
 use super::*;
+mod automatic;
 #[cfg(not(target_family = "wasm"))]
 pub use crate::renderer::gpu_world::TileDirectory;
 pub use crate::renderer::gpu_world::{
-    Force, Frame as SceneLighting, GeometryLod, Particle, ParticleProgram, ParticleSystem,
-    PointLight, Tile, Vertex as LodVertex, VirtualTexture, Volume,
+    Force, Frame as SceneLighting, GeometryBudget, GeometryDetail, GeometryLod, GeometryStream,
+    Particle, ParticleProgram, ParticleSystem, PointLight, Tile, Vertex as LodVertex,
+    VirtualTexture, Volume,
 };
 use crate::{
     game::transform::decompose,
@@ -17,6 +19,7 @@ use crate::{
         Mesh3D, MeshAlphaMode, MeshBlendMode, MeshTopology, MeshWorkflow, SceneObject, Transform3D,
     },
 };
+pub use automatic::{GeometryChoice, GeometryMotion, GeometryPlan, GeometryPolicy, PreparedMesh};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -80,6 +83,7 @@ pub struct RenderAsset {
     batch: Batch,
     scene: GpuScene,
     load: Loader,
+    stream: Option<GeometryStream>,
     palette: Vec<WorldMaterial>,
     spans: Vec<MaterialRange>,
     opacity: f32,
@@ -225,6 +229,7 @@ impl RenderAsset {
         Ok(Self {
             batch,
             scene,
+            stream: None,
             load: Rc::new(RefCell::new(|_| Ok(None))),
             palette: vec![],
             spans: vec![],
@@ -232,6 +237,156 @@ impl RenderAsset {
             program: Default::default(),
             radius: 0.001,
         })
+    }
+    /// Pin a boundary-preserving forest. A refinement uploads exactly one
+    /// sibling pair; the GPU resolves a separate cut for every instance.
+    pub fn clustered_geometry(
+        cache: &crate::game::content::Cache,
+        mesh: &crate::game::content::geometry::Geometry,
+        budget: GeometryBudget,
+        max_error_pixels: f64,
+    ) -> Result<Self, String> {
+        use crate::renderer::gpu_world::Cluster;
+        let tree = mesh
+            .clusters()
+            .ok_or("geometry has no baked cluster forest")?;
+        let convert = |v: crate::game::content::geometry::Vertex| Vertex {
+            position: v.position,
+            normal: v.normal,
+            uv: v.uv,
+            bones: [0; 8],
+            weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+        };
+        let vertices = tree
+            .roots(cache)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(convert)
+            .collect();
+        let nodes = tree
+            .nodes()
+            .iter()
+            .map(|c| Cluster {
+                center: c.center,
+                radius: c.radius,
+                error: c.error,
+                vertices: c.vertices,
+                children: c.children,
+            })
+            .collect();
+        let tree = tree.clone();
+        let cache = cache.clone();
+        let dag = tree.shared_groups() > 0;
+        let pairs = tree.refinement_pairs().to_vec();
+        let load = move |parent| {
+            Ok(tree
+                .children(&cache, parent)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(convert)
+                .collect())
+        };
+        let stream = if dag {
+            GeometryStream::cluster_dag(budget, nodes, max_error_pixels as f32, load)?
+        } else {
+            GeometryStream::clustered(budget, nodes, max_error_pixels as f32, load)?
+        }
+        .with_refinement_pairs(&pairs)?;
+        let (volume, texture) = defaults();
+        let mut asset = Self::build(Batch {
+            vertices,
+            capacity: 1,
+            skin: Skin::Baked {
+                joints: 1,
+                palette: vec![Joint::default()],
+            },
+            volume,
+            texture,
+        })?;
+        asset.radius = mesh.radius() as f32;
+        asset.scene.meshlets = true;
+        asset.stream = Some(stream);
+        Ok(asset)
+    }
+    /// Pin just the coarsest complete level of each rigid mesh. Store the
+    /// requested mesh index in RenderStyle.binding.mesh. All levels in the
+    /// batch share a texture atlas and one geometry pool per resident shard.
+    pub fn paged_geometry(
+        cache: &crate::game::content::Cache,
+        meshes: &[crate::game::content::geometry::Geometry],
+        budget: GeometryBudget,
+        max_error_pixels: f64,
+    ) -> Result<Self, String> {
+        if meshes.is_empty()
+            || meshes.len() > 32
+            || meshes.iter().any(|mesh| mesh.levels() == 0)
+            || meshes.iter().map(|m| m.levels()).sum::<usize>() > 32
+            || !max_error_pixels.is_finite()
+            || max_error_pixels <= 0.
+        {
+            return Err("invalid projected error or geometry range count".into());
+        }
+        let convert = |v: crate::game::content::geometry::Vertex| Vertex {
+            position: v.position,
+            normal: v.normal,
+            uv: v.uv,
+            bones: [0; 8],
+            weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+        };
+        let mut details = Vec::new();
+        let mut roots = Vec::new();
+        let mut radius = 0.001f32;
+        for mesh in meshes {
+            let last = mesh.levels() - 1;
+            let root = mesh
+                .load(cache, last, u64::MAX)
+                .map_err(|e| e.to_string())?;
+            roots.push(root.vertices.into_iter().map(convert).collect::<Vec<_>>());
+            radius = radius.max(mesh.radius() as f32);
+            let mut chain = vec![];
+            for i in 0..last {
+                let vertices = mesh.vertex_count(i).ok_or("missing level size")?;
+                let below_pixels = mesh
+                    .switch_radius(i + 1, max_error_pixels)
+                    .ok_or("invalid LOD threshold")?;
+                chain.push(GeometryDetail {
+                    vertices: vertices as u32,
+                    below_pixels,
+                });
+            }
+            details.push(chain);
+        }
+        let cache = cache.clone();
+        let meshes = meshes.to_vec();
+        let source = GeometryStream::new(budget, details, move |r| {
+            let mesh = meshes.get(r.mesh).ok_or("unknown mesh")?;
+            let data = mesh
+                .read_page(&cache, r.level, r.page)
+                .map_err(|e| e.to_string())?;
+            Ok(data.into_iter().map(convert).collect())
+        })?;
+        let mut roots = roots.into_iter();
+        let (volume, texture) = defaults();
+        let mut asset = Self::build(Batch {
+            vertices: roots.next().ok_or("missing root")?,
+            capacity: 1,
+            skin: Skin::Baked {
+                joints: 1,
+                palette: vec![Joint::default()],
+            },
+            volume,
+            texture,
+        })?;
+        asset.radius = radius;
+        asset.scene.meshlets = true;
+        asset.scene.meshes = roots
+            .map(|vertices| crate::renderer::gpu_world::Geometry {
+                vertices,
+                lods: vec![],
+            })
+            .collect();
+        asset.stream = Some(source);
+        Ok(asset)
     }
     /// Read complete cooked levels in a packed-source byte budget. The
     /// device admission check separately accounts for expanded GPU vertices.
@@ -417,11 +572,16 @@ impl RenderAsset {
                 read(key)
             },
         )?;
+        if let Some(source) = &self.stream {
+            gpu.set_geometry_stream(source.clone())?;
+        }
         gpu.set_opacity(self.opacity)?;
         if index == 0 && !self.program.is_empty() {
             gpu.set_particle_program(self.program.clone())?;
         }
-        if !self.palette.is_empty() {
+        if self.stream.is_some() && self.palette.len() == 1 && self.spans.is_empty() {
+            gpu.set_stream_material(self.palette[0])?;
+        } else if !self.palette.is_empty() {
             gpu.set_materials(self.palette.clone(), &self.spans)?;
         }
         Ok(gpu)
@@ -444,6 +604,9 @@ impl RenderWorld {
             return Err("particles and occluders require an opaque asset".into());
         }
         asset.batch.validate_scene(&asset.scene)?;
+        if asset.stream.is_some() && !asset.scene.lods.is_empty() {
+            return Err("cannot mix resident and paged LOD chains".into());
+        }
         let name = format!(
             "xrack/render-world/{}",
             NEXT.fetch_add(1, Ordering::Relaxed)

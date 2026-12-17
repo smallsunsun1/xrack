@@ -28,6 +28,8 @@ use super::{
     shadow_tiles::{MIN_SHADOW_SIZE, ShadowPage, ShadowTile, used_layers},
 };
 
+mod receivers;
+
 pub(super) const MAX_SHADOW_MAPS: usize = 4;
 const CUBE_FACES: usize = PointShadowProjection::FACE_COUNT;
 const MAX_SHADOW_VIEWS: usize = MAX_SHADOW_MAPS * CUBE_FACES;
@@ -120,11 +122,14 @@ pub(super) struct ShadowAtlas {
     pub slots: [u8; MAX_SCENE_LIGHTS],
     /// No packing, subrect, cascades or finite-distance rejection.
     pub single_layer: bool,
+    pub paged: bool,
     pub bytes: u64,
 }
 
 struct CachedAtlas {
     world_versions: Vec<u64>,
+    detail_versions: Vec<u64>,
+    shadow_focus: Option<[f32; 3]>,
     path: Vec<usize>,
     lights: LightSlots,
     objects: Option<Arc<[SceneObject]>>,
@@ -195,7 +200,7 @@ impl ShadowMemory {
         let mut sizes = [0; MAX_SHADOW_VIEWS];
         let mut packed_sizes = [0; MAX_SHADOW_VIEWS];
         for view in plan.views.iter().filter(|view| view.has_draws()) {
-            let size = plan.sizes[view.slot];
+            let size = plan.view_size(view);
             if formats.packed[view.slot] {
                 packed_sizes[view.key()] = size;
             } else {
@@ -225,6 +230,9 @@ impl ShadowMemory {
                     && capacity >= needed
                     && (capacity == needed
                         || formats.mixed()
+                        // Moving the focus off the map must not evict the
+                        // cached base or reallocate it on the return trip.
+                        || plan.keep_virtual_slots
                         || uses_small_tiles == had_small_tiles)
                     && image_bytes(page.size, capacity, formats.native)
                         + packed_bytes
@@ -307,6 +315,7 @@ impl ShadowMemory {
 }
 
 pub(super) struct Shadows {
+    receiver_maps: VecDeque<(Vec<usize>, receivers::Demand)>,
     materials: wgpu::BindGroupLayout,
     deformations: DeformationLayouts,
     pipelines: [Option<DepthPipelines>; 2],
@@ -577,6 +586,7 @@ impl Shadows {
             pipelines: [None, None],
             clear: [None, None],
             packer: None,
+            receiver_maps: VecDeque::new(),
             scratch: None,
             packed_passes: 0,
             empty,
@@ -602,8 +612,9 @@ impl Shadows {
         geometry: GeometryBindings<'_>,
         request: Option<ShadowRequest<'_>>,
         ranges: Option<&[Range<u32>]>,
-        worlds: &[super::world::ShadowBatch],
+        extensions: Option<&super::extensions::PreparedExtensions<'_>>,
     ) -> ShadowFrame<'_> {
+        let worlds = extensions.map_or(&[][..], |e| e.world_casters.as_slice());
         let Some(ShadowRequest {
             path,
             lights,
@@ -628,6 +639,12 @@ impl Shadows {
         // External batches do not implement scoped section cuts.
         let worlds = if sections.is_empty() { worlds } else { &[] };
         let world_versions: Vec<_> = worlds.iter().map(|batch| batch.revision).collect();
+        let shadow_focus = worlds.iter().find_map(|batch| batch.focus);
+        let detail_versions: Vec<_> = worlds
+            .iter()
+            .filter(|w| w.focus.is_some())
+            .map(|w| w.detail_revision)
+            .collect();
         let casters = objects.into_iter().flat_map(|objects| {
             objects.iter().enumerate().filter_map(|(index, object)| {
                 (object.casts_shadow
@@ -644,22 +661,27 @@ impl Shadows {
             casters.chain(particle_meshes),
             CaptureRenderables::All,
         );
-        if let Some(index) = self.cache.iter().position(|cached| {
-            cached.world_versions == world_versions
-                && cached.items == items
-                && cached.shader_constants == *geometry.shader_constants
-                && cached.lights == lights
-                && cached.fog_receiver == fog_receiver
-                && cached.sections.same_clip(&sections)
-                && cached.layer_filter.as_ref() == layer_filter
-                && cached.particles == particles
-                && same_objects(
-                    cached.objects.as_ref(),
-                    objects,
-                    layer_filter.map(Arc::as_ref),
-                    sections.has_scoped_planes(),
-                )
-        }) {
+        let demand = extensions.filter(|e| shadow_focus.is_some() && e.receiver_depth.is_some());
+        if demand.is_none()
+            && let Some(index) = self.cache.iter().position(|cached| {
+                cached.world_versions == world_versions
+                    && cached.detail_versions == detail_versions
+                    && cached.shadow_focus == shadow_focus
+                    && cached.items == items
+                    && cached.shader_constants == *geometry.shader_constants
+                    && cached.lights == lights
+                    && cached.fog_receiver == fog_receiver
+                    && cached.sections.same_clip(&sections)
+                    && cached.layer_filter.as_ref() == layer_filter
+                    && cached.particles == particles
+                    && same_objects(
+                        cached.objects.as_ref(),
+                        objects,
+                        layer_filter.map(Arc::as_ref),
+                        sections.has_scoped_planes(),
+                    )
+            })
+        {
             self.cache.rotate_left(index);
             return self.frame_output(debug, objects, model_batches);
         }
@@ -694,6 +716,33 @@ impl Shadows {
                 sizes = sizes.map(|size| budget_resolution(size, count, formats.native));
                 plan.sizes = sizes;
             }
+            if let Some(focus) = shadow_focus {
+                let cells = if let Some(source) = demand.filter(|_| !formats.mixed()) {
+                    let mut entry = self
+                        .receiver_maps
+                        .iter()
+                        .position(|(key, _)| key == path)
+                        .and_then(|i| self.receiver_maps.remove(i))
+                        .unwrap_or_else(|| (path.to_vec(), receivers::Demand::new(ctx.device)));
+                    let cells = entry.1.sample(ctx, path, source, &plan, lights);
+                    self.receiver_maps.truncate(1);
+                    self.receiver_maps.push_front(entry);
+                    cells
+                } else {
+                    [None; MAX_SHADOW_VIEWS]
+                };
+                plan.refine_directional(focus, lights, formats, &cells);
+                let hits = plan
+                    .pages
+                    .iter()
+                    .flatten()
+                    .filter(|p| cells[p.base].is_some())
+                    .count() as u64;
+                for w in worlds.iter().filter(|w| w.focus.is_some()) {
+                    w.receiver_pages
+                        .set(w.receiver_pages.get().saturating_add(hits));
+                }
+            }
             let retain = self.cache.iter().position(|cached| {
                 cached.path == path
                     && cached.shader_constants == *geometry.shader_constants
@@ -714,6 +763,9 @@ impl Shadows {
             let same_particles = previous.as_ref().is_some_and(|entry| {
                 entry.world_versions == world_versions && entry.particles == particles
             });
+            let same_detail = previous
+                .as_ref()
+                .is_some_and(|entry| entry.detail_versions == detail_versions);
             let previous = previous.and_then(|entry| entry.gpu);
             ShadowMemory::prepare(ctx.device, &plan, formats, previous, retain.is_some()).map(
                 |memory| {
@@ -724,7 +776,7 @@ impl Shadows {
                         (geometry, model_batches, worlds),
                         plan,
                         memory,
-                        same_particles,
+                        (same_particles, same_detail),
                     )
                 },
             )
@@ -734,6 +786,8 @@ impl Shadows {
         };
         self.cache.push_front(CachedAtlas {
             world_versions,
+            detail_versions,
+            shadow_focus,
             path: path.to_vec(),
             lights,
             objects: objects.cloned(),
@@ -802,7 +856,7 @@ impl Shadows {
         ),
         plan: ShadowPlan<'_>,
         memory: ShadowMemory,
-        same_particles: bool,
+        (same_particles, same_detail): (bool, bool),
     ) -> RenderedAtlas {
         let ShadowMemory {
             texture,
@@ -831,6 +885,7 @@ impl Shadows {
         let mut layers = std::array::from_fn(|_| None);
         for shadow in plan.views {
             let index = shadow.key();
+            let detail = plan.pages[index].is_some();
             let Some(address) = addresses[index] else {
                 continue;
             };
@@ -858,7 +913,8 @@ impl Shadows {
                 .for_caster_ranks(mesh_ranks.chain(particle_ranks));
             let contents = shadow.contents(address, items, sections);
             let previous = prior[index].as_ref();
-            let unchanged = (same_particles || shadow.particle_batches.is_empty())
+            let unchanged = (!detail || same_detail)
+                && (same_particles || shadow.particle_batches.is_empty())
                 && previous.is_some_and(|old| old.same_draw(&contents));
 
             if unchanged && let Some(old) = previous {
@@ -949,7 +1005,12 @@ impl Shadows {
             );
             for &index in &shadow.particle_batches {
                 if index >= particles.len() {
-                    worlds[index - particles.len()].prepare_view(ctx.device, ctx.encoder, &camera);
+                    worlds[index - particles.len()].prepare_view(
+                        ctx.device,
+                        ctx.encoder,
+                        &camera,
+                        detail,
+                    );
                 }
             }
             let globals = pipelines.camera_group(ctx.device, &camera, [tile.size; 2]);
@@ -1044,6 +1105,7 @@ impl Shadows {
                         &mut pass,
                         &camera,
                         depth_format(precision),
+                        detail,
                     );
                 }
             }
@@ -1190,7 +1252,85 @@ struct ParticleCaster {
     corners: [[f32; 3]; 8],
 }
 
+// Each refinement reuses an otherwise vacant logical face of its light.
+// Full-resolution base projections never depend on a page being admitted.
+#[derive(Clone, Copy)]
+struct Refinement {
+    base: usize,
+    cell: [u32; 2],
+}
+impl Refinement {
+    fn project(
+        base: usize,
+        rows: ClipRows,
+        focus: [f32; 3],
+        side: u32,
+    ) -> Option<(Self, ClipRows)> {
+        let clip = rows.map(|r| r[0] * focus[0] + r[1] * focus[1] + r[2] * focus[2] + r[3]);
+        if side < MIN_SHADOW_SIZE
+            || !clip.iter().all(|v| v.is_finite())
+            || clip[3] <= 0.
+            || clip[2] < 0.
+            || clip[2] > clip[3]
+            || clip[0].abs() > clip[3]
+            || clip[1].abs() > clip[3]
+        {
+            return None;
+        }
+        let cell = [clip[0], -clip[1]].map(|v| (((v / clip[3] + 1.) * 2.) as u32).min(3));
+        Self::crop(base, rows, cell, side)
+    }
+    fn crop(base: usize, rows: ClipRows, cell: [u32; 2], side: u32) -> Option<(Self, ClipRows)> {
+        if side < MIN_SHADOW_SIZE || cell.iter().any(|&v| v >= 4) {
+            return None;
+        }
+        // Reserve a one-texel gutter for bilinear PCF. z/w and receiver
+        // bias remain in the base projection's coordinate system.
+        let inset = 1. - 2. / side as f32;
+        let mut crop = rows;
+        for axis in 0..2 {
+            let shift = (3. - 2. * cell[axis] as f32) * if axis == 0 { 1. } else { -1. };
+            crop[axis] = std::array::from_fn(|i| (rows[axis][i] * 4. + shift * rows[3][i]) * inset);
+        }
+        crop.iter()
+            .flatten()
+            .all(|v| v.is_finite())
+            .then_some((Self { base, cell }, crop))
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    #[test]
+    fn directional_page_crop_preserves_depth_and_filter_gutter() {
+        let rows = std::array::from_fn(|i| std::array::from_fn(|j| f32::from(i == j)));
+        for y in 0..4 {
+            for x in 0..4 {
+                let center = [x as f32 * 0.5 - 0.75, 0.75 - y as f32 * 0.5, 0.25];
+                let (page, crop) = Refinement::project(0, rows, center, 256).unwrap();
+                assert_eq!(page.cell, [x, y]);
+                assert_eq!(&rows[2..], &crop[2..]);
+                for i in 0..2 {
+                    assert_eq!(crop[i][i] * center[i] + crop[i][3], 0.);
+                    assert_eq!(0.25 * crop[i][i], 1. - 2. / 256.);
+                }
+            }
+        }
+        for bad in [
+            [2., 0., 0.],
+            [0., 0., -1.],
+            [0., 0., 2.],
+            [f32::NAN, 0., 0.],
+        ] {
+            assert!(Refinement::project(0, rows, bad, 256).is_none());
+        }
+    }
+}
+
 struct ShadowPlan<'a> {
+    pages: [Option<Refinement>; MAX_SHADOW_VIEWS],
+    keep_virtual_slots: bool,
     objects: &'a [SceneObject],
     sections: SectionPlanes,
     views: Vec<ShadowView<'a>>,
@@ -1205,6 +1345,8 @@ struct ShadowPlan<'a> {
 impl Default for ShadowPlan<'_> {
     fn default() -> Self {
         Self {
+            pages: [None; MAX_SHADOW_VIEWS],
+            keep_virtual_slots: false,
             objects: &[],
             sections: SectionPlanes::default(),
             views: Vec::new(),
@@ -1401,6 +1543,71 @@ impl<'a> ShadowPlan<'a> {
             }
         }
         plan
+    }
+
+    fn view_size(&self, view: &ShadowView<'_>) -> u32 {
+        self.sizes[view.slot]
+            / if self.pages[view.key()].is_some() {
+                2
+            } else {
+                1
+            }
+    }
+
+    fn refine_directional(
+        &mut self,
+        focus: [f32; 3],
+        lights: LightSlots,
+        formats: ShadowFormats,
+        cells: &receivers::Cells,
+    ) {
+        if formats.mixed() {
+            return;
+        }
+        self.keep_virtual_slots = true;
+        let mut sizes: Vec<_> = self.views.iter().map(|v| self.sizes[v.slot]).collect();
+        if !sizes.iter().all(|s| s.is_power_of_two()) {
+            return;
+        }
+        for i in 0..self.views.len() {
+            let view = &self.views[i];
+            let Some(light) = lights[view.slot] else {
+                continue;
+            };
+            if !matches!(light.source, ShadowLight::Directional(_)) {
+                continue;
+            }
+            let face = light.max_views() + view.face;
+            if face >= CUBE_FACES {
+                continue;
+            }
+            let side = self.sizes[view.slot] / 2;
+            let selected = cells[view.key()]
+                .and_then(|cell| Refinement::crop(view.key(), view.rows, cell, side))
+                .or_else(|| Refinement::project(view.key(), view.rows, focus, side));
+            let Some((page, rows)) = selected else {
+                continue;
+            };
+            sizes.push(side);
+            let atlas = ShadowPage::new(&sizes);
+            let fits = atlas.pack(&sizes, &[], sizes.len()).is_some_and(|a| {
+                image_bytes(atlas.size, used_layers(&a), formats.native)
+                    <= u64::from(MAX_SHADOW_BYTES)
+            });
+            if !fits {
+                sizes.pop();
+                continue;
+            }
+            let child = ShadowView {
+                slot: view.slot,
+                face,
+                rows,
+                draws: view.draws.clone(),
+                particle_batches: view.particle_batches.clone(),
+            };
+            self.pages[child.key()] = Some(page);
+            self.views.push(child);
+        }
     }
 
     fn directional_cascades(
@@ -1749,7 +1956,13 @@ fn create_atlas(
                 Address::Native(tile) => [tile.origin[0], tile.origin[1], tile.size, tile.layer],
                 Address::Packed(tile) => [tile.offset, tile.stride(), tile.size, u32::MAX],
             };
-            indices[view.slot][view.face] = index as i32 + 1;
+            if let Some(page) = plan.pages[index] {
+                // Positive index+1 distinguishes the first face from absence.
+                uv_scales[page.base][2] = (index + 1) as f32;
+                uv_scales[page.base][3] = (page.cell[0] + 4 * page.cell[1]) as f32;
+            } else {
+                indices[view.slot][view.face] = index as i32 + 1;
+            }
         }
     }
     append_floats(&mut bytes, rows.into_iter().flatten().flatten());
@@ -1779,6 +1992,7 @@ fn create_atlas(
             .copied()
             .eq([1]);
     ShadowAtlas {
+        paged: plan.pages.iter().any(Option::is_some),
         single_layer,
         depth,
         packed,

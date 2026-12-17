@@ -299,7 +299,7 @@ export component Battle inherits Window {
 }
 ```
 
-Only the declaring component can call `root.name.emit(...)`. The compiler checks argument types and arity. Emission is an effect and is forbidden in bindings and pure functions. A signal cannot be aliased through `<->`. To expose a child's event, declare a signal on the parent and explicitly forward it as in `Battle`.
+In XRack source, only the declaring component can call `root.name.emit(...)`. The compiler checks argument types and arity. Emission is an effect and is forbidden in bindings and pure functions. A signal cannot be aliased through `<->`. To expose a child's event, declare a signal on the parent and explicitly forward it as in `Battle`.
 
 Use `on root.name(...)` for local slots. Use `on id.name(...)` at component scope for a named, statically addressed component. Inside a repeated instance use the inline handler so that the slot belongs to that instance. Handlers have independent local variables. Returning from one handler leaves the others active.
 
@@ -329,6 +329,30 @@ connection.disconnect();
 The generated accessor returns a subscribe-only `SignalReceiver<T>`. A slot receives `&()` for zero parameters, `&T` for one and a borrowed tuple in declaration order for several. Keep the returned `Connection` alive. Dropping it or calling `disconnect()` removes the slot. Use `connect` for an ordinary closure, `connect_once` for one event, `connect_weak` for a method on an `Rc` owner and `connect_component(other.as_weak(), ...)` for an XRack component. Avoid capturing the sender strongly in its own slots. Worker threads can use `WeakComponent::upgrade_in_event_loop` to call a public method on the owning thread.
 
 Rust code can create its own `Signal<T>`, share a receiver with `receiver()` and call `emit(&event)`. Recursive emission returns `SignalError::Reentrant`. The interpreter exposes `instance.connect("damaged", |args| { ... })` with checked `Value` arguments. Connections on a `ReloadableInstance` follow compatible replacements. Changes to the event signature or a nested payload schema require rebuilding the host.
+
+#### Sending a signal from Rust
+
+A Rust host holding a component can emit that component's declared root signals. For example, an engine can deliver elapsed simulation time to an XRack object.
+
+```xr
+export component ActorLogic inherits Object {
+    signal second(seconds: int);
+    out property <int> elapsed;
+    on root.second(value) => { root.elapsed = value; }
+}
+```
+
+```rust
+let mut actor = ActorLogic::new();
+let connection = actor.second().connect(|value| println!("{value}"));
+actor.emit_second(3);
+assert_eq!(actor.get_elapsed(), 3);
+connection.disconnect();
+```
+
+AOT and live Rust bindings generate `emit_<rust_name>` with one typed argument per signal parameter. With zero parameters use `actor.emit_ready()`. A declared signal accessor takes precedence over a new emitter of the same name. The generator appends underscores to the emitter until the name is free. For example, with both `ping` and `emit-ping`, call `emit_ping_()` to send `ping`. Pass a `SignalReceiver<T>` to consumers who should only subscribe.
+
+For an interpreter `Instance` or `ReloadableInstance`, call `instance.emit_signal("second", &[xrack_runtime::Value::Int(3)])?`. The host checks the root member and payload before delivery. Calling `invoke` on a signal, sending to a child by path, or sending to a function fails. The same local slots, Rust connections, delivery order and recursion guard apply to emissions from both Rust and XRack. Emitting a signal does not invoke any public method that normally changes state before emitting it. Call the method when that state transition is required.
 
 ### Scene lifetime and asset budgets
 

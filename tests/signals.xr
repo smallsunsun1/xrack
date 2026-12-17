@@ -107,3 +107,9 @@ export component SlottedSignals inherits Window {
         second.move-by(3);
     }
 }
+
+export component EmitterNames inherits Object {
+    signal ping();
+    signal emit-ping();
+    signal pair(first: int, second: bool);
+}

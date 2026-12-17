@@ -1,5 +1,7 @@
 //! Runtime animation adapters. Pose search and physical overrides produce
 //! the same glTF playback and node data consumed by XRack's scene runtime.
+mod body;
+pub use body::*;
 mod solver;
 use crate::{
     presentation::Position,

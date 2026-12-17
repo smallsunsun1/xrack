@@ -146,6 +146,8 @@ A browser host can call `WindowEffects::collect` for visible timer registrations
 
 In an `xr_ui_library` with images, declare each resource with `assets = ["assets/icon.svg"]`. Bazel reruns code generation when an asset changes. The compiled application can run outside the source directory.
 
+Generated ABI 124 uses field projections for direct scalar reads in ordinary record repeaters. Generated visual bindings and the interpreter track the fields actually read on the current branch. Whole-record arguments and event routing still observe their original inputs. Inline repeats can retain their scene container, while virtual views resolve their visible range and mounted delegates keep their lifecycle. Regenerate external Rust sources with the matching compiler before linking this runtime.
+
 ### Independent AOT groups
 
 Ordinary UI rules use `//crates/xrack-compiler:xrack_codegen_driver`. It shares the Rust emitter with `xrackc`. UI test execution, preview and lightmap baking stay in the full CLI. The `compiler` override remains available for an external toolchain.
