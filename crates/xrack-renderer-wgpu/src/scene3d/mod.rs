@@ -5278,6 +5278,14 @@ impl SceneRenderer {
                         ctx.device,
                         raster_size,
                         OcclusionSource {
+                            scissor: if !offscreen
+                                && inline_origin.is_none()
+                                && extensions.is_none()
+                            {
+                                scissor
+                            } else {
+                                None
+                            },
                             instances,
                             visibility: culled.as_ref(),
                             objects,
@@ -5384,7 +5392,7 @@ impl SceneRenderer {
                     occlusion.evaluate(ctx.device, ctx.encoder, frame, raster_camera, settings);
                 }
                 if frame.occlusion_dirty {
-                    let pixels: u64 = frame.size.into_iter().map(u64::from).product();
+                    let pixels = u64::from(frame.area[2]) * u64::from(frame.area[3]);
                     stats.occlusion_evaluations = stats.occlusion_evaluations.saturating_add(1);
                     stats.occlusion_pixels = stats.occlusion_pixels.saturating_add(pixels);
                     stats.occlusion_sample_slots = stats

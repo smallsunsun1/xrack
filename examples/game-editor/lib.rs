@@ -9,6 +9,7 @@ mod imports;
 mod inspector;
 mod landscape;
 mod levels;
+mod materials;
 mod nodes;
 mod panels;
 mod play;
@@ -17,10 +18,12 @@ pub use plugins::{EditorPlugin, open_project_with_plugins};
 use xrack_ecs::{FieldEdit, Fields, ListEdit, Registry};
 mod preferences;
 mod project;
+mod scripts;
 pub use project::{cook, create as create_project, install, merge};
 mod viewports;
 mod watch;
 mod workspace;
+mod world;
 use std::{
     collections::BTreeMap,
     io,
@@ -65,6 +68,10 @@ fn starter() -> io::Result<WorldMap> {
     Ok(map)
 }
 struct Editor {
+    surfaces: materials::Surfaces,
+    images: project::Images,
+    copied_material: Option<xrack_game::graph::Graph>,
+    copied_parent: Option<(usize, u32)>,
     pending_import: Option<imports::Pending>,
     prefs: preferences::Preferences,
     nav: documents::Navigation,
@@ -74,6 +81,7 @@ struct Editor {
     tree_model: xrack_runtime::VecModel<studio_ui::Branch>,
     levels: levels::Levels,
     panels: panels::Panels,
+    flow: scripts::Tools,
     file: MapFile,
     peer: Option<xrack_game::collaboration::Collaborator>,
     offline: bool,
@@ -100,6 +108,8 @@ struct Editor {
     inspector: inspector::Inspector,
     tool: u8,
     deck: viewports::Deck,
+    world_view: world::View,
+    forest: world::Forest,
     projection_model: xrack_runtime::VecModel<studio_ui::Projection>,
     camera: OrbitRig,
     camera_drag: Option<OrbitRig>,
@@ -122,52 +132,70 @@ fn project(map: &WorldMap, [x, y]: [f64; 2]) -> io::Result<[u32; 2]> {
     }
     Ok([px as u32, py as u32])
 }
-fn terrain_mesh(map: &WorldMap) -> io::Result<MeshAsset3D> {
-    if let Some(t) = &map.scene.terrain {
-        // Bake a stable albedo at load time. Sample the terrain surface IDs
-        // directly so elevation and material edits stay in the same domain.
-        let [cols, rows] = t.size();
-        let width = (cols * 8).min(1024);
-        let height = (rows * 8).min(1024);
-        let mut bytes = Vec::with_capacity(width * height * 4);
-        let noise = |x: usize, z: usize| {
-            let mut seed =
-                (x as u32).wrapping_mul(0x7feb352d) ^ (z as u32).wrapping_mul(0x846ca68b);
-            seed = (seed ^ (seed >> 16)).wrapping_mul(0x85ebca6b);
-            (seed >> 24) as f32 / 255. - 0.5
-        };
-        for z in 0..height {
-            for x in 0..width {
-                let col = x * cols / width;
-                let row = z * rows / height;
-                let material = t.surfaces()[row * cols + col];
-                let color: [f32; 3] = match material {
-                    Surface::Grass => [42., 73., 65.],
-                    Surface::Water => [17., 68., 104.],
-                    Surface::Bridge => [157., 128., 74.],
-                    Surface::Road => [100., 143., 137.],
-                    Surface::Earth => [69., 83., 87.],
-                    Surface::Rock => [46., 57., 68.],
-                };
-                let px = x + if (z / 22).is_multiple_of(2) { 17 } else { 0 };
-                let tile = if matches!(material, Surface::Earth | Surface::Rock) {
-                    if px % 34 == 0 || z % 22 == 0 {
-                        -0.23
-                    } else {
-                        0.19 * noise(px / 34, z / 22)
-                    }
-                } else {
-                    0.13 * noise(col, row)
-                };
-                let light = 1. + tile + 0.11 * noise(x, z) + 0.08 * noise(x / 4, z / 4);
-                bytes.extend(color.map(|v| (light * v) as u8));
-                bytes.push(255);
-            }
-        }
-        t.textured_mesh([width as u32, height as u32], bytes)
-    } else {
-        Ok(MeshAsset3D::default())
+fn soil_color(material: Surface) -> [f32; 3] {
+    match material {
+        Surface::Grass => [42., 73., 65.],
+        Surface::Water => [17., 68., 104.],
+        Surface::Bridge => [157., 128., 74.],
+        Surface::Road => [100., 143., 137.],
+        Surface::Earth => [69., 83., 87.],
+        Surface::Rock => [46., 57., 68.],
     }
+}
+fn texture_patch(t: &xrack_game::terrain::Terrain, patch: [usize; 4]) -> Vec<u8> {
+    let [x, z, u, v] = patch;
+    let step = xrack_game::partition::scenery::TEXELS;
+    terrain_pixels(t, patch, [(u - x) * step, (v - z) * step])
+}
+fn terrain_pixels(
+    t: &xrack_game::terrain::Terrain,
+    [x0, z0, x1, z1]: [usize; 4],
+    [width, height]: [usize; 2],
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(width * height * 4);
+    let noise = |x: usize, z: usize| {
+        let mut seed = (x as u32).wrapping_mul(0x7feb352d) ^ (z as u32).wrapping_mul(0x846ca68b);
+        seed = (seed ^ (seed >> 16)).wrapping_mul(0x85ebca6b);
+        (seed >> 24) as f32 / 255. - 0.5
+    };
+    let coords = |i: usize, a: usize, b: usize, size: usize| {
+        let q = (i * 2 + 1) * (b - a);
+        (a + i * (b - a) / size, a * 8 + q * 4 / size)
+    };
+    for j in 0..height {
+        for i in 0..width {
+            let (col, x) = coords(i, x0, x1, width);
+            let (row, z) = coords(j, z0, z1, height);
+            let material = t.surfaces()[row * t.size()[0] + col];
+            let color = soil_color(material);
+            let px = x + if (z / 22).is_multiple_of(2) { 17 } else { 0 };
+            let tile = if matches!(material, Surface::Earth | Surface::Rock) {
+                if px % 34 == 0 || z % 22 == 0 {
+                    -0.23
+                } else {
+                    0.19 * noise(px / 34, z / 22)
+                }
+            } else {
+                0.13 * noise(col, row)
+            };
+            let light = 1. + tile + 0.11 * noise(x, z) + 0.08 * noise(x / 4, z / 4);
+            bytes.extend(color.map(|v| (light * v) as u8));
+            bytes.push(255);
+        }
+    }
+    bytes
+}
+fn terrain_mesh(map: &WorldMap) -> io::Result<MeshAsset3D> {
+    let Some(t) = map.scene.terrain.as_ref() else {
+        return Ok(Default::default());
+    };
+    if map.scene.scenery.is_some() {
+        return Ok(Default::default());
+    }
+    let [cols, rows] = t.size();
+    let size = [cols, rows].map(|v| (v * 8).min(1024));
+    let pixels = terrain_pixels(t, [0, 0, cols, rows], size);
+    t.textured_mesh(size.map(|n| n as u32), pixels)
 }
 // Hierarchy is parent-first. An explicit child selection is only lifted
 // once if its ancestor is selected as well.
@@ -434,8 +462,21 @@ impl Editor {
         new: bool,
         registry: &Registry,
     ) -> io::Result<(MapFile, History<WorldMap>)> {
+        Self::level_document(path, new, registry, false)
+    }
+    fn level_document(
+        path: &Path,
+        new: bool,
+        registry: &Registry,
+        streaming: bool,
+    ) -> io::Result<(MapFile, History<WorldMap>)> {
         let mut file = MapFile::new(path);
-        let doc = match file.load(|_| Ok(())) {
+        let loaded = if streaming {
+            file.load_streaming(|_| Ok(()))
+        } else {
+            file.load(|_| Ok(()))
+        };
+        let doc = match loaded {
             Ok(mut map) => {
                 let upgraded = map.upgrade_components(registry)?;
                 let mut h = History::new(map, 64);
@@ -478,6 +519,8 @@ impl Editor {
     ) -> io::Result<Self> {
         let mut inspector = inspector::Inspector::new(registry)?;
         inspector.assets(assets.keys().cloned());
+        let images = project::images(&sources)?;
+        inspector.images(images.keys().cloned());
         let mut palette: Vec<_> = assets.keys().cloned().collect();
         for class in ["spawn", "goal", "oak", "camp", "gate"]
             .into_iter()
@@ -490,6 +533,10 @@ impl Editor {
         let selected = doc.current().objects.first().map(|o| o.id);
         Ok(Self {
             pending_import: None,
+            surfaces: Default::default(),
+            images,
+            copied_material: None,
+            copied_parent: None,
             prefs: Default::default(),
             nav: Default::default(),
             work: Default::default(),
@@ -498,6 +545,7 @@ impl Editor {
             tree_model: Default::default(),
             levels: Default::default(),
             panels: Default::default(),
+            flow: Default::default(),
             file,
             peer: None,
             offline: false,
@@ -523,6 +571,8 @@ impl Editor {
             inspector,
             tool: 0,
             deck: Default::default(),
+            world_view: Default::default(),
+            forest: Default::default(),
             projection_model: Default::default(),
             camera: Default::default(),
             camera_drag: None,
@@ -564,6 +614,9 @@ impl Editor {
         }
         let map = self.doc.current();
         let obj = map.objects.iter().find(|p| p.id == id)?;
+        if !self.region().contains(obj.at) {
+            return None;
+        }
         let pos = play::position(map, obj);
         if !(0.01..=1000.).contains(&self.camera.depth(pos)) {
             return None;
@@ -712,6 +765,9 @@ impl Editor {
             return Ok(message);
         }
         let key = a[0] as u32;
+        if action.starts_with("flow-") {
+            return self.script_action(action, a, b);
+        }
         if action.starts_with("graph-") {
             return self.graph_action(action, a, b);
         }
@@ -774,11 +830,14 @@ impl Editor {
                 return Ok("已选择组件");
             }
             "restore-game" => {
-                let restored = play::Session::load(
-                    self.doc.current(),
-                    self.inspector.registry(),
-                    &self.file.path().with_extension("xrsave"),
-                )?;
+                let preview = self.session.as_ref().and_then(|s| s.preview_dir.clone());
+                let path = preview.as_ref().map_or_else(
+                    || self.file.path().with_extension("xrsave"),
+                    |d| d.path().join("preview.xrsave"),
+                );
+                let mut restored =
+                    play::Session::load(self.doc.current(), self.inspector.registry(), &path)?;
+                restored.preview_dir = preview;
                 self.inspector.validate(&restored.scene)?;
                 if self.selected.is_none_or(|k| restored.entity(k).is_none()) {
                     self.selected = restored.scene.objects.first().map(|p| p.id);
@@ -857,6 +916,10 @@ impl Editor {
                     return Ok("已刷新逻辑，保留当前进度和运行实体");
                 }
                 "save-game" => {
+                    if let Some(d) = &session.preview_dir {
+                        session.save(self.doc.current(), &d.path().join("preview.xrsave"))?;
+                        return Ok("已保存本次分区试玩的临时进度");
+                    }
                     session.save(
                         self.doc.current(),
                         &self.file.path().with_extension("xrsave"),
@@ -900,12 +963,27 @@ impl Editor {
                     return Ok("已设置移动目标");
                 }
                 "restart" => {
+                    if let Some(d) = session.preview_dir.clone() {
+                        let map = project::stream_map(
+                            self.doc.current(),
+                            self.inspector.registry(),
+                            &d.path().join("preview.tmj"),
+                        )?;
+                        let mut next = play::Session::start(&map, self.inspector.registry())?;
+                        next.preview_dir = Some(d);
+                        self.session = Some(next);
+                        self.panels.mode = 0;
+                        return Ok("已重新开始分区试玩");
+                    }
                     self.session = Some(play::Session::start(
                         self.doc.current(),
                         self.inspector.registry(),
                     )?);
                     self.panels.mode = 0;
                     return Ok("已重新试玩");
+                }
+                "pause" if session.scripts.pending => {
+                    return self.script_action("flow-continue", a, b);
                 }
                 "pause" => {
                     session.runtime.app.pause(!session.runtime.app.paused());
@@ -918,16 +996,25 @@ impl Editor {
                         "继续运行"
                     });
                 }
+                "step" if session.scripts.pending => return self.script_action("flow-into", a, b),
                 "tick" | "step" => {
                     if action == "step" {
                         session.runtime.app.pause(true);
                     } else if session.runtime.app.paused() {
                         return Ok("已暂停");
                     }
-                    if let Err(e) = session.step() {
+                    self.flow.arm(self.levels.index, &mut session.scripts);
+                    let result = session.step();
+                    if result.is_err() {
                         session.runtime.app.pause(true);
-                        return Err(io::Error::other(e));
                     }
+                    if session.scripts.stopped.is_some() {
+                        self.focus_script_stop();
+                        return result
+                            .map(|_| "脚本已暂停，当前节点尚未执行")
+                            .map_err(io::Error::other);
+                    }
+                    result.map_err(io::Error::other)?;
                     return Ok("点击地面移动 spawn  ·  P 暂停  ·  R 重新试玩  ·  Esc 返回草稿");
                 }
                 "model" | "flat" | "select" | "properties" | "next" | "prev" | "component"
@@ -959,7 +1046,10 @@ impl Editor {
                 });
             }
             "refresh-assets" => {
-                self.assets = project::models(&self.sources)?;
+                let models = project::models(&self.sources)?;
+                self.images = project::images(&self.sources)?;
+                self.assets = models;
+                self.surfaces = Default::default();
                 return Ok("已重新导入模型和材质，草稿保持不变");
             }
             "play" => {
@@ -1289,7 +1379,7 @@ impl Editor {
                                     self.inspector.toggle(map, key)?;
                                 }
                             }
-                            Ok::<_, io::Error>(())
+                            materials::validate(map)
                         })?;
                     }
                     "copy-component" => {
@@ -1335,6 +1425,7 @@ impl Editor {
                     "delete" => {
                         self.doc.edit(|map| {
                             map.remove(id);
+                            materials::validate(map)?;
                             map.validate()
                         })?;
                         self.selected = None;
@@ -1422,7 +1513,41 @@ impl Editor {
         }
     }
     fn draw(&mut self, ui: &mut Studio, simulation_only: bool) {
+        let source = self.source_cell();
+        let temporary = self
+            .session
+            .as_ref()
+            .and_then(|s| s.preview_dir.as_ref())
+            .map(|d| d.path().join("preview.tmj"));
+        let map_path = temporary.as_deref().unwrap_or(self.file.path());
+        if let Some(session) = self.session.as_mut()
+            && session.scene.scene.scenery.is_some()
+        {
+            if let Err(e) = session.scenery.update(
+                ui,
+                &session.scene,
+                &mut session.runtime,
+                self.inspector.registry(),
+                source,
+                map_path,
+            ) {
+                ui.set_scenery_error(e.to_string());
+            }
+        } else if !ui.get_terrain_tiles().is_empty()
+            || !ui.get_static_ids().is_empty()
+            || ui.get_scenery_pending() != 0
+            || !ui.get_scenery_error().is_empty()
+        {
+            ui.set_terrain_tiles(vec![]);
+            ui.set_scenery_pending(0);
+            ui.set_static_ids(vec![]);
+            ui.set_distant_batches(vec![]);
+            ui.set_distant_count(0);
+            ui.set_scenery_error(String::new());
+            ui.set_high_tiles(0);
+        }
         self.draw_panel(ui);
+        self.draw_script(ui);
         self.plugin_panel(ui);
         let camera = self.camera_drag.unwrap_or(self.camera);
         let [ex, ey, ez] = camera.eye();
@@ -1442,6 +1567,7 @@ impl Editor {
             .terrain
             .as_ref()
             .map_or(0.4, |t| w / scale / t.size()[0] as f64);
+        ui.set_plant_pixels(camera.pixels_per_unit() / scale);
         ui.set_brush_pixels((cell * camera.pixels_per_unit()).clamp(1., 36.));
         ui.set_perspective(camera.perspective());
         ui.set_camera_fov(camera.field_of_view());
@@ -1694,9 +1820,11 @@ impl Editor {
         self.sync_label(ui);
         ui.set_linking(self.linking);
         ui.set_preview(self.preview);
+        let region = self.region();
         let selected_position = self
             .selected
             .and_then(|id| map.objects.iter().find(|p| p.id == id))
+            .filter(|p| region.contains(p.at))
             .map(|p| play::position(map, p));
         self.deck.publish(
             ui,
@@ -1737,8 +1865,48 @@ impl Editor {
         ui.set_axis_x(ax);
         ui.set_axis_y(ay);
         ui.set_snapping(self.work.snap);
-        let region = self.region();
         region.draw(ui, map, self.preview, camera);
+        self.forest.show(
+            ui,
+            map,
+            world::Frame {
+                region,
+                source,
+                playing: self.session.is_some(),
+                proxies: self.world_view.proxies,
+                path: temporary.as_deref().unwrap_or(self.file.path()),
+                assets: &self.assets,
+            },
+        );
+        ui.set_filtering_world(matches!(
+            region,
+            district::Region::Only(_) | district::Region::Except(_) | district::Region::Camera(..)
+        ));
+        if ui.get_landscape() && ui.get_ground_mode() == 1 {
+            let name = xrack_game::foliage::Species::ALL
+                .get(ui.get_species() as usize)
+                .and_then(|s| map.scene.foliage_meshes.get(s));
+            ui.set_foliage_model(name.cloned().unwrap_or_else(|| "内置模型".into()));
+        }
+        if ui.get_landscape() && ui.get_ground_mode() == 2 {
+            self.world_view.overview(ui, map, source, region);
+        }
+        ui.set_material_copied(self.copied_material.is_some());
+        let parent = self
+            .selected
+            .and_then(|id| materials::instance(map, id))
+            .and_then(|instance| instance.source.id());
+        ui.set_parent_material(parent.map_or(0, i64::from));
+        ui.set_can_instance(self.copied_parent.is_some_and(|(scene, id)| {
+            scene == self.levels.index
+                && self.selected != Some(id)
+                && map
+                    .scene
+                    .components(id)
+                    .is_some_and(|v| v.contains_key("MaterialGraph"))
+        }));
+        self.surfaces.refresh(ui, map, self.selected, &self.images);
+        ui.set_texture_count(self.images.len() as i64);
         ui.set_points(
             map.objects
                 .iter()
@@ -1746,11 +1914,31 @@ impl Editor {
                 .filter(|p| {
                     region.contains(p.at) || self.drag.as_ref().is_some_and(|(id, _)| *id == p.id)
                 })
-                .map(|p| {
+                .map(|p| (map, p, None))
+                .chain(
+                    self.session
+                        .iter()
+                        .flat_map(|s| s.scenery.items())
+                        .map(|(rows, p, e)| (rows, p, Some(e))),
+                )
+                .map(|(map, p, static_entity)| {
                     let [x, alt, z] = self
                         .session
                         .as_ref()
-                        .and_then(|s| s.position(p.id))
+                        .and_then(|s| {
+                            if let Some(e) = static_entity {
+                                let at = s
+                                    .runtime
+                                    .app
+                                    .world
+                                    .get::<xrack_game::transform::GlobalTransform>(e)?
+                                    .current
+                                    .origin();
+                                Some([at.x, at.y, at.z])
+                            } else {
+                                s.position(p.id)
+                            }
+                        })
                         .unwrap_or_else(|| play::position(map, p));
                     let chosen = self.drag.as_ref().map(|(key, _)| *key).or(self.selected)
                         == Some(p.id)
@@ -1766,7 +1954,10 @@ impl Editor {
                     let collider = play::collider(map, p.id);
                     let radius = collider.map_or(0., |c| c.extent());
                     let visual = play::visual(map, p.id);
-                    let tint = if let Some(v) = &visual {
+                    let surface = self.surfaces.get(p.id);
+                    let tint = if let Some(mat) = surface {
+                        u32::from_be_bytes([mat.swatch[0], mat.swatch[1], mat.swatch[2], 255])
+                    } else if let Some(v) = &visual {
                         u32::from_be_bytes([v.tint[0], v.tint[1], v.tint[2], 255])
                     } else if chosen {
                         0xffce74ff
@@ -1878,6 +2069,7 @@ impl Editor {
                         chosen,
                         tint: Color(tint),
                         file: model.is_loaded(),
+                        surface: surface.map(|s| s.material.clone()).unwrap_or_default(),
                         custom_tint: visual.is_some(),
                         scale: factor,
                         yaw,
@@ -1901,7 +2093,7 @@ impl Editor {
                 .collect(),
         );
     }
-    fn set_terrain(&self, ui: &mut Studio) -> io::Result<()> {
+    fn set_terrain(&mut self, ui: &mut Studio) -> io::Result<()> {
         let map = self.doc.current();
         let (w, h, scale) = dimensions(map);
         let mesh = terrain_mesh(map)?;
@@ -1910,7 +2102,8 @@ impl Editor {
             ui.set_ground_x(w / scale / nx);
             ui.set_ground_z(h / scale / nz);
         }
-        ui.set_has_terrain(mesh.is_loaded());
+        ui.set_has_terrain(map.scene.terrain.is_some());
+        self.forest.invalidate();
         ui.set_terrain(mesh);
         Ok(())
     }
@@ -1936,6 +2129,9 @@ pub fn open_with(
 }
 pub fn export(path: &Path, imports: &[PathBuf], output: &Path) -> io::Result<()> {
     Editor::new(path, imports)?.export(output)
+}
+pub fn bundle_map(path: &Path, imports: &[PathBuf], output: &Path) -> io::Result<()> {
+    project::bundle(&Editor::new(path, imports)?, output)
 }
 pub fn build_project(path: &Path, output: &Path, bundle: bool) -> io::Result<()> {
     let editor = project::read(path)?;
@@ -1965,10 +2161,13 @@ pub fn open_project_with(
 ) -> io::Result<(Studio, SceneScope)> {
     let mut registry = play::registry()?;
     register(&mut registry).map_err(io::Error::other)?;
-    mount(project::read_with(directory, registry)?, play)
+    mount(Editor::project_levels(directory, registry, play)?, play)
 }
 pub fn open_project(directory: &Path, play: bool) -> io::Result<(Studio, SceneScope)> {
-    mount(project::read(directory)?, play)
+    mount(
+        Editor::project_levels(directory, play::registry()?, play)?,
+        play,
+    )
 }
 fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     if play {
@@ -2003,6 +2202,47 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     editor.draw(&mut ui, false);
     let editor = std::rc::Rc::new(std::cell::RefCell::new(editor));
     Editor::bind_documents(&editor, &mut ui, &mut scope);
+    let scripts = editor.clone();
+    scope.keep(ui.script_edit().connect_component(
+        ui.as_weak(),
+        move |ui, (actor, node, key, value)| {
+            if ui.get_player() {
+                return;
+            }
+            let mut state = scripts.borrow_mut();
+            let result = state.script_edit(*actor, *node, key, value);
+            state.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+        },
+    ));
+    let palette_state = editor.clone();
+    scope.keep(
+        ui.graph_tint()
+            .connect_component(ui.as_weak(), move |ui, (id, value)| {
+                let mut state = palette_state.borrow_mut();
+                let [r, g, b, _] = value.0.to_be_bytes();
+                let result = state.graph_action(
+                    "graph-rgb",
+                    [*id as f64, f64::from(r)],
+                    [f64::from(g), f64::from(b)],
+                );
+                state.draw(ui, false);
+                ui.set_failed(result.is_err());
+                ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            }),
+    );
+    let dock_state = editor.clone();
+    scope.keep(
+        ui.dock_tab()
+            .connect_component(ui.as_weak(), move |ui, (key, side, at, split)| {
+                let mut state = dock_state.borrow_mut();
+                let result = state.dock_panel(ui, *key, *side, *at, split);
+                state.draw(ui, false);
+                ui.set_failed(result.is_err());
+                ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            }),
+    );
     let preferences = editor.clone();
     scope.keep(ui.preference().connect_component(
         ui.as_weak(),
@@ -2084,7 +2324,7 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                 importer.borrow_mut().request_import(
                     ui,
                     paths.iter().map(PathBuf::from).collect(),
-                    false,
+                    imports::Kind::Models,
                 );
             }),
     );
@@ -2092,9 +2332,22 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     scope.keep(
         ui.import_directory()
             .connect_component(ui.as_weak(), move |ui, path| {
-                importer
-                    .borrow_mut()
-                    .request_import(ui, vec![PathBuf::from(path)], true);
+                importer.borrow_mut().request_import(
+                    ui,
+                    vec![PathBuf::from(path)],
+                    imports::Kind::Directory,
+                );
+            }),
+    );
+    let textures = editor.clone();
+    scope.keep(
+        ui.import_textures()
+            .connect_component(ui.as_weak(), move |ui, paths| {
+                textures.borrow_mut().request_import(
+                    ui,
+                    paths.iter().map(PathBuf::from).collect(),
+                    imports::Kind::Textures,
+                );
             }),
     );
     let hierarchy = editor.clone();
@@ -2150,6 +2403,7 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     && !matches!(
                         action.as_str(),
                         "tick"
+                            | "world-poll"
                             | "pause"
                             | "restart"
                             | "canvas"
@@ -2232,6 +2486,34 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     editor.finish_import(ui, action == "cancel-import");
                     return;
                 }
+                if matches!(
+                    action.as_str(),
+                    "world-begin" | "world-trace" | "world-cancel"
+                ) {
+                    if ui.get_landscape() && ui.get_ground_mode() == 1 {
+                        if action == "world-cancel" {
+                            editor.world_view.cancel_trace(ui)
+                        } else {
+                            editor
+                                .world_view
+                                .trace(ui, [*a, *b], action == "world-begin");
+                        }
+                    }
+                    return;
+                }
+                if action == "world-poll" {
+                    if ui.get_world_pending() > 0 || ui.get_scenery_pending() > 0 {
+                        editor.draw(ui, true);
+                    }
+                    return;
+                }
+                if action.starts_with("world-") || action == "paint-foliage" {
+                    let result = editor.world_action(ui, action, [*a, *b], [*c, *d]);
+                    editor.draw(ui, false);
+                    ui.set_failed(result.is_err());
+                    ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
+                    return;
+                }
                 if action == "paint-ground" {
                     let result = editor.stroke_landscape(ui, [*a, *b], [*c, *d]);
                     editor.draw(ui, false);
@@ -2271,10 +2553,12 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     }
                     Ok(message)
                 });
-                editor.draw(
-                    ui,
-                    matches!(action.as_str(), "tick" | "step" | "drag" | "cancel-drag"),
-                );
+                let quick = matches!(action.as_str(), "tick" | "step" | "drag" | "cancel-drag")
+                    && !editor
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.scripts.stopped.is_some());
+                editor.draw(ui, quick);
                 if action != "tick" || result.is_err() || !ui.get_failed() {
                     ui.set_failed(result.is_err());
                     ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));

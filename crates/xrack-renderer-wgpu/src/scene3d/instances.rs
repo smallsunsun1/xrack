@@ -242,6 +242,15 @@ pub(super) struct InstanceBuffers {
     pub uploads: u64,
 }
 
+fn zero_attributes(device: &wgpu::Device, rows: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("XRack shared zero instance data"),
+        size: rows.next_power_of_two() as u64 * INSTANCE_DATA_STRIDE,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    })
+}
+
 impl InstanceBuffers {
     pub fn new(device: &wgpu::Device, compute: bool) -> Self {
         Self {
@@ -264,12 +273,7 @@ impl InstanceBuffers {
                 &[0; INSTANCE_STRIDE as usize],
                 wgpu::BufferUsages::VERTEX,
             ),
-            zero_data: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("XRack shared zero instance data"),
-                size: MAX_MESH_INSTANCES.max(MAX_PARTICLES as usize) as u64 * INSTANCE_DATA_STRIDE,
-                usage: wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: false,
-            }),
+            zero_data: zero_attributes(device, MAX_MESH_INSTANCES.max(MAX_PARTICLES as usize)),
             uploads: 0,
         }
     }
@@ -658,6 +662,12 @@ impl InstanceBuffers {
                 }
                 Arc::new(set)
             });
+        // Instance indices are scene-wide after batching. Even a compacted
+        // subset of a set with custom data can bind the zero stream in slot 4.
+        // Cover the whole index range and retain capacity across frames.
+        if objects.len() as u64 * INSTANCE_DATA_STRIDE > self.zero_data.size() {
+            self.zero_data = zero_attributes(device, objects.len());
+        }
         self.transfers.use_buffer(&set.buffer);
         if let Some(data) = &set.data {
             self.transfers.use_buffer(&data.buffer);

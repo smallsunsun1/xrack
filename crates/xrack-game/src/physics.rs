@@ -11,8 +11,10 @@ use xrack_runtime::{
     scene3d::{Point3D, Transform3D, Vector3D},
 };
 
+mod fracture;
 mod motors;
-pub use motors::{CharacterMotor, Grounding, Vehicle, Wheel, WheelState};
+pub use fracture::*;
+pub use motors::{CharacterMotor, Grounding, Tires, Vehicle, Wheel, WheelState};
 
 /// Immutable prepared compound or mesh colliders override Body's proxy shape.
 /// Replacing this shared slice rebuilds the corresponding Rapier body.

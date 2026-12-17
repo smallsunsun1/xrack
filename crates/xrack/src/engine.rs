@@ -13,11 +13,15 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
+mod content;
 mod diagnostics;
+mod grid;
+pub use grid::*;
 mod native;
 mod regions;
 mod render;
 mod viewport;
+pub use content::*;
 pub use diagnostics::*;
 pub use native::*;
 pub use regions::*;

@@ -251,15 +251,7 @@ fn main() -> Result<(), String> {
         if !options.bundle {
             return studio::export(&path, &options.assets, &dir).map_err(|e| e.to_string());
         }
-        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-        let target = dir.join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX));
-        let result = studio::export(&path, &options.assets, &dir.join("content.xrgame"))
-            .and_then(|_| std::fs::copy(executable, target));
-        if let Err(e) = result {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(e.to_string());
-        }
-        return Ok(());
+        return studio::bundle_map(&path, &options.assets, &dir).map_err(|e| e.to_string());
     }
     let (mut ui, _scope) = studio::open(&path, &options.assets).map_err(|e| e.to_string())?;
     // A first launch has no project context yet. Keep recovery immediately

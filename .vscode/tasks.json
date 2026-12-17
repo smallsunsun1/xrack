@@ -21,6 +21,8 @@
         "//tests:custom_render_test",
         "//tests:world_gpu_bench",
         "//tests:city_gpu_bench",
+        "//tests:city_window",
+        "//tests:city_window_test",
         "//tests:xrg_world_gpu_bench",
         "//crates/xrack-game:room_bench",
         "//crates/xrack-game:room_load_test",

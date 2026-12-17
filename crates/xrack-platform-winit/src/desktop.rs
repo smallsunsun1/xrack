@@ -3046,6 +3046,22 @@ pub(crate) fn run_window<C: Component + 'static>(
     system_color_scheme_handler: Option<crate::SystemColorSchemeHandler<C>>,
     frame_profile: crate::FrameProfileOptions,
 ) -> Result<(), String> {
+    run_paced_window(
+        component,
+        viewport_handler,
+        system_color_scheme_handler,
+        frame_profile,
+        None,
+    )
+}
+
+pub(crate) fn run_paced_window<C: Component + 'static>(
+    component: C,
+    viewport_handler: Option<crate::ViewportHandler<C>>,
+    system_color_scheme_handler: Option<crate::SystemColorSchemeHandler<C>>,
+    frame_profile: crate::FrameProfileOptions,
+    pacing: Option<crate::GameWindowOptions>,
+) -> Result<(), String> {
     crate::install_media_backend();
     let event_loop = event_loop()?;
     let mut desktop = DesktopRuntime::new(&event_loop, frame_profile);
@@ -3057,6 +3073,11 @@ pub(crate) fn run_window<C: Component + 'static>(
         desktop.clipboard.clone(),
         desktop.commands.frame_profile.clone(),
     );
+    window.game_window = pacing;
+    #[cfg(target_os = "macos")]
+    if pacing.is_some() && window.frame_presentation == crate::PresentationProfile::Disabled {
+        window.frame_presentation = crate::PresentationProfile::Presented;
+    }
     window.viewport_handler = viewport_handler;
     window.system_color_scheme_handler = system_color_scheme_handler;
     desktop.windows.insert(key, Box::new(window));

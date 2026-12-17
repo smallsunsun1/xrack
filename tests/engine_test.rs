@@ -1127,11 +1127,16 @@ fn device_budget_reserves_shared_scratch_and_releases_all_leases() -> TestResult
     assert!(one.rejected > 0);
     assert!(renderer.set_world_memory_limit(size - 1).is_err());
     let scratch = 48 * 9 * 9 * 9;
-    renderer.set_world_memory_limit(size * 2 - scratch)?;
+    let vertices = 6 * 112;
+    renderer.set_world_memory_limit(size * 2 - scratch - vertices)?;
     app.set_extension_revision(1);
     draw(&mut renderer, &app)?;
     let both = renderer.world_memory_usage();
-    assert_eq!(both.reserved_bytes, size * 2 - scratch);
+    assert_eq!(both.reserved_bytes, size * 2 - scratch - vertices);
+    assert_eq!(
+        (both.geometry_bytes, both.geometry_saved_bytes),
+        (vertices, vertices)
+    );
     assert_eq!(both.scratch_bytes, scratch);
     assert_eq!(both.scratch_saved_bytes, scratch);
     assert_eq!(b.statistics().shared_light_frames, 1);
@@ -1151,6 +1156,8 @@ fn device_budget_reserves_shared_scratch_and_releases_all_leases() -> TestResult
     b.release_gpu();
     assert_eq!(renderer.world_memory_usage().reserved_bytes, 0);
     assert_eq!(renderer.world_memory_usage().scratch_bytes, 0);
+    assert_eq!(renderer.world_memory_usage().geometry_bytes, 0);
+    assert_eq!(renderer.world_memory_usage().geometry_saved_bytes, 0);
     Ok(())
 }
 
@@ -1610,5 +1617,179 @@ fn managed_clip_runs_on_the_gpu_without_republishing_the_actor() -> TestResult {
         (1, 0, 0)
     );
     assert_eq!(rt.render.statistics()[0].2.actor_uploads, 1);
+    Ok(())
+}
+
+#[test]
+fn prepared_world_checks_identity_settings_and_overflow_before_commit() -> TestResult {
+    let mut render = xrack::engine::RenderWorld::default();
+    register(&mut render, "engine/prepare", 2)?;
+    let mut first = GameApp::new(DT)?;
+    let old = first.world.spawn((model(),));
+    let limits = MemoryLimits::default();
+    render.extract(&first.world, first.time(), 0., limits)?;
+    let schema = render.schema();
+    let (mut second, staged, ids) = std::thread::spawn(move || -> Result<_, String> {
+        let mut app = GameApp::new(DT).map_err(|e| e.to_string())?;
+        let ids = (0..5)
+            .map(|_| app.world.spawn((model(),)))
+            .collect::<Vec<_>>();
+        let staged = schema.prepare(&app.world, app.time(), 0.)?;
+        Ok((app, staged, ids))
+    })
+    .join()
+    .unwrap()?;
+    assert!(!first.world.revision().same_world(second.world.revision()));
+    assert!(render.publish(&first.world, staged, limits).is_err());
+    let prepare = |r: &xrack::engine::RenderWorld, app: &GameApp| {
+        r.schema().prepare(&app.world, app.time(), 0.)
+    };
+    let stale = prepare(&render, &second)?;
+    second.world.insert(ids[0], RenderStyle::default()).unwrap();
+    assert!(render.publish(&second.world, stale, limits).is_err());
+    let stale = prepare(&render, &second)?;
+    render.set_layer_mask(Some(1));
+    assert!(render.publish(&second.world, stale, limits).is_err());
+    let denied = prepare(&render, &second)?;
+    assert!(
+        render
+            .publish(
+                &second.world,
+                denied,
+                MemoryLimits {
+                    gpu_bytes: 0,
+                    ..limits
+                }
+            )
+            .is_err()
+    );
+    assert!(render.slot(old).is_some());
+    assert_eq!(render.references(7), 1);
+    assert_eq!(render.batches().count(), 1);
+    let staged = prepare(&render, &second)?;
+    let done = render.publish(&second.world, staged, limits)?;
+    assert_eq!((done.inserted, done.removed, done.allocated), (5, 1, 2));
+    assert!(render.slot(old).is_none());
+    for (i, id) in ids.iter().enumerate() {
+        let slot = render.slot(*id).unwrap();
+        assert_eq!((slot.batch, slot.row), (i / 2, i % 2));
+    }
+    assert_eq!(
+        render
+            .extract(&second.world, second.time(), 0., limits)?
+            .inspected,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn gpu_origin_translation_matches_fresh_draw_shadow_and_pick_without_actor_upload() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let batch = fixture("grid/translated", 4)?;
+    let reference = fixture("grid/direct", 4)?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_world_shadows(true);
+    let actor = |x| Actor {
+        position: [x, 0., 1.25],
+        scale: 0.23,
+        radius: 1.6,
+        ..Default::default()
+    };
+    let draw = |renderer: &mut Renderer, app: &SceneExtensionProbe| {
+        renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    for (gpu, x) in [(&batch, 128.75), (&reference, 0.75)] {
+        gpu.set_native_shadows(true)?;
+        gpu.submit(Frame {
+            actors: vec![actor(x)],
+            ambient: [1.; 3],
+            ..Default::default()
+        })?;
+    }
+    app.set_extensions(vec![batch.name().into()]);
+    let old = draw(&mut renderer, &app)?;
+    let bytes = batch.statistics().actor_bytes;
+    batch.shift_origin([-128., 0., 0.])?;
+    let pick = batch.pick(ray(0.75), &[])?;
+    let shifted = draw(&mut renderer, &app)?;
+    assert_ne!(old.rgba, shifted.rgba);
+    assert_eq!(batch.statistics().actor_bytes, bytes);
+    assert!(matches!(pick.poll(), Poll::Ready(Ok(Some(_)))));
+    app.set_extensions(vec![reference.name().into()]);
+    assert_eq!(draw(&mut renderer, &app)?.rgba, shifted.rgba);
+    app.set_extensions(vec![batch.name().into()]);
+    batch.replace_tail(1, &[(actor(-0.75), Instance::default())])?;
+    let left = batch.pick(ray(-0.75), &[])?;
+    let both = draw(&mut renderer, &app)?;
+    assert!(matches!(left.poll(), Poll::Ready(Ok(Some(_)))));
+    assert_ne!(both.rgba, shifted.rgba);
+    assert_eq!(batch.statistics().actor_bytes, bytes + 80);
+    let invalid = Actor {
+        radius: -1.,
+        ..actor(1.)
+    };
+    assert!(
+        batch
+            .replace_tail(0, &[(invalid, Instance::default())])
+            .is_err()
+    );
+    assert_eq!(batch.actor_count(), 2);
+    assert!(batch.replace_tail(3, &[]).is_err());
+    batch.replace_tail(1, &[])?;
+    assert_eq!(draw(&mut renderer, &app)?.rgba, shifted.rgba);
+    assert_eq!(batch.statistics().actor_bytes, bytes + 80);
+    Ok(())
+}
+
+#[test]
+fn fragmented_gpu_writes_match_full_submission_and_deduplicate_slots() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let a = fixture("engine/scattered", 260)?;
+    let b = fixture("engine/direct", 260)?;
+    let mut app = SceneExtensionProbe::new();
+    let draw = |renderer: &mut Renderer, app: &SceneExtensionProbe| {
+        renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    let mut frame = Frame {
+        actors: vec![
+            Actor {
+                position: [100., 0., 1.25],
+                scale: 0.23,
+                radius: 1.6,
+                ..Default::default()
+            };
+            260
+        ],
+        ambient: [1.; 3],
+        ..Default::default()
+    };
+    a.submit(frame.clone())?;
+    app.set_extensions(vec![a.name().into()]);
+    let empty = draw(&mut renderer, &app)?;
+    let before = a.statistics();
+    for i in (0..260).step_by(2).rev() {
+        frame.actors[i].position[0] = 125. + i as f32;
+        a.update_actor(i, frame.actors[i], Instance::default())?;
+    }
+    frame.actors[40].position[0] = 0.75;
+    a.update_actor(40, frame.actors[40], Instance::default())?;
+    let ticket = a.pick(ray(0.75), &[])?;
+    let sparse = draw(&mut renderer, &app)?;
+    assert_ne!(sparse.rgba, empty.rgba);
+    assert!(matches!(ticket.poll(), Poll::Ready(Ok(Some(_)))));
+    let after = a.statistics();
+    assert_eq!(after.actor_uploads - before.actor_uploads, 1);
+    assert_eq!(after.actor_bytes - before.actor_bytes, 130 * 80);
+    assert_eq!(after.actor_index_bytes - before.actor_index_bytes, 130 * 4);
+    b.submit(frame)?;
+    app.set_extensions(vec![b.name().into()]);
+    assert_eq!(draw(&mut renderer, &app)?.rgba, sparse.rgba);
     Ok(())
 }

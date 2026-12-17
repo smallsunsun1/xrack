@@ -6,7 +6,7 @@ use xrack_assets::{AssetDatabase, AssetPool};
 use xrack_runtime::{MeshAsset3D, SceneScope};
 
 type Stamp = Option<(SystemTime, u64)>;
-type Models = BTreeMap<String, MeshAsset3D>;
+type Models = (BTreeMap<String, MeshAsset3D>, project::Images);
 fn stamp(path: &Path) -> Stamp {
     let meta = path.metadata().ok()?;
     Some((meta.modified().ok()?, meta.len()))
@@ -70,7 +70,10 @@ impl Watch {
                 .max(1);
             self.pool
                 .preload(self.epoch, bytes, self.scope.token(), move |_| {
-                    project::models(&db).map_err(|e| e.to_string())
+                    Ok((
+                        project::models(&db).map_err(|e| e.to_string())?,
+                        project::images(&db).map_err(|e| e.to_string())?,
+                    ))
                 })
                 .map_err(io::Error::other)?;
             self.assets = current.clone();
@@ -93,8 +96,10 @@ impl Editor {
         if map_changed {
             watch.map = current;
         }
-        if let Some(models) = models {
+        if let Some((models, images)) = models {
             self.assets = models;
+            self.images = images;
+            self.surfaces = Default::default();
             if !map_changed {
                 return Ok(Some("模型与材质已更新"));
             }

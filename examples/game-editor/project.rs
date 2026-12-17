@@ -7,6 +7,83 @@ use std::{
 use xrack_assets::AssetDatabase;
 use xrack_runtime::MeshAsset3D;
 
+pub(super) type Images = BTreeMap<String, xrack_runtime::TextureData2D>;
+pub(super) fn image_key(key: &str) -> bool {
+    key.ends_with(".xrtex")
+}
+pub(super) fn image(path: &Path) -> io::Result<xrack_runtime::TextureData2D> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    let f = fs::File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(invalid("请选择 PNG 文件"));
+    }
+    f.take(xrack_assets::MAX_ASSET_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > xrack_assets::MAX_ASSET_BYTES {
+        return Err(invalid("纹理超过大小上限"));
+    }
+    let raster = xrack_assets::decode_png(&raw).map_err(io::Error::other)?;
+    let [w, h] = raster.size;
+    let data = xrack_runtime::TextureData2D::from_rgba8(w.into(), h.into(), raster.rgba);
+    if !data.is_valid() {
+        return Err(invalid("纹理尺寸无效"));
+    }
+    Ok(data)
+}
+pub(super) fn images(db: &AssetDatabase) -> io::Result<Images> {
+    db.iter()
+        .filter(|(key, _)| image_key(key))
+        .map(|(key, s)| {
+            if s.inputs.len() != 1 || !s.inputs.contains(&s.file) {
+                return Err(invalid("纹理文件不在清单中"));
+            }
+            Ok((key.to_owned(), image(&s.file)?))
+        })
+        .collect()
+}
+pub(super) fn import_images(
+    files: &[PathBuf],
+    existing: &AssetDatabase,
+    mut progress: impl FnMut(usize) -> io::Result<()>,
+) -> io::Result<(AssetDatabase, Images)> {
+    let mut db = AssetDatabase::default();
+    let mut textures = Images::new();
+    let mut seen: std::collections::BTreeSet<_> = existing
+        .iter()
+        .filter(|(key, _)| image_key(key))
+        .map(|(_, s)| s.file.clone())
+        .collect();
+    for (i, file) in files.iter().enumerate() {
+        progress(i)?;
+        let path = file.canonicalize()?;
+        if !seen.insert(path.clone()) {
+            return Err(invalid("纹理已导入"));
+        }
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| invalid("无效纹理名"))?;
+        let key = (1..=65536)
+            .map(|n| {
+                if n == 1 {
+                    format!("{name}.xrtex")
+                } else {
+                    format!("{n}-{name}.xrtex")
+                }
+            })
+            .find(|key| existing.source(key).is_none() && !textures.contains_key(key))
+            .ok_or_else(|| invalid("纹理名称冲突"))?;
+        if key.len() > 96 || xrack_ecs::AssetRef::new(&key).is_err() {
+            return Err(invalid("纹理名称过长或包含非法字符"));
+        }
+        let data = image(&path)?;
+        db.register(&key, path.clone(), [path].into_iter().collect())?;
+        textures.insert(key, data);
+    }
+    Ok((db, textures))
+}
+
 pub fn import(files: &[PathBuf]) -> io::Result<(AssetDatabase, BTreeMap<String, MeshAsset3D>)> {
     decode(files, &AssetDatabase::default(), |_| Ok(()))
 }
@@ -53,6 +130,7 @@ pub(super) fn decode(
 
 pub(super) fn models(db: &AssetDatabase) -> io::Result<BTreeMap<String, MeshAsset3D>> {
     db.iter()
+        .filter(|(key, _)| !image_key(key))
         .map(|(key, s)| {
             let loaded =
                 xrack_scene_import::load_declared_mesh(&s.file, Default::default(), &s.inputs)
@@ -65,7 +143,7 @@ pub(super) fn read(dir: &Path) -> io::Result<Editor> {
     read_with(dir, super::play::registry()?)
 }
 pub(super) fn read_with(dir: &Path, registry: xrack_ecs::Registry) -> io::Result<Editor> {
-    Editor::project_levels(dir, registry)
+    Editor::project_levels(dir, registry, false)
 }
 pub(super) fn read_assets(
     dir: &Path,
@@ -85,21 +163,30 @@ impl Editor {
     /// Only create new destinations. Publish the manifest last, after a
     /// restricted re-import so an incomplete package cannot be opened.
     pub(super) fn export(&self, output: &Path) -> io::Result<()> {
-        let mut docs = Vec::new();
-        for (index, (file, map)) in self.documents().enumerate() {
-            self.inspector.validate(map)?;
-            super::play::Session::start(map, self.inspector.registry())?;
-            docs.push((self.levels.catalog.file(index)?, file.snapshot(map)?));
-        }
+        self.write_project(output, false)
+    }
+    fn write_project(&self, output: &Path, stream: bool) -> io::Result<()> {
         let mut db = AssetDatabase::default();
         let copies = plan(&self.sources, &mut db, Path::new("assets"))?;
         let manifest = db.manifest()?;
         fs::create_dir(output)?;
-        let result = (|| -> io::Result<()> {
+        let result = (|| {
             copy_assets(output, copies)?;
-            models(&db.resolve(output)?)?;
-            for (name, bytes) in docs {
-                fs::write(output.join(name), bytes)?;
+            let resolved = db.resolve(output)?;
+            models(&resolved)?;
+            images(&resolved)?;
+            for (index, (file, map)) in self.documents().enumerate() {
+                let registry = self.inspector.registry();
+                self.inspector.validate(map)?;
+                super::play::Session::start(map, registry)?;
+                let target = output.join(self.levels.catalog.file(index)?);
+                let bytes = if stream {
+                    let packed = stream_map(map, registry, &target)?;
+                    file.snapshot(&packed)?
+                } else {
+                    file.snapshot(map)?
+                };
+                fs::write(target, bytes)?;
             }
             fs::write(output.join("scenes.json"), self.levels.catalog.encode()?)?;
             fs::write(output.join("assets.json"), manifest)?;
@@ -112,12 +199,47 @@ impl Editor {
     }
 }
 
+pub(super) fn stream_map(
+    map: &xrack_game::map::WorldMap,
+    registry: &xrack_ecs::Registry,
+    target: &Path,
+) -> io::Result<xrack_game::map::WorldMap> {
+    use xrack_game::partition::scenery::{Index, cache_for};
+    let mut packed = Index::bake(
+        map,
+        registry,
+        &cache_for(target),
+        |p| {
+            super::world::eligible(map, p).then(|| {
+                let kind = match p.kind.as_str() {
+                    "oak" | "wood" => 1,
+                    "camp" => 2,
+                    _ => 0,
+                };
+                (
+                    kind,
+                    super::play::appearance(map, p.id).scale.clamp(25, 300) as u16,
+                )
+            })
+        },
+        super::texture_patch,
+    )?;
+    if !map.scene.foliage.is_empty() {
+        let (directory, data) = map
+            .scene
+            .foliage
+            .pack(map.extent().ok_or_else(|| invalid("无效地图尺寸"))?)?;
+        packed.scene.foliage = directory;
+        fs::write(target.with_extension("xrf"), data)?;
+    }
+    Ok(packed)
+}
 pub(super) fn bundle(editor: &Editor, dir: &Path) -> io::Result<()> {
     let executable = std::env::current_exe()?;
     fs::create_dir(dir)?;
     let target = dir.join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX));
     let result = editor
-        .export(&dir.join("content.xrgame"))
+        .write_project(&dir.join("content.xrgame"), true)
         .and_then(|_| fs::copy(executable, target))
         .map(|_| ());
     if result.is_err() {
@@ -264,6 +386,7 @@ pub(super) fn save_imports(
         copy_assets(root, copies)?;
         let resolved = db.resolve(root)?;
         models(&resolved)?;
+        images(&resolved)?;
         let tmp = folder.join("pending.json");
         let mut file = fs::File::create_new(&tmp)?;
         file.write_all(&bytes)?;

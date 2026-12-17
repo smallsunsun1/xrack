@@ -94,32 +94,85 @@ pub(super) fn overlay(map: &WorldMap) -> (String, String) {
     (cells, lanes)
 }
 
-/// Authoring keeps full documents and only expands nearby source cells to
-/// detailed viewport rows. Changing focus does not affect the play world.
-#[derive(Clone, Copy)]
-pub(super) struct Region(Option<[u32; 2]>);
-fn cell(at: [u32; 2]) -> [u32; 2] {
-    at.map(|a| a / CELL_METERS as u32)
+use xrack_game::{foliage::cell, partition::Cell};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CellRect {
+    pub min: Cell,
+    pub max: Cell,
+}
+impl CellRect {
+    pub fn contains(self, at: Cell) -> bool {
+        (0..2).all(|i| (self.min[i]..=self.max[i]).contains(&at[i]))
+    }
+    pub fn around(at: Cell, r: i64) -> Self {
+        Self {
+            min: at.map(|n| n - r),
+            max: at.map(|n| n + r),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(super) enum Region {
+    #[default]
+    All,
+    Only(CellRect),
+    Except(CellRect),
+    Camera(Cell, i64),
+    Neighbors(Cell),
 }
 impl super::Editor {
     pub(super) fn region(&self) -> Region {
-        Region(if self.work.isolate && self.session.is_none() {
-            self.selected
+        if self.session.is_some() {
+            return Region::All;
+        }
+        if self.work.isolate
+            && let Some(p) = self
+                .selected
                 .and_then(|id| self.doc.current().objects.iter().find(|p| p.id == id))
-                .map(|p| cell(p.at))
+        {
+            return Region::Neighbors(cell(p.at));
+        }
+        match self.world_view.region {
+            Region::Camera(_, r) => Region::Camera(self.source_cell(), r),
+            other => other,
+        }
+    }
+    pub(super) fn source_cell(&self) -> Cell {
+        let map = self.doc.current();
+        let (w, h, scale) = dimensions(map);
+        let camera = self.camera_drag.unwrap_or(self.camera);
+        let source = self.session.as_ref().and_then(|s| {
+            s.scene
+                .objects
+                .iter()
+                .find(|p| p.kind == "spawn")
+                .and_then(|p| s.position(p.id))
+        });
+        let [x, z] = if let Some([x, _, z]) = source {
+            [x, z]
         } else {
-            None
-        })
+            let [x, _, z] = camera.center();
+            camera.intersect_plane([360., 240.], 0.).unwrap_or([x, z])
+        };
+        cell([
+            (x * scale + w / 2.).clamp(0., w - 1.) as u32,
+            (z * scale + h / 2.).clamp(0., h - 1.) as u32,
+        ])
     }
 }
 impl Region {
     pub fn contains(self, at: [u32; 2]) -> bool {
-        self.0.is_none_or(|origin| {
-            cell(at)
-                .into_iter()
-                .zip(origin)
-                .all(|(a, b)| a.abs_diff(b) <= 1)
-        })
+        self.includes(cell(at))
+    }
+    pub fn includes(self, at: Cell) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(rect) => rect.contains(at),
+            Self::Except(rect) => !rect.contains(at),
+            Self::Camera(origin, r) => CellRect::around(origin, r).contains(at),
+            Self::Neighbors(origin) => CellRect::around(origin, 1).contains(at),
+        }
     }
     pub fn draw(
         self,
@@ -128,9 +181,9 @@ impl Region {
         preview: bool,
         camera: super::OrbitRig,
     ) {
-        ui.set_isolated(self.0.is_some());
-        let mut groups = BTreeMap::<[u32; 2], (u32, u32)>::new();
-        if self.0.is_some() {
+        ui.set_isolated(matches!(self, Self::Neighbors(_)));
+        let mut groups = BTreeMap::<Cell, (u32, u32)>::new();
+        if matches!(self, Self::Neighbors(_)) {
             for o in map.objects.iter().filter(|p| !self.contains(p.at)) {
                 groups.entry(cell(o.at)).or_insert((o.id, 0)).1 += 1;
             }
@@ -141,8 +194,8 @@ impl Region {
             groups
                 .into_iter()
                 .map(|([i, j], (id, n))| {
-                    let x = ((f64::from(i) + 0.5) * CELL_METERS - w / 2.) / k;
-                    let z = ((f64::from(j) + 0.5) * CELL_METERS - h / 2.) / k;
+                    let x = ((i as f64 + 0.5) * CELL_METERS - w / 2.) / k;
+                    let z = ((j as f64 + 0.5) * CELL_METERS - h / 2.) / k;
                     let [x, y] = super::route_screen(preview, camera, [x, 0., z]);
                     studio_ui::CellBadge {
                         x,

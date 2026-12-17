@@ -300,6 +300,18 @@ impl LodBudget {
             fast: 0,
         })
     }
+    /// Use an independent controller per source when changing resolution.
+    /// Only complete, newer GPU timings can alter the producer's extent.
+    pub fn adjust_resolution(
+        &mut self,
+        view: &mut crate::renderer::gpu_world::resolve::View,
+        frame: u64,
+        elapsed: Duration,
+    ) -> Result<Option<[u32; 2]>, String> {
+        self.observe(frame, elapsed)
+            .map(|scale| view.set_scale(scale))
+            .transpose()
+    }
     pub fn scale(&self) -> f32 {
         self.scale
     }
@@ -328,5 +340,89 @@ impl LodBudget {
             self.fast = 0;
         }
         (self.scale != previous).then_some(self.scale)
+    }
+}
+
+/// Summaries are computed over the retained history only. Delayed and
+/// duplicate GPU observations are deduplicated by their actual frame ID.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FrameAudit {
+    pub frames: usize,
+    pub timed_gpu_frames: usize,
+    pub cpu_p95: Option<Duration>,
+    pub gpu_p95: Option<Duration>,
+    pub peak_reserved: u64,
+    pub peak_shared_geometry: u64,
+    pub peak_geometry_saved: u64,
+    pub dropped: Duration,
+    pub stream_errors: usize,
+}
+impl FrameHistory {
+    pub fn audit(&self) -> FrameAudit {
+        fn percentile(mut v: Vec<Duration>) -> Option<Duration> {
+            v.sort_unstable();
+            v.get(v.len().saturating_mul(95).div_ceil(100).checked_sub(1)?)
+                .copied()
+        }
+        let mut result = FrameAudit::default();
+        let mut cpu = vec![];
+        let mut gpu = BTreeMap::new();
+        for sample in &self.samples {
+            cpu.push(sample.simulation + sample.extraction);
+            result.stream_errors = result.stream_errors.saturating_add(sample.streaming.failed);
+            result.dropped = result.dropped.saturating_add(sample.step.dropped);
+            if let Some(g) = &sample.graphics {
+                let m = g.device_memory;
+                result.peak_reserved = result.peak_reserved.max(m.reserved_bytes);
+                result.peak_shared_geometry = result.peak_shared_geometry.max(m.geometry_bytes);
+                result.peak_geometry_saved = result.peak_geometry_saved.max(m.geometry_saved_bytes);
+                if let Some(t) = g.viewports.as_ref().and_then(|v| v.gpu.as_ref())
+                    && !t.truncated
+                    && !t.views.is_empty()
+                {
+                    let ns = t
+                        .views
+                        .iter()
+                        .fold(0u64, |total, v| total.saturating_add(v.gpu_nanos));
+                    gpu.insert(t.frame, Duration::from_nanos(ns));
+                }
+            }
+        }
+        result.frames = cpu.len();
+        result.timed_gpu_frames = gpu.len();
+        result.cpu_p95 = percentile(cpu);
+        result.gpu_p95 = percentile(gpu.into_values().collect());
+        result
+    }
+    /// Cumulative counters are exported per batch. A batch that has been
+    /// released and later recreated begins a new series.
+    pub fn export_asset_frames(&self, mut out: impl Write) -> io::Result<()> {
+        writeln!(
+            out,
+            "frame,tick,asset,batch,draws,visible,pose_samples,actor_bytes,atlas_bytes,page_misses,hiz_rejected,meshlets_tested"
+        )?;
+        for sample in &self.samples {
+            if let Some(graphics) = &sample.graphics {
+                for (key, shard, s) in &graphics.batches {
+                    writeln!(
+                        out,
+                        "{},{},{},{},{},{},{},{},{},{},{},{}",
+                        sample.frame,
+                        sample.time.tick,
+                        key,
+                        shard,
+                        s.draws,
+                        s.visible,
+                        s.sampled_poses,
+                        s.actor_bytes,
+                        s.atlas_bytes,
+                        s.missing_pages,
+                        s.rejected_hiz,
+                        s.tested_meshlets
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 }

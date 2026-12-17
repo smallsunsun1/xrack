@@ -98,7 +98,7 @@ fn sample_local(actor:Actor,j:u32,seconds:f32)->mat4x4f{
     return trs(p.xyz,normalize(q),s.xyz);
 }
 fn cull(actor:Actor)->bool{
-    let p=vec4f(actor.root.xyz,1.);
+    let p=vec4f((actor.root.xyz + frame.actor_offset.xyz),1.);
     let r=actor.tint.w*actor.root.w;
     let w=frame.clip[3];
     return outside(w+frame.clip[0],p,r)||outside(w-frame.clip[0],p,r)
@@ -116,7 +116,7 @@ fn classify(@builtin(global_invocation_id) gid:vec3u){
     let previous=flags[id]&0x7fffffffu;
     var flag=0u;
     if !cull(a){
-        let w=dot(frame.clip[3],vec4f(a.root.xyz,1.));
+        let w=dot(frame.clip[3],vec4f((a.root.xyz + frame.actor_offset.xyz),1.));
         let projected=frame.view.x*r*length(frame.clip[1].xyz)/max(w,1.e-6);
         let base=u32(abs(a.material.w))-1u;
         var index=base;
@@ -132,7 +132,7 @@ fn classify(@builtin(global_invocation_id) gid:vec3u){
     }
     if frame.scene.z!=0u&&a.material.w>0.{
         for(var i=0u;i<frame.cache.x;i++){
-            let p=grid_point(a.root.xyz,i);
+            let p=grid_point((a.root.xyz + frame.actor_offset.xyz),i);
             let extent=r/frame.grids[i].w+0.5;
             if all(p>=vec3f(-extent))&&all(p<=vec3f(frame.dims.xyz-1u)+extent){flag|=0x80000000u;break;}
         }

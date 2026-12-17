@@ -15,6 +15,7 @@ struct Frame {
     collision: vec4f, // restitution, expired, caster LOD, maximum local light range
     cache:vec4u, // layer count, current compute layer, probes per layer, dirty levels and partial brick levels (bits 8..11)
     grids:array<vec4f,4>,
+    actor_offset:vec4f, // storage to current floating origin
     commit_low:vec4u, // history write box and packed dispatch offset
     commit_high:vec4u,
     viewer:vec4f, // eye and sign, or a forward vector with w=0

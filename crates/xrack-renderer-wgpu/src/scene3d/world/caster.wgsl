@@ -13,7 +13,7 @@ fn caster_level(id:u32)->u32{
     if id>=frame.counts.x{return 32u;}
     let actor=actors[id];
     if actor.material.w<=0. {return 32u;}
-    let p=vec4f(actor.root.xyz,1.);
+    let p=vec4f((actor.root.xyz + frame.actor_offset.xyz),1.);
     let r=actor.root.w*actor.tint.w;
     let w=light_rows[3];
     if shadow_outside(w+light_rows[0],p,r)||shadow_outside(w-light_rows[0],p,r)

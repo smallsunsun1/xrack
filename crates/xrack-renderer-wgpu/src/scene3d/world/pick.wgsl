@@ -50,7 +50,7 @@ fn pick_actor(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index
     let id=group.x;
     let visible=flags[id]&0x7fffffffu;
     let a=actors[id];
-    let center=a.root.xyz-ray.start.xyz;
+    let center=(a.root.xyz + frame.actor_offset.xyz)-ray.start.xyz;
     let to_ray=center-clamp(dot(center,ray.dir.xyz),ray.start.w,ray.dir.w)*ray.dir.xyz;
     var hit=Hit();
     if visible!=0u&&(ignore[id/32u]&(1u<<(id%32u)))==0u&&length(to_ray)<=a.root.w*a.tint.w+1.e-5{

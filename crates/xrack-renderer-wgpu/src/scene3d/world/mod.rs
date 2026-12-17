@@ -14,11 +14,14 @@ mod damage;
 mod gpu;
 pub(crate) use gpu::lighting::{Participant, finish_lighting};
 pub use gpu::pick::{WorldHit, WorldPick};
+pub use gpu::resolve;
 pub(crate) use gpu::shadow::ShadowBatch;
 mod graph;
 mod materials;
 pub use materials::{MaterialLayers, MaterialRange, MetallicRoughness, WorldMaterial};
+mod forces;
 mod scene;
+pub use forces::{Force, ParticleProgram};
 pub use graph::WorldPass;
 use scene::{Catalog, Changes};
 pub use scene::{Geometry, GeometryLod, GpuScene, Instance, Particle, ParticleSystem};
@@ -165,6 +168,25 @@ pub struct Frame {
     /// Weight of the previous volume. Set to zero for a camera cut or teleport.
     pub history: f32,
 }
+impl Frame {
+    pub fn translate(&mut self, delta: Float3) {
+        for point in self
+            .actors
+            .iter_mut()
+            .map(|a| &mut a.position)
+            .chain(self.lights.iter_mut().map(|l| &mut l.position))
+            .chain(
+                self.solids
+                    .iter_mut()
+                    .flat_map(|s| [&mut s.min, &mut s.max]),
+            )
+        {
+            for i in 0..3 {
+                point[i] += delta[i];
+            }
+        }
+    }
+}
 #[derive(Clone, Debug, Default)]
 pub struct Statistics {
     pub device: String,
@@ -189,6 +211,8 @@ pub struct Statistics {
     pub sampled_poses: u32,
     pub shared_poses: u32,
     pub actor_bytes: u64,
+    /// Additional row indices for sparse GPU writes, excluded from actor_bytes.
+    pub actor_index_bytes: u64,
     pub material_uploads: u64,
     pub material_bytes: u64,
     pub layer_bytes: u64,
@@ -408,7 +432,8 @@ impl WorldReservation {
         } else {
             0
         };
-        let particles = u64::from(cat.count()) * 128;
+        let particles =
+            u64::from(cat.count()) * 128 + if cat.count() > 0 { forces::BYTES } else { 0 };
         let layers = u64::from(cat.scene.light_levels);
         let buffers = geometry
             + if cat.indexed && !cat.scene.meshlets {
@@ -897,6 +922,100 @@ impl GpuWorld {
         state.frame.lights.extend_from_slice(lights);
         state.changes.integrate |= state.frame.history != 0.;
         drop(state);
+        self.registration.invalidate();
+        Ok(())
+    }
+    /// Resize only the tail of a dense instance table. Retained rows keep
+    /// their device addresses. Validation precedes all damage bookkeeping.
+    pub fn replace_tail(&self, retain: usize, tail: &[(Actor, Instance)]) -> Result<(), String> {
+        let mut s = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "recursive GPU tail update")?;
+        let old = s.frame.actors.len();
+        if retain > old || retain.saturating_add(tail.len()) > s.batch.capacity as usize {
+            return Err("invalid actor tail length".into());
+        }
+        for (a, b) in tail {
+            if b.mesh as usize >= s.catalog.roots.len() || !energy(b.emission) {
+                return Err("invalid actor binding".into());
+            }
+            s.batch.validate_actor(a, s.frame.seconds)?;
+        }
+        if retain == old && tail.is_empty() {
+            return Ok(());
+        }
+        for i in retain..old {
+            let a = s.frame.actors[i];
+            let b = s.bindings[i];
+            let moving = s.batch.moving(&a);
+            s.changes.animated -= usize::from(moving);
+            s.changes.animated_voxels -= usize::from(moving && b.voxelize);
+            s.changes.emitters -= usize::from(b.voxelize && b.emission != [0.; 3]);
+            s.changes.damage.actor(a, b);
+        }
+        s.frame.actors.truncate(retain);
+        s.bindings.truncate(retain);
+        for &(a, b) in tail {
+            let moving = s.batch.moving(&a);
+            s.changes.animated += usize::from(moving);
+            s.changes.animated_voxels += usize::from(moving && b.voxelize);
+            s.changes.emitters += usize::from(b.voxelize && b.emission != [0.; 3]);
+            s.changes.damage.actor(a, b);
+            s.frame.actors.push(a);
+            s.bindings.push(b);
+        }
+        s.changes.mark(retain..retain + tail.len());
+        s.changes.geometry = true;
+        s.changes.integrate = true;
+        drop(s);
+        self.registration.invalidate();
+        Ok(())
+    }
+    /// CPU-side mirror count for incremental residency preflight.
+    pub fn actor_count(&self) -> usize {
+        self.state.borrow().frame.actors.len()
+    }
+
+    /// Moving a particle simulation requires its own integration policy.
+    pub fn supports_origin_shift(&self) -> bool {
+        self.state.borrow().catalog.scene.particles.is_none()
+    }
+    /// Shift actor coordinates without uploading the resident table again.
+    /// Refresh the storage anchor periodically to bound float cancellation.
+    pub fn shift_origin(&self, delta: Float3) -> Result<(), String> {
+        let mut s = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "recursive origin shift")?;
+        if s.catalog.scene.particles.is_some()
+            || !finite(delta)
+            || delta.iter().any(|v| v.abs() > 1_048_576.)
+        {
+            return Err("unsupported GPU origin shift".into());
+        }
+        if delta == [0.; 3] {
+            return Ok(());
+        }
+        s.frame.translate(delta);
+        if let Some(f) = &mut s.focus {
+            for i in 0..3 {
+                f[i] += delta[i];
+            }
+        }
+        for i in 0..3 {
+            s.changes.actor_offset[i] += delta[i];
+        }
+        if s.changes.actor_offset.iter().any(|v| v.abs() >= 8192.) {
+            s.changes.actor_offset = [0.; 3];
+            let n = s.frame.actors.len();
+            s.changes.mark(0..n);
+        }
+        s.changes.lights = true;
+        s.changes.geometry = true;
+        s.changes.integrate = true;
+        s.changes.damage.invalidate();
+        drop(s);
         self.registration.invalidate();
         Ok(())
     }

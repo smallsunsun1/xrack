@@ -10,7 +10,7 @@ fn needed(a:Actor)->bool{
     for(var i=0u;i<frame.cache.x;i++){
         if (frame.cache.w&(1u<<i))==0u{continue;}
         if !partial(i){return true;}
-        let p=grid_point(a.root.xyz,i);
+        let p=grid_point((a.root.xyz + frame.actor_offset.xyz),i);
         let r=a.root.w*a.tint.w/frame.grids[i].w+0.501;
         if any(p+r<vec3f(0.))||any(p-r>vec3f(frame.dims.xyz-1u)){continue;}
         let low=vec3u(max(p-r,vec3f(0.)))>>brick_shift();

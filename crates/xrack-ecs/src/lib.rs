@@ -78,6 +78,13 @@ pub struct Revision {
     value: u64,
 }
 
+impl Revision {
+    /// Revisions from distinct worlds cannot share any entity identities.
+    pub fn same_world(self, other: Self) -> bool {
+        self.world == other.world
+    }
+}
+
 #[derive(Default)]
 struct Slot {
     current: Option<Entity>,
@@ -237,6 +244,20 @@ impl World {
             column.erase(id, self.structure)
         }
         true
+    }
+    /// Return a fresh identity backed by the retired world's empty slots
+    /// and component columns. Values, hierarchy, events and resources drop
+    /// here. Use this for bounded world swaps, or clear to free all storage.
+    pub fn recycle(mut self) -> Self {
+        self.slots.clear();
+        for column in self.columns.values_mut() {
+            column.recycle();
+        }
+        Self {
+            slots: self.slots,
+            columns: self.columns,
+            ..Self::new()
+        }
     }
     /// Drop entities and resources, invalidating all outstanding handles.
     pub fn clear(&mut self) {

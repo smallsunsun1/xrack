@@ -1,5 +1,7 @@
 //! Transport independent server and client prediction for fixed step games.
 //! Peer identities are assigned by the host, never read from an input packet.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod snapshots;
 use crate::{
     GameApp, GameError, GameHost,
     replication::{NetId, StateFrame},

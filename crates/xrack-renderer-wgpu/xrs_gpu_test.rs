@@ -39,13 +39,14 @@ fn generated_stencil_preserves_fp32_order() -> Result<(), Box<dyn std::error::Er
             })
         };
         // Odd extents and a non-power-of-two albedo expose reassociation.
-        let mut frame = [0u32; 100];
+        let mut frame = [0u32; 104];
         frame[19] = 1;
         frame[27] = 1f32.to_bits();
         frame[28..31].copy_from_slice(&[9, 7, 5]);
         frame[33] = 0.15f32.to_bits();
         frame[34] = 0.84f32.to_bits();
-        frame[88..91].copy_from_slice(&[9, 7, 5]);
+        // actor_offset occupies words 84..88. commit_high follows commit_low.
+        frame[92..95].copy_from_slice(&[9, 7, 5]);
         frame[42] = 1;
         let dummy = init(&[0; 128], Usage::STORAGE);
         let params = init(&frame, Usage::UNIFORM);
@@ -285,7 +286,7 @@ fn compare(@builtin(global_invocation_id) id:vec3u){
                 .collect::<Vec<_>>(),
         })
     };
-    let mut frame = [0u32; 100];
+    let mut frame = [0u32; 104];
     frame[28..31].fill(8);
     frame[42] = 1;
     frame[64..67].copy_from_slice(&[2, 0, 512]);

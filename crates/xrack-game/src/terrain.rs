@@ -349,11 +349,28 @@ impl Terrain {
 
     /// Build an immutable vertex-coloured mesh once when publishing a level.
     pub fn mesh(&self, paint: impl FnMut(Point, Surface) -> [f32; 3]) -> io::Result<MeshAsset3D> {
-        self.build_mesh(paint, None)
+        self.build_mesh(self.full_patch(), paint, None)
     }
 
     /// Align a top-down RGBA8 material map with the same XZ sample domain.
     pub fn textured_mesh(&self, size: [u32; 2], rgba: Vec<u8>) -> io::Result<MeshAsset3D> {
+        self.textured_patch(self.full_patch(), size, rgba)
+    }
+    fn full_patch(&self) -> [usize; 4] {
+        let [w, h] = self.size();
+        [0, 0, w, h]
+    }
+    /// Build a piece in the original height field's coordinates. Edge normals
+    /// use neighbors on both sides, even when the adjacent tile is unloaded.
+    pub fn textured_patch(
+        &self,
+        patch: [usize; 4],
+        size: [u32; 2],
+        rgba: Vec<u8>,
+    ) -> io::Result<MeshAsset3D> {
+        self.build_mesh(patch, |_, _| [1.; 3], Some(Self::texture(size, rgba)?))
+    }
+    fn texture(size: [u32; 2], rgba: Vec<u8>) -> io::Result<xrack_runtime::scene3d::MeshTexture> {
         use xrack_runtime::scene3d::{
             MeshImage, MeshTexture, TextureFilter, TextureSampling, TextureTransform, TextureWrap,
         };
@@ -370,18 +387,81 @@ impl Terrain {
             uv_slot: 0,
             transform: TextureTransform::IDENTITY,
         };
-        self.build_mesh(|_, _| [1.; 3], Some(texture))
+        Ok(texture)
     }
 
+    /// Decimate patch interiors while keeping every boundary vertex. Tile
+    /// boundaries match the full mesh even with a finer neighbor.
+    pub fn distant_patch(
+        &self,
+        [x0, z0, x1, z1]: [usize; 4],
+        rgba: Vec<u8>,
+    ) -> io::Result<MeshAsset3D> {
+        let [w, h] = self.size();
+        if x0 >= x1 || z0 >= z1 || x1 > w || z1 > h {
+            return Err(invalid("invalid terrain bounds"));
+        }
+        let texture = Self::texture([((x1 - x0) * 2) as u32, ((z1 - z0) * 2) as u32], rgba)?;
+        let vertex = |x: f64, z: f64| {
+            let p = self.world(x, z);
+            let delta = self.spacing();
+            let dx = self.elevation([p[0] - delta, p[1]]) - self.elevation([p[0] + delta, p[1]]);
+            let dz = self.elevation([p[0], p[1] - delta]) - self.elevation([p[0], p[1] + delta]);
+            let length = dx.hypot(dz).hypot(2. * delta);
+            MeshVertex {
+                position: [p[0] as f32, self.elevation(p) as f32, p[1] as f32],
+                normal: [dx, 2. * delta, dz].map(|v| (v / length) as f32),
+                uv: [
+                    (x - x0 as f64) as f32 / (x1 - x0) as f32,
+                    (z - z0 as f64) as f32 / (z1 - z0) as f32,
+                ],
+                uv1: [0.; 2],
+                color: [1.; 4],
+            }
+        };
+        let mut vertices = Vec::new();
+        for z in (z0..z1).step_by(4) {
+            for x in (x0..x1).step_by(4) {
+                let u = (x + 4).min(x1);
+                let v = (z + 4).min(z1);
+                let mid = vertex((x + u) as f64 / 2., (z + v) as f64 / 2.);
+                let mut edge = |a: [usize; 2], b: [usize; 2], outer: bool| {
+                    let n = if outer {
+                        a[0].abs_diff(b[0]) + a[1].abs_diff(b[1])
+                    } else {
+                        1
+                    };
+                    let sample = |i: usize| {
+                        vertex(
+                            ((n - i) * a[0] + i * b[0]) as f64 / n as f64,
+                            ((n - i) * a[1] + i * b[1]) as f64 / n as f64,
+                        )
+                    };
+                    for i in 0..n {
+                        vertices.extend([mid, sample(i), sample(i + 1)]);
+                    }
+                };
+                edge([x, z], [x, v], x == x0);
+                edge([x, v], [u, v], v == z1);
+                edge([u, v], [u, z], u == x1);
+                edge([u, z], [x, z], z == z0);
+            }
+        }
+        surface_mesh(vertices, Some(texture))
+    }
     fn build_mesh(
         &self,
+        [x0, z0, x1, z1]: [usize; 4],
         mut paint: impl FnMut(Point, Surface) -> [f32; 3],
         texture: Option<xrack_runtime::scene3d::MeshTexture>,
     ) -> io::Result<MeshAsset3D> {
         let [w, h] = self.size();
-        let mut vertices = Vec::with_capacity(w * h * 6);
-        for z in 0..h {
-            for x in 0..w {
+        if x0 >= x1 || z0 >= z1 || x1 > w || z1 > h {
+            return Err(invalid("invalid terrain tile bounds"));
+        }
+        let mut vertices = Vec::with_capacity((x1 - x0) * (z1 - z0) * 6);
+        for z in z0..z1 {
+            for x in x0..x1 {
                 let mat = self.surfaces()[x + z * w];
                 let corners = [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].map(|(i, j)| {
                     let p = self.world(i as f64, j as f64);
@@ -395,7 +475,10 @@ impl Terrain {
                     MeshVertex {
                         position: [p[0] as f32, self.vertex(i, j) as f32, p[1] as f32],
                         normal: [dx / length, 2. * s / length, dz / length],
-                        uv: [i as f32 / w as f32, j as f32 / h as f32],
+                        uv: [
+                            (i - x0) as f32 / (x1 - x0) as f32,
+                            (j - z0) as f32 / (z1 - z0) as f32,
+                        ],
                         uv1: [0.; 2],
                         color: [r, g, b, 1.],
                     }

@@ -14,6 +14,7 @@ pub struct Inspector {
     page: usize,
     pages: usize,
     assets: Vec<String>,
+    textures: Vec<String>,
 }
 fn label(path: &str, p: &Property) -> String {
     if p.kind == FieldKind::Length {
@@ -54,14 +55,30 @@ impl Inspector {
             page: 0,
             pages: 1,
             assets: vec![String::new()],
+            textures: vec![String::new()],
         })
     }
     pub fn assets(&mut self, keys: impl Iterator<Item = String>) {
         self.assets.truncate(1);
         self.assets.extend(keys);
     }
+    pub fn images(&mut self, keys: impl Iterator<Item = String>) {
+        self.textures.truncate(1);
+        self.textures.extend(keys)
+    }
+    fn choices(&self, name: &str) -> &[String] {
+        if name == "MaterialGraph" {
+            &self.textures
+        } else {
+            &self.assets
+        }
+    }
     pub fn validate(&self, map: &WorldMap) -> io::Result<()> {
-        map.validate_assets(&self.registry, |key| self.assets.iter().any(|k| k == key))
+        super::materials::validate(map)?;
+        super::scripts::validate(map, &self.registry)?;
+        map.validate_assets(&self.registry, |key| {
+            self.assets.iter().chain(&self.textures).any(|k| k == key)
+        })
     }
     pub fn registry(&self) -> &Registry {
         &self.registry
@@ -197,13 +214,17 @@ impl Inspector {
             .ok_or_else(|| invalid("字段已切换"))?;
         let options: Vec<(String, String)> = match p.kind {
             FieldKind::Asset => self
-                .assets
+                .choices(name)
                 .iter()
                 .map(|k| {
                     (
                         k.clone(),
                         if k.is_empty() {
-                            "默认模型".to_owned()
+                            if name == "MaterialGraph" {
+                                "无贴图".to_owned()
+                            } else {
+                                "默认模型".to_owned()
+                            }
                         } else {
                             k.clone()
                         },
@@ -341,8 +362,14 @@ impl Inspector {
                                 .find(|v| v.key == value)
                                 .map_or(value, |v| v.label)
                                 .to_owned(),
-                            FieldKind::Asset if value.is_empty() => "默认模型".into(),
-                            FieldKind::Asset if !self.assets.iter().any(|k| k == value) => {
+                            FieldKind::Asset if value.is_empty() => {
+                                if name == "MaterialGraph" {
+                                    "无贴图".into()
+                                } else {
+                                    "默认模型".into()
+                                }
+                            }
+                            FieldKind::Asset if !self.choices(name).iter().any(|k| k == value) => {
                                 format!("缺失 · {value}")
                             }
                             FieldKind::Asset => value.chars().take(13).collect(),
@@ -450,20 +477,21 @@ impl Inspector {
             && let Some((_, p, old)) = property(key)
             && p.kind == FieldKind::Asset
         {
-            if self.assets.len() == 1 && old.is_empty() {
+            let assets = self.choices(name);
+            if assets.len() == 1 && old.is_empty() {
                 return Err(invalid("请先用 --asset 导入模型"));
             }
-            let next = self.assets.iter().position(|k| k == old).map_or(0, |i| {
-                (i as i64 + i64::from(dir)).rem_euclid(self.assets.len() as i64) as usize
+            let next = assets.iter().position(|k| k == old).map_or(0, |i| {
+                (i as i64 + i64::from(dir)).rem_euclid(assets.len() as i64) as usize
             });
-            Some(FieldEdit::Set(key, &self.assets[next]))
+            Some(FieldEdit::Set(key, &assets[next]))
         } else {
             edit
         };
         if let Some(FieldEdit::Set(key, value)) = edit
             && let Some((_, p, _)) = property(key)
             && p.kind == FieldKind::Asset
-            && !self.assets.iter().any(|k| k == value)
+            && !self.choices(name).iter().any(|k| k == value)
         {
             return Err(invalid("模型尚未导入"));
         }

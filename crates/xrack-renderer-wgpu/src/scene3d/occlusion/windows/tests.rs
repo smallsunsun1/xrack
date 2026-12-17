@@ -103,6 +103,7 @@ impl Rig {
             "AO test",
         );
         OcclusionFrame {
+            area: [0, 0, size[0], size[1]],
             depth_dirty: false,
             occlusion_dirty: false,
             softening_dirty: true,

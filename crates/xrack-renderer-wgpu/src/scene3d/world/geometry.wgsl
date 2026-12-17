@@ -25,5 +25,5 @@ fn skin_matrix(id:u32,v:Vertex)->mat4x4f{
     return skin;
 }
 fn world_point(actor:Actor,v:Vertex,skin:mat4x4f)->vec3f{
-    return actor.root.xyz+rotate_by(actor.orientation,(skin*v.p).xyz)*actor.root.w;
+    return (actor.root.xyz + frame.actor_offset.xyz)+rotate_by(actor.orientation,(skin*v.p).xyz)*actor.root.w;
 }

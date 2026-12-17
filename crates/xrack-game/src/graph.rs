@@ -23,6 +23,41 @@ pub enum NodeKind {
     Color(#[inspect(label = "RGB")] [u8; 3]),
     #[inspect(label = "颜色混合")]
     Mix(#[inspect(label = "权重")] u8),
+    #[inspect(label = "纹理采样")]
+    Texture {
+        #[inspect(label = "图像")]
+        image: xrack_ecs::AssetRef,
+        #[inspect(label = "U 平铺", min = 1, max = 32)]
+        u: u8,
+        #[inspect(label = "V 平铺", min = 1, max = 32)]
+        v: u8,
+        #[inspect(label = "旋转", max = 3)]
+        turn: u8,
+    },
+    #[inspect(label = "法线贴图")]
+    NormalMap {
+        #[inspect(label = "图像")]
+        image: xrack_ecs::AssetRef,
+        #[inspect(label = "法线强度")]
+        strength: u8,
+    },
+    #[inspect(label = "正片叠底")]
+    Multiply,
+    #[inspect(label = "相加")]
+    Add,
+    #[inspect(label = "棋盘")]
+    Checker(#[inspect(label = "密度", min = 1)] u8),
+    #[inspect(label = "条纹")]
+    Stripes(#[inspect(label = "密度", min = 1)] u8),
+    #[inspect(label = "表面输出")]
+    Finish {
+        #[inspect(label = "粗糙度", step = 5)]
+        roughness: u8,
+        #[inspect(label = "金属度", step = 5)]
+        metal: u8,
+        #[inspect(label = "自发光", step = 5)]
+        glow: u8,
+    },
     #[inspect(label = "状态")]
     State {
         #[inspect(label = "状态")]
@@ -82,11 +117,61 @@ pub struct DecisionGraph {
 pub struct MotionGraph {
     pub graph: Graph,
 }
-/// A static tint expression. Edges point from the output to its dependencies.
+/// A surface expression compiled to a GPU material hook. Edges point from the output to its dependencies.
 /// Missing inputs inherit the object's authored tint.
 #[derive(Clone, Debug, Component, Reflect, PartialEq, Eq)]
 pub struct MaterialGraph {
     pub graph: Graph,
+}
+/// A local reference to an authored output. -1 keeps the parent's value.
+/// Instances cannot chain, so resolving a shared graph never recurses.
+#[derive(Clone, Debug, Component, Reflect, PartialEq, Eq)]
+pub struct MaterialInstance {
+    #[inspect(label = "父材质对象")]
+    pub source: xrack_ecs::EntityRef,
+    #[inspect(label="粗糙度",min=-1,max=255)]
+    pub roughness: i32,
+    #[inspect(label="金属度",min=-1,max=255)]
+    pub metal: i32,
+    #[inspect(label="自发光",min=-1,max=255)]
+    pub glow: i32,
+}
+impl Default for MaterialInstance {
+    fn default() -> Self {
+        Self {
+            source: Default::default(),
+            roughness: -1,
+            metal: -1,
+            glow: -1,
+        }
+    }
+}
+impl MaterialInstance {
+    pub fn resolve(&self, mut graph: MaterialGraph) -> Result<MaterialGraph, &'static str> {
+        let id = graph.graph.entry;
+        let Some(Node {
+            kind:
+                NodeKind::Finish {
+                    roughness,
+                    metal,
+                    glow,
+                },
+            ..
+        }) = graph.graph.nodes.iter_mut().find(|n| n.id == id)
+        else {
+            return Err("父材质需要表面输出节点");
+        };
+        for (field, value) in [
+            (roughness, self.roughness),
+            (metal, self.metal),
+            (glow, self.glow),
+        ] {
+            if value != -1 {
+                *field = u8::try_from(value).map_err(|_| "材质实例参数无效")?
+            }
+        }
+        Ok(graph)
+    }
 }
 impl Default for MaterialGraph {
     fn default() -> Self {
@@ -104,28 +189,9 @@ impl Default for MaterialGraph {
         }
     }
 }
-impl MaterialGraph {
-    pub fn tint(&self, base: [u8; 3]) -> Result<[u8; 3], &'static str> {
-        let plan = self.graph.compile(Domain::Material)?;
-        let mut values = [base; 64];
-        for &i in plan.order.iter().rev() {
-            values[i] = match plan.nodes[i].kind {
-                NodeKind::Color(rgb) => rgb,
-                NodeKind::Mix(weight) => {
-                    let w = u32::from(weight);
-                    let arg = |k: usize| plan.next[i].get(k).map_or(base, |&n| values[n]);
-                    let a = arg(0);
-                    let b = arg(1);
-                    std::array::from_fn(|c| {
-                        ((u32::from(a[c]) * (255 - w) + u32::from(b[c]) * w + 127) / 255) as u8
-                    })
-                }
-                _ => return Err("材质节点无效"),
-            };
-        }
-        Ok(values[plan.root])
-    }
-}
+mod material;
+pub use material::SurfaceProgram;
+
 impl Default for DecisionGraph {
     fn default() -> Self {
         Self {
@@ -297,9 +363,9 @@ impl Graph {
             if n.id == 0 || slots.insert(n.id, i).is_some() {
                 return Err("节点 ID 为零或重复");
             }
-            let expected = match n.kind {
+            let expected = match &n.kind {
                 NodeKind::State { .. } => Domain::Motion,
-                NodeKind::Color(_) | NodeKind::Mix(_) => Domain::Material,
+                kind if kind.material_inputs().is_some() => Domain::Material,
                 _ => Domain::Behavior,
             };
             if domain != expected {
@@ -312,7 +378,10 @@ impl Graph {
             }
         }
         let root = *slots.get(&self.entry).ok_or("找不到入口节点")?;
-        let mut next = vec![Vec::new(); self.nodes.len()];
+        if matches!(self.nodes[root].kind, NodeKind::NormalMap { .. }) {
+            return Err("法线贴图不能作为材质输出");
+        }
+        let mut next = vec![Vec::<usize>::new(); self.nodes.len()];
         let mut degree = vec![0usize; self.nodes.len()];
         let mut pairs = BTreeSet::new();
         for w in &self.wires {
@@ -321,11 +390,24 @@ impl Graph {
             if a == b || !pairs.insert((a, b)) {
                 return Err("禁止自连或重复连线");
             }
-            if matches!(self.nodes[a].kind, NodeKind::Color(_)) {
-                return Err("常量颜色不接受依赖");
-            }
-            if matches!(self.nodes[a].kind, NodeKind::Mix(_)) && next[a].len() >= 2 {
-                return Err("混合节点最多两个输入");
+            if let Some(inputs) = self.nodes[a].kind.material_inputs() {
+                if next[a].len() >= inputs {
+                    return Err("材质节点的输入已满");
+                }
+                let is_normal = |i: usize| matches!(self.nodes[i].kind, NodeKind::NormalMap { .. });
+                if matches!(self.nodes[a].kind, NodeKind::Finish { .. }) {
+                    if next[a]
+                        .iter()
+                        .any(|&other| is_normal(other) == is_normal(b))
+                    {
+                        return Err("表面仅接受一个颜色输入和一个法线输入");
+                    }
+                } else if is_normal(b) {
+                    return Err("法线贴图只能连接到表面输出");
+                }
+                if matches!(self.nodes[b].kind, NodeKind::Finish { .. }) {
+                    return Err("表面输出不能作为颜色输入");
+                }
             }
             if matches!(self.nodes[a].kind, NodeKind::Act(_)) {
                 return Err("行动节点没有输出");
@@ -352,6 +434,24 @@ impl Graph {
         }
         if domain != Domain::Motion && order.len() != self.nodes.len() {
             return Err("行为图和材质图不能形成回路");
+        }
+        if domain == Domain::Material {
+            let mut live = BTreeSet::from([root]);
+            let mut textures = BTreeSet::new();
+            for &i in &order {
+                if !live.contains(&i) {
+                    continue;
+                }
+                live.extend(next[i].iter().copied());
+                if let NodeKind::Texture { image, .. } = &self.nodes[i].kind
+                    && let Some(name) = image.key()
+                {
+                    textures.insert(name);
+                }
+            }
+            if textures.len() > xrack_runtime::material_shader::MAX_TEXTURES {
+                return Err("颜色纹理超过着色器上限");
+            }
         }
         Ok(Plan {
             root,

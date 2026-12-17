@@ -105,6 +105,7 @@ impl Editor {
         ui.set_ground_x(w / k / nx);
         ui.set_ground_z(h / k / nz);
         ui.set_has_terrain(true);
+        self.forest.invalidate();
         ui.set_terrain(prepared.ok_or_else(|| invalid("地形生成失败"))?);
         Ok("地形笔画已应用，撤销可恢复本次笔画")
     }

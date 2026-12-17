@@ -51,14 +51,19 @@ fn load_snapshot(root: &Path) -> io::Result<Snapshot> {
     let mut files = BTreeMap::from([("assets.json".into(), manifest)]);
     for (key, source) in db.iter() {
         let entry = resolved.source(key).ok_or_else(|| invalid("模型缺失"))?;
-        let mesh =
+        let inputs = if project::image_key(key) {
+            project::image(&entry.file)?;
+            BTreeSet::from([entry.file.clone()])
+        } else {
             xrack_scene_import::load_declared_mesh(&entry.file, Default::default(), &entry.inputs)
-                .map_err(io::Error::other)?;
+                .map_err(io::Error::other)?
+                .inputs
+        };
         for path in &source.inputs {
             let file = root.join(path);
             if !path.starts_with("assets")
                 || file.canonicalize()? != file
-                || !mesh.inputs.contains(&file)
+                || !inputs.contains(&file)
             {
                 return Err(invalid("仅发布 assets 目录中模型实际使用的文件"));
             }
@@ -601,9 +606,10 @@ impl Editor {
             }
             reload.pending = None;
             let (tmp, db, assets) = result.map_err(io::Error::other)??;
+            let images = project::images(&db)?;
             peer.document()
                 .validate_assets(self.inspector.registry(), |key| {
-                    key.is_empty() || assets.contains_key(key)
+                    key.is_empty() || assets.contains_key(key) || images.contains_key(key)
                 })?;
             self.palette
                 .retain(|name| !self.assets.contains_key(name) || assets.contains_key(name));
@@ -613,6 +619,9 @@ impl Editor {
                 }
             }
             self.inspector.assets(assets.keys().cloned());
+            self.inspector.images(images.keys().cloned());
+            self.images = images;
+            self.surfaces = Default::default();
             self.sources = db;
             self.assets = assets;
             self.asset_cache = Some(tmp);

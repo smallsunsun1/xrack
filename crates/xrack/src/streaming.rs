@@ -1,7 +1,7 @@
 //! Couple asynchronous cell data, owner-thread resources and ECS residency.
 //! The active handle can own GPU registrations, navigation data or colliders.
 use crate::{
-    assets::{AssetPool, AssetUsage, Preload},
+    assets::{AssetPool, AssetUsage},
     ecs::{Registry, World},
     game::partition::{
         Cell, FrameReport, PersistentId, SimulationBudget, StreamingSource, WorldPartition,
@@ -49,6 +49,7 @@ pub struct WorldStream<T, H> {
     live: BTreeMap<Cell, Live<T, H>>,
     loading: BTreeMap<Cell, SceneScope>,
     cache: AssetPool<Cell, T>,
+    group_size: usize,
     bytes: usize,
 }
 impl<T: Send + 'static, H> WorldStream<T, H> {
@@ -56,10 +57,16 @@ impl<T: Send + 'static, H> WorldStream<T, H> {
         let workers = workers.max(1);
         Self {
             cache: AssetPool::new(bytes, workers),
+            group_size: 1,
             bytes,
             live: BTreeMap::new(),
             loading: BTreeMap::new(),
         }
+    }
+    /// Amortize blocking-worker handoffs for small independent payloads.
+    /// The global launch/mount limits are always counted in cells.
+    pub fn set_group_size(&mut self, size: usize) {
+        self.group_size = size.clamp(1, 32);
     }
     pub fn get(&self, cell: Cell) -> Option<&H> {
         self.live.get(&cell).map(|v| &v.handle)
@@ -193,36 +200,54 @@ impl<T: Send + 'static, H> WorldStream<T, H> {
                 candidates.push(cell);
             }
         }
-        let mut launches = 0;
-        for cell in candidates {
-            if launches >= budget.launches || !self.cache.worker_available() {
-                break;
-            }
-            let bytes = estimate(cell);
-            if bytes == 0 || bytes > self.bytes {
-                failures.push((cell, "cell exceeds stream budget".into()));
-                continue;
-            }
+        let free = self.cache.available_workers();
+        let wanted = free.saturating_mul(self.group_size).min(budget.launches);
+        if wanted != 0 {
             let usage = self.cache.usage();
-            if bytes
-                > self
-                    .bytes
-                    .saturating_sub(usage.loading_bytes + usage.pinned_bytes)
-            {
-                continue;
-            }
-            let scope = SceneScope::new();
-            let run = load.clone();
-            match self
-                .cache
-                .preload(cell, bytes, scope.token(), move |token| run(cell, token))
-            {
-                Ok(Preload::Pending) => {
-                    self.loading.insert(cell, scope);
-                    launches += 1;
+            let mut remaining = self
+                .bytes
+                .saturating_sub(usage.loading_bytes + usage.pinned_bytes);
+            let mut jobs = vec![];
+            for cell in candidates {
+                if jobs.len() >= wanted {
+                    break;
                 }
-                Ok(Preload::Ready(_)) => {}
-                Err(e) => failures.push((cell, e)),
+                if self.cache.pending(&cell) {
+                    continue;
+                }
+                let bytes = estimate(cell);
+                if bytes == 0 || bytes > self.bytes {
+                    failures.push((cell, "cell exceeds stream budget".into()));
+                    continue;
+                }
+                if bytes > remaining {
+                    continue;
+                }
+                remaining -= bytes;
+                jobs.push((cell, bytes, SceneScope::new()));
+            }
+            let chunk = jobs.len().div_ceil(free).max(1);
+            let mut iter = jobs.into_iter();
+            loop {
+                let group = iter.by_ref().take(chunk).collect::<Vec<_>>();
+                if group.is_empty() {
+                    break;
+                }
+                let input: Vec<_> = group
+                    .iter()
+                    .map(|(key, bytes, scope)| (*key, *bytes, scope.token()))
+                    .collect();
+                let run = load.clone();
+                match self.cache.preload_group(&input, run) {
+                    Ok(()) => {
+                        for (cell, _, scope) in group {
+                            self.loading.insert(cell, scope);
+                        }
+                    }
+                    Err(e) => {
+                        failures.extend(group.into_iter().map(|(cell, _, _)| (cell, e.clone())))
+                    }
+                }
             }
         }
         let simulation =

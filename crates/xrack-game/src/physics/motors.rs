@@ -102,8 +102,68 @@ fn point_velocity(p: &PhysicsWorld3D, id: i64, at: Point3D) -> Vector3D {
             .cross(Vector3D::new(at.x - o.x, at.y - o.y, at.z - o.z)),
     )
 }
+/// Optional tuning. Derive the axle geometry from wheel positions so the
+/// left and right wheels follow concentric circles on a turn.
+#[derive(Clone, Copy, Debug, Component, Reflect)]
+pub struct Tires {
+    pub steer_degrees: f64,
+    pub speed_falloff: f64,
+    pub rolling_resistance: f64,
+    pub cornering_stiffness: f64,
+    pub brake_bias: f64,
+}
+impl Default for Tires {
+    fn default() -> Self {
+        Self {
+            steer_degrees: 32.,
+            speed_falloff: 0.003,
+            rolling_resistance: 22.,
+            cornering_stiffness: 3500.,
+            brake_bias: 0.6,
+        }
+    }
+}
+impl Tires {
+    fn valid(self) -> bool {
+        (0.0..=80.).contains(&self.steer_degrees)
+            && (0.0..=1.).contains(&self.brake_bias)
+            && [
+                self.speed_falloff,
+                self.rolling_resistance,
+                self.cornering_stiffness,
+            ]
+            .into_iter()
+            .all(|x| (0.0..=1e6).contains(&x))
+    }
+    pub fn steer(self, mount_x: f64, wheelbase: f64, steering: f64, speed: f64) -> f64 {
+        let angle = steering.clamp(-1., 1.) * self.steer_degrees
+            / (1. + self.speed_falloff * speed.powi(2));
+        if wheelbase <= 1e-6 || angle.abs() <= 1e-6 {
+            return angle;
+        }
+        let radius = wheelbase / angle.abs().to_radians().tan();
+        angle.signum()
+            * wheelbase
+                .atan2((radius - mount_x * angle.signum()).max(1e-6))
+                .to_degrees()
+    }
+}
 impl Vehicle {
-    fn prepare(&mut self, p: &PhysicsWorld3D, id: i64) -> Result<WheelState, GameError> {
+    fn prepare(
+        &mut self,
+        p: &PhysicsWorld3D,
+        id: i64,
+        tires: Option<Tires>,
+    ) -> Result<WheelState, GameError> {
+        if tires.is_some_and(|v| !v.valid()) {
+            return Err(error("invalid tire settings"));
+        }
+        let (front, rear) = self
+            .wheels
+            .iter()
+            .fold((f64::NEG_INFINITY, f64::INFINITY), |(f, r), w| {
+                (f.max(w.mount[2]), r.min(w.mount[2]))
+            });
         if self.wheels.is_empty()
             || self.wheels.len() > 32
             || self.gear as usize >= self.ratios.len()
@@ -169,7 +229,9 @@ impl Vehicle {
             state.compression.push(compression);
             state.grounded += 1;
             let turn = if wheel.steers {
-                self.steering.clamp(-1., 1.) * 32.
+                tires.map_or(self.steering.clamp(-1., 1.) * 32., |t| {
+                    t.steer(x, front - rear, self.steering, speed)
+                })
             } else {
                 0.
             };
@@ -183,8 +245,16 @@ impl Vehicle {
             );
             let load = (compression * self.spring - self.damper * v.dot(hit.normal)).max(0.);
             let thrust = if wheel.driven { drive } else { 0. };
-            let f = thrust - v.dot(forward) * (22. + self.brake.clamp(0., 1.) * 4200.);
-            let lateral = -v.dot(side) * 3500.;
+            let (rolling, stiffness, bias) = tires.map_or((22., 3500., 1.), |t| {
+                let fraction = if z > (front + rear) * 0.5 {
+                    t.brake_bias
+                } else {
+                    1. - t.brake_bias
+                };
+                (t.rolling_resistance, t.cornering_stiffness, 2. * fraction)
+            });
+            let f = thrust - v.dot(forward) * (rolling + self.brake.clamp(0., 1.) * 4200. * bias);
+            let lateral = -v.dot(side) * stiffness;
             let friction = (self.grip * load / f.hypot(lateral).max(1e-9)).min(1.);
             let force = add(
                 scale(hit.normal, load),
@@ -232,13 +302,17 @@ impl PhysicsBridge {
             w.remove::<WheelState>(e);
         }
         let mut outputs = Vec::new();
+        let tuning = w
+            .ordered::<Tires>()
+            .map(|(e, t)| (e, *t))
+            .collect::<BTreeMap<_, _>>();
         for (e, v) in w.query_mut::<Vehicle>() {
             let b = self
                 .bodies
                 .get(&e)
                 .filter(|b| matches!(b.spec.mode, BodyMode::Dynamic { .. }))
                 .ok_or_else(|| error("vehicle requires dynamic body"))?;
-            outputs.push((e, v.prepare(p, b.id)?));
+            outputs.push((e, v.prepare(p, b.id, tuning.get(&e).copied())?));
         }
         for (e, v) in outputs {
             let _ = w.insert(e, v);

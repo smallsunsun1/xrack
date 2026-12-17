@@ -4,8 +4,17 @@ use clap::Parser;
 struct Options {
     /// Run a seeded, muted 4K skirmish in a native window, then close it.
     /// Set XRACK_FRAME_PROFILE_DIR to save Metal presentation timestamps.
-    #[arg(long, exclusive=true,value_parser=clap::value_parser!(u32).range(8..=120))]
+    #[arg(long, value_parser=clap::value_parser!(u32).range(8..=120),conflicts_with_all=["room_host","room_join","duel_host","join","bot","map","seed","house","opponent","record","replay","host","watch","resume","edit_map","map_file"])]
     window_bench: Option<u32>,
+    /// Maximum number of queued game frames. One favors input latency.
+    #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(1..=2))]
+    queue_depth: u8,
+    /// Optional frame rate cap. Zero follows the display.
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u16).range(0..=1000))]
+    fps: u16,
+    /// Use only the current simulation pose for comparison.
+    #[arg(long)]
+    fixed_poses: bool,
     /// Host a shared-army room, e.g. 127.0.0.1:43172. You lead the west.
     #[arg(long, conflicts_with_all=["room_join","duel_host","join","bot","map_file","record","replay","host","watch","resume","edit_map"])]
     room_host: Option<std::net::SocketAddr>,
@@ -63,14 +72,19 @@ struct Options {
 }
 
 fn main() -> Result<(), String> {
+    use xrack_platform_winit::{
+        FrameProfileOptions, GameWindowOptions, PresentationProfile, run_game_window,
+    };
     let options = Options::parse();
+    let pacing = GameWindowOptions {
+        max_frames_in_flight: options.queue_depth,
+        frame_rate_limit: options.fps,
+    };
     if let Some(seconds) = options.window_bench {
-        use xrack_platform_winit::{
-            FrameProfileOptions, PresentationProfile, run_with_viewport_metrics_and_frame_profile,
-        };
         let (mut ui, _scope) =
             ironwood_game::play(true, None, Some(33471), None).map_err(|e| e.to_string())?;
-        ui.set_smooth_motion(true);
+        ui.set_smooth_motion(!options.fixed_poses);
+        ui.set_benchmark_windowed(!options.uhd);
         ui.set_benchmark_ticks(i64::from(seconds) * 20);
         // Match frame_bench's command cards, selection and secondary minimap order.
         for slot in [7, 0, 3] {
@@ -92,11 +106,11 @@ fn main() -> Result<(), String> {
             presentation: PresentationProfile::Presented,
             ..Default::default()
         };
-        return run_with_viewport_metrics_and_frame_profile(
-            ui,
-            |_, size| eprintln!("ironwood scene=3840x2160 window={size:?}"),
-            profile,
+        eprintln!(
+            "ironwood pacing={pacing:?} fixed_poses={}",
+            options.fixed_poses
         );
+        return run_game_window(ui, pacing, profile);
     }
     let arena = if options.map.as_deref() == Some("forest") {
         ironwood_game::Arena::Forest
@@ -186,6 +200,6 @@ fn main() -> Result<(), String> {
         }
     }
     .map_err(|e| e.to_string())?;
-    ui.set_smooth_motion(local_motion);
-    xrack_platform_winit::run(ui)
+    ui.set_smooth_motion(local_motion && !options.fixed_poses);
+    run_game_window(ui, pacing, FrameProfileOptions::default())
 }

@@ -99,7 +99,9 @@ pub(super) fn parse_node_reference(reference: &str) -> Option<(crate::RowKey, &s
 pub(crate) const NO_MESH_NODE: u32 = u32::MAX;
 
 mod placement;
-pub(super) use placement::{MAX_AUTHORED_POSITION, MAX_AUTHORED_SCALE, MIN_AUTHORED_SCALE};
+pub(super) use placement::{
+    MAX_AUTHORED_POSITION, MAX_AUTHORED_SCALE, MAX_LOCAL_OFFSET, MIN_AUTHORED_SCALE,
+};
 pub(crate) use placement::{SceneTransform, euler_rotation};
 
 #[doc(hidden)]

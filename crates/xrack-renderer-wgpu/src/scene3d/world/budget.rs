@@ -10,6 +10,9 @@ pub struct DeviceUsage {
     pub peak_bytes: u64,
     pub scratch_bytes: u64,
     pub scratch_saved_bytes: u64,
+    /// Bytes in shared immutable vertex streams and duplicate uploads avoided.
+    pub geometry_bytes: u64,
+    pub geometry_saved_bytes: u64,
     pub rejected: u64,
 }
 impl Default for DeviceUsage {
@@ -20,6 +23,8 @@ impl Default for DeviceUsage {
             peak_bytes: 0,
             scratch_bytes: 0,
             scratch_saved_bytes: 0,
+            geometry_bytes: 0,
+            geometry_saved_bytes: 0,
             rejected: 0,
         }
     }
@@ -74,8 +79,15 @@ pub struct TextureUsage {
     pub uploads_deferred: u64,
     pub denied_atlases: u64,
 }
+struct SharedGeometry {
+    key: u64,
+    // A hash alone must never decide that two submitted meshes are equal.
+    data: Box<[u8]>,
+    buffer: wgpu::Buffer,
+}
 #[derive(Default)]
 struct Book {
+    geometry: std::collections::BTreeMap<u64, std::rc::Weak<SharedGeometry>>,
     device: Option<wgpu::Device>,
     usage: TextureUsage,
     memory: DeviceUsage,
@@ -93,6 +105,7 @@ pub(super) struct Lease {
     bytes: u64,
     pub slots: u32,
     reserved: [u64; 3],
+    geometry: Option<Rc<SharedGeometry>>,
     #[cfg(not(xrg_experiment))]
     scratch: Option<Rc<Scratch>>,
 }
@@ -176,6 +189,7 @@ impl Pool {
             bytes,
             slots,
             reserved: [0; 3],
+            geometry: None,
             #[cfg(not(xrg_experiment))]
             scratch: None,
         }))
@@ -207,7 +221,49 @@ impl Pool {
     }
 }
 impl Lease {
+    pub(super) fn geometry(
+        &mut self,
+        d: &wgpu::Device,
+        data: Vec<u8>,
+    ) -> Result<wgpu::Buffer, String> {
+        use std::hash::{DefaultHasher, Hasher};
+        const CPU_BUDGET: u64 = 16 << 20;
+        let len = data.len() as u64;
+        let upload = |bytes: &[u8]| {
+            crate::scene3d::buffer(d, "Skinned triangles", bytes, wgpu::BufferUsages::STORAGE)
+        };
+        let mut hash = DefaultHasher::new();
+        hash.write(&data);
+        let key = hash.finish();
+        let mut b = self.pool.0.borrow_mut();
+        if let Some(shared) = b.geometry.get(&key).and_then(std::rc::Weak::upgrade)
+            && shared.data.as_ref() == data.as_slice()
+        {
+            b.memory.geometry_saved_bytes += len;
+            let buffer = shared.buffer.clone();
+            self.geometry = Some(shared);
+            return Ok(buffer);
+        }
+        b.memory.resize(0, len)?;
+        if b.memory.geometry_bytes + len > CPU_BUDGET || b.geometry.contains_key(&key) {
+            self.reserved[Storage::Batch as usize] += len;
+            return Ok(upload(&data));
+        }
+        let buffer = upload(&data);
+        let shared = Rc::new(SharedGeometry {
+            key,
+            data: data.into_boxed_slice(),
+            buffer: buffer.clone(),
+        });
+        b.memory.geometry_bytes += len;
+        b.geometry.insert(key, Rc::downgrade(&shared));
+        self.geometry = Some(shared);
+        Ok(buffer)
+    }
     pub(super) fn grow_batch(&mut self, bytes: u64) -> Result<(), String> {
+        let bytes = bytes
+            .checked_sub(self.geometry.as_ref().map_or(0, |g| g.data.len() as u64))
+            .ok_or("invalid geometry reservation")?;
         self.charge(
             Storage::Batch,
             bytes.max(self.reserved[Storage::Batch as usize]),
@@ -280,6 +336,16 @@ impl Drop for Lease {
                 b.memory.reserved_bytes -= block.bytes * 3;
             } else {
                 b.memory.scratch_saved_bytes -= block.bytes * 3;
+            }
+        }
+        if let Some(block) = &self.geometry {
+            let size = block.data.len() as u64;
+            if Rc::strong_count(block) == 1 {
+                b.geometry.remove(&block.key);
+                b.memory.geometry_bytes -= size;
+                b.memory.reserved_bytes -= size;
+            } else {
+                b.memory.geometry_saved_bytes -= size;
             }
         }
         b.usage.resident_bytes -= self.size();

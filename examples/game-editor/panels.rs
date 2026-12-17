@@ -702,6 +702,7 @@ fn render_graph(ui: &mut Studio, selected: usize) {
             chosen: stage == selected,
             running: false,
             output: false,
+            swatch: xrack_runtime::Color(0),
         });
         for &from in stage.inputs() {
             let (a, b, _) = card(from);

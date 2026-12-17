@@ -106,6 +106,17 @@ impl<C: Component> Application<C> {
     }
 
     pub(crate) fn redraw(&mut self, display_tick: bool) -> Result<(), String> {
+        if let Some(pacer) = self.state.as_mut().and_then(|s| s.game_pacer.as_mut()) {
+            let now = Instant::now();
+            #[cfg(target_os = "macos")]
+            if let Some(retry) = pacer.gate.wait(now) {
+                // Return to native event processing instead of blocking in
+                // nextDrawable. A GPU completion re-arms the redraw.
+                self.animation_wake = Some(retry);
+                return Ok(());
+            }
+            pacer.sampled(now);
+        }
         #[cfg(target_os = "ios")]
         if !self.ios_application_active {
             return Ok(());
@@ -178,7 +189,17 @@ impl<C: Component> Application<C> {
         #[cfg(not(target_os = "android"))]
         let _ = display_tick;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let early_callbacks = None;
+        let early_callbacks = if self.game_window.is_some()
+            && self.state.as_ref().is_some_and(|s| {
+                let size = drawable_size(&s.window);
+                size.width > 0 && size.height > 0
+            }) {
+            // The previous GPU submission may still own the drawable. Run
+            // the frame work in that interval, after draining input events.
+            Some(self.run_frame_animations().0)
+        } else {
+            None
+        };
         let Some(state) = &mut self.state else {
             return Ok(());
         };
@@ -414,6 +435,17 @@ impl<C: Component> Application<C> {
                     .map(|profiler| profiler.actions.presented_frame(profiler.next_frame().1)),
                 self.profile_input_at,
                 self.timer_presentation.stamp(&self.base_scene),
+                state
+                    .game_pacer
+                    .as_ref()
+                    .zip(self.events.as_ref())
+                    .map(|(p, e)| {
+                        (
+                            p.gate.submit(),
+                            e.clone(),
+                            self.game_window.map_or(0, |o| o.frame_rate_limit),
+                        )
+                    }),
             )?;
             if profile.is_none() && self.frame_profiler.is_none() {
                 self.profile_input_at = None;
@@ -447,6 +479,8 @@ impl<C: Component> Application<C> {
                         ..Default::default()
                     },
                     submitted_at,
+                    [state.config.width, state.config.height],
+                    state.renderer.scene_draw_stats(),
                 );
             }
             if let Some(inspector) = profile {

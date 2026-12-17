@@ -273,6 +273,8 @@ component Brush inherits Button {
     }
 }
 
+struct FieldClip { x: length, y: length, width: length, height: length, enabled: bool }
+
 export component Ironwood inherits Window {
     title: "铁木 · 暮岭围城    IRONWOOD";
     width: 1280px; height: 720px; background: #101918;
@@ -329,6 +331,7 @@ export component Ironwood inherits Window {
     in property <bool> can-redo;
     in property <bool> uhd: false;
     in property <int> benchmark-ticks: 0;
+    in property <bool> benchmark-windowed: false;
     in property <bool> smooth-motion: false;
     signal sample-motion(seconds: float);
     in property <bool> playing: false;
@@ -485,7 +488,7 @@ export component Ironwood inherits Window {
     mounted => {
         keys.focus();
         if root.benchmark-ticks > 0 { root.quiet = true; }
-        else if root.uhd { root.set-full-screen(true); }
+        if root.uhd && !root.benchmark-windowed { root.set-full-screen(true); }
     }
     clash := SoundEffect { source <- root.sounds + "clash.wav"; volume: 0.24; muted <- root.quiet; }
     fall := SoundEffect { source <- root.sounds + "fall.wav"; volume: 0.29; muted <- root.quiet; }
@@ -547,6 +550,9 @@ export component Ironwood inherits Window {
             stage := SceneView3D {
                 width: 1280px; height: 720px;
                 texture-width <- root.uhd ? 3840 : 0; texture-height <- root.uhd ? 2160 : 0;
+                // Opaque HUD panels cover [0,49) and [544,720). Keep a
+                // two-pixel guard for filtering at non-integral window scale.
+                scissor-rect <- FieldClip { x: 0px, y: 47px, width: 1280px, height: 499px, enabled: root.uhd };
                 camera: "eye"; scene-background: #181e20; scene-tone-map: none;
                 ambient-color: #c4d2ed; ambient-intensity <- 0.94 - root.darkness * 0.36; shadows: true; shadow-map-size: 2048;
                 ambient-occlusion: true; ao-strength: 0.32; multisampling: true;

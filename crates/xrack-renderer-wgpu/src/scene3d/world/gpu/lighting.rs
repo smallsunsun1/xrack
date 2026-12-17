@@ -2,7 +2,7 @@
 //! Never feed merged data back into the sparse source grids.
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-pub(super) const PARAMS: usize = 400;
+pub(super) const PARAMS: usize = 416;
 pub(crate) struct Participant(
     pub(in crate::scene3d::world) String,
     pub(in crate::scene3d::world) Rc<RefCell<State>>,

@@ -73,6 +73,21 @@ pub struct GameApp<H = ()> {
     max_steps: u32,
 }
 impl GameApp {
+    /// Finish a CPU-prepared world on its owner thread. Retain the fixed
+    /// clock, schedule and transform cache, including interpolation history.
+    pub fn attach_host<H: GameHost>(self, host: H) -> GameApp<H> {
+        GameApp {
+            world: self.world,
+            schedule: self.schedule,
+            host,
+            plugins: self.plugins,
+            graph: self.graph,
+            time: self.time,
+            lag: self.lag,
+            paused: self.paused,
+            max_steps: self.max_steps,
+        }
+    }
     pub fn new(step: Duration) -> Result<Self, GameError> {
         Self::with_host(step, ())
     }

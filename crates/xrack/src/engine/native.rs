@@ -4,8 +4,8 @@ use super::*;
 #[cfg(not(target_family = "wasm"))]
 pub use crate::renderer::gpu_world::TileDirectory;
 pub use crate::renderer::gpu_world::{
-    Frame as SceneLighting, GeometryLod, Particle, ParticleSystem, PointLight, Tile,
-    Vertex as LodVertex, VirtualTexture, Volume,
+    Force, Frame as SceneLighting, GeometryLod, Particle, ParticleProgram, ParticleSystem,
+    PointLight, Tile, Vertex as LodVertex, VirtualTexture, Volume,
 };
 use crate::{
     game::transform::decompose,
@@ -83,6 +83,7 @@ pub struct RenderAsset {
     palette: Vec<WorldMaterial>,
     spans: Vec<MaterialRange>,
     opacity: f32,
+    program: ParticleProgram,
     radius: f32,
 }
 fn defaults() -> (Volume, VirtualTexture) {
@@ -228,8 +229,78 @@ impl RenderAsset {
             palette: vec![],
             spans: vec![],
             opacity: 1.,
+            program: Default::default(),
             radius: 0.001,
         })
+    }
+    /// Read complete cooked levels in a packed-source byte budget. The
+    /// device admission check separately accounts for expanded GPU vertices.
+    pub fn geometry(
+        cache: &crate::game::content::Cache,
+        mesh: &crate::game::content::geometry::Geometry,
+        source_budget: u64,
+        max_error: f64,
+    ) -> Result<Self, String> {
+        use crate::game::content::geometry::Resident;
+        if !max_error.is_finite() || max_error <= 0. {
+            return Err("expected positive pixel error".into());
+        }
+        let vertices = |lod: Resident| {
+            lod.vertices
+                .into_iter()
+                .map(|v| Vertex {
+                    position: v.position,
+                    normal: v.normal,
+                    uv: v.uv,
+                    bones: [0; 8],
+                    weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+                })
+                .collect::<Vec<_>>()
+        };
+        let base = mesh
+            .load(cache, 0, source_budget)
+            .map_err(|e| e.to_string())?;
+        let mut remaining = source_budget - base.bytes;
+        let mut index = base.index + 1;
+        let (volume, texture) = defaults();
+        let mut asset = Self::build(Batch {
+            vertices: vertices(base),
+            capacity: 1024,
+            skin: Skin::Baked {
+                joints: 1,
+                palette: vec![Joint::default()],
+            },
+            volume,
+            texture,
+        })?;
+        asset.radius = mesh.radius() as f32;
+        let mut previous = f32::INFINITY;
+        while index < mesh.levels() {
+            let Some(n) = mesh.bytes(mesh.levels() - 1) else {
+                break;
+            };
+            if n > remaining {
+                break;
+            }
+            let level = mesh
+                .load(cache, index, remaining)
+                .map_err(|e| e.to_string())?;
+            let threshold = mesh
+                .switch_radius(level.index, max_error)
+                .ok_or("invalid LOD threshold")?;
+            index = level.index + 1;
+            if threshold >= previous {
+                continue;
+            }
+            previous = threshold;
+            remaining -= level.bytes;
+            asset.scene.lods.push(GeometryLod {
+                vertices: vertices(level),
+                below_pixels: threshold,
+            });
+        }
+        asset.batch.validate_scene(&asset.scene)?;
+        Ok(asset)
     }
     /// Animated bounds must cover all sampled poses, including excursions
     /// outside the bind-pose mesh. The source tracks remain on the GPU.
@@ -257,6 +328,50 @@ impl RenderAsset {
         self.scene.follow_camera = follow_camera;
         self
     }
+    /// Virtualize a square, power-of-two mip chain cooked from linear RGBA.
+    /// This adapter retains the encoded stream and extracts only requested
+    /// tiles. TileDirectory remains available for disk-backed page sources.
+    pub fn cooked_texture(
+        self,
+        data: std::sync::Arc<[u8]>,
+        edge: u32,
+        slots: u32,
+        uploads_per_frame: u32,
+    ) -> Result<Self, String> {
+        use crate::game::content::Texture;
+        let tex = Texture::decode(&data).map_err(|e| e.to_string())?;
+        let [w, h] = tex.levels[0].0;
+        if w != h
+            || !w.is_power_of_two()
+            || !edge.is_power_of_two()
+            || edge > w
+            || edge > 1024
+            || w / edge > 128
+        {
+            return Err("unsupported virtual texture dimensions".into());
+        }
+        let side = w / edge;
+        let root = read_tile(
+            &tex,
+            edge,
+            Tile {
+                mip: side.ilog2(),
+                x: 0,
+                y: 0,
+            },
+        )?;
+        let atlas = VirtualTexture {
+            edge,
+            side,
+            slots,
+            uploads_per_frame,
+            root,
+        };
+        Ok(self.texture(atlas, move |tile| {
+            let texture = Texture::decode(&data).map_err(|e| e.to_string())?;
+            read_tile(&texture, edge, tile).map(Some)
+        }))
+    }
     pub fn texture(
         mut self,
         texture: VirtualTexture,
@@ -277,6 +392,10 @@ impl RenderAsset {
         self
     }
     /// One particle emitter per asset, independent of the number of shards.
+    pub fn particle_program(mut self, program: ParticleProgram) -> Self {
+        self.program = program;
+        self
+    }
     pub fn particles(mut self, particles: ParticleSystem) -> Self {
         self.scene.particles = Some(particles);
         self
@@ -299,6 +418,9 @@ impl RenderAsset {
             },
         )?;
         gpu.set_opacity(self.opacity)?;
+        if index == 0 && !self.program.is_empty() {
+            gpu.set_particle_program(self.program.clone())?;
+        }
         if !self.palette.is_empty() {
             gpu.set_materials(self.palette.clone(), &self.spans)?;
         }
@@ -313,6 +435,9 @@ impl RenderWorld {
     pub fn add_asset(&mut self, key: u32, asset: RenderAsset) -> Result<(), String> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         asset.batch.validate()?;
+        if !asset.program.is_empty() && asset.scene.particles.is_none() {
+            return Err("particle program needs an emitter".into());
+        }
         if asset.opacity < 1.
             && (!asset.scene.occluders.is_empty() || asset.scene.particles.is_some())
         {
@@ -369,5 +494,62 @@ impl RenderWorld {
         asset.batch.volume = volume;
         asset.scene = GpuScene::default();
         self.register(key, move |index| asset.mount(&name, index))
+    }
+}
+
+fn read_tile(
+    texture: &crate::game::content::Texture<'_>,
+    edge: u32,
+    tile: Tile,
+) -> Result<Vec<u8>, String> {
+    use crate::game::content::PixelFormat;
+    let &([width, height], bytes) = texture
+        .levels
+        .get(tile.mip as usize)
+        .ok_or("invalid virtual mip")?;
+    if tile.x >= width / edge || tile.y >= height / edge {
+        return Err("virtual tile out of range".into());
+    }
+    let srgb = |v: u8| {
+        let x = f32::from(v) / 255.;
+        let y = if x <= 0.0031308 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1. / 2.4) - 0.055
+        };
+        (y * 255.).round() as u8
+    };
+    let mut out = Vec::with_capacity((edge * edge * 4) as usize);
+    for y in 0..edge {
+        let offset = ((tile.y * edge + y) * width + tile.x * edge) as usize * 4;
+        for p in bytes[offset..offset + edge as usize * 4].as_chunks::<4>().0 {
+            let [mut r, g, mut b, a] = *p;
+            if texture.format == PixelFormat::Bgra8 {
+                std::mem::swap(&mut r, &mut b)
+            }
+            out.extend([srgb(r), srgb(g), srgb(b), a]);
+        }
+    }
+    Ok(out)
+}
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    #[test]
+    fn tile_orientation_and_alpha() {
+        let bytes = [0u8, 0, 255, 30, 255, 0, 0, 31, 0, 255, 0, 32, 0, 0, 0, 33];
+        let image = crate::game::content::Texture {
+            format: crate::game::content::PixelFormat::Bgra8,
+            levels: vec![([2, 2], bytes.as_slice())],
+        };
+        assert_eq!(
+            read_tile(&image, 1, Tile { mip: 0, x: 0, y: 0 }).unwrap(),
+            [255, 0, 0, 30]
+        );
+        assert_eq!(
+            read_tile(&image, 1, Tile { mip: 0, x: 0, y: 1 }).unwrap(),
+            [0, 255, 0, 32]
+        );
+        assert!(read_tile(&image, 1, Tile { mip: 0, x: 1, y: 2 }).is_err());
     }
 }

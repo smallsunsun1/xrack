@@ -40,7 +40,7 @@ fn name(mode: u8) -> &'static str {
 }
 fn graph(map: &WorldMap, id: u32, mode: u8) -> (Graph, bool) {
     if mode == 9 {
-        let material = play::read::<MaterialGraph>(map, id, "MaterialGraph");
+        let material = super::materials::effective(map, id).ok().flatten();
         let present = material.is_some();
         return (material.unwrap_or_default().graph, present);
     }
@@ -86,6 +86,9 @@ pub(super) fn validate(map: &WorldMap, id: u32, component: &str) -> io::Result<(
     {
         return Ok(());
     }
+    if matches!(component, "MaterialGraph" | "MaterialInstance") {
+        super::materials::validate(map)?;
+    }
     match component {
         "MaterialGraph" => graph(map, id, 9)
             .0
@@ -103,14 +106,15 @@ pub(super) fn validate(map: &WorldMap, id: u32, component: &str) -> io::Result<(
     }
 }
 pub(super) fn locked(name: &str, path: &str) -> bool {
-    matches!(name, "MotionGraph" | "DecisionGraph" | "MaterialGraph")
-        && (path == "graph.entry"
-            || path.ends_with(".id")
-            || path.ends_with(".len")
-            || path.ends_with(".from")
-            || path.ends_with(".to")
-            || path.ends_with(".kind")
-            || name != "MotionGraph" && path.contains("wires["))
+    name == "Script"
+        || matches!(name, "MotionGraph" | "DecisionGraph" | "MaterialGraph")
+            && (path == "graph.entry"
+                || path.ends_with(".id")
+                || path.ends_with(".len")
+                || path.ends_with(".from")
+                || path.ends_with(".to")
+                || path.ends_with(".kind")
+                || name != "MotionGraph" && path.contains("wires["))
 }
 fn caption(kind: &NodeKind) -> String {
     match kind {
@@ -119,7 +123,18 @@ fn caption(kind: &NodeKind) -> String {
         NodeKind::Check(c) => super::panels::condition(*c),
         NodeKind::Act(t) => super::panels::task(*t).into(),
         NodeKind::Color([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
+        NodeKind::Texture { image, .. } | NodeKind::NormalMap { image, .. } => image
+            .key()
+            .unwrap_or("未选择")
+            .trim_end_matches(".xrtex")
+            .chars()
+            .take(12)
+            .collect(),
         NodeKind::Mix(w) => format!("{w} / 255"),
+        NodeKind::Multiply => "相乘".into(),
+        NodeKind::Add => "相加".into(),
+        NodeKind::Checker(k) | NodeKind::Stripes(k) => format!("密度  {k}"),
+        NodeKind::Finish { roughness, .. } => format!("粗糙度 {roughness}"),
         NodeKind::State { clip, .. } => clip.chars().take(12).collect(),
     }
 }
@@ -139,7 +154,10 @@ pub(super) fn draw(
     session: Option<&play::Session>,
 ) {
     let (g, attached) = graph(map, id, mode);
-    if selection.object != Some(id) || g.node(selection.node).is_none() {
+    if selection.object != Some(id)
+        || g.node(selection.node).is_none()
+        || (mode == 9 && super::materials::instance(map, id).is_some())
+    {
         *selection = Selection {
             object: Some(id),
             node: g.entry,
@@ -164,6 +182,82 @@ pub(super) fn draw(
     } else {
         String::new()
     };
+    if mode == 9
+        && let Some(node) = g.node(selection.node)
+    {
+        let mut fields = Vec::new();
+        let mut add = |label: &str, value: u8| {
+            fields.push(super::Entry {
+                slot: fields.len() as i64,
+                key: value.into(),
+                label: label.into(),
+                chosen: false,
+            });
+        };
+        ui.set_material_node(node.id.into());
+        ui.set_color_node(matches!(node.kind, NodeKind::Color(_)));
+        ui.set_texture_node(matches!(
+            node.kind,
+            NodeKind::Texture { .. } | NodeKind::NormalMap { .. }
+        ));
+        ui.set_texture_label(caption(&node.kind));
+        let title = match node.kind {
+            NodeKind::Texture { u, v, turn, .. } => {
+                add("U 平铺", u);
+                add("V 平铺", v);
+                add("旋转 × 90°", turn);
+                "纹理采样"
+            }
+            NodeKind::NormalMap { strength, .. } => {
+                add("法线强度", strength);
+                "法线贴图"
+            }
+            NodeKind::Finish {
+                roughness,
+                metal,
+                glow,
+            } => {
+                add("粗糙度", roughness);
+                add("金属度", metal);
+                add("自发光", glow);
+                "表面输出"
+            }
+            NodeKind::Color([r, g, b]) => {
+                add("红", r);
+                add("绿", g);
+                add("蓝", b);
+                ui.set_node_rgb(xrack_runtime::Color(u32::from_be_bytes([r, g, b, 255])));
+                "常量颜色"
+            }
+            NodeKind::Mix(w) => {
+                add("混合权重", w);
+                "混合"
+            }
+            NodeKind::Checker(k) => {
+                add("密度", k);
+                "棋盘"
+            }
+            NodeKind::Stripes(k) => {
+                add("密度", k);
+                "条纹"
+            }
+            NodeKind::Multiply => "相乘",
+            NodeKind::Add => "相加",
+            _ => "未知",
+        };
+        ui.set_node_caption(format!("{title}   #{}", node.id));
+        ui.set_material_fields(fields);
+        let connected = g.wires.iter().filter(|w| w.from == node.id).count();
+        let capacity = node.kind.material_inputs().unwrap_or_default();
+        ui.set_material_inputs(format!(
+            "{}  ·  输入 {connected} / {capacity}",
+            if node.id == g.entry {
+                "最终输出"
+            } else {
+                "颜色节点"
+            }
+        ));
+    }
     ui.set_graph_scope(scope);
     ui.set_graph_attached(attached);
     ui.set_link_from(i64::from(selection.source.unwrap_or(0)));
@@ -181,16 +275,27 @@ pub(super) fn draw(
                     n.id,
                     match n.kind {
                         NodeKind::Color(_) => "颜色",
+                        NodeKind::Texture { .. } => "纹理",
+                        NodeKind::NormalMap { .. } => "法线",
                         NodeKind::Mix(_) => "混合",
+                        NodeKind::Add | NodeKind::Multiply => "颜色运算",
+                        NodeKind::Checker(_) => "棋盘",
+                        NodeKind::Stripes(_) => "条纹",
+                        NodeKind::Finish { .. } => "表面输出",
                         NodeKind::Select | NodeKind::Sequence => "组合",
                         NodeKind::Check(_) => "条件",
                         NodeKind::Act(_) => "行动",
                         NodeKind::State { .. } => "状态",
                     }
                 ),
+                swatch: if let NodeKind::Color([r, g, b]) = n.kind {
+                    xrack_runtime::Color(u32::from_be_bytes([r, g, b, 255]))
+                } else {
+                    xrack_runtime::Color(0)
+                },
                 chosen: selection.node == n.id,
                 running: attached && current == Some(n.id),
-                output: !matches!(n.kind, NodeKind::Act(_) | NodeKind::Color(_)),
+                output: !matches!(n.kind, NodeKind::Act(_)) && n.kind.material_inputs() != Some(0),
             })
             .collect(),
     );
@@ -306,7 +411,14 @@ impl Editor {
         if !matches!(mode, 5 | 6 | 9) {
             return Err(invalid("请打开节点图"));
         }
-        self.inspector.select_component(name(mode))?;
+        let instance = (mode == 9)
+            .then(|| super::materials::instance(self.doc.current(), id))
+            .flatten();
+        self.inspector.select_component(if instance.is_some() {
+            "MaterialInstance"
+        } else {
+            name(mode)
+        })?;
         self.properties = true;
         self.catalog = false;
         let map = self
@@ -326,13 +438,313 @@ impl Editor {
         let key = a[0] as u32;
         let readonly = self.session.is_some();
         let mut link = selection.source;
+        if mode == 9 && !readonly && action == "graph-instance" && !attached {
+            let (_, source) = self
+                .copied_parent
+                .filter(|(scene, k)| *scene == self.levels.index && *k != id)
+                .ok_or_else(|| invalid("请先在本场景复制父材质"))?;
+            let value = xrack_game::graph::MaterialInstance {
+                source: xrack_ecs::EntityRef::new(source),
+                ..Default::default()
+            };
+            let reg = self.inspector.registry();
+            self.doc.edit(|map| {
+                let mut entries = map.scene.components(id).cloned().unwrap_or_default();
+                reg.attach_data(&mut entries, "MaterialInstance")
+                    .map_err(io::Error::other)?;
+                entries.insert(
+                    "MaterialInstance".into(),
+                    Inspection::collect(&value).stored,
+                );
+                map.set_components(id, entries)?;
+                super::materials::validate(map)
+            })?;
+            self.inspector.select_component("MaterialInstance")?;
+            *selection = Default::default();
+            return Ok("已创建材质实例，参数随父材质更新");
+        }
+        if let Some(mut value) = instance {
+            match action {
+                "graph-material" => {
+                    *selection = Default::default();
+                    return Ok("正在编辑材质实例");
+                }
+                "graph-reset-instance" | "graph-value" if !readonly => {
+                    if action == "graph-value" {
+                        if key != g.entry || !(0.0..=255.).contains(&b[0]) {
+                            return Err(invalid("请编辑实例的表面参数"));
+                        }
+                        let target = match a[1] as usize {
+                            0 => &mut value.roughness,
+                            1 => &mut value.metal,
+                            2 => &mut value.glow,
+                            _ => return Err(invalid("无效实例参数")),
+                        };
+                        *target = b[0].round() as i32;
+                    } else {
+                        value = xrack_game::graph::MaterialInstance {
+                            source: value.source,
+                            ..Default::default()
+                        };
+                    }
+                    self.doc.edit(|map| {
+                        let mut entries = map.scene.components(id).cloned().unwrap_or_default();
+                        entries.insert(
+                            "MaterialInstance".into(),
+                            Inspection::collect(&value).stored,
+                        );
+                        map.set_components(id, entries)?;
+                        super::materials::validate(map)
+                    })?;
+                    return Ok("已更新实例，父材质保持不变");
+                }
+                "graph-unique" if !readonly => {
+                    let reg = self.inspector.registry();
+                    self.doc.edit(|map| {
+                        let mut entries = map.scene.components(id).cloned().unwrap_or_default();
+                        entries.remove("MaterialInstance");
+                        reg.attach_data(&mut entries, "MaterialGraph")
+                            .map_err(io::Error::other)?;
+                        entries.insert("MaterialGraph".into(), inspect(&g, 9).stored);
+                        map.set_components(id, entries)
+                    })?;
+                    self.inspector.select_component("MaterialGraph")?;
+                    *selection = Default::default();
+                    return Ok("已转为独立材质图");
+                }
+                _ => return Err(invalid("请在父材质上编辑节点，或先转为独立材质")),
+            }
+        }
         match action {
             "graph-open" | "graph-material" => {
                 selected = g.entry;
                 wire = None;
                 link = None;
             }
+            "graph-copy" if mode == 9 && attached => {
+                self.copied_parent = g
+                    .node(g.entry)
+                    .filter(|node| matches!(node.kind, NodeKind::Finish { .. }))
+                    .map(|_| (self.levels.index, id));
+                self.copied_material = Some(g);
+                return Ok("已复制材质图，可在此工程的其他对象或场景中粘贴");
+            }
+            "graph-paste" if mode == 9 && !readonly => {
+                g = self
+                    .copied_material
+                    .clone()
+                    .ok_or_else(|| invalid("请先复制材质图"))?;
+                selected = g.entry;
+                wire = None;
+                link = None;
+                changed = true;
+            }
+            "graph-texture" if !readonly && mode == 9 && attached && start == key => {
+                let node = g
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == start)
+                    .ok_or_else(|| invalid("无效节点"))?;
+                let (NodeKind::Texture { image, .. } | NodeKind::NormalMap { image, .. }) =
+                    &mut node.kind
+                else {
+                    return Err(invalid("请先选中纹理或法线节点"));
+                };
+                if self.images.is_empty() {
+                    return Err(invalid("请先导入 PNG 纹理"));
+                }
+                let next = image
+                    .key()
+                    .and_then(|old| self.images.keys().position(|k| k == old))
+                    .map_or(0, |i| i + 1);
+                *image = xrack_ecs::AssetRef::new(
+                    self.images
+                        .keys()
+                        .nth(next)
+                        .map(String::as_str)
+                        .unwrap_or(""),
+                )
+                .map_err(io::Error::other)?;
+                changed = true;
+                wire = None;
+                link = None;
+            }
+            "graph-textured" if mode == 9 && !readonly && !attached => {
+                let is_normal = |name: &str| {
+                    let s = name
+                        .trim_end_matches(".xrtex")
+                        .trim_end_matches(".png")
+                        .to_ascii_lowercase();
+                    s.ends_with("_n") || s.contains("normal")
+                };
+                let base = self
+                    .images
+                    .keys()
+                    .find(|name| !is_normal(name))
+                    .ok_or_else(|| invalid("请先导入一张颜色纹理"))?;
+                let asset = |name: &str| xrack_ecs::AssetRef::new(name).map_err(io::Error::other);
+                g = Graph::default();
+                let finish = g
+                    .add(
+                        NodeKind::Finish {
+                            roughness: 112,
+                            metal: 24,
+                            glow: 0,
+                        },
+                        42,
+                        126,
+                    )
+                    .map_err(invalid)?;
+                let tex = g
+                    .add(
+                        NodeKind::Texture {
+                            image: asset(base)?,
+                            u: 3,
+                            v: 2,
+                            turn: 0,
+                        },
+                        276,
+                        58,
+                    )
+                    .map_err(invalid)?;
+                g.connect(
+                    Domain::Material,
+                    Wire {
+                        from: finish,
+                        to: tex,
+                        ..Default::default()
+                    },
+                )
+                .map_err(invalid)?;
+                if let Some(normal) = self.images.keys().find(|name| is_normal(name)) {
+                    let norm = g
+                        .add(
+                            NodeKind::NormalMap {
+                                image: asset(normal)?,
+                                strength: 128,
+                            },
+                            276,
+                            210,
+                        )
+                        .map_err(invalid)?;
+                    g.connect(
+                        Domain::Material,
+                        Wire {
+                            from: finish,
+                            to: norm,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(invalid)?;
+                }
+                selected = tex;
+                wire = None;
+                link = None;
+                changed = true;
+            }
             "graph-enable" if !readonly => {
+                changed = true;
+            }
+            "graph-example" if mode == 9 && !readonly && !attached => {
+                g = Graph::default();
+                let finish = g
+                    .add(
+                        NodeKind::Finish {
+                            roughness: 100,
+                            metal: 42,
+                            glow: 18,
+                        },
+                        14,
+                        135,
+                    )
+                    .map_err(invalid)?;
+                let pattern = g.add(NodeKind::Checker(8), 174, 135).map_err(invalid)?;
+                let a = g
+                    .add(NodeKind::Color([23, 92, 136]), 340, 60)
+                    .map_err(invalid)?;
+                let b = g
+                    .add(NodeKind::Color([245, 171, 68]), 340, 210)
+                    .map_err(invalid)?;
+                for (from, to) in [(finish, pattern), (pattern, a), (pattern, b)] {
+                    g.connect(
+                        Domain::Material,
+                        Wire {
+                            from,
+                            to,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(invalid)?;
+                }
+                selected = finish;
+                wire = None;
+                link = None;
+                changed = true;
+            }
+            "graph-value" | "graph-rgb"
+                if mode == 9
+                    && !readonly
+                    && attached
+                    && start == key
+                    && selection.object == Some(id) =>
+            {
+                let node = g
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.id == key)
+                    .ok_or_else(|| invalid("该节点已移除"))?;
+                let byte = |n: f64| -> io::Result<u8> {
+                    if (0.0..=255.).contains(&n) {
+                        Ok(n.round() as u8)
+                    } else {
+                        Err(invalid("材质参数应在 0 到 255 之间"))
+                    }
+                };
+                if action == "graph-rgb" {
+                    let NodeKind::Color(rgb) = &mut node.kind else {
+                        return Err(invalid("请先选择颜色节点"));
+                    };
+                    *rgb = [byte(a[1])?, byte(b[0])?, byte(b[1])?];
+                } else {
+                    let channel = byte(a[1])?;
+                    let value = byte(b[0])?;
+                    let field = match (&mut node.kind, channel) {
+                        (NodeKind::Color(rgb), 0..=2) => &mut rgb[channel as usize],
+                        (NodeKind::Finish { roughness, .. }, 0) => roughness,
+                        (NodeKind::Finish { metal, .. }, 1) => metal,
+                        (NodeKind::Finish { glow, .. }, 2) => glow,
+                        (NodeKind::Texture { u, .. }, 0) if (1..=32).contains(&value) => u,
+                        (NodeKind::Texture { v, .. }, 1) if (1..=32).contains(&value) => v,
+                        (NodeKind::Texture { turn, .. }, 2) if value < 4 => turn,
+                        (NodeKind::NormalMap { strength, .. }, 0) => strength,
+                        (NodeKind::Mix(w), 0) => w,
+                        (NodeKind::Checker(k) | NodeKind::Stripes(k), 0) if value > 0 => k,
+                        _ => return Err(invalid("无效的材质参数")),
+                    };
+                    if *field == value {
+                        return Ok("参数未更改");
+                    }
+                    *field = value;
+                }
+                changed = true;
+                wire = None;
+                link = None;
+            }
+            "graph-connect" if !readonly && attached => {
+                let to = a[1] as u32;
+                g.connect(
+                    domain(mode),
+                    Wire {
+                        from: key,
+                        to,
+                        blend: 5,
+                        ..Default::default()
+                    },
+                )
+                .map_err(invalid)?;
+                selected = key;
+                wire = Some(g.wires.len() - 1);
+                link = None;
                 changed = true;
             }
             "graph-output" if !readonly && attached => {
@@ -408,10 +820,38 @@ impl Editor {
             }
             "graph-new" | "graph-clone" if !readonly && attached => {
                 let kind = if mode == 9 {
-                    if key == 0 {
-                        NodeKind::Color([255, 255, 255])
-                    } else {
-                        NodeKind::Mix(128)
+                    match key {
+                        0 => NodeKind::Color([255, 255, 255]),
+                        1 => NodeKind::Mix(128),
+                        2 => NodeKind::Multiply,
+                        3 => NodeKind::Add,
+                        4 => NodeKind::Checker(8),
+                        5 => NodeKind::Stripes(8),
+                        6 => NodeKind::Finish {
+                            roughness: 140,
+                            metal: 0,
+                            glow: 0,
+                        },
+                        7 | 8 => {
+                            let image = xrack_ecs::AssetRef::new(
+                                self.images.keys().next().map(String::as_str).unwrap_or(""),
+                            )
+                            .map_err(io::Error::other)?;
+                            if key == 7 {
+                                NodeKind::Texture {
+                                    image,
+                                    u: 1,
+                                    v: 1,
+                                    turn: 0,
+                                }
+                            } else {
+                                NodeKind::NormalMap {
+                                    image,
+                                    strength: 128,
+                                }
+                            }
+                        }
+                        _ => return Err(invalid("无效的材质节点")),
                     }
                 } else if mode == 6 {
                     NodeKind::State {
@@ -435,8 +875,9 @@ impl Editor {
                 } else {
                     kind
                 };
-                let (x, y) = (0..240)
-                    .map(|i| (8 + (i % 5) * 141, 10 + (i / 5) * 84))
+                let columns = if mode == 9 { 3 } else { 5 };
+                let (x, y) = (0..columns * 48)
+                    .map(|i| (8 + (i % columns) * 141, 10 + (i / columns) * 84))
                     .find(|&(x, y)| {
                         !g.nodes
                             .iter()
@@ -509,7 +950,11 @@ impl Editor {
                     .attach_data(&mut fields, name(mode))
                     .map_err(io::Error::other)?;
                 fields.insert(name(mode).into(), data.stored);
-                map.set_components(id, fields)
+                map.set_components(id, fields)?;
+                if mode == 9 {
+                    super::materials::validate(map)?;
+                }
+                Ok::<_, io::Error>(())
             })?;
         }
         *selection = Selection {

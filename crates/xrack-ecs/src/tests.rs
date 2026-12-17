@@ -14,6 +14,34 @@ struct Named<T> {
 struct Count(usize);
 
 #[test]
+fn recycled_columns_keep_capacity_but_forget_history_and_values() {
+    let mut w = World::new();
+    let a = w.spawn((Position(1), Speed(1)));
+    let b = w.spawn((Position(2),));
+    w.set_parent(b, Some(a)).unwrap();
+    w.insert_resource(Count(10));
+    w.send(Note(7));
+    let capacity = w.column::<Position>().unwrap().data.capacity();
+    let before = w.revision();
+    let mut w = w.recycle();
+    assert!(!before.same_world(w.revision()));
+    assert!(w.is_empty() && w.resource::<Count>().is_none());
+    assert!(w.current_events::<Note>().is_empty());
+    assert!(w.parent(b).is_none());
+    let empty = w.revision();
+    assert!(!w.component_changed::<Position>(empty));
+    assert!(!w.membership_changed::<Position>(empty));
+    assert_eq!(w.column::<Position>().unwrap().data.capacity(), capacity);
+    let c = w.spawn((Position(3),));
+    assert_eq!(a.slot, c.slot);
+    assert_ne!(a, c);
+    assert!(!w.contains(a));
+    assert_eq!(w.get::<Position>(a), None);
+    assert_eq!(w.get::<Speed>(c), None);
+    assert_eq!(w.added::<Position>(empty).count(), 1);
+}
+
+#[test]
 fn stale_and_foreign_handles_cannot_mutate_replacements() {
     fn thread_safe<T: Send + Sync>() {}
     thread_safe::<World>();

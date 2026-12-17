@@ -3,6 +3,16 @@ use super::*;
 impl<C: Component> Application<C> {
     pub(crate) fn process_user_event(&mut self, event: UserEvent) {
         let processed = match event {
+            #[cfg(target_os = "macos")]
+            UserEvent::FrameRetired => {
+                if let Some(state) = &self.state
+                    && state.game_pacer.is_some()
+                {
+                    self.animation_wake = None;
+                    state.window.request_redraw();
+                }
+                return;
+            }
             UserEvent::PollTasks => self.tasks.poll_ready(),
             UserEvent::WebView(command) => {
                 let window = self.state.as_ref().map(|state| state.window.as_ref());

@@ -6,6 +6,9 @@ struct Output{
     @location(0) uv:vec2f,
     @location(1) tint:vec3f,
 }
+struct ForceNode { data:vec4f, extra:vec4f }
+struct ParticleProgram { count:vec4u, nodes:array<ForceNode,16> }
+@group(0) @binding(9) var<uniform> program:ParticleProgram;
 @group(0) @binding(1) var<storage,read_write> state:array<Particle>;
 @group(0) @binding(2) var<storage,read> voxels:array<u32>;
 @group(0) @binding(3) var<storage,read> solids:array<Block>;
@@ -39,6 +42,23 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     for(var i=0u;i<u32(frame.view.w)&&life>0.;i++){
         life=max(0.,life-dt);
         v=(v+frame.gravity.xyz*dt)*exp(-frame.gravity.w*dt);
+        for(var j=0u;j<program.count.x;j++){
+            let op=program.nodes[j];
+            let rel=op.data.xyz-pos;
+            let distance_to_center=length(rel);
+            switch u32(op.data.w){
+                case 0u:{v+=op.data.xyz*dt;}
+                case 1u,2u:{
+                    let falloff=max(0.,1.-distance_to_center/op.extra.y);
+                    let dir=rel/max(0.0001,distance_to_center);
+                    let swirl=vec3f(-dir.z,0.,dir.x);
+                    v+=select(dir,swirl,op.data.w==2.)*(dt*op.extra.x*falloff);
+                }
+                case 3u:{v*=exp(-op.extra.x*dt);}
+                case 4u:{v*=min(1.,op.extra.x/max(length(v),0.0001));}
+                default:{}
+            }
+        }
         let parts=clamp(ceil(length(v)*dt/(0.45*frame.volume.w)),1.,32.);
         for(var segment=0u;segment<u32(parts);segment++){
             for(var axis=0u;axis<3u;axis++){

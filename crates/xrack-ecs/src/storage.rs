@@ -2,6 +2,7 @@ use super::{Component, ComponentInfo, Entity};
 use std::any::Any;
 
 pub(crate) trait Erased: Any + Send + Sync {
+    fn recycle(&mut self);
     fn erase(&mut self, id: Entity, revision: u64);
     fn info(&self, id: Entity) -> Option<ComponentInfo>;
 }
@@ -99,6 +100,15 @@ impl<T> Column<T> {
 }
 
 impl<T: Component> Erased for Column<T> {
+    fn recycle(&mut self) {
+        self.data.clear();
+        self.ids.clear();
+        self.sparse.clear();
+        self.added.clear();
+        self.changed.clear();
+        self.membership = 0;
+        self.last_write = 0;
+    }
     fn erase(&mut self, id: Entity, revision: u64) {
         self.remove(id, revision);
     }

@@ -57,6 +57,10 @@ impl Hierarchy {
 }
 
 impl World {
+    /// Flat worlds can walk a packed component column directly.
+    pub fn has_parent_links(&self) -> bool {
+        !self.hierarchy.parents.is_empty()
+    }
     pub fn parent(&self, id: Entity) -> Option<Entity> {
         self.hierarchy.parents.get(&id).copied()
     }

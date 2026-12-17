@@ -1,0 +1,156 @@
+export struct Marker { lane: int, progress: float }
+export struct Parcel { x: float, z: float, size: float, tree: bool }
+
+component ActionChip inherits Button {
+    in property <string> label;
+    in property <bool> highlight;
+    signal run();
+    width: 88px; height: 32px; border-radius: 5px; border-width: 0px; padding: 0px;
+    text <- root.label;
+    background <- self.pressed ? #315957 : root.highlight ? #22695d : over.hovered ? #3b485a : #273240;
+    clicked => { root.run.emit(); }
+    ButtonContent {
+        over := HoverHandler { width: 100%; height: 100%; }
+        Text { width: 100%; height: 100%; text <- root.label; color <- root.highlight ? #bbf9dc : #d4dce8;
+            horizontal-alignment: center; vertical-alignment: center; font-weight: 570; font-size: 13px; }
+    }
+}
+
+component ParameterRow inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    signal change(step: int);
+    width: 260px; height: 38px; background: #161e28;
+    Text { y: 9px; font-size: 13px; text <- root.title; color: #b9c9d8; }
+    ActionChip { x: 135px; label: "−"; width: 31px; run => { root.change.emit(-1); } }
+    Text { x: 166px; width: 63px; height: 32px; horizontal-alignment: center; vertical-alignment: center;
+        text <- root.value; color: #eef5ff; font-size: 13px; }
+    ActionChip { x: 229px; label: "+"; width: 31px; run => { root.change.emit(1); } }
+}
+
+export component StagePanel inherits Window {
+    title: "XRack · 场景制作"; width: 1120px; height: 740px; background: #10161f;
+    in property <meshmaterial3d> finish;
+    in property <[string]> extensions;
+    in property <[string]> cell-extensions;
+    in property <bool> loading;
+    in-out property <bool> compiled: false;
+    private property <float> origin <- root.compiled && root.district ? 64 : 0;
+    in property <int> revision;
+    in property <[Parcel]> parcels;
+    in property <[Marker]> markers;
+    in property <float> yaw: 15;
+    in property <float> light: 1;
+    in property <float> actor;
+    in property <float> progress;
+    in property <string> time-label;
+    in property <string> channel-label;
+    in property <string> value-label;
+    in property <string> roughness;
+    in property <string> metallic;
+    in property <string> glow;
+    in property <string> density;
+    in property <string> force;
+    in property <string> drag;
+    in property <string> status;
+    in property <string> counts;
+    in property <bool> stripes;
+    in property <bool> playing;
+    in property <int> channel;
+    in-out property <bool> district: false;
+    signal command(key: string, value: float);
+    signal frame(seconds: float);
+    function act(key: string) { root.command.emit(key, 0); }
+    playback := FrameAnimation {
+        running <- root.playing || root.loading;
+        triggered(delta, elapsed, index) => { root.frame.emit(delta); }
+    }
+    Rectangle { width: 100%; height: 57px; background: #18212e; }
+    Text { x: 20px; y: 16px; color: #85e7c2; font-weight: 720; font-size: 18px; text: "XRACK"; }
+    Text { x: 105px; y: 17px; color: #d3dce8; font-size: 16px; text: "场景制作"; }
+    undo := ActionChip { x: 616px; y: 12px; label: "撤销"; run => {root.act("undo");} }
+    redo := ActionChip { x: 712px; y: 12px; label: "重做"; run => {root.act("redo");} }
+    save := ActionChip { x: 808px; y: 12px; label: "保存工程"; run => {root.act("save");} }
+    wave := ActionChip { x: 904px; y: 12px; label: "导出音频"; run => {root.act("wave");} }
+    publish := ActionChip { x: 1000px; y: 12px; width: 100px; highlight: true; label: "生成资源包"; run => {root.act("publish");} }
+    Rectangle { x: 16px; y: 70px; width: 780px; height: 410px; background: #121a26;
+        view := SceneView3D {
+            width: 100%; height: 100%; scene-background: #101b2b; multisampling: true;
+            camera: "lens";
+            lens := Camera3D {
+                position <- Point3D.new(root.origin + Math.sin(root.yaw * 0.01745329252) * (root.district ? 134 : 5),
+                    root.district ? 108 : 1.9, root.origin + Math.cos(root.yaw * 0.01745329252) * (root.district ? 134 : 5));
+                look-at-point <- Point3D.new(root.origin,0,root.origin);
+                orthographic-height <- root.district ? 137 : 4.25;
+            }
+            ambient-intensity: 0.45; shadows: true; shadow-map-size: 1024;
+            render-extensions <- root.district ? root.cell-extensions : root.extensions; render-extension-revision <- root.revision;
+            Light3D { kind: "directional"; intensity <- root.light; casts-shadow: true;
+                orientation: Quaternion3D.from-euler(Vector3D.new(-40,-35,0)); }
+            Light3D { kind: "directional"; intensity: 0.65; color: #97bdff;
+                orientation: Quaternion3D.from-euler(Vector3D.new(30,134,0)); }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(root.origin,root.district ? -0.3 : -1.22,root.origin);
+                scale <- root.district ? Vector3D.new(128,0.45,128) : Vector3D.new(12,0.12,12); color: #324151; }
+            Model3D { visible <- !root.district; mesh: "primitive:sphere"; color: #ffffff; material <- root.finish;
+                position <- Point3D.new(root.actor,0,0);scale: Vector3D.new(1.15,1.15,1.15); }
+            for p in root.parcels : Model3D {
+                visible <- root.district && !root.compiled; mesh <- p.tree ? "primitive:sphere" : "primitive:box";
+                position <- Point3D.new(p.x,p.size * 0.5,p.z);
+                scale <- Vector3D.new(p.size,p.size,p.size);
+                color <- p.tree ? #488e6c : #819db7;
+            }
+        }
+        surface-mode := ActionChip { x: 14px; y: 14px; label: "材质与粒子"; width: 112px;
+            highlight <- !root.district; run => {root.act("unload");root.district=false;} }
+        city-mode := ActionChip { x: 134px; y: 14px; label: "程序化街区"; width:112px;
+            highlight <- root.district && !root.compiled; run => {root.act("unload");root.district=true;} }
+        loaded-mode := ActionChip { x:254px; y:14px; width:112px;
+            label <- root.loading ? "载入中" : "已构建分区";
+            highlight <- root.district && root.compiled; run => {root.act("load");} }
+        Text { x: 17px; y: 376px; color: #bfe5e3; font-size: 12px; text <- root.counts; }
+    }
+    Rectangle { x: 812px; y: 70px; width: 292px; height: 633px; background: #161e28; border-radius: 7px;
+        Text { x: 16px; y: 16px; text: "表面材质"; color: #e4ebf3; font-size: 15px; font-weight: 650; }
+        pattern := ActionChip { x: 16px; y: 48px; width: 124px; label <- root.stripes ? "条纹" : "棋盘";
+            run => {root.act("pattern");} }
+        palette := ActionChip { x: 151px; y: 48px; width: 124px; label: "下一个配色";run=>{root.act("palette");} }
+        ParameterRow { x:16px; y:94px; title:"粗糙度";value<-root.roughness;change(n)=>{root.command.emit("rough",n);} }
+        ParameterRow { x:16px; y:136px; title:"金属度";value<-root.metallic;change(n)=>{root.command.emit("metal",n);} }
+        ParameterRow { x:16px; y:178px; title:"自发光";value<-root.glow;change(n)=>{root.command.emit("glow",n);} }
+        Rectangle { x:16px;y:225px;width:260px;height:1px;background:#304052; }
+        Text { x: 16px; y: 240px; text: "粒子力场"; color: #e4ebf3; font-size: 15px; font-weight: 650; }
+        ParameterRow { x:16px; y:271px; title:"涡旋强度";value<-root.force;change(n)=>{root.command.emit("force",n);} }
+        ParameterRow { x:16px; y:313px; title:"空气阻力";value<-root.drag;change(n)=>{root.command.emit("drag",n);} }
+        Rectangle { x:16px;y:360px;width:260px;height:1px;background:#304052; }
+        Text { x:16px;y:375px;text:"程序化放置";color:#e4ebf3;font-size:15px;font-weight:650; }
+        ParameterRow { x:16px; y:410px; title:"密度";value<-root.density;change(n)=>{root.district=true;root.command.emit("density",n);} }
+        reroll := ActionChip { x:16px; y:452px; width:260px; label:"使用新种子生成街区";run=>{root.district=true;root.act("seed");} }
+        Rectangle { x:16px;y:498px;width:260px;height:1px;background:#304052; }
+        Text { x:16px;y:515px;text:"当前轨道";color:#e4ebf3;font-size:15px;font-weight:650; }
+        ParameterRow { x:16px;y:550px;title<-root.channel-label;value<-root.value-label;change(n)=>{root.command.emit("key",n);} }
+        Text {x:16px;y:597px;text:"调整数值会在当前时刻写入关键帧";color:#899eaf;font-size:12px;}
+    }
+    Rectangle { x:16px; y:494px; width:780px; height:209px; background:#161e28;border-radius:7px;
+        toggle := ActionChip { x:12px; y:10px; label<-root.playing?"暂停":"播放"; highlight:true;run=>{root.act("play");} }
+        rewind := ActionChip { x:108px;y:10px;label:"回到开头";run=>{root.act("home");} }
+        Text {x:216px;y:17px;text<-root.time-label;color:#d0e8e2;font-size:14px;}
+        add-key := ActionChip {x:562px;y:10px;label:"插入关键帧";width:99px;run=>{root.act("insert");}}
+        delete-key := ActionChip {x:669px;y:10px;label:"删除关键帧";width:99px;run=>{root.act("remove");}}
+        for i in 4 : Rectangle {
+            x:12px;y<-55px+i*36px;width:756px;height:32px;
+            background<-root.channel==i ? #25443f : #202b39;
+            Text {x:11px;y:7px;color:#c5d8e6;font-size:13px;text<-i==0?"镜头旋转":i==1?"角色位置":i==2?"灯光强度":"音量";}
+            Rectangle {x:115px;y:16px;width:628px;height:1px;background:#445669;}
+        }
+        for k in root.markers : Rectangle {x<-135px+k.progress*613px;y<-67px+k.lane*36px;width:8px;height:8px;
+            background<-root.channel==k.lane ? #8ce8ba : #78a7d1;border-radius:4px;}
+        Rectangle { x<-139px+root.progress*613px; y:51px;width:2px;height:149px;background:#ffb460; }
+        seek := TouchArea {x:12px;y:55px;width:756px;height:140px;
+            pointer-event(e)=>{if e.kind==PointerEventKind.down||e.kind==PointerEventKind.move && self.contains-press {
+                root.command.emit("channel",Math.floor(e.y/36px));
+                if e.x >= 127px {root.command.emit("seek",Math.max(0,Math.min(1,(e.x - 127px)/613px)));}
+            }}
+        }
+    }
+    Text {x:20px;y:713px;width:1070px;height:20px;font-size:12px;color:#a6bebf;text<-root.status;}
+}

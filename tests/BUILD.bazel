@@ -1938,6 +1938,41 @@ rust_library(
     ],
 )
 
+_CITY_WINDOW_DEPS = [
+    ":city_load",
+    ":city_ui",
+    "//crates/xrack:xrack_with_game",
+    "@crates//:clap",
+    "@crates//:tokio",
+] + select({
+    "@platforms//os:macos": ["@crates//:objc2-foundation-0.3.2"],
+    "//conditions:default": [],
+})
+
+rust_binary(
+    name = "city_window",
+    srcs = ["city_window.rs"] + glob(["district/*.rs"]),
+    crate_root = "city_window.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = _CITY_WINDOW_DEPS,
+)
+
+rust_test(
+    name = "city_window_test",
+    srcs = ["city_window.rs"] + glob(["district/*.rs"]),
+    compile_data = ["city/viewport.xr"],
+    crate_root = "city_window.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = _CITY_WINDOW_DEPS + [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)
+
 rust_binary(
     name = "city_gpu_bench",
     srcs = ["city_gpu_bench.rs"],

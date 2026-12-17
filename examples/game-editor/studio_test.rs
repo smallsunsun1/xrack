@@ -3,6 +3,10 @@ use xrack_runtime::{Component, Value};
 use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
 
 fn field<C: Component>(ui: &mut UiDriver<C>, slot: usize, id: &str) {
+    let path = element_path(ui, slot, id);
+    ui.click_at_path(&path);
+}
+fn element_path<C: Component>(ui: &UiDriver<C>, slot: usize, id: &str) -> Vec<usize> {
     fn visit(
         node: &xrack_runtime::Node,
         id: &str,
@@ -20,7 +24,7 @@ fn field<C: Component>(ui: &mut UiDriver<C>, slot: usize, id: &str) {
     }
     let mut paths = vec![];
     visit(ui.scene(), id, &mut vec![], &mut paths);
-    ui.click_at_path(&paths[slot]);
+    paths.remove(slot)
 }
 fn drag<C: Component>(ui: &mut UiDriver<C>, start: [f32; 2], end: [f32; 2]) -> Result<(), String> {
     for (phase, at) in [
@@ -168,8 +172,154 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         assert_eq!(live.get("quad")?, Value::Bool(expected));
         assert_eq!(live.get("command")?, Value::String("quad".into()));
     }
+    a.click("terrain-mode");
+    b.click("terrain-mode");
+    for (id, mode) in [("plants-mode", 1), ("cells-mode", 2), ("sculpt-mode", 0)] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_ground_mode(), mode);
+        assert_eq!(live.get("ground-mode")?, Value::Int(mode));
+        assert_eq!(live.get("command")?, Value::String("world-mode".into()));
+    }
+    a.click("cells-mode");
+    b.click("cells-mode");
+    a.click("partition-preview");
+    b.click("partition-preview");
+    assert_eq!(a.component().get_command(), "world-preview");
+    assert_eq!(live.get("command")?, Value::String("world-preview".into()));
+    a.click("end-terrain");
+    b.click("end-terrain");
     a.update(|ui| ui.set_preview(false));
     b.update(|ui| ui.set("preview", Value::Bool(false)).unwrap());
+    a.update(|ui| ui.set_panel(2));
+    b.update(|ui| ui.set("panel", Value::Int(2)).unwrap());
+    a.click("script-view");
+    b.click("script-view");
+    assert_eq!(a.component().get_command(), "flow-open");
+    assert_eq!(live.get("command")?, Value::String("flow-open".into()));
+    a.update(|ui| ui.set_panel(10));
+    b.update(|ui| ui.set("panel", Value::Int(10)).unwrap());
+    a.click("demo-script");
+    b.click("demo-script");
+    assert_eq!(a.component().get_command(), "flow-example");
+    assert_eq!(live.get("command")?, Value::String("flow-example".into()));
+    a.update(|ui| ui.set_script_attached(true));
+    b.update(|ui| ui.set("script-attached", Value::Bool(true)).unwrap());
+    for (id, verb) in [
+        ("flow-marker", "flow-break"),
+        ("flow-check", "flow-check"),
+        ("flow-arrange", "flow-arrange"),
+        ("new-var", "flow-new-variable"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_command(), verb);
+        assert_eq!(live.get("command")?, Value::String(verb.into()));
+    }
+    a.click("flow-add");
+    b.click("flow-add");
+    assert!(a.component().get_script_menu());
+    assert_eq!(live.get("script-menu")?, Value::Bool(true));
+    a.click("close-flow-menu");
+    b.click("close-flow-menu");
+    a.update(|ui| {
+        ui.set_focus_id(1);
+        ui.set_script_node(3);
+        ui.set_script_value_label("小于".into());
+        ui.set_script_value("360".into());
+    });
+    b.update(|ui| {
+        ui.set("focus-id", Value::Int(1)).unwrap();
+        ui.set("script-node", Value::Int(3)).unwrap();
+        ui.set("script-value-label", Value::String("小于".into()))
+            .unwrap();
+        ui.set("script-value", Value::String("360".into())).unwrap();
+    });
+    let generated_edits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let interpreted_edits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let output = generated_edits.clone();
+    let _record = a
+        .component()
+        .script_edit()
+        .connect(move |(actor, node, key, text)| {
+            output.borrow_mut().push(vec![
+                Value::Int(*actor),
+                Value::Int(*node),
+                Value::String(key.clone()),
+                Value::String(text.clone()),
+            ])
+        });
+    let output = interpreted_edits.clone();
+    let _interpret = live.connect("script-edit", move |args| {
+        output.borrow_mut().push(args.to_vec())
+    })?;
+    a.click("node-value");
+    b.click("node-value");
+    a.fill_focused("180");
+    b.fill_focused("180");
+    a.click("flow-check");
+    b.click("flow-check");
+    assert_eq!(
+        *generated_edits.borrow(),
+        vec![vec![
+            Value::Int(1),
+            Value::Int(3),
+            Value::String("value".into()),
+            Value::String("180".into())
+        ]]
+    );
+    assert_eq!(*generated_edits.borrow(), *interpreted_edits.borrow());
+    assert!(!a.component().get_script_menu());
+    assert_eq!(live.get("script-menu")?, Value::Bool(false));
+    a.update(|ui| {
+        ui.set_panel(9);
+        ui.set_graph_attached(true);
+    });
+    b.update(|ui| {
+        ui.set("panel", Value::Int(9)).unwrap();
+        ui.set("graph-attached", Value::Bool(true)).unwrap();
+    });
+    for id in [
+        "material-code",
+        "float-preview",
+        "float-preview",
+        "material-code",
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(
+            live.get("show-program")?,
+            Value::Bool(a.component().get_show_program())
+        );
+        assert_eq!(
+            live.get("swatch-window")?,
+            Value::Bool(a.component().get_swatch_window())
+        );
+    }
+    a.update(|ui| {
+        ui.set_tabbed(true);
+        ui.set_left_active(1);
+        ui.set_panel(0);
+    });
+    b.update(|ui| {
+        ui.set("panel", Value::Int(0)).unwrap();
+        ui.set("tabbed", Value::Bool(true)).unwrap();
+        ui.set("left-active", Value::Int(1)).unwrap();
+    });
+    for active in [true, false] {
+        a.click("pop-library");
+        b.click("pop-library");
+        assert_eq!(a.component().get_library_window(), active);
+        assert_eq!(live.get("library-window")?, Value::Bool(active));
+    }
+    a.update(|ui| {
+        ui.set_tabbed(false);
+        ui.set_graph_attached(false);
+    });
+    b.update(|ui| {
+        ui.set("tabbed", Value::Bool(false)).unwrap();
+        ui.set("graph-attached", Value::Bool(false)).unwrap();
+    });
     a.update(|ui| ui.set_panel(3));
     b.update(|ui| ui.set("panel", Value::Int(3)).unwrap());
     a.click("render-graph");
@@ -2774,6 +2924,946 @@ fn layout_picker_hides_and_reopens_panels_without_changing_history()
     ui.click("quad-layout");
     assert!(ui.component().get_projections().is_empty());
     assert!(!ui.component().get_dirty());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn procedural_surface_controls_compile_and_persist() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("surface-{}", std::process::id()));
+    studio::create_project(&root, "arena")?;
+    let (mut app, scope) = studio::open_project(&root, false)?;
+    app.invoke_action("model".into());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("logic-tab");
+    ui.click("material-view");
+    ui.click("graph-example");
+    assert!(
+        ui.component().get_finish().valid,
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(ui.component().get_graph_nodes().len(), 4);
+    let code = ui.component().get_program_text();
+    assert!(code.contains("floor(uv.x") && code.contains("result.roughness"));
+    let first = element_path(&ui, 0, "adjust-parameter");
+    let scene = ui.scene().clone();
+    ui.update(|app| {
+        assert!(app.adjust_range_at(
+            &scene,
+            &first,
+            xrack_runtime::RangeAction::CommitFraction(0.75)
+        ))
+    });
+    assert_eq!(ui.component().get_material_fields()[0].key, 191);
+    assert_ne!(ui.component().get_program_text(), code);
+    ui.click("undo");
+    assert_eq!(ui.component().get_program_text(), code);
+    ui.update(|app| app.invoke_send("graph-node".into(), 3., 0., 0., 0.));
+    ui.update(|app| app.invoke_set_node_color(3, xrack_runtime::Color(0x33c585ff)));
+    assert_eq!(
+        ui.component().get_node_rgb(),
+        xrack_runtime::Color(0x33c585ff)
+    );
+    ui.click("undo");
+    assert_eq!(ui.component().get_program_text(), code);
+    ui.update(|app| app.invoke_send("graph-node".into(), 1., 0., 0., 0.));
+    ui.click("material-code");
+    assert!(ui.component().get_show_program());
+    ui.click("material-code");
+    ui.click("float-preview");
+    assert!(ui.component().get_swatch_window());
+    ui.click("float-preview");
+    // Disconnect and drag the output pin back onto the checker.
+    ui.click("next-wire");
+    ui.click("unlink-wire");
+    assert_eq!(ui.component().get_graph_edges().len(), 2);
+    assert!(!ui.component().get_program_text().contains("floor(uv.x"));
+    drag_payload(&mut ui, [577., 389.], [689., 389.]);
+    assert_eq!(
+        ui.component().get_program_text(),
+        code,
+        "{}",
+        ui.component().get_notice()
+    );
+    ui.click("all-save");
+    assert!(
+        !ui.component().get_dirty(),
+        "{}",
+        ui.component().get_notice()
+    );
+    drop((ui, scope));
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_action("model".into());
+    assert_eq!(app.get_program_text(), code);
+    app.invoke_action("graph-material".into());
+    app.invoke_action("graph-copy".into());
+    app.invoke_send("select".into(), 2., 0., 0., 0.);
+    app.invoke_action("graph-material".into());
+    assert!(!app.get_graph_attached());
+    app.invoke_action("graph-paste".into());
+    assert_eq!(app.get_program_text(), code);
+    app.invoke_action("undo".into());
+    assert!(!app.get_finish().valid);
+    app.invoke_action("close-panel".into());
+    app.invoke_action("play".into());
+    assert!(
+        app.get_playing() && app.get_points()[0].surface.valid,
+        "{}",
+        app.get_notice()
+    );
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
+fn panel_tabs_move_between_sides_and_remember_resized_widths()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("dock-tabs-{}", std::process::id()));
+    studio::create_project(&root, "arena")?;
+    let (mut app, scope) = studio::open_project(&root, false)?;
+    app.invoke_action("model".into());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("layouts");
+    ui.click("dock-toggle");
+    assert!(
+        ui.component().get_tabbed() && !ui.component().get_layout_menu(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(
+        (
+            ui.component().get_left_active(),
+            ui.component().get_right_active()
+        ),
+        (0, 2)
+    );
+    drag_payload(&mut ui, [173., 95.], [1180., 95.]);
+    assert_eq!(ui.component().get_right_active(), 1);
+    assert!(ui.bounds("shelf-body").x > 950.);
+    assert_eq!(
+        ui.component()
+            .get_right_tabs()
+            .iter()
+            .map(|r| r.key)
+            .collect::<Vec<_>>(),
+        vec![2, 3, 1]
+    );
+    ui.click("pop-library");
+    assert!(ui.component().get_library_window());
+    assert!(!ui.component().get_content_items().is_empty());
+    ui.update(|app| app.invoke_toggle_library_window());
+    drag_payload(&mut ui, [1010., 95.], [20., 95.]);
+    assert_eq!(ui.component().get_left_active(), 2);
+    assert!(ui.bounds("inspector-body").x < 2.);
+    let split = ui.path("docks");
+    let scene = ui.scene().clone();
+    ui.update(|app| {
+        assert!(app.resize_split_sizes_at(&scene, &split, &[(0, 285.), (1, 665.)]));
+    });
+    ui.resize(Size::new(1400., 860.));
+    assert_eq!(ui.bounds("inspector-body").width, 285.);
+    assert_eq!(ui.bounds("outline").width, 285.);
+    ui.update(|app| app.invoke_preferences("save".into(), 0));
+    assert!(!ui.component().get_dirty());
+    drop((ui, scope));
+    let (app, _scope) = studio::open_project(&root, false)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    assert!(ui.component().get_tabbed());
+    assert_eq!(
+        (
+            ui.component().get_left_active(),
+            ui.component().get_right_active()
+        ),
+        (2, 1)
+    );
+    assert_eq!(ui.bounds("inspector-body").width, 285.);
+    ui.update(|app| app.invoke_preset(0));
+    assert!(!ui.component().get_tabbed());
+    ui.update(|app| app.invoke_preferences("restore".into(), 0));
+    assert!(ui.component().get_tabbed());
+    assert!(!ui.component().get_dirty());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn foliage_strokes_regions_undo_and_paged_playback() -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::{Duration, Instant};
+    use xrack_game::map::WorldMap;
+    let root = std::env::temp_dir().join(format!("brush-play-{}", std::process::id()));
+    let source = root.join("source");
+    std::fs::create_dir(&root)?;
+    studio::create_project(&source, "empty")?;
+    let (editor, scope) = studio::open_project(&source, false)?;
+    let mut ui = UiDriver::headless(editor, Size::new(1200., 740.));
+    ui.click("terrain-mode");
+    ui.click("plants-mode");
+    assert_eq!(ui.component().get_ground_mode(), 1);
+    let actors = ui.component().get_tree().len();
+    drag(&mut ui, [303., 244.], [891., 249.])?;
+    let plants = ui.component().get_plant_count();
+    assert!(plants > 60, "{}", ui.component().get_notice());
+    assert_eq!(ui.component().get_visible_plants(), plants);
+    assert_eq!(ui.component().get_tree().len(), actors);
+    assert_eq!(
+        ui.component()
+            .get_forest()
+            .iter()
+            .map(|g| g.table.count())
+            .sum::<i64>(),
+        plants
+    );
+    drag(&mut ui, [303., 244.], [891., 249.])?;
+    assert_eq!(ui.component().get_plant_count(), plants);
+    ui.click("undo");
+    assert_eq!(ui.component().get_plant_count(), 0);
+    assert!(!ui.component().get_dirty());
+    ui.click("redo");
+    ui.click("erase-plants");
+    drag(&mut ui, [303., 244.], [510., 244.])?;
+    assert!(ui.component().get_plant_count() < plants);
+    ui.click("undo");
+    ui.click("cells-mode");
+    let cells = ui.component().get_region_tiles();
+    assert!(!cells.is_empty());
+    let first = &cells[0];
+    let point = |tile: &studio_ui::RegionTile| {
+        [
+            240. + (tile.x + tile.side * 0.5) as f32,
+            130. + (tile.y + tile.side * 0.5) as f32,
+        ]
+    };
+    drag(&mut ui, point(first), point(&cells[1]))?;
+    assert_eq!(
+        ui.component()
+            .get_region_tiles()
+            .iter()
+            .filter(|t| t.selected)
+            .count(),
+        2
+    );
+    ui.click("world-only");
+    let n = ui.component().get_visible_plants();
+    assert!(n > 0 && n < plants);
+    assert!(ui.component().get_proxy_count() > 0);
+    ui.click("world-proxies");
+    assert_eq!(ui.component().get_proxy_count(), 0);
+    ui.click("world-exclude");
+    assert_eq!(ui.component().get_visible_plants(), plants - n);
+    ui.click("world-follow");
+    assert_eq!(ui.component().get_world_filter(), 3);
+    ui.click("world-all");
+    assert_eq!(ui.component().get_visible_plants(), plants);
+    ui.click("end-terrain");
+    ui.click("all-save");
+    assert!(
+        !ui.component().get_dirty(),
+        "{}",
+        ui.component().get_notice()
+    );
+    drop((ui, scope));
+    let bundle = root.join("package");
+    studio::build_project(&source, &bundle, true)?;
+    let package = bundle.join("content.xrgame");
+    let tmj = package.join("scene.tmj");
+    let map = WorldMap::from_tiled(&std::fs::read(&tmj)?)?;
+    assert_eq!(map.scene.foliage.len(), plants as usize);
+    assert!(map.scene.foliage.plants().is_none());
+    assert_eq!(
+        std::fs::metadata(tmj.with_extension("xrf"))?.len(),
+        plants as u64 * 12
+    );
+    let (reopened, _edit) = studio::open_project(&package, false)?;
+    assert_eq!(reopened.get_visible_plants(), plants);
+    let (mut player, _play) = studio::open_project(&package, true)?;
+    assert!(player.get_world_pending() > 0 && player.get_proxy_count() > 0);
+    player.set_player(true);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while player.get_world_pending() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(4));
+        player.invoke_action("world-poll".into());
+    }
+    assert_eq!(player.get_world_error(), "");
+    assert_eq!(player.get_world_pending(), 0);
+    assert!(player.get_loaded_cells() > 0 && player.get_visible_plants() < plants);
+    assert!(player.get_proxy_count() > 0);
+    let visible_start = player.get_visible_plants();
+    player.invoke_send("canvas".into(), 100., 125., 100., 125.);
+    for _ in 0..240 {
+        player.invoke_action("tick".into());
+    }
+    assert!(player.get_points()[0].x < -6., "{}", player.get_notice());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while player.get_world_pending() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(4));
+        player.invoke_action("world-poll".into());
+    }
+    assert_eq!(player.get_world_pending(), 0);
+    assert_ne!(player.get_visible_plants(), visible_start);
+    let mut bad = std::fs::read(tmj.with_extension("xrf"))?;
+    let offset = map
+        .scene
+        .foliage
+        .pages()
+        .unwrap()
+        .iter()
+        .take_while(|p| p.cell[0] < 2)
+        .map(|p| p.count as usize)
+        .sum::<usize>()
+        * 12;
+    bad[offset + 2] ^= 1;
+    std::fs::write(tmj.with_extension("xrf"), bad)?;
+    assert!(studio::check_project(&package, 1).is_err());
+    let (mut degraded, _scope) = studio::open_project(&package, true)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while degraded.get_world_pending() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(4));
+        degraded.invoke_action("world-poll".into());
+    }
+    assert_eq!(degraded.get_world_pending(), 0);
+    assert!(
+        degraded.get_world_error().contains("checksum"),
+        "{}",
+        degraded.get_world_error()
+    );
+    assert!(degraded.get_visible_plants() > 0 && degraded.get_visible_plants() < visible_start);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn freehand_foliage_commits_once_and_cancel_discards_preview()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("grove-trace-{}", std::process::id()));
+    studio::create_project(&root, "empty")?;
+    let (editor, _owner) = studio::open_project(&root, false)?;
+    let mut ui = UiDriver::headless(editor, Size::new(1200., 740.));
+    ui.click("terrain-mode");
+    ui.click("plants-mode");
+    ui.update(|app| app.set_plant_radius(44));
+    for cancel in [true, false] {
+        for (phase, at) in [
+            (ContactPhase::Down, [405., 268.]),
+            (ContactPhase::Move, [420., 435.]),
+            (ContactPhase::Move, [565., 441.]),
+        ] {
+            ui.dispatch_pointer_event(PointerStep {
+                phase,
+                at,
+                contact: 1,
+                device: PointerDevice::Mouse,
+                button: ContactButton::Primary,
+            })?;
+        }
+        assert_eq!(ui.component().get_plant_count(), 0);
+        // Trail points are local to the viewport at (240, 130).
+        let path = ui.component().get_paint_trail();
+        assert!(
+            path.contains("180.0 305.0") && path.matches('L').count() == 2,
+            "{path}"
+        );
+        ui.dispatch_pointer_event(PointerStep {
+            phase: ContactPhase::Up,
+            at: if cancel { [984., 443.] } else { [740., 443.] },
+            contact: 1,
+            device: PointerDevice::Mouse,
+            button: ContactButton::Primary,
+        })?;
+        if cancel {
+            assert!(!ui.component().get_dirty());
+        }
+    }
+    assert!(
+        ui.component().get_plant_count() > 25,
+        "{}",
+        ui.component().get_notice()
+    );
+    ui.click("undo");
+    assert_eq!(ui.component().get_plant_count(), 0);
+    assert!(!ui.component().get_dirty());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn foliage_mesh_selection_is_undoable_and_checked_after_save()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("grove-mesh-{}", std::process::id()));
+    studio::create_project(&root, "arena")?;
+    let (mut app, scope) = studio::open_project(&root, false)?;
+    app.invoke_toggle_landscape();
+    app.invoke_landscape_tool(1);
+    app.invoke_send("paint-foliage".into(), 85., 112., 253., 129.);
+    let n = app.get_plant_count();
+    assert!(n > 10, "{}", app.get_notice());
+    let original = app.get_forest()[0].model.clone();
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("next-plant-mesh");
+    assert_eq!(ui.component().get_foliage_model(), "beacon.obj");
+    assert_ne!(ui.component().get_forest()[0].model, original);
+    assert_eq!(ui.component().get_plant_count(), n);
+    ui.click("undo");
+    assert_eq!(ui.component().get_forest()[0].model, original);
+    ui.click("redo");
+    ui.click("all-save");
+    drop((ui, scope));
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_toggle_landscape();
+    app.invoke_landscape_tool(1);
+    assert_eq!(app.get_foliage_model(), "beacon.obj");
+    assert_eq!(app.get_plant_count(), n);
+    app.invoke_open_drawer();
+    app.invoke_action("references".into());
+    assert_eq!(app.get_layer_uses(), 1);
+    studio::check_project(&root, 30)?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn drain_cells(app: &mut Studio) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while app.get_scenery_pending() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(4));
+        app.invoke_action("world-poll".into());
+    }
+    if app.get_scenery_pending() != 0 {
+        return Err("stream stalled".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn packed_static_actors_and_terrain_follow_the_player_and_unload()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::{
+        map::{MapFile, WorldMap},
+        terrain::{Surface, Terrain},
+    };
+    let root = std::env::temp_dir().join(format!("xrack-static-{}", std::process::id()));
+    let source = root.join("source");
+    std::fs::create_dir(&root)?;
+    studio::create_project(&source, "empty")?;
+    let mut map = WorldMap::from_tiled(&std::fs::read(source.join("scene.tmj"))?)?;
+    let west = map.place("camp", [48, 305])?;
+    let center = map.place("oak", [570, 323])?;
+    let east = map.place("gate", [1000, 322])?;
+    map.set_label(west, "Gatehouse")?;
+    let parent = map.place("camp", [35, 380])?;
+    let child = map.place("oak", [35, 385])?;
+    map.reparent(child, Some(parent))?;
+    map.scene.terrain = Some(Terrain::sample(
+        [47, 28],
+        50,
+        |[x, z]| (x + z) as i16,
+        |_| Surface::Grass,
+    )?);
+    std::fs::write(source.join("scene.tmj"), map.to_tiled()?)?;
+    let output = root.join("build");
+    studio::build_project(&source, &output, true)?;
+    let dir = output.join("content.xrgame");
+    let path = dir.join("scene.tmj");
+    let mut file = MapFile::new(&path);
+    let trimmed = file.load_streaming(|_| Ok(()))?;
+    assert_eq!(trimmed.objects.len(), 3);
+    assert!(trimmed.objects.iter().any(|p| p.id == parent));
+    assert!(trimmed.objects.iter().any(|p| p.id == child));
+    assert_eq!(file.load(|_| Ok(()))?, map);
+    let (mut player, _scope) = studio::open_project(&dir, true)?;
+    player.set_player(true);
+    assert_eq!(player.get_terrain_tiles().len(), 40);
+    assert!(player.get_static_ids().is_empty());
+    drain_cells(&mut player)?;
+    assert_eq!(player.get_scenery_error(), "");
+    assert_eq!(player.get_high_tiles(), 25);
+    assert_eq!(player.get_distant_count(), 2);
+    assert_eq!(player.get_static_ids(), vec![center as i64]);
+    assert!(player.get_points().iter().any(|p| p.label == "oak"));
+    player.invoke_send("canvas".into(), 71., 234., 71., 234.);
+    for _ in 0..220 {
+        player.invoke_action("tick".into());
+    }
+    drain_cells(&mut player)?;
+    assert!(player.get_static_ids().contains(&(west as i64)));
+    assert!(!player.get_static_ids().contains(&(east as i64)));
+    player.invoke_action("save-game".into());
+    assert!(!player.get_failed(), "{}", player.get_notice());
+    player.invoke_send("canvas".into(), 665., 240., 665., 240.);
+    for _ in 0..310 {
+        player.invoke_action("tick".into());
+    }
+    drain_cells(&mut player)?;
+    assert!(
+        player.get_static_ids().contains(&(east as i64)),
+        "{:?}",
+        player.get_static_ids()
+    );
+    assert!(!player.get_static_ids().contains(&(west as i64)));
+    player.invoke_action("restore-game".into());
+    assert!(!player.get_failed(), "{}", player.get_notice());
+    drain_cells(&mut player)?;
+    assert!(player.get_static_ids().contains(&(west as i64)));
+    assert!(!player.get_static_ids().contains(&(east as i64)));
+    for entry in std::fs::read_dir(dir.join("cells/objects"))? {
+        std::fs::write(entry?.path(), b"corrupt")?;
+    }
+    assert!(studio::check_project(&dir, 1).is_err());
+    let (mut degraded, _scope) = studio::open_project(&dir, true)?;
+    drain_cells(&mut degraded)?;
+    assert!(!degraded.get_scenery_error().is_empty());
+    assert_eq!(degraded.get_terrain_tiles().len(), 40);
+    assert!(degraded.get_static_ids().is_empty());
+    assert_eq!(degraded.get_distant_count(), 3);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn partition_preview_uses_a_private_save_and_returns_to_untouched_drafts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("xrack-preview-static-{}", std::process::id()));
+    studio::create_project(&root, "arena")?;
+    let before = std::fs::read(root.join("arena.tmj"))?;
+    let (mut editor, _scope) = studio::open_project(&root, false)?;
+    editor.invoke_action("model".into());
+    let mut app = UiDriver::headless(editor, Size::new(1200., 740.));
+    app.click("terrain-mode");
+    app.click("cells-mode");
+    app.click("partition-preview");
+    assert!(
+        app.component().get_playing(),
+        "{}",
+        app.component().get_notice()
+    );
+    for _ in 0..400 {
+        if app.component().get_scenery_pending() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.update(|ui| ui.invoke_action("world-poll".into()));
+    }
+    assert!(app.component().get_high_tiles() > 0);
+    assert!(!app.component().get_static_ids().is_empty());
+    app.update(|ui| ui.invoke_action("save-game".into()));
+    assert!(!root.join("arena.xrsave").exists());
+    app.update(|ui| ui.invoke_action("restart".into()));
+    app.update(|ui| ui.invoke_action("restore-game".into()));
+    assert!(
+        !app.component().get_failed(),
+        "{}",
+        app.component().get_notice()
+    );
+    app.click("stop");
+    assert!(!app.component().get_playing() && !app.component().get_dirty());
+    assert!(app.component().get_terrain_tiles().is_empty());
+    assert_eq!(app.component().get_points().len(), 12);
+    assert_eq!(std::fs::read(root.join("arena.tmj"))?, before);
+    assert!(!root.join("cells").exists());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn instances_follow_parent_preserve_overrides_and_detach() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = std::env::temp_dir().join(format!("xrack-overrides-{}", std::process::id()));
+    studio::create_project(&root, "arena")?;
+    let (mut app, scope) = studio::open_project(&root, false)?;
+    app.invoke_action("model".into());
+    let select = |app: &mut Studio, id: f64| {
+        app.invoke_send("select".into(), id, 0., 0., 0.);
+        app.invoke_action("graph-material".into());
+    };
+    select(&mut app, 1.);
+    app.invoke_action("graph-example".into());
+    app.invoke_action("graph-copy".into());
+    select(&mut app, 2.);
+    assert!(app.get_can_instance());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("link-instance");
+    assert_eq!(
+        ui.component().get_parent_material(),
+        1,
+        "{}",
+        ui.component().get_notice()
+    );
+    let parent = ui.component().get_program_text();
+    ui.update(|app| app.invoke_send("graph-value".into(), 1., 0., 22., 0.));
+    assert_ne!(ui.component().get_program_text(), parent);
+    assert_eq!(ui.component().get_material_fields()[0].key, 22);
+    ui.update(|app| select(app, 1.));
+    assert_eq!(ui.component().get_program_text(), parent);
+    ui.update(|app| app.invoke_send("graph-value".into(), 1., 2., 155., 0.));
+    ui.update(|app| app.invoke_action("delete".into()));
+    assert!(ui.component().get_failed());
+    ui.update(|app| select(app, 2.));
+    let params = ui.component().get_material_fields();
+    assert_eq!((params[0].key, params[2].key), (22, 155));
+    ui.click("all-save");
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    drop((ui, scope));
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    select(&mut app, 2.);
+    assert_eq!(app.get_parent_material(), 1);
+    assert_eq!(app.get_material_fields()[0].key, 22);
+    app.invoke_action("graph-reset-instance".into());
+    assert_eq!(app.get_material_fields()[0].key, 100);
+    app.invoke_action("undo".into());
+    assert_eq!(app.get_material_fields()[0].key, 22);
+    app.invoke_action("graph-unique".into());
+    assert_eq!(app.get_parent_material(), 0);
+    let independent = app.get_program_text();
+    select(&mut app, 1.);
+    app.invoke_send("graph-value".into(), 1., 2., 3., 0.);
+    select(&mut app, 2.);
+    assert_eq!(app.get_program_text(), independent);
+    studio::check_project(&root, 60)?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn flow_editor_debugger_freezes_the_clock_and_player_runs_without_breakpoints()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("xrack-flow-editor-{}", std::process::id()));
+    studio::create_project(&root, "empty")?;
+    let (mut app, scope) = studio::open_project(&root, false)?;
+    app.invoke_action("model".into());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("logic-tab");
+    ui.click("script-view");
+    assert_eq!(ui.component().get_panel(), 10);
+    ui.click("demo-script");
+    assert!(
+        ui.component().get_script_attached(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(ui.component().get_script_nodes().len(), 10);
+    assert_eq!(ui.component().get_script_node(), 4);
+    ui.click("jump-function");
+    assert_eq!(ui.component().get_script_node(), 6);
+    ui.update(|app| app.invoke_send("flow-node".into(), 4., 0., 0., 0.));
+    ui.click("all-save");
+    let bytes = std::fs::read(root.join("scene.tmj"))?;
+    ui.click("flow-marker");
+    assert_eq!(ui.component().get_script_break_count(), 1);
+    assert!(!ui.component().get_dirty());
+    ui.click("flow-play");
+    assert!(
+        ui.component().get_playing(),
+        "{}",
+        ui.component().get_notice()
+    );
+    for _ in 0..25 {
+        ui.update(|app| app.invoke_action("tick".into()));
+    }
+    assert!(
+        ui.component().get_script_halted() && ui.component().get_paused(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(ui.component().get_script_cursor(), 4);
+    ui.click("flow-exit");
+    assert_eq!(ui.component().get_panel(), 0);
+    ui.click("script-return");
+    assert_eq!(ui.component().get_panel(), 10);
+    assert_eq!(ui.component().get_script_cursor(), 4);
+    assert_eq!(ui.component().get_points()[0].yaw, 0.);
+    assert!(ui.component().get_script_vars()[0].label.contains("45"));
+    let tick = ui.component().get_script_tick();
+    ui.click("debug-into");
+    assert_eq!(ui.component().get_script_cursor(), 6);
+    assert!(ui.component().get_script_stack().contains("ApplyYaw"));
+    ui.click("debug-into");
+    assert_eq!(ui.component().get_script_cursor(), 7);
+    ui.click("debug-into");
+    assert_eq!(ui.component().get_script_cursor(), 8);
+    assert_eq!(ui.component().get_points()[0].yaw, 45.);
+    assert_eq!(ui.component().get_script_tick(), tick);
+    ui.click("debug-out");
+    assert!(!ui.component().get_script_halted());
+    assert!(ui.component().get_paused());
+    assert!(ui.component().get_script_history().contains("转向"));
+    ui.click("trigger-script");
+    assert_eq!(ui.component().get_script_cursor(), 4);
+    ui.click("debug-over");
+    assert_eq!(ui.component().get_points()[0].yaw, 90.);
+    assert_eq!(ui.component().get_script_tick(), tick);
+    ui.click("stop");
+    assert!(!ui.component().get_playing());
+    assert!(!ui.component().get_dirty());
+    assert_eq!(ui.component().get_points()[0].yaw, 0.);
+    assert_eq!(std::fs::read(root.join("scene.tmj"))?, bytes);
+    drop((ui, scope));
+    let output = root.join("bundle");
+    studio::build_project(&root, &output, true)?;
+    let (mut player, _scope) = studio::open_project(&output.join("content.xrgame"), true)?;
+    player.set_player(true);
+    for _ in 0..25 {
+        player.invoke_action("tick".into());
+    }
+    assert_eq!(player.get_points()[0].yaw, 45.);
+    player.invoke_action("save-game".into());
+    assert!(!player.get_failed(), "{}", player.get_notice());
+    for _ in 0..25 {
+        player.invoke_action("tick".into());
+    }
+    assert_eq!(player.get_points()[0].yaw, 90.);
+    player.invoke_action("restore-game".into());
+    assert!(!player.get_failed(), "{}", player.get_notice());
+    assert_eq!(player.get_points()[0].yaw, 45.);
+    player.invoke_action("pause".into());
+    for _ in 0..25 {
+        player.invoke_action("tick".into());
+    }
+    assert_eq!(player.get_points()[0].yaw, 90.);
+    for _ in 0..150 {
+        player.invoke_action("tick".into());
+    }
+    assert_eq!(player.get_points()[0].yaw, 0.);
+    assert!(!player.get_paused());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn flow_link_drag_cycle_rejection_and_parameter_edits_are_transactional()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("xrack-flow-wire-{}", std::process::id()));
+    studio::create_project(&root, "arena")?;
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_action("model".into());
+    app.invoke_action("flow-open".into());
+    app.invoke_action("flow-empty".into());
+    app.invoke_send("flow-add".into(), 6., 0., 0., 0.);
+    assert_eq!(app.get_script_node(), 2, "{}", app.get_notice());
+    app.invoke_change_script(1, 2, "value".into(), "16".into());
+    assert_eq!(app.get_script_value(), "16");
+    app.invoke_change_script(2, 2, "value".into(), "42".into());
+    assert!(app.get_failed());
+    assert_eq!(app.get_script_value(), "16");
+    app.invoke_change_script(1, 2, "name".into(), "Steps".into());
+    assert_eq!(app.get_script_name(), "Steps");
+    app.invoke_action("flow-new-variable".into());
+    app.invoke_change_script(1, 2, "name".into(), "Steps".into());
+    assert!(app.get_failed());
+    assert_eq!(app.get_script_vars().len(), 2);
+    app.invoke_action("flow-drop-variable".into());
+    assert_eq!(app.get_script_vars().len(), 1);
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    let start = ui.component().get_script_nodes()[0].clone();
+    let end = ui.component().get_script_nodes()[1].clone();
+    let origin = |n: &studio_ui::FlowCard| [252. + n.x as f32, 228. + n.y as f32];
+    let [x, y] = origin(&start);
+    let [u, v] = origin(&end);
+    drag_payload(&mut ui, [x + 120., y + 34.], [u + 56., v + 31.]);
+    assert!(
+        !ui.component().get_script_edges().is_empty(),
+        "{}",
+        ui.component().get_notice()
+    );
+    let lines = ui.component().get_script_edges();
+    ui.update(|app| app.invoke_send("flow-link".into(), 2., 0., 2., 0.));
+    assert!(ui.component().get_failed());
+    assert_eq!(ui.component().get_script_edges(), lines);
+    drag(&mut ui, [u + 40., v + 32.], [u + 70., v + 68.])?;
+    assert_ne!(ui.component().get_script_nodes()[1].x, end.x);
+    ui.click("undo");
+    assert_eq!(ui.component().get_script_nodes()[1].x, end.x);
+    ui.click("undo");
+    assert!(ui.component().get_script_edges().is_empty());
+    ui.click("redo");
+    assert_eq!(ui.component().get_script_edges(), lines);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn flow_cast_hit_events_stop_on_the_right_actor_and_isolate_instances()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("xrack-flow-events-{}", std::process::id()));
+    studio::create_project(&root, "arena")?;
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_action("model".into());
+    for (id, event, amount) in [(1, 2., "35"), (2, 3., "70")] {
+        app.invoke_send("select".into(), id as f64, 0., 0., 0.);
+        app.invoke_action("flow-open".into());
+        app.invoke_action("flow-empty".into());
+        for code in [event, 6., 10.] {
+            app.invoke_send("flow-add".into(), code, 0., 0., 0.);
+        }
+        app.invoke_send("flow-node".into(), 3., 0., 0., 0.);
+        app.invoke_change_script(id, 3, "value".into(), amount.into());
+        for from in [2., 3.] {
+            app.invoke_send("flow-link".into(), from, 0., from + 1., 0.);
+        }
+        assert!(!app.get_failed(), "{}", app.get_notice());
+    }
+    app.invoke_send("flow-break".into(), 4., 0., 0., 0.);
+    app.invoke_action("close-panel".into());
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    app.invoke_action("play".into());
+    app.invoke_action("cast".into());
+    app.invoke_action("step".into());
+    assert_eq!(app.get_panel(), 10, "{}", app.get_notice());
+    assert_eq!(app.get_focus_id(), 2);
+    assert_eq!(app.get_script_owner(), 2);
+    assert_eq!(app.get_points()[0].yaw, 35.);
+    assert!(app.get_script_vars()[0].label.ends_with("70"));
+    app.invoke_action("flow-continue".into());
+    assert_eq!(app.get_points()[1].yaw, 70.);
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    assert!(app.get_script_vars()[0].label.ends_with("35"));
+    app.invoke_action("spawn".into());
+    assert!(
+        app.get_script_vars()[0].label.ends_with("=    0"),
+        "{}",
+        app.get_notice()
+    );
+    app.invoke_action("retire".into());
+    assert_eq!(app.get_focus_id(), 1);
+    assert!(app.get_script_vars()[0].label.ends_with("35"));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn flow_sleeping_checkpoint_and_compatible_hot_reload_keep_actor_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("xrack-flow-wait-{}", std::process::id()));
+    studio::create_project(&root, "empty")?;
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_action("flow-open".into());
+    app.invoke_action("flow-empty".into());
+    for code in [12., 6., 10., 4.] {
+        app.invoke_send("flow-add".into(), code, 0., 0., 0.);
+    }
+    for (from, to) in [(1., 2.), (2., 3.), (3., 4.), (5., 3.)] {
+        app.invoke_send("flow-link".into(), from, 0., to, 0.);
+    }
+    for (node, value) in [(2, "3"), (3, "25")] {
+        app.invoke_send("flow-node".into(), node as f64, 0., 0., 0.);
+        app.invoke_change_script(1, node, "value".into(), value.into());
+    }
+    app.invoke_action("save-all".into());
+    app.invoke_action("play".into());
+    app.invoke_action("step".into());
+    assert!(
+        app.get_script_stack().contains("等待 3 帧"),
+        "{}",
+        app.get_notice()
+    );
+    app.invoke_action("save-game".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    for _ in 0..3 {
+        app.invoke_action("step".into());
+    }
+    assert_eq!(app.get_points()[0].yaw, 25.);
+    app.invoke_action("restore-game".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.invoke_action("flow-open".into());
+    assert!(app.get_script_stack().contains("等待 3 帧"));
+    let (mut other, _other_scope) = studio::open_project(&root, false)?;
+    other.invoke_action("flow-open".into());
+    other.invoke_send("flow-node".into(), 3., 0., 0., 0.);
+    other.invoke_change_script(1, 3, "value".into(), "15".into());
+    other.invoke_action("save-all".into());
+    assert!(!other.get_failed(), "{}", other.get_notice());
+    app.invoke_action("reload-logic".into());
+    assert!(app.get_failed());
+    for _ in 0..3 {
+        app.invoke_action("step".into());
+    }
+    assert_eq!(app.get_points()[0].yaw, 25.);
+    app.invoke_action("reload-logic".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.invoke_action("flow-trigger".into());
+    assert_eq!(app.get_points()[0].yaw, 40., "{}", app.get_notice());
+    other.invoke_action("flow-new-variable".into());
+    other.invoke_action("save-all".into());
+    app.invoke_action("reload-logic".into());
+    assert!(app.get_failed());
+    app.invoke_action("flow-trigger".into());
+    assert_eq!(app.get_points()[0].yaw, 55.);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn flow_keyboard_and_watch_override_choose_the_other_branch_without_editing_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("xrack-flow-watch-{}", std::process::id()));
+    studio::create_project(&root, "empty")?;
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_action("model".into());
+    app.invoke_action("flow-open".into());
+    app.invoke_action("flow-example".into());
+    app.invoke_send("flow-node".into(), 3., 0., 0., 0.);
+    app.invoke_action("save-all".into());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    let key = |ui: &mut UiDriver<Studio>, s: &str| {
+        let event = xrack_runtime::KeyEvent {
+            key: s.into(),
+            ..Default::default()
+        };
+        ui.dispatch_focus_key(&event, true);
+        ui.dispatch_focus_key(&event, false);
+    };
+    ui.click("flow-check");
+    key(&mut ui, "F9");
+    assert!(ui.component().get_script_marked());
+    ui.click("flow-play");
+    for _ in 0..33 {
+        ui.advance_frame(std::time::Duration::from_millis(21));
+    }
+    assert_eq!(
+        ui.component().get_script_cursor(),
+        3,
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(ui.component().get_script_tick(), 25);
+    assert_eq!(ui.component().get_script_watch(), "45");
+    ui.update(|s| s.invoke_change_script(1, 3, "watch".into(), "bad".into()));
+    assert!(ui.component().get_failed());
+    assert_eq!(ui.component().get_script_watch(), "45");
+    let edits = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let observed = edits.clone();
+    let _events = ui
+        .component()
+        .script_edit()
+        .connect(move |value| observed.borrow_mut().push(value.clone()));
+    ui.click("watch-value");
+    assert_eq!(ui.focused(), Some("watch-value"));
+    ui.fill_focused("360");
+    assert_eq!(ui.component().get_script_watch(), "360");
+    ui.click("flow-check");
+    assert_eq!(
+        edits.borrow().as_slice(),
+        &[(1, 3, "watch".to_owned(), "360".to_owned())]
+    );
+    assert!(
+        ui.component().get_script_vars()[0].label.ends_with("360"),
+        "{}",
+        ui.component().get_notice()
+    );
+    key(&mut ui, "F10");
+    assert_eq!(ui.component().get_script_cursor(), 5);
+    key(&mut ui, "F5");
+    assert!(!ui.component().get_paused());
+    assert_eq!(ui.component().get_script_watch(), "0");
+    assert_eq!(ui.component().get_points()[0].yaw, 0.);
+    ui.update(|s| s.invoke_change_script(1, 5, "watch".into(), "8".into()));
+    assert!(ui.component().get_failed());
+    ui.click("stop");
+    assert!(!ui.component().get_dirty());
+    assert_eq!(ui.component().get_script_initial(), "0");
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

@@ -104,6 +104,7 @@ impl Default for GpuScene {
     }
 }
 pub(super) struct Catalog {
+    pub program: ParticleProgram,
     pub scene: GpuScene,
     pub palette: materials::Palette,
     pub native_shadows: bool,
@@ -198,6 +199,7 @@ impl Catalog {
         Ok(Self {
             scene,
             palette: Default::default(),
+            program: Default::default(),
             native_shadows: false,
             indexed: true,
             light_grid: true,
@@ -234,7 +236,12 @@ impl Catalog {
 }
 #[derive(Default)]
 pub(super) struct Changes {
+    // Persistent translation, not a dirty bit. committed() leaves this intact.
+    pub actor_offset: Float3,
     pub actors: Vec<std::ops::Range<usize>>,
+    /// One bit per row after the range list fragments. Remains exact even
+    /// when a page is patched repeatedly before the next submission.
+    pub fragmented: Vec<u64>,
     pub animated: usize,
     pub animated_voxels: usize,
     pub emitters: usize,
@@ -252,6 +259,11 @@ impl Changes {
         if range.is_empty() {
             return;
         }
+        self.geometry = true;
+        if !self.fragmented.is_empty() {
+            self.mark_bits(range);
+            return;
+        }
         let i = self.actors.partition_point(|r| r.end < range.start);
         let j = self.actors.partition_point(|r| r.start <= range.end);
         if i == j {
@@ -261,15 +273,24 @@ impl Changes {
             self.actors[i].end = self.actors[j - 1].end.max(range.end);
             self.actors.drain(i + 1..j);
         }
-        // Put a strict bound on queue writes even for fragmented updates.
         if self.actors.len() > 64 {
-            let end = self.actors[64].end;
-            self.actors.truncate(1);
-            self.actors[0].end = end;
+            let mut spans = std::mem::take(&mut self.actors);
+            for span in spans.drain(..) {
+                self.mark_bits(span);
+            }
+            self.actors = spans;
         }
-        self.geometry = true;
+    }
+    fn mark_bits(&mut self, range: std::ops::Range<usize>) {
+        if self.fragmented.len() < range.end.div_ceil(64) {
+            self.fragmented.resize(range.end.div_ceil(64), 0);
+        }
+        for n in range {
+            self.fragmented[n / 64] |= 1u64 << (n % 64);
+        }
     }
     pub fn committed(&mut self) {
+        self.fragmented.clear();
         self.actors.clear();
         self.lights = false;
         self.integrate = false;
@@ -299,7 +320,18 @@ mod tests {
         for i in 0..65 {
             dirty.mark(2 * i..2 * i + 1)
         }
-        assert_eq!(dirty.actors[0], 0..129);
+        // A single range used to rewrite every untouched odd slot. The
+        // scatter path must contain each even destination exactly once.
+        assert!(dirty.actors.is_empty());
+        dirty.mark(20..21);
+        for i in 0..129 {
+            assert_eq!(dirty.fragmented[i / 64] & (1 << (i % 64)) != 0, i % 2 == 0);
+        }
+        dirty.committed();
+        assert!(dirty.fragmented.is_empty());
+        dirty.mark(2..4);
+        assert_eq!(dirty.actors.len(), 1);
+        assert_eq!(dirty.actors[0], 2..4);
     }
 }
 

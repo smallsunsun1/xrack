@@ -44,6 +44,7 @@ const CELL_SIZE: f64 = 5.;
 #[derive(Default)]
 struct PublishedFigures {
     motion: Motion,
+    sample_phase: f64,
     #[cfg(not(feature = "live-ui"))]
     projection: xrack_game::presentation::SceneRows<Figure>,
 }
@@ -56,8 +57,15 @@ impl PublishedFigures {
         tick: u32,
     ) {
         if ui.get_smooth_motion() {
+            // A selection or order within the same simulation tick must
+            // not rewind the render pose to the start of that tick.
+            let phase = if self.motion.tick == Some(tick) {
+                self.sample_phase
+            } else {
+                0.
+            };
             self.motion.advance(ids, rows, tick);
-            self.sample(ui, 0.);
+            self.sample(ui, phase);
         } else {
             self.motion = Motion::default();
             self.write(ui, ids, rows);
@@ -66,6 +74,7 @@ impl PublishedFigures {
 
     fn sample(&mut self, ui: &mut Ironwood, alpha: f64) {
         let Some(tick) = self.motion.tick else { return };
+        self.sample_phase = alpha;
         let rows = self.motion.sample(alpha);
         ui.set_flight(
             rows.iter()
@@ -1862,7 +1871,10 @@ fn launch_player(
         ui.sample_motion()
             .connect_component(ui.as_weak(), move |ui, seconds| {
                 if let Some(projection) = sampling.borrow_mut().as_mut() {
-                    projection.sample(ui, (seconds * 20.).fract());
+                    // FrameAnimation and the fixed clock share the same
+                    // monotonic sample. Use integer substeps at tick boundaries.
+                    let ns = std::time::Duration::from_secs_f64(*seconds).as_nanos();
+                    projection.sample(ui, (ns % 50_000_000) as f64 / 50_000_000.);
                 }
             }),
     );

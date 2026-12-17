@@ -937,3 +937,96 @@ fn two_live_drivers_share_the_clock_but_not_selection_or_treasuries()
     assert!(west.3 < 0. && east.3 > 0.);
     Ok(())
 }
+
+#[test]
+fn native_and_interpreted_clocks_sample_between_fixed_steps()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+    const PATH: &str = "examples/ironwood/bundle/ironwood.xr";
+    let preview =
+        xrack_compiler::prepare_preview(include_str!("ironwood.xr"), PATH, Default::default())?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, None)?;
+    let live = program.create("Ironwood")?;
+    let mut native = Ironwood::new();
+    live.set("smooth-motion", Value::Bool(true))?;
+    live.set("playing", Value::Bool(true))?;
+    native.set_smooth_motion(true);
+    native.set_playing(true);
+    let a = Rc::new(RefCell::new(Vec::<i64>::new()));
+    let b = Rc::new(RefCell::new(Vec::<i64>::new()));
+    let capture = a.clone();
+    let _as = native
+        .sample_motion()
+        .connect(move |v| capture.borrow_mut().push((v * 1000.).round() as i64));
+    let capture = a.clone();
+    let _af = native
+        .frame()
+        .connect(move |_| capture.borrow_mut().push(-1));
+    let capture = b.clone();
+    let _bs = live.connect("sample-motion", move |args| {
+        let [Value::Float(v)] = args else {
+            panic!("expected elapsed seconds")
+        };
+        capture.borrow_mut().push((v * 1000.).round() as i64);
+    })?;
+    let capture = b.clone();
+    let _bf = live.connect("frame", move |_| capture.borrow_mut().push(-1))?;
+    let size = Size::new(1280., 720.);
+    let mut app = UiDriver::headless(native, size);
+    let mut other = UiDriver::headless(live, size);
+    for ms in [10, 10, 30, 10, 40, 10] {
+        app.advance_frame(Duration::from_millis(ms));
+        other.advance_frame(Duration::from_millis(ms));
+    }
+    assert_eq!(a.borrow().as_slice(), b.borrow().as_slice());
+    let samples = a.borrow();
+    assert_eq!(samples.iter().filter(|&&v| v == -1).count(), 2);
+    assert!(samples.iter().filter(|&&v| v >= 0).count() >= 5);
+    Ok(())
+}
+
+#[test]
+fn display_motion_tracks_the_army_without_advancing_simulation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+    let (mut app, _scope) = ironwood_game::play(false, None, Some(33471), None)?;
+    app.set_smooth_motion(true);
+    let ticks = Rc::new(Cell::new(0));
+    let count = ticks.clone();
+    let _watch = app.frame().connect(move |_| count.set(count.get() + 1));
+    let mut ui = UiDriver::headless(app, Size::new(1280., 720.));
+    ui.click("key-1");
+    gesture(
+        &mut ui,
+        ContactButton::Secondary,
+        [194., 623.],
+        [194., 623.],
+    )?;
+    for _ in 0..8 {
+        ui.advance_frame(Duration::from_millis(50));
+    }
+    let sample = |app: &UiDriver<Ironwood>| app.component().get_figures();
+    let a = sample(&ui);
+    let start = ticks.get();
+    ui.advance_frame(Duration::from_millis(10));
+    let b = sample(&ui);
+    ui.advance_frame(Duration::from_millis(15));
+    let c = sample(&ui);
+    assert_eq!(start, ticks.get());
+    assert!(
+        a.iter().zip(&b).zip(&c).any(|((a, b), c)| {
+            let dx = c.x - a.x;
+            let dz = c.z - a.z;
+            dx.hypot(dz) > 1e-7
+                && ((b.x - a.x) - dx * 0.4).abs() < 1e-6
+                && ((b.z - a.z) - dz * 0.4).abs() < 1e-6
+        }),
+        "no interpolated troop"
+    );
+    ui.click("key-p");
+    let before = sample(&ui);
+    ui.advance_frame(Duration::from_millis(120));
+    assert_eq!(before, sample(&ui));
+    assert_eq!(ticks.get(), start);
+    Ok(())
+}

@@ -183,6 +183,8 @@ The crowd workload updates 48 actors, the circuit propagates a toggled input thr
 
 ## Frame profiling
 
+The native host also writes a bounded `.render.csv` with up to 4,096 submissions. Columns include the window surface size, the last 3D raster size, sample count, draw count, revision, CPU stages and the interval from the last recorded input event to submission. Use the matching `.timeline.csv` to look up actual Metal display times by frame number. A missing presentation stays unmatched. `python3 tools/profiling/window_presentations.py --warmup 3 --seconds 9 "$directory"` processes a directory containing one such pair. See the [Ironwood window replay](../examples/ironwood/README.md) for a reproducible workload.
+
 Set `XRACK_FRAME_PROFILE_DIR` to an absolute path, reproduce the slow interaction and close the window normally. Each window writes a CSV. Both execution paths use the same sampling points. The profile keeps the latest 240 frames and a window around the worst over-budget frame, with up to 30 preceding and 15 following frames. Configure the default 16,667 µs budget with `FrameProfileOptions::frame_budget`.
 
 ```sh

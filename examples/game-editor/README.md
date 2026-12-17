@@ -40,6 +40,12 @@ Choose **视角 → 镜头轨道** for a local camera preview. Set the first vie
 
 Each scene has four bookmarks and one ten-second track at 30 frames per second, with up to 64 keys. The track only previews the editor camera. It does not simulate gameplay or export a cutscene. Layouts, favorites, bookmarks and tracks share the workspace layout file, outside map history and exported game content. The editor also reads the old split-only layout format. If another window has changed the settings, reopen the project before editing them again.
 
+### Docking and extra windows
+
+Open **布局 → 启用标签停靠**. The left and right groups initially contain **大纲 / 内容** and **细节 / 材质** respectively. Click a tab to activate it. Drag a tab to either header to move or reorder it, including into an empty group. The drop point chooses the insertion position. The group dividers still resize the viewport. Switching tabs keeps the same underlying tree and inspector. Layout slots store group order, active panels and divider sizes. **关闭标签停靠** returns to the standard two sidebars. Play and shared editing use the standard sidebars.
+
+Click **浮动** in the content shelf for an independent content window sharing the main window’s filter and selection. **在主视图放置** arms placement in the main viewport. Use **浮动** on the material tab or **独立预览窗口** in the material editor for a separate, rotatable preview. The existing diagnostic window can stay open as well. These are native secondary windows. Their screen positions are not part of the saved layout. The tab groups are limited to the two sidebars.
+
 ### Importing and locating assets
 
 **内容浏览器 → 导入目录** scans subdirectories for OBJ, GLB and glTF files, skipping hidden entries, symlinks and previously registered paths. Explicit file selection also supports registered importers. Host converters run on the UI thread. Directory scanning and native model decoding use the Tokio asset pool. Only one batch runs at a time. Cancellation discards the pending result and the worker stops between files. A model failure leaves the library unchanged. Save the project after a successful import to include dependencies.
@@ -48,9 +54,34 @@ Use **收藏** to pin a resource to the favorites filter. **引用查看器** li
 
 ### Landscape mode
 
-Choose **地形** in the level toolbar. The first click on a flat map creates a height field. On an existing terrain, select raise, lower, smooth or flatten. The flatten height comes from the start of the stroke. Painting assigns grass, earth, rock, road, water or bridge cells. Water and rock are also used by the existing play-mode navigation mask.
+Choose **世界 → 地形** in the level toolbar. The first click on a flat map creates a height field. On an existing terrain, select raise, lower, smooth or flatten. The flatten height comes from the start of the stroke. Painting assigns grass, earth, rock, road, water or bridge cells. Water and rock are also used by the existing play-mode navigation mask.
 
 Use the right panel to set the radius in terrain cells, the vertical change in centimeters or the optional half-turn symmetry. A drag previews a straight brush stroke and applies it on release inside the level. Release outside to cancel. One stroke corresponds to one undo step. The ring shows the approximate footprint at the camera center scale. Placement and brush endpoints intersect the actual height triangles, including their internal diagonal. Stop Play or leave a shared session to edit terrain.
+
+### Foliage and world partitions
+
+Open **世界 → 植被** in a local project. Pick fir, broadleaf, grass or rock. Click or drag a freehand path, then release in the viewport to commit one undoable stroke. Release outside to cancel. Hold Shift or select **擦除** to erase only the current family. The radius is in source-map units. The seeded distribution, density, size, maximum slope and optional half-turn symmetry control placement. Repeating the same stroke does not stack identical instances. New vegetation avoids water, roads and bridges, and only rocks can be painted on rock surfaces. On terrain edits placement height follows the height field. Existing vegetation is retained when surface types change.
+
+The model button cycles through the project meshes for the current family. **复位** returns to its procedural mesh. Overrides affect the full-detail instances of that family across the entire scene. Simplified and distant geometry still use the family silhouette. The reference viewer counts these mesh bindings separately from scene objects.
+
+Use **世界 → 分区** to inspect 128 × 128 source-unit cells. The blue dot marks the camera cell. Each tile lists actor and vegetation counts. On large maps one tile summarizes multiple cells, and the header shows its size. Click or drag across the grid to select a rectangle.
+
+- **仅加载选区** isolates the selection. **排除选区** displays the other cells. Each replaces the current filter. **全部加载** clears it.
+- **聚焦选区** centers the viewports. **跟随相机** tracks the camera ground target with a configurable neighborhood. **植被远景代理** toggles simplified vegetation outside the filter.
+- These filters belong to the scene tab for the current editing session. The outliner, source documents and simulation remain complete. An editor filter does not suspend actors or unload their component data.
+- In Play, the first spawn actor drives vegetation residency. Full-detail meshes are used in the closest 3 × 3 cells, simplified meshes in the next ring, and small cluster proxies elsewhere. Rendering uses shared GPU instance tables with at most 4096 placements per batch. Decorative instances have no gameplay entity or collider. Use a scene object for interactive trees or physical obstacles.
+
+Portable projects store up to 32,768 decorative instances and 8192 occupied vegetation cells per map, subject to the existing 2 MiB Tiled document limit. **--bundle** writes a directory of cell offsets and proxies into each populated level and packs its detail pages in a sibling `.xrf` file. Keep it with the map. The bundled player uses the shared Tokio asset pool, up to three concurrent cell reads and a 512 KiB page cache. A pending or damaged cell keeps its proxy. A failed checksum is reported independently of healthy cells. Opening a bundle for editing or running **--check** reads all its foliage pages and validates their contents. The height and surface grids stay resident for collision, pathfinding and exact object elevations.
+
+### Partitioned Play and static actors
+
+Choose **世界 → 分区 → 分区试玩** to build temporary cells from the current draft. This uses the same cook and streaming code as the desktop bundle. Move the spawn actor across the map to see live static entity counts, coarse proxies, detailed terrain tiles and pending requests. Stopping returns to the original editor document. Save and restore in this mode use a temporary checkpoint that expires at the end of the preview. Ordinary Play still supports editing the full live document.
+
+Desktop bundles store an index in the map and content-addressed chunks in `content.xrgame/cells/objects/`. Keep the entire directory with the player. A chunk contains the static placements, their component data and the detailed terrain color samples for a 128-unit cell. Active cells use the original height samples and an eight-texel-per-cell surface map. Far tiles use decimated geometry with all boundary vertices preserved and two texels per terrain sample. The shared height field, terrain type grid and model assets still load at scene startup.
+
+The player requests a 5 × 5 neighborhood and retains mounted neighbors for one extra ring to limit churn. Three Tokio workers can fetch static geometry and surface pages concurrently. Mounted actors receive ECS placements, local and global transforms and their reflected visual components. Unloaded cells keep inexpensive visual proxies. Re-entering a cell creates fresh ECS handles under the same authored IDs. A failed page displays an error and keeps the coarse representation. Editing and **--check** read and validate every chunk.
+
+The automatic static set includes independent non-spinning roots with no components beyond Visual and Appearance. Spawn and goal points, parents and children, prefab members, targets of reflected entity links, material graphs, physics bodies, animation and game logic stay resident. The compiler keeps actors resident when it cannot inspect an extension. Static pages are immutable during playback.
 
 ## Workspace and recovery
 
@@ -65,9 +96,55 @@ The horizontal split has a scene tree, a fit-to-panel viewport and an inspector.
 
 ## Node tools
 
-The behavior, animation and color-material editors share a scrollable 4096 × 4096 canvas. Zoom from 25% to 200%, click the percentage to return home, click an output number to select an edge, or use **自动排列** for a breadth-first layout. Ctrl/Cmd+D duplicates the selected node without its edges. Node creation and wire changes remain subject to the graph limits below.
+The behavior, animation and material editors share a scrollable 4096 × 4096 canvas. Zoom from 25% to 200%, click the percentage to return home, click an output number to select an edge, or use **自动排列** for a breadth-first layout. Ctrl/Cmd+D duplicates the selected node without its edges. Node creation and wire changes remain subject to the graph limits below.
 
-Select an object, then choose **行为图 → 材质** and enable the graph. The entry is the output. Link a Mix node to two Color nodes, then select each color and edit its channels. The first edge supplies input A, the second supplies B. Weight 0 selects A and 255 selects B. Missing inputs use the authored Visual tint. The same validated expression sets the model tint in preview and play. This is a constant color graph with no arbitrary shader code.
+### Event scripts
+
+Open **行为图 → 事件脚本** for the selected actor. Choose **空白脚本** to start with a Begin event or **使用旋转示例** to create a runnable graph. The example fires every 25 simulation ticks, adds 45 to `Angle`, resets it at 360 and calls `ApplyYaw`. The function writes `Appearance.yaw` and records the value. It also has a manual event for testing. In the distributed Arena example, select **#1 spawn** to open the existing script.
+
+1. Click **添加节点**. Drag from the right port to the receiving node, or click the port and then the receiver. Connecting another target replaces that output. **真** and **假** are independent outputs. The details pane can disconnect each one. Drag a body to move it. Ctrl/Cmd+D duplicates a node without its links. Use **自动排列** or zoom between 25% and 200%.
+2. Add and name integer variables in the details pane, set their initial values and select a binding on each operation. Click a target to cycle available fields or functions. On a call node, **转到函数定义** focuses its function. A function returns at **返回** or when its last connected instruction finishes. Calls use the owning actor’s variables.
+3. Use **校验** and save the scene. Each successful graph edit is one undo step. The editor checks the candidate before committing it. Recursive calls, execution cycles, missing functions, invalid values, writing a read-only input and removing a referenced variable are rejected.
+4. Click a node number or press F9 to toggle a breakpoint before that instruction. Click **调试脚本**. With the example, break on #4 and choose **步入** twice to pause at #7 before the yaw write. Check the variable watch, stack and recent node history. **步过** (F10) runs through a call, **步出** runs until the caller and **继续** (F5) resumes. In the script panel F9 and F5 have debugger precedence when applicable. The simulation clock stays still while stepping through instructions.
+5. To test the other branch, break on #3, select `Angle` in the watch list and set **临时改值** to 360. Step once to see #5. Run-time edits affect just that instance. Stopping discards the simulated changes. Use **关卡视图** to see the object or **定位断点** to refocus the stopped actor.
+6. **刷新逻辑** can replace an existing script from a saved scene when its variable names and order are unchanged and it has no suspended or waiting work. The existing values and tick are retained. Incompatible edits reject the reload batch.
+
+| Event or operation | Semantics |
+|---|---|
+| 开始, 定时事件 | First fixed tick for this instance, or a positive interval on the scene clock |
+| 施放技能, 受到伤害 | Successful cast by this actor, or positive damage received by this actor |
+| 手动事件 | Explicit trigger in the editor or through the Rust program API |
+| 赋值, 累加, 相乘, 条件分支 | Signed 32-bit values, checked arithmetic and a less-than test |
+| 读取属性, 写入属性 | Tick, health and mana are readable. Actor yaw, spin, uniform scale, pitch and roll are readable and writable |
+| 函数入口, 调用函数, 返回, 等待, 输出日志 | Nonrecursive local calls, fixed-tick suspension and trace messages |
+
+The [Rust runtime](../../crates/xrack-game/src/rules/flow.rs) stores the next node, call sites, remaining waits and variables in the ECS checkpoint. Each event entry has at most one active invocation. Repeated triggers on a waiting entry are coalesced. Events and subjects run in stable ID order. The current limits are 48 nodes, eight variables, eight event entries, 12 nested calls, 512 instructions per event and 32,768 instructions per simulation tick across all actors. The editor keeps breakpoints local to the open workspace. Player bundles contain script data and never inherit the editor’s breakpoints.
+
+### GPU material graphs
+
+1. Select an object and open **行为图 → 材质** or **材质 → 编辑材质** from a tab group. **创建棋盘示例** builds a connected four-node example on an object without a material graph. **启用节点图** starts with a Mix node.
+2. Choose **＋ 颜色**, **＋ 混合** or **更多节点**. Drag a node’s right port onto the node supplying one of its inputs. You can also click the port and then the supplying node. Links point from output toward dependencies. The first link supplies A, the second B. Select a link and use **移至首位** to change the order. **设为输出** chooses the root.
+3. Select a node to edit its values in the details panel. Drag a slider and release to commit one undo step. Click a color chip for the color picker. **复制** and **粘贴** in the material header copy the entire graph between objects or scenes in the current workspace. Pasting creates an independent, undoable copy.
+4. Drag across the preview to rotate the sphere or cube. **WGSL** shows the generated surface function. The preview, scene and exported player use GPU material snapshots built from the graph. The project stores the typed graph. It never loads arbitrary WGSL from a map.
+
+| Node | Inputs | Behavior |
+|---|---|---|
+| Color | 0 | RGB, each channel 0–255 |
+| Mix | 2 | Weight 0 chooses A, 255 chooses B |
+| Multiply / Add | 2 | Component-wise multiplication or clamped addition |
+| Checker / Stripes | 2 | Density 1–255, alternating A and B using UV0 |
+| Texture sample | 0 | PNG color with independent U/V tiling and quarter turns |
+| Normal map | 0 | Tangent-space normal and strength |
+| Surface output | 2 | One color input, an optional normal map, roughness, metalness and emission |
+
+Missing inputs use the authored Visual tint, defaulting to white. Meshes with degenerate UVs use a world-space projection, so patterns on those surfaces can shift as the object moves. The output overrides the object’s surface. The override applies to the object as a whole. Imported submesh slots are not individually editable here. The graph rejects cycles, duplicate links, incompatible outputs and excess inputs. Only reachable nodes contribute code, with one temporary per shared expression.
+
+### Textured surfaces and linked instances
+
+- Use **导入 PNG 纹理** in the material details panel for color and normal images. The existing model import path keeps its grayscale PNG heightfield behavior. A batch is decoded before it is applied. Save the project to retain copies in the asset manifest. A logical key ending in `.xrtex` distinguishes an image from a model.
+- On an object without a graph, **创建贴图材质** connects a color texture to a new surface and looks for a normal texture with `normal` or a trailing `_n` in the filename. Use **更多节点** to add a texture or normal map manually. Click the filename in the details panel to cycle through the available images. The color graph accepts up to four distinct reachable images. U and V repeat from 1 to 32 times. The normal map uses the first color sampler’s UV transform. Tangent-space details require usable mesh UVs and tangents.
+- Copy a graph whose root is a surface output. Select a different object in the same scene without a material graph. Open **行为图 → 材质** and choose **创建实例**. Only the parent object ID and local overrides are stored. Roughness, metalness and emission inherit the parent value until overridden. The raw inspector displays inherited values as -1. Use **恢复继承** to clear overrides or **转为独立材质** to bake the current result into a separate graph. **粘贴** still creates a separate copy.
+- A parent must own a graph directly. Instances do not chain. A parent in use cannot be deleted or lose its surface output while the link exists.
 
 ## Host extensions
 

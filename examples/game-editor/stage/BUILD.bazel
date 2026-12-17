@@ -1,0 +1,73 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "stage_ui",
+    src = "stage.xr",
+    component = "StagePanel",
+)
+
+rust_library(
+    name = "stage_tools",
+    srcs = ["lib.rs"],
+    edition = "2024",
+    deps = [
+        ":stage_ui",
+        "//crates/xrack:xrack_with_game",
+    ],
+)
+
+rust_binary(
+    name = "stage",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":stage_tools",
+        "//crates/xrack:xrack_with_game",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "@crates//:clap",
+    ],
+)
+
+rust_test(
+    name = "stage_test",
+    srcs = ["stage_test.rs"],
+    compile_data = ["stage.xr"],
+    edition = "2024",
+    deps = [
+        ":stage_tools",
+        ":stage_ui",
+        "//crates/xrack:xrack_with_game",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "stage_gpu_test",
+    srcs = ["gpu_test.rs"],
+    edition = "2024",
+    tags = ["manual", "requires-gpu"],
+    deps = [
+        ":stage_tools",
+        "//crates/xrack:xrack_with_game",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:pollster",
+        "@crates//:tempfile",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_binary(
+    name = "world_bench",
+    srcs = ["world_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack:xrack_with_game",
+        "@crates//:clap",
+        "@crates//:tempfile",
+    ],
+)

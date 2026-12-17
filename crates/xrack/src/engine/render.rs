@@ -105,15 +105,201 @@ struct BatchState {
     gpu: GpuWorld,
     rows: Vec<Row>,
 }
-struct Asset {
+#[derive(Clone, Default, PartialEq)]
+struct ProjectionRules {
     minimum_radius: f32,
-    factory: Box<dyn Fn(usize) -> Result<GpuWorld, String>>,
     clips: BTreeMap<&'static str, Clip>,
+}
+struct Asset {
+    rules: ProjectionRules,
+    factory: Box<dyn Fn(usize) -> Result<GpuWorld, String>>,
     batches: Vec<BatchState>,
     lighting: Frame,
     light_group: Option<String>,
 }
 
+/// Sendable copy of the settings that affect ECS to instance conversion.
+#[derive(Clone, PartialEq)]
+pub struct RenderSchema {
+    mask: Option<u64>,
+    rules: BTreeMap<u32, ProjectionRules>,
+}
+/// A complete, validated-at-publication projection. No renderer handles.
+pub struct PreparedProjection {
+    schema: RenderSchema,
+    revision: Revision,
+    time: FixedTime,
+    alpha: f64,
+    rows: BTreeMap<u32, StagedRows>,
+    locations: HashMap<Entity, RenderSlot>,
+    moving: BTreeSet<Entity>,
+    stats: Extraction,
+}
+struct StagedRows {
+    rows: Vec<Row>,
+    actors: Vec<Actor>,
+    bindings: Vec<Instance>,
+}
+impl RenderSchema {
+    /// May run on a loading worker while the current world keeps rendering.
+    pub fn prepare(
+        self,
+        w: &World,
+        time: FixedTime,
+        alpha: f64,
+    ) -> Result<PreparedProjection, String> {
+        if !(0.0..=1.0).contains(&alpha) {
+            return Err("invalid render interpolation".into());
+        }
+        let mut rows: BTreeMap<u32, Vec<Row>> = BTreeMap::new();
+        let mut moving = BTreeSet::new();
+        let mut stats = Extraction {
+            reconciled: true,
+            ..Default::default()
+        };
+        for (id, _) in w.query::<Model>() {
+            stats.inspected += 1;
+            if let Some((key, row, interpolate)) =
+                project(self.mask, |k| self.rules.get(&k), w, id, time, alpha)?
+            {
+                rows.entry(key).or_default().push(row);
+                if interpolate {
+                    moving.insert(id);
+                }
+            }
+        }
+
+        // A single resident batch per asset is common. Prepare its upload
+        // and slot index here. Publication adjusts only overflow batches
+        // once actual device capacities are known.
+        let mut locations = HashMap::with_capacity(stats.inspected);
+        let rows = rows
+            .into_iter()
+            .map(|(asset, mut rows)| {
+                rows.sort_unstable_by_key(|r| r.id);
+                let (actors, bindings) = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(row, r)| {
+                        locations.insert(
+                            r.id,
+                            RenderSlot {
+                                asset,
+                                batch: 0,
+                                row,
+                            },
+                        );
+                        (r.actor, r.binding)
+                    })
+                    .unzip();
+                (
+                    asset,
+                    StagedRows {
+                        rows,
+                        actors,
+                        bindings,
+                    },
+                )
+            })
+            .collect();
+        Ok(PreparedProjection {
+            schema: self,
+            revision: w.revision(),
+            time,
+            alpha,
+            rows,
+            locations,
+            moving,
+            stats,
+        })
+    }
+}
+fn sample_seconds(time: FixedTime, alpha: f64) -> f32 {
+    ((time.tick.saturating_sub(1) as f64 + if time.tick == 0 { 0. } else { alpha })
+        * time.delta.as_secs_f64()) as f32
+}
+mod pages;
+pub use pages::{PreparedPage, StaticPage, StaticPlacement};
+fn actor_from_pose(
+    pose: crate::runtime::scene3d::Transform3D,
+    style: RenderStyle,
+    clip: Clip,
+    asset: &ProjectionRules,
+    source: impl std::fmt::Debug,
+) -> Result<Actor, String> {
+    let (rotation, scale) =
+        decompose(pose).ok_or_else(|| format!("singular or sheared GPU instance {source:?}"))?;
+    if scale.x <= 0.
+        || (scale.x - scale.y).abs() > scale.x * 1e-6
+        || (scale.z - scale.y).abs() > scale.y * 1e-6
+    {
+        return Err(format!(
+            "GPU instance {source:?} requires positive uniform scale"
+        ));
+    }
+    let p = pose.origin();
+    Ok(Actor {
+        position: [p.x as f32, p.y as f32, p.z as f32],
+        orientation: rotation.components().map(|v| v as f32),
+        scale: scale.x as f32,
+        radius: if style.radius.is_finite() && style.radius > 0. {
+            style.radius.max(asset.minimum_radius)
+        } else {
+            style.radius
+        },
+        tint: style.tint,
+        first: clip.first,
+        samples: clip.samples,
+        fps: clip.fps,
+        phase: clip.phase,
+    })
+}
+fn project<'a>(
+    mask: Option<u64>,
+    lookup: impl FnOnce(u32) -> Option<&'a ProjectionRules>,
+    w: &World,
+    id: Entity,
+    time: FixedTime,
+    alpha: f64,
+) -> Result<Option<(u32, Row, bool)>, String> {
+    let Some(model) = w.get::<Model>(id) else {
+        return Ok(None);
+    };
+    let style = w.get::<RenderStyle>(id).copied().unwrap_or_default();
+    if !style.visible || style.layers & mask.unwrap_or(u64::MAX) == 0 {
+        return Ok(None);
+    }
+    let key = model.prefab;
+    let asset = lookup(key).ok_or_else(|| format!("missing render asset {key}"))?;
+    let global = w.get::<GlobalTransform>(id);
+    let pose = global.map_or(model.transform, |g| {
+        model.transform.then(g.sample(time.tick, alpha))
+    });
+    let mut clip = style.clip;
+    if let Some(animation) = w.get::<AnimationState>(id) {
+        if !asset.clips.is_empty() {
+            clip = *asset
+                .clips
+                .get(animation.clip)
+                .ok_or_else(|| format!("unregistered clip {}", animation.clip))?;
+        }
+        // An explicit ECS clock (including paused frames) takes precedence.
+        clip.phase += animation.seconds(time.delta) as f32 * clip.fps;
+        clip.fps = 0.;
+    }
+    let actor = actor_from_pose(pose, style, clip, asset, id)?;
+    Ok(Some((
+        key,
+        Row {
+            id,
+            actor,
+            binding: style.binding,
+            pickable: style.pickable,
+            layers: style.layers,
+        },
+        global.is_some_and(|g| g.interpolates(time.tick) && alpha < 1.),
+    )))
+}
 #[derive(Default)]
 pub struct RenderWorld {
     assets: BTreeMap<u32, Asset>,
@@ -128,6 +314,20 @@ pub struct RenderWorld {
     lod_scale: Option<f32>,
 }
 impl RenderWorld {
+    fn create_shard(&self, asset: &Asset, index: usize) -> Result<GpuWorld, String> {
+        let gpu = (asset.factory)(index)?;
+        if let Some(limits) = self.device_limits {
+            gpu.fit_capacity(limits)?;
+        }
+        if let Some(scale) = self.lod_scale {
+            gpu.set_lod_scale(scale)?;
+        }
+        gpu.set_native_shadows(true)?;
+        if let Some(group) = &asset.light_group {
+            gpu.set_light_group(Some(group))?;
+        }
+        Ok(gpu)
+    }
     /// Set before headless extraction if those batches will later reach a GPU.
     pub fn configure_device(&mut self, renderer: &Renderer) {
         self.device_limits = Some(BatchLimits::from_device(&renderer.device));
@@ -145,10 +345,9 @@ impl RenderWorld {
         self.assets.insert(
             key,
             Asset {
-                minimum_radius: 0.,
+                rules: ProjectionRules::default(),
                 factory: Box::new(factory),
                 batches: vec![],
-                clips: BTreeMap::new(),
                 light_group: None,
                 lighting: Frame {
                     ambient: [1.; 3],
@@ -161,7 +360,7 @@ impl RenderWorld {
     }
     pub(super) fn minimum_radius(&mut self, key: u32, radius: f32) {
         if let Some(asset) = self.assets.get_mut(&key) {
-            asset.minimum_radius = radius;
+            asset.rules.minimum_radius = radius;
         }
     }
     pub fn unregister(&mut self, key: u32) -> Result<(), String> {
@@ -200,6 +399,7 @@ impl RenderWorld {
         self.assets
             .get_mut(&key)
             .ok_or("unknown render asset")?
+            .rules
             .clips
             .insert(name, clip);
         self.cursor = None;
@@ -265,78 +465,17 @@ impl RenderWorld {
             .get(&key)
             .map_or(0, |a| a.batches.iter().map(|b| b.rows.len()).sum())
     }
-    fn project(
-        &self,
-        w: &World,
-        id: Entity,
-        time: FixedTime,
-        alpha: f64,
-    ) -> Result<Option<(u32, Row, bool)>, String> {
-        let Some(model) = w.get::<Model>(id) else {
-            return Ok(None);
-        };
-        let style = w.get::<RenderStyle>(id).copied().unwrap_or_default();
-        if !style.visible || style.layers & self.layer_mask.unwrap_or(u64::MAX) == 0 {
-            return Ok(None);
+    /// Capture only CPU-side settings. The factory, registration and GPU
+    /// residency remain on the owning thread.
+    pub fn schema(&self) -> RenderSchema {
+        RenderSchema {
+            mask: self.layer_mask,
+            rules: self
+                .assets
+                .iter()
+                .map(|(&key, a)| (key, a.rules.clone()))
+                .collect(),
         }
-        let key = model.prefab;
-        let asset = self
-            .assets
-            .get(&key)
-            .ok_or_else(|| format!("missing render asset {key}"))?;
-        let global = w.get::<GlobalTransform>(id);
-        let pose = global.map_or(model.transform, |g| {
-            model.transform.then(g.sample(time.tick, alpha))
-        });
-        let (rotation, scale) =
-            decompose(pose).ok_or_else(|| format!("singular or sheared GPU instance {id:?}"))?;
-        if scale.x <= 0.
-            || (scale.x - scale.y).abs() > scale.x * 1e-6
-            || (scale.z - scale.y).abs() > scale.y * 1e-6
-        {
-            return Err(format!(
-                "GPU instance {id:?} requires positive uniform scale"
-            ));
-        }
-        let p = pose.origin();
-        let mut clip = style.clip;
-        if let Some(animation) = w.get::<AnimationState>(id) {
-            if !asset.clips.is_empty() {
-                clip = *asset
-                    .clips
-                    .get(animation.clip)
-                    .ok_or_else(|| format!("unregistered clip {}", animation.clip))?;
-            }
-            // An explicit ECS clock (including paused frames) takes precedence.
-            clip.phase += animation.seconds(time.delta) as f32 * clip.fps;
-            clip.fps = 0.;
-        }
-        let actor = Actor {
-            position: [p.x as f32, p.y as f32, p.z as f32],
-            orientation: rotation.components().map(|v| v as f32),
-            scale: scale.x as f32,
-            radius: if style.radius.is_finite() && style.radius > 0. {
-                style.radius.max(asset.minimum_radius)
-            } else {
-                style.radius
-            },
-            tint: style.tint,
-            first: clip.first,
-            samples: clip.samples,
-            fps: clip.fps,
-            phase: clip.phase,
-        };
-        Ok(Some((
-            key,
-            Row {
-                id,
-                actor,
-                binding: style.binding,
-                pickable: style.pickable,
-                layers: style.layers,
-            },
-            global.is_some_and(|g| g.interpolates(time.tick) && alpha < 1.),
-        )))
     }
     /// Reconcile only membership and identity changes. Pose and style writes
     /// patch existing rows. Re-sample moving roots between fixed ticks.
@@ -350,19 +489,17 @@ impl RenderWorld {
         if !(0.0..=1.0).contains(&alpha) {
             return Err("invalid render interpolation".into());
         }
-        let seconds = ((time.tick.saturating_sub(1) as f64
-            + if time.tick == 0 { 0. } else { alpha })
-            * time.delta.as_secs_f64()) as f32;
         let Some(cursor) = self.cursor else {
-            return self.reconcile(w, time, alpha, seconds, budget);
+            return self.reconcile(w, time, alpha, budget);
         };
         if w.membership_changed::<Model>(cursor)
             || w.membership_changed::<RenderStyle>(cursor)
             || w.membership_changed::<GlobalTransform>(cursor)
             || w.membership_changed::<AnimationState>(cursor)
         {
-            return self.reconcile(w, time, alpha, seconds, budget);
+            return self.reconcile(w, time, alpha, budget);
         }
+        let seconds = sample_seconds(time, alpha);
         let mut dirty = BTreeSet::new();
         if self.last_sample != Some((time.tick, alpha)) {
             dirty.extend(self.interpolating.iter().copied());
@@ -380,7 +517,14 @@ impl RenderWorld {
         track!(AnimationState);
         let mut edits = Vec::new();
         for &id in &dirty {
-            let row = self.project(w, id, time, alpha)?;
+            let row = project(
+                self.layer_mask,
+                |k| self.assets.get(&k).map(|a| &a.rules),
+                w,
+                id,
+                time,
+                alpha,
+            )?;
             match (row, self.slot(id)) {
                 (None, None) => {}
                 (Some((key, r, moving)), Some(slot)) if key == slot.asset => {
@@ -388,7 +532,7 @@ impl RenderWorld {
                     batch.gpu.validate_instance(&r.actor, &r.binding, seconds)?;
                     edits.push((slot, r, moving));
                 }
-                _ => return self.reconcile(w, time, alpha, seconds, budget),
+                _ => return self.reconcile(w, time, alpha, budget),
             }
         }
         let mut stats = Extraction {
@@ -430,31 +574,41 @@ impl RenderWorld {
         w: &World,
         time: FixedTime,
         alpha: f64,
-        seconds: f32,
         budget: MemoryLimits,
     ) -> Result<Extraction, String> {
-        let mut rows: BTreeMap<u32, Vec<Row>> = BTreeMap::new();
-        let mut moving = BTreeSet::new();
-        let mut stats = Extraction {
-            reconciled: true,
-            ..Default::default()
-        };
-        for (id, _) in w.query::<Model>() {
-            stats.inspected += 1;
-            if let Some((key, row, interpolate)) = self.project(w, id, time, alpha)? {
-                rows.entry(key).or_default().push(row);
-                if interpolate {
-                    moving.insert(id);
-                }
-            }
+        let prepared = self.schema().prepare(w, time, alpha)?;
+        self.publish(w, prepared, budget)
+    }
+    /// Admit a previously extracted frame. Reject stale results *before*
+    /// calling any factory or changing a live GPU row. Revision includes the
+    /// world's identity, so a replacement at the same tick cannot alias it.
+    pub fn publish(
+        &mut self,
+        w: &World,
+        prepared: PreparedProjection,
+        budget: MemoryLimits,
+    ) -> Result<Extraction, String> {
+        let PreparedProjection {
+            schema,
+            revision,
+            time,
+            alpha,
+            mut rows,
+            mut locations,
+            moving,
+            mut stats,
+        } = prepared;
+        if revision != w.revision() || schema != self.schema() {
+            return Err("stale render projection".into());
         }
+        let seconds = sample_seconds(time, alpha);
         let mut plan = Vec::new();
         let mut new = Vec::new();
         let mut memory = WorldReservation::default();
         // Construct replacement shards and validate all rows before touching
         // the last good projection. Failed admissions drop their registrations.
-        for (&key, group) in &mut rows {
-            group.sort_unstable_by_key(|r| r.id);
+        for (&key, staged) in &mut rows {
+            let group = &staged.rows;
             let asset = &self.assets[&key];
             let mut first = 0;
             let mut index = 0;
@@ -462,17 +616,7 @@ impl RenderWorld {
                 let gpu = if let Some(existing) = asset.batches.get(index) {
                     &existing.gpu
                 } else {
-                    let gpu = (asset.factory)(index)?;
-                    if let Some(limits) = self.device_limits {
-                        gpu.fit_capacity(limits)?;
-                    }
-                    if let Some(scale) = self.lod_scale {
-                        gpu.set_lod_scale(scale)?;
-                    }
-                    gpu.set_native_shadows(true)?;
-                    if let Some(group) = &asset.light_group {
-                        gpu.set_light_group(Some(group))?;
-                    }
+                    let gpu = self.create_shard(asset, index)?;
                     new.push((
                         key,
                         BatchState {
@@ -488,13 +632,22 @@ impl RenderWorld {
                 memory.atlas_bytes = memory.atlas_bytes.saturating_add(cost.atlas_bytes);
                 budget.check(memory)?;
                 let end = (first + gpu.capacity() as usize).min(group.len());
-                let part = &group[first..end];
+                let (actors, bindings) = if first == 0 && end == group.len() {
+                    (
+                        std::mem::take(&mut staged.actors),
+                        std::mem::take(&mut staged.bindings),
+                    )
+                } else {
+                    (
+                        staged.actors[first..end].to_vec(),
+                        staged.bindings[first..end].to_vec(),
+                    )
+                };
                 let frame = Frame {
-                    actors: part.iter().map(|r| r.actor).collect(),
+                    actors,
                     seconds,
                     ..asset.lighting.clone()
                 };
-                let bindings = part.iter().map(|r| r.binding).collect::<Vec<_>>();
                 gpu.validate_submission(&frame, &bindings)?;
                 plan.push(Publication {
                     key,
@@ -516,7 +669,8 @@ impl RenderWorld {
                 .batches
                 .push(batch);
         }
-        let mut locations = HashMap::new();
+        let disjoint =
+            self.locations.is_empty() || self.cursor.is_some_and(|last| !last.same_world(revision));
         let mut used = BTreeMap::new();
         for Publication {
             key,
@@ -527,23 +681,39 @@ impl RenderWorld {
         } in plan
         {
             let live = &mut self.assets.get_mut(&key).ok_or("missing asset")?.batches[index];
-            let part = &rows[&key][span];
-            for (i, row) in part.iter().enumerate() {
-                let slot = RenderSlot {
-                    asset: key,
-                    batch: index,
-                    row: i,
-                };
-                if !self.locations.contains_key(&row.id) {
-                    stats.inserted += 1;
-                } else if live.rows.get(i) != Some(row) {
-                    stats.updated += 1;
+            let group = &mut rows.get_mut(&key).ok_or("missing staged rows")?.rows;
+            let part = &group[span.clone()];
+            if disjoint {
+                stats.inserted += part.len();
+            }
+            if !disjoint || index > 0 {
+                for (i, row) in part.iter().enumerate() {
+                    if index > 0 {
+                        locations.insert(
+                            row.id,
+                            RenderSlot {
+                                asset: key,
+                                batch: index,
+                                row: i,
+                            },
+                        );
+                    }
+                    if !disjoint {
+                        if !self.locations.contains_key(&row.id) {
+                            stats.inserted += 1;
+                        } else if live.rows.get(i) != Some(row) {
+                            stats.updated += 1;
+                        }
+                    }
                 }
-                locations.insert(row.id, slot);
             }
             live.gpu.submit_scene(frame, bindings)?;
-            live.rows.clear();
-            live.rows.extend_from_slice(part);
+            if span.start == 0 && span.end == group.len() {
+                live.rows = std::mem::take(group);
+            } else {
+                live.rows.clear();
+                live.rows.extend_from_slice(part);
+            }
             used.insert(key, index + 1);
         }
         for (&key, asset) in &mut self.assets {

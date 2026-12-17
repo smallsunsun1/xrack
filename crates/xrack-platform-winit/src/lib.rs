@@ -24,6 +24,8 @@ mod file_drop;
 #[cfg(test)]
 mod frame;
 mod frame_profiler;
+mod game_pacing;
+pub use game_pacing::GameWindowOptions;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod haptics;
 #[cfg(target_os = "ios")]
@@ -394,6 +396,7 @@ enum CaretFollow {
 }
 
 struct WindowState {
+    game_pacer: Option<game_pacing::Pacer>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     animation_rate: mobile_frame_rate::MobileFrameRate,
     surface: wgpu::Surface<'static>,
@@ -691,6 +694,7 @@ impl WindowState {
         graphics: &mut DesktopGraphics,
         initial_scene: &Node,
         owner: Option<&Window>,
+        game_window: Option<GameWindowOptions>,
         #[cfg(target_os = "macos")] presentation: PresentationProfile,
         #[cfg(target_os = "android")] android_app: AndroidApp,
     ) -> Result<Self, String> {
@@ -734,6 +738,9 @@ impl WindowState {
         {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
+        if let Some(options) = game_window {
+            config.desired_maximum_frame_latency = options.max_frames_in_flight.into();
+        }
         #[cfg(target_os = "macos")]
         if renderer.adapter.get_info().backend == wgpu::Backend::Metal
             && let Some(latency) = metal_presentation::configured_frame_latency()
@@ -744,6 +751,7 @@ impl WindowState {
         surface.configure(&renderer.device, &config);
         let owner = WindowOwner::new(&window, owner)?;
         Ok(Self {
+            game_pacer: game_window.map(game_pacing::Pacer::new),
             surface,
             renderer,
             config,
@@ -820,6 +828,14 @@ impl WindowState {
     }
 
     fn request_animation_frame(&self, wake: &mut Option<Instant>) {
+        if let Some(at) = self
+            .game_pacer
+            .as_ref()
+            .and_then(|p| p.deadline(Instant::now()))
+        {
+            *wake = Some(wake.map_or(at, |earlier| earlier.min(at)));
+            return;
+        }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.animation_rate.defer(Instant::now()) {
             return;
@@ -947,6 +963,8 @@ impl WindowState {
 }
 
 pub(crate) enum UserEvent {
+    #[cfg(target_os = "macos")]
+    FrameRetired,
     PollTasks,
     WebView(web_view::Command),
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1440,6 +1458,7 @@ struct Application<C> {
     #[cfg(target_os = "android")]
     input_batch_started_at: Option<Instant>,
     profile_input_at: Option<Instant>,
+    game_window: Option<GameWindowOptions>,
     frame_profiler: Option<Box<frame_profiler::WindowProfiler>>,
     #[cfg(target_os = "macos")]
     frame_presentation: PresentationProfile,
@@ -1551,6 +1570,7 @@ impl<C: Component> Application<C> {
             #[cfg(target_os = "android")]
             input_batch_started_at: None,
             profile_input_at: None,
+            game_window: None,
             frame_profiler: None,
             #[cfg(target_os = "macos")]
             frame_presentation: PresentationProfile::Disabled,
@@ -1612,6 +1632,16 @@ impl<C: Component> Application<C> {
 /// Open a native window and run a generated component on the main thread.
 pub fn run<C: Component + 'static>(component: C) -> Result<(), String> {
     run_with_frame_profile(component, FrameProfileOptions::default())
+}
+
+/// Run a game with bounded presentation latency. The optional animation
+/// limit is independent of fixed-step simulation. Input still wakes the host.
+pub fn run_game_window<C: Component + 'static>(
+    component: C,
+    options: GameWindowOptions,
+    profile: FrameProfileOptions,
+) -> Result<(), String> {
+    desktop::run_paced_window(component, None, None, profile, Some(options.validate()?))
 }
 
 /// Run a native window with explicit profiling settings.

@@ -9,7 +9,10 @@ pub(crate) struct SceneTransform {
     pub reflected: bool,
 }
 
-pub(in crate::scene3d) const MAX_AUTHORED_POSITION: f32 = 200.0;
+// A scene node can cross many cells in one local world. At 16 km an
+// f32 still has sub-2 mm spacing. Keep per-instance and pivot offsets local.
+pub(in crate::scene3d) const MAX_AUTHORED_POSITION: f32 = 16_384.0;
+pub(in crate::scene3d) const MAX_LOCAL_OFFSET: f32 = 200.0;
 pub(in crate::scene3d) const MIN_AUTHORED_SCALE: f32 = 0.0001;
 pub(in crate::scene3d) const MAX_AUTHORED_SCALE: f32 = 200.0;
 
@@ -43,8 +46,10 @@ impl SceneTransform {
     ) -> Option<(Self, Rotation3<f32>)> {
         if !position
             .into_iter()
-            .chain(pivot)
             .all(|value| value.is_finite() && value.abs() <= MAX_AUTHORED_POSITION)
+            || !pivot
+                .into_iter()
+                .all(|value| value.is_finite() && value.abs() <= MAX_LOCAL_OFFSET)
             || !scale
                 .into_iter()
                 .all(|value| (MIN_AUTHORED_SCALE..=MAX_AUTHORED_SCALE).contains(&value.abs()))

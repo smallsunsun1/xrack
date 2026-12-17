@@ -10,6 +10,8 @@ use xrack_ecs::{Component, ComponentData, Entity, Registry, World};
 use xrack_runtime::scene3d::Transform3D;
 mod archive;
 mod interest;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scenery;
 pub use interest::{InterestBudget, InterestSet};
 #[cfg(test)]
 mod tests;

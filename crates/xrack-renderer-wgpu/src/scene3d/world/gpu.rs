@@ -5,6 +5,7 @@ mod index;
 pub(crate) mod lighting;
 mod meshlet;
 pub(crate) mod pick;
+pub mod resolve;
 pub(crate) mod shadow;
 mod view;
 #[cfg(xrg_experiment)]
@@ -27,6 +28,8 @@ struct VoxelPipelines {
     grid: Buffer,
 }
 struct ParticleBuffers {
+    force_table: Buffer,
+    program: ParticleProgram,
     seed: Buffer,
     state: Buffer,
     alive: Buffer,
@@ -154,6 +157,7 @@ pub(super) struct Resources {
     pub reset_pages: bool,
     uniforms: Buffer,
     actors: Buffer,
+    scatter: Option<Compute>,
     mesh: Buffer,
     indices: Option<index::Indices>,
     surfaces: Buffer,
@@ -305,7 +309,12 @@ impl Resources {
         let fixed = WorldReservation::calculate(b, catalog).buffer_bytes;
         #[cfg(not(xrg_experiment))]
         let fixed = fixed - 3 * probes;
-        lease.charge(budget::Storage::Batch, fixed)?;
+        // The immutable vertex stream is charged once per device after
+        // packing. Visibility, poses, materials and history remain private.
+        lease.charge(
+            budget::Storage::Batch,
+            fixed - catalog.vertices as u64 * 112,
+        )?;
         let uniforms = alloc(
             "World parameters",
             lighting::PARAMS as u64,
@@ -330,7 +339,7 @@ impl Resources {
                 floats(&mut data, v.weights);
             }
         }
-        let mesh = buffer(d, "Skinned triangles", &data, storage);
+        let mesh = lease.geometry(d, data)?;
         let clips = buffer(d, "Raw animation curves", &keys, storage);
         let rig = (!nodes.is_empty()).then(|| buffer(d, "Skin hierarchy", &nodes, storage));
         let indirect = alloc(
@@ -574,7 +583,7 @@ impl Resources {
             .as_ref()
             .filter(|p| !p.particles.is_empty())
         {
-            data.clear();
+            let mut data = Vec::with_capacity(config.particles.len() * 48);
             for p in &config.particles {
                 xyz(&mut data, p.position, p.radius);
                 xyz(&mut data, p.velocity, p.lifetime);
@@ -585,11 +594,23 @@ impl Resources {
             let alive = alloc("Live particle IDs", u64::from(catalog.count()) * 4, storage);
             let args = alloc("Indirect particle count", 16, Use::INDIRECT | storage);
             let module = shader(d, "World particles", include_str!("particle.wgsl"));
+            let force_table = buffer(
+                d,
+                "Particle program",
+                &catalog.program.pack(),
+                Use::UNIFORM | Use::COPY_DST,
+            );
             let step = Compute::new(
                 d,
                 &module,
                 "simulate",
-                &[&[(0, &uniforms), (1, &state), (2, &voxels), (3, &solids)]],
+                &[&[
+                    (0, &uniforms),
+                    (1, &state),
+                    (2, &voxels),
+                    (3, &solids),
+                    (9, &force_table),
+                ]],
             );
             let pack = Compute::new(
                 d,
@@ -604,6 +625,8 @@ impl Resources {
                 ]],
             );
             Some(ParticleBuffers {
+                force_table,
+                program: catalog.program.clone(),
                 seed,
                 state,
                 alive,
@@ -758,6 +781,19 @@ impl Resources {
             reset_pages: false,
             uniforms,
             actors,
+            // A batch needs at least 129 slots to form 65 disjoint spans.
+            scatter: (n >= 129).then(|| {
+                Compute::new(
+                    d,
+                    &shader(
+                        d,
+                        "World sparse instance edits",
+                        include_str!("scatter.wgsl"),
+                    ),
+                    "scatter_actors",
+                    &[],
+                )
+            }),
             mesh,
             indices: None,
             surfaces: buffer(d, "World surface palette", &catalog.palette.bytes(), input),
@@ -1285,6 +1321,7 @@ impl Resources {
         });
         let scale = crate::scene3d::transparency_weight_scale(&lens);
         let depth = lens.depth_row().map(|x| x * scale);
+        xyz(&mut data, changes.actor_offset, 0.);
         words(&mut data, regions[0].words(v));
         floats(&mut data, viewer);
         floats(&mut data, depth);
@@ -1331,35 +1368,99 @@ impl Resources {
         } else {
             changes.actors.as_slice()
         };
-        for span in dirty {
-            if span.start >= span.end.min(len) {
-                continue;
-            }
-            data.clear();
-            stats.actor_uploads += 1;
-            let start = span.start;
-            let end = span.end.min(len);
-            for (a, &binding) in f.actors[start..end].iter().zip(&bindings[start..end]) {
-                xyz(&mut data, a.position, a.scale);
-                floats(&mut data, a.orientation);
-                floats(
-                    &mut data,
-                    [a.first as f32, a.samples as f32, a.fps, a.phase],
-                );
-                let group = (catalog.roots[binding.mesh as usize] + 1) as f32;
-                xyz(
-                    &mut data,
-                    binding.emission,
-                    if binding.voxelize && catalog.opacity == 1. {
-                        group
-                    } else {
-                        -group
+        let pack = |data: &mut Vec<u8>, idx: usize| {
+            let a = &f.actors[idx];
+            let binding = bindings[idx];
+            let storage = std::array::from_fn(|i| a.position[i] - changes.actor_offset[i]);
+            xyz(data, storage, a.scale);
+            floats(data, a.orientation);
+            floats(data, [a.first as f32, a.samples as f32, a.fps, a.phase]);
+            let group = (catalog.roots[binding.mesh as usize] + 1) as f32;
+            xyz(
+                data,
+                binding.emission,
+                if binding.voxelize && catalog.opacity == 1. {
+                    group
+                } else {
+                    -group
+                },
+            );
+            xyz(data, a.tint, a.radius);
+        };
+        if !first && !changes.fragmented.is_empty() {
+            let pipeline = self
+                .scatter
+                .as_ref()
+                .ok_or("missing sparse instance pipeline")?;
+            // Each dispatch uploads a bounded immutable buffer. Reusing one
+            // queue-written staging area would overwrite earlier dispatches.
+            let scatter = |bytes: &[u8], enc: &mut wgpu::CommandEncoder, stats: &mut Statistics| {
+                let rows = (bytes.len() / 84) as u32;
+                let updates = buffer(&self.device, "Sparse instance updates", bytes, Use::STORAGE);
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("World scatter"),
+                    layout: &pipeline.pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: updates.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.actors.as_entire_binding(),
+                        },
+                    ],
+                });
+                let mut pass = crate::viewport_gpu_timing::compute_pass(
+                    enc,
+                    &wgpu::ComputePassDescriptor {
+                        label: Some(pipeline.label),
+                        timestamp_writes: None,
                     },
                 );
-                xyz(&mut data, a.tint, a.radius);
+                pass.set_pipeline(&pipeline.pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(rows.div_ceil(64), 1, 1);
+                stats.actor_uploads += 1;
+                stats.actor_bytes += u64::from(rows) * 80;
+                stats.actor_index_bytes += u64::from(rows) * 4;
+            };
+            data.clear();
+            let chunk = ((self.device.limits().max_storage_buffer_binding_size / 84) as usize)
+                .clamp(1, 4096);
+            for (word, &bits) in changes.fragmented.iter().enumerate() {
+                let mut bits = bits;
+                while bits != 0 {
+                    let idx = word * 64 + bits.trailing_zeros() as usize;
+                    if idx >= len {
+                        break;
+                    }
+                    bits &= bits - 1;
+                    words(&mut data, [idx as u32]);
+                    pack(&mut data, idx);
+                    if data.len() == chunk * 84 {
+                        scatter(&data, enc, stats);
+                        data.clear();
+                    }
+                }
             }
-            q.write_buffer(&self.actors, start as u64 * 80, &data);
-            stats.actor_bytes += data.len() as u64;
+            if !data.is_empty() {
+                scatter(&data, enc, stats);
+            }
+        } else {
+            for span in dirty {
+                let end = span.end.min(len);
+                if span.start >= end {
+                    continue;
+                }
+                data.clear();
+                for idx in span.start..end {
+                    pack(&mut data, idx);
+                }
+                q.write_buffer(&self.actors, span.start as u64 * 80, &data);
+                stats.actor_uploads += 1;
+                stats.actor_bytes += data.len() as u64;
+            }
         }
         if changes.lights || first {
             data.clear();
@@ -1585,6 +1686,10 @@ impl Resources {
                 }
                 Particles => {
                     let p = self.particles.as_mut().ok_or("missing simulation pass")?;
+                    if p.program != catalog.program {
+                        q.write_buffer(&p.force_table, 0, &catalog.program.pack());
+                        p.program = catalog.program.clone();
+                    }
                     if rewind {
                         enc.copy_buffer_to_buffer(&p.seed, 0, &p.state, 0, p.seed.size());
                     }

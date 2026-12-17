@@ -173,9 +173,11 @@ impl Cache {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn drain() {
     let (send, recv) = mpsc::channel();
-    submit(move || send.send(()).unwrap()).unwrap();
-    recv.recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    let submitted = submit(move || {
+        let _ = send.send(());
+    });
+    assert!(submitted.is_some(), "profile I/O worker unavailable");
+    assert_eq!(recv.recv_timeout(std::time::Duration::from_secs(5)), Ok(()));
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

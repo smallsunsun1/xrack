@@ -8,6 +8,7 @@ use std::{
     io::Write,
 };
 use xrack_game::view::CameraPose;
+mod docks;
 mod track;
 
 const LIMIT: usize = 256 * 1024;
@@ -20,9 +21,10 @@ struct Layout {
     hide_outline: bool,
     hide_details: bool,
     shelf: bool,
+    tabs: Option<docks::Tabs>,
 }
 impl Layout {
-    fn capture(ui: &Studio, split: &str, ratio: f64) -> Self {
+    fn capture(ui: &Studio, split: &str, ratio: f64, previous: &Layout) -> Self {
         Self {
             split: split.into(),
             ratio,
@@ -30,13 +32,39 @@ impl Layout {
             hide_outline: ui.get_hide_outline(),
             hide_details: ui.get_hide_details(),
             shelf: ui.get_shelf(),
+            tabs: if ui.get_tabbed() {
+                previous.tabs.clone()
+            } else {
+                None
+            },
         }
     }
     fn apply(&self, ui: &mut Studio) {
+        let tabs = self.tabs.as_ref().filter(|t| t.valid());
+        ui.set_tabbed(tabs.is_some());
+        if let Some(t) = tabs {
+            t.apply(ui);
+        }
         ui.set_quad(self.quad);
         ui.set_shelf(self.shelf);
         ui.set_hide_outline(self.hide_outline);
         ui.set_hide_details(self.hide_details);
+        // SplitView publishes measured sizes after layout. Seed the panel
+        // bodies from the same persisted pane IDs for the very first frame.
+        let sizes =
+            xrack_runtime::decode_split_sizes(&["outline", "viewdock", "details"], &self.split);
+        let width = |index: usize, min: f32| {
+            f64::from(
+                sizes
+                    .as_ref()
+                    .and_then(|s| s.get(index))
+                    .copied()
+                    .flatten()
+                    .unwrap_or(230.)
+                    .clamp(min, 480.),
+            )
+        };
+        ui.invoke_seed_panes(width(0, 210.), width(2, 224.));
         ui.set_layout_state(self.split.clone());
         ui.set_stage_ratio(if (0.1..=1.).contains(&self.ratio) {
             self.ratio
@@ -123,7 +151,7 @@ impl Editor {
     }
     pub(super) fn store_layout(&mut self, ui: &Studio, split: &str, ratio: f64) -> io::Result<()> {
         let mut p = self.prefs.clone();
-        p.layout = Layout::capture(ui, split, ratio);
+        p.layout = Layout::capture(ui, split, ratio, &p.layout);
         self.persist(p)
     }
     fn scene_key(&self) -> &str {
@@ -179,7 +207,7 @@ impl Editor {
         let mut next = self.prefs.clone();
         let notice = match request {
             "save" if i < 3 => {
-                next.layout = Layout::capture(ui, split, ui.get_stage_ratio());
+                next.layout = Layout::capture(ui, split, ui.get_stage_ratio(), &next.layout);
                 next.layouts[i] = Some(next.layout.clone());
                 "布局预设已保存"
             }
@@ -188,6 +216,23 @@ impl Editor {
                     .clone()
                     .ok_or_else(|| invalid("该布局还未保存"))?;
                 "已恢复工作区布局"
+            }
+            "tabs" => {
+                let mut layout = Layout::capture(ui, split, 0., &next.layout);
+                layout.tabs = if ui.get_tabbed() {
+                    None
+                } else {
+                    Some(docks::Tabs::default())
+                };
+                layout.shelf = false;
+                layout.hide_outline = false;
+                layout.hide_details = false;
+                next.layout = layout;
+                if ui.get_tabbed() {
+                    "已恢复标准面板"
+                } else {
+                    "拖动面板标签可重排或移动到另一侧"
+                }
             }
             "reset" => {
                 next.layout = Layout::default();
@@ -230,7 +275,7 @@ impl Editor {
             _ => return Err(invalid("工作区操作不可用")),
         };
         self.persist(next)?;
-        if matches!(request, "restore" | "reset") {
+        if matches!(request, "restore" | "reset" | "tabs") {
             self.prefs.layout.apply(ui);
             ui.invoke_apply_layout();
         }

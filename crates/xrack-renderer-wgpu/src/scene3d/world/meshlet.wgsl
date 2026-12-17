@@ -47,7 +47,7 @@ fn depth_bounds(lo:vec2f,hi:vec2f)->vec2f{
 // Bound the numerator over the sphere and use the smallest positive w.
 // This retains the z/w correlation even for a very small near plane.
 fn coarse(actor:Actor)->u32{
-    let p=project(actor.root.xyz);
+    let p=project((actor.root.xyz + frame.actor_offset.xyz));
     let r=actor.root.w*actor.tint.w;
     let w=frame.clip[3].xyz;
     let near_w=p.w-length(w)*r;

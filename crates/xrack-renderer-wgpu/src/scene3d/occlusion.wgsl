@@ -108,13 +108,14 @@ fn evaluate(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
 @compute @workgroup_size(8, 8)
 fn compute(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(depth_buffer);
-    if any(id.xy >= size) {
+    let pixel = id.xy + vec2<u32>(settings.softening.yz);
+    if any(pixel >= size) {
         return;
     }
     if all(id.xy == vec2<u32>(0u)) {
         output_samples.size = size;
     }
-    output_samples.samples[id.y * size.x + id.x] = evaluate(vec2<i32>(id.xy), vec2<i32>(size));
+    output_samples.samples[pixel.y * size.x + pixel.x] = evaluate(vec2<i32>(pixel), vec2<i32>(size));
 }
 
 @compute @workgroup_size(8, 8)

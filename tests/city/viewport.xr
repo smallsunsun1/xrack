@@ -6,10 +6,25 @@ struct CityNode {
 }
 
 // A moving camera, a receiver and three cascades in the same viewport as
-// the hardware crowds. There is no game state or input routing in this fixture.
+// the hardware crowds. Only the native window opts into frame events.
 export component CityProbe inherits Window {
-    width: 960px; height: 540px;
+    in-out property <bool> playing: false;
+    in-out property <bool> finished: false;
+    in-out property <bool> uhd: false;
+    width <- root.playing ? 1280px : 960px;
+    height <- root.playing ? 720px : 540px;
+    signal advance(seconds: float);
+    clock := FrameAnimation {
+        running <- root.playing && !root.finished;
+        triggered(delta, seconds, frame) => {
+            root.advance.emit(delta);
+            if root.finished { root.close(); }
+        }
+    }
     in-out property <[string]> extensions: [];
+    in-out property <float> travel: 0;
+    in-out property <bool> corridor: false;
+    in-out property <bool> grid: false;
     in-out property <float> track: 0;
     in-out property <float> pan: 0;
     in-out property <bool> cast: true;
@@ -21,18 +36,20 @@ export component CityProbe inherits Window {
         camera-look-at:"", color:#40554c, casts-shadow:false, receives-shadow:true,
     };
     SceneView3D {
-        width: 960px; height: 540px;
+        width: 100%; height: 100%;
+        texture-width <- root.uhd ? 3840 : 0;
+        texture-height <- root.uhd ? 2160 : 0;
         model <- [
             CityNode { id:"camera", parent:"", mesh:"", camera-kind:"perspective",
-                x:root.track, y:2.25, z:8, scale-x:1,scale-y:1,scale-z:1,
+                x:root.track, y:root.grid ? 58 : 2.25, z:(root.grid ? 55 : 8) - root.travel, camera-far:root.corridor ? 345 : 550, scale-x:1,scale-y:1,scale-z:1,
                 camera-look-at:"look", ..root.base },
-            CityNode { id:"look", parent:"", mesh:"", x:root.pan, y:2.05,z:-20,
+            CityNode { id:"look", parent:"", mesh:"", x:root.pan, y:root.grid ? 0 : 2.05,z:-20 - root.travel,
                 scale-x:1,scale-y:1,scale-z:1, ..root.base },
-            CityNode { id:"ground", parent:"", mesh:"", y:0, z:-190, scale-x:4, scale-z:4, ..root.base },
+            CityNode { id:"ground", parent:"", mesh:"", x:root.grid ? root.track : 0, y:0, z:-190 - root.travel, scale-x:root.grid ? 10 : 4, scale-z:root.grid ? 10 : 4, ..root.base },
             CityNode { id:"park", ..root.base },
-            CityNode { id:"road", y:-0.5, scale-x:1.85, color:#868c98, ..root.base },
-            CityNode { id:"west", x:-0.955, y:-0.465, scale-x:0.06, color:#c3aa81, ..root.base },
-            CityNode { id:"east", x:0.955, y:-0.465, scale-x:0.06, color:#c3aa81, ..root.base },
+            CityNode { id:"road", visible:!root.grid, y:-0.5, scale-x:root.playing ? 7.9 : 1.85, color:#868c98, ..root.base },
+            CityNode { id:"west", visible:!root.grid, x:-0.955, y:-0.465, scale-x:0.06, color:#c3aa81, ..root.base },
+            CityNode { id:"east", visible:!root.grid, x:0.955, y:-0.465, scale-x:0.06, color:#c3aa81, ..root.base },
         ];
         camera:"camera";
         cache-rendering:true;

@@ -27,7 +27,16 @@ pub(crate) fn texture_extent(node: &Node, nominal: [u32; 2], limit: u32) -> [u32
         side.clamp(1.0, f64::from(limit))
     });
     let nominal_pixels = nominal.map(f64::from).into_iter().product::<f64>();
-    let area = (nominal_pixels + EXTRA_PIXELS).min(crate::MAX_RENDER_PIXELS as f64);
+    // A QHD drawable can explicitly request a UHD scene on desktop. Keep
+    // the existing extra-pixel budget for small views and implicit SSAA.
+    let area = nominal_pixels + EXTRA_PIXELS;
+    #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
+    let area = if requested.iter().all(|side| side.is_some_and(|s| s > 0)) {
+        area.max((nominal_pixels * 2.25).min(3840. * 2160.))
+    } else {
+        area
+    };
+    let area = area.min(crate::MAX_RENDER_PIXELS as f64);
     let scale = (area / (extent[0] * extent[1])).sqrt().min(1.0);
     extent.map(|side| (side * scale).floor().max(1.0) as u32)
 }
@@ -294,4 +303,20 @@ impl Supersampling {
         pass.set_bind_group(0, &bindings, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+#[cfg(all(
+    test,
+    not(any(target_family = "wasm", target_os = "android", target_os = "ios"))
+))]
+#[test]
+fn explicit_desktop_scene_extent_keeps_uhd_and_honors_caps() {
+    use xrack_runtime::Value;
+    let mut view = Node::new("SceneView3D", None);
+    view.properties.insert("texture-width", Value::Int(3840));
+    view.properties.insert("texture-height", Value::Int(2160));
+    assert_eq!(texture_extent(&view, [2560, 1440], 8192), [3840, 2160]);
+    assert_eq!(texture_extent(&view, [2560, 1440], 2048), [2048, 2048]);
+    let [w, h] = texture_extent(&view, [128, 64], 8192);
+    assert!(f64::from(w * h) <= EXTRA_PIXELS + 128. * 64.);
 }

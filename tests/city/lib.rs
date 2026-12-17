@@ -33,7 +33,8 @@ fn lamp(emission: Float3) -> WorldMaterial {
     }
 }
 #[derive(Clone, Copy)]
-enum Kind {
+pub enum Kind {
+    Car,
     Near,
     Crowd,
     Tower,
@@ -48,8 +49,9 @@ fn random(mut v: u32) -> f32 {
     ((v ^ (v >> 16)) >> 8) as f32 / 16777216.
 }
 impl Kind {
-    fn create(self, prefix: &str) -> Result<Group, String> {
-        let (name, count, base, levels, radius) = match self {
+    fn setup(self) -> (&'static str, u32, u8, Vec<f32>, f32) {
+        match self {
+            Self::Car => ("traffic", 500, 0, vec![52.], 2.5),
             Self::Near => ("pedestrians", 12, 0, vec![], 1.96),
             Self::Crowd => ("crowd", 1012, 1, vec![105., 44.], 1.96),
             Self::Tower => ("towers", 768, 0, vec![365., 202.], 38.),
@@ -61,15 +63,31 @@ impl Kind {
                 vec![18., 6.],
                 0.55,
             ),
-        };
+        }
+    }
+    pub fn register(self, prefix: &str) -> Result<GpuWorld, String> {
+        self.register_capacity(prefix, self.setup().1)
+    }
+    pub fn register_capacity(self, prefix: &str, capacity: u32) -> Result<GpuWorld, String> {
+        Ok(self.geometry(prefix, capacity)?.0)
+    }
+    fn geometry(self, prefix: &str, count: u32) -> Result<(GpuWorld, Vec<usize>), String> {
+        let (name, _, base, levels, _) = self.setup();
         let animated = matches!(self, Self::Near | Self::Crowd);
         let make = |detail| match self {
             Self::Near | Self::Crowd => mesh::pedestrian(detail),
+            Self::Car => mesh::car(detail),
             Self::Tower => mesh::tower(detail),
             Self::Tree => mesh::tree(detail),
             Self::Bed(_) => mesh::grass(detail),
         };
         let surfaces = match self {
+            Self::Car => vec![
+                tint([0.28, 0.41, 0.68], 0.35, 0.27),
+                tint([0.065, 0.1, 0.16], 0.32, 0.19),
+                matte([0.04; 3]),
+                lamp([1., 0.72, 0.39]),
+            ],
             Self::Near | Self::Crowd => vec![
                 matte([0.94, 0.76, 0.61]),
                 matte([0.076, 0.105, 0.165]),
@@ -153,6 +171,14 @@ impl Kind {
         if triangles.len() > 1 {
             gpu.set_voxel_lod((triangles.len() - 1) as u8)?;
         }
+        Ok((gpu, triangles))
+    }
+    pub fn radius(self) -> f32 {
+        self.setup().4
+    }
+    pub fn seed(self) -> Frame {
+        let (_, count, _, _, radius) = self.setup();
+        let animated = matches!(self, Self::Near | Self::Crowd);
         let mut frame = Frame {
             ambient: [0.43, 0.52, 0.68],
             indirect_gain: 0.48,
@@ -163,6 +189,15 @@ impl Kind {
             let seed = i + if let Self::Bed(1) = self { 70000 } else { 0 };
             let rand = |k| random(seed * 13 + k);
             let (x, depth, scale, yaw) = match self {
+                Self::Car => {
+                    let sign = if i % 2 == 0 { 1. } else { -1. };
+                    (
+                        sign * (5.5 + (i / 2 % 4) as f32 * 3.),
+                        12. + (i / 8) as f32 * 6.,
+                        1.,
+                        if sign > 0. { 0. } else { std::f32::consts::PI },
+                    )
+                }
                 Self::Near => {
                     let points = [
                         (-1.4, 5.8),
@@ -261,6 +296,12 @@ impl Kind {
                 ..Default::default()
             });
         }
+        frame
+    }
+    fn create(self, prefix: &str) -> Result<Group, String> {
+        let name = self.setup().0;
+        let (gpu, triangles) = self.geometry(prefix, self.setup().1)?;
+        let frame = self.seed();
         gpu.submit(frame.clone())?;
         Ok(Group {
             name,

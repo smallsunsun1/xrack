@@ -18,6 +18,7 @@ pub(super) struct Parked {
 }
 pub(super) struct ViewState {
     deck: super::viewports::Deck,
+    world_view: super::world::View,
     camera: super::OrbitRig,
     preview: bool,
     tool: u8,
@@ -45,7 +46,11 @@ fn scene_path(root: &Path, catalog: &SceneCatalog, i: usize) -> io::Result<PathB
     Ok(file)
 }
 impl Editor {
-    pub(super) fn project_levels(dir: &Path, registry: Registry) -> io::Result<Self> {
+    pub(super) fn project_levels(
+        dir: &Path,
+        registry: Registry,
+        streaming: bool,
+    ) -> io::Result<Self> {
         let root = dir.canonicalize()?;
         let manifest = root.join("scenes.json");
         let original = if manifest.try_exists()? {
@@ -66,17 +71,23 @@ impl Editor {
             .unwrap_or_default();
         let index = catalog.entry();
         let (db, assets) = project::read_assets(&root)?;
-        let mut editor =
-            Self::with_registry(&scene_path(&root, &catalog, index)?, db, assets, registry)?;
+        let (file, doc) = Self::level_document(
+            &scene_path(&root, &catalog, index)?,
+            false,
+            &registry,
+            streaming,
+        )?;
+        let mut editor = Self::from_document(file, doc, db, assets, registry)?;
         let mut parked = BTreeMap::new();
         for i in 0..catalog.names().len() {
             if i == index {
                 continue;
             }
-            let (file, doc) = Self::document(
+            let (file, doc) = Self::level_document(
                 &scene_path(&root, &catalog, i)?,
                 false,
                 editor.inspector.registry(),
+                streaming,
             )?;
             let selected = doc.current().objects.first().map(|p| p.id);
             parked.insert(
@@ -124,7 +135,11 @@ impl Editor {
         super::terrain_mesh(map)?;
         let next = if let Some(old) = &self.session {
             self.inspector.validate(map)?;
-            let mut session = play::Session::start(map, self.inspector.registry())?;
+            let mut session = if old.preview_dir.is_some() {
+                play::Session::partition_preview(map, self.inspector.registry())?
+            } else {
+                play::Session::start(map, self.inspector.registry())?
+            };
             session.runtime.app.pause(old.runtime.app.paused());
             Some(session)
         } else {
@@ -140,6 +155,7 @@ impl Editor {
         std::mem::swap(&mut self.selected, &mut slot.selected);
         let restored = slot.view.replace(ViewState {
             deck: std::mem::take(&mut self.deck),
+            world_view: std::mem::take(&mut self.world_view),
             camera: self.camera,
             preview: self.preview,
             tool: self.tool,
@@ -165,6 +181,7 @@ impl Editor {
         if let Some(view) = restored {
             self.camera = view.camera;
             self.deck = view.deck;
+            self.world_view = view.world_view;
             self.work.hidden = view.hidden;
             self.tool = view.tool;
             self.colliders = view.colliders;

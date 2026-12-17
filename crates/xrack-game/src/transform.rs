@@ -24,6 +24,22 @@ pub struct GlobalTransform {
     changed_at: u64,
 }
 impl GlobalTransform {
+    /// Set both interpolation endpoints to a known world pose. When
+    /// teleporting a root, also write the same pose to LocalTransform.
+    pub fn stationary(pose: Transform3D) -> Self {
+        Self {
+            current: pose,
+            previous: pose,
+            changed_at: 0,
+        }
+    }
+    /// Preserve the velocity and the interpolation interval across a rebase.
+    pub fn translate(&mut self, delta: [f64; 3]) {
+        let [x, y, z] = delta;
+        let offset = LocalTransform::at(x, y, z).0;
+        self.current = self.current.then(offset);
+        self.previous = self.previous.then(offset);
+    }
     pub fn interpolates(&self, tick: u64) -> bool {
         self.changed_at == tick && self.previous != self.current
     }
@@ -77,6 +93,13 @@ pub struct TransformGraph {
     cursor: Revision,
     stack: Vec<(Entity, Transform3D)>,
 }
+fn transform_roots(w: &World) -> Vec<Entity> {
+    if w.has_parent_links() {
+        w.entities().filter(|&id| w.parent(id).is_none()).collect()
+    } else {
+        w.query::<LocalTransform>().map(|(id, _)| id).collect()
+    }
+}
 impl TransformGraph {
     pub fn sync(&mut self, w: &mut World, tick: u64) {
         let full = w.structure_changed(self.cursor);
@@ -91,7 +114,7 @@ impl TransformGraph {
             for id in removed {
                 w.remove::<GlobalTransform>(id);
             }
-            w.entities().filter(|&id| w.parent(id).is_none()).collect()
+            transform_roots(w)
         } else {
             let changed: Vec<_> = w
                 .changed::<LocalTransform>(self.cursor)
@@ -99,7 +122,7 @@ impl TransformGraph {
                 .collect();
             if changed.len() > w.len() / 4 {
                 // Dense animation is cheaper as one forest traversal.
-                w.entities().filter(|&id| w.parent(id).is_none()).collect()
+                transform_roots(w)
             } else {
                 let dirty: std::collections::HashSet<_> = changed.iter().copied().collect();
                 changed

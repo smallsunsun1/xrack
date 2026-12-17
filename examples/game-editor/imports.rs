@@ -13,7 +13,17 @@ use std::{
 use xrack_assets::{AssetDatabase, AssetPool};
 use xrack_runtime::{MeshAsset3D, SceneScope, SceneToken};
 
-type Imported = (AssetDatabase, BTreeMap<String, MeshAsset3D>);
+type Imported = (
+    AssetDatabase,
+    BTreeMap<String, MeshAsset3D>,
+    project::Images,
+);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Models,
+    Directory,
+    Textures,
+}
 #[derive(Default)]
 struct Progress {
     total: AtomicUsize,
@@ -65,14 +75,15 @@ fn scan(root: &Path, token: &SceneToken) -> io::Result<Vec<PathBuf>> {
 }
 
 impl Editor {
-    pub(super) fn start_import(&mut self, paths: Vec<PathBuf>, folder: bool) -> io::Result<()> {
+    pub(super) fn start_import(&mut self, paths: Vec<PathBuf>, kind: Kind) -> io::Result<()> {
+        let folder = kind == Kind::Directory;
         if self.session.is_some() || self.peer.is_some() || paths.is_empty() {
             return Err(invalid("只可在本地编辑时导入资源"));
         }
         if self.pending_import.is_some() {
             return Err(invalid("已有导入任务正在进行"));
         }
-        let paths = if folder {
+        let paths = if kind != Kind::Models {
             paths
         } else {
             // Host converters can hold non-Send state.
@@ -101,11 +112,18 @@ impl Editor {
                     return Err(invalid("目录中没有可导入的新模型"));
                 }
                 stats.total.store(files.len(), Ordering::Relaxed);
-                project::decode(&files, &existing, |done| {
+                let progress = |done| {
                     check(&owner)?;
                     stats.done.store(done, Ordering::Relaxed);
                     Ok(())
-                })
+                };
+                if kind == Kind::Textures {
+                    let (db, images) = project::import_images(&files, &existing, progress)?;
+                    Ok((db, Default::default(), images))
+                } else {
+                    let (db, models) = project::decode(&files, &existing, progress)?;
+                    Ok((db, models, Default::default()))
+                }
             };
             decode().map_err(|e| e.to_string())
         })
@@ -137,7 +155,7 @@ impl Editor {
             return Ok(false);
         };
         self.pending_import = None;
-        let (db, assets) = batch.as_ref();
+        let (db, assets, images) = batch.as_ref();
         let mut sources = self.sources.clone();
         for (key, s) in db.iter() {
             if sources.source(key).is_some() {
@@ -151,6 +169,8 @@ impl Editor {
             }
             self.assets.insert(name.clone(), mesh.clone());
         }
+        self.images.extend(images.clone());
+        self.inspector.images(self.images.keys().cloned());
         self.sources = sources;
         self.levels.imported = true;
         self.inspector.assets(self.assets.keys().cloned());
@@ -168,18 +188,18 @@ impl Editor {
 }
 
 impl Editor {
-    pub(super) fn request_import(&mut self, ui: &mut Studio, files: Vec<PathBuf>, folder: bool) {
+    pub(super) fn request_import(&mut self, ui: &mut Studio, files: Vec<PathBuf>, kind: Kind) {
         if ui.get_player() {
             return;
         }
-        let result = self.start_import(files, folder);
+        let result = self.start_import(files, kind);
         ui.set_import_busy(self.pending_import.is_some());
         ui.set_failed(result.is_err());
         if let Err(e) = result {
             ui.set_notice(e.to_string());
         } else {
             ui.set_import_status("准备导入…".into());
-            ui.set_notice("正在后台检查模型和依赖".into());
+            ui.set_notice("正在后台检查资源和依赖".into());
         }
     }
     pub(super) fn finish_import(&mut self, ui: &mut Studio, cancel: bool) {
@@ -199,7 +219,7 @@ impl Editor {
         ui.set_failed(result.is_err());
         ui.set_notice(
             result
-                .map(|_| "已导入全部模型。保存项目后保留依赖。".to_owned())
+                .map(|_| "已导入全部资源。保存项目后保留依赖。".to_owned())
                 .unwrap_or_else(|e| e.to_string()),
         );
     }

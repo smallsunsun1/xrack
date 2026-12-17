@@ -20,6 +20,13 @@ pub struct Scene {
     components: BTreeMap<u32, ComponentData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<Terrain>,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenery: Option<crate::partition::scenery::Index>,
+    #[serde(default, skip_serializing_if = "crate::foliage::Foliage::is_empty")]
+    pub foliage: crate::foliage::Foliage,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub foliage_meshes: BTreeMap<crate::foliage::Species, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub abilities: BTreeMap<String, crate::gameplay::Ability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -171,7 +178,7 @@ impl Scene {
     pub fn components(&self, id: u32) -> Option<&ComponentData> {
         self.components.get(&id)
     }
-    fn assign(&mut self, id: u32, data: ComponentData) {
+    pub(crate) fn assign(&mut self, id: u32, data: ComponentData) {
         if data.is_empty() {
             self.components.remove(&id);
         } else {
@@ -212,6 +219,15 @@ impl Scene {
         old != self.instances.len()
     }
     pub(crate) fn validate(&self, map: &WorldMap) -> io::Result<()> {
+        self.foliage
+            .validate(map.extent().ok_or_else(|| invalid("invalid map size"))?)?;
+        if self
+            .foliage_meshes
+            .values()
+            .any(|key| key.trim().is_empty() || key.len() > 96)
+        {
+            return Err(invalid("invalid foliage asset key"));
+        }
         if self.missions.len() > 64
             || self
                 .missions
@@ -314,7 +330,14 @@ impl Scene {
         if let Some(properties) = doc.get_mut("properties").and_then(|a| a.as_array_mut()) {
             properties.retain(|p| p["name"] != KEY);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let has_pages = self.scenery.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let has_pages = false;
         if self.terrain.is_none()
+            && !has_pages
+            && self.foliage.is_empty()
+            && self.foliage_meshes.is_empty()
             && self.components.is_empty()
             && self.prefabs.is_empty()
             && self.parents.is_empty()
@@ -372,6 +395,11 @@ impl WorldMap {
         registry: &xrack_ecs::Registry,
         exists: impl Fn(&str) -> bool,
     ) -> io::Result<()> {
+        for (kind, key) in &self.scene.foliage_meshes {
+            if !exists(key) {
+                return Err(invalid(&format!("foliage {kind:?} · missing asset {key}")));
+            }
+        }
         let check = |data: &ComponentData, owner: &str| -> io::Result<()> {
             for (component, fields) in data {
                 if registry.version(component).is_none() {

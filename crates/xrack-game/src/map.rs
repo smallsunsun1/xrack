@@ -91,6 +91,10 @@ impl WorldMap {
         if self.labels.keys().any(|id| !ids.contains(id)) {
             return Err(invalid("label references a missing object"));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(index) = &self.scene.scenery {
+            index.check(self, self.next_id, MAX_OBJECTS)?;
+        }
         self.scene.validate(self)
     }
     pub fn place(&mut self, kind: &str, at: [u32; 2]) -> io::Result<u32> {
@@ -132,6 +136,14 @@ impl WorldMap {
             self.labels.insert(id, name.to_owned());
         }
         Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn strip_scenery(&mut self, keys: &BTreeSet<u32>) {
+        self.objects.retain(|p| !keys.contains(&p.id));
+        self.labels.retain(|k, _| !keys.contains(k));
+        for &key in keys {
+            self.scene.assign(key, Default::default());
+        }
     }
     pub fn get_mut(&mut self, id: u32) -> Option<&mut Placement> {
         self.objects.iter_mut().find(|o| o.id == id)
@@ -291,8 +303,38 @@ impl MapFile {
         &mut self,
         check: impl FnOnce(&WorldMap) -> io::Result<()>,
     ) -> io::Result<WorldMap> {
+        self.load_mode(false, check)
+    }
+    /// Unlike editing and validation, playback opens only the directory.
+    /// The host can fetch individual pages through `foliage::PageFile`.
+    pub fn load_streaming(
+        &mut self,
+        check: impl FnOnce(&WorldMap) -> io::Result<()>,
+    ) -> io::Result<WorldMap> {
+        self.load_mode(true, check)
+    }
+    fn load_mode(
+        &mut self,
+        streaming: bool,
+        check: impl FnOnce(&WorldMap) -> io::Result<()>,
+    ) -> io::Result<WorldMap> {
         let bytes = read(&self.path)?;
-        let map = WorldMap::from_tiled(&bytes)?;
+        let mut map = WorldMap::from_tiled(&bytes)?;
+        if map.scene.foliage.pages().is_some() {
+            let file = crate::foliage::PageFile::open(
+                &self.path,
+                &map.scene.foliage,
+                map.extent().ok_or_else(|| invalid("invalid map size"))?,
+            )?;
+            if !streaming {
+                map.scene.foliage = file.unpack()?;
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !streaming && let Some(index) = map.scene.scenery.take() {
+            let cache = crate::partition::scenery::cache_for(&self.path);
+            index.restore(&cache, &mut map)?;
+        }
         check(&map)?;
         self.original = Some(bytes);
         Ok(map)

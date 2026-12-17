@@ -1,5 +1,7 @@
 # Game development in XRack
 
+See the [scene authoring panel](../examples/game-editor/stage/README.md) and [world content, GPU passes and production limits](engine-production.md) for the native large-world workflow.
+
 Choose the smallest working game for the behavior you want to build.
 
 | Development task | Runnable starting point | API or workflow |

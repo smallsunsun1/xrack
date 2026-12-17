@@ -83,12 +83,14 @@ pub(super) struct OcclusionFrame {
     pub occlusion_dirty: bool,
     pub softening_dirty: bool,
     pub size: [u32; 2],
+    pub area: [u32; 4],
     pub depth: wgpu::TextureView,
     pub map: wgpu::Buffer,
     raw: wgpu::Buffer,
 }
 
 pub(super) struct OcclusionSource<'a> {
+    pub scissor: Option<[f64; 4]>,
     pub instances: &'a Arc<InstanceSet>,
     pub visibility: Option<&'a Arc<SceneVisibility>>,
     pub objects: &'a Arc<[SceneObject]>,
@@ -152,6 +154,7 @@ struct Entry {
     shader_constants: CaptureShaderConstants,
     camera: SceneCamera,
     parameters: [f32; 4],
+    area: [u32; 4],
     size: [u32; 2],
     depth: wgpu::TextureView,
     map: wgpu::Buffer,
@@ -199,6 +202,9 @@ impl AmbientOcclusion {
             size = size.map(|side| side.div_ceil(2));
         }
         let map_bytes = bytes(size);
+        // AO reads the full depth texture. Only the four reconstruction
+        // samples around each shaded pixel are consumed by the color pass.
+        let area = evaluation_area(size, source.scissor, settings.softness > 0.);
         let parameters = settings.parameters();
         let meshes = source
             .objects
@@ -269,13 +275,15 @@ impl AmbientOcclusion {
                 shader_constants: source.shader_constants.clone(),
                 camera,
                 parameters,
+                area,
                 size,
                 depth,
                 map,
                 softened: None,
             }
         });
-        let occlusion_dirty = depth_dirty || entry.parameters != parameters;
+        let occlusion_dirty = depth_dirty || entry.parameters != parameters || entry.area != area;
+        entry.area = area;
         entry.parameters = parameters;
         entry.source = Arc::downgrade(source.instances);
         entry.objects = source.objects.clone();
@@ -301,6 +309,7 @@ impl AmbientOcclusion {
             (entry.map.clone(), false)
         };
         let frame = OcclusionFrame {
+            area,
             depth_dirty,
             occlusion_dirty,
             softening_dirty,
@@ -324,7 +333,15 @@ impl AmbientOcclusion {
         let mut bytes = Vec::with_capacity(screen_depth::UNIFORM_BYTES + 32);
         screen_depth::write(&mut bytes, camera);
         append_floats(&mut bytes, settings.parameters());
-        append_floats(&mut bytes, [settings.softness, 0.0, 0.0, 0.0]);
+        append_floats(
+            &mut bytes,
+            [
+                settings.softness,
+                frame.area[0] as f32,
+                frame.area[1] as f32,
+                0.0,
+            ],
+        );
         let uniform = buffer(
             device,
             "XRack ambient occlusion settings",
@@ -353,7 +370,7 @@ impl AmbientOcclusion {
                         resource: frame.raw.as_entire_binding(),
                     },
                 ],
-                frame.size,
+                [frame.area[2], frame.area[3]],
                 "XRack screen-space ambient occlusion",
             );
         }
@@ -394,6 +411,28 @@ impl AmbientOcclusion {
             }
         }
     }
+}
+
+fn evaluation_area(size: [u32; 2], scissor: Option<[f64; 4]>, soften: bool) -> [u32; 4] {
+    let full = [0, 0, size[0], size[1]];
+    if soften || scissor.is_none() {
+        return full;
+    }
+    let Some([x, y, w, h]) =
+        super::capture_region::CaptureRegion::scissor(scissor, size).pixels(size)
+    else {
+        return full;
+    };
+    // One neighbor for bilinear reconstruction plus rounding at the two
+    // independent raster resolutions. Never shift the noise coordinate.
+    let left = x.saturating_sub(2);
+    let top = y.saturating_sub(2);
+    [
+        left,
+        top,
+        (x + w + 2).min(size[0]) - left,
+        (y + h + 2).min(size[1]) - top,
+    ]
 }
 
 fn occlusion_buffer(device: &wgpu::Device, bytes: u64, label: &str) -> wgpu::Buffer {
@@ -531,6 +570,7 @@ fn occlusion_reuses_two_specializations_and_renders_while_compiling()
         })
     };
     let frame = OcclusionFrame {
+        area: [0, 0, size[0], size[1]],
         depth_dirty: false,
         occlusion_dirty: false,
         softening_dirty: true,

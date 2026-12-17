@@ -335,3 +335,19 @@ pub fn grass(detail: u8) -> Mesh {
     }
     m
 }
+
+pub fn car(detail: u8) -> Mesh {
+    let mut m = Mesh::default();
+    m.block([0., 0., 0.], [1.86, 0.63, 4.3], 0, 0);
+    m.block([0., 0.55, -0.19], [1.62, 0.56, 2.39], 1, 0);
+    if detail == 0 {
+        m.block([0., 0.85, -0.19], [1.66, 0.07, 2.42], 0, 0);
+        for sign in [-1., 1.] {
+            m.block([sign * 0.66, 0.1, 2.16], [0.39, 0.15, 0.04], 3, 0);
+            for z in [-1.3, 1.3] {
+                m.block([sign * 0.85, -0.32, z], [0.23, 0.57, 0.57], 2, 0);
+            }
+        }
+    }
+    m
+}

@@ -242,6 +242,8 @@ impl Cursor {
 }
 pub fn registry() -> io::Result<Registry> {
     let mut r = Registry::default();
+    r.register::<xrack_game::rules::flow::Script>("Script")
+        .map_err(io::Error::other)?;
     r.register::<Sequence>("Sequence")
         .map_err(io::Error::other)?;
     r.register::<Junction>("Junction")
@@ -267,8 +269,12 @@ pub fn registry() -> io::Result<Registry> {
     r.register::<Animator>("Animator")
         .map_err(io::Error::other)?;
     r.require("Skill", "Attributes").map_err(io::Error::other)?;
+    r.require("Script", "Appearance")
+        .map_err(io::Error::other)?;
     r.require("Brain", "Skill").map_err(io::Error::other)?;
     r.register::<xrack_game::graph::DecisionGraph>("DecisionGraph")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::graph::MaterialInstance>("MaterialInstance")
         .map_err(io::Error::other)?;
     r.register::<xrack_game::graph::MaterialGraph>("MaterialGraph")
         .map_err(io::Error::other)?;
@@ -289,6 +295,8 @@ pub fn registry() -> io::Result<Registry> {
 }
 fn runtime_registry(reg: &Registry) -> io::Result<Registry> {
     let mut r = reg.clone();
+    r.register::<xrack_game::rules::flow::State>("studio.script")
+        .map_err(io::Error::other)?;
     r.register::<SquadGoal>("studio.squad")
         .map_err(io::Error::other)?;
     r.register::<Spawned>("studio.spawned")
@@ -318,15 +326,7 @@ pub(super) fn read<T: Reflect + Default>(map: &WorldMap, id: u32, name: &str) ->
     Some(item)
 }
 pub fn visual(map: &WorldMap, id: u32) -> Option<Visual> {
-    let visual: Option<Visual> = read(map, id, "Visual");
-    if let Some(material) = read::<xrack_game::graph::MaterialGraph>(map, id, "MaterialGraph") {
-        let mut visual = visual.unwrap_or_default();
-        if let Ok(tint) = material.tint(visual.tint) {
-            visual.tint = tint;
-        }
-        return Some(visual);
-    }
-    visual
+    read(map, id, "Visual")
 }
 pub fn patrol(map: &WorldMap, id: u32) -> Option<Patrol> {
     read(map, id, "Patrol")
@@ -697,6 +697,9 @@ pub struct SessionStats {
     pub defeats: u64,
 }
 pub struct Session {
+    pub(crate) scripts: crate::scripts::Runner,
+    pub(super) scenery: super::world::Resident,
+    pub(super) preview_dir: Option<std::sync::Arc<tempfile::TempDir>>,
     pub pool: SpawnPool,
     navigation: Option<SquadNavigation>,
     pub runtime: xrack::engine::GameRuntime<PhysicsBridge>,
@@ -709,7 +712,15 @@ pub struct Session {
     pivots: BTreeMap<u32, f64>,
 }
 impl Session {
+    pub fn partition_preview(map: &WorldMap, reg: &Registry) -> io::Result<Self> {
+        let folder = std::sync::Arc::new(tempfile::tempdir()?);
+        let packed = super::project::stream_map(map, reg, &folder.path().join("preview.tmj"))?;
+        let mut session = Self::start(&packed, reg)?;
+        session.preview_dir = Some(folder);
+        Ok(session)
+    }
     pub fn start(map: &WorldMap, reg: &Registry) -> io::Result<Self> {
+        super::materials::validate(map)?;
         let (world, layer) = map.instantiate_world(reg)?;
         Self::build(map, world, layer, reg, None)
     }
@@ -787,6 +798,7 @@ impl Session {
                 Shape::Box(Vector3D::new(w / scale, 1., h / scale)),
             ),
         ));
+        let scripts = crate::scripts::Runner::build(&mut world, reg)?;
         let host =
             PhysicsBridge::new(Vector3D::new(0., -9.81, 0.), STEP).map_err(io::Error::other)?;
         let mut app = GameApp::resume_world(
@@ -825,6 +837,9 @@ impl Session {
             )?;
         }
         Ok(Self {
+            scenery: Default::default(),
+            preview_dir: None,
+            scripts,
             pool: SpawnPool::new(128),
             navigation: None,
             runtime: xrack::engine::GameRuntime::new(app),
@@ -876,7 +891,9 @@ impl Session {
             key,
             [x, y + pivot, z],
             false,
-        ) {
+        )
+        .and_then(|_| self.scripts.attach(&mut self.runtime.app.world, reg, id))
+        {
             self.pool.retire(
                 &mut self.runtime.app.world,
                 &mut self.layer,
@@ -908,6 +925,7 @@ impl Session {
             reg,
             id,
         )?;
+        self.scripts.remove(id);
         self.pivots.remove(&id);
         if let Some(s) = self.runtime.app.world.resource_mut::<SessionStats>() {
             s.retired = s.retired.saturating_add(1);
@@ -929,7 +947,26 @@ impl Session {
         }
         Ok(())
     }
+    pub(crate) fn run_script(&mut self, mode: crate::scripts::Drive) -> Result<(), String> {
+        let tick = self.runtime.app.time().tick;
+        let result = self.scripts.drive(
+            &mut self.runtime.app.world,
+            &self.registry,
+            &mut self.scene,
+            tick,
+            mode,
+        );
+        if self.scripts.stopped.is_some() || result.is_err() {
+            self.runtime.app.pause(true);
+        }
+        result
+    }
     pub fn step(&mut self) -> Result<(), xrack_game::GameError> {
+        if self.scripts.pending {
+            return self
+                .run_script(crate::scripts::Drive::Continue)
+                .map_err(xrack_game::GameError::Host);
+        }
         use xrack_game::{animation::AnimationEvent, brain::RuleChanged, combat::CombatEvent};
         if self.runtime.app.world.query::<SquadGoal>().next().is_some() {
             self.navigation()
@@ -1006,6 +1043,13 @@ impl Session {
                     record(format!("#{}  {reason:?}", key(source)))
                 }
             }
+        }
+        self.scripts
+            .schedule(&mut self.runtime.app.world, tick)
+            .map_err(xrack_game::GameError::Host)?;
+        if self.scripts.pending {
+            self.run_script(crate::scripts::Drive::Continue)
+                .map_err(xrack_game::GameError::Host)?;
         }
         Ok(())
     }
@@ -1169,6 +1213,7 @@ impl Session {
         reg: &Registry,
     ) -> io::Result<()> {
         const KEYS: &[&str] = &[
+            "Script",
             "Skill",
             "Brain",
             "DecisionGraph",
@@ -1182,6 +1227,7 @@ impl Session {
         let mut baseline = next.clone();
         let mut live = self.scene.clone();
         let mut updates = Vec::new();
+        let mut replacements = Vec::new();
         for object in &source.objects {
             let id = object.id;
             let old = source.scene.components(id).cloned().unwrap_or_default();
@@ -1199,6 +1245,14 @@ impl Session {
                 };
                 reg.inspect_live(&self.runtime.app.world, actor, name)
                     .map_err(io::Error::other)?;
+                if name == "Script" {
+                    let script =
+                        super::scripts::read(next, id)?.ok_or_else(|| invalid("缺少脚本图"))?;
+                    let program =
+                        self.scripts
+                            .replacement(&self.runtime.app.world, id, &script, reg)?;
+                    replacements.push((id, program));
+                }
                 current.insert(name.to_owned(), record.clone());
                 patch.insert(name.to_owned(), record);
                 candidate.insert(name.to_owned(), prior.clone());
@@ -1221,6 +1275,9 @@ impl Session {
                 updates.iter().map(|(id, data)| (*id, data)),
             )
             .map_err(io::Error::other)?;
+        for (id, program) in replacements {
+            self.scripts.replace(id, program);
+        }
         self.scene = live;
         Ok(())
     }
@@ -1275,7 +1332,7 @@ impl Session {
             return false;
         };
         match name {
-            "Collider" | "DecisionGraph" | "MotionGraph" => false,
+            "Script" | "Collider" | "DecisionGraph" | "MotionGraph" => false,
             "Brain" if self.runtime.app.world.has::<Destination>(entity) => false,
             "Attributes" if matches!(path, "health" | "mana") => false,
             "Motion" => {

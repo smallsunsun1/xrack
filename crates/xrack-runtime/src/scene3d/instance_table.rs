@@ -76,6 +76,12 @@ impl InstanceTableRow {
         let scale = self.scale;
         let rotation = self.rotation;
         let position = self.position.narrow()?;
+        if position
+            .iter()
+            .any(|v| v.abs() > super::hierarchy::MAX_LOCAL_OFFSET)
+        {
+            return None;
+        }
         let scale = [scale.x as f32, scale.y as f32, scale.z as f32];
         if let Some(orientation) = self.orientation {
             SceneTransform::local_with_rotation(

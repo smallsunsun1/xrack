@@ -167,6 +167,7 @@ impl<C: Component> HostedWindow for Application<C> {
             graphics,
             &self.base_scene,
             owner,
+            self.game_window,
             #[cfg(target_os = "macos")]
             self.frame_presentation,
             #[cfg(target_os = "android")]

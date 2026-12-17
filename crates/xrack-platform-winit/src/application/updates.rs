@@ -170,6 +170,8 @@ impl<C: Component> Application<C> {
         let previous_width = self.base_scene.length("width");
         #[cfg(not(target_os = "android"))]
         let previous_height = self.base_scene.length("height");
+        #[cfg(not(target_os = "android"))]
+        let title_changed = self.base_scene.text("title") != target.text("title");
         let was_visible = self.base_scene.boolean("visible", true);
         #[cfg(not(target_os = "android"))]
         let previous_chrome = WindowChrome::read(&self.base_scene);
@@ -181,9 +183,11 @@ impl<C: Component> Application<C> {
         self.base_scene = target;
         if let Some(state) = &mut self.state {
             #[cfg(not(target_os = "android"))]
-            state
-                .window
-                .set_title(self.base_scene.text("title").unwrap_or("XRack"));
+            if title_changed {
+                state
+                    .window
+                    .set_title(self.base_scene.text("title").unwrap_or("XRack"));
+            }
             let visible = self.base_scene.boolean("visible", true);
             if visible != was_visible {
                 state.set_visible(visible);

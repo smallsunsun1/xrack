@@ -186,6 +186,7 @@ impl Frame {
         timeline: Option<PresentedFrameTiming>,
         input: Option<Instant>,
         timer: Option<TimerStamp>,
+        pending: Option<(super::game_pacing::Ticket, super::WindowEvents, u16)>,
     ) -> Result<(), String> {
         // Both clocks are sampled together on the UI thread. The callback
         // contains only Send data and never accesses live UI state.
@@ -273,6 +274,24 @@ impl Frame {
                         }
                     });
                     let _: () = msg_send![buffer, addCompletedHandler: &*completed];
+                }
+                // Free the CPU/GPU slot when this ordered submission completes.
+                // The drawable's presentedTime remains the display timestamp.
+                if let Some((ticket, events, rate)) = pending {
+                    let retired = block2::RcBlock::new(move |_: *mut AnyObject| {
+                        if ticket.complete() {
+                            events.post(super::UserEvent::FrameRetired);
+                        }
+                    });
+                    let _: () = msg_send![buffer, addCompletedHandler: &*retired];
+                    // Align common divisors of 60 Hz with actual presentation,
+                    // so fluctuating render cost cannot create back-to-back
+                    // short frames followed by a missed display interval.
+                    if rate > 0 && 60u16.is_multiple_of(rate) && objc2::available!(macos = 10.15.4) {
+                        let interval = 1.0 / f64::from(rate);
+                        let _: () = msg_send![buffer, presentDrawable: &*self.drawable afterMinimumDuration: interval];
+                        return true;
+                    }
                 }
                 let _: () = msg_send![buffer, presentDrawable: &*self.drawable];
                 true

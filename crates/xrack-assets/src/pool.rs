@@ -22,7 +22,7 @@ pub enum Preload<T> {
 
 enum Entry<T> {
     Ready(Rc<T>),
-    Loading(SceneToken, Receiver<Result<T, String>>),
+    Loading(SceneToken, Receiver<Result<T, String>>, Rc<()>),
 }
 
 struct Item<K, T> {
@@ -91,11 +91,16 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
             .any(|item| &item.key == key && matches!(item.entry, Entry::Loading(..)))
     }
     pub fn worker_available(&self) -> bool {
-        self.entries
-            .iter()
-            .filter(|item| matches!(item.entry, Entry::Loading(..)))
-            .count()
-            < self.max_workers
+        self.available_workers() != 0
+    }
+    pub fn available_workers(&self) -> usize {
+        let mut active = std::collections::BTreeSet::new();
+        for item in &self.entries {
+            if let Entry::Loading(_, _, group) = &item.entry {
+                active.insert(Rc::as_ptr(group));
+            }
+        }
+        self.max_workers.saturating_sub(active.len())
     }
     pub fn get(&mut self, key: &K) -> Option<Rc<T>> {
         let index = self.entries.iter().position(|item| &item.key == key)?;
@@ -182,6 +187,16 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
                 }
             }
         };
+        self.launch(run)?;
+        self.entries.push_back(Item {
+            key,
+            bytes,
+            entry: Entry::Loading(owner, rx, Rc::new(())),
+        });
+        Ok(Preload::Pending)
+    }
+
+    fn launch(&self, run: impl FnOnce() + Send + 'static) -> Result<(), String> {
         #[cfg(not(target_family = "wasm"))]
         {
             static SHARED: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =
@@ -210,14 +225,60 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
         }
         #[cfg(target_family = "wasm")]
         run();
-        self.entries.push_back(Item {
-            key,
-            bytes,
-            entry: Entry::Loading(owner, rx),
-        });
-        Ok(Preload::Pending)
+        Ok(())
     }
-
+    /// Reserve a batch atomically, then drain its queue on a single Tokio
+    /// blocking worker. Individual items retain independent cancellation and
+    /// completion channels. Only use for new keys, never for cache hits.
+    pub fn preload_group(
+        &mut self,
+        jobs: &[(K, usize, SceneToken)],
+        load: impl Fn(K, SceneToken) -> Result<T, String> + Send + 'static,
+    ) -> Result<(), String>
+    where
+        K: Clone + Send + 'static,
+    {
+        if !(1..=32).contains(&jobs.len()) || !self.worker_available() {
+            return Err("invalid batch or worker limit".into());
+        }
+        let mut total = 0usize;
+        for (i, (key, bytes, token)) in jobs.iter().enumerate() {
+            if *bytes == 0
+                || !token.is_alive()
+                || jobs[..i].iter().any(|(other, _, _)| other == key)
+                || self.entries.iter().any(|item| item.key == *key)
+            {
+                return Err("invalid or duplicate grouped preload".into());
+            }
+            total = total.checked_add(*bytes).ok_or("asset byte overflow")?;
+        }
+        self.reserve(total)?;
+        let group = Rc::new(());
+        let mut staged = Vec::with_capacity(jobs.len());
+        let mut tasks = Vec::with_capacity(jobs.len());
+        for (key, bytes, owner) in jobs {
+            let (tx, rx) = mpsc::sync_channel(1);
+            tasks.push((key.clone(), owner.clone(), tx));
+            staged.push(Item {
+                key: key.clone(),
+                bytes: *bytes,
+                entry: Entry::Loading(owner.clone(), rx, group.clone()),
+            });
+        }
+        self.launch(move || {
+            for (key, token, tx) in tasks {
+                if !token.is_alive() {
+                    continue;
+                }
+                let result = load(key, token.clone());
+                if token.is_alive() {
+                    let _ = tx.send(result);
+                }
+            }
+        })?;
+        self.entries.extend(staged);
+        Ok(())
+    }
     /// Publish completed assets only on the caller's thread. Expired jobs are
     /// discarded silently and never reattach to a replacement scene.
     pub fn poll(&mut self) -> Vec<(K, String)> {
@@ -226,7 +287,7 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
             let Some(mut item) = self.entries.pop_front() else {
                 break;
             };
-            if let Entry::Loading(owner, rx) = &item.entry {
+            if let Entry::Loading(owner, rx, _) = &item.entry {
                 match rx.try_recv() {
                     Err(TryRecvError::Empty) => {}
                     _ if !owner.is_alive() => continue,
@@ -262,6 +323,43 @@ mod tests {
             std::thread::yield_now();
         }
         errors
+    }
+
+    #[test]
+    fn grouped_jobs_share_a_worker_but_cancel_independently() {
+        let live = SceneScope::new();
+        let mut retired = SceneScope::new();
+        let mut pool = AssetPool::new(9, 1);
+        let invalid = [(1u8, 1, live.token()), (1, 2, live.token())];
+        assert!(pool.preload_group(&invalid, |n, _| Ok(n)).is_err());
+        assert_eq!(pool.usage().loading_bytes, 0);
+        let jobs = [
+            (1, 3, live.token()),
+            (2, 3, retired.token()),
+            (3, 3, live.token()),
+        ];
+        let (release, hold) = mpsc::channel();
+        pool.preload_group(&jobs, move |n, _| {
+            if n == 1 {
+                hold.recv().unwrap();
+            }
+            assert_ne!(n, 2);
+            if n == 3 {
+                Err("bad cell".into())
+            } else {
+                Ok(n)
+            }
+        })
+        .unwrap();
+        assert_eq!(pool.available_workers(), 0);
+        retired.clear();
+        assert_eq!(pool.usage().loading_bytes, 9);
+        release.send(()).unwrap();
+        assert_eq!(finish(&mut pool), [(3, "bad cell".into())]);
+        assert_eq!(pool.available_workers(), 1);
+        assert_eq!(pool.usage().resident_bytes, 3);
+        assert_eq!(*pool.get(&1).unwrap(), 1);
+        assert!(pool.get(&2).is_none());
     }
 
     #[test]

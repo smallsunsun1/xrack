@@ -4,7 +4,12 @@ use std::io;
 
 impl Editor {
     pub(super) fn draw_content(&self, ui: &mut Studio, map: &WorldMap) {
-        if self.session.is_some() || (!ui.get_drawer() && !ui.get_shelf()) {
+        let shelf = if ui.get_tabbed() {
+            ui.get_left_active() == 1 || ui.get_right_active() == 1
+        } else {
+            ui.get_shelf()
+        };
+        if self.session.is_some() || (!ui.get_drawer() && !shelf && !ui.get_library_window()) {
             return;
         }
         let filter = ui.get_content_filter();
@@ -139,6 +144,7 @@ impl Editor {
         }
         let key = usize::try_from(ui.get_content_key()).map_err(|_| invalid("请选择资源"))?;
         let mut rows = Vec::new();
+        let mut layers = 0;
         for (i, scene) in self.levels.catalog.names().iter().enumerate() {
             if i != self.levels.index && key >= self.palette.len() {
                 continue;
@@ -146,6 +152,14 @@ impl Editor {
             let Some(map) = self.level_map(i) else {
                 continue;
             };
+            if let Some(name) = self.palette.get(key) {
+                layers += map
+                    .scene
+                    .foliage_meshes
+                    .values()
+                    .filter(|v| *v == name)
+                    .count();
+            }
             let ids: std::collections::BTreeSet<_> = self.users_of(map, key).into_iter().collect();
             for p in map.objects.iter().filter(|p| ids.contains(&p.id)) {
                 rows.push(studio_ui::Usage {
@@ -173,6 +187,7 @@ impl Editor {
                 });
             }
         }
+        ui.set_layer_uses(layers as i64);
         ui.set_usage_rows(rows);
         ui.set_input_files(inputs);
         ui.set_viewing_references(true);
@@ -267,6 +282,9 @@ impl Editor {
             for (value, step) in at.iter_mut().zip(map.tile_size) {
                 *value = ((*value as f64 / step as f64).round() as u32).saturating_mul(step);
             }
+        }
+        if !self.region().contains(at) {
+            return Err(invalid("请先载入目标分区"));
         }
         Ok(at)
     }

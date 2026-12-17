@@ -9,6 +9,8 @@ pub mod brain;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod collaboration;
 pub mod combat;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod content;
 pub mod physics;
 pub mod presentation;
 pub mod transform;
@@ -20,6 +22,7 @@ pub use app::{
     Advance, AnimationPlugin, FixedTime, GameApp, GameError, GameHost, Playback, Plugin,
 };
 pub mod authoring;
+pub mod foliage;
 pub mod gameplay;
 pub mod graph;
 pub mod map;
@@ -29,6 +32,7 @@ pub mod network;
 pub mod objectives;
 pub mod partition;
 pub mod replication;
+pub mod rules;
 pub mod save;
 pub mod scenes;
 pub mod spatial;

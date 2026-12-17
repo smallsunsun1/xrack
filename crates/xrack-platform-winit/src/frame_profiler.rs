@@ -45,10 +45,21 @@ pub(crate) struct WindowProfiler {
     window_id: u64,
     started: Instant,
     capture: Capture,
+    // Keep the native event, submission and drawable clocks joinable over
+    // a full profile without changing the ordinary slow-frame CSV format.
+    rendered: std::collections::VecDeque<WindowFrame>,
+    draws: u64,
     pub(crate) preparation: Preparation,
     pub(crate) actions: Recorder,
 }
 
+struct WindowFrame {
+    frame: Frame,
+    surface: [u32; 2],
+    raster: [u32; 2],
+    samples: u32,
+    draws: u64,
+}
 impl WindowProfiler {
     pub(crate) fn new(options: FrameProfileOptions) -> Option<Self> {
         let directory = options.output.or_else(|| {
@@ -66,6 +77,8 @@ impl WindowProfiler {
             started,
             actions: Recorder::new(window_id, started),
             capture: Capture::new(budget_us),
+            rendered: Default::default(),
+            draws: 0,
             preparation: Preparation::default(),
         })
     }
@@ -74,10 +87,27 @@ impl WindowProfiler {
         (self.window_id, self.capture.next_number())
     }
 
-    pub(crate) fn submit(&mut self, mut frame: Frame, at: Instant) {
+    pub(crate) fn submit(
+        &mut self,
+        mut frame: Frame,
+        at: Instant,
+        surface: [u32; 2],
+        stats: xrack_renderer_wgpu::SceneDrawStats,
+    ) {
         frame.preparation = std::mem::take(&mut self.preparation);
         frame.at_us = frame_profile::micros(at.duration_since(self.started));
         let frame = self.capture.record(frame);
+        if self.rendered.len() == 4096 {
+            self.rendered.pop_front();
+        }
+        self.rendered.push_back(WindowFrame {
+            frame,
+            surface,
+            raster: stats.last_raster_size,
+            samples: stats.last_sample_count,
+            draws: stats.color_draws.saturating_sub(self.draws),
+        });
+        self.draws = stats.color_draws;
         self.actions.submit(frame.number);
         frame_profile::submitted(self.window_id, frame);
     }
@@ -101,6 +131,33 @@ impl Drop for WindowProfiler {
             let mut actions = BufWriter::new(File::create(path.with_extension("actions.csv"))?);
             self.actions.write_csv(&mut actions)?;
             actions.flush()?;
+            let mut renders = BufWriter::new(File::create(path.with_extension("render.csv"))?);
+            writeln!(
+                renders,
+                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us"
+            )?;
+            for r in &self.rendered {
+                let f = r.frame;
+                writeln!(
+                    renders,
+                    "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    f.number,
+                    f.at_us,
+                    f.revision,
+                    r.surface[0],
+                    r.surface[1],
+                    r.raster[0],
+                    r.raster[1],
+                    r.samples,
+                    r.draws,
+                    f.preparation.micros,
+                    f.acquire_us,
+                    f.draw_us,
+                    f.input_to_submit_us
+                        .map_or_else(String::new, |v| v.to_string())
+                )?;
+            }
+            renders.flush()?;
             let mut timeline = BufWriter::new(File::create(path.with_extension("timeline.csv"))?);
             self.actions.write_timeline_csv(&mut timeline)?;
             timeline.flush()

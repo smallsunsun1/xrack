@@ -64,6 +64,11 @@ pub trait RegionSource: Send + Sync + 'static {
         data: &Self::Payload,
         token: SceneToken,
     ) -> Result<CellContent, String>;
+    /// Stable identity of an immutable, cell-owned placement. It has a
+    /// separate ECS component from a simulated partition root.
+    fn object_key(&self, _: Cell, _: usize) -> Option<PersistentId> {
+        None
+    }
     /// Reconstruct transient visual and physics components after restore.
     fn wake(&self, _: &mut World, _: Entity, _: PersistentId, _: &CellContent) {}
     fn can_enter(&self, _: PersistentId, position: WorldPosition, cell: &CellContent) -> bool {
@@ -81,6 +86,7 @@ pub struct Regions<L: RegionSource> {
     cache: WorldStream<L::Payload, CellContent>,
     static_roots: BTreeMap<Cell, Vec<Entity>>,
     origin: Cell,
+    root_revision: Option<crate::ecs::Revision>,
     limit: usize,
     last: Option<StreamReport>,
 }
@@ -102,9 +108,19 @@ impl<L: RegionSource> Regions<L> {
             cache: WorldStream::new(bytes, workers),
             static_roots: BTreeMap::new(),
             origin,
+            root_revision: None,
             limit: bytes,
             last: None,
         }
+    }
+    pub fn set_load_group_size(&mut self, n: usize) {
+        self.cache.set_group_size(n);
+    }
+    pub(super) fn content_source(&self) -> &L {
+        &self.source
+    }
+    pub(super) fn resident_roots(&self) -> &BTreeMap<Cell, Vec<Entity>> {
+        &self.static_roots
     }
     pub fn cell(&self, key: Cell) -> Option<&CellContent> {
         self.cache.get(key)
@@ -141,9 +157,16 @@ impl<L: RegionSource> Regions<L> {
             false
         });
         let origin = self.partition.origin();
+        let check_membership = self
+            .root_revision
+            .is_some_and(|rev| world.membership_changed::<LocalTransform>(rev));
         for (cell, content) in self.cache.cells() {
             let previous = self.static_roots.get(&cell);
-            if previous.is_some() && self.origin == origin {
+            if self.origin == origin
+                && previous.is_some_and(|entities| {
+                    !check_membership || entities.iter().all(|id| world.contains(*id))
+                })
+            {
                 continue;
             }
             let delta = WorldPosition {
@@ -164,6 +187,9 @@ impl<L: RegionSource> Regions<L> {
                     continue;
                 }
                 let id = world.spawn((pose,));
+                if let Some(key) = self.source.object_key(cell, i) {
+                    let _ = world.insert(id, super::Authored { key, cell });
+                }
                 if let Some((model, style)) = object.model {
                     let _ = world.insert(id, model);
                     let _ = world.insert(id, style);
@@ -179,6 +205,7 @@ impl<L: RegionSource> Regions<L> {
             self.static_roots.insert(cell, entities);
         }
         self.origin = origin;
+        self.root_revision = Some(world.revision());
     }
 }
 fn error(e: std::io::Error) -> GameError {
