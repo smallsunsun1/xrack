@@ -1400,3 +1400,215 @@ fn late_input_tracks_headroom_and_recovers_after_stalls() {
     pacer.observe(resume, resume, resume);
     assert_eq!(pacer.input_deadline(), None);
 }
+
+#[test]
+fn managed_assets_join_the_authored_view_and_release_without_extension_wiring() -> TestResult {
+    use xrack::engine::{Particle, ParticleSystem, RenderAsset, SceneLighting, VirtualTexture};
+    use xrack::scene3d::Mesh3D;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut rt = GameRuntime::new(GameApp::new(DT)?);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let reads = calls.clone();
+    let asset = RenderAsset::mesh(Mesh3D::Box)?
+        .capacity(1)
+        .occluder(true)
+        .texture(
+            VirtualTexture {
+                edge: 2,
+                side: 2,
+                slots: 4,
+                uploads_per_frame: 2,
+                root: [255; 4].repeat(4),
+            },
+            move |_| {
+                reads.set(reads.get() + 1);
+                Ok(Some([255, 255, 255, 255].repeat(4)))
+            },
+        )
+        .particles(ParticleSystem {
+            particles: vec![Particle {
+                position: [0., 0., 0.],
+                velocity: [0.; 3],
+                radius: 0.02,
+                lifetime: 2.,
+                color: [1., 0., 0.],
+            }],
+            gravity: [0.; 3],
+            drag: 0.,
+            restitution: 0.,
+        });
+    rt.render.add_asset(7, asset)?;
+    rt.render.set_lighting(
+        7,
+        SceneLighting {
+            ambient: [0.8; 3],
+            indirect_gain: 0.2,
+            ..Default::default()
+        },
+    )?;
+    assert!(rt.render.add_mesh(7, Mesh3D::Box).is_err());
+    assert_eq!(rt.render.batches().count(), 0);
+    let app = SceneExtensionProbe::new();
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("SceneExtensionProbe")?;
+    let snap = |renderer: &mut Renderer, node: &xrack::runtime::Node| {
+        renderer
+            .snapshot(node, 96, 80, 1., &Interaction::default())
+            .map(|s| s.rgba)
+    };
+    let initial = snap(&mut renderer, &app.render_shared())?;
+    let spawn = |rt: &mut GameRuntime, x: f64| {
+        rt.app.world.spawn((
+            Model {
+                prefab: 7,
+                transform: Transform3D::from_trs(
+                    Point3D::new(x, 0., 1.2),
+                    xrack::Quaternion3D::IDENTITY,
+                    Vector3D::new(0.55, 0.55, 0.55),
+                ),
+            },
+            RenderStyle {
+                tint: [1., 0., 0.],
+                ..Default::default()
+            },
+        ))
+    };
+    let a = spawn(&mut rt, -1.);
+    let b = spawn(&mut rt, 1.);
+    let (first, sample) = rt.render_frame(DT, &mut renderer, &app, None, snap)?;
+    assert_eq!((sample.render.visible, sample.render.allocated), (2, 2));
+    assert!(initial != first);
+    assert!(
+        rt.render
+            .statistics()
+            .iter()
+            .all(|(_, _, s)| s.draws > 0 && s.last_error.is_none())
+    );
+    // live_particles and page demand are asynchronous readbacks.
+    let mut stable = None;
+    for _ in 0..6 {
+        let (pixels, sample) =
+            rt.render_frame(Duration::ZERO, &mut renderer, &app, Some("view"), snap)?;
+        assert_eq!(sample.render.inspected, 0);
+        stable = Some(pixels);
+    }
+    assert_eq!(
+        rt.render
+            .statistics()
+            .iter()
+            .filter(|(_, _, s)| s.live_particles > 0)
+            .count(),
+        1
+    );
+    let (live_pixels, _) = rt.render_frame(Duration::ZERO, &mut renderer, &live, None, snap)?;
+    assert!(Some(live_pixels) == stable);
+    assert!(
+        rt.render
+            .statistics()
+            .iter()
+            .any(|(_, _, s)| s.depth_builds > 0 && s.actor_bytes == 80)
+    );
+    assert!(calls.get() > 0, "no virtual texture requests");
+    assert!(
+        initial == snap(&mut renderer, &app.render_shared())?,
+        "host mutated the authored scene"
+    );
+    let before: u64 = rt
+        .render
+        .statistics()
+        .iter()
+        .map(|(_, _, s)| s.actor_bytes)
+        .sum();
+    rt.app.world.get_mut::<RenderStyle>(a).unwrap().tint = [0., 1., 0.];
+    let (changed, patch) = rt.render_frame(DT, &mut renderer, &app, None, snap)?;
+    assert_eq!((patch.render.inspected, patch.render.updated), (1, 1));
+    assert!(Some(changed) != stable);
+    assert_eq!(
+        rt.render
+            .statistics()
+            .iter()
+            .map(|(_, _, s)| s.actor_bytes)
+            .sum::<u64>()
+            - before,
+        80
+    );
+    rt.app.world.despawn(b);
+    rt.app.world.despawn(a);
+    let (empty, sample) = rt.render_frame(DT, &mut renderer, &app, None, snap)?;
+    assert_eq!(sample.render.released, 2);
+    assert_eq!(rt.render.batches().count(), 0);
+    assert!(empty == initial);
+    rt.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn managed_clip_runs_on_the_gpu_without_republishing_the_actor() -> TestResult {
+    use xrack::{
+        engine::{Clip, RenderAsset},
+        scene3d::MeshAsset,
+    };
+    let file = xrack_scene_import::load_mesh_file(
+        std::env::var_os("XRACK_SKIN").ok_or("missing skin")?,
+        Default::default(),
+    )?;
+    let Some(MeshAsset::Animated(model)) = file.asset.asset() else {
+        return Err("expected an animated model".into());
+    };
+    let node = model
+        .nodes()
+        .iter()
+        .position(|n| n.skin.is_some())
+        .ok_or("missing skin")?;
+    let mut rt = GameRuntime::new(GameApp::new(DT)?);
+    let asset = RenderAsset::animated(model, node, 0, 2.)?;
+    rt.render.add_asset(5, asset)?;
+    rt.app.world.spawn((
+        Model {
+            prefab: 5,
+            transform: Transform3D::IDENTITY,
+        },
+        RenderStyle {
+            clip: Clip {
+                fps: model.clips()[0].duration() / (2. * DT.as_secs_f32()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    let mut frame = || {
+        rt.render_frame(DT, &mut renderer, &app, None, |renderer, root| {
+            renderer
+                .snapshot(root, 96, 80, 1., &Interaction::default())
+                .map(|s| s.rgba)
+        })
+    };
+    let (rest, first) = frame()?;
+    let (bent, second) = frame()?;
+    let (cycled, third) = frame()?;
+    assert!(rest != bent && rest == cycled);
+    assert_eq!(
+        (
+            first.render.allocated,
+            second.render.updated,
+            third.render.updated
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(rt.render.statistics()[0].2.actor_uploads, 1);
+    Ok(())
+}

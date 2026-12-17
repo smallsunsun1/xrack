@@ -19,6 +19,10 @@ pub enum NodeKind {
     Check(Condition),
     #[inspect(label = "行动")]
     Act(Task),
+    #[inspect(label = "常量颜色")]
+    Color(#[inspect(label = "RGB")] [u8; 3]),
+    #[inspect(label = "颜色混合")]
+    Mix(#[inspect(label = "权重")] u8),
     #[inspect(label = "状态")]
     State {
         #[inspect(label = "状态")]
@@ -33,9 +37,9 @@ pub enum NodeKind {
 pub struct Node {
     #[inspect(label = "节点 ID")]
     pub id: u32,
-    #[inspect(label = "横坐标", max = 580)]
+    #[inspect(label = "横坐标", max = 3980)]
     pub x: u32,
-    #[inspect(label = "纵坐标", max = 280)]
+    #[inspect(label = "纵坐标", max = 4040)]
     pub y: u32,
     #[inspect(label = "种类")]
     pub kind: NodeKind,
@@ -78,6 +82,50 @@ pub struct DecisionGraph {
 pub struct MotionGraph {
     pub graph: Graph,
 }
+/// A static tint expression. Edges point from the output to its dependencies.
+/// Missing inputs inherit the object's authored tint.
+#[derive(Clone, Debug, Component, Reflect, PartialEq, Eq)]
+pub struct MaterialGraph {
+    pub graph: Graph,
+}
+impl Default for MaterialGraph {
+    fn default() -> Self {
+        Self {
+            graph: Graph {
+                entry: 1,
+                nodes: vec![Node {
+                    id: 1,
+                    x: 20,
+                    y: 120,
+                    kind: NodeKind::Mix(128),
+                }],
+                wires: vec![],
+            },
+        }
+    }
+}
+impl MaterialGraph {
+    pub fn tint(&self, base: [u8; 3]) -> Result<[u8; 3], &'static str> {
+        let plan = self.graph.compile(Domain::Material)?;
+        let mut values = [base; 64];
+        for &i in plan.order.iter().rev() {
+            values[i] = match plan.nodes[i].kind {
+                NodeKind::Color(rgb) => rgb,
+                NodeKind::Mix(weight) => {
+                    let w = u32::from(weight);
+                    let arg = |k: usize| plan.next[i].get(k).map_or(base, |&n| values[n]);
+                    let a = arg(0);
+                    let b = arg(1);
+                    std::array::from_fn(|c| {
+                        ((u32::from(a[c]) * (255 - w) + u32::from(b[c]) * w + 127) / 255) as u8
+                    })
+                }
+                _ => return Err("材质节点无效"),
+            };
+        }
+        Ok(values[plan.root])
+    }
+}
 impl Default for DecisionGraph {
     fn default() -> Self {
         Self {
@@ -94,6 +142,7 @@ impl Default for MotionGraph {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
+    Material,
     Behavior,
     Motion,
 }
@@ -158,6 +207,42 @@ impl Graph {
     pub fn node(&self, id: u32) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
     }
+    /// Lay out by breadth from the entry, preserving edge priority and
+    /// visiting cycles once. Disconnected nodes occupy subsequent columns.
+    pub fn arrange(&mut self) {
+        let mut columns = std::collections::BTreeMap::new();
+        let mut pending = std::collections::VecDeque::from([(self.entry, 0usize)]);
+        let mut slots = std::collections::BTreeMap::new();
+        while let Some((id, depth)) = pending.pop_front() {
+            if slots.contains_key(&id) {
+                continue;
+            }
+            let row = columns.entry(depth).or_insert(0usize);
+            slots.insert(id, (depth, *row));
+            *row += 1;
+            for edge in self.wires.iter().filter(|w| w.from == id) {
+                pending.push_back((edge.to, depth + 1));
+            }
+        }
+        let mut detached = 0;
+        let start = columns.len();
+        // Wrap long chains and broad layers without putting two cards in a slot.
+        let mut used = std::collections::BTreeSet::new();
+        for node in &mut self.nodes {
+            let (depth, row) = slots.get(&node.id).copied().unwrap_or_else(|| {
+                let r = detached;
+                detached += 1;
+                (start, r)
+            });
+            let preferred = (depth % 24) * 55 + row % 55;
+            let mut slot = preferred;
+            while !used.insert(slot) {
+                slot += 1
+            }
+            node.x = 16 + 160 * (slot / 55) as u32;
+            node.y = 14 + 72 * (slot % 55) as u32;
+        }
+    }
     pub fn add(&mut self, kind: NodeKind, x: u32, y: u32) -> Result<u32, &'static str> {
         if self.nodes.len() >= 64 {
             return Err("最多 64 个节点");
@@ -172,8 +257,8 @@ impl Graph {
             .ok_or("节点 ID 用尽")?;
         self.nodes.push(Node {
             id,
-            x: x.min(580),
-            y: y.min(280),
+            x: x.min(3980),
+            y: y.min(4040),
             kind,
         });
         if self.nodes.len() == 1 {
@@ -212,7 +297,12 @@ impl Graph {
             if n.id == 0 || slots.insert(n.id, i).is_some() {
                 return Err("节点 ID 为零或重复");
             }
-            if matches!(n.kind, NodeKind::State { .. }) != (domain == Domain::Motion) {
+            let expected = match n.kind {
+                NodeKind::State { .. } => Domain::Motion,
+                NodeKind::Color(_) | NodeKind::Mix(_) => Domain::Material,
+                _ => Domain::Behavior,
+            };
+            if domain != expected {
                 return Err("节点种类与图不匹配");
             }
             if let NodeKind::State { clip, .. } = &n.kind
@@ -231,13 +321,19 @@ impl Graph {
             if a == b || !pairs.insert((a, b)) {
                 return Err("禁止自连或重复连线");
             }
+            if matches!(self.nodes[a].kind, NodeKind::Color(_)) {
+                return Err("常量颜色不接受依赖");
+            }
+            if matches!(self.nodes[a].kind, NodeKind::Mix(_)) && next[a].len() >= 2 {
+                return Err("混合节点最多两个输入");
+            }
             if matches!(self.nodes[a].kind, NodeKind::Act(_)) {
                 return Err("行动节点没有输出");
             }
             if matches!(self.nodes[a].kind, NodeKind::Check(_)) && next[a].len() >= 2 {
                 return Err("条件节点最多两条输出");
             }
-            if domain == Domain::Behavior && w.guard != Guard::Match {
+            if domain != Domain::Motion && w.guard != Guard::Match {
                 return Err("行为连线不能使用动画触发器");
             }
             next[a].push(b);
@@ -254,8 +350,8 @@ impl Graph {
                 }
             }
         }
-        if domain == Domain::Behavior && order.len() != self.nodes.len() {
-            return Err("行为图不能形成回路");
+        if domain != Domain::Motion && order.len() != self.nodes.len() {
+            return Err("行为图和材质图不能形成回路");
         }
         Ok(Plan {
             root,
@@ -279,7 +375,7 @@ impl Graph {
             let i = i as u32;
             let gate = 2 + i * 2;
             let task = gate + 1;
-            let y = (i * 82 + 22).min(280);
+            let y = (i * 82 + 22).min(4040);
             graph.nodes.push(Node {
                 id: gate,
                 x: 227,

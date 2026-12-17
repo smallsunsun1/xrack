@@ -1,6 +1,7 @@
 //! Specialize a pair of signed, inclusive WGSL window loops. Match the
 //! structured Naga IR, never source text. The original loops remain available
 //! if the dynamic radius differs from the hint.
+use super::builder::operands;
 use super::{Bin, Builder, E, Math, Module, Scalar, TypeInner, Val, ffi, lower, ty, validate};
 use crate::{schedule_ops::Step, xrs_ops};
 use naga::{Block, Function, Handle, Literal, LocalVariable, Statement as S, UnaryOperator};
@@ -8,9 +9,14 @@ use xrack_mlir::builder::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowPass {
+    /// Bounded SCF loops with a dynamic fallback.
     Fixed,
+    /// Fully expand both loops without removing per-tap guards.
     Unroll,
+    /// Require a proven 2-D bounds check, use the fallback on the perimeter.
     Interior,
+    /// Also lower safe conditional updates to selects of local f32 values.
+    Predicate,
 }
 
 pub struct Window {
@@ -19,6 +25,50 @@ pub struct Window {
     pub after: String,
     pub optimize_ns: u64,
     pub steps: usize,
+    entry_index: usize,
+}
+
+impl Window {
+    /// Change only the launch geometry of the specialized compute entry.
+    /// The caller must guarantee independent output pixels and an extent
+    /// guard for partial groups. Reject other workgroup-dependent inputs,
+    /// synchronization or calls whose effects have not been analyzed.
+    pub fn workgroup_variant(&self, [x, y]: [u32; 2]) -> Result<Module, String> {
+        let original = self
+            .module
+            .entry_points
+            .get(self.entry_index)
+            .ok_or("missing window entry")?;
+        if x == 0 || y == 0 || x.checked_mul(y).is_none() {
+            return Err("invalid 2-D workgroup".into());
+        }
+        if original.workgroup_size == [x, y, 1] {
+            return Ok(self.module.clone());
+        }
+        fn independent(block: &Block) -> bool {
+            block.iter().all(|s| match s {
+                S::Emit(_) | S::Return { .. } | S::Store { .. } | S::Break | S::Continue => true,
+                S::Block(body) => independent(body),
+                S::If { accept, reject, .. } => independent(accept) && independent(reject),
+                S::Loop {
+                    body, continuing, ..
+                } => independent(body) && independent(continuing),
+                _ => false,
+            })
+        }
+        let f = &original.function;
+        if original.stage!=naga::ShaderStage::Compute || original.workgroup_size[2]!=1 ||
+            original.workgroup_size_overrides.is_some() || f.arguments.len()!=1 ||
+            !matches!(f.arguments[0].binding,Some(naga::Binding::BuiltIn(naga::BuiltIn::GlobalInvocationId))) ||
+            f.expressions.iter().any(|(_,e)| matches!(*e,E::GlobalVariable(h) if self.module.global_variables[h].space==naga::AddressSpace::WorkGroup)) ||
+            !independent(&f.body) {
+            return Err("window depends on its original workgroup".into());
+        }
+        let mut variant = self.module.clone();
+        variant.entry_points[self.entry_index].workgroup_size = [x, y, 1];
+        validate(&variant)?;
+        Ok(variant)
+    }
 }
 
 struct Axis<'a> {
@@ -100,78 +150,6 @@ fn axis<'a>(f: &'a Function, prefix: &[S], stmt: &'a S) -> Result<Axis<'a>, Stri
         pointer: *pointer,
         body: iteration,
     })
-}
-
-// Use one operand traversal for both importing and rebuilding. The original
-// expression retains its type, vector width, swizzle, casts and math function.
-fn operands(e: &mut E, mut visit: impl FnMut(&mut Val)) -> Result<&'static str, String> {
-    let kind = match e {
-        E::Compose { components, .. } => {
-            for v in components {
-                visit(v);
-            }
-            "compose"
-        }
-        E::Access { base, index } => {
-            visit(base);
-            visit(index);
-            "access"
-        }
-        E::AccessIndex { base, .. } => {
-            visit(base);
-            "component"
-        }
-        E::Splat { value, .. } => {
-            visit(value);
-            "splat"
-        }
-        E::Swizzle { vector, .. } => {
-            visit(vector);
-            "swizzle"
-        }
-        E::Unary { expr, .. } => {
-            visit(expr);
-            "unary"
-        }
-        E::As { expr, .. } => {
-            visit(expr);
-            "cast"
-        }
-        E::Binary { left, right, .. } => {
-            visit(left);
-            visit(right);
-            "binary"
-        }
-        E::Select {
-            condition,
-            accept,
-            reject,
-        } => {
-            visit(condition);
-            visit(accept);
-            visit(reject);
-            "select"
-        }
-        E::Relational { argument, .. } => {
-            visit(argument);
-            "relational"
-        }
-        E::Math {
-            arg,
-            arg1,
-            arg2,
-            arg3,
-            ..
-        } => {
-            visit(arg);
-            for v in [arg1, arg2, arg3].into_iter().flatten() {
-                visit(v);
-            }
-            "math"
-        }
-        _ => return Err(format!("unsupported window expression: {e:?}")),
-    };
-    Ok(kind)
 }
 
 // Naga short-circuits "any(tap < 0) || any(vec2u(tap) >= extent)"
@@ -350,6 +328,8 @@ fn bounds(f: &Function, outer: usize, x: &Axis<'_>, y: &Axis<'_>) -> Option<Boun
 struct Import<'a, 'ir> {
     b: xrs_ops::Builder<'a, 'ir>,
     f: &'a Function,
+    types: &'a naga::UniqueArena<naga::Type>,
+    info: &'a naga::valid::FunctionInfo,
     axes: [Handle<LocalVariable>; 2],
     ids: Vec<Option<Value<'ir, i32>>>,
 }
@@ -365,7 +345,15 @@ impl<'ir> Import<'_, 'ir> {
         if let Some(v) = self.ids[h.index()] {
             return Ok(v);
         }
-        let input = self.b.capture(h.index() as u32)?;
+        let input = if let E::LocalVariable(id) = self.f.expressions[h]
+            && matches!(
+                self.types[self.f.local_variables[id].ty].inner,
+                TypeInner::Scalar(Scalar::F32)
+            ) {
+            self.b.local_f32(h.index() as u32)?
+        } else {
+            self.b.capture(h.index() as u32)?
+        };
         self.ids[h.index()] = Some(input);
         Ok(input)
     }
@@ -390,7 +378,25 @@ impl<'ir> Import<'_, 'ir> {
             return self.b.abs_index(v);
         }
         let mut args = Vec::new();
-        let kind = operands(&mut e, |v| args.push(*v))?;
+        let mut kind = operands(&mut e, |v| args.push(*v))?;
+        if matches!(
+            self.info[h].ty.inner_with(self.types),
+            TypeInner::Scalar(Scalar::F32)
+        ) && matches!(
+            e,
+            E::Binary {
+                op: Bin::Add | Bin::Subtract | Bin::Multiply,
+                ..
+            } | E::Math {
+                fun: Math::Abs | Math::SmoothStep,
+                ..
+            } | E::As {
+                kind: naga::ScalarKind::Float,
+                ..
+            } | E::AccessIndex { .. }
+        ) {
+            kind = "safe_fp";
+        }
         if args.len() > 8 {
             return Err("oversized window operation".into());
         }
@@ -400,7 +406,7 @@ impl<'ir> Import<'_, 'ir> {
             .collect::<Result<Vec<_>, _>>()?;
         self.b.eval(&values, h.index() as u32, kind)
     }
-    fn block(&mut self, body: &[S], depth: u32) -> Result<(), String> {
+    fn block(&mut self, body: &[S], depth: u32, allow_continue: bool) -> Result<(), String> {
         if depth > 12 {
             return Err("deeply nested window".into());
         }
@@ -426,17 +432,17 @@ impl<'ir> Import<'_, 'ir> {
                 } => {
                     let test = self.value(*condition)?;
                     self.b.begin_if(test)?;
-                    if matches!(&accept[..], [S::Continue]) && reject.is_empty() && depth == 0 {
+                    if matches!(&accept[..], [S::Continue]) && reject.is_empty() && allow_continue {
                         // Predicate the remaining operations. The only Continue
                         // we move is a top-level early exit from the inner loop.
                         self.b.otherwise()?;
-                        self.block(&body[n + 1..], 0)?;
+                        self.block(&body[n + 1..], depth + 1, true)?;
                         self.b.end_if()?;
                         return Ok(());
                     }
-                    self.block(accept, depth + 1)?;
+                    self.block(accept, depth + 1, false)?;
                     self.b.otherwise()?;
-                    self.block(reject, depth + 1)?;
+                    self.block(reject, depth + 1, false)?;
                     self.b.end_if()?;
                 }
                 _ => return Err(format!("unsupported statement in window: {stmt:?}")),
@@ -500,6 +506,11 @@ impl Reader<'_> {
                     args.clear();
                     b.expr(expr)
                 }
+                Step::Choose { condition, yes, no } => b.expr(E::Select {
+                    condition,
+                    accept: yes,
+                    reject: no,
+                }),
                 Step::Load { pointer } => b.load(pointer),
                 Step::Store { pointer, value } => {
                     b.store(pointer, value);
@@ -578,14 +589,14 @@ pub fn specialize_window(
     if !(1..=3).contains(&radius) {
         return Err("window radius must be 1..=3".into());
     }
-    validate(original)?;
+    let info = validate(original)?;
     let index = original
         .entry_points
         .iter()
         .position(|e| e.name == entry && e.stage == naga::ShaderStage::Compute)
         .ok_or("missing compute entry")?;
     let f = &original.entry_points[index].function;
-    if f.expressions.len() > 65536 {
+    if f.expressions.len() > 65536 || f.body.len() > 65536 {
         return Err("window entry is too large".into());
     }
     let mut loops = f
@@ -616,20 +627,22 @@ pub fn specialize_window(
     }
     let pipeline = match pass {
         WindowPass::Fixed => ffi::XRS_WINDOW,
-        WindowPass::Unroll | WindowPass::Interior => ffi::XRS_UNROLL_WINDOW,
+        WindowPass::Unroll | WindowPass::Interior | WindowPass::Predicate => ffi::XRS_UNROLL_WINDOW,
     };
     let code = lower(pipeline, dump, |root| {
         let b = xrs_ops::Builder(root);
-        b.window(radius)?;
+        b.window(radius, pass == WindowPass::Predicate)?;
         let mut import = Import {
             b,
             f,
+            types: &original.types,
+            info: info.get_entry_point(index),
             axes: [x.var, y.var],
             ids: vec![None; f.expressions.len()],
         };
-        if pass == WindowPass::Interior {
+        if matches!(pass, WindowPass::Interior | WindowPass::Predicate) {
             let guard = bounds(f, at, &x, &y).ok_or("unsupported signed window bounds guard")?;
-            import.block(&x.body[..guard.at], 0)?;
+            import.block(&x.body[..guard.at], 0, false)?;
             let b = &import.b;
             let outside = b.outside(
                 b.axis(0)?,
@@ -639,10 +652,10 @@ pub fn specialize_window(
             )?;
             b.begin_if(outside)?;
             b.otherwise()?;
-            import.block(&x.body[guard.at + 3..], 0)?;
+            import.block(&x.body[guard.at + 3..], 1, true)?;
             import.b.end_if()
         } else {
-            import.block(x.body, 0)
+            import.block(x.body, 0, true)
         }
     })?;
     let mut module = original.clone();
@@ -659,7 +672,7 @@ pub fn specialize_window(
     let mut body = std::mem::take(&mut target.body);
     let b = Builder::new(std::mem::take(target));
     let mut condition = b.binary(Bin::Equal, y.bound, b.i(radius as i32));
-    if pass == WindowPass::Interior {
+    if matches!(pass, WindowPass::Interior | WindowPass::Predicate) {
         let first = code.steps.first().ok_or("missing interior proof")?;
         let Step::Interior {
             base,
@@ -717,5 +730,6 @@ pub fn specialize_window(
         after: code.after,
         optimize_ns: code.optimize_ns,
         steps: code.steps.len(),
+        entry_index: index,
     })
 }

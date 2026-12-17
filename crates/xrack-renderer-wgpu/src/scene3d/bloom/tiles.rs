@@ -13,9 +13,8 @@ use xrg_plans::graph::{
 };
 
 mod cache;
-mod compile;
+use crate::scene3d::xrs_compile::{self as compile, Slot};
 use cache::{Cache, Hint};
-use compile::Slot;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 enum Shape {
@@ -61,6 +60,7 @@ pub(super) struct Prefix {
 
 pub(super) struct Tiles {
     mode: Mode,
+    device_profile: xrg_plans::graph::cost::Device,
     background: bool,
     lanes: u32,
     bytes: u32,
@@ -105,10 +105,7 @@ impl Tiles {
             _ => return None,
         };
         let mut tiles = Self::new(device, queue, mode)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        if std::env::var("XRACK_XRG_COMPILE").as_deref() == Ok("async") {
-            tiles.background = compile::pool().is_some();
-        }
+        tiles.background = compile::background();
         if tiles.period.is_some()
             && let Some(dir) = std::env::var_os("XRACK_XRG_PROFILE_CACHE")
         {
@@ -138,6 +135,7 @@ impl Tiles {
         .filter(|p| p.is_finite() && *p > 0.);
         Some(Self {
             mode,
+            device_profile: crate::scene3d::xrg_view::profile(device),
             metal,
             period,
             background: false,
@@ -340,7 +338,11 @@ impl Tiles {
         {
             return None;
         }
-        let seed = Estimate::prefix(chain, base, size)?.best();
+        let mut estimate = Estimate::prefix(chain, base, size)?;
+        estimate.scores = self
+            .device_profile
+            .bloom_scores(estimate.scores, base.shared_bytes);
+        let seed = estimate.best();
         let available = self.period.is_some() && self.meter.available();
         let adaptive = matches!(self.mode, Mode::Profile | Mode::Tune);
         let mut waiting = false;
@@ -693,10 +695,13 @@ mod tests {
                                 .unwrap()
                                 .as_ref()
                                 .unwrap();
-                                Estimate::prefix(Chain::bloom(quality, key.keep), p, size)
-                                    .unwrap()
-                                    .best()
-                                    == Path::Tile
+                                let mut estimate =
+                                    Estimate::prefix(Chain::bloom(quality, key.keep), p, size)
+                                        .unwrap();
+                                estimate.scores = prof
+                                    .device_profile
+                                    .bloom_scores(estimate.scores, p.shared_bytes);
+                                estimate.best() == Path::Tile
                             }
                         } else {
                             mode == Mode::Fused

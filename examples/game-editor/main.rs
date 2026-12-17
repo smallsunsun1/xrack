@@ -228,6 +228,9 @@ fn main() -> Result<(), String> {
         let (mut ui, _scope) =
             studio::open_project(&dir, player || options.play).map_err(|e| e.to_string())?;
         ui.set_player(player);
+        if !player && !options.play {
+            ui.invoke_action("model".into());
+        }
         return xrack_platform_winit::run(ui);
     }
     if options.export.is_some()
@@ -236,6 +239,7 @@ fn main() -> Result<(), String> {
     {
         return Err("找不到需要导出的地图".into());
     }
+    let default_start = options.map.is_none() && options.assets.is_empty();
     let path = options.map.unwrap_or_else(|| {
         std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
@@ -257,6 +261,11 @@ fn main() -> Result<(), String> {
         }
         return Ok(());
     }
-    let (ui, _scope) = studio::open(&path, &options.assets).map_err(|e| e.to_string())?;
+    let (mut ui, _scope) = studio::open(&path, &options.assets).map_err(|e| e.to_string())?;
+    // A first launch has no project context yet. Keep recovery immediately
+    // accessible when a draft of the default map already exists.
+    if default_start && !path.exists() && !ui.get_recoverable() {
+        ui.set_hub(true);
+    }
     xrack_platform_winit::run(ui)
 }

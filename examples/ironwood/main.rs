@@ -2,6 +2,10 @@ use clap::Parser;
 
 #[derive(Parser)]
 struct Options {
+    /// Run a seeded, muted 4K skirmish in a native window, then close it.
+    /// Set XRACK_FRAME_PROFILE_DIR to save Metal presentation timestamps.
+    #[arg(long, exclusive=true,value_parser=clap::value_parser!(u32).range(8..=120))]
+    window_bench: Option<u32>,
     /// Host a shared-army room, e.g. 127.0.0.1:43172. You lead the west.
     #[arg(long, conflicts_with_all=["room_join","duel_host","join","bot","map_file","record","replay","host","watch","resume","edit_map"])]
     room_host: Option<std::net::SocketAddr>,
@@ -60,12 +64,52 @@ struct Options {
 
 fn main() -> Result<(), String> {
     let options = Options::parse();
+    if let Some(seconds) = options.window_bench {
+        use xrack_platform_winit::{
+            FrameProfileOptions, PresentationProfile, run_with_viewport_metrics_and_frame_profile,
+        };
+        let (mut ui, _scope) =
+            ironwood_game::play(true, None, Some(33471), None).map_err(|e| e.to_string())?;
+        ui.set_smooth_motion(true);
+        ui.set_benchmark_ticks(i64::from(seconds) * 20);
+        // Match frame_bench's command cards, selection and secondary minimap order.
+        for slot in [7, 0, 3] {
+            if slot == 3 {
+                ui.invoke_action(if ui.get_modern() { "all-army" } else { "1" }.into());
+            }
+            let key = ui
+                .get_commands()
+                .into_iter()
+                .find(|c| c.slot == slot)
+                .ok_or_else(|| format!("missing slot {slot}"))?
+                .key;
+            eprintln!("ironwood slot={slot} key={key}");
+            ui.invoke_action(key);
+        }
+        let scale = ui.get_map_scale();
+        ui.invoke_send("map-order".into(), 0., 0., 61. / scale, -10. / scale);
+        let profile = FrameProfileOptions {
+            presentation: PresentationProfile::Presented,
+            ..Default::default()
+        };
+        return run_with_viewport_metrics_and_frame_profile(
+            ui,
+            |_, size| eprintln!("ironwood scene=3840x2160 window={size:?}"),
+            profile,
+        );
+    }
     let arena = if options.map.as_deref() == Some("forest") {
         ironwood_game::Arena::Forest
     } else {
         ironwood_game::Arena::Ford
     };
-    let (ui, _session) = if let Some(addr) = options.room_host.or(options.room_join) {
+    let local_motion = options.room_host.is_none()
+        && options.room_join.is_none()
+        && options.duel_host.is_none()
+        && options.join.is_none()
+        && options.watch.is_none()
+        && options.replay.is_none();
+    let (mut ui, _session) = if let Some(addr) = options.room_host.or(options.room_join) {
         let host = options.room_host.is_some();
         let seat = if host {
             ironwood_game::Station::West
@@ -142,5 +186,6 @@ fn main() -> Result<(), String> {
         }
     }
     .map_err(|e| e.to_string())?;
+    ui.set_smooth_motion(local_motion);
     xrack_platform_winit::run(ui)
 }

@@ -185,3 +185,76 @@ impl Builder {
         })
     }
 }
+
+#[cfg(xrg_live)]
+// Use one operand traversal for both importing and rebuilding. The original
+// expression retains its type, vector width, swizzle, casts and math function.
+pub(super) fn operands(e: &mut E, mut visit: impl FnMut(&mut Val)) -> Result<&'static str, String> {
+    let kind = match e {
+        E::Compose { components, .. } => {
+            for v in components {
+                visit(v);
+            }
+            "compose"
+        }
+        E::Access { base, index } => {
+            visit(base);
+            visit(index);
+            "access"
+        }
+        E::AccessIndex { base, .. } => {
+            visit(base);
+            "component"
+        }
+        E::Splat { value, .. } => {
+            visit(value);
+            "splat"
+        }
+        E::Swizzle { vector, .. } => {
+            visit(vector);
+            "swizzle"
+        }
+        E::Unary { expr, .. } => {
+            visit(expr);
+            "unary"
+        }
+        E::As { expr, .. } => {
+            visit(expr);
+            "cast"
+        }
+        E::Binary { left, right, .. } => {
+            visit(left);
+            visit(right);
+            "binary"
+        }
+        E::Select {
+            condition,
+            accept,
+            reject,
+        } => {
+            visit(condition);
+            visit(accept);
+            visit(reject);
+            "select"
+        }
+        E::Relational { argument, .. } => {
+            visit(argument);
+            "relational"
+        }
+        E::Math {
+            arg,
+            arg1,
+            arg2,
+            arg3,
+            ..
+        } => {
+            visit(arg);
+            for v in [arg1, arg2, arg3].into_iter().flatten() {
+                visit(v);
+            }
+            "math"
+        }
+        _ => return Err(format!("unsupported shader expression: {e:?}")),
+    };
+    Ok(kind)
+}

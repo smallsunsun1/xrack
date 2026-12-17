@@ -1,5 +1,8 @@
 # XRG 渲染图编译实验
 
+[多 Pass 图像规划](ImageGraph.md)说明如何从当前帧的特效链构造 XRG 图，消除无用结果、合并等价绘制，并按最后一次读取复用同规格附件。
+
+
 `mlir/bindings/rust` 下的 `xrg_plans` 模块放 Rust 图、编译器接口、着色器声明和缓存。原生 MLIR 通过 `mlir/lib/CAPI/` 接入。`xrack-renderer-wgpu` 只负责把具体的 `WorldPass` 映射到图节点、解析设备资源和编码命令。游戏 crate 保持原有依赖方向。
 
 ## TableGen 生成的 Rust Operation Builder

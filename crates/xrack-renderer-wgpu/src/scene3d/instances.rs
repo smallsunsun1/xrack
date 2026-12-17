@@ -23,6 +23,11 @@ type InstanceGpu<'a> = (
     &'a mut SceneUploads,
 );
 
+mod indirect;
+pub(super) fn batch_materials() -> bool {
+    indirect::policy() != indirect::Policy::Off
+}
+
 const MAX_RETAINED_SETS: usize = 4;
 const MAX_PATCH_RANGES: usize = 8;
 pub(super) const INSTANCE_DATA_STRIDE: u64 = size_of::<[f32; 4]>() as u64;
@@ -150,10 +155,11 @@ impl VertexTransfers {
         }
         self.allocations = self.allocations.saturating_add(1);
         let mut usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-        if self.compute
-            && T::STRIDE == INSTANCE_STRIDE
-            && super::instance_compact::eligible(device, bytes.len() as u64)
-        {
+        if self.compute && T::STRIDE == INSTANCE_STRIDE && {
+            let supported = super::instance_compact::eligible(device, bytes.len() as u64);
+            let supported = supported || indirect::supported(device, bytes.len() as u64);
+            supported
+        } {
             usage |= wgpu::BufferUsages::STORAGE;
         }
         let output = if stage_uploads && let Some(size) = wgpu::BufferSize::new(bytes.len() as u64)
@@ -227,6 +233,9 @@ pub(super) struct InstanceBuffers {
     transfers: VertexTransfers,
     compactor: super::instance_compact::Compactor,
     frustum: super::instance_compact::Frustum,
+    mixed: indirect::Compiler,
+    recorded: Option<([[u32; 4]; 4], Arc<ColorPlan>)>,
+    pub(super) hit: bool,
     pub color_uploads: u64,
     pub empty: wgpu::Buffer,
     pub zero_data: wgpu::Buffer,
@@ -245,6 +254,9 @@ impl InstanceBuffers {
             },
             compactor: Default::default(),
             frustum: Default::default(),
+            mixed: Default::default(),
+            recorded: None,
+            hit: false,
             color_uploads: 0,
             empty: buffer(
                 device,
@@ -264,7 +276,14 @@ impl InstanceBuffers {
 
     pub fn begin_frame(&mut self) {
         self.frustum.used = false;
+        {
+            self.mixed.used = false;
+        }
         self.transfers.protected.clear();
+    }
+
+    pub fn cancel_visibility(&mut self) {
+        self.recorded = None;
     }
 
     pub fn discard_staged_uploads(&mut self) {
@@ -354,6 +373,23 @@ impl InstanceBuffers {
         meshes: (&mut super::MeshCache, &wgpu::Queue),
         camera: &SceneCamera,
     ) -> Option<Arc<ColorPlan>> {
+        // A light-only edit can redraw the same opaque view. Reuse its
+        // exact GPU argument buffer only with the original live instance
+        // stream, bit-identical clip planes and no competing view.
+        let stamp = camera.clip_rows().map(|row| row.map(f32::to_bits));
+        {
+            self.hit = false;
+            if !self.frustum.used
+                && let Some((old, plan)) = &self.recorded
+                && *old == stamp
+                && plan.source.as_ptr() == Arc::as_ptr(set)
+            {
+                self.frustum.used = true;
+                self.hit = true;
+                return Some(plan.clone());
+            }
+            self.recorded = None;
+        }
         let count = set.vertices.len();
         let mut batches = super::instance_compact::Batches::default();
         for range in set.draw_ranges() {
@@ -369,7 +405,7 @@ impl InstanceBuffers {
             camera.clip_rows(),
             batches,
         )?;
-        Some(Arc::new(ColorPlan {
+        let plan = Arc::new(ColorPlan {
             source: Arc::downgrade(set),
             visibility: Arc::new(SceneVisibility::all(count)),
             include_blended: false,
@@ -390,7 +426,11 @@ impl InstanceBuffers {
                     compacted: true,
                 })
                 .collect(),
-        }))
+        });
+        if batch_materials() {
+            self.recorded = Some((stamp, plan.clone()));
+        }
+        Some(plan)
     }
 
     pub fn color_plan(
@@ -1069,8 +1109,11 @@ pub(super) fn mesh_transmission(
 
 impl InstanceSet {
     pub fn supports_gpu_frustum(&self) -> bool {
-        self.vertices.len() >= 3072
-            && self.plan.rigid
+        self.vertices.len() >= 3072 && self.rigid_stream()
+    }
+
+    pub(super) fn rigid_stream(&self) -> bool {
+        self.plan.rigid
             && !self.plan.draws.is_empty()
             && self.view.is_none()
             && self.data.is_none()

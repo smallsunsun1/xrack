@@ -19,6 +19,10 @@ bool specializeLighting(ModuleOp graph, ModuleOp body) {
     switch (task.getKind()) {
     case 0:
     case 5: // Independent image filter, handled by XRS.
+    case 6: // Shadow atlas producer.
+    case 7: // Cluster masks.
+    case 8: // Forward receiver.
+    case 9: // Single directional shadow producer.
       if (light || grid)
         return false;
       if (level)

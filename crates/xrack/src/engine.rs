@@ -17,8 +17,9 @@ mod diagnostics;
 mod native;
 mod regions;
 mod render;
+mod viewport;
 pub use diagnostics::*;
-pub use native::native_model;
+pub use native::*;
 pub use regions::*;
 pub use render::*;
 

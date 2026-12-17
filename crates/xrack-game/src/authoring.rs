@@ -835,33 +835,76 @@ impl WorldMap {
         rows
     }
     pub fn move_subtree(&mut self, root: u32, delta: [i64; 2]) -> io::Result<()> {
+        self.move_subtrees(&[root], delta)
+    }
+    /// A multi-selection may contain a root and one of its descendants.
+    /// Walk the parent-first order once so a child never moves twice.
+    pub fn move_subtrees(&mut self, roots: &[u32], delta: [i64; 2]) -> io::Result<()> {
+        self.translate_roots(roots, delta).map(drop)
+    }
+    pub(crate) fn translate_roots(
+        &mut self,
+        roots: &[u32],
+        delta: [i64; 2],
+    ) -> io::Result<Translation> {
         self.validate()?;
-        let rows = self.hierarchy();
-        let start = rows
-            .iter()
-            .position(|(id, _)| *id == root)
-            .ok_or_else(|| invalid("missing root"))?;
-        let mut ids = BTreeSet::from([root]);
-        for &(id, d) in &rows[start + 1..] {
-            if d <= rows[start].1 {
-                break;
+        let mut ids: BTreeSet<u32> = roots.iter().copied().collect();
+        let mut missing = ids.len();
+        for (id, _) in self.hierarchy() {
+            if ids.contains(&id) {
+                missing -= 1;
+            } else if self
+                .scene
+                .parent_id(id)
+                .is_some_and(|parent| ids.contains(&parent))
+            {
+                ids.insert(id);
             }
-            ids.insert(id);
         }
-        let mut draft = self.clone();
-        for o in &mut draft.objects {
+        if missing != 0 {
+            return Err(invalid("missing root"));
+        }
+        let mut change = Translation::default();
+        if delta == [0, 0] {
+            return Ok(change);
+        }
+        for (index, o) in self.objects.iter().enumerate() {
             if ids.contains(&o.id) {
-                o.at = absolute(o.at, delta)?;
+                change.points.push((index, absolute(o.at, delta)?));
             }
         }
-        for group in &mut draft.scene.instances {
+        for (index, group) in self.scene.instances.iter().enumerate() {
             if group.members.iter().all(|id| ids.contains(id)) {
-                group.origin = absolute(group.origin, delta)?;
+                change.origins.push((index, absolute(group.origin, delta)?));
             }
         }
-        draft.validate()?;
-        *self = draft;
-        Ok(())
+        change.swap(self);
+        if let Err(e) = self.validate() {
+            change.swap(self);
+            return Err(e);
+        }
+        Ok(change)
+    }
+}
+
+/// Indices stay valid because intervening topology edits are always
+/// undone first. Swapping the same slots supplies both undo and redo.
+#[derive(Default)]
+pub(crate) struct Translation {
+    points: Vec<(usize, [u32; 2])>,
+    origins: Vec<(usize, [u32; 2])>,
+}
+impl Translation {
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty() && self.origins.is_empty()
+    }
+    pub fn swap(&mut self, map: &mut WorldMap) {
+        for (i, pos) in &mut self.points {
+            std::mem::swap(pos, &mut map.objects[*i].at);
+        }
+        for (i, pos) in &mut self.origins {
+            std::mem::swap(pos, &mut map.scene.instances[*i].origin);
+        }
     }
 }
 

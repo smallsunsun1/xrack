@@ -1,0 +1,302 @@
+use super::*;
+use crate::Renderer;
+use std::time::Instant;
+use xrack_layout::Interaction;
+use xrack_runtime::{Length, Node, RecordList, RecordValue, Value, scene3d::record_objects};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn scene(count: usize, moved: bool) -> Node {
+    with_data(count, moved, false)
+}
+fn with_data(count: usize, moved: bool, custom: bool) -> Node {
+    let records = (0..count)
+        .map(|i| {
+            // Different geometry and mirrored winding create both short and
+            // long material ranges. Alternating visibility makes many CPU runs.
+            let sphere = (31..48).contains(&i) || (600..616).contains(&i);
+            let far = i % 3 == 0;
+            let x = if far {
+                32.
+            } else {
+                (i % 67) as f64 * 0.118 - 3.8
+            };
+            let x = if moved && i == 7 { x + 0.6 } else { x };
+            let tint = if i % 5 == 0 {
+                Color(0xff3355ff)
+            } else {
+                Color(0x44ffccff)
+            };
+            RecordValue::new(
+                "Row",
+                [
+                    ("id", Value::String(format!("unit-{i}"))),
+                    (
+                        "mesh",
+                        Value::String(
+                            if sphere {
+                                "primitive:sphere"
+                            } else {
+                                "primitive:box"
+                            }
+                            .into(),
+                        ),
+                    ),
+                    ("x", Value::Float(x)),
+                    ("y", Value::Float((i / 67) as f64 * 0.132 - 1.85)),
+                    ("z", Value::Float((i % 7) as f64 * 0.018)),
+                    ("yaw", Value::Float(0.)),
+                    ("pitch", Value::Float(0.)),
+                    ("roll", Value::Float(0.)),
+                    ("scale-x", Value::Float(if i < 32 { -0.09 } else { 0.09 })),
+                    ("scale-y", Value::Float(0.09)),
+                    ("scale-z", Value::Float(0.09)),
+                    ("color", Value::Color(tint)),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .chain((custom && i == 41).then(|| {
+                    (
+                        "instance-data".to_string(),
+                        Value::Record(RecordValue::new(
+                            "Data",
+                            [("x".to_string(), Value::Float(3.))].into_iter().collect(),
+                        )),
+                    )
+                }))
+                .collect(),
+            )
+        })
+        .collect();
+    let model = record_objects(&RecordList::new("Row", records), |_| None, |_| None);
+    let mut view = Node::new("SceneView3D", None);
+    view.properties.insert("width", Length(640.).into());
+    view.properties.insert("height", Length(360.).into());
+    view.properties.insert("camera-distance", Value::Float(9.));
+    view.properties.insert("camera-pitch", Value::Float(2.));
+    view.properties.insert("model", Value::SceneObjects(model));
+    let mut window = Node::new("Window", None);
+    window.children.push(view);
+    window
+}
+fn setup() -> Result<Renderer> {
+    Ok(pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?)
+}
+fn camera(node: &mut Node, yaw: f64, cull: bool) {
+    let properties = &mut node.children[0].properties;
+    properties.insert("frustum-culling", Value::Bool(cull));
+    properties.insert("camera-yaw", Value::Float(yaw));
+}
+
+#[test]
+fn split_visibility_handles_odd_runs_and_layout_changes() -> Result<()> {
+    let mut renderer = setup()?;
+    if !supported(&renderer.device, 2048 * INSTANCE_STRIDE) {
+        return Ok(());
+    }
+    let mut previous = None;
+    for (count, moved) in [(2048, false), (2048, true), (1579, true)] {
+        let mut window = scene(count, moved);
+        for yaw in [1., 11., -4.] {
+            camera(&mut window, yaw, false);
+            let reference = renderer
+                .snapshot(&window, 640, 360, 1., &Interaction::default())?
+                .rgba;
+            camera(&mut window, yaw, true);
+            let before = renderer.scene_draw_stats();
+            let actual = renderer
+                .snapshot(&window, 640, 360, 1., &Interaction::default())?
+                .rgba;
+            let after = renderer.scene_draw_stats();
+            assert!(reference == actual, "different output at {count}, {yaw}");
+            assert!(actual.chunks_exact(4).any(|p| p != &actual[..4]));
+            assert!(previous.as_ref() != Some(&actual));
+            previous = Some(actual);
+            assert!(
+                after.gpu_indirect_draws > before.gpu_indirect_draws,
+                "{after:?}"
+            );
+            assert!(after.xrg_run_lengths[0] > before.xrg_run_lengths[0]);
+            assert!(after.xrg_run_lengths[1] > before.xrg_run_lengths[1]);
+            if yaw != 1. {
+                assert_eq!(after.xrg_table_bytes, before.xrg_table_bytes);
+                assert!(after.xrg_layout_hits > before.xrg_layout_hits);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn relighting_reuses_only_valid_visibility() -> Result<()> {
+    let mut renderer = setup()?;
+    if !supported(&renderer.device, 4096 * INSTANCE_STRIDE) {
+        return Ok(());
+    }
+    let input = Interaction::default();
+    let mut window = scene(4096, false);
+    for (i, (yaw, hit)) in [
+        (4., false),
+        (4., true),
+        (7., false),
+        (7., true),
+        (7., false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i == 4 {
+            window = scene(4096, true);
+        }
+        camera(&mut window, yaw, true);
+        window.children[0]
+            .properties
+            .insert("ambient-intensity", Value::Float(0.3 + i as f64 * 0.09));
+        let before = renderer.scene_draw_stats();
+        let actual = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let after = renderer.scene_draw_stats();
+        assert!(after.gpu_indirect_draws > before.gpu_indirect_draws);
+        assert_eq!(
+            after.xrg_visibility_hits - before.xrg_visibility_hits,
+            u64::from(hit),
+            "redraw {i}"
+        );
+        assert_eq!(
+            after.gpu_frustum_dispatches - before.gpu_frustum_dispatches,
+            u64::from(!hit)
+        );
+        camera(&mut window, yaw, false);
+        let reference = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        assert!(reference == actual, "stale draw after edit {i}");
+    }
+    Ok(())
+}
+
+#[test]
+fn two_views_never_alias_mixed_color_outputs() -> Result<()> {
+    let mut renderer = setup()?;
+    if !supported(&renderer.device, 4096 * INSTANCE_STRIDE) {
+        return Ok(());
+    }
+    let input = Interaction::default();
+    let mut window = with_data(4096, false, true);
+    let mut second = window.children[0].clone();
+    second.properties.insert("y", Length(360.).into());
+    window.children.push(second);
+    for angle in [12., -7.] {
+        let mut expected = None;
+        for enabled in [false, true] {
+            camera(&mut window, angle, enabled);
+            window.children[1]
+                .properties
+                .insert("camera-yaw", Value::Float(angle + 48.));
+            window.children[1]
+                .properties
+                .insert("frustum-culling", Value::Bool(enabled));
+            let before = renderer.scene_draw_stats();
+            let image = renderer.snapshot(&window, 640, 720, 1., &input)?.rgba;
+            let after = renderer.scene_draw_stats();
+            let (top, bottom) = image.split_at(640 * 360 * 4);
+            assert!(top != bottom);
+            if let Some(ref pixels) = expected {
+                assert!(
+                    *pixels == image,
+                    "second camera overwrote a first-view buffer"
+                );
+                let candidates = after.gpu_frustum_candidates - before.gpu_frustum_candidates;
+                assert!(
+                    (6144..8192).contains(&candidates),
+                    "{candidates} rigid candidates"
+                );
+                assert!(after.gpu_indirect_draws > before.gpu_indirect_draws);
+                assert!(after.color_instances > before.color_instances);
+            } else {
+                expected = Some(image);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_visibility_does_not_shift_indirect_offsets() {
+    let mut packet = Packet::default();
+    packet.direct(0..8);
+    packet.draws.push(ColorDraw {
+        source: 8,
+        instances: 8..13,
+        compacted: true,
+    });
+    packet.offsets.push(40);
+    let (_, offsets) = packet.visible(&SceneVisibility::none());
+    assert_eq!(offsets, [40]);
+    let (_, offsets) = packet.visible(&SceneVisibility::all(13));
+    assert_eq!(offsets, [0, 40]);
+}
+
+#[test]
+#[ignore = "Run with identical views in separate baseline and experimental processes"]
+fn benchmark_native_batches() -> Result<()> {
+    let mut renderer = setup()?;
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("XRG visibility benchmark"),
+        size: wgpu::Extent3d {
+            width: 640,
+            height: 360,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (case, count) in [
+        ("512", 512),
+        ("2048", 2048),
+        ("8192", 8192),
+        ("lights", 8192),
+    ] {
+        let mut window = scene(count, false);
+        let input = Interaction::default();
+        for frame in 0..80 {
+            if case == "lights" {
+                camera(&mut window, 1., true);
+                window.children[0].properties.insert(
+                    "ambient-intensity",
+                    Value::Float(0.3 + frame as f64 * 0.005),
+                );
+            } else {
+                camera(&mut window, frame as f64 * 0.16 - 6.0, true);
+            }
+            let before = renderer.scene_draw_stats();
+            let start = Instant::now();
+            let (_, image) = renderer.draw_offscreen(&window, &target, 1., &input)?;
+            let queued = Instant::now();
+            renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+            let complete = Instant::now();
+            drop(image);
+            let after = renderer.scene_draw_stats();
+            if frame >= 16 {
+                println!(
+                    "batch,{case},{frame},{},{},{},{},{},{},{},{}",
+                    (queued - start).as_nanos(),
+                    (complete - start).as_nanos(),
+                    after.color_draws - before.color_draws,
+                    after.gpu_indirect_draws - before.gpu_indirect_draws,
+                    after.xrg_material_reuses - before.xrg_material_reuses,
+                    after.xrg_layout_hits - before.xrg_layout_hits,
+                    after.xrg_table_bytes - before.xrg_table_bytes,
+                    after.xrg_visibility_hits - before.xrg_visibility_hits
+                );
+            }
+        }
+    }
+    Ok(())
+}

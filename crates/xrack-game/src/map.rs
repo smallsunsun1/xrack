@@ -26,6 +26,8 @@ pub struct WorldMap {
     pub tile_size: [u32; 2],
     pub objects: Vec<Placement>,
     pub scene: crate::authoring::Scene,
+    // Tiled's display name is independent of the gameplay class and object ID.
+    labels: BTreeMap<u32, String>,
     next_id: u32,
 }
 
@@ -51,6 +53,7 @@ impl WorldMap {
             tile_size,
             objects: vec![],
             scene: Default::default(),
+            labels: Default::default(),
             next_id: 1,
         };
         map.validate()?;
@@ -85,6 +88,9 @@ impl WorldMap {
                 )));
             }
         }
+        if self.labels.keys().any(|id| !ids.contains(id)) {
+            return Err(invalid("label references a missing object"));
+        }
         self.scene.validate(self)
     }
     pub fn place(&mut self, kind: &str, at: [u32; 2]) -> io::Result<u32> {
@@ -108,12 +114,32 @@ impl WorldMap {
         });
         Ok(id)
     }
+    /// Optional Tiled object name. Classes remain stable across renames.
+    pub fn label(&self, id: u32) -> Option<&str> {
+        self.labels.get(&id).map(String::as_str)
+    }
+    pub fn set_label(&mut self, id: u32, value: &str) -> io::Result<()> {
+        if !self.objects.iter().any(|o| o.id == id) {
+            return Err(invalid("cannot rename a missing object"));
+        }
+        let name = value.trim();
+        if name.chars().count() > 96 || name.chars().any(char::is_control) {
+            return Err(invalid("expected a single line of at most 96 characters"));
+        }
+        if name.is_empty() {
+            self.labels.remove(&id);
+        } else {
+            self.labels.insert(id, name.to_owned());
+        }
+        Ok(())
+    }
     pub fn get_mut(&mut self, id: u32) -> Option<&mut Placement> {
         self.objects.iter_mut().find(|o| o.id == id)
     }
     pub fn remove(&mut self, id: u32) -> bool {
         self.scene.detach(id);
         self.scene.unlink(id);
+        self.labels.remove(&id);
         let before = self.objects.len();
         self.objects.retain(|o| o.id != id);
         self.objects.len() != before
@@ -162,6 +188,9 @@ impl WorldMap {
                 id.checked_add(1)
                     .ok_or_else(|| invalid("invalid object ID"))?,
             );
+            if let Some(name) = obj["name"].as_str().filter(|s| !s.is_empty()) {
+                map.labels.insert(id, name.to_owned());
+            }
             map.objects.push(Placement {
                 id,
                 kind: kind.into(),
@@ -211,6 +240,11 @@ impl WorldMap {
             });
             if value.get("class").is_some() {
                 value["class"] = obj.kind.clone().into();
+            }
+            if let Some(label) = self.label(obj.id) {
+                value["name"] = label.into();
+            } else if value["name"].is_string() {
+                value["name"] = "".into();
             }
             value["type"] = obj.kind.clone().into();
             value["x"] = obj.at[0].into();
@@ -263,6 +297,24 @@ impl MapFile {
         self.original = Some(bytes);
         Ok(map)
     }
+    /// Bytes observed when opening or last saving this file.
+    pub fn baseline(&self) -> Option<&[u8]> {
+        self.original.as_deref()
+    }
+    /// Preflight a multi-document save. Each write repeats the comparison.
+    pub fn check_revision(&self) -> io::Result<()> {
+        let same = match self.baseline() {
+            Some(original) => read(&self.path)? == original,
+            None => !self.path.try_exists()?,
+        };
+        if !same {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} was edited externally", self.path.display()),
+            ));
+        }
+        Ok(())
+    }
     /// Encode the unsaved document, retaining unrelated Tiled layers.
     pub fn snapshot(&self, map: &WorldMap) -> io::Result<Vec<u8>> {
         map.encode(self.original.as_deref())
@@ -302,13 +354,26 @@ impl MapFile {
     }
 }
 
+enum Revision<T> {
+    Snapshot(T),
+    Delta(Box<dyn FnMut(&mut T) + Send + Sync>),
+}
+impl<T> Revision<T> {
+    fn swap(&mut self, current: &mut T) {
+        match self {
+            Self::Snapshot(old) => std::mem::swap(old, current),
+            Self::Delta(change) => change(current),
+        }
+    }
+}
+
 /// Each accepted operation is a single undo step, including multi-object
 /// brushes. Validate a draft before publishing it to the live preview.
 pub struct History<T> {
     current: T,
     saved: Option<T>,
-    undo: VecDeque<T>,
-    redo: Vec<T>,
+    undo: VecDeque<Revision<T>>,
+    redo: Vec<Revision<T>>,
     limit: usize,
 }
 impl<T: Clone + PartialEq> History<T> {
@@ -342,29 +407,75 @@ impl<T: Clone + PartialEq> History<T> {
         if draft == self.current {
             return Ok(false);
         }
-        self.undo
-            .push_back(std::mem::replace(&mut self.current, draft));
+        let old = std::mem::replace(&mut self.current, draft);
+        self.record(Revision::Snapshot(old));
+        Ok(true)
+    }
+    fn record(&mut self, entry: Revision<T>) {
+        self.undo.push_back(entry);
         if self.undo.len() > self.limit {
             self.undo.pop_front();
         }
         self.redo.clear();
-        Ok(true)
     }
     pub fn undo(&mut self) -> bool {
-        let Some(old) = self.undo.pop_back() else {
+        let Some(mut old) = self.undo.pop_back() else {
             return false;
         };
-        self.redo.push(std::mem::replace(&mut self.current, old));
+        old.swap(&mut self.current);
+        self.redo.push(old);
         true
     }
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo.pop() else {
+        let Some(mut next) = self.redo.pop() else {
             return false;
         };
-        self.undo
-            .push_back(std::mem::replace(&mut self.current, next));
+        next.swap(&mut self.current);
+        self.undo.push_back(next);
         true
     }
+}
+
+impl History<WorldMap> {
+    /// Retain only the changed coordinates, even for prefab subtrees.
+    pub fn translate(&mut self, roots: &[u32], delta: [i64; 2]) -> io::Result<bool> {
+        let mut change = self.current.translate_roots(roots, delta)?;
+        if change.is_empty() {
+            return Ok(false);
+        }
+        self.record(Revision::Delta(Box::new(move |map| change.swap(map))));
+        Ok(true)
+    }
+}
+
+#[test]
+fn translations_interleave_with_topology_and_restore_prefab_origins() -> io::Result<()> {
+    let mut map = WorldMap::new([16, 16], [16, 16])?;
+    let a = map.place("a", [10, 10])?;
+    let b = map.place("b", [15, 10])?;
+    map.reparent(b, Some(a))?;
+    let p = map.capture_prefab("pair".to_owned(), &[a, b])?;
+    let ids = map.instantiate(p, [80, 80])?;
+    let mut h = History::new(map.clone(), 8);
+    h.mark_saved();
+    assert!(h.translate(&ids, [5, 9])?);
+    assert!(matches!(h.undo.back(), Some(Revision::Delta(_))));
+    let shifted = h.current().clone();
+    assert_eq!(shifted.objects[3].at, [88, 89]);
+    assert_eq!(shifted.scene.instances().last().unwrap().origin(), [85, 89]);
+    h.edit(|m| m.place("new", [5, 6]).map(drop))?;
+    assert!(h.undo());
+    assert_eq!(h.current(), &shifted);
+    assert!(h.translate(&ids, [0, 240]).is_err());
+    assert!(h.translate(&ids, [i64::MAX, 0]).is_err());
+    assert!(!h.translate(&ids, [0, 0])?);
+    assert_eq!(h.current(), &shifted);
+    assert!(h.undo());
+    assert_eq!(h.current(), &map);
+    assert!(!h.dirty());
+    assert!(h.redo() && h.redo());
+    assert_eq!(h.current().objects.len(), 5);
+    Ok(())
 }
 
 /// Instance identity is scoped to one map layer. Use one layer per loaded
@@ -472,6 +583,7 @@ impl WorldMap {
         fn layout(map: &WorldMap) -> io::Result<WorldMap> {
             map.validate()?;
             let mut stripped = map.clone();
+            stripped.labels.clear();
             for (i, obj) in map.objects.iter().enumerate() {
                 stripped.objects[i].at = [0; 2];
                 stripped.set_components(obj.id, Default::default())?;
@@ -488,6 +600,16 @@ impl WorldMap {
         let empty = BTreeMap::new();
         for (i, obj) in self.objects.iter().enumerate() {
             let id = obj.id;
+            if other.label(id) != self.label(id) && local.label(id) != other.label(id) {
+                if local.label(id) != self.label(id) {
+                    return Err(invalid(format!("conflicting names on object {id}")));
+                }
+                if let Some(s) = other.label(id) {
+                    merged.labels.insert(id, s.to_owned());
+                } else {
+                    merged.labels.remove(&id);
+                }
+            }
             let incoming = other.objects[i].at;
             let current = local.objects[i].at;
             if incoming != obj.at && current != incoming {
@@ -508,6 +630,28 @@ impl WorldMap {
                     continue;
                 }
                 if data.get(k) != original.get(k) {
+                    // Merge distinct scalar edits only when the shape is stable.
+                    // Adding/removing a record, switching a variant or rewriting
+                    // a list requires a decision at component granularity.
+                    if let (Some(old), Some(local), Some(remote)) =
+                        (original.get(k), data.get_mut(k), incoming.get(k))
+                        && old.keys().eq(local.keys())
+                        && old.keys().eq(remote.keys())
+                        && !old.keys().any(|path| path.contains('['))
+                    {
+                        for (path, base) in old {
+                            if remote[path] == *base || remote[path] == local[path] {
+                                continue;
+                            }
+                            if local[path] != *base {
+                                return Err(invalid(format!(
+                                    "conflicting field {k}.{path} on object {id}"
+                                )));
+                            }
+                            local.insert(path.clone(), remote[path].clone());
+                        }
+                        continue;
+                    }
                     return Err(invalid(format!("conflicting component {k} on object {id}")));
                 }
                 if let Some(fields) = incoming.get(k) {

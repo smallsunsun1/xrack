@@ -1,0 +1,273 @@
+//! Place content using the same camera and terrain as the active viewport.
+use super::{Editor, Studio, WorldMap, dimensions, invalid, project};
+use std::io;
+
+impl Editor {
+    pub(super) fn draw_content(&self, ui: &mut Studio, map: &WorldMap) {
+        if self.session.is_some() || (!ui.get_drawer() && !ui.get_shelf()) {
+            return;
+        }
+        let filter = ui.get_content_filter();
+        let query = ui.get_content_search().trim().to_lowercase();
+        let mut cards = Vec::new();
+        for (key, name) in self
+            .palette
+            .iter()
+            .chain(map.scene.prefabs().iter().map(|p| &p.name))
+            .enumerate()
+        {
+            let kind = if key >= self.palette.len() {
+                3
+            } else if self.assets.contains_key(name) {
+                1
+            } else {
+                2
+            };
+            let favorite = self.is_starred(kind, name);
+            if (filter == 4 && !favorite)
+                || (filter != 4 && filter != 0 && kind != filter)
+                || !name.to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            let mesh = self.assets.get(name).cloned().unwrap_or_default();
+            let bounds = mesh.bounds();
+            let size = bounds.size();
+            let k = if bounds.valid() {
+                2.4 / size.x.max(size.y).max(size.z).max(0.001)
+            } else {
+                1.
+            };
+            let caption = match kind {
+                1 if !mesh.animation_clip_selectors().snapshot().is_empty() => "动画网格",
+                1 => "静态网格",
+                2 => "场景对象",
+                _ => "预制体",
+            }
+            .to_owned();
+            cards.push(studio_ui::ContentItem {
+                key: key as i64,
+                kind,
+                favorite,
+                name: name.clone(),
+                caption,
+                ox: -bounds.center().x * k,
+                oy: -bounds.center().y * k,
+                oz: -bounds.center().z * k,
+                scale: k,
+                mesh,
+            });
+        }
+        let current = ui.get_content_key();
+        let selected = cards
+            .iter()
+            .find(|item| item.key == current)
+            .or_else(|| cards.first());
+        ui.set_starred(selected.is_some_and(|item| item.favorite));
+        ui.set_content_key(selected.map_or(-1, |item| item.key));
+        ui.set_content_title(
+            selected.map_or_else(|| "没有匹配内容".into(), |item| item.name.clone()),
+        );
+        let mesh = selected
+            .filter(|item| item.kind == 1)
+            .and_then(|item| self.assets.get(&item.name));
+        ui.set_content_is_mesh(mesh.is_some());
+        ui.set_use_count(
+            selected.map_or(0, |row| self.users_of(map, row.key as usize).len() as i64),
+        );
+        if let Some(asset) = mesh {
+            let bounds = asset.bounds();
+            let size = bounds.size();
+            let k = if bounds.valid() {
+                2.6 / size.x.max(size.y).max(size.z).max(0.001)
+            } else {
+                1.
+            };
+            ui.set_content_scale(k);
+            ui.set_content_x(-bounds.center().x * k);
+            ui.set_content_y(-bounds.center().y * k);
+            ui.set_content_z(-bounds.center().z * k);
+            ui.set_content_model(asset.clone());
+        } else {
+            ui.set_content_model(Default::default());
+        }
+        if ui.get_content_items() != cards {
+            ui.set_content_items(cards);
+        }
+    }
+    fn users_of(&self, map: &WorldMap, key: usize) -> Vec<u32> {
+        if let Some(name) = self.palette.get(key) {
+            let mesh = self.assets.contains_key(name);
+            map.objects
+                .iter()
+                .filter_map(|p| {
+                    let matches = if mesh {
+                        super::play::read::<super::play::Visual>(map, p.id, "Visual")
+                            .as_ref()
+                            .and_then(|v| v.model.key())
+                            .unwrap_or(&p.kind)
+                            == name
+                    } else {
+                        p.kind == *name
+                    };
+                    matches.then_some(p.id)
+                })
+                .collect()
+        } else {
+            map.scene
+                .instances()
+                .iter()
+                .filter(|instance| instance.prefab() == key - self.palette.len())
+                .filter_map(|instance| instance.members().first().copied())
+                .collect()
+        }
+    }
+
+    fn level_map(&self, level: usize) -> Option<&WorldMap> {
+        if level == self.levels.index {
+            Some(self.doc.current())
+        } else {
+            Some(self.levels.parked.get(&level)?.doc.current())
+        }
+    }
+
+    // Cross-level lookups use live documents (including parked, unsaved edits).
+    // Prefab IDs are local to their owning document.
+    pub(super) fn show_references(&self, ui: &mut Studio) -> io::Result<&'static str> {
+        if self.session.is_some() || self.peer.is_some() || !ui.get_drawer() {
+            return Err(invalid("请在本地内容浏览器中选择资源"));
+        }
+        let key = usize::try_from(ui.get_content_key()).map_err(|_| invalid("请选择资源"))?;
+        let mut rows = Vec::new();
+        for (i, scene) in self.levels.catalog.names().iter().enumerate() {
+            if i != self.levels.index && key >= self.palette.len() {
+                continue;
+            }
+            let Some(map) = self.level_map(i) else {
+                continue;
+            };
+            let ids: std::collections::BTreeSet<_> = self.users_of(map, key).into_iter().collect();
+            for p in map.objects.iter().filter(|p| ids.contains(&p.id)) {
+                rows.push(studio_ui::Usage {
+                    slot: rows.len() as i64,
+                    level: i as i64,
+                    scene: scene.clone(),
+                    current: i == self.levels.index,
+                    object: i64::from(p.id),
+                    label: map.label(p.id).unwrap_or(&p.kind).to_owned(),
+                });
+            }
+        }
+        let mut inputs = Vec::new();
+        if let Some(source) = self.palette.get(key).and_then(|k| self.sources.source(k)) {
+            for path in &source.inputs {
+                inputs.push(super::Entry {
+                    slot: inputs.len() as i64,
+                    key: self.sources.affected(path).count() as i64,
+                    chosen: source.file == *path,
+                    label: path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                });
+            }
+        }
+        ui.set_usage_rows(rows);
+        ui.set_input_files(inputs);
+        ui.set_viewing_references(true);
+        Ok("点击引用对象，在所属场景中聚焦")
+    }
+
+    pub(super) fn jump_reference(&mut self, ui: &Studio, row: usize) -> io::Result<&'static str> {
+        if self.session.is_some() || self.peer.is_some() || !ui.get_viewing_references() {
+            return Err(invalid("未打开引用查看器"));
+        }
+        let rows = ui.get_usage_rows();
+        let item = rows.get(row).ok_or_else(|| invalid("无效的引用"))?;
+        let level = item.level as usize;
+        let id = item.object as u32;
+        let key = ui.get_content_key() as usize;
+        let map = self.level_map(level).ok_or_else(|| invalid("场景不存在"))?;
+        let name = self.palette.get(key).or_else(|| {
+            let i = key.checked_sub(self.palette.len())?;
+            (level == self.levels.index)
+                .then(|| map.scene.prefabs().get(i).map(|p| &p.name))
+                .flatten()
+        });
+        if self.levels.catalog.names().get(level) != Some(&item.scene)
+            || name != Some(&ui.get_content_title())
+            || !self.users_of(map, key).contains(&id)
+        {
+            return Err(invalid("引用已更改，请重新打开引用查看器"));
+        }
+        let p = map
+            .objects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| invalid("对象不存在"))?;
+        let at = super::play::position(map, p);
+        self.switch_level(level)?;
+        self.selected = Some(id);
+        self.selected_set.clear();
+        self.multiple = false;
+        self.work.hidden.remove(&id);
+        self.work.isolate = false;
+        self.properties = false;
+        self.catalog = false;
+        self.linking = false;
+        self.brush = None;
+        self.placing = false;
+        self.drag = None;
+        self.camera_drag = None;
+        self.road_start = None;
+        self.tool = 0;
+        self.preview = true;
+        self.camera.focus(at);
+        self.deck.center(at);
+        Ok("已聚焦引用对象")
+    }
+
+    pub(super) fn locate_users(&mut self, key: usize) -> io::Result<()> {
+        let ids = self.users_of(self.doc.current(), key);
+        let Some(&id) = ids.first() else {
+            return Err(invalid("此场景没有使用该资源"));
+        };
+        self.multiple = ids.len() > 1;
+        self.selected = Some(id);
+        self.selected_set.clear();
+        for id in ids {
+            self.work.hidden.remove(&id);
+            if self.multiple {
+                self.selected_set.insert(id);
+            }
+        }
+        self.work.isolate = false;
+        self.properties = false;
+        self.catalog = false;
+        self.linking = false;
+        self.brush = None;
+        Ok(())
+    }
+    pub(super) fn ground_at(&self, b: [f64; 2]) -> io::Result<[u32; 2]> {
+        let map = self.doc.current();
+        let (w, h, scale) = dimensions(map);
+        let mut at = if !self.preview {
+            project(map, b)?
+        } else {
+            let [x, z] = self.ground_point(b)?;
+            let px = [x * scale + w / 2., z * scale + h / 2.];
+            let [x, z] = px.map(f64::round);
+            if !(0.0..w).contains(&x) || !(0.0..h).contains(&z) {
+                return Err(invalid("落点在地图之外"));
+            }
+            [x as u32, z as u32]
+        };
+        if self.work.snap {
+            for (value, step) in at.iter_mut().zip(map.tile_size) {
+                *value = ((*value as f64 / step as f64).round() as u32).saturating_mul(step);
+            }
+        }
+        Ok(at)
+    }
+}

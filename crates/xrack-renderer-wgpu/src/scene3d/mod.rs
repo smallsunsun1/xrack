@@ -28,6 +28,7 @@ mod lut;
 mod material;
 mod material_debug;
 mod model_blend;
+mod render_world;
 pub(crate) use material::material_texture_limit;
 mod motion;
 mod multisampling;
@@ -71,6 +72,14 @@ mod transparency;
 mod vertex_program;
 pub(crate) mod viewport_assets;
 mod viewport_statistics;
+#[cfg(all(xrg_experiment, xrg_live))]
+pub(crate) mod xrg_frame;
+#[cfg(xrg_experiment)]
+mod xrg_view;
+#[cfg(xrg_experiment)]
+mod xrs_compile;
+#[cfg(xrg_experiment)]
+mod xrs_profile;
 pub(crate) use viewport_statistics::RenderSampleTarget;
 mod volumetric_fog;
 mod wireframe;
@@ -93,7 +102,7 @@ use environment::{
     SkyboxInput,
 };
 use fog::Fog;
-use instances::{ColorPlan, InstanceBuffers, InstanceSelection, InstanceSet};
+use instances::{ColorPlan, InstanceSelection, InstanceSet};
 use item_textures::{
     FrozenItemTextures, ItemTextureVersions, ItemTextureViews, ViewportTextureNames,
 };
@@ -306,6 +315,18 @@ pub struct SceneDrawStats {
     pub gpu_frustum_candidates: u64,
     /// Native indirect part draws. Their unknown row counts are excluded from color_instances.
     pub gpu_indirect_draws: u64,
+    /// Counts short and long groups emitted by the experimental mixed scene compiler.
+    pub xrg_run_lengths: [u64; 2],
+    /// Incremental descriptor or indirect argument reuse.
+    pub xrg_reused_tables: u64,
+    /// Draw layouts reused without scanning materials or rebuilding descriptors.
+    pub xrg_layout_hits: u64,
+    /// Full visibility outputs replayed on a redraw without culling again.
+    pub xrg_visibility_hits: u64,
+    /// Uploaded table bytes, excluding camera and instance updates.
+    pub xrg_table_bytes: u64,
+    /// Redundant bind group changes skipped within compatible color commands.
+    pub xrg_material_reuses: u64,
     /// Stable GPU gathers of large fragmented instance batches.
     pub gpu_instance_compactions: u64,
     /// Visible rows written by compute passes without host readback.
@@ -523,6 +544,8 @@ impl SceneDrawStats {
 
 #[derive(Default)]
 pub(super) struct SceneRenderer {
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub(crate) frame_controller: Option<Box<xrg_frame::Controller>>,
     pub(crate) world_textures: world::budget::Pool,
     pub(crate) transient_textures: crate::transient_textures::TransientTextures,
     reflections: Reflections,
@@ -1501,7 +1524,8 @@ struct SceneGpu {
     background_sampler: wgpu::Sampler,
     screen_sky: screen_sky::ScreenSky,
     background_depth: wgpu::Buffer,
-    instances: InstanceBuffers,
+    instances: instances::InstanceBuffers,
+    planner: Option<render_world::Planner>,
     deformations: DeformationBuffers,
     occlusion: AmbientOcclusion,
     material_depth: HashMap<wgpu::TextureFormat, DepthPipelines>,
@@ -1631,9 +1655,10 @@ impl SceneGpu {
             }),
             environment,
             screen_sky: screen_sky::ScreenSky::default(),
-            instances: InstanceBuffers::new(device, compute_instances),
+            instances: instances::InstanceBuffers::new(device, compute_instances),
+            planner: render_world::Planner::new(device),
             deformations: DeformationBuffers::new(pipelines.deformations.clone()),
-            occlusion: AmbientOcclusion::new(device),
+            occlusion: AmbientOcclusion::new(device, queue),
             material_depth: HashMap::new(),
             pipelines,
             lights: LightBuffers::default(),
@@ -2183,6 +2208,7 @@ impl SceneRenderer {
             if scene.uploads.staging.take().is_some() {
                 scene.instances.discard_staged_uploads();
             }
+            scene.instances.cancel_visibility();
             scene.shadows.discard_recorded_layers();
             scene.occlusion.discard_recorded_maps();
             scene.environment.finish_frame(false);
@@ -3918,6 +3944,8 @@ impl SceneRenderer {
             .as_ref()
             .map_or(object_count, |mask| mask.visible_count())
             != 0;
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let mut trace_stages = xrg_frame::Stages::start();
         let particle_sample_start = (!offscreen
             && self
                 .viewport_collector
@@ -4194,9 +4222,12 @@ impl SceneRenderer {
             eligibility
         };
         let extensions = prepared_extensions;
+        let known_inputs = extensions.as_ref().is_none_or(|e| e.managed_world());
         let eligible_count = eligibility
             .as_ref()
             .map_or(object_count, |mask| mask.visible_count());
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("visibility");
         let has_geometry = eligible_count != 0;
         let scene = self.scene.get_or_insert_with(|| {
             SceneGpu::new(
@@ -4282,7 +4313,7 @@ impl SceneRenderer {
             && raster == RasterMode::Fill
             && !lod_fade
             && probes.is_none()
-            && extensions.is_none()
+            && known_inputs
             && culling_filter.is_none()
             && culling_camera.sections().is_empty()
             && culling_camera.frustum_culling(node)
@@ -4301,10 +4332,46 @@ impl SceneRenderer {
             None
         };
         if let Some(plan) = &gpu_plan {
-            self.stats.gpu_frustum_batches += plan.draws.len() as u64;
-            self.stats.gpu_frustum_dispatches += 1;
-            self.stats.gpu_frustum_candidates += object_count as u64;
+            let hit = scene.instances.hit;
+            if !hit {
+                self.stats.gpu_frustum_batches += plan.draws.len() as u64;
+                self.stats.gpu_frustum_dispatches += 1;
+                self.stats.gpu_frustum_candidates += object_count as u64;
+            }
+            if hit {
+                self.stats.xrg_visibility_hits += 1;
+            }
         }
+        // A rigid stream with no auxiliary CPU consumers can cull entirely
+        // on the device. Mixed streams use their full visibility mask below.
+        let gpu_plan = if gpu_plan.is_none()
+            && instances::batch_materials()
+            && self.indirect_instances
+            && !offscreen
+            && !depthless
+            && raster == RasterMode::Fill
+            && !lod_fade
+            && probes.is_none()
+            && known_inputs
+            && culling_filter.is_none()
+            && culling_camera.sections().is_empty()
+            && culling_camera.frustum_culling(node)
+            && !node.boolean("ambient-occlusion", false)
+            && !node.boolean("shadows", false)
+            && let Some((set, rows)) = instances.as_ref().zip(objects)
+            && set.rigid_stream()
+        {
+            scene.instances.mixed_plan(
+                (ctx.device, queue, ctx.encoder),
+                (set, rows.as_ref()),
+                (None, None),
+                &mut scene.meshes,
+                &culling_camera,
+                &mut self.stats,
+            )
+        } else {
+            gpu_plan
+        };
         let culled = geometry
             .as_ref()
             .zip(instances.as_ref())
@@ -4615,6 +4682,7 @@ impl SceneRenderer {
                 || (!raster_camera.is_orthographic()
                     && (node.properties.contains_key("selected-object")
                         || node.properties.contains_key("selected-nodes"))),
+            receiver: Default::default(),
             global_directional_count: None,
             fog: scattering.mode(&fog_volumes),
         };
@@ -4772,6 +4840,36 @@ impl SceneRenderer {
             .is_some_and(|set| set.lightmap_parameters.is_some());
         let full_visibility = (culled.is_none() && (probe_slots.is_some() || has_lightmaps))
             .then(|| Arc::new(SceneVisibility::all(object_count)));
+        // Retain camera visibility for picking, animation, shadows and
+        // auxiliary depth. Only the primary color stream is partitioned.
+        let gpu_plan = if gpu_plan.is_none()
+            && self.indirect_instances
+            && !offscreen
+            && !depthless
+            && raster == RasterMode::Fill
+            && !lod_fade
+            && !has_lightmaps
+            && probe_slots.is_none()
+            && probes.is_none()
+            && known_inputs
+            && !capturing
+            && !weighted_meshes
+            && culling_camera.sections().is_empty()
+            && culling_camera.frustum_culling(node)
+            && let Some(pair) = instances.as_ref().zip(objects)
+            && let Some(mask) = culled.as_ref()
+        {
+            scene.instances.mixed_plan(
+                (ctx.device, queue, ctx.encoder),
+                (pair.0, pair.1.as_ref()),
+                (Some(mask), culling_filter.as_deref()),
+                &mut scene.meshes,
+                &culling_camera,
+                &mut self.stats,
+            )
+        } else {
+            gpu_plan
+        };
         let mut color_plan_for = |slots, lightmaps| {
             instances
                 .as_ref()
@@ -4788,6 +4886,8 @@ impl SceneRenderer {
                     )
                 })
         };
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("setup");
         let color_plan = gpu_plan.or_else(|| {
             (!depthless)
                 .then(|| color_plan_for(probe_slots.clone(), true))
@@ -5168,6 +5268,8 @@ impl SceneRenderer {
             lod_fade,
             shader_constants,
         };
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("instances");
         let ao_frame =
             ao.zip(instances.as_ref())
                 .zip(objects)
@@ -5202,6 +5304,107 @@ impl SceneRenderer {
                 point_extent: raster_size,
                 material_override: None,
             });
+        let joint = scene
+            .planner
+            .as_mut()
+            .filter(|_| known_inputs && !capturing)
+            .map(|planner| {
+                planner.plan(
+                    lights.lights(),
+                    extensions.is_some(),
+                    request.is_some(),
+                    ao_frame.as_ref(),
+                    ao.map_or(0, |a| a.samples),
+                    output.hdr,
+                )
+            })
+            .unwrap_or_default();
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let joint = if let Some(state) = self.frame_controller.as_mut() {
+            state.view(
+                joint,
+                (
+                    raster_size,
+                    lights.lights().len(),
+                    lights.lights().iter().all(|l| l.scope.packed() == 0),
+                    node.element_id(),
+                    ao.map(|settings| settings.samples),
+                    output.hdr,
+                    output.sample_count,
+                    output.light_ambient,
+                    objects.map_or(0, |v| v.len().next_power_of_two()),
+                ),
+            )
+        } else {
+            joint
+        };
+        let ao_first = joint.ao_first;
+        let record_ao = |occlusion: &mut AmbientOcclusion,
+                         meshes: &mut MeshCache,
+                         ctx: &mut GpuPaintContext<'_>,
+                         stats: &mut SceneDrawStats| {
+            if let Some((frame, settings)) = ao_frame.as_ref().zip(ao) {
+                if frame.depth_dirty
+                    && let Some(draws) = &draws
+                {
+                    let depth = occlusion.depth_pipeline.get_or_insert_with(|| {
+                        DepthPipelines::new(
+                            ctx.device,
+                            &scene.pipelines.materials[0],
+                            &scene.pipelines.deformations,
+                            wgpu::DepthBiasState::default(),
+                        )
+                    });
+                    let depth_draws = MeshColorDraws {
+                        plan: depth_plan.as_deref(),
+                        region: CaptureRegion::Full,
+                        ..*draws
+                    };
+                    let commands = depth_draws.depth_prepass(
+                        (meshes, depth),
+                        (ctx.device, queue),
+                        ctx.encoder,
+                        &frame.depth,
+                        &uniform_buffer,
+                        (
+                            DepthPass::Auxiliary {
+                                section: !sections.is_empty(),
+                                renderables,
+                                reverse_winding: raster_camera.reverses_winding(),
+                                reverse_depth,
+                                lod_fade,
+                            },
+                            wgpu::LoadOp::Clear(raster_camera.depth_clear()),
+                        ),
+                    );
+                    stats.occlusion_depth_draws =
+                        stats.occlusion_depth_draws.saturating_add(commands);
+                }
+                if frame.occlusion_dirty || frame.softening_dirty {
+                    occlusion.evaluate(ctx.device, ctx.encoder, frame, raster_camera, settings);
+                }
+                if frame.occlusion_dirty {
+                    let pixels: u64 = frame.size.into_iter().map(u64::from).product();
+                    stats.occlusion_evaluations = stats.occlusion_evaluations.saturating_add(1);
+                    stats.occlusion_pixels = stats.occlusion_pixels.saturating_add(pixels);
+                    stats.occlusion_sample_slots = stats
+                        .occlusion_sample_slots
+                        .saturating_add(pixels * u64::from(settings.samples));
+                }
+                if frame.softening_dirty {
+                    stats.occlusion_softening_passes =
+                        stats.occlusion_softening_passes.saturating_add(1);
+                }
+            }
+        };
+        if ao_first {
+            record_ao(
+                &mut scene.occlusion,
+                &mut scene.meshes,
+                &mut ctx,
+                &mut self.stats,
+            );
+        }
         let sampler = scene.shadows.sampler.clone();
         let shadow = scene.shadows.prepare(
             &mut ctx,
@@ -5209,6 +5412,14 @@ impl SceneRenderer {
             &mut scene.meshes,
             geometry,
             request,
+            if scene.planner.as_ref().is_some_and(|p| p.reuse) && !capturing && known_inputs {
+                instances
+                    .as_deref()
+                    .filter(|set| set.buffer_offsets().is_empty())
+                    .map(|set| set.draw_ranges())
+            } else {
+                None
+            },
             extensions
                 .as_ref()
                 .map_or(&[], |e| e.world_casters.as_slice()),
@@ -5227,6 +5438,11 @@ impl SceneRenderer {
         let output = ColorOutput {
             direct_lighting,
             compact_view,
+            receiver: joint.bind(
+                lights.lights(),
+                shadow.atlas,
+                scene.planner.as_ref().is_some_and(|p| p.reuse),
+            ),
             global_directional_count,
             ..output
         };
@@ -5238,63 +5454,16 @@ impl SceneRenderer {
         self.stats.shadow_packed_passes = shadow.packed_passes;
         let guides = shadow.guides;
         let shadow = shadow.atlas;
-        if let Some((frame, settings)) = ao_frame.as_ref().zip(ao) {
-            if frame.depth_dirty
-                && let Some(draws) = &draws
-            {
-                let depth = scene.occlusion.depth_pipeline.get_or_insert_with(|| {
-                    DepthPipelines::new(
-                        ctx.device,
-                        &scene.pipelines.materials[0],
-                        &scene.pipelines.deformations,
-                        wgpu::DepthBiasState::default(),
-                    )
-                });
-                let depth_draws = MeshColorDraws {
-                    plan: depth_plan.as_deref(),
-                    region: CaptureRegion::Full,
-                    ..*draws
-                };
-                let commands = depth_draws.depth_prepass(
-                    (&mut scene.meshes, depth),
-                    (ctx.device, queue),
-                    ctx.encoder,
-                    &frame.depth,
-                    &uniform_buffer,
-                    (
-                        DepthPass::Auxiliary {
-                            section: !sections.is_empty(),
-                            renderables,
-                            reverse_winding: raster_camera.reverses_winding(),
-                            reverse_depth,
-                            lod_fade,
-                        },
-                        wgpu::LoadOp::Clear(raster_camera.depth_clear()),
-                    ),
-                );
-                self.stats.occlusion_depth_draws =
-                    self.stats.occlusion_depth_draws.saturating_add(commands);
-            }
-            if frame.occlusion_dirty || frame.softening_dirty {
-                scene
-                    .occlusion
-                    .evaluate(ctx.device, ctx.encoder, frame, raster_camera, settings);
-            }
-            if frame.occlusion_dirty {
-                let pixels: u64 = frame.size.into_iter().map(u64::from).product();
-                self.stats.occlusion_evaluations =
-                    self.stats.occlusion_evaluations.saturating_add(1);
-                self.stats.occlusion_pixels = self.stats.occlusion_pixels.saturating_add(pixels);
-                self.stats.occlusion_sample_slots = self
-                    .stats
-                    .occlusion_sample_slots
-                    .saturating_add(pixels * u64::from(settings.samples));
-            }
-            if frame.softening_dirty {
-                self.stats.occlusion_softening_passes =
-                    self.stats.occlusion_softening_passes.saturating_add(1);
-            }
+        if !ao_first {
+            record_ao(
+                &mut scene.occlusion,
+                &mut scene.meshes,
+                &mut ctx,
+                &mut self.stats,
+            );
         }
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("auxiliary");
         let bind_background = |uniforms: &wgpu::Buffer,
                                background: &wgpu::TextureView,
                                texture_sampler: &wgpu::Sampler,
@@ -5982,6 +6151,25 @@ impl SceneRenderer {
             &mut self.stats,
             opaque_output,
         );
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("bindings");
+        if let (Some(planner), Some(batch)) = (&mut scene.planner, &draws)
+            && output.receiver.taps != 0
+            && planner.preload
+            && !capturing
+            && known_inputs
+            && opaque_output.capture_geometry.is_none()
+            && opaque_output.raster == RasterMode::Fill
+        {
+            planner.preload = false;
+            render_world::prepare_resident(
+                ctx.device,
+                &scene.meshes,
+                &mut scene.pipelines,
+                batch,
+                opaque_output,
+            );
+        }
         let mut bundled_transparency = false;
         let mut transparent_key = None;
         let bundle_pass = MeshBundlePass {
@@ -6504,6 +6692,12 @@ impl SceneRenderer {
         if let Some(extensions) = extensions {
             extensions.render(&mut ctx, queue, (target, output.format()), depth);
         }
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("color");
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if trace_stages.enabled() {
+            trace_stages.pipelines(scene.pipelines.cached_draw_pipelines());
+        }
         let motion = motion_history.and_then(|history| {
             let mut history = history.borrow_mut();
             let Some((draws, objects)) = draws
@@ -6528,6 +6722,8 @@ impl SceneRenderer {
             self.stats.motion_vector_draws += count;
             Some(inputs)
         });
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("motion");
         let prepared = if let Some(source) = &post_target {
             self.resolve_postprocessing(
                 &mut ctx,
@@ -6544,6 +6740,8 @@ impl SceneRenderer {
         } else {
             retain_display.then(|| self.postprocess.pin_direct(ctx.target))
         };
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("display");
         if debug_probes
             && !display_region.is_empty()
             && let (Some(probes), Some(depth)) = (probes, focus_depth.as_ref())
@@ -6776,7 +6974,9 @@ impl MeshColorDraws<'_> {
         active: &mut Option<(bool, u32)>,
         draw: &instances::ColorDraw,
     ) {
-        let offset = if self.plan.is_some_and(|plan| plan.indirect.is_some()) {
+        let indirect = self.plan.is_some_and(|plan| plan.indirect.is_some());
+        let indirect = indirect && (draw.compacted || !instances::batch_materials());
+        let offset = if indirect {
             draw.instances.start
         } else if draw.compacted {
             0
@@ -7166,10 +7366,13 @@ impl MeshColorDraws<'_> {
                         stats.custom_effect_surface_draws += 1;
                     }
                 }
-                let indirect = self.plan.and_then(|p| p.indirect.as_ref()).map(|commands| {
+                let indirect = self.plan.and_then(|p| p.indirect.as_ref());
+                let indirect = indirect.filter(|_| draw.compacted);
+                let indirect = indirect.map(|commands| {
                     (
                         &commands.args,
-                        commands.starts[ordinal] + part_index as u64 * 20,
+                        commands.starts[ordinal]
+                            + render_world::draws::DrawTable::PARTS.offset(part_index as u64),
                     )
                 });
                 if indirect.is_some() {
@@ -7217,6 +7420,9 @@ impl MeshColorDraws<'_> {
                     },
                 );
             }
+        }
+        {
+            stats.xrg_material_reuses += active.material_reuses;
         }
         reflections.restore(pass, &active_environment);
     }
@@ -7636,6 +7842,8 @@ struct MeshPipelineKey {
 
 #[derive(Default)]
 struct MeshDrawState {
+    batch: Option<wgpu::BindGroup>,
+    material_reuses: u64,
     pipeline: Option<(MeshPipelineKey, bool, bool)>,
     packed_vertices: bool,
 }
@@ -7724,6 +7932,9 @@ fn draw_part(
             pipelines.get(device, surface, output, selection.deformation, shader);
         pass.set_pipeline(pipeline);
         active.pipeline = Some((selection, compact, packed));
+        {
+            active.batch = None;
+        }
     }
     let compact = active.pipeline.is_some_and(|(_, compact, _)| compact);
     let packed = active.pipeline.is_some_and(|(_, _, packed)| packed);
@@ -7740,9 +7951,14 @@ fn draw_part(
     if compact {
         material.bind_compact(device, &pipelines.compact_material, pass);
     } else {
-        material
-            .color(device, shader.map_or(0, |program| program.slots))
-            .bind(pass);
+        let group = material.color(device, shader.map_or(0, |program| program.slots));
+        let reused = instances::batch_materials() && group.reuse(&mut active.batch, pass);
+        if !reused {
+            group.bind(pass);
+        }
+        if reused {
+            active.material_reuses += 1;
+        }
     }
     let (index, vertices) = match elements {
         Some((index, vertices)) => (Some(index), vertices),
@@ -7753,11 +7969,7 @@ fn draw_part(
     };
     if let Some((args, offset)) = indirect {
         pass.observe_mesh(mesh.label, &mesh.vertices, index);
-        if index.is_some() {
-            pass.untracked_mut().draw_indexed_indirect(args, offset);
-        } else {
-            pass.untracked_mut().draw_indirect(args, offset);
-        }
+        render_world::draws::submit(pass.untracked_mut(), args, offset, index.is_some());
     } else {
         mesh.draw_elements(pass, index, vertices.clone(), instances);
     }

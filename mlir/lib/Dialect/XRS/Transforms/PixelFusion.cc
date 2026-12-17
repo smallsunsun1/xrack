@@ -9,7 +9,8 @@ namespace {
 // or storage effect to XRS must never silently make it fusible.
 bool pointwise(Operation &op) {
   return isa<DisplayOp, DisplayBloomOp, LutOp, GradeOp, EncodeOp, ColorOp,
-             AlphaOp, PackOp, AddOp, MulOp, ScaleOp>(op);
+             AlphaOp, PackOp, AddOp, MulOp, ScaleOp, ApplyEffectOp,
+             HalfColorOp>(op);
 }
 
 struct SpecializePixels

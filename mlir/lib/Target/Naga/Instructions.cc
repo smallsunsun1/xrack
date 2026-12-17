@@ -19,6 +19,11 @@ bool encodeShader(Block &body, llvm::SmallVectorImpl<XrsInstruction> &code) {
     }
     auto opcode =
         llvm::TypeSwitch<Operation *, std::optional<XrsOpcode>>(&op)
+            .Case<ApplyEffectOp>([&](ApplyEffectOp op) {
+              operands[1] = op.getStage();
+              return XRS_APPLY_EFFECT;
+            })
+            .Case<HalfColorOp>([](auto) { return XRS_HALF_COLOR; })
             .Case<SceneOp>([](auto) { return XRS_SCENE; })
             .Case<BloomOp>([](auto) { return XRS_BLOOM; })
             .Case<FlareOp>([](auto) { return XRS_FLARE; })

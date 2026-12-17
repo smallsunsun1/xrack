@@ -1,6 +1,7 @@
 //! Keep large fragmented color batches resident. The host sends a visibility
 //! bit and a block prefix instead of uploading a second full vertex stream.
 use super::{INSTANCE_STRIDE, buffer};
+use crate::scene3d::render_world::draws::DrawTable;
 
 const MIN_SOURCE: u64 = 1024;
 const MIN_VISIBLE: usize = 256;
@@ -164,15 +165,16 @@ impl Batches {
         self.starts.push(self.commands.len() as u64);
         self.range(rows.start, rows.end);
         self.groups += rows.len().div_ceil(32) as u32;
-        for part in &mesh.parts {
-            for value in [part.vertices.len() as u32, 0, part.vertices.start, 0, 0] {
-                self.commands.extend(value.to_ne_bytes());
-            }
-        }
+        DrawTable::append_parts(&mut self.commands, &mesh.parts);
         Some(())
     }
     fn range(&mut self, first: u32, end: u32) {
-        for value in [first, end, self.groups, (self.commands.len() / 20) as u32] {
+        for value in [
+            first,
+            end,
+            self.groups,
+            DrawTable::part_index(self.commands.len()),
+        ] {
             self.descriptors.extend(value.to_ne_bytes());
         }
     }

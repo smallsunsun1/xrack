@@ -24,6 +24,17 @@ pub(super) fn pool() -> Option<&'static tokio::runtime::Runtime> {
         .as_ref()
 }
 
+pub(super) fn background() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var("XRACK_XRG_COMPILE").as_deref() == Ok("async") && pool().is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
 impl<T> Slot<T> {
     #[cfg(test)]
     pub fn pending(&self) -> bool {

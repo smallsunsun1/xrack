@@ -80,7 +80,7 @@ def render_libraries(name):
     )
     _dialect(
         "XRG",
-        ["Schedule", "FilterChains", "SpecializeLighting", "Lighting", "AssignScratch"],
+        ["Schedule", "Images", "FilterChains", "SpecializeReceiver", "SpecializeLighting", "Lighting", "AssignScratch"],
         transform_headers = ["SpecializeLighting.h"],
     )
     _dialect("XRS", ["ContractStencil", "PixelFusion", "TileFilters"])

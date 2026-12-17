@@ -206,6 +206,10 @@ impl DocumentServer {
                         }
                         continue;
                     };
+                    if msg.kind == upload::LEASE {
+                        self.reserve_asset(id, &msg.bytes);
+                        continue;
+                    }
                     if msg.kind == upload::PUSH {
                         self.stage_asset(id, msg.bytes);
                         continue;

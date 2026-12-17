@@ -1,6 +1,9 @@
 //! Bounded native offscreen submissions. Each target and any aliased viewport
 //! lease remain live until the corresponding submission has retired.
-use super::super::{Interaction, Node, OffscreenFrame, Renderer};
+use super::super::{
+    Interaction, LayoutNode, Node, OffscreenFrame, PaintFrame, Renderer, StackTransitions,
+    indicator_phase, validate_extent,
+};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -75,6 +78,56 @@ impl<T> OffscreenQueue<T> {
         input: &Interaction,
         tag: T,
     ) -> Result<(), String> {
+        self.push(renderer, tag, |renderer, target| {
+            renderer
+                .draw_offscreen(scene, target, scale, input)
+                .map(|(_, frame)| frame)
+        })
+    }
+
+    /// Share the prepared interactive scene layout across rendering and input.
+    /// No second layout pass is needed when the host already has a layout.
+    pub fn submit_with_layout(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &Node,
+        layout: &LayoutNode,
+        scale: f32,
+        input: &Interaction,
+        tag: T,
+    ) -> Result<(), String> {
+        self.push(renderer, tag, |renderer, target| {
+            let size = target.size();
+            validate_extent(
+                size.width,
+                size.height,
+                scale,
+                renderer.device.limits().max_texture_dimension_2d,
+            )?;
+            renderer.paint_offscreen_frame(
+                scene,
+                layout,
+                target,
+                PaintFrame {
+                    input,
+                    scale,
+                    theme: renderer.palette(scene),
+                    transitions: Some(&StackTransitions::default()),
+                    indicator_phase: Some(indicator_phase(renderer.clock.elapsed())),
+                    cleared_background: None,
+                    damage: None,
+                    prepared_layout: None,
+                },
+            )
+        })
+    }
+
+    fn push(
+        &mut self,
+        renderer: &mut Renderer,
+        tag: T,
+        draw: impl FnOnce(&mut Renderer, &wgpu::Texture) -> Result<OffscreenFrame, String>,
+    ) -> Result<(), String> {
         if self.is_full() {
             return Err("offscreen queue is full".into());
         }
@@ -82,7 +135,7 @@ impl<T> OffscreenQueue<T> {
             return Err("different rendering device or queue".into());
         }
         let target = &self.targets[self.next];
-        let (_, frame) = renderer.draw_offscreen(scene, target, scale, input)?;
+        let frame = draw(renderer, target)?;
         // The renderer records the last submission writing the current output.
         // For an elided frame, poll the queue conservatively on retirement.
         let fence = renderer.offscreen_submission.take();

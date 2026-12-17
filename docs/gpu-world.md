@@ -1,5 +1,7 @@
 # Hardware world batches in SceneView3D
 
+For a game using ECS, start with [GameRuntime and RenderAsset](open-world.md#unified-native-game-runtime). They handle registration, viewport attachment, per-entity updates and release. A declarative scene can use `SceneView3D` and `Model3D` directly. This page covers the low-level API for hosts that need explicit batch and submission control.
+
 [GpuWorld](../crates/xrack-renderer-wgpu/src/scene3d/world/mod.rs) draws opaque and weighted translucent GPU batches in the existing XRack renderer. The AOT and interpreter paths use the same extension registry. Install one registration per independent camera and batch. Keep the returned object alive on the UI thread.
 
 ```xr
@@ -41,6 +43,8 @@ world.set_time(elapsed_seconds)?;
 Use `submit` on scene changes and `set_time` to advance animation. The clip and actor buffers remain resident during clock updates. The original `register` and `register_stream` entry points keep their single-mesh behavior. Use `register_scene` for multiple mesh ranges, automatic voxelization and particles. One registration shares the palette, atlas, depth target and lighting history across its ranges.
 
 ## Automatic native instance rendering
+
+For the optional XRG mixed-instance path, see [SceneView3D, GpuWorld and XRG](../mlir/docs/MixedVisibility.md). It does not require registering a world. A single viewport can contain both native models and a registered world extension.
 
 Ordinary `SceneView3D` models with frustum culling enabled can use [native indirect draws](../crates/xrack-renderer-wgpu/src/scene3d/instance_compact.rs) without registering an extension. The path applies to at least 3,072 compatible rigid instances in a viewport. Adjacent instances with matching mesh and winding form a run. Runs can use different meshes, index formats, texture bindings and opaque materials. A mesh may contain multiple opaque triangle parts. It requires compute, storage buffers and indirect execution. The native hierarchy accepts 65,535 nodes including cameras. Imported instance tables retain a separate 4,096-row limit. For larger independent crowds use `GpuWorld`.
 

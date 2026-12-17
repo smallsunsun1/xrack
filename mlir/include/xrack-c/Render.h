@@ -20,6 +20,8 @@ void xrackXrgDestroy(void *pipeline);
 typedef struct XrgResult {
   uint64_t verify_ns, optimize_ns, export_ns;
   size_t tasks, bytes, slots;
+  uint32_t receiver_taps; // one certified receiver per forward subgraph
+  uint32_t single_shadow; // layout specialization, validated again at bind time
   const char *dump;
   const char *error;
 } XrgResult;
@@ -30,6 +32,15 @@ typedef struct XrgResult {
 XrgResult xrackXrgCompile(void *pipeline, const void *module, uint32_t *order,
                           uint8_t *code, uint8_t *slots, uint8_t *filters,
                           size_t capacity, int dump);
+
+// Indexed by original image ID. UINT32_MAX denotes a dead image or an
+// external slot. last is inclusive, and equals count for exported versions.
+typedef struct XrgImage {
+  uint32_t producer, last, slot, rank;
+  uint32_t previous; // prior inlined stage ID, or UINT32_MAX
+} XrgImage;
+XrgResult xrackXrgImages(const void *module, XrgImage *images, size_t count,
+                         int dump);
 
 typedef struct XrsResult {
   uint64_t verify_ns, optimize_ns, emit_ns;
@@ -43,7 +54,8 @@ typedef enum XrsPipeline {
   XRS_FUSE,
   XRS_PROBES,
   XRS_WINDOW,
-  XRS_UNROLL_WINDOW
+  XRS_UNROLL_WINDOW,
+  XRS_EFFECT_WINDOWS
 } XrsPipeline;
 typedef struct XrsStep {
   uint32_t tag, args[3];

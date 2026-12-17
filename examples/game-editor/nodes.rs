@@ -7,7 +7,7 @@ use xrack_ecs::Inspection;
 use xrack_game::{
     animation::{Animator, Player, Pose},
     brain::{Brain, Condition, Decision, Task},
-    graph::{DecisionGraph, Domain, Graph, Guard, MotionGraph, NodeKind, Wire},
+    graph::{DecisionGraph, Domain, Graph, Guard, MaterialGraph, MotionGraph, NodeKind, Wire},
     map::WorldMap,
 };
 
@@ -19,6 +19,9 @@ pub(super) struct Selection {
     pub wire: Option<usize>,
 }
 fn domain(mode: u8) -> Domain {
+    if mode == 9 {
+        return Domain::Material;
+    }
     if mode == 6 {
         Domain::Motion
     } else {
@@ -26,6 +29,9 @@ fn domain(mode: u8) -> Domain {
     }
 }
 fn name(mode: u8) -> &'static str {
+    if mode == 9 {
+        return "MaterialGraph";
+    }
     if mode == 6 {
         "MotionGraph"
     } else {
@@ -33,6 +39,11 @@ fn name(mode: u8) -> &'static str {
     }
 }
 fn graph(map: &WorldMap, id: u32, mode: u8) -> (Graph, bool) {
+    if mode == 9 {
+        let material = play::read::<MaterialGraph>(map, id, "MaterialGraph");
+        let present = material.is_some();
+        return (material.unwrap_or_default().graph, present);
+    }
     if mode == 6 {
         if let Some(g) = play::read::<MotionGraph>(map, id, "MotionGraph") {
             return (g.graph, true);
@@ -52,6 +63,11 @@ fn graph(map: &WorldMap, id: u32, mode: u8) -> (Graph, bool) {
     }
 }
 fn inspect(graph: &Graph, mode: u8) -> Inspection {
+    if mode == 9 {
+        return Inspection::collect(&MaterialGraph {
+            graph: graph.clone(),
+        });
+    }
     if mode == 6 {
         Inspection::collect(&MotionGraph {
             graph: graph.clone(),
@@ -71,6 +87,10 @@ pub(super) fn validate(map: &WorldMap, id: u32, component: &str) -> io::Result<(
         return Ok(());
     }
     match component {
+        "MaterialGraph" => graph(map, id, 9)
+            .0
+            .validate(Domain::Material)
+            .map_err(invalid),
         "DecisionGraph" => graph(map, id, 5)
             .0
             .validate(Domain::Behavior)
@@ -83,14 +103,14 @@ pub(super) fn validate(map: &WorldMap, id: u32, component: &str) -> io::Result<(
     }
 }
 pub(super) fn locked(name: &str, path: &str) -> bool {
-    matches!(name, "MotionGraph" | "DecisionGraph")
+    matches!(name, "MotionGraph" | "DecisionGraph" | "MaterialGraph")
         && (path == "graph.entry"
             || path.ends_with(".id")
             || path.ends_with(".len")
             || path.ends_with(".from")
             || path.ends_with(".to")
             || path.ends_with(".kind")
-            || name == "DecisionGraph" && path.contains("wires["))
+            || name != "MotionGraph" && path.contains("wires["))
 }
 fn caption(kind: &NodeKind) -> String {
     match kind {
@@ -98,6 +118,8 @@ fn caption(kind: &NodeKind) -> String {
         NodeKind::Sequence => "顺序执行".into(),
         NodeKind::Check(c) => super::panels::condition(*c),
         NodeKind::Act(t) => super::panels::task(*t).into(),
+        NodeKind::Color([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
+        NodeKind::Mix(w) => format!("{w} / 255"),
         NodeKind::State { clip, .. } => clip.chars().take(12).collect(),
     }
 }
@@ -135,6 +157,14 @@ pub(super) fn draw(
             Some(s.runtime.app.world.get::<Decision>(e)?.active? as u32)
         }
     });
+    let scope = if let Some(i) = selection.wire {
+        format!("graph.wires[{i}].")
+    } else if let Some(i) = g.nodes.iter().position(|n| n.id == selection.node) {
+        format!("graph.nodes[{i}].")
+    } else {
+        String::new()
+    };
+    ui.set_graph_scope(scope);
     ui.set_graph_attached(attached);
     ui.set_link_from(i64::from(selection.source.unwrap_or(0)));
     ui.set_graph_nodes(
@@ -150,6 +180,8 @@ pub(super) fn draw(
                     if n.id == g.entry { "★ " } else { "" },
                     n.id,
                     match n.kind {
+                        NodeKind::Color(_) => "颜色",
+                        NodeKind::Mix(_) => "混合",
                         NodeKind::Select | NodeKind::Sequence => "组合",
                         NodeKind::Check(_) => "条件",
                         NodeKind::Act(_) => "行动",
@@ -158,7 +190,7 @@ pub(super) fn draw(
                 ),
                 chosen: selection.node == n.id,
                 running: attached && current == Some(n.id),
-                output: !matches!(n.kind, NodeKind::Act(_)),
+                output: !matches!(n.kind, NodeKind::Act(_) | NodeKind::Color(_)),
             })
             .collect(),
     );
@@ -262,12 +294,16 @@ impl Editor {
         b: [f64; 2],
     ) -> io::Result<&'static str> {
         let id = self.selected.ok_or_else(|| invalid("请选择对象"))?;
+        if action == "graph-material" {
+            self.panels.mode = 9;
+            self.panels.graph = Default::default();
+        }
         if action == "graph-open" {
             self.panels.mode = if self.panels.mode == 4 { 6 } else { 5 };
             self.panels.graph = Default::default();
         }
         let mode = self.panels.mode;
-        if !matches!(mode, 5 | 6) {
+        if !matches!(mode, 5 | 6 | 9) {
             return Err(invalid("请打开节点图"));
         }
         self.inspector.select_component(name(mode))?;
@@ -291,7 +327,7 @@ impl Editor {
         let readonly = self.session.is_some();
         let mut link = selection.source;
         match action {
-            "graph-open" => {
+            "graph-open" | "graph-material" => {
                 selected = g.entry;
                 wire = None;
                 link = None;
@@ -333,8 +369,8 @@ impl Editor {
                         .iter_mut()
                         .find(|n| n.id == key)
                         .ok_or_else(|| invalid("节点无效"))?;
-                    n.x = (f64::from(n.x) + b[0]).round().clamp(0., 580.) as u32;
-                    n.y = (f64::from(n.y) + b[1]).round().clamp(0., 280.) as u32;
+                    n.x = (f64::from(n.x) + b[0]).round().clamp(0., 3980.) as u32;
+                    n.y = (f64::from(n.y) + b[1]).round().clamp(0., 4040.) as u32;
                     changed = true;
                 }
             }
@@ -355,8 +391,29 @@ impl Editor {
                 );
                 link = None;
             }
-            "graph-new" if !readonly && attached => {
-                let kind = if mode == 6 {
+            "graph-edge" if attached => {
+                let index = key as usize;
+                selected = g
+                    .wires
+                    .get(index)
+                    .ok_or_else(|| invalid("连线不存在"))?
+                    .from;
+                wire = Some(index);
+                link = None;
+            }
+            "graph-layout" if !readonly && attached => {
+                g.arrange();
+                changed = true;
+                link = None;
+            }
+            "graph-new" | "graph-clone" if !readonly && attached => {
+                let kind = if mode == 9 {
+                    if key == 0 {
+                        NodeKind::Color([255, 255, 255])
+                    } else {
+                        NodeKind::Mix(128)
+                    }
+                } else if mode == 6 {
                     NodeKind::State {
                         pose: Pose::Idle,
                         clip: "Idle".into(),
@@ -370,14 +427,22 @@ impl Editor {
                         _ => NodeKind::Act(Task::Wait),
                     }
                 };
-                let (x, y) = (0..20)
+                let kind = if action == "graph-clone" {
+                    g.node(start)
+                        .ok_or_else(|| invalid("没有选中的节点"))?
+                        .kind
+                        .clone()
+                } else {
+                    kind
+                };
+                let (x, y) = (0..240)
                     .map(|i| (8 + (i % 5) * 141, 10 + (i / 5) * 84))
                     .find(|&(x, y)| {
                         !g.nodes
                             .iter()
                             .any(|n| n.x.abs_diff(x) < 115 && n.y.abs_diff(y) < 52)
                     })
-                    .unwrap_or((560, 273));
+                    .ok_or_else(|| invalid("请先整理节点"))?;
                 selected = g.add(kind, x, y).map_err(invalid)?;
                 wire = None;
                 link = None;

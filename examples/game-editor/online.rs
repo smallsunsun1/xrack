@@ -40,7 +40,7 @@ fn load_snapshot(root: &Path) -> io::Result<Snapshot> {
     }
     let manifest = fs::read(manifest_path)?;
     let db = xrack_assets::AssetDatabase::from_manifest(&manifest)?;
-    let resolved = db.resolve(&root)?;
+    let resolved = db.resolve(root)?;
     let assets = db
         .iter()
         .map(|(k, _)| k.to_string())
@@ -478,7 +478,6 @@ impl Editor {
         let exists = |k| map.objects.iter().any(|p| p.id == k);
         if self.selected.is_none_or(|k| !exists(k)) {
             self.selected = map.objects.first().map(|p| p.id);
-            self.page = 0;
         }
         self.selected_set.retain(|k| exists(*k));
         self.road_start = None;
@@ -523,8 +522,9 @@ impl Editor {
     pub(super) fn cursor(&mut self, at: [f64; 2], hover: bool) -> io::Result<()> {
         let point = if hover {
             if self.preview {
-                let [x, z] = self.camera.plane(at, 0.);
-                super::project(self.doc.current(), [360. + x * 20., 240. + z * 20.]).ok()
+                self.ground_point(at).ok().and_then(|[x, z]| {
+                    super::project(self.doc.current(), [360. + x * 20., 240. + z * 20.]).ok()
+                })
             } else {
                 super::project(self.doc.current(), at).ok()
             }
@@ -634,6 +634,14 @@ impl Editor {
             }
         };
         let revision = peer.revision();
+        if matches!(update, Update::Idle | Update::Saved)
+            && let Some(result) = peer.take_asset_result()
+        {
+            if matches!(update, Update::Saved) {
+                self.doc.mark_saved();
+            }
+            return result.map(|n| Some(format!("服务器已确认资源锁操作 · 资源版本 {n}")));
+        }
         match update {
             Update::Assets => {
                 let reload = self

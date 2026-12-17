@@ -62,7 +62,12 @@ fn compile_in(
         let mut deps = Vec::new();
         for (index, node) in g.nodes.iter().enumerate() {
             let (kind, parameter) = match node.op {
-                Op::Task | Op::Raster => (0, 0),
+                Op::Task | Op::Raster => match node.role {
+                    view::Role::Other => (0, 0),
+                    view::Role::Atlas(n, single) => (if single { 9 } else { 6 }, n.into()),
+                    view::Role::Clusters(n) => (7, n.into()),
+                    view::Role::Forward => (8, 0),
+                },
                 Op::Filter => (5, 0),
                 Op::Grid(n) => (1, u32::from(n)),
                 Op::Inject => (2, 0),
@@ -78,6 +83,7 @@ fn compile_in(
                 u32::from(node.op == Op::Raster),
                 kind,
                 parameter,
+                node.weight,
                 &node.label,
             )?);
         }
@@ -189,9 +195,16 @@ fn compile_in(
             return Err("incompatible XRG filter schedule".into());
         }
     }
+    let receiver_taps = u8::try_from(raw.receiver_taps).map_err(|_| "invalid PCF sample count")?;
+    let single_shadow = g.single_shadow(&ids);
+    if receiver_taps != g.receiver_taps(&ids) || raw.single_shadow != u32::from(single_shadow) {
+        return Err("unproven shadow or cluster layout".into());
+    }
     t.decode_ns = start.elapsed().as_nanos() as u64;
     Ok(ExecutionPlan {
         order: ids,
+        receiver_taps,
+        single_shadow,
         filters: runs,
         commands,
         slots: layout,

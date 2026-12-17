@@ -3759,6 +3759,12 @@ rust_binary(
 
 EFFECT_CHAIN_ASSETS = ["effects/blur.wgsl", "effects/halo.wgsl"]
 
+filegroup(
+    name = "blur_shader_for_xrs_test",
+    srcs = ["effects/blur.wgsl"],
+    visibility = ["//crates/xrack-renderer-wgpu:__pkg__"],
+)
+
 exports_files(
     ["effect_chain.xr"] + EFFECT_CHAIN_ASSETS,
     visibility = ["//tests:__pkg__"],

@@ -5,6 +5,73 @@ use std::collections::{BTreeMap, BTreeSet};
 use xrack_ecs::Entity;
 use xrack_runtime::scene3d::{MAX_SCENE_LIGHTS, SceneLight, SceneLightSource};
 pub type Position = [f64; 3];
+
+/// Persistent link between an ordered ECS projection and a typed scene model.
+/// Entity includes the originating world and generation, so a recycled slot
+/// never inherits a despawned object's row or visual state.
+pub struct SceneRows<T> {
+    ids: Vec<Entity>,
+    rows: xrack_runtime::VecModel<T>,
+}
+impl<T> Default for SceneRows<T> {
+    fn default() -> Self {
+        Self {
+            ids: Vec::new(),
+            rows: Default::default(),
+        }
+    }
+}
+impl<T: PartialEq> SceneRows<T> {
+    pub fn model(&self) -> xrack_runtime::VecModel<T>
+    where
+        T: Clone,
+    {
+        self.rows.read_only()
+    }
+
+    /// Reject malformed frames before making any changes. The common case
+    /// with stable membership needs no key map and touches only changed rows.
+    pub fn update(&mut self, ids: Vec<Entity>, rows: Vec<T>) -> Result<(), String> {
+        if ids.len() != rows.len() {
+            return Err("different entity and scene row counts".into());
+        }
+        if self.ids == ids {
+            for (i, row) in rows.into_iter().enumerate() {
+                self.rows.set_row(i, row);
+            }
+            return Ok(());
+        }
+        let present: std::collections::HashSet<_> = ids.iter().copied().collect();
+        if present.len() != ids.len() {
+            return Err("duplicate entity in scene projection".into());
+        }
+        let mut remaining = self.ids.iter();
+        self.rows
+            .retain(|_| remaining.next().is_some_and(|id| present.contains(id)));
+        self.ids.retain(|id| present.contains(id));
+        let previous: std::collections::HashSet<_> = self.ids.iter().copied().collect();
+        for (i, (id, value)) in ids.iter().zip(rows).enumerate() {
+            if !previous.contains(id) {
+                self.rows.insert(i, value);
+                self.ids.insert(i, *id);
+                continue;
+            }
+            if self.ids[i] != *id {
+                let index = self.ids[i..]
+                    .iter()
+                    .position(|v| v == id)
+                    .ok_or("missing retained entity")?
+                    + i;
+                self.ids[i..=index].rotate_right(1);
+                self.rows.move_row(index, i);
+            }
+            self.rows.set_row(i, value);
+        }
+        debug_assert_eq!(self.ids, ids);
+        Ok(())
+    }
+}
+
 fn distance(a: Position, b: Position) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
@@ -263,6 +330,31 @@ pub fn audible(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scene_rows_preserve_live_ids_across_births_moves_and_deaths() {
+        let mut w = xrack_ecs::World::new();
+        let a = w.spawn((crate::transform::LocalTransform::default(),));
+        let b = w.spawn((crate::transform::LocalTransform::default(),));
+        let c = w.spawn((crate::transform::LocalTransform::default(),));
+        let mut state = super::SceneRows::default();
+        state.update(vec![a, b], vec![10, 20]).unwrap();
+        let m = state.model();
+        let (ka, kb) = (m.row_key(0), m.row_key(1));
+        let initial = m.edit_stamp();
+        state.update(vec![a, b], vec![10, 20]).unwrap();
+        assert_eq!(m.edit_stamp(), initial);
+        state.update(vec![c, b, a], vec![30, 21, 10]).unwrap();
+        assert_eq!(m.snapshot(), [30, 21, 10]);
+        assert_eq!((m.row_key(1), m.row_key(2)), (kb, ka));
+        assert!(state.update(vec![b, b], vec![1, 2]).is_err());
+        assert_eq!(m.snapshot(), [30, 21, 10]);
+        w.despawn(a);
+        let new = w.spawn((crate::transform::LocalTransform::default(),));
+        state.update(vec![new, b], vec![10, 21]).unwrap();
+        assert_ne!(m.row_key(0), ka);
+        assert_eq!(m.row_key(1), kb);
+        assert!(m.is_read_only());
+    }
     use super::*;
     #[test]
     fn lod_retains_originals_until_proxy_ready() {

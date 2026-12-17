@@ -72,6 +72,8 @@ pub(super) struct AmbientOcclusion {
     entries: VecDeque<Entry>,
     evaluators: [Option<Evaluator>; screen_depth::MODES],
     softener: Option<Evaluator>,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    windows: Option<Windows>,
     pub depth_pipeline: Option<DepthPipelines>,
     pub fallback: wgpu::Buffer,
 }
@@ -161,11 +163,13 @@ impl AmbientOcclusion {
         self.entries.clear();
     }
 
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
         Self {
             entries: VecDeque::new(),
             evaluators: [const { None }; screen_depth::MODES],
             softener: None,
+            #[cfg(all(xrg_experiment, xrg_live))]
+            windows: Windows::selected(device, _queue),
             depth_pipeline: None,
             fallback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("XRack disabled ambient occlusion"),
@@ -354,9 +358,19 @@ impl AmbientOcclusion {
             );
         }
         if frame.softening_dirty {
-            let softener = self
-                .softener
-                .get_or_insert_with(|| Evaluator::new(device, screen_depth::Mode::Flat, "soften"));
+            #[cfg(all(xrg_experiment, xrg_live))]
+            let (specialized, probe) = self
+                .windows
+                .as_mut()
+                .and_then(|w| w.get(device, frame.size, settings.softness))
+                .map_or((None, None), |(p, probe)| (Some(p), probe));
+            #[cfg(not(all(xrg_experiment, xrg_live)))]
+            let specialized: Option<&Evaluator> = None;
+            let softener = specialized.unwrap_or_else(|| {
+                self.softener.get_or_insert_with(|| {
+                    Evaluator::new(device, screen_depth::Mode::Flat, "soften")
+                })
+            });
             softener.dispatch(
                 device,
                 encoder,
@@ -374,6 +388,10 @@ impl AmbientOcclusion {
                 frame.size,
                 "XRack ambient occlusion softening",
             );
+            #[cfg(all(xrg_experiment, xrg_live))]
+            if let Some(probe) = probe {
+                probe.finish(encoder);
+            }
         }
     }
 }
@@ -387,20 +405,40 @@ fn occlusion_buffer(device: &wgpu::Device, bytes: u64, label: &str) -> wgpu::Buf
     })
 }
 
+fn occlusion_source() -> String {
+    [screen_depth::SHADER, include_str!("occlusion.wgsl")].join("\n")
+}
+
+#[cfg(all(xrg_experiment, xrg_live))]
+mod windows;
+#[cfg(all(xrg_experiment, xrg_live))]
+use windows::Windows;
+
 struct Evaluator {
+    group: [u32; 2],
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
 }
 
 impl Evaluator {
     fn new(device: &wgpu::Device, mode: screen_depth::Mode, entry: &'static str) -> Self {
+        Self::from_source(
+            device,
+            mode,
+            entry,
+            wgpu::ShaderSource::Wgsl(occlusion_source().into()),
+        )
+    }
+
+    fn from_source(
+        device: &wgpu::Device,
+        mode: screen_depth::Mode,
+        entry: &'static str,
+        source: wgpu::ShaderSource<'_>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack screen-space ambient occlusion"),
-            source: wgpu::ShaderSource::Wgsl(
-                [screen_depth::SHADER, include_str!("occlusion.wgsl")]
-                    .join("\n")
-                    .into(),
-            ),
+            source,
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("XRack screen-space ambient occlusion"),
@@ -411,7 +449,11 @@ impl Evaluator {
             cache: None,
         });
         let layout = pipeline.get_bind_group_layout(0);
-        Self { pipeline, layout }
+        Self {
+            pipeline,
+            layout,
+            group: [8, 8],
+        }
     }
 
     fn dispatch(
@@ -436,6 +478,153 @@ impl Evaluator {
         );
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &inputs, &[]);
-        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        pass.dispatch_workgroups(
+            size[0].div_ceil(self.group[0]),
+            size[1].div_ceil(self.group[1]),
+            1,
+        );
     }
+}
+
+#[cfg(all(test, xrg_experiment, xrg_live, not(target_arch = "wasm32")))]
+#[test]
+fn occlusion_reuses_two_specializations_and_renders_while_compiling()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::time::{Duration, Instant};
+    use xrg_plans::graph::naga_ir::WindowPass;
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let size = [65, 49];
+    let depth = attachment_view(
+        &device,
+        size,
+        DEPTH_FORMAT,
+        1,
+        wgpu::TextureUsages::TEXTURE_BINDING,
+        "test depth",
+    );
+    let mut raw = Vec::new();
+    for n in [size[0], size[1], 0u32, 0] {
+        raw.extend(n.to_le_bytes());
+    }
+    for n in 0..size[0] * size[1] {
+        append_floats(
+            &mut raw,
+            [
+                (n % 23) as f32 / 23.,
+                if n % 11 == 2 {
+                    0.
+                } else {
+                    1. + (n % 13) as f32 * 0.01
+                },
+            ],
+        );
+    }
+    let make = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: raw.len() as u64,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let frame = OcclusionFrame {
+        depth_dirty: false,
+        occlusion_dirty: false,
+        softening_dirty: true,
+        size,
+        depth,
+        raw: buffer(&device, "test occlusion", &raw, wgpu::BufferUsages::STORAGE),
+        map: make(
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+        ),
+    };
+    let staging = make(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let camera = SceneCamera::reflection_face([0.; 3], 0, u64::MAX).ok_or("missing test camera")?;
+    let render =
+        |ao: &mut AmbientOcclusion, softness: f32| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.clear_buffer(&frame.map, 0, None);
+            ao.evaluate(
+                &device,
+                &mut enc,
+                &frame,
+                camera,
+                OcclusionSettings {
+                    strength: 0.8,
+                    radius: 1.5,
+                    bias: 0.025,
+                    samples: 16,
+                    dither: false,
+                    softness,
+                },
+            );
+            enc.copy_buffer_to_buffer(&frame.map, 0, &staging, 0, frame.map.size());
+            queue.submit([enc.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely())?;
+            rx.recv()??;
+            let data = staging.slice(..).get_mapped_range()?.to_vec();
+            staging.unmap();
+            assert_eq!(&data[0..8], &raw[0..8]);
+            Ok(data)
+        };
+    let mut baseline = AmbientOcclusion::new(&device, &queue);
+    baseline.windows = None;
+    for background in [false, true] {
+        let mut ao = AmbientOcclusion::new(&device, &queue);
+        ao.windows = Some(Windows::fixed(WindowPass::Predicate, background));
+        for amount in [0.25, 0.8, 0.1, 1., 0.25] {
+            let expected = render(&mut baseline, amount)?;
+            let start = Instant::now();
+            let mut calls = 0;
+            loop {
+                let actual = render(&mut ao, amount)?;
+                calls += 1;
+                for (before, after) in expected[16..]
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .zip(actual[16..].as_chunks::<8>().0)
+                {
+                    assert_eq!(&before[4..], &after[4..]);
+                    let delta = f32::from_le_bytes(before[..4].try_into()?)
+                        - f32::from_le_bytes(after[..4].try_into()?);
+                    assert!(delta.abs() <= 1e-6);
+                }
+                let slot = &ao.windows.as_ref().unwrap().slots[usize::from(amount > 1. / 3.)][0];
+                if let Some(result) = slot.get() {
+                    assert!(result.is_some());
+                    break;
+                }
+                assert!(background && start.elapsed() < Duration::from_secs(20));
+            }
+            if !background {
+                assert!(ao.softener.is_none());
+            }
+            println!("host amount={amount} background={background} calls={calls}");
+        }
+        assert!(
+            ao.windows
+                .as_ref()
+                .unwrap()
+                .slots
+                .iter()
+                .all(|s| matches!(s[0].get(), Some(Some(_))))
+        );
+        // Discard the fallback. Any new compilation or failure would recreate it.
+        ao.softener = None;
+        for amount in [0.2, 0.75] {
+            render(&mut ao, amount)?;
+        }
+        assert!(ao.softener.is_none());
+    }
+    Ok(())
 }

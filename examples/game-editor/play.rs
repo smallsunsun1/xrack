@@ -270,6 +270,8 @@ pub fn registry() -> io::Result<Registry> {
     r.require("Brain", "Skill").map_err(io::Error::other)?;
     r.register::<xrack_game::graph::DecisionGraph>("DecisionGraph")
         .map_err(io::Error::other)?;
+    r.register::<xrack_game::graph::MaterialGraph>("MaterialGraph")
+        .map_err(io::Error::other)?;
     r.register::<xrack_game::graph::MotionGraph>("MotionGraph")
         .map_err(io::Error::other)?;
     r.register::<xrack_game::combat::EffectChain>("EffectChain")
@@ -316,10 +318,21 @@ pub(super) fn read<T: Reflect + Default>(map: &WorldMap, id: u32, name: &str) ->
     Some(item)
 }
 pub fn visual(map: &WorldMap, id: u32) -> Option<Visual> {
-    read(map, id, "Visual")
+    let visual: Option<Visual> = read(map, id, "Visual");
+    if let Some(material) = read::<xrack_game::graph::MaterialGraph>(map, id, "MaterialGraph") {
+        let mut visual = visual.unwrap_or_default();
+        if let Ok(tint) = material.tint(visual.tint) {
+            visual.tint = tint;
+        }
+        return Some(visual);
+    }
+    visual
 }
 pub fn patrol(map: &WorldMap, id: u32) -> Option<Patrol> {
     read(map, id, "Patrol")
+}
+pub fn height(map: &WorldMap, id: u32) -> i32 {
+    read::<Motion>(map, id, NAME).unwrap_or_default().height
 }
 pub fn appearance(map: &WorldMap, id: u32) -> Appearance {
     read(map, id, "Appearance").unwrap_or_default()
@@ -340,16 +353,27 @@ pub fn position(map: &WorldMap, p: &Placement) -> [f64; 3] {
     });
     [
         (px - w / 2.) / scale,
-        y + f64::from(read::<Motion>(map, p.id, NAME).unwrap_or_default().height),
+        y + f64::from(height(map, p.id)),
         (pz - h / 2.) / scale,
     ]
 }
-pub fn pick(map: &WorldMap, at: [f64; 2], camera: xrack_game::view::OrbitRig) -> io::Result<u32> {
+pub fn pick(
+    map: &WorldMap,
+    region: super::district::Region,
+    hidden: &std::collections::BTreeSet<u32>,
+    at: [f64; 2],
+    camera: xrack_game::view::OrbitRig,
+) -> io::Result<u32> {
     map.objects
         .iter()
+        .filter(|p| region.contains(p.at) && !hidden.contains(&p.id))
         .filter_map(|p| {
             let [x, y, z] = position(map, p);
-            let k = camera.pixels_per_unit();
+            let depth = camera.depth([x, y, z]);
+            if !(0.01..=1000.).contains(&depth) {
+                return None;
+            }
+            let k = camera.scale_at([x, y, z]);
             let scale = f64::from(appearance(map, p.id).scale) * 0.01;
             let [sx, sy] = camera.project([x, y + 0.4 * scale, z]);
             let dy = if matches!(p.kind.as_str(), "oak" | "wood" | "camp") {
@@ -358,9 +382,9 @@ pub fn pick(map: &WorldMap, at: [f64; 2], camera: xrack_game::view::OrbitRig) ->
                 sy - at[1]
             };
             let d = (sx - at[0]).hypot(dy);
-            (d < (0.92 * k * scale.clamp(0.7, 2.5)).max(9.)).then_some((p.id, d))
+            (d < (0.92 * k * scale.clamp(0.7, 2.5)).max(9.)).then_some((p.id, d, depth))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
         .map(|r| r.0)
         .ok_or_else(|| invalid("请点选模型中心"))
 }
@@ -498,7 +522,7 @@ impl Plugin for Movement {
                 Optional<Vitals>,
             )>(|_, (mut pose, route, mut cursor, life), _| {
                 if !life.is_some_and(|v| !v.alive()) {
-                    cursor.advance(&mut pose, &route);
+                    cursor.advance(&mut pose, route);
                 }
             }),
         );
@@ -597,17 +621,16 @@ fn configure_actor(
             "行为树需要根级对象，不能同时挂载巡逻、行为或其他运动控制器",
         ));
     }
-    if world.has::<Behavior>(e) {
-        if parent.is_some()
+    if world.has::<Behavior>(e)
+        && (parent.is_some()
             || world.has::<Patrol>(e)
             || world
                 .get::<Motion>(e)
-                .is_some_and(|m| m.gravity || m.speed != 0)
-        {
-            return Err(invalid(
-                "行为需要根级对象，关闭重力和巡逻并将水平速度设为 0",
-            ));
-        }
+                .is_some_and(|m| m.gravity || m.speed != 0))
+    {
+        return Err(invalid(
+            "行为需要根级对象，关闭重力和巡逻并将水平速度设为 0",
+        ));
     }
     let m = world.get::<Motion>(e).copied().unwrap_or_default();
     if !restoring && world.get::<Patrol>(e).is_some_and(|r| !r.points.is_empty()) {
@@ -738,6 +761,11 @@ impl Session {
             if let Some(g) = world.get::<xrack_game::graph::DecisionGraph>(e) {
                 g.graph
                     .validate(xrack_game::graph::Domain::Behavior)
+                    .map_err(invalid)?;
+            }
+            if let Some(g) = world.get::<xrack_game::graph::MaterialGraph>(e) {
+                g.graph
+                    .validate(xrack_game::graph::Domain::Material)
                     .map_err(invalid)?;
             }
             if let Some(g) = world.get::<xrack_game::graph::MotionGraph>(e) {
@@ -988,7 +1016,8 @@ impl Session {
         [px, py]: [f64; 2],
     ) -> io::Result<()> {
         let target = if let Some(rig) = view {
-            rig.plane([px, py], 0.)
+            rig.intersect_plane([px, py], 0.)
+                .ok_or_else(|| invalid("请点击地面"))?
         } else {
             [(px - 360.) / 20., (py - 240.) / 20.]
         };

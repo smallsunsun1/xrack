@@ -8,20 +8,45 @@ use xrack_assets::AssetDatabase;
 use xrack_runtime::MeshAsset3D;
 
 pub fn import(files: &[PathBuf]) -> io::Result<(AssetDatabase, BTreeMap<String, MeshAsset3D>)> {
+    decode(files, &AssetDatabase::default(), |_| Ok(()))
+}
+pub(super) fn decode(
+    files: &[PathBuf],
+    existing: &AssetDatabase,
+    mut progress: impl FnMut(usize) -> io::Result<()>,
+) -> io::Result<(AssetDatabase, BTreeMap<String, MeshAsset3D>)> {
     let mut db = AssetDatabase::default();
     let mut models = BTreeMap::new();
-    for path in files {
+    let mut seen: std::collections::BTreeSet<_> =
+        existing.iter().map(|(_, s)| s.file.clone()).collect();
+    for (done, path) in files.iter().enumerate() {
+        progress(done)?;
+        let canonical = path.canonicalize()?;
+        if !seen.insert(canonical.clone()) {
+            return Err(invalid("该模型已导入"));
+        }
         let key = path
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| invalid("无效资源名"))?;
-        if key.len() > 96 || models.contains_key(key) {
-            return Err(invalid("模型文件名过长或重复"));
+        // A persisted manifest key survives moves, reimports and packaging.
+        let key = (1..=65536)
+            .map(|i| {
+                if i == 1 {
+                    key.to_owned()
+                } else {
+                    format!("{i}-{key}")
+                }
+            })
+            .find(|k| !models.contains_key(k) && existing.source(k).is_none())
+            .ok_or_else(|| invalid("没有可用的资源键"))?;
+        if key.len() > 96 {
+            return Err(invalid("模型文件名过长"));
         }
         let loaded = xrack_scene_import::load_mesh_file(path, Default::default())
-            .map_err(io::Error::other)?;
-        db.register(key, path.canonicalize()?, loaded.inputs)?;
-        models.insert(key.into(), loaded.asset);
+            .map_err(|e| io::Error::other(format!("{} · {e}", path.display())))?;
+        db.register(&key, canonical, loaded.inputs)?;
+        models.insert(key, loaded.asset);
     }
     Ok((db, models))
 }
@@ -52,7 +77,7 @@ pub(super) fn read_assets(
     {
         return Err(invalid("无效资源清单"));
     }
-    let db = AssetDatabase::from_manifest(&fs::read(manifest)?)?.resolve(&dir)?;
+    let db = AssetDatabase::from_manifest(&fs::read(manifest)?)?.resolve(dir)?;
     let assets = models(&db)?;
     Ok((db, assets))
 }

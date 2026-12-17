@@ -117,6 +117,20 @@ pub(super) struct MaterialGroup {
 }
 
 impl MaterialGroup {
+    pub fn reuse(
+        &self,
+        previous: &mut Option<wgpu::BindGroup>,
+        pass: &crate::viewport_gpu_timing::RecordedRenderPass<'_>,
+    ) -> bool {
+        if previous.as_ref() == Some(&self.group) {
+            if let Some(textures) = &self.textures {
+                pass.observe_material_textures(textures);
+            }
+            return true;
+        }
+        *previous = Some(self.group.clone());
+        false
+    }
     pub fn bind(&self, pass: &mut crate::viewport_gpu_timing::RecordedRenderPass<'_>) {
         if let Some(textures) = &self.textures {
             pass.observe_material_textures(textures);

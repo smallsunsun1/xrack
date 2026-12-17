@@ -1494,7 +1494,40 @@ impl RetainedLayers {
         }
     }
 
-    fn resident_bytes(&self) -> u64 {
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub(crate) fn trim_idle(&mut self, canvas: &mut Canvas<WGPURenderer>, limit: u64) -> u64 {
+        let mut bytes = self.resident_bytes();
+        // Only historical, reconstructible images may be reclaimed here.
+        // Never invalidate an atlas or an image used by an active draw.
+        while bytes > limit {
+            let victim = self
+                .hinted_history
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, layer))| layer.last_frame != self.frame_number)
+                .max_by_key(|(_, (_, layer))| self.frame_number.wrapping_sub(layer.last_frame))
+                .map(|(i, _)| i);
+            let Some(i) = victim else { break };
+            let (_, layer) = self.hinted_history.remove(i);
+            layer.release_image(canvas);
+            drop(layer);
+            bytes = self.resident_bytes();
+        }
+        if bytes > limit {
+            let frame = self.frame_number;
+            self.alternate_opacity.retain(|_, layer| {
+                if layer.last_frame == frame {
+                    return true;
+                }
+                layer.release_image(canvas);
+                false
+            });
+            bytes = self.resident_bytes();
+        }
+        bytes
+    }
+
+    pub(crate) fn resident_bytes(&self) -> u64 {
         let atlas = self.opacity_atlas.as_ref().map_or(0, |atlas| {
             u64::from(atlas.texture.width()) * u64::from(atlas.texture.height()) * 4
         });

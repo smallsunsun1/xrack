@@ -1,4 +1,4 @@
-//! Sample a contiguous range of one or two real passes. Reuse viewport
+//! Sample a contiguous range of up to eight real passes. Reuse viewport
 //! timestamps when present. Standalone probes never wait or submit work.
 use super::{ACTIVE, Passes};
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
@@ -9,6 +9,27 @@ pub(super) struct Span {
     start: usize,
     count: usize,
     reply: Reply,
+}
+
+/// Use the same query pairs for pass sums and an independent start-to-end
+/// measurement. Only the test rig records one effect graph per viewport.
+#[cfg(all(test, xrg_live, not(target_arch = "wasm32")))]
+pub(crate) fn recording_interval() -> Option<mpsc::Receiver<Option<u64>>> {
+    ACTIVE.with(|active| {
+        let active = active.borrow();
+        let mut passes = active.as_ref()?.timing.as_ref()?.passes.borrow_mut();
+        let count = passes.entries.len();
+        if count == 0 || passes.truncated || passes.viewports.len() != 1 {
+            return None;
+        }
+        let (reply, rx) = mpsc::sync_channel(1);
+        passes.spans.push(Span {
+            start: 0,
+            count,
+            reply,
+        });
+        Some(rx)
+    })
 }
 
 fn interval(bytes: &[u8], period: f32) -> Option<u64> {
@@ -50,7 +71,7 @@ impl Buffers {
         let buffer = |usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("XRS adaptive timing"),
-                size: 32,
+                size: 128,
                 usage,
                 mapped_at_creation: false,
             })
@@ -59,7 +80,7 @@ impl Buffers {
             query: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("XRS adaptive timing"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 4,
+                count: 16,
             }),
             resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
             read: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
@@ -156,7 +177,7 @@ impl Meter {
         ticket: u64,
         count: usize,
     ) -> Option<Probe> {
-        if !(1..=2).contains(&count) || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+        if !(1..=8).contains(&count) || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
         {
             return None;
         }

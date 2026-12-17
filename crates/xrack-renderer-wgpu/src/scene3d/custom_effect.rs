@@ -20,6 +20,9 @@ use xrack_runtime::{
 
 use crate::GpuPaintContext;
 
+#[cfg(all(xrg_experiment, xrg_live))]
+mod graph;
+
 use super::{
     Attachment, DEPTH_FORMAT, HDR_FORMAT, append_floats, attachment_view, buffer,
     color_capture::{CaptureProjection, CaptureViews, SharedProjectionBuffers, capture_view},
@@ -43,6 +46,19 @@ struct EffectSettings<'a> {
 }
 
 impl<'a> EffectSettings<'a> {
+    fn from_pass(pass: &'a xrack_runtime::scene_effect::Pass) -> Self {
+        EffectSettings {
+            source: &pass.source,
+            strength: pass.strength,
+            depth: pass.depth,
+            surface: needs_surface(&pass.source),
+            scale: pass.scale,
+            parameters: pass.parameters,
+            uniforms: pass.uniforms.as_ref(),
+            format: pass.format,
+        }
+    }
+
     fn from_node(node: &'a Node) -> Option<Self> {
         let source = node.text("scene-effect")?;
         let strength = node
@@ -110,16 +126,7 @@ impl<'a> EffectList<'a> {
             self.chain
                 .into_iter()
                 .flat_map(|chain| chain.passes().iter())
-                .map(|pass| EffectSettings {
-                    source: &pass.source,
-                    strength: pass.strength,
-                    depth: pass.depth,
-                    surface: needs_surface(&pass.source),
-                    scale: pass.scale,
-                    parameters: pass.parameters,
-                    uniforms: pass.uniforms.as_ref(),
-                    format: pass.format,
-                }),
+                .map(EffectSettings::from_pass),
         )
     }
 }
@@ -244,6 +251,8 @@ pub(super) struct Effects {
     pub formats: OutputFormats,
     pipelines: VecDeque<Pipeline>,
     outputs: VecDeque<Attachment>,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    graph: graph::Planner,
     samplers: HashMap<BufferSampling, wgpu::Sampler>,
     pub history: History,
     pub clocks: EffectClocks,
@@ -278,6 +287,8 @@ struct Program {
 }
 
 struct PassInputs<'a> {
+    #[cfg(all(xrg_experiment, xrg_live))]
+    joined: Option<(&'a graph::Joined, &'a Chain)>,
     input: &'a wgpu::TextureView,
     original: &'a wgpu::TextureView,
     previous: &'a wgpu::TextureView,
@@ -383,16 +394,76 @@ impl Effects {
         let pipeline_capacity = chain.chain.map_or(MAX_PIPELINES, |chain| {
             MAX_PIPELINES.max(chain.passes().len())
         });
-        let mut passes = chain.passes().enumerate().peekable();
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let planned = self.plan_effects(
+            ctx,
+            queue,
+            chain,
+            original,
+            (leases, final_target),
+            pipeline_capacity,
+            &mut stats,
+        );
+        let declared = chain.passes().enumerate();
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let declared = planned
+            .iter()
+            .zip(chain.chain)
+            .flat_map(|(plan, effects)| {
+                plan.schedule.order.iter().map(move |id| {
+                    let index = id.index();
+                    (index, EffectSettings::from_pass(&effects.passes()[index]))
+                })
+            })
+            .chain(declared.take(if planned.is_some() { 0 } else { usize::MAX }));
+        let mut passes = declared.peekable();
         while let Some((index, settings)) = passes.next() {
+            // The tail owns the destination, the head owns the incoming image.
+            let input_index = index;
+            #[cfg(all(xrg_experiment, xrg_live))]
+            let joined = planned
+                .as_ref()
+                .and_then(|p| p.programs.get(&index))
+                .zip(chain.chain);
+            #[cfg(all(xrg_experiment, xrg_live))]
+            let (input_index, settings) =
+                joined.map_or((input_index, settings), |(program, chain)| {
+                    let first = program.stages[0];
+                    (first, EffectSettings::from_pass(&chain.passes()[first]))
+                });
             let previous = last.as_ref().map_or(original, |pass| &pass.view);
-            let route = chain.chain.and_then(|chain| chain.route(index));
+            #[cfg(all(xrg_experiment, xrg_live))]
+            let previous = planned
+                .as_ref()
+                .and_then(|p| p.image(input_index.checked_sub(1)?))
+                .map_or(if input_index == 0 { original } else { previous }, |a| {
+                    &a.view
+                });
+            let route = chain.chain.and_then(|chain| chain.route(input_index));
             let lookup = |producer| retained.get(&producer).map(|(_, target)| &target.view);
+            #[cfg(all(xrg_experiment, xrg_live))]
+            let lookup = |producer| {
+                planned
+                    .as_ref()
+                    .and_then(|p| p.image(producer))
+                    .map(|a| &a.view)
+                    .or_else(|| lookup(producer))
+            };
             let input = match route.map(|route| route.input) {
                 None | Some(Input::Previous) => previous,
                 Some(Input::Original) => original,
                 Some(Input::Named(producer)) => lookup(producer).unwrap_or(original),
             };
+            #[cfg(all(xrg_experiment, xrg_live))]
+            if let Some((program, chain)) = joined
+                && let Some(dest) = planned.as_ref().and_then(|p| p.image(index))
+                && program.dispatch(ctx, chain, input, dest)
+            {
+                stats.passes += 1;
+                stats.pixels += dest.size.into_iter().map(u64::from).product::<u64>();
+                last = Some(dest.clone());
+                continue;
+            }
             let mut buffers: [BufferTexture<'_>; MAX_BUFFERS] =
                 std::array::from_fn(|_| BufferTexture {
                     view: None,
@@ -521,7 +592,11 @@ impl Effects {
                     view: target.view.clone(),
                 })
             });
+            #[cfg(all(xrg_experiment, xrg_live))]
+            let destination = destination.or_else(|| planned.as_ref()?.image(index).cloned());
             let inputs = PassInputs {
+                #[cfg(all(xrg_experiment, xrg_live))]
+                joined,
                 original,
                 input,
                 previous,
@@ -549,6 +624,8 @@ impl Effects {
                 if save_history && let Some(history) = &mut history {
                     history.written(index, &rendered);
                 }
+                #[cfg(all(xrg_experiment, xrg_live))]
+                let route = route.filter(|_| planned.is_none());
                 if let Some(route) = route.filter(|route| route.last_read > index) {
                     retained.insert(
                         index,
@@ -570,7 +647,25 @@ impl Effects {
         if let Some((owner, sample)) = clock.filter(|_| advanced_clock) {
             self.clocks.record(owner, sample);
         }
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if let Some(mut plan) = planned {
+            if let Some(probe) = plan.probe.take() {
+                probe.finish(ctx.encoder);
+            }
+            // An externally supplied capture target is not a pool member.
+            if let Some(output) = plan.image(plan.schedule.bindings.len() - 1) {
+                last = Some(output.clone());
+            }
+            target_capacity = target_capacity
+                .max(plan.textures.len())
+                .max(self.graph.calibration_slots());
+            for texture in plan.textures {
+                self.outputs.push_front(texture);
+            }
+        }
         self.outputs.truncate(target_capacity);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        self.trim_graph_pool();
         (last, stats)
     }
 
@@ -610,45 +705,23 @@ impl Effects {
             kinds.cubemaps |= u8::from(input.cube) << index;
             kinds.volumes |= u8::from(input.volume) << index;
         }
-        let cached = self
-            .pipelines
-            .iter()
-            .position(|entry| {
-                entry.source.as_ref() == settings.source
-                    && entry.depth == kind
-                    && entry.reverse_depth == reverse_depth
-                    && entry.buffers == count
-                    && entry.nearest_buffers == nearest_buffers
-                    && entry.kinds == kinds
-                    && entry.format == format
-            })
-            .and_then(|index| self.pipelines.remove(index));
-        stats.pipelines += u64::from(cached.is_none());
-        let entry = cached.unwrap_or_else(|| Pipeline {
-            source: settings.source.into(),
-            depth: kind,
-            reverse_depth,
-            buffers: count,
-            nearest_buffers,
-            kinds,
-            format,
-            program: Program::new(
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let fused = inputs.joined.and_then(|(joined, _)| joined.fragment());
+        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        let fused: Option<&Program> = None;
+        let program = match fused {
+            Some(program) => program,
+            None => effect_program(
+                &mut self.pipelines,
                 ctx.device,
                 settings.source,
                 (kind, reverse_depth),
-                count,
-                (nearest_buffers, kinds),
+                (count, nearest_buffers, kinds),
                 format,
-            )
-            .map_err(|error| tracing::warn!(%error, "XRack disabled an invalid scene effect"))
-            .ok(),
-        });
-        self.pipelines.truncate(pipeline_capacity - 1);
-        self.pipelines.push_front(entry);
-        let program = self
-            .pipelines
-            .front()
-            .and_then(|entry| entry.program.as_ref())?;
+                pipeline_capacity,
+                stats,
+            )?,
+        };
         for sampling in std::iter::once(BufferSampling::DEFAULT)
             .chain(inputs.buffers.iter().map(|buffer| buffer.sampling))
         {
@@ -735,6 +808,10 @@ impl Effects {
         bytes.extend_from_slice(&anisotropy.to_ne_bytes());
         bytes.extend_from_slice(&inputs.clock.frame.to_ne_bytes());
         append_floats(&mut bytes, [inputs.clock.delta.as_secs_f32()]);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if let Some((joined, chain)) = inputs.joined {
+            joined.append_uniforms(&mut bytes, chain);
+        }
         let uniform = buffer(
             ctx.device,
             "XRack scene effect frame",
@@ -882,6 +959,54 @@ impl Effects {
     }
 }
 
+// Preflight uses the same device validation and LRU as normal execution.
+fn effect_program<'p>(
+    pipelines: &'p mut VecDeque<Pipeline>,
+    device: &wgpu::Device,
+    source: &str,
+    (kind, reverse_depth): (DepthInput, bool),
+    (count, nearest_buffers, kinds): (usize, u8, ShaderTextureKinds),
+    format: wgpu::TextureFormat,
+    pipeline_capacity: usize,
+    stats: &mut EffectStats,
+) -> Option<&'p Program> {
+    let cached = pipelines
+        .iter()
+        .position(|entry| {
+            entry.source.as_ref() == source
+                && entry.depth == kind
+                && entry.reverse_depth == reverse_depth
+                && entry.buffers == count
+                && entry.nearest_buffers == nearest_buffers
+                && entry.kinds == kinds
+                && entry.format == format
+        })
+        .and_then(|index| pipelines.remove(index));
+    stats.pipelines += u64::from(cached.is_none());
+    let entry = cached.unwrap_or_else(|| Pipeline {
+        source: source.into(),
+        depth: kind,
+        reverse_depth,
+        buffers: count,
+        nearest_buffers,
+        kinds,
+        format,
+        program: Program::new(
+            device,
+            source,
+            (kind, reverse_depth),
+            count,
+            (nearest_buffers, kinds),
+            format,
+        )
+        .map_err(|error| tracing::warn!(%error, "XRack disabled an invalid scene effect"))
+        .ok(),
+    });
+    pipelines.truncate(pipeline_capacity - 1);
+    pipelines.push_front(entry);
+    pipelines.front().and_then(|entry| entry.program.as_ref())
+}
+
 fn effect_camera_buffer(device: &wgpu::Device, camera: Option<SceneCamera>) -> wgpu::Buffer {
     let matrices = camera.and_then(|camera| camera.effect_matrix_rows());
     let identity = [
@@ -921,6 +1046,27 @@ impl Program {
         buffers: usize,
         (nearest_buffers, kinds): (u8, ShaderTextureKinds),
         format: wgpu::TextureFormat,
+    ) -> Result<Self, String> {
+        let wgsl = shader(source, depth, buffers, nearest_buffers, kinds);
+        Self::from_shader(
+            device,
+            source,
+            (depth, reverse_depth),
+            buffers,
+            (nearest_buffers, kinds),
+            format,
+            wgpu::ShaderSource::Wgsl(Cow::Owned(wgsl)),
+        )
+    }
+
+    fn from_shader(
+        device: &wgpu::Device,
+        source: &str,
+        (depth, reverse_depth): (DepthInput, bool),
+        buffers: usize,
+        (nearest_buffers, kinds): (u8, ShaderTextureKinds),
+        format: wgpu::TextureFormat,
+        shader_source: wgpu::ShaderSource<'_>,
     ) -> Result<Self, String> {
         let uniforms = effect_uniform_fields(source);
         let custom_vertex = has_effect_vertex(source);
@@ -1049,13 +1195,7 @@ impl Program {
         });
         let wgsl = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label,
-            source: wgpu::ShaderSource::Wgsl(Cow::Owned(shader(
-                source,
-                depth,
-                buffers,
-                nearest_buffers,
-                kinds,
-            ))),
+            source: shader_source,
         });
         let vertex_constants = [("XR_EFFECT_REVERSE_DEPTH", f64::from(reverse_depth))];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

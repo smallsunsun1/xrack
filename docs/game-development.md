@@ -14,7 +14,9 @@ For large authored worlds, see [streaming and simulation](open-world.md) for sta
 
 ## Open the standalone game editor
 
-Run the [map editor](../examples/game-editor/README.md) to edit a Tiled point layout without loading a particular game. It supports nested parent links, linked subtree prefabs, local model imports, 3D selection and dragging, checked motion fields, an isolated play session and desktop export.
+Use the [standalone game editor](../examples/game-editor/README.md#workspace-and-recovery) to edit Tiled maps, scene hierarchies, prefabs and graphs. It supports local model imports, 3D selection and dragging, checked motion fields, isolated play sessions and desktop export.
+
+To preview a UI, open its `.xr` file in VS Code and run [XRack: Open Live Preview](editor.md#live-preview).
 
 The [reflection example](ecs.md#nested-values-lists-and-component-versions) shows how to register nested values, migrate a component, edit a waypoint and validate a snapshot. The [editor](../examples/game-editor/README.md#author-a-patrol) uses these APIs for model references and waypoint editing. A list with changed length preserves the entire local list when that instance has diverged from the template. Otherwise matching fields inherit changes independently.
 

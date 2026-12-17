@@ -1,0 +1,187 @@
+//! Camera blocking runs on its own 30 Hz clock. It never advances gameplay
+//! or writes the scene. Only key edits are persisted to workspace settings.
+use super::{CameraPose, Editor, Studio, invalid};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, io};
+use xrack_game::view::CameraCurve;
+
+const END: u16 = 300;
+const MAX_KEYS: usize = 64;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) struct Key {
+    pose: CameraPose,
+    curve: CameraCurve,
+}
+pub(super) type Track = BTreeMap<u16, Key>;
+
+fn sample(track: &Track, frame: u16) -> Option<CameraPose> {
+    let (&start, key) = track
+        .range(..=frame)
+        .next_back()
+        .or_else(|| track.first_key_value())?;
+    let Some((&end, target)) = track.range(frame..).next() else {
+        return Some(key.pose);
+    };
+    if start == end {
+        return Some(key.pose);
+    }
+    key.pose.sample(
+        target.pose,
+        f64::from(frame - start) / f64::from(end - start),
+        key.curve,
+    )
+}
+
+impl Editor {
+    fn record_key(&mut self, action: &str, frame: u16) -> io::Result<()> {
+        let mut prefs = self.prefs.clone();
+        let track = prefs.tracks.entry(self.scene_key().to_owned()).or_default();
+        match action {
+            "record" => {
+                if track.len() >= MAX_KEYS && !track.contains_key(&frame) {
+                    return Err(invalid("每个场景最多保存 64 个镜头关键帧"));
+                }
+                let curve = track.get(&frame).map_or(CameraCurve::Smooth, |k| k.curve);
+                track.insert(
+                    frame,
+                    Key {
+                        pose: self.camera.pose(),
+                        curve,
+                    },
+                );
+            }
+            "delete" => {
+                track
+                    .remove(&frame)
+                    .ok_or_else(|| invalid("此处没有关键帧"))?;
+                if track.is_empty() {
+                    prefs.tracks.remove(self.scene_key());
+                }
+            }
+            "curve" => {
+                let key = track
+                    .get_mut(&frame)
+                    .ok_or_else(|| invalid("请先定位到一个关键帧"))?;
+                key.curve = match key.curve {
+                    CameraCurve::Smooth => CameraCurve::Linear,
+                    CameraCurve::Linear => CameraCurve::Cut,
+                    CameraCurve::Cut => CameraCurve::Smooth,
+                };
+            }
+            _ => return Err(invalid("不支持的镜头编辑操作")),
+        }
+        self.persist(prefs)
+    }
+
+    pub(crate) fn camera_track(
+        &mut self,
+        ui: &mut Studio,
+        verb: &str,
+        frame: f64,
+    ) -> io::Result<&'static str> {
+        if self.session.is_some()
+            || self.peer.is_some()
+            || !self.preview
+            || ui.get_player()
+            || !frame.is_finite()
+        {
+            return Err(invalid("请先返回本地 3D 编辑视图"));
+        }
+        let mut frame = frame.round().clamp(0., f64::from(END)) as u16;
+        let running = ui.get_track_running();
+        if verb != "step" {
+            ui.set_track_running(false)
+        }
+        if verb == "open" {
+            self.deck.track_origin.get_or_insert(self.camera);
+            ui.set_sequencing(true);
+            frame = 0;
+        } else if !ui.get_sequencing() {
+            return Err(invalid("请先打开镜头轨道"));
+        }
+        self.camera_drag = None;
+        self.drag = None;
+        if matches!(verb, "restore" | "close") {
+            if let Some(original) = self.deck.track_origin.take()
+                && verb == "restore"
+            {
+                self.camera = original;
+            }
+            ui.set_sequencing(false);
+            return Ok("已退出镜头预览");
+        }
+        let editing = matches!(verb, "record" | "delete" | "curve");
+        if editing {
+            self.record_key(verb, frame)?;
+        }
+        let empty = Track::default();
+        let keys = self.prefs.tracks.get(self.scene_key()).unwrap_or(&empty);
+        let (&first, &last) = (
+            keys.keys().next().unwrap_or(&0),
+            keys.keys().next_back().unwrap_or(&0),
+        );
+        if last > END || keys.len() > MAX_KEYS {
+            return Err(invalid("本地镜头轨道无效"));
+        }
+        if editing || verb == "open" {
+            ui.set_track_keys(keys.keys().map(|&key| i64::from(key)).collect());
+        }
+        let mut seek = false;
+        match verb {
+            "open" | "record" | "delete" | "curve" => {}
+            "seek" => seek = true,
+            "next" | "previous" => {
+                let to = if verb == "next" {
+                    keys.range(frame + 1..).next()
+                } else {
+                    keys.range(..frame).next_back()
+                };
+                frame = to.map_or(frame, |(&n, _)| n);
+                seek = true;
+            }
+            "play" if running => return Ok("镜头预览已暂停"),
+            "play" => {
+                if keys.len() < 2 {
+                    return Err(invalid("请至少添加两个关键帧"));
+                }
+                if frame >= last || frame < first {
+                    frame = first
+                }
+                ui.set_track_running(true);
+                seek = true;
+            }
+            "step" if running => {
+                frame = frame.min(last);
+                if frame == last {
+                    ui.set_track_running(false);
+                }
+                seek = true;
+            }
+            "step" => return Ok("镜头预览已暂停"),
+            _ => return Err(invalid("无效的镜头操作")),
+        }
+        if seek && !keys.is_empty() {
+            let pose = sample(keys, frame).ok_or_else(|| invalid("镜头关键帧无效"))?;
+            if !self.camera.restore(pose) {
+                return Err(invalid("无法恢复镜头位置"));
+            }
+        }
+        ui.set_track_frame(i64::from(frame));
+        let key = keys.get(&frame);
+        ui.set_on_key(key.is_some());
+        ui.set_curve_name(
+            key.map_or("插值", |key| match key.curve {
+                CameraCurve::Smooth => "平滑",
+                CameraCurve::Linear => "线性",
+                CameraCurve::Cut => "切镜",
+            })
+            .into(),
+        );
+        Ok(if ui.get_track_running() {
+            "镜头预览 · 30 帧/秒"
+        } else {
+            "拖动时间轴定位，调整视角后添加关键帧 · 仅本地预览"
+        })
+    }
+}

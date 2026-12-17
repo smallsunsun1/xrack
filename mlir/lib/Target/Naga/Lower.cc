@@ -214,6 +214,7 @@ extern "C" XrsResult xrackXrgLower(const void *module, XrsPipeline kind,
       return fail("invalid XRS function signature or operation");
     xrs::buildFunctionPipeline(pipeline);
     break;
+  case XRS_EFFECT_WINDOWS:
   case XRS_TILE:
     xrs::buildTilePipeline(pipeline);
     break;
@@ -261,6 +262,36 @@ extern "C" XrsResult xrackXrgLower(const void *module, XrsPipeline kind,
       if (!xrs::encodeShader(*entry.getBody(), code))
         return fail("invalid probe operation");
     }
+  } else if (kind == XRS_EFFECT_WINDOWS) {
+    auto array = [&](StringRef key) {
+      return root->getAttrOfType<DenseI32ArrayAttr>(key);
+    };
+    auto group = array("xrs.workgroup"), windows = array("xrs.window"),
+         pads = array("xrs.padding");
+    auto bytes = root->getAttrOfType<IntegerAttr>("xrs.shared_bytes");
+    if (!group || group.size() != 2 || !windows || !pads || !bytes ||
+        windows.size() != pads.size())
+      return fail("missing effect window plan");
+    llvm::copy(group.asArrayRef(), out->group);
+    out->shared_bytes = bytes.getInt();
+    uint32_t k = 0;
+    for (auto stage : root.getOps<xrs::EffectWindowOp>()) {
+      auto w = windows.asArrayRef(), p = pads.asArrayRef();
+      if (k > w.size())
+        return fail("invalid effect window count");
+      bool last = k == w.size();
+      code.push_back({XRS_REGION, stage.getFirst(), stage.getCount(),
+                      uint32_t(stage.getTaps().size())});
+      if (!last) {
+        if (k + 1 >= w.size())
+          return fail("truncated effect window");
+        code.push_back({XRS_PADDING, uint32_t(w[k]), uint32_t(w[k + 1]),
+                        uint32_t(p[k]) | (uint32_t(p[k + 1]) << 16)});
+      }
+      k += 2;
+    }
+    if (k != windows.size() + 2)
+      return fail("incorrect effect window count");
   } else if (kind == XRS_TILE) {
     auto copy = [&](StringRef name, uint32_t *dest) {
       auto values = root->getAttrOfType<DenseI32ArrayAttr>(name).asArrayRef();

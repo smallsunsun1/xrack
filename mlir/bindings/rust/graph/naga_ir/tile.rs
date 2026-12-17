@@ -78,38 +78,7 @@ fn precision(m: &mut Module, float3: Ty, setting: Handle<naga::Override>, sample
     );
     let v = b.arg(float3, None);
     b.when(b.expr(E::Override(setting)), || {
-        let f = |x| b.splat(Tri, b.f(x));
-        let finite = b.math(Math::Clamp, v, Some(f(-65504.)), Some(f(65504.)));
-        let bias = b.splat(Tri, b.u(if sample { 4096 } else { 0 }));
-        let bits = b.add(b.bits(finite, Uint), bias);
-        let normal = b.bits(
-            b.binary(Op::And, bits, b.splat(Tri, b.u(0xffffe000))),
-            Float,
-        );
-        let scaled = b.mul(finite, b.f(16777216.));
-        let adjusted = if sample {
-            b.add(
-                scaled,
-                b.mul(b.math(Math::Sign, finite, None, None), b.f(0.5)),
-            )
-        } else {
-            scaled
-        };
-        let tiny = b.binary(
-            Op::Divide,
-            b.math(Math::Trunc, adjusted, None, None),
-            f(16777216.),
-        );
-        let small = b.binary(
-            Op::Less,
-            b.math(Math::Abs, finite, None, None),
-            f(0.00006103515625),
-        );
-        b.ret(b.expr(E::Select {
-            condition: small,
-            accept: tiny,
-            reject: normal,
-        }));
+        b.ret(metal_half(&b, v, Tri, sample));
     });
     b.ret(if sample {
         v
@@ -119,6 +88,40 @@ fn precision(m: &mut Module, float3: Ty, setting: Handle<naga::Override>, sample
     m.functions.append(b.finish(), SPAN)
 }
 
+pub(super) fn metal_half(b: &Builder, v: Val, size: naga::VectorSize, sample: bool) -> Val {
+    let f = |x| b.splat(size, b.f(x));
+    let finite = b.math(Math::Clamp, v, Some(f(-65504.)), Some(f(65504.)));
+    let bias = b.splat(size, b.u(if sample { 4096 } else { 0 }));
+    let bits = b.add(b.bits(finite, Uint), bias);
+    let normal = b.bits(
+        b.binary(Op::And, bits, b.splat(size, b.u(0xffffe000))),
+        Float,
+    );
+    let scaled = b.mul(finite, b.f(16777216.));
+    let adjusted = if sample {
+        b.add(
+            scaled,
+            b.mul(b.math(Math::Sign, finite, None, None), b.f(0.5)),
+        )
+    } else {
+        scaled
+    };
+    let tiny = b.binary(
+        Op::Divide,
+        b.math(Math::Trunc, adjusted, None, None),
+        f(16777216.),
+    );
+    let small = b.binary(
+        Op::Less,
+        b.math(Math::Abs, finite, None, None),
+        f(0.00006103515625),
+    );
+    b.expr(E::Select {
+        condition: small,
+        accept: tiny,
+        reject: normal,
+    })
+}
 impl Layout {
     fn new(m: &mut Module, c: &Code) -> Result<Self, String> {
         let helper = |name: &str| {

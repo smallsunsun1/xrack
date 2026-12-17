@@ -39,6 +39,149 @@ use xrack_runtime::SceneScope;
 
 const CELL_SIZE: f64 = 5.;
 
+/// Typed hosts patch the stable ECS projection. The live ABI exposes
+/// value snapshots, so avoid publishing identical snapshots there.
+#[derive(Default)]
+struct PublishedFigures {
+    motion: Motion,
+    #[cfg(not(feature = "live-ui"))]
+    projection: xrack_game::presentation::SceneRows<Figure>,
+}
+impl PublishedFigures {
+    fn publish(
+        &mut self,
+        ui: &mut Ironwood,
+        ids: Vec<xrack_ecs::Entity>,
+        rows: Vec<Figure>,
+        tick: u32,
+    ) {
+        if ui.get_smooth_motion() {
+            self.motion.advance(ids, rows, tick);
+            self.sample(ui, 0.);
+        } else {
+            self.motion = Motion::default();
+            self.write(ui, ids, rows);
+        }
+    }
+
+    fn sample(&mut self, ui: &mut Ironwood, alpha: f64) {
+        let Some(tick) = self.motion.tick else { return };
+        let rows = self.motion.sample(alpha);
+        ui.set_flight(
+            rows.iter()
+                .filter(|f| f.kind == Kind::Kite as i64)
+                .cloned()
+                .collect(),
+        );
+        ui.set_world_time((f64::from(tick.saturating_sub(1)) + alpha) / 20.);
+        self.write(ui, self.motion.ids.clone(), rows);
+    }
+
+    fn write(&mut self, ui: &mut Ironwood, ids: Vec<xrack_ecs::Entity>, rows: Vec<Figure>) {
+        #[cfg(not(feature = "live-ui"))]
+        {
+            if let Err(message) = self.projection.update(ids, rows) {
+                ui.set_hint(message);
+                return;
+            }
+            let model = self.projection.model();
+            if ui.model_figures() != model {
+                ui.bind_model_figures(model);
+            }
+        }
+        #[cfg(feature = "live-ui")]
+        {
+            let _ = ids;
+            if ui.get_figures() != rows {
+                ui.set_figures(rows);
+            }
+        }
+    }
+}
+// Keep interpolation local to the display model. New entities, switches
+// of prefab, teleports and nonconsecutive ticks always snap to the new pose.
+#[derive(Default)]
+struct Motion {
+    tick: Option<u32>,
+    ids: Vec<xrack_ecs::Entity>,
+    start: Vec<Pose>,
+    target: Vec<Figure>,
+}
+#[derive(Copy, Clone)]
+struct Pose {
+    x: f64,
+    z: f64,
+    altitude: f64,
+    yaw: f64,
+    phase: f64,
+}
+impl From<&Figure> for Pose {
+    fn from(row: &Figure) -> Self {
+        Self {
+            x: row.x,
+            z: row.z,
+            altitude: row.altitude,
+            yaw: row.yaw,
+            phase: row.phase,
+        }
+    }
+}
+impl Motion {
+    fn advance(&mut self, ids: Vec<xrack_ecs::Entity>, rows: Vec<Figure>, tick: u32) {
+        let old: std::collections::HashMap<_, _> = self
+            .ids
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, k)| (k, i))
+            .collect();
+        let next = self.tick.is_some_and(|t| t.checked_add(1) == Some(tick));
+        let same = self.tick == Some(tick);
+        let mut start = Vec::with_capacity(rows.len());
+        for (id, row) in ids.iter().zip(&rows) {
+            let mut a = Pose::from(row);
+            if (next || same)
+                && let Some(&index) = old.get(id)
+            {
+                let last = &self.target[index];
+                if last.kind == row.kind
+                    && (last.x - row.x).hypot(last.z - row.z) < 1.25
+                    && (last.altitude - row.altitude).abs() < 1.25
+                {
+                    a = if next {
+                        Pose::from(last)
+                    } else {
+                        self.start[index]
+                    };
+                    if row.clip != last.clip || row.phase < a.phase || row.phase - a.phase > 0.25 {
+                        a.phase = row.phase;
+                    }
+                }
+            }
+            start.push(a);
+        }
+        *self = Self {
+            tick: Some(tick),
+            ids,
+            start,
+            target: rows,
+        };
+    }
+    fn sample(&self, t: f64) -> Vec<Figure> {
+        let mut rows = self.target.clone();
+        let mix = |x: f64, y: f64| x + (y - x) * t;
+        for (a, row) in self.start.iter().zip(&mut rows) {
+            row.x = mix(a.x, row.x);
+            row.z = mix(a.z, row.z);
+            row.altitude = mix(a.altitude, row.altitude);
+            row.phase = mix(a.phase, row.phase);
+            if a.yaw != row.yaw {
+                row.yaw = a.yaw + ((row.yaw - a.yaw + 180.).rem_euclid(360.) - 180.) * t;
+            }
+        }
+        rows
+    }
+}
 #[derive(Default)]
 struct Landscape {
     map: vision::MapCache,
@@ -438,6 +581,9 @@ impl Battle {
     }
 
     fn draw(&self, ui: &mut Ironwood) {
+        self.draw_updates(ui, None);
+    }
+    fn draw_updates(&self, ui: &mut Ironwood, published: Option<&mut PublishedFigures>) {
         ui.set_realms(self.expanded);
         ui.set_keep_tier(self.blue.realm.tier.into());
         ui.set_foe_tier(self.red.realm.tier.into());
@@ -1352,6 +1498,9 @@ impl Battle {
         let frame = self.scene_frame();
         let unit = self.world.lookup::<battle::Unit>();
         let status = self.world.lookup::<Status>();
+        let mut ids = published
+            .as_ref()
+            .map(|_| Vec::with_capacity(frame.rows().len()));
         let figures: Vec<Figure> = frame
             .rows()
             .iter()
@@ -1360,6 +1509,9 @@ impl Battle {
                 let pos = row.instance.transform.origin();
                 let k = row.instance.prefab;
                 let u = unit(id)?;
+                if let Some(ids) = &mut ids {
+                    ids.push(id);
+                }
                 let effects = status(id);
                 let animation = row.animation.unwrap_or_default();
                 let scale = 1. - u.remaining as f64 / 105.;
@@ -1470,7 +1622,11 @@ impl Battle {
                 .cloned()
                 .collect(),
         );
-        ui.set_figures(figures);
+        if let Some((published, ids)) = published.zip(ids) {
+            published.publish(ui, ids, figures, self.tick);
+        } else {
+            ui.set_figures(figures);
+        }
     }
 }
 
@@ -1666,6 +1822,10 @@ fn launch_player(
     mut record: Option<std::fs::File>,
     mut workshop: Workshop,
 ) -> (Ironwood, SceneScope) {
+    let published = Rc::new(RefCell::new(
+        (std::env::var("XRACK_IRONWOOD_INCREMENTAL").as_deref() != Ok("0"))
+            .then(PublishedFigures::default),
+    ));
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
     ui.set_uhd(uhd);
@@ -1686,7 +1846,7 @@ fn launch_player(
 
     let mut landscape = Landscape::default();
     landscape.update(&game, &mut ui);
-    game.draw(&mut ui);
+    game.draw_updates(&mut ui, published.borrow_mut().as_mut());
     ui.set_edit_allowed(record.is_none() && feed.is_none());
     if workshop.active() {
         workshop.handle(
@@ -1697,6 +1857,15 @@ fn launch_player(
             Pos::default(),
         );
     }
+    let sampling = published.clone();
+    scope.keep(
+        ui.sample_motion()
+            .connect_component(ui.as_weak(), move |ui, seconds| {
+                if let Some(projection) = sampling.borrow_mut().as_mut() {
+                    projection.sample(ui, (seconds * 20.).fract());
+                }
+            }),
+    );
     let mut feed = feed;
     let apply = Rc::new(RefCell::new(
         move |ui: &mut Ironwood, input: Option<(&str, Pos, Pos)>| {
@@ -1733,7 +1902,7 @@ fn launch_player(
                     }
                     if workshop.handle(ui, &mut game, code, a, p) {
                         if !workshop.active() {
-                            game.draw(ui);
+                            game.draw_updates(ui, published.borrow_mut().as_mut());
                             landscape.update(&game, ui);
                         }
                         return;
@@ -1761,7 +1930,7 @@ fn launch_player(
                 game.simulation.set_profiling(true);
                 game.publish_profile(ui, false);
             }
-            game.draw(ui);
+            game.draw_updates(ui, published.borrow_mut().as_mut());
             landscape.update(&game, ui);
         },
     ));

@@ -427,7 +427,7 @@ async fn verify_asset_edits(
     next[262145] = 9;
     MapFile::new(dir.join("scene.tmj")).save(scene)?;
     let service = DocumentServer::project(
-        "127.0.0.1:0".parse().unwrap(),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         4,
         dir,
         &Default::default(),
@@ -469,17 +469,29 @@ async fn verify_asset_edits(
         }
         Err(io::ErrorKind::TimedOut.into())
     }
+    viewer.reserve_asset(name, true)?;
+    assert!(submit(&mut service, &mut viewer).await.is_err());
+    editor.reserve_asset(name, true)?;
+    assert_eq!(submit(&mut service, &mut editor).await?, 1);
+    editor.reserve_asset(name, false)?;
+    assert_eq!(submit(&mut service, &mut editor).await?, 1);
     assert!(editor.push_asset(name, b"old", &next).is_err());
     assert!(editor.push_asset("assets.json", &base, &next).is_err());
     viewer.push_asset(name, &base, &next)?;
     assert_eq!(
-        submit(&mut service, &mut viewer).await.unwrap_err().kind(),
-        io::ErrorKind::InvalidData
+        submit(&mut service, &mut viewer)
+            .await
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::InvalidData)
     );
     editor.push_asset(name, &base, b"invalid")?;
     assert_eq!(
-        submit(&mut service, &mut editor).await.unwrap_err().kind(),
-        io::ErrorKind::InvalidData
+        submit(&mut service, &mut editor)
+            .await
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::InvalidData)
     );
     assert_eq!(service.asset_generation(), 1);
     assert_eq!(editor.push_asset(name, &base, &next)?, 72);
@@ -504,8 +516,11 @@ async fn verify_asset_edits(
         vec![8; 20],
     )]))?;
     assert_eq!(
-        submit(&mut service, &mut editor).await.unwrap_err().kind(),
-        io::ErrorKind::InvalidData
+        submit(&mut service, &mut editor)
+            .await
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::InvalidData)
     );
     assert_eq!(service.asset_generation(), 3);
     Ok(())

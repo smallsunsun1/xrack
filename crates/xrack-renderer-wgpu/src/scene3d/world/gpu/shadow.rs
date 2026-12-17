@@ -1,5 +1,6 @@
 //! Pass the same resident pose and geometry streams to native shadow atlases.
 use super::*;
+use crate::scene3d::render_world::draws::DrawTable;
 use std::sync::atomic::{AtomicU64, Ordering};
 struct Culling {
     pipeline: wgpu::ComputePipeline,
@@ -42,7 +43,7 @@ impl Culling {
         );
         let args = alloc(
             "Shadow commands",
-            32 * u64::from(groups),
+            DrawTable::CASTERS.offset(groups.into()),
             Use::STORAGE | Use::INDIRECT | Use::COPY_DST,
         );
         Self {
@@ -177,14 +178,12 @@ impl ShadowBatch {
         if let Some(indices) = &self.indices {
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         }
-        for level in 0..self.cull.groups {
-            let offset = u64::from(level) * 32;
-            if self.indices.is_some() {
-                pass.draw_indexed_indirect(&self.cull.args, offset);
-            } else {
-                pass.draw_indirect(&self.cull.args, offset);
-            }
-        }
+        DrawTable::CASTERS.draw(
+            pass,
+            &self.cull.args,
+            self.cull.groups,
+            self.indices.is_some(),
+        );
     }
 }
 impl Resources {

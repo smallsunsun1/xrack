@@ -482,6 +482,7 @@ pub trait SceneRenderExtension: 'static {
 }
 
 struct Entry {
+    world: bool,
     name: String,
     stage: SceneExtensionStage,
     needs_depth: bool,
@@ -644,7 +645,23 @@ pub fn register_scene_extension(
     name: impl Into<String>,
     extension: impl SceneRenderExtension,
 ) -> Result<SceneExtensionRegistration, String> {
-    let name = name.into();
+    register(name.into(), extension, false)
+}
+
+/// Only our built-in batch producer has known pre-color dependencies.
+/// Names are user data and never grant this scheduling contract.
+pub(super) fn register_world(
+    name: &str,
+    extension: impl SceneRenderExtension,
+) -> Result<SceneExtensionRegistration, String> {
+    register(name.to_owned(), extension, true)
+}
+
+fn register(
+    name: String,
+    extension: impl SceneRenderExtension,
+    world: bool,
+) -> Result<SceneExtensionRegistration, String> {
     if name.trim().is_empty() {
         return Err("a scene render extension needs a name".into());
     }
@@ -683,6 +700,7 @@ pub fn register_scene_extension(
             ));
         }
         let entry = Rc::new(Entry {
+            world,
             name: name.clone(),
             stage,
             needs_depth,
@@ -931,6 +949,13 @@ pub(super) struct PreparedExtensions<'a> {
 }
 
 impl PreparedExtensions<'_> {
+    pub(super) fn managed_world(&self) -> bool {
+        !self.ready.is_empty()
+            && self.ready.iter().all(|e| e.world)
+            && self.alpha.is_empty()
+            && self.mesh_draws.is_empty()
+            && self.takeovers.is_empty()
+    }
     pub(super) fn has_mesh_draws(&self) -> bool {
         !self.mesh_draws.is_empty()
     }

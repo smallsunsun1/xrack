@@ -32,7 +32,12 @@ exports_files(
 )
 
 exports_files(
-    ["examples/grade.wgsl"],
+    [
+        "examples/effects/curve.wgsl",
+        "examples/effects/gain.wgsl",
+        "examples/effects/tint.wgsl",
+        "examples/grade.wgsl",
+    ],
     visibility = ["//crates/xrack-renderer-wgpu:__pkg__"],
 )
 

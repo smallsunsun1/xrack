@@ -1,5 +1,6 @@
 use super::graph::{Plan, Work};
 use super::*;
+use crate::scene3d::render_world::draws::DrawTable;
 mod index;
 pub(crate) mod lighting;
 mod meshlet;
@@ -1815,23 +1816,21 @@ impl Resources {
                     ctx.pass.set_pipeline(&draw.pipeline);
                     ctx.pass.set_bind_group(0, &draw.group, &[]);
                     if let Some(meshlets) = &self.meshlets {
-                        for level in 0..self.groups {
-                            ctx.pass
-                                .draw_indirect(&meshlets.args, 48 + u64::from(level) * 16);
-                        }
-                    } else if let Some(indices) = &self.indices {
-                        ctx.pass
-                            .set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-                        for level in 0..self.groups {
-                            ctx.pass.draw_indexed_indirect(
-                                &self.indirect,
-                                u64::from(1 + self.groups + 2 * level) * 16,
+                        DrawTable::MESHLETS.draw(ctx.pass, &meshlets.args, self.groups, false);
+                    } else {
+                        if let Some(indices) = &self.indices {
+                            ctx.pass.set_index_buffer(
+                                indices.buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
                             );
                         }
-                    } else {
-                        for i in 1..=self.groups {
-                            ctx.pass.draw_indirect(&self.indirect, u64::from(i) * 16);
-                        }
+                        let indexed = self.indices.is_some();
+                        DrawTable::actors(self.groups, indexed).draw(
+                            ctx.pass,
+                            &self.indirect,
+                            self.groups,
+                            indexed,
+                        );
                     }
                 }
                 ParticleDraw => {

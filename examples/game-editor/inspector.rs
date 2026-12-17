@@ -131,6 +131,23 @@ impl Inspector {
     pub fn page(&self) -> usize {
         self.page
     }
+    pub fn attached(&self, map: &WorldMap, id: u32) -> Vec<studio_ui::Entry> {
+        let Some(fields) = map.scene.components(id) else {
+            return Vec::new();
+        };
+        self.names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| fields.contains_key(*n))
+            .enumerate()
+            .map(|(slot, (key, n))| studio_ui::Entry {
+                slot: slot as i64,
+                key: key as i64,
+                label: n.clone(),
+                chosen: n == self.name(),
+            })
+            .collect()
+    }
     pub fn name(&self) -> &str {
         &self.names[self.selected]
     }
@@ -159,6 +176,70 @@ impl Inspector {
             .get(path)
             .ok_or_else(|| invalid("该字段没有继承值"))?;
         self.update(map, id, self.name(), Some(FieldEdit::Set(path, value)))
+    }
+    pub fn candidates(
+        &self,
+        ui: &mut Studio,
+        map: &WorldMap,
+        id: u32,
+        index: usize,
+    ) -> io::Result<()> {
+        let name = self.name();
+        let path = self.field(index)?;
+        let data = map.scene.components(id).and_then(|c| c.get(name));
+        let inspection = self
+            .registry
+            .inspect_fields(name, data, None)
+            .map_err(io::Error::other)?;
+        let (_, p, _) = inspection
+            .iter()
+            .find(|(key, _, _)| *key == path)
+            .ok_or_else(|| invalid("字段已切换"))?;
+        let options: Vec<(String, String)> = match p.kind {
+            FieldKind::Asset => self
+                .assets
+                .iter()
+                .map(|k| {
+                    (
+                        k.clone(),
+                        if k.is_empty() {
+                            "默认模型".to_owned()
+                        } else {
+                            k.clone()
+                        },
+                    )
+                })
+                .collect(),
+            FieldKind::Choice(choices) => choices
+                .iter()
+                .map(|v| (v.key.to_owned(), v.label.to_owned()))
+                .collect(),
+            FieldKind::Entity => std::iter::once(("0".to_owned(), "未选择".to_owned()))
+                .chain(
+                    map.objects
+                        .iter()
+                        .filter(|o| o.id != id)
+                        .map(|o| (o.id.to_string(), format!("#{} {}", o.id, o.kind))),
+                )
+                .collect(),
+            _ => return Err(invalid("字段不支持选择器")),
+        };
+        ui.set_candidates(
+            options
+                .into_iter()
+                .enumerate()
+                .map(|(i, (value, label))| studio_ui::PickValue {
+                    key: i as i64,
+                    parent: -1,
+                    object: i64::from(id),
+                    name: name.into(),
+                    path: path.clone(),
+                    value,
+                    label,
+                })
+                .collect(),
+        );
+        Ok(())
     }
     pub fn show(
         &mut self,
@@ -190,7 +271,18 @@ impl Inspector {
                 Err(e) => ui.set_inspector(e.to_string()),
                 Ok(result) => {
                     let base = self.inherited(map, id).ok();
-                    self.pages = result.values.len().div_ceil(ROWS).max(1);
+                    let graph_scope = if fields.is_some()
+                        && matches!(
+                            (ui.get_panel(), name.as_str()),
+                            (5, "DecisionGraph") | (6, "MotionGraph") | (9, "MaterialGraph")
+                        ) {
+                        ui.get_graph_scope()
+                    } else {
+                        String::new()
+                    };
+                    if graph_scope.is_empty() {
+                        self.pages = result.values.len().div_ceil(ROWS).max(1);
+                    }
                     self.page = self.page.min(self.pages - 1);
                     let first = self.page * ROWS;
                     ui.set_inspector(format!(
@@ -209,7 +301,26 @@ impl Inspector {
                             format!("   {}/{}", self.page + 1, self.pages)
                         }
                     ));
-                    for (i, (key, p, value)) in result.iter().enumerate().skip(first).take(ROWS) {
+                    let filter = ui.get_field_query().to_lowercase();
+                    for (i, (key, p, value)) in result
+                        .iter()
+                        .enumerate()
+                        .skip(if filter.is_empty() { first } else { 0 })
+                    {
+                        if !graph_scope.is_empty()
+                            && (!key.starts_with(&graph_scope)
+                                || key.ends_with(".id")
+                                || key.ends_with(".from")
+                                || key.ends_with(".to"))
+                        {
+                            continue;
+                        }
+                        if !filter.is_empty()
+                            && !key.to_lowercase().contains(&filter)
+                            && !p.label.to_lowercase().contains(&filter)
+                        {
+                            continue;
+                        }
                         let choice = match p.kind {
                             FieldKind::Entity => value
                                 .parse::<u32>()
@@ -238,7 +349,7 @@ impl Inspector {
                             _ => String::new(),
                         };
                         rows.push(InspectorField {
-                            slot: (i - first) as i64,
+                            slot: rows.len() as i64,
                             index: i as i64,
                             label: label(key, p),
                             key: key.to_owned(),

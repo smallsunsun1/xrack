@@ -167,6 +167,56 @@ impl Terrain {
         }
     }
 
+    /// First intersection with the rendered height field, in segment order.
+    /// Between crossings of x, z and x+z grid lines the height difference
+    /// is affine. This also handles cliffs where iterative height probes
+    /// oscillate between two triangles. The surface has no infinite skirt.
+    pub fn intersect_segment(&self, from: [f64; 3], to: [f64; 3]) -> Option<[f64; 3]> {
+        if from.iter().chain(to.iter()).any(|v| !v.is_finite()) {
+            return None;
+        }
+        let [x, z] = self.sample_coords([from[0], from[2]]);
+        let [u, v] = self.sample_coords([to[0], to[2]]);
+        let [w, h] = self.size();
+        let mut times = vec![0., 1.];
+        for (a, b, n) in [(x, u, w), (z, v, h), (x + z, u + v, w + h)] {
+            if a == b {
+                continue;
+            }
+            let first = a.min(b).ceil().clamp(0., n as f64) as usize;
+            let last = a.max(b).floor().clamp(0., n as f64) as usize;
+            for plane in first..=last {
+                let t = (plane as f64 - a) / (b - a);
+                if (0.0..1.0).contains(&t) {
+                    times.push(t);
+                }
+            }
+        }
+        times.sort_unstable_by(f64::total_cmp);
+        let point =
+            |t: f64| -> [f64; 3] { std::array::from_fn(|i| from[i] + t * (to[i] - from[i])) };
+        let mut previous = None;
+        for t in times {
+            let p = point(t);
+            let [gx, gz] = self.sample_coords([p[0], p[2]]);
+            if gx < -1e-8 || gz < -1e-8 || gx > w as f64 + 1e-8 || gz > h as f64 + 1e-8 {
+                previous = None;
+                continue;
+            }
+            let gap = p[1] - self.elevation([p[0], p[2]]);
+            if gap.abs() < 1e-9 {
+                return Some(p);
+            }
+            if let Some((last, d)) = previous
+                && (d < 0.) != (gap < 0.)
+            {
+                return Some(point(last + (t - last) * d / (d - gap)));
+            }
+            previous = Some((t, gap));
+        }
+        None
+    }
+
     /// One stroke samples each affected point once. The optional rotational
     /// copy shares the same falloff, including where the two halves overlap.
     pub fn stroke(
@@ -389,4 +439,32 @@ pub(crate) fn surface_mesh(
     let mesh =
         Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material]).map_err(invalid)?;
     Ok(MeshAsset3D::new(MeshAsset::Static(mesh)))
+}
+
+#[test]
+fn segment_intersects_nearest_terrain_triangle_and_respects_edges() -> io::Result<()> {
+    let t = Terrain::sample(
+        [4, 2],
+        100,
+        |[x, _]| if x == 0. { 200 } else { 0 },
+        |_| Surface::Grass,
+    )?;
+    for side in [-1., 1.] {
+        let hit = t
+            .intersect_segment([3. * side, 1., 0.], [-3. * side, 1., 0.])
+            .unwrap();
+        assert!((hit[0] - 0.5 * side).abs() < 1e-9);
+    }
+    assert!(t.intersect_segment([2.1, 4., 0.], [2.1, -1., 0.]).is_none());
+    let slope = Terrain::sample(
+        [1, 1],
+        100,
+        |[x, z]| if x > 0. && z > 0. { 200 } else { 0 },
+        |_| Surface::Grass,
+    )?;
+    let hit = slope
+        .intersect_segment([0.25, 3., 0.25], [0.25, -1., 0.25])
+        .unwrap();
+    assert!((hit[1] - 1.).abs() < 1e-9);
+    Ok(())
 }

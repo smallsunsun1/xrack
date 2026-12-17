@@ -113,6 +113,13 @@ def XRS_OffsetOp : XRS_Op<"offset", [Pure]> {
   let arguments = (ins RGBA:$image, I32Attr:$dx, I32Attr:$dy);
   let results = (outs RGBA:$value);
 }
+// The importer proves the effect only samples its input at the current UV.
+// Virtual image boundaries may be removed, but half-float conversion must stay.
+def XRS_ApplyEffectOp : XRS_Op<"apply_effect", [Pure]> {
+  let arguments = (ins RGBA:$input, I32Attr:$stage);
+  let results = (outs RGBA:$value);
+}
+def XRS_HalfColorOp : XRS_Unary<"half_color", RGBA, RGBA, [Pure]>;
 def XRS_PresentOp : XRS_Op<"present"> {
   let arguments = (ins RGBA:$color);
 }
@@ -122,6 +129,15 @@ def XRS_PresentOp : XRS_Op<"present"> {
 // offset from the pixel center mapped by the enclosing filter's stride.
 def XRS_ImageInOp : XRS_Op<"image_in"> {
   let arguments = (ins I32Attr:$lanes, I32Attr:$bytes);
+  let results = (outs I64:$image);
+}
+// Integer pixel offsets proven by the Naga importer, in full RGBA.
+def XRS_NeighborOp : XRS_Op<"neighbor", [Pure]> {
+  let arguments = (ins I64:$image, I32Attr:$dx, I32Attr:$dy);
+  let results = (outs RGBA:$color);
+}
+def XRS_EffectWindowOp : XRS_Op<"effect_window"> {
+  let arguments = (ins Variadic<RGBA>:$taps, I32Attr:$first, I32Attr:$count);
   let results = (outs I64:$image);
 }
 def XRS_TapOp : XRS_Op<"tap", [Pure]> {
@@ -169,7 +185,11 @@ def XRS_SurfaceOp : XRS_Op<"surface"> {
 // the parent Naga arena. Only induction variables are arithmetic integers.
 // A recipe indexes an immutable expression template in the original function.
 def XRS_WindowOp : XRS_Op<"window"> {
-  let arguments = (ins I32Attr:$radius);
+  let arguments = (ins I32Attr:$radius, BoolAttr:$predicate);
+}
+def XRS_LocalF32Op : XRS_Op<"local_f32", [Pure]> {
+  let arguments = (ins I32Attr:$slot);
+  let results = (outs I32:$value);
 }
 def XRS_CaptureOp : XRS_Op<"capture", [Pure]> {
   let arguments = (ins I32Attr:$slot);

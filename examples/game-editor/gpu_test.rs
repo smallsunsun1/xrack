@@ -163,6 +163,56 @@ fn arena_renders_graph_clips_and_profile_from_the_running_world()
         Ok(image)
     };
     assert!(app.get_scene_label().starts_with("arena"));
+    let level = record("level")?;
+    app.invoke_preferences("save".into(), 0);
+    app.invoke_preferences("mark".into(), 0);
+    app.invoke_toggle_quad();
+    app.invoke_preferences("save".into(), 1);
+    assert_eq!(app.get_projections().len(), 3);
+    let mosaic = record("quad")?;
+    assert_ne!(mosaic, level);
+    let pixels = xrack_assets::decode_png(&mosaic)?;
+    for (x, y) in [(240usize, 130usize), (600, 130), (240, 370), (600, 370)] {
+        let mut colors = std::collections::BTreeSet::new();
+        for sy in (y + 35..y + 225).step_by(3) {
+            for sx in (x + 10..x + 350).step_by(3) {
+                let start = (sy * pixels.size[0] as usize + sx) * 4;
+                colors.insert(&pixels.rgba[start..start + 3]);
+            }
+        }
+        assert!(
+            colors.len() > 16,
+            "empty scene in quadrant at {x}, {y}: {}",
+            colors.len()
+        );
+    }
+    app.invoke_toggle_quad();
+    app.invoke_pin_content(true);
+    app.invoke_preferences("save".into(), 2);
+    assert!(app.get_shelf());
+    assert_ne!(record("shelf")?, level);
+    app.invoke_pin_content(false);
+    app.set_layout_menu(true);
+    assert!(app.get_profiles().iter().all(|p| p.chosen));
+    assert_ne!(record("layouts")?, level);
+    app.set_layout_menu(false);
+    app.set_hub(true);
+    assert_ne!(level, record("files")?);
+    app.set_hub(false);
+    app.invoke_open_drawer();
+    assert!(app.get_drawer() && app.get_content_items().len() >= 7);
+    app.invoke_preferences("star".into(), app.get_content_key());
+    assert!(app.get_starred());
+    let drawer = record("drawer")?;
+    assert_ne!(level, drawer);
+    app.invoke_action("references".into());
+    assert!(app.get_viewing_references() && app.get_usage_rows().len() >= 2);
+    assert_ne!(drawer, record("references")?);
+    app.invoke_open_drawer();
+    app.invoke_toggle_immersive();
+    assert!(app.get_immersive());
+    assert_ne!(level, record("immersive")?);
+    app.invoke_toggle_immersive();
     app.invoke_send("panel".into(), 1., 0., 0., 0.);
     app.invoke_send("browse-asset".into(), 1., 0., 0., 0.);
     assert!(
@@ -176,7 +226,41 @@ fn arena_renders_graph_clips_and_profile_from_the_running_world()
     app.invoke_send("canvas".into(), 302., 244., 240., 185.);
     app.invoke_send("tool".into(), 0., 0., 0., 0.);
     app.invoke_send("zoom".into(), 1., 0., 0., 0.);
-    record("camera")?;
+    let camera_frame = record("camera")?;
+    app.invoke_preferences("mark".into(), 1);
+    app.invoke_movie("open".into());
+    app.invoke_movie("record".into());
+    for (frame, delta) in [(90., 74.), (180., -155.), (270., 100.)] {
+        app.invoke_seek_track(frame);
+        app.invoke_nav("truck".into(), 0, delta, 0., 0., 0.);
+        app.invoke_movie("record".into());
+    }
+    assert_eq!(app.get_track_keys(), vec![0, 90, 180, 270]);
+    assert_ne!(camera_frame, record("sequence")?);
+    app.invoke_movie("restore".into());
+    app.invoke_preferences("restore".into(), 1);
+    assert!(app.get_quad());
+    if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::copy(
+            root.join(".xrack-recovery.layout"),
+            std::path::Path::new(&dir).join("arena.layout"),
+        )?;
+    }
+    app.invoke_preferences("restore".into(), 0);
+    assert!(!app.get_quad());
+    app.invoke_toggle_landscape();
+    app.set_brush_radius(6);
+    app.set_ground_tool(7);
+    app.invoke_send("paint-ground".into(), 182., 234., 509., 293.);
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.set_ground_tool(0);
+    app.invoke_send("paint-ground".into(), 211., 160., 391., 142.);
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert_ne!(camera_frame, record("landscape")?);
+    app.invoke_action("undo".into());
+    app.invoke_action("undo".into());
+    app.invoke_toggle_landscape();
+    assert!(!app.get_dirty());
     app.invoke_action("camera-reset".into());
     app.invoke_send("select".into(), 2., 0., 0., 0.);
     app.invoke_send("panel".into(), 2., 0., 0., 0.);

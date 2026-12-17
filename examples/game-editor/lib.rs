@@ -1,16 +1,26 @@
 //! A generic point-scene editor. Mesh paths come only from the host's asset list.
+mod content;
+mod details;
 mod district;
+mod documents;
 mod online;
 pub use online::{Authority, join, join_scene, join_with, transfer_asset};
+mod imports;
 mod inspector;
+mod landscape;
 mod levels;
 mod nodes;
 mod panels;
 mod play;
+mod plugins;
+pub use plugins::{EditorPlugin, open_project_with_plugins};
 use xrack_ecs::{FieldEdit, Fields, ListEdit, Registry};
+mod preferences;
 mod project;
 pub use project::{cook, create as create_project, install, merge};
+mod viewports;
 mod watch;
+mod workspace;
 use std::{
     collections::BTreeMap,
     io,
@@ -55,6 +65,13 @@ fn starter() -> io::Result<WorldMap> {
     Ok(map)
 }
 struct Editor {
+    pending_import: Option<imports::Pending>,
+    prefs: preferences::Preferences,
+    nav: documents::Navigation,
+    work: workspace::Workspace,
+    plugins: Vec<Box<dyn EditorPlugin>>,
+    plugin: usize,
+    tree_model: xrack_runtime::VecModel<studio_ui::Branch>,
     levels: levels::Levels,
     panels: panels::Panels,
     file: MapFile,
@@ -70,8 +87,6 @@ struct Editor {
     selected: Option<u32>,
     brush: Option<usize>,
     linking: bool,
-    page: usize,
-    asset_page: usize,
     preview: bool,
     confirm: bool,
     session: Option<play::Session>,
@@ -84,6 +99,8 @@ struct Editor {
     placing: bool,
     inspector: inspector::Inspector,
     tool: u8,
+    deck: viewports::Deck,
+    projection_model: xrack_runtime::VecModel<studio_ui::Projection>,
     camera: OrbitRig,
     camera_drag: Option<OrbitRig>,
     drag: Option<(u32, WorldMap)>,
@@ -152,15 +169,51 @@ fn terrain_mesh(map: &WorldMap) -> io::Result<MeshAsset3D> {
         Ok(MeshAsset3D::default())
     }
 }
+// Hierarchy is parent-first. An explicit child selection is only lifted
+// once if its ancestor is selected as well.
+fn lift_subtrees(
+    inspector: &inspector::Inspector,
+    map: &mut WorldMap,
+    group: &[u32],
+    lift: i32,
+) -> io::Result<()> {
+    if lift == 0 {
+        return Ok(());
+    }
+    let mut ids: std::collections::BTreeSet<_> = group.iter().copied().collect();
+    for (key, _) in map.hierarchy() {
+        if map.scene.parent_id(key).is_some_and(|p| ids.contains(&p)) {
+            ids.insert(key);
+        }
+    }
+    for key in ids {
+        inspector.update(map, key, "Motion", Some(FieldEdit::Adjust("height", lift)))?;
+    }
+    Ok(())
+}
+
+struct ViewDrag {
+    tool: Option<u8>,
+    camera: OrbitRig,
+    snap: bool,
+    start: [f64; 2],
+    end: [f64; 2],
+}
+
 fn drag_object(
     inspector: &inspector::Inspector,
     map: &mut WorldMap,
-    tool: Option<u8>,
-    camera: OrbitRig,
     target: u32,
-    a: [f64; 2],
-    b: [f64; 2],
+    group: &[u32],
+    drag: ViewDrag,
 ) -> io::Result<()> {
+    let ViewDrag {
+        tool,
+        camera,
+        snap,
+        start: a,
+        end: b,
+    } = drag;
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     if dx.hypot(dy) < 3. {
@@ -196,6 +249,11 @@ fn drag_object(
                 current.scale,
             )
         };
+        let n = if snap && mode == 1 {
+            (n as f64 / 15.).round() as i32 * 15
+        } else {
+            n
+        };
         if n == old {
             return Ok(());
         }
@@ -206,43 +264,76 @@ fn drag_object(
             Some(FieldEdit::Set(field, &n.to_string())),
         );
     }
+    if tool == Some(6) {
+        let point = map
+            .objects
+            .iter()
+            .find(|p| p.id == target)
+            .ok_or_else(|| invalid("找不到对象"))?;
+        let n = camera.along_axis_at(play::position(map, point), 1, [dx, dy]);
+        return lift_subtrees(inspector, map, group, n.round() as i32);
+    }
+    let delta = plane_translation(map, tool, camera, target, snap, a, b)?;
+    map.move_subtrees(group, delta)
+}
+fn plane_translation(
+    map: &WorldMap,
+    tool: Option<u8>,
+    camera: OrbitRig,
+    target: u32,
+    snap: bool,
+    a: [f64; 2],
+    b: [f64; 2],
+) -> io::Result<[i64; 2]> {
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
     let delta = if tool.is_some() {
         let k = dimensions(map).2;
-        let mut ground = camera.delta([dx, dy]);
-        if let Some(axis @ 5..=7) = tool {
+        let point = map
+            .objects
+            .iter()
+            .find(|p| p.id == target)
+            .ok_or_else(|| invalid("找不到对象"))?;
+        let position = play::position(map, point);
+        let ground = if let Some(axis @ 5..=7) = tool {
             let which = usize::from(axis - 5);
-            let n = camera.along_axis(which, [dx, dy]);
-            if which == 1 {
-                let delta = n.round() as i32;
-                if delta == 0 {
-                    return Ok(());
-                }
-                let mut pending = vec![target];
-                while let Some(key) = pending.pop() {
-                    pending.extend(
-                        map.objects
-                            .iter()
-                            .filter(|p| map.scene.parent_id(p.id) == Some(key))
-                            .map(|p| p.id),
-                    );
-                    inspector.update(
-                        map,
-                        key,
-                        "Motion",
-                        Some(FieldEdit::Adjust("height", delta)),
-                    )?;
-                }
-                return Ok(());
-            }
-            ground = if which == 0 { [n, 0.] } else { [0., n] };
-        }
+            let n = camera.along_axis_at(position, which, [dx, dy]);
+            if which == 0 { [n, 0.] } else { [0., n] }
+        } else {
+            let at = |p| {
+                camera
+                    .intersect_plane(p, position[1])
+                    .ok_or_else(|| invalid("视线与拖动平面不相交"))
+            };
+            let start = at(a)?;
+            let end = at(b)?;
+            [end[0] - start[0], end[1] - start[1]]
+        };
         ground.map(|v| (v * k).round() as i64)
     } else {
         let start = project(map, a)?;
         let end = project(map, b)?;
         std::array::from_fn(|i| i64::from(end[i]) - i64::from(start[i]))
     };
-    map.move_subtree(target, delta)
+    let delta = if snap {
+        let at = map
+            .objects
+            .iter()
+            .find(|o| o.id == target)
+            .ok_or_else(|| invalid("找不到对象"))?
+            .at;
+        std::array::from_fn(|i| {
+            if delta[i] == 0 {
+                0
+            } else {
+                let step = i64::from(map.tile_size[i]);
+                let pos = i64::from(at[i]);
+                ((pos + delta[i]) as f64 / step as f64).round() as i64 * step - pos
+            }
+        })
+    } else {
+        delta
+    };
+    Ok(delta)
 }
 fn route_screen(preview: bool, camera: OrbitRig, [x, y, z]: [f64; 3]) -> [f64; 2] {
     if preview {
@@ -297,7 +388,11 @@ impl Editor {
         let [sx, sy] = route_screen(self.preview, self.camera, [x, y, z]);
         let delta = [end[0] - sx, end[1] - sy];
         let [dx, dz] = if self.preview {
-            self.camera.delta(delta)
+            let [tx, tz] = self
+                .camera
+                .intersect_plane(end, y)
+                .ok_or_else(|| invalid("当前视角无法放置路径点"))?;
+            [tx - x, tz - z]
         } else {
             delta.map(|v| v / 20.)
         }
@@ -394,6 +489,13 @@ impl Editor {
         }
         let selected = doc.current().objects.first().map(|o| o.id);
         Ok(Self {
+            pending_import: None,
+            prefs: Default::default(),
+            nav: Default::default(),
+            work: Default::default(),
+            plugins: vec![Box::new(plugins::Align)],
+            plugin: 0,
+            tree_model: Default::default(),
             levels: Default::default(),
             panels: Default::default(),
             file,
@@ -409,8 +511,6 @@ impl Editor {
             selected,
             brush: None,
             linking: false,
-            page: 0,
-            asset_page: 0,
             preview: false,
             confirm: false,
             properties: false,
@@ -422,6 +522,8 @@ impl Editor {
             placing: false,
             inspector,
             tool: 0,
+            deck: Default::default(),
+            projection_model: Default::default(),
             camera: Default::default(),
             camera_drag: None,
             drag: None,
@@ -453,24 +555,62 @@ impl Editor {
         Ok(())
     }
     fn pick_handle(&self, at: [f64; 2]) -> Option<(u32, u8)> {
-        if self.tool != 0 || !self.preview || self.linking {
+        if self.tool != 0 || !self.preview || self.linking || self.work.helpers_hidden {
             return None;
         }
         let id = self.selected?;
+        if self.work.hidden.contains(&id) {
+            return None;
+        }
         let map = self.doc.current();
         let obj = map.objects.iter().find(|p| p.id == id)?;
-        let center = self.camera.project(play::position(map, obj));
+        let pos = play::position(map, obj);
+        if !(0.01..=1000.).contains(&self.camera.depth(pos)) {
+            return None;
+        }
+        let center = self.camera.project(pos);
         (0..3).find_map(|i| {
-            let tip = self.camera.handle(i);
+            let tip = self.camera.handle_at(pos, i);
+            if tip == [0.; 2] {
+                return None;
+            }
             ((at[0] - center[0] - tip[0]).hypot(at[1] - center[1] - tip[1]) <= 9.)
                 .then_some((id, 5 + i as u8))
         })
     }
     fn handle(&mut self, action: &str, a: [f64; 2], b: [f64; 2]) -> io::Result<&'static str> {
-        if self.peer.is_some() {
-            if action == "save" {
-                self.file.save(self.doc.current())?;
-                return Ok("已保存本地副本，共享地图由服务端自动保存");
+        if self.pending_import.is_some()
+            && matches!(action, "save" | "save-all" | "play" | "bundle" | "export")
+        {
+            return Err(invalid("请等待资源导入完成或取消当前批次"));
+        }
+        let command = workspace::Command::decode(action, a, b)?;
+        if let Some(peer) = self.peer.as_mut() {
+            if matches!(action, "lease" | "release") {
+                let key = self
+                    .assets
+                    .keys()
+                    .nth(self.panels.asset)
+                    .ok_or_else(|| invalid("请选择资源"))?;
+                let record = self
+                    .sources
+                    .source(key)
+                    .ok_or_else(|| invalid("模型未导入"))?;
+                let root = self
+                    .asset_cache
+                    .as_ref()
+                    .ok_or_else(|| invalid("仅适用于共享工程"))?
+                    .path()
+                    .canonicalize()?;
+                let name = record
+                    .file
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| invalid("资源不在项目中"))?
+                    .replace('\\', "/");
+                peer.reserve_asset(&name, action == "lease")?;
+                return Ok("正在等待服务器确认资源锁");
             }
             if matches!(
                 action,
@@ -528,20 +668,36 @@ impl Editor {
         {
             return Ok(message);
         }
+        if action == "drag" && self.brush.is_some() {
+            return Ok("松开放置资源");
+        }
         if action == "drag" && self.preview && self.session.is_none() && !self.linking {
             let (id, tool) = match self.pick_handle(a) {
                 Some(v) => v,
-                None => (play::pick(self.doc.current(), a, self.camera)?, self.tool),
+                None => (
+                    play::pick(
+                        self.doc.current(),
+                        self.region(),
+                        &self.work.hidden,
+                        a,
+                        self.camera,
+                    )?,
+                    self.tool,
+                ),
             };
             let mut draft = self.doc.current().clone();
             drag_object(
                 &self.inspector,
                 &mut draft,
-                Some(tool),
-                self.camera,
                 id,
-                a,
-                b,
+                &self.targets(id),
+                ViewDrag {
+                    tool: Some(tool),
+                    camera: self.camera,
+                    snap: self.work.snap,
+                    start: a,
+                    end: b,
+                },
             )?;
             self.drag = Some((id, draft));
             return Ok("松开鼠标应用变换，拖出视图取消");
@@ -550,15 +706,20 @@ impl Editor {
             return Ok("草稿未变更");
         }
         let confirm = std::mem::take(&mut self.confirm);
+        if let Some(command) = command {
+            let message = self.execute(command)?;
+            self.reconcile_selection();
+            return Ok(message);
+        }
         let key = a[0] as u32;
         if action.starts_with("graph-") {
             return self.graph_action(action, a, b);
         }
         match action {
-            "render-graph" | "render-node" | "panel" | "close-panel" | "scene-page"
-            | "open-scene" | "browse-asset" | "bind-asset" | "logic-view" | "animation-view"
-            | "tune" | "rule" | "condition" | "task" | "enable-rule" | "add-rule"
-            | "raise-rule" | "lower-rule" | "remove-rule" => {
+            "sample" | "peak" | "follow" | "render-graph" | "render-node" | "panel"
+            | "close-panel" | "scene-page" | "open-scene" | "browse-asset" | "bind-asset"
+            | "logic-view" | "animation-view" | "tune" | "rule" | "condition" | "task"
+            | "enable-rule" | "add-rule" | "raise-rule" | "lower-rule" | "remove-rule" => {
                 return self.panel_action(action, a);
             }
             "rule-page" => {
@@ -582,10 +743,6 @@ impl Editor {
             "new-scene" | "duplicate-scene" if self.session.is_none() => {
                 self.add_level(action == "duplicate-scene")?;
                 return Ok("已新建场景，保存后写入项目或用导出项目保存全部场景");
-            }
-            "start-scene" if self.session.is_none() => {
-                self.levels.catalog.set_entry(self.levels.index)?;
-                return Ok("已设置启动场景，保存或导出项目后生效");
             }
             "bundle" if self.session.is_none() => {
                 let dest = project::destination(self.file.path(), "desktop")?;
@@ -625,7 +782,6 @@ impl Editor {
                 self.inspector.validate(&restored.scene)?;
                 if self.selected.is_none_or(|k| restored.entity(k).is_none()) {
                     self.selected = restored.scene.objects.first().map(|p| p.id);
-                    self.page = 0;
                 }
                 self.session = Some(restored);
                 self.panels.mode = 0;
@@ -670,25 +826,11 @@ impl Editor {
                     let source = self.selected.ok_or_else(|| invalid("请选择原型对象"))?;
                     let key = session.spawn(self.inspector.registry(), source)?;
                     self.selected = Some(key);
-                    self.page = session
-                        .scene
-                        .hierarchy()
-                        .iter()
-                        .position(|r| r.0 == key)
-                        .unwrap_or(0)
-                        / 15;
                     return Ok("已生成新实例，回收后不再参与模拟");
                 }
                 "retire" => {
                     let key = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
                     self.selected = Some(session.retire(self.inspector.registry(), key)?);
-                    self.page = session
-                        .scene
-                        .hierarchy()
-                        .iter()
-                        .position(|r| Some(r.0) == self.selected)
-                        .unwrap_or(0)
-                        / 15;
                     return Ok("实例已回收");
                 }
                 "cast" => {
@@ -750,7 +892,6 @@ impl Editor {
                         .is_some_and(|id| !self.doc.current().objects.iter().any(|p| p.id == id))
                     {
                         self.selected = self.doc.current().objects.first().map(|p| p.id);
-                        self.page = 0;
                     }
                     return Ok("试玩已停止，草稿保持不变");
                 }
@@ -830,7 +971,8 @@ impl Editor {
                     self.inspector.registry(),
                 )?);
                 if let Some(s) = &mut self.session {
-                    s.runtime.set_profiling(self.panels.mode == 3);
+                    s.runtime
+                        .set_profiling(self.panels.mode == 3 || self.panels.detached);
                 }
                 self.brush = None;
                 self.linking = false;
@@ -845,6 +987,9 @@ impl Editor {
             "zoom" => {
                 self.camera.zoom(if a[0] > 0. { 0.8 } else { 1.25 });
             }
+            "projection" => {
+                self.camera.set_perspective(!self.camera.perspective());
+            }
             "camera-reset" => {
                 self.camera = Default::default();
                 self.tool = 0;
@@ -856,7 +1001,10 @@ impl Editor {
                     .iter()
                     .find(|o| Some(o.id) == self.selected)
                     .ok_or_else(|| invalid("请先选择对象"))?;
-                self.camera.focus(play::position(map, p));
+                self.work.hidden.remove(&p.id);
+                let at = play::position(map, p);
+                self.camera.focus(at);
+                self.deck.center(at);
                 self.tool = 0;
             }
             "tool" => {
@@ -872,6 +1020,7 @@ impl Editor {
                     _ => "拖动模型以平移子树",
                 });
             }
+            "filter-assets" | "filter-fields" => return Ok("已筛选"),
             "properties" => {
                 self.properties = !self.properties;
                 self.catalog = false;
@@ -885,14 +1034,6 @@ impl Editor {
                 }
                 self.export(&output)?;
                 return Ok("已在地图旁生成同名 .xrgame 项目目录，可用 --project 打开");
-            }
-            "save" => {
-                self.save_level()?;
-                if let Some(watch) = &mut self.watch {
-                    watch.saved(self.file.path());
-                }
-                self.doc.mark_saved();
-                return Ok("已保存 Tiled 地图");
             }
             "load" => {
                 if self.doc.dirty() && !confirm {
@@ -911,24 +1052,7 @@ impl Editor {
                 }
                 self.file = file;
                 self.doc = h;
-                self.page = 0;
                 self.selected = None;
-            }
-            "prev" => {
-                self.page = self.page.saturating_sub(1);
-                return Ok("上一页");
-            }
-            "next" => {
-                self.page += 1;
-                return Ok("下一页");
-            }
-            "asset-prev" => {
-                self.asset_page = self.asset_page.saturating_sub(1);
-                return Ok("上一页");
-            }
-            "asset-next" => {
-                self.asset_page += 1;
-                return Ok("下一页");
             }
             "districts" => {
                 self.districts = !self.districts;
@@ -955,16 +1079,33 @@ impl Editor {
                 self.road_start = None;
                 self.preview = action == "model";
             }
-            "undo" => {
-                self.doc.undo();
-            }
-            "redo" => {
-                self.doc.redo();
-            }
             "cancel" => {}
+            "content-search" => return Ok("选择资源后可放置到视口中"),
+            "content-users" => {
+                self.locate_users(key as usize)?;
+                return Ok("已选中场景内使用此资源的对象");
+            }
+            "content-bind" => {
+                let name = self
+                    .palette
+                    .get(key as usize)
+                    .ok_or_else(|| invalid("请选择模型"))?;
+                self.panels.asset = self
+                    .assets
+                    .keys()
+                    .position(|k| k == name)
+                    .ok_or_else(|| invalid("只能应用模型资源"))?;
+                return self.panel_action("bind-asset", a);
+            }
             "asset" => {
+                if a[0] < 0.
+                    || key as usize >= self.palette.len() + self.doc.current().scene.prefabs().len()
+                {
+                    return Err(invalid("资源已移除"));
+                }
                 self.brush = Some(key as usize);
-                self.preview = false;
+                self.tool = 0;
+                self.panels.mode = 0;
                 self.linking = false;
                 return Ok("点击画布放置，Esc 取消");
             }
@@ -974,7 +1115,7 @@ impl Editor {
                 } else {
                     self.brush.ok_or_else(|| invalid("请选择资源"))?
                 };
-                let at = project(self.doc.current(), b)?;
+                let at = self.ground_at(b)?;
                 let mut id = None;
                 self.doc.edit(|map| {
                     id = if let Some(name) = self.palette.get(index) {
@@ -986,8 +1127,9 @@ impl Editor {
                     };
                     map.validate()
                 })?;
-                self.preview = false;
                 self.selected = id;
+                self.multiple = false;
+                self.selected_set.clear();
             }
             "select" | "canvas" => {
                 let target = if action == "select" {
@@ -996,11 +1138,18 @@ impl Editor {
                     if let Some((key, _)) = self.pick_handle(a) {
                         key
                     } else {
-                        play::pick(self.doc.current(), a, self.camera)?
+                        play::pick(
+                            self.doc.current(),
+                            self.region(),
+                            &self.work.hidden,
+                            a,
+                            self.camera,
+                        )?
                     }
                 } else {
                     let p = project(self.doc.current(), a)?;
                     let (_, _, scale) = dimensions(self.doc.current());
+                    let region = self.region();
                     let dist = |o: &xrack_game::map::Placement| {
                         f64::from(o.at[0].abs_diff(p[0])).hypot(f64::from(o.at[1].abs_diff(p[1])))
                     };
@@ -1008,7 +1157,11 @@ impl Editor {
                         .current()
                         .objects
                         .iter()
-                        .filter(|o| dist(o) < scale * 0.75)
+                        .filter(|o| {
+                            region.contains(o.at)
+                                && !self.work.hidden.contains(&o.id)
+                                && dist(o) < scale * 0.75
+                        })
                         .min_by(|a, b| dist(a).total_cmp(&dist(b)))
                         .ok_or_else(|| invalid("请点选标记中心"))?
                         .id
@@ -1035,9 +1188,35 @@ impl Editor {
                         let tool = self
                             .preview
                             .then(|| self.pick_handle(a).map_or(self.tool, |(_, tool)| tool));
-                        self.doc.edit(|map| {
-                            drag_object(&self.inspector, map, tool, self.camera, target, a, b)
-                        })?;
+                        let group = self.targets(target);
+                        if matches!(tool, Some(1 | 2 | 6)) {
+                            self.doc.edit(|map| {
+                                drag_object(
+                                    &self.inspector,
+                                    map,
+                                    target,
+                                    &group,
+                                    ViewDrag {
+                                        tool,
+                                        camera: self.camera,
+                                        snap: self.work.snap,
+                                        start: a,
+                                        end: b,
+                                    },
+                                )
+                            })?;
+                        } else {
+                            let delta = plane_translation(
+                                self.doc.current(),
+                                tool,
+                                self.camera,
+                                target,
+                                self.work.snap,
+                                a,
+                                b,
+                            )?;
+                            self.doc.translate(&group, delta)?;
+                        }
                     }
                     self.selected = Some(target);
                 }
@@ -1153,10 +1332,6 @@ impl Editor {
                     "detach" => {
                         self.doc.edit(|map| map.reparent(id, None))?;
                     }
-                    "move" => {
-                        self.doc
-                            .edit(|map| map.move_subtree(id, a.map(|v| v as i64)))?;
-                    }
                     "delete" => {
                         self.doc.edit(|map| {
                             map.remove(id);
@@ -1186,8 +1361,6 @@ impl Editor {
                             )?;
                             map.validate()
                         })?;
-                        self.asset_page =
-                            (self.palette.len() + self.doc.current().scene.prefabs().len() - 1) / 7;
                     }
                     "apply" => {
                         self.doc
@@ -1231,24 +1404,26 @@ impl Editor {
                 }
             }
         }
+        self.reconcile_selection();
+        Ok("操作完成")
+    }
+    fn reconcile_selection(&mut self) {
         self.brush = None;
         self.linking = false;
-        if let Some(id) = self.selected {
-            let rows = self
-                .session
-                .as_ref()
-                .map_or(self.doc.current(), |s| &s.scene)
-                .hierarchy();
-            if let Some(i) = rows.iter().position(|r| r.0 == id) {
-                self.page = i / 15;
-            } else {
-                self.selected = None;
-            }
+        let map = self
+            .session
+            .as_ref()
+            .map_or(self.doc.current(), |s| &s.scene);
+        if self
+            .selected
+            .is_some_and(|id| !map.objects.iter().any(|o| o.id == id))
+        {
+            self.selected = None;
         }
-        Ok("操作完成")
     }
     fn draw(&mut self, ui: &mut Studio, simulation_only: bool) {
         self.draw_panel(ui);
+        self.plugin_panel(ui);
         let camera = self.camera_drag.unwrap_or(self.camera);
         let [ex, ey, ez] = camera.eye();
         let [cx, cy, cz] = camera.center();
@@ -1259,28 +1434,56 @@ impl Editor {
         ui.set_aim_y(cy);
         ui.set_aim_z(cz);
         ui.set_view_height(camera.height());
-        ui.set_axes(
-            (0..3)
-                .map(|i| {
-                    let [x, y] = camera.handle(i);
-                    studio_ui::AxisArrow {
-                        dx: x,
-                        dy: y,
-                        letter: ["X", "Y", "Z"][i].into(),
-                        tint: Color([0xff8975ff, 0x7cf5acff, 0x80bcffff][i]),
-                        line: format!("M40 40 L{:.2} {:.2}", 40. + x, 40. + y),
-                    }
-                })
-                .collect(),
-        );
+        let (w, _, scale) = dimensions(self.doc.current());
+        let cell = self
+            .doc
+            .current()
+            .scene
+            .terrain
+            .as_ref()
+            .map_or(0.4, |t| w / scale / t.size()[0] as f64);
+        ui.set_brush_pixels((cell * camera.pixels_per_unit()).clamp(1., 36.));
+        ui.set_perspective(camera.perspective());
+        ui.set_camera_fov(camera.field_of_view());
         let map = self.session.as_ref().map(|s| &s.scene).unwrap_or_else(|| {
             self.drag
                 .as_ref()
                 .map_or(self.doc.current(), |(_, draft)| draft)
         });
         if !simulation_only {
-            self.selected_set
-                .retain(|id| map.objects.iter().any(|o| o.id == *id));
+            self.publish_preferences(ui);
+            let tabs: Vec<Entry> = self
+                .levels
+                .catalog
+                .names()
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let dirty = if self.levels.index == i {
+                        self.doc.dirty()
+                    } else {
+                        self.levels.parked.get(&i).is_some_and(|p| p.doc.dirty())
+                    };
+                    Entry {
+                        slot: i as i64,
+                        key: i as i64,
+                        chosen: self.levels.index == i,
+                        label: format!(
+                            "{}{}{}",
+                            if self.levels.catalog.entry() == i {
+                                "★ "
+                            } else {
+                                ""
+                            },
+                            name.chars().take(12).collect::<String>(),
+                            if dirty { " •" } else { "" }
+                        ),
+                    }
+                })
+                .collect();
+            if ui.get_tabs() != tabs {
+                ui.set_tabs(tabs);
+            }
             ui.set_file_name(
                 self.file
                     .path()
@@ -1291,8 +1494,6 @@ impl Editor {
                     .take(18)
                     .collect(),
             );
-            ui.set_multi(self.multiple);
-            ui.set_selected_count(self.selected_set.len() as i64);
             ui.set_catalog(self.catalog);
             ui.set_watching(self.watch.is_some());
             ui.set_live(self.session.as_ref().is_some_and(|s| s.live));
@@ -1305,43 +1506,58 @@ impl Editor {
         if !simulation_only {
             let rows = map.hierarchy();
             let lookup: BTreeMap<_, _> = map.objects.iter().map(|o| (o.id, o)).collect();
-            let page_count = rows.len().div_ceil(15).max(1);
-            self.page = self.page.min(page_count - 1);
-            let books = (self.palette.len() + map.scene.prefabs().len())
-                .div_ceil(7)
-                .max(1);
-            self.asset_page = self.asset_page.min(books - 1);
-            ui.set_pages(format!("{} / {}", self.page + 1, page_count));
-            ui.set_tools_page(format!("{}/{}", self.asset_page + 1, books));
-            ui.set_tree(
-                rows.iter()
-                    .skip(self.page * 15)
-                    .take(15)
-                    .enumerate()
-                    .map(|(i, &(id, depth))| Entry {
-                        key: id as i64,
-                        slot: i as i64,
-                        label: format!(
-                            "{}{}  #{}  {}",
-                            "  ".repeat(depth.min(6)),
-                            if depth == 0 { "◆" } else { "└" },
-                            id,
-                            lookup[&id].kind
-                        ),
-                        chosen: self.selected == Some(id) || self.selected_set.contains(&id),
-                    })
-                    .collect(),
-            );
+            self.selected_set.retain(|id| lookup.contains_key(id));
+            if self.session.is_none() {
+                self.work.hidden.retain(|id| lookup.contains_key(id));
+            }
+            ui.set_hidden_count(if self.session.is_none() {
+                self.work.hidden.len() as i64
+            } else {
+                0
+            });
+            ui.set_multi(self.multiple);
+            ui.set_selected_count(self.selected_set.len() as i64);
+            ui.set_focus_id(self.selected.map(i64::from).unwrap_or(-1));
+            let branches: Vec<_> = rows
+                .iter()
+                .map(|&(id, _)| studio_ui::Branch {
+                    key: i64::from(id),
+                    parent: map.scene.parent_id(id).map(i64::from).unwrap_or(-1),
+                    label: format!("#{}  {}", id, map.label(id).unwrap_or(&lookup[&id].kind)),
+                    hidden: self.session.is_none() && self.work.hidden.contains(&id),
+                    chosen: self.selected == Some(id) || self.selected_set.contains(&id),
+                })
+                .collect();
+            // Selection changes invalidate just the affected rows. Preserve
+            // expansion and scroll state across unrelated component edits.
+            while self.tree_model.len() > branches.len() {
+                self.tree_model.remove(self.tree_model.len() - 1);
+            }
+            for (i, row) in branches.into_iter().enumerate() {
+                match self.tree_model.row(i) {
+                    Some(old) if old == row => {}
+                    Some(old) if old.key == row.key => {
+                        self.tree_model.set_row(i, row);
+                    }
+                    Some(_) => {
+                        self.tree_model.remove(i);
+                        self.tree_model.insert(i, row);
+                    }
+                    None => self.tree_model.push(row),
+                }
+            }
+            self.draw_content(ui, map);
+            let asset_query = ui.get_asset_query().to_lowercase();
             ui.set_library(
                 self.palette
                     .iter()
                     .chain(map.scene.prefabs().iter().map(|p| &p.name))
                     .enumerate()
-                    .skip(self.asset_page * 7)
-                    .take(7)
-                    .map(|(index, k)| Entry {
+                    .filter(|(_, k)| k.to_lowercase().contains(&asset_query))
+                    .enumerate()
+                    .map(|(slot, (index, k))| Entry {
                         key: index as i64,
-                        slot: (index % 7) as i64,
+                        slot: slot as i64,
                         label: format!(
                             "{}   {k}",
                             if index >= self.palette.len() {
@@ -1371,6 +1587,7 @@ impl Editor {
             ui.set_cell_lines(cells);
             ui.set_lane_lines(roads);
         }
+        self.draw_transform(ui, map);
         ui.set_playing(self.session.is_some());
         ui.set_paused(
             self.session
@@ -1463,31 +1680,81 @@ impl Editor {
             ui.set_route_path(path);
             ui.set_knots(knots);
         }
-        ui.set_dirty(self.doc.dirty() || self.levels.imported);
+        if !simulation_only {
+            ui.set_dirty(self.doc.dirty() || self.levels.imported);
+        }
+        if !simulation_only {
+            ui.set_unsaved(if self.can_leave() {
+                0
+            } else {
+                self.pending_changes() as i64
+            });
+        }
+        ui.set_recoverable(self.work.recoverable);
         self.sync_label(ui);
         ui.set_linking(self.linking);
         ui.set_preview(self.preview);
-        let origin = self
+        let selected_position = self
             .selected
-            .and_then(|id| map.objects.iter().find(|o| o.id == id))
-            .map(|p| camera.project(play::position(map, p)));
+            .and_then(|id| map.objects.iter().find(|p| p.id == id))
+            .map(|p| play::position(map, p));
+        self.deck.publish(
+            ui,
+            &self.projection_model,
+            selected_position.filter(|_| {
+                !self
+                    .selected
+                    .is_some_and(|id| self.work.hidden.contains(&id))
+            }),
+        );
+        let origin = selected_position
+            .filter(|p| (0.01..=1000.).contains(&camera.depth(*p)))
+            .map(|p| camera.project(p));
+        ui.set_axes(
+            (0..3)
+                .map(|i| {
+                    let [x, y] = camera.handle_at(selected_position.unwrap_or(camera.center()), i);
+                    studio_ui::AxisArrow {
+                        dx: x,
+                        dy: y,
+                        letter: ["X", "Y", "Z"][i].into(),
+                        tint: Color([0xff8975ff, 0x7cf5acff, 0x80bcffff][i]),
+                        line: format!("M40 40 L{:.2} {:.2}", 40. + x, 40. + y),
+                    }
+                })
+                .collect(),
+        );
         ui.set_axis_visible(
-            origin.is_some() && self.preview && self.session.is_none() && self.tool == 0,
+            origin.is_some()
+                && !self
+                    .selected
+                    .is_some_and(|id| self.work.hidden.contains(&id))
+                && self.preview
+                && self.session.is_none()
+                && self.tool == 0,
         );
         let [ax, ay] = origin.unwrap_or_default();
         ui.set_axis_x(ax);
         ui.set_axis_y(ay);
+        ui.set_snapping(self.work.snap);
+        let region = self.region();
+        region.draw(ui, map, self.preview, camera);
         ui.set_points(
             map.objects
                 .iter()
+                .filter(|p| self.session.is_some() || !self.work.hidden.contains(&p.id))
+                .filter(|p| {
+                    region.contains(p.at) || self.drag.as_ref().is_some_and(|(id, _)| *id == p.id)
+                })
                 .map(|p| {
                     let [x, alt, z] = self
                         .session
                         .as_ref()
                         .and_then(|s| s.position(p.id))
                         .unwrap_or_else(|| play::position(map, p));
-                    let chosen =
-                        self.drag.as_ref().map(|(key, _)| *key).or(self.selected) == Some(p.id);
+                    let chosen = self.drag.as_ref().map(|(key, _)| *key).or(self.selected)
+                        == Some(p.id)
+                        || self.selected_set.contains(&p.id);
                     let appearance = play::appearance(map, p.id);
                     let size_factor = f64::from(appearance.scale) * 0.01;
                     let seconds = self.session.as_ref().map_or(0., |s| {
@@ -1552,9 +1819,13 @@ impl Editor {
                     let [bx, by] = camera.project([x, alt + radius, z]);
                     let extent = |i: usize| {
                         if collider.is_some_and(|c| c.shape == play::Geometry::Sphere) {
-                            camera.pixels_per_unit() * radius
+                            camera.scale_at([x, alt + radius, z]) * radius
                         } else {
-                            (0..3).map(|axis| camera.axis(axis)[i].abs() * radius).sum()
+                            (0..3)
+                                .map(|axis| {
+                                    camera.axis_at([x, alt + radius, z], axis)[i].abs() * radius
+                                })
+                                .sum()
                         }
                     };
                     let rotation = xrack_runtime::Quaternion3D::from_euler(
@@ -1707,6 +1978,8 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     let path = editor.file.path();
     let mut ui = Studio::new();
     editor.inspector.bind(&mut ui);
+    ui.bind_model_tree(editor.tree_model.clone());
+    ui.bind_model_projections(editor.projection_model.clone());
     let mut scope = SceneScope::new();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     ui.set_file_name(if name.chars().count() > 17 {
@@ -1722,27 +1995,129 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
         }
         .into(),
     );
+    if !play && editor.peer.is_none() {
+        editor.read_layout(&mut ui);
+    }
+    editor.open_workspace();
     editor.set_terrain(&mut ui)?;
     editor.draw(&mut ui, false);
     let editor = std::rc::Rc::new(std::cell::RefCell::new(editor));
+    Editor::bind_documents(&editor, &mut ui, &mut scope);
+    let preferences = editor.clone();
+    scope.keep(ui.preference().connect_component(
+        ui.as_weak(),
+        move |ui, (request, index, split)| {
+            let mut state = preferences.borrow_mut();
+            let result = state.preference(ui, request, *index, split);
+            state.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+        },
+    ));
+    let timeline = editor.clone();
+    scope.keep(
+        ui.track()
+            .connect_component(ui.as_weak(), move |ui, (verb, frame)| {
+                let mut state = timeline.borrow_mut();
+                let result = state.camera_track(ui, verb, *frame);
+                if result.is_err() {
+                    ui.set_track_running(false);
+                }
+                state.draw(ui, true);
+                ui.set_failed(result.is_err());
+                ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            }),
+    );
+    let navigation = editor.clone();
+    scope.keep(ui.navigate_view().connect_component(
+        ui.as_weak(),
+        move |ui, (verb, slot, ax, ay, bx, by)| {
+            if ui.get_player() || ui.get_hub() {
+                return;
+            }
+            let mut state = navigation.borrow_mut();
+            let result = state.navigate_view(verb, *slot, [*ax, *ay], [*bx, *by]);
+            state.draw(ui, !matches!(verb.as_str(), "plane-pick" | "quad"));
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+        },
+    ));
+    let transform = editor.clone();
+    scope.keep(ui.commit_transform().connect_component(
+        ui.as_weak(),
+        move |ui, (id, field, value)| {
+            if ui.get_player() {
+                return;
+            }
+            let mut state = transform.borrow_mut();
+            let result = state.set_transform(*id, field, value);
+            state.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(
+                result
+                    .map(|_| "变换已更新".to_string())
+                    .unwrap_or_else(|e| e.to_string()),
+            );
+        },
+    ));
+    let placement = editor.clone();
+    scope.keep(
+        ui.place_content()
+            .connect_component(ui.as_weak(), move |ui, (source, x, y)| {
+                let mut state = placement.borrow_mut();
+                if ui.get_player() || state.session.is_some() {
+                    return;
+                }
+                let result = source
+                    .parse::<u32>()
+                    .map_err(|_| invalid("资源标识无效"))
+                    .and_then(|key| state.handle("drop", [f64::from(key), 0.], [*x, *y]));
+                state.draw(ui, false);
+                ui.set_failed(result.is_err());
+                ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            }),
+    );
     let importer = editor.clone();
     scope.keep(
         ui.import_models()
             .connect_component(ui.as_weak(), move |ui, paths| {
+                importer.borrow_mut().request_import(
+                    ui,
+                    paths.iter().map(PathBuf::from).collect(),
+                    false,
+                );
+            }),
+    );
+    let importer = editor.clone();
+    scope.keep(
+        ui.import_directory()
+            .connect_component(ui.as_weak(), move |ui, path| {
+                importer
+                    .borrow_mut()
+                    .request_import(ui, vec![PathBuf::from(path)], true);
+            }),
+    );
+    let hierarchy = editor.clone();
+    scope.keep(
+        ui.reparent()
+            .connect_component(ui.as_weak(), move |ui, (source, target)| {
                 if ui.get_player() {
                     return;
                 }
-                let mut state = importer.borrow_mut();
-                let result = state.import_files(paths.iter().map(PathBuf::from).collect());
+                let mut state = hierarchy.borrow_mut();
+                let result = (|| {
+                    let child = source
+                        .parse::<u32>()
+                        .map_err(|_| invalid("无效的对象编号"))?;
+                    let parent = u32::try_from(*target).map_err(|_| invalid("无效的父级"))?;
+                    if !state.doc.current().objects.iter().any(|o| o.id == child) {
+                        return Err(invalid("对象已移除"));
+                    }
+                    state.execute(workspace::Command::Reparent { child, parent })
+                })();
                 state.draw(ui, false);
                 ui.set_failed(result.is_err());
-                ui.set_notice(
-                    result
-                        .map(|_| {
-                            "已导入模型。保存项目或从独立地图导出项目后保留资源依赖".to_string()
-                        })
-                        .unwrap_or_else(|e| e.to_string()),
-                );
+                ui.set_notice(result.map(str::to_string).unwrap_or_else(|e| e.to_string()));
             }),
     );
     let editing = editor.clone();
@@ -1788,15 +2163,16 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     return;
                 }
                 let mut editor = editor.borrow_mut();
+                editor.work.helpers_hidden = ui.get_clean_view();
                 if action == "sync-tick" || action == "accept-remote" {
-                    if action == "sync-tick" {
-                        if let Err(e) = editor.cursor([*a, *b], *c > 0.) {
-                            editor.offline = true;
-                            editor.sync_label(ui);
-                            ui.set_failed(true);
-                            ui.set_notice(e.to_string());
-                            return;
-                        }
+                    if action == "sync-tick"
+                        && let Err(e) = editor.cursor([*a, *b], *c > 0.)
+                    {
+                        editor.offline = true;
+                        editor.sync_label(ui);
+                        ui.set_failed(true);
+                        ui.set_notice(e.to_string());
+                        return;
                     }
                     let event = editor.sync_tick(ui, action == "accept-remote");
                     editor.show_peers(ui);
@@ -1835,21 +2211,66 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     }
                     return;
                 }
-                let result = editor
-                    .handle(action, [*a, *b], [*c, *d])
-                    .and_then(|message| {
-                        if matches!(
-                            action.as_str(),
-                            "load"
-                                | "open-scene"
-                                | "scene-change"
-                                | "new-scene"
-                                | "duplicate-scene"
-                        ) {
-                            editor.set_terrain(ui)?;
-                        }
-                        Ok(message)
-                    });
+                if action == "picker" {
+                    let result = editor
+                        .selected
+                        .ok_or_else(|| invalid("未选中对象"))
+                        .and_then(|id| {
+                            let map = editor
+                                .session
+                                .as_ref()
+                                .map_or(editor.doc.current(), |s| &s.scene);
+                            editor.inspector.candidates(ui, map, id, *a as usize)
+                        });
+                    if let Err(e) = result {
+                        ui.set_candidates(vec![]);
+                        ui.set_notice(e.to_string());
+                    }
+                    return;
+                }
+                if matches!(action.as_str(), "import-poll" | "cancel-import") {
+                    editor.finish_import(ui, action == "cancel-import");
+                    return;
+                }
+                if action == "paint-ground" {
+                    let result = editor.stroke_landscape(ui, [*a, *b], [*c, *d]);
+                    editor.draw(ui, false);
+                    ui.set_failed(result.is_err());
+                    ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+                    return;
+                }
+                if action == "checkpoint" {
+                    if let Err(e) = editor.execute(workspace::Command::Checkpoint) {
+                        ui.set_failed(true);
+                        ui.set_notice(e.to_string());
+                    }
+                    return;
+                }
+                let result = match action.as_str() {
+                    "references" => editor.show_references(ui),
+                    "jump-reference" if a.is_finite() && *a >= 0. && a.fract() == 0. => {
+                        editor.jump_reference(ui, *a as usize)
+                    }
+                    _ => editor.handle(action, [*a, *b], [*c, *d]),
+                }
+                .and_then(|message| {
+                    if matches!(
+                        action.as_str(),
+                        "load"
+                            | "recover"
+                            | "plugin-run"
+                            | "undo"
+                            | "redo"
+                            | "open-scene"
+                            | "jump-reference"
+                            | "scene-change"
+                            | "new-scene"
+                            | "duplicate-scene"
+                    ) {
+                        editor.set_terrain(ui)?;
+                    }
+                    Ok(message)
+                });
                 editor.draw(
                     ui,
                     matches!(action.as_str(), "tick" | "step" | "drag" | "cancel-drag"),

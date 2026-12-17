@@ -457,6 +457,7 @@ pub(super) struct ColorOutput<'a> {
     pub compact_view: bool,
     pub compact_projection: CompactProjection,
     pub selection_highlight: bool,
+    pub receiver: super::render_world::Receiver,
     pub global_directional_count: Option<u8>,
     pub fog: FogMode,
 }
@@ -584,6 +585,7 @@ pub(super) struct Pipelines {
     pub shader_materials: [[Option<wgpu::BindGroupLayout>; 2]; 2],
     pub deformations: DeformationLayouts,
     layouts: [[std::sync::OnceLock<wgpu::PipelineLayout>; 8]; 2],
+    receivers: [std::sync::OnceLock<wgpu::ShaderModule>; 12],
     shader: std::sync::OnceLock<wgpu::ShaderModule>,
     compact_shader: std::sync::OnceLock<wgpu::ShaderModule>,
     compact_layouts: [std::sync::OnceLock<wgpu::PipelineLayout>; 4],
@@ -615,6 +617,8 @@ pub(super) struct Pipelines {
     custom: CustomMaterials,
 }
 
+type LightingKey = (bool, Option<u8>, super::render_world::Receiver);
+
 type VariantKey = (
     (usize, SampleCount),
     usize,
@@ -629,7 +633,7 @@ type VariantKey = (
     MeshCullMode,
     (
         (
-            (bool, Option<u8>),
+            LightingKey,
             bool,
             bool,
             bool,
@@ -1064,6 +1068,66 @@ fn naga_mesh_links_both_real_shader_variants() -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+#[test]
+fn receiver_reuses_the_real_shadow_helper() -> Result<(), String> {
+    use super::render_world::receiver as naga_ir;
+    let source = mesh_source(
+        &MaterialHooks::default().prepare(""),
+        (0, ShaderTextureKinds::PLANAR),
+        (false, None, false, false, None),
+        (None, 0),
+    );
+    let wgpu::ShaderSource::Wgsl(text) = source else {
+        return Err("missing standard library".into());
+    };
+    let m = naga_ir::parse_wgsl(&text)?;
+    for n in [4, 8, 16] {
+        let module = naga_ir::specialize_receiver(m.clone(), n)?;
+        let func = |name: &str| {
+            module
+                .functions
+                .iter()
+                .find(|(_, f)| f.name.as_deref() == Some(name))
+                .unwrap()
+        };
+        let (sample, _) = func("compare_filtered");
+        let (_, pcf) = func("sample_planar_shadow");
+        let calls = pcf
+            .body
+            .iter()
+            .filter(|s| matches!(s,wgpu::naga::Statement::Call{function,..} if *function==sample))
+            .count();
+        assert_eq!(calls, n as usize);
+    }
+    let direct = naga_ir::specialize_material_receiver(m.clone(), 16, true, true)?;
+    let (_, planar) = direct
+        .functions
+        .iter()
+        .find(|(_, f)| f.name.as_deref() == Some("sample_planar_shadow"))
+        .unwrap();
+    assert_eq!(
+        planar
+            .expressions
+            .iter()
+            .filter(|(_, expr)| matches!(expr, wgpu::naga::Expression::ImageSample { .. }))
+            .count(),
+        16
+    );
+    let global = naga_ir::specialize_material_receiver(m.clone(), 16, true, false)?;
+    let scope = global
+        .functions
+        .iter()
+        .find(|(_, f)| f.name.as_deref() == Some("light_reaches"))
+        .unwrap()
+        .1;
+    assert!(scope.expressions.iter().any(|(_, e)| matches!(
+        e,
+        wgpu::naga::Expression::Literal(wgpu::naga::Literal::Bool(true))
+    )));
+    assert!(naga_ir::specialize_receiver(m, 32).is_err());
+    Ok(())
+}
+
 fn mesh_input(source: wgpu::ShaderSource<'_>) -> wgpu::ShaderSource<'_> {
     let linked = link_mesh(source);
     #[cfg(all(test, xrg_experiment, xrg_live))]
@@ -1079,6 +1143,18 @@ fn mesh_input(source: wgpu::ShaderSource<'_>) -> wgpu::ShaderSource<'_> {
 fn mesh_shader(
     device: &wgpu::Device,
     custom: &str,
+    textures: (usize, ShaderTextureKinds),
+    features: (bool, Option<LinkedSamples>, bool, bool, Option<Deformation>),
+    augment: (Option<&str>, usize),
+) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("XRack 3D mesh shader"),
+        source: mesh_input(mesh_source(custom, textures, features, augment)),
+    })
+}
+
+fn mesh_source(
+    custom: &str,
     (slots, kinds): (usize, ShaderTextureKinds),
     (wireframe, linked, binormals, panorama, line_mode): (
         bool,
@@ -1088,7 +1164,7 @@ fn mesh_shader(
         Option<Deformation>,
     ),
     (augment, augment_slots): (Option<&str>, usize),
-) -> wgpu::ShaderModule {
+) -> wgpu::ShaderSource<'static> {
     let standard = concat!(
         include_str!("light_eval.wgsl"),
         "\n",
@@ -1211,16 +1287,48 @@ fn mesh_shader(
             return vec4(0.0);
         }
     "#));
+    shader_source(&format!(
+        "{directives}\n{custom}\n{augment}\n{uniform_access}\n{INTERFACE}\n{CAPTURE_POSITION}\n{CAPTURE_DEPTH_READ}\n{texture_sampling}\n{textures}\n{augment_textures}\n{VERTEX_APPLICATION}\n{sky_radiance}\n{sky_ray}\n{}\n{}\n{}\n{}\n{}",
+        include_str!("screen_packing.wgsl"),
+        include_str!("volumetric_fog.wgsl"),
+        include_str!("volumetric_fog_profile.wgsl"),
+        include_str!("volumetric_fog_noise.wgsl"),
+        scene
+    ))
+}
+
+fn receiver_shader(
+    device: &wgpu::Device,
+    receiver: super::render_world::Receiver,
+) -> wgpu::ShaderModule {
+    let super::render_world::Receiver {
+        taps,
+        global,
+        single,
+    } = receiver;
+    use super::render_world::receiver as naga_ir;
+    let source = mesh_input(mesh_source(
+        &MaterialHooks::default().prepare(""),
+        (0, ShaderTextureKinds::PLANAR),
+        (false, None, false, false, None),
+        (None, 0),
+    ));
+    let m = match source {
+        wgpu::ShaderSource::Wgsl(text) => naga_ir::parse_wgsl(&text),
+        wgpu::ShaderSource::Naga(m) => Ok(m.into_owned()),
+        _ => Err("unknown material source".into()),
+    }
+    .and_then(|m| naga_ir::specialize_material_receiver(m, taps, global, single));
+    let Ok(module) = m.inspect_err(|error| tracing::warn!(%error,"XRG receiver fallback")) else {
+        return standard_mesh_shader(device);
+    };
+    if std::env::var_os("XRACK_XRG_DUMP").is_some() {
+        let layout = if single { "adaptive" } else { "single-word" };
+        eprintln!("xrg-receiver {layout} PCF{taps} global={global} single={single}");
+    }
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("XRack 3D mesh shader"),
-        source: mesh_input(shader_source(&format!(
-            "{directives}\n{custom}\n{augment}\n{uniform_access}\n{INTERFACE}\n{CAPTURE_POSITION}\n{CAPTURE_DEPTH_READ}\n{texture_sampling}\n{textures}\n{augment_textures}\n{VERTEX_APPLICATION}\n{sky_radiance}\n{sky_ray}\n{}\n{}\n{}\n{}\n{}",
-            include_str!("screen_packing.wgsl"),
-            include_str!("volumetric_fog.wgsl"),
-            include_str!("volumetric_fog_profile.wgsl"),
-            include_str!("volumetric_fog_noise.wgsl"),
-            scene
-        ))),
+        label: Some("XRG view receiver"),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
     })
 }
 
@@ -1539,6 +1647,7 @@ impl Pipelines {
             panorama,
             deformations,
             layouts: Default::default(),
+            receivers: Default::default(),
             shader: Default::default(),
             compact_shader: Default::default(),
             compact_layouts: Default::default(),
@@ -1875,7 +1984,17 @@ impl Pipelines {
                 )
             })
         } else {
-            self.shader.get_or_init(|| standard_mesh_shader(device))
+            if custom.is_none()
+                && augment.is_none()
+                && let Some(index) = [4, 8, 16].iter().position(|&n| n == output.receiver.taps)
+            {
+                let index = index
+                    + 3 * usize::from(output.receiver.global)
+                    + 6 * usize::from(output.receiver.single);
+                self.receivers[index].get_or_init(|| receiver_shader(device, output.receiver))
+            } else {
+                self.shader.get_or_init(|| standard_mesh_shader(device))
+            }
         };
         let material_layout = custom.and_then(|program| program.layout);
         let create = |custom: Option<&wgpu::ShaderModule>,
@@ -2390,7 +2509,7 @@ impl Pipelines {
             surface.cull,
             (
                 (
-                    (direct_lighting, global_directional_count),
+                    (direct_lighting, global_directional_count, output.receiver),
                     texture_maps,
                     alpha_mask,
                     linear_tint,

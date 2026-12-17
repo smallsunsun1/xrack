@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, time::Instant};
 
 pub mod adaptive;
 pub mod bloom;
+pub mod cost;
+pub mod images;
 #[cfg(xrg_live)]
 mod material;
 pub mod naga_ir;
@@ -13,6 +15,7 @@ mod native;
 pub mod pixels;
 pub mod shader;
 pub mod tiles;
+pub mod view;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Backend {
@@ -67,6 +70,8 @@ struct Node {
     label: String,
     op: Op,
     inputs: Vec<Id>,
+    weight: u32,
+    role: view::Role,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -97,6 +102,8 @@ pub struct Timing {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionPlan {
+    pub receiver_taps: u8,
+    pub single_shadow: bool,
     pub order: Vec<Id>,
     /// Overlapping candidates, indexed by their starting schedule position.
     pub filters: Vec<FilterRun>,
@@ -135,7 +142,17 @@ impl RenderGraph {
             label,
             op,
             inputs: inputs.to_vec(),
+            weight: 0,
+            role: view::Role::Other,
         });
+        Ok(id)
+    }
+
+    /// Relative work on an independent branch. Resource hazards must still
+    /// be represented by edges. Unweighted graphs retain their original order.
+    pub fn weighted(&mut self, label: &str, inputs: &[Id], weight: u32) -> Result<Id, String> {
+        let id = self.add(label, Op::Task, inputs)?;
+        self.nodes[id.index()].weight = weight;
         Ok(id)
     }
 
@@ -214,6 +231,18 @@ impl RenderGraph {
         let mut seen = vec![false; self.nodes.len()];
         let mut stack = Vec::new();
         let mut order = Vec::new();
+        let mut critical = Vec::<u64>::new();
+        if self.nodes.iter().any(|n| n.weight != 0) {
+            for n in &self.nodes {
+                let dep = n
+                    .inputs
+                    .iter()
+                    .map(|id| critical[id.index()])
+                    .max()
+                    .unwrap_or(0);
+                critical.push(dep.saturating_add(u64::from(n.weight)));
+            }
+        }
         for &output in &self.outputs {
             stack.push((output, false));
             while let Some((id, done)) = stack.pop() {
@@ -225,8 +254,13 @@ impl RenderGraph {
                     continue;
                 }
                 stack.push((id, true));
-                for &input in self.nodes[id.index()].inputs.iter().rev() {
-                    stack.push((input, false));
+                let inputs = &self.nodes[id.index()].inputs;
+                if !critical.is_empty() && inputs.len() > 1 {
+                    let mut sorted = inputs.clone();
+                    sorted.sort_by_key(|i| std::cmp::Reverse(critical[i.index()]));
+                    stack.extend(sorted.into_iter().rev().map(|i| (i, false)));
+                } else {
+                    stack.extend(inputs.iter().rev().map(|&i| (i, false)));
                 }
             }
         }
@@ -255,6 +289,8 @@ impl RenderGraph {
         }
         Ok(ExecutionPlan {
             filters: self.filter_runs(&order),
+            receiver_taps: self.receiver_taps(&order),
+            single_shadow: self.single_shadow(&order),
             order,
             commands,
             slots,

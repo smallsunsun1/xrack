@@ -24,6 +24,7 @@ rust_binary(
     tags = ["manual"],
     deps = [
         ":xrg_plans",
+        "//crates/xrack-core:xrack_core",
         "@crates//:clap",
     ],
 )

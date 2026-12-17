@@ -118,6 +118,8 @@ pub(super) struct ShadowAtlas {
     pub depth: wgpu::TextureView,
     pub packed: wgpu::Buffer,
     pub slots: [u8; MAX_SCENE_LIGHTS],
+    /// No packing, subrect, cascades or finite-distance rejection.
+    pub single_layer: bool,
     pub bytes: u64,
 }
 
@@ -599,6 +601,7 @@ impl Shadows {
         meshes: &mut MeshCache,
         geometry: GeometryBindings<'_>,
         request: Option<ShadowRequest<'_>>,
+        ranges: Option<&[Range<u32>]>,
         worlds: &[super::world::ShadowBatch],
     ) -> ShadowFrame<'_> {
         let Some(ShadowRequest {
@@ -679,6 +682,7 @@ impl Shadows {
             lights,
             sizes,
             fog_receiver.as_ref(),
+            ranges,
             sections,
         );
         self.fit_bounds = self.fit_bounds.saturating_add(plan.fit_bounds);
@@ -1132,6 +1136,7 @@ struct ShadowFit<'a> {
     points: Vec<[f32; 3]>,
     casting: Vec<bool>,
     casters: Vec<ShadowCaster<'a>>,
+    ranges: Option<&'a [Range<u32>]>,
 }
 
 impl<'a> ShadowFit<'a> {
@@ -1224,6 +1229,7 @@ impl<'a> ShadowPlan<'a> {
         lights: LightSlots,
         sizes: [u32; MAX_SHADOW_MAPS],
         fog_receiver: Option<&[[f32; 3]; 8]>,
+        ranges: Option<&'a [Range<u32>]>,
         sections: SectionPlanes,
     ) -> Self {
         let included = || {
@@ -1256,6 +1262,9 @@ impl<'a> ShadowPlan<'a> {
             return Self::default();
         }
         let mut fit = ShadowFit::new(included(), &sections);
+        {
+            fit.ranges = ranges;
+        }
         fit.points
             .extend(particles.iter().flat_map(|particle| particle.corners));
         fit.points
@@ -1318,7 +1327,7 @@ impl<'a> ShadowPlan<'a> {
                     plan.parameters[slot] = [near, far, 0.0, light.far.unwrap_or(0.0)];
                     let in_range = |bounds| within_shadow_range(position, light.far, bounds);
                     for face in 0..CUBE_FACES {
-                        let draws = batches(fit.casters.iter().zip(&caster_bounds).filter_map(
+                        let draws = fit.batches(fit.casters.iter().zip(&caster_bounds).filter_map(
                             |(caster, bounds)| {
                                 (in_range(*bounds) && cube.overlaps(face, *bounds))
                                     .then_some(caster.instance)
@@ -1362,7 +1371,7 @@ impl<'a> ShadowPlan<'a> {
                     plan.parameters[slot][3] = far;
                     let in_range = |bounds| within_shadow_range(position, Some(far), bounds);
                     (
-                        batches(fit.casters.iter().zip(&caster_bounds).filter_map(
+                        fit.batches(fit.casters.iter().zip(&caster_bounds).filter_map(
                             |(caster, bounds)| in_range(*bounds).then_some(caster.instance),
                         )),
                         particles
@@ -1374,7 +1383,7 @@ impl<'a> ShadowPlan<'a> {
                     )
                 } else {
                     (
-                        batches(fit.casters.iter().map(|caster| caster.instance)),
+                        fit.batches(fit.casters.iter().map(|caster| caster.instance)),
                         particles.iter().map(|particle| particle.batch).collect(),
                     )
                 };
@@ -1441,7 +1450,7 @@ impl<'a> ShadowPlan<'a> {
                         for bounds in projected_fit.iter().flatten() {
                             volume.include_caster(*bounds);
                         }
-                        let draws = batches(fit.casters.iter().zip(&projected).filter_map(
+                        let draws = fit.batches(fit.casters.iter().zip(&projected).filter_map(
                             |(caster, bounds)| {
                                 volume
                                     .overlaps_caster((*bounds)?)
@@ -1495,24 +1504,68 @@ fn within_shadow_range(position: [f32; 3], far: Option<f32>, [min, max]: Bounds)
     distance_squared <= far * far
 }
 
-fn batches<'a>(casters: impl Iterator<Item = (usize, &'a SceneObject)>) -> Vec<Draw<'a>> {
-    let mut draws: Vec<Draw<'a>> = Vec::new();
-    for (index, object) in casters {
-        let index = index as u32;
-        match draws.last_mut() {
-            Some((previous, range))
-                if object.mesh.influences().is_none()
-                    && object.mesh.morph_geometry().is_none()
-                    && previous.mesh == object.mesh
-                    && previous.is_reflected() == object.is_reflected()
-                    && range.end == index =>
-            {
-                range.end += 1;
+impl<'a> ShadowFit<'a> {
+    fn batches(&self, casters: impl Iterator<Item = (usize, &'a SceneObject)>) -> Vec<Draw<'a>> {
+        // The color/depth instance table already proves equal geometry and
+        // winding. Intersect its ranges with this light's ordered casters.
+        // Never widen over a filtered object, non-rigid object or range boundary.
+        if let Some(ranges) = self.ranges {
+            return shared_batches(ranges, casters);
+        }
+        let mut draws: Vec<Draw<'a>> = Vec::new();
+        for (index, object) in casters {
+            let index = index as u32;
+            match draws.last_mut() {
+                Some((previous, range))
+                    if object.mesh.influences().is_none()
+                        && object.mesh.morph_geometry().is_none()
+                        && previous.mesh == object.mesh
+                        && previous.is_reflected() == object.is_reflected()
+                        && range.end == index =>
+                {
+                    range.end += 1;
+                }
+                _ => draws.push((object, index..index + 1)),
             }
-            _ => draws.push((object, index..index + 1)),
+        }
+        draws
+    }
+}
+
+fn shared_batches<T>(
+    ranges: &[Range<u32>],
+    casters: impl Iterator<Item = (usize, T)>,
+) -> Vec<(T, Range<u32>)> {
+    let mut active = ranges.iter().peekable();
+    let mut result: Vec<(T, Range<u32>)> = Vec::new();
+    for (index, item) in casters {
+        let i = index as u32;
+        while active.peek().is_some_and(|r| r.end <= i) {
+            active.next();
+        }
+        if let Some(range) = active.peek()
+            && range.contains(&i)
+            && let Some((_, last)) = result.last_mut()
+            && last.start >= range.start
+            && last.end == i
+        {
+            last.end += 1;
+        } else {
+            result.push((item, i..i + 1));
         }
     }
-    draws
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn shared_shadow_batches_keep_gaps_and_rigid_boundaries() {
+    let ranges = [0..4, 4..5, 5..8];
+    let casters = [0usize, 2, 3, 4, 5, 6, 7].into_iter().map(|i| (i, i));
+    assert_eq!(
+        shared_batches(&ranges, casters),
+        [(0, 0..1), (2, 2..4), (4, 4..5), (5, 5..8)]
+    );
 }
 
 fn image_bytes(side: u32, layers: u32, precision: Precision) -> u64 {
@@ -1715,7 +1768,18 @@ fn create_atlas(
         &bytes,
         wgpu::BufferUsages::UNIFORM,
     );
+    let single_layer = matches!(plan.views.as_slice(), [view] if view.key()==0)
+        && plan.parameters[0] == [0.; 4]
+        && tiles[0] == [0, 0, depth.texture().width(), 0]
+        && depth.texture().width() == depth.texture().height()
+        && plan
+            .slots
+            .iter()
+            .filter(|&&slot| slot != 0)
+            .copied()
+            .eq([1]);
     ShadowAtlas {
+        single_layer,
         depth,
         packed,
         slots: plan.slots,

@@ -3,6 +3,7 @@
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
+pub(in crate::collaboration) const LEASE: u8 = 50;
 pub(in crate::collaboration) const PUSH: u8 = 47;
 pub(in crate::collaboration) const SAVED: u8 = 48;
 pub(in crate::collaboration) const DENIED: u8 = 49;
@@ -145,6 +146,7 @@ pub(in crate::collaboration) struct Uploads {
     runtime: tokio::runtime::Handle,
     prepare: Prepare,
     pending: Option<Pending>,
+    leases: BTreeMap<String, (NetId, std::time::Instant)>,
 }
 impl DocumentServer {
     /// Enable one staged change at a time. Run validation and import on
@@ -160,11 +162,69 @@ impl DocumentServer {
             runtime: tokio::runtime::Handle::try_current().map_err(io::Error::other)?,
             prepare: Arc::new(prepare),
             pending: None,
+            leases: Default::default(),
         });
         Ok(self)
     }
     pub fn asset_generation(&self) -> u64 {
         self.publication.as_ref().map_or(0, |p| p.generation())
+    }
+    /// A reservation and a patch use the same authenticated connection.
+    /// The catalog index is interpreted only against its exact generation.
+    pub(in crate::collaboration) fn reserve_asset(&mut self, id: NetId, bytes: &[u8]) {
+        let allowed = self.listener.can_edit(id);
+        let result = (|| -> io::Result<u64> {
+            let mut data = bytes;
+            let generation = u64::from_le_bytes(read(&mut data)?);
+            let index = u32::from_le_bytes(read(&mut data)?) as usize;
+            let acquire = match data {
+                [0] => false,
+                [1] => true,
+                _ => return Err(invalid("invalid reservation")),
+            };
+            if !allowed {
+                return Err(invalid("read-only account"));
+            }
+            let engine = self
+                .uploads
+                .as_mut()
+                .ok_or_else(|| invalid("asset uploads disabled"))?;
+            let p = self
+                .publication
+                .as_ref()
+                .filter(|p| p.generation() == generation)
+                .ok_or_else(|| invalid("stale project"))?;
+            let (key, _) = p
+                .catalog
+                .files
+                .get(index)
+                .filter(|(key, _)| key.starts_with("assets/"))
+                .ok_or_else(|| invalid("unknown asset"))?;
+            let now = std::time::Instant::now();
+            engine.leases.retain(|_, (_, until)| *until > now);
+            if engine
+                .leases
+                .get(key)
+                .is_some_and(|(owner, _)| *owner != id)
+            {
+                return Err(invalid("asset reserved by another editor"));
+            }
+            if acquire {
+                if engine.pending.is_some() {
+                    return Err(invalid("asset edit in progress"));
+                }
+                engine
+                    .leases
+                    .insert(key.clone(), (id, now + std::time::Duration::from_secs(60)));
+            } else {
+                engine.leases.remove(key);
+            }
+            Ok(generation)
+        })();
+        match result {
+            Ok(n) => self.listener.send(id, SAVED, &n.to_le_bytes()),
+            Err(e) => self.listener.send(id, DENIED, e.to_string().as_bytes()),
+        }
     }
     pub(in crate::collaboration) fn stage_asset(&mut self, id: NetId, data: Vec<u8>) {
         let (Some(engine), Some(old)) = (&mut self.uploads, &self.publication) else {
@@ -173,6 +233,19 @@ impl DocumentServer {
         };
         if !self.listener.can_edit(id) {
             self.listener.send(id, DENIED, b"read-only account");
+            return;
+        }
+        let mut header = data.as_slice();
+        if read::<8>(&mut header).is_ok()
+            && let Ok(bytes) = read::<4>(&mut header)
+            && let Some((key, _)) = old.catalog.files.get(u32::from_le_bytes(bytes) as usize)
+            && engine
+                .leases
+                .get(key)
+                .is_some_and(|(owner, until)| *owner != id && *until > std::time::Instant::now())
+        {
+            self.listener
+                .send(id, DENIED, b"asset reserved by another editor");
             return;
         }
         if engine.pending.is_some() {
@@ -196,6 +269,9 @@ impl DocumentServer {
         });
     }
     pub(in crate::collaboration) fn abandon_asset(&mut self, id: NetId) {
+        if let Some(uploads) = &mut self.uploads {
+            uploads.leases.retain(|_, (owner, _)| *owner != id);
+        }
         if let Some(job) = self.uploads.as_mut().and_then(|u| u.pending.as_mut())
             && job.owner == Some(id)
         {
@@ -280,6 +356,29 @@ pub fn merge_asset_blocks(base: &[u8], local: &[u8], remote: &[u8]) -> io::Resul
     Ok(merged)
 }
 impl Collaborator {
+    /// Reserve or renew one asset for sixty seconds, or release it. Drive
+    /// sync and consume take_asset_result before starting another request.
+    pub fn reserve_asset(&mut self, name: &str, acquire: bool) -> io::Result<()> {
+        let store = &mut self.assets;
+        if store.submitted || store.receipt.is_some() || store.downloading() {
+            return Err(invalid("asset transaction busy"));
+        }
+        let catalog = store
+            .current
+            .as_ref()
+            .ok_or_else(|| invalid("expected shared project"))?;
+        let index = catalog
+            .files
+            .iter()
+            .position(|(k, _)| k == name && k.starts_with("assets/"))
+            .ok_or_else(|| invalid("unknown asset"))?;
+        let mut bytes = catalog.generation.to_le_bytes().to_vec();
+        bytes.extend((index as u32).to_le_bytes());
+        bytes.push(u8::from(acquire));
+        self.channel.send(LEASE, &bytes)?;
+        store.submitted = true;
+        Ok(())
+    }
     /// Propose a replacement against an explicit local base. Drive sync()
     /// until take_asset_result() yields the accepted generation or an error.
     pub fn push_asset(&mut self, name: &str, base: &[u8], content: &[u8]) -> io::Result<usize> {

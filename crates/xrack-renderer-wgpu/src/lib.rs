@@ -758,6 +758,10 @@ impl Renderer {
             system_fonts,
         } = gpu;
         let mut scene3d = scene3d::SceneRenderer::new(&adapter, device.features());
+        #[cfg(all(xrg_experiment, xrg_live))]
+        {
+            scene3d.frame_controller = scene3d::xrg_frame::Controller::new(&device);
+        }
         scene3d.world_textures = gpu_world::budget::Pool::for_device(&device);
         let backend = adapter.get_info().backend;
         let overlap_viewports = backend == wgpu::Backend::Metal;
@@ -1463,6 +1467,12 @@ impl Renderer {
         if !self.canvas_tiles.synchronous {
             self.canvas_frame_scale = frame.scale;
         }
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let mut trace_stages = scene3d::xrg_frame::Stages::start();
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if let Some(controller) = self.scene3d.frame_controller.as_mut() {
+            controller.begin(target, frame.scale);
+        }
         self.sync_scene_producers(scene);
         if self.scene3d.animated_effects() {
             self.retained_layers
@@ -1486,6 +1496,8 @@ impl Renderer {
             && !frame.transitions.is_some_and(StackTransitions::is_active))
         .then(|| target.clone());
         let result = self.record_frame(scene, layout, target, frame, transfer, capture_damage);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("whole-record");
         if result.is_ok()
             && !self.canvas_tiles.synchronous
             && let Err(error) = self.record_canvas_viewports(scene, layout, frame)
@@ -1533,6 +1545,13 @@ impl Renderer {
             self.canvas_font_context = Rc::new(());
         }
         self.scene3d.transient_textures.finish_frame(&self.queue);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if let Some(controller) = self.scene3d.frame_controller.as_mut() {
+            controller.end(&self.queue, result.is_ok());
+            if result.is_ok() {
+                self.xrg_trim_frame();
+            }
+        }
         result
     }
 

@@ -2,12 +2,12 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
-#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Math/IR/Math.h"
-#include "xrack/Dialect/XRS/IR/XRSDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/Matchers.h"
+#include "xrack/Dialect/XRS/IR/XRSDialect.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringSwitch.h"
 
@@ -198,68 +198,87 @@ bool encodeWorkgroup(ModuleOp module, llvm::SmallVectorImpl<XrsStep> &steps) {
 // Windows carry data-dependent branches and ordered local updates. Decode
 // these separately from the barrier and workgroup-memory protocol above.
 bool encodeWindow(ModuleOp module, llvm::SmallVectorImpl<XrsStep> &steps) {
-  auto fn=module.lookupSymbol<func::FuncOp>("xrs_window");
-  if(!fn||!fn.getBody().hasOneBlock())return false;
-  llvm::DenseMap<Value,uint32_t> ids;
-  auto emit=[&](Step tag,uint32_t a=0,uint32_t b=0,uint32_t c=0){
-    steps.push_back({uint32_t(tag),{a,b,c}});
+  auto fn = module.lookupSymbol<func::FuncOp>("xrs_window");
+  if (!fn || !fn.getBody().hasOneBlock())
+    return false;
+  llvm::DenseMap<Value, uint32_t> ids;
+  auto emit = [&](Step tag, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0) {
+    steps.push_back({uint32_t(tag), {a, b, c}});
   };
-  if(auto guard=module->getAttrOfType<DenseI32ArrayAttr>("xrs.interior")){
-    auto values=guard.asArrayRef();
-    if(values.size()!=3)return false;
-    emit(Step::Interior,values[0],values[1],values[2]);
+  if (auto guard = module->getAttrOfType<DenseI32ArrayAttr>("xrs.interior")) {
+    auto values = guard.asArrayRef();
+    if (values.size() != 3)
+      return false;
+    emit(Step::Interior, values[0], values[1], values[2]);
   }
-  auto walk=[&](auto &&self,Block &body,unsigned depth)->bool{
-    if(depth>16)return false;
-    for(Operation &op:body){
-      if(steps.size()>65520 || op.getNumOperands()>8 || op.getNumResults()>1)return false;
-      SmallVector<uint32_t,8> refs;
-      for(auto v:op.getOperands()){
-        auto ref=ids.find(v);
-        if(ref==ids.end())return false;
+  auto walk = [&](auto &&self, Block &body, unsigned depth) -> bool {
+    if (depth > 16)
+      return false;
+    for (Operation &op : body) {
+      if (steps.size() > 65520 || op.getNumOperands() > 8 ||
+          op.getNumResults() > 1)
+        return false;
+      SmallVector<uint32_t, 8> refs;
+      for (auto v : op.getOperands()) {
+        auto ref = ids.find(v);
+        if (ref == ids.end())
+          return false;
         refs.push_back(ref->second);
       }
-      if(isa<scf::YieldOp,func::ReturnOp>(op)){
-        if(!refs.empty())return false;
+      if (isa<scf::YieldOp, func::ReturnOp>(op)) {
+        if (!refs.empty())
+          return false;
         continue;
       }
-      if(auto loop=dyn_cast<scf::ForOp>(op)){
-        if(loop.getNumRegionIterArgs())return false;
-        ids[loop.getInductionVar()]=steps.size();
-        emit(Step::For,refs[0],refs[1],refs[2]);
-        if(!self(self,*loop.getBody(),depth+1))return false;
+      if (auto loop = dyn_cast<scf::ForOp>(op)) {
+        if (loop.getNumRegionIterArgs())
+          return false;
+        ids[loop.getInductionVar()] = steps.size();
+        emit(Step::For, refs[0], refs[1], refs[2]);
+        if (!self(self, *loop.getBody(), depth + 1))
+          return false;
         emit(Step::End);
-      }else if(auto branch=dyn_cast<scf::IfOp>(op)){
-        if(branch.getNumResults())return false;
-        emit(Step::If,refs[0]);
-        if(!self(self,branch.getThenRegion().front(),depth+1))return false;
-        if(!branch.getElseRegion().empty()){
+      } else if (auto branch = dyn_cast<scf::IfOp>(op)) {
+        if (branch.getNumResults())
+          return false;
+        emit(Step::If, refs[0]);
+        if (!self(self, branch.getThenRegion().front(), depth + 1))
+          return false;
+        if (!branch.getElseRegion().empty()) {
           emit(Step::Else);
-          if(!self(self,branch.getElseRegion().front(),depth+1))return false;
+          if (!self(self, branch.getElseRegion().front(), depth + 1))
+            return false;
         }
         emit(Step::End);
-      }else if(isa<arith::TruncIOp>(op)){
-        ids[op.getResult(0)]=refs[0];
+      } else if (isa<arith::TruncIOp>(op)) {
+        ids[op.getResult(0)] = refs[0];
         continue;
-      }else if(auto c=dyn_cast<arith::ConstantIntOp>(op)){
-        emit(Step::Int,uint32_t(c.value()));
-      }else if(auto input=dyn_cast<CaptureOp>(op)){
-        emit(Step::Capture,input.getSlot());
-      }else if(isa<ReadValueOp>(op)){
-        emit(Step::Load,refs[0]);
-      }else if(isa<AssignOp>(op)){
-        emit(Step::Store,refs[0],refs[1]);
-      }else if(auto value=dyn_cast<EvalOp>(op)){
-        for(auto id:refs)emit(Step::Argument,id);
-        emit(Step::Eval,value.getRecipe(),refs.size());
-      }else if(isa<math::AbsIOp>(op)){
-        emit(Step::AbsIndex,refs[0]);
-      }else return false;
-      if(op.getNumResults())ids[op.getResult(0)]=steps.size()-1;
+      } else if (auto c = dyn_cast<arith::ConstantIntOp>(op)) {
+        emit(Step::Int, uint32_t(c.value()));
+      } else if (auto input = dyn_cast<CaptureOp>(op)) {
+        emit(Step::Capture, input.getSlot());
+      } else if (auto local = dyn_cast<LocalF32Op>(op)) {
+        emit(Step::Capture, local.getSlot());
+      } else if (isa<arith::SelectOp>(op)) {
+        emit(Step::Choose, refs[0], refs[1], refs[2]);
+      } else if (isa<ReadValueOp>(op)) {
+        emit(Step::Load, refs[0]);
+      } else if (isa<AssignOp>(op)) {
+        emit(Step::Store, refs[0], refs[1]);
+      } else if (auto value = dyn_cast<EvalOp>(op)) {
+        for (auto id : refs)
+          emit(Step::Argument, id);
+        emit(Step::Eval, value.getRecipe(), refs.size());
+      } else if (isa<math::AbsIOp>(op)) {
+        emit(Step::AbsIndex, refs[0]);
+      } else
+        return false;
+      if (op.getNumResults())
+        ids[op.getResult(0)] = steps.size() - 1;
     }
     return true;
   };
-  return walk(walk,fn.getBody().front(),0);
+  return walk(walk, fn.getBody().front(), 0);
 }
 
 } // namespace xrs

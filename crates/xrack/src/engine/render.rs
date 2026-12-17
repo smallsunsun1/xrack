@@ -106,6 +106,7 @@ struct BatchState {
     rows: Vec<Row>,
 }
 struct Asset {
+    minimum_radius: f32,
     factory: Box<dyn Fn(usize) -> Result<GpuWorld, String>>,
     clips: BTreeMap<&'static str, Clip>,
     batches: Vec<BatchState>,
@@ -144,6 +145,7 @@ impl RenderWorld {
         self.assets.insert(
             key,
             Asset {
+                minimum_radius: 0.,
                 factory: Box::new(factory),
                 batches: vec![],
                 clips: BTreeMap::new(),
@@ -156,6 +158,11 @@ impl RenderWorld {
         );
         self.cursor = None;
         Ok(())
+    }
+    pub(super) fn minimum_radius(&mut self, key: u32, radius: f32) {
+        if let Some(asset) = self.assets.get_mut(&key) {
+            asset.minimum_radius = radius;
+        }
     }
     pub fn unregister(&mut self, key: u32) -> Result<(), String> {
         let asset = self.assets.get(&key).ok_or("unknown render asset")?;
@@ -308,7 +315,11 @@ impl RenderWorld {
             position: [p.x as f32, p.y as f32, p.z as f32],
             orientation: rotation.components().map(|v| v as f32),
             scale: scale.x as f32,
-            radius: style.radius,
+            radius: if style.radius.is_finite() && style.radius > 0. {
+                style.radius.max(asset.minimum_radius)
+            } else {
+                style.radius
+            },
             tint: style.tint,
             first: clip.first,
             samples: clip.samples,

@@ -13,26 +13,26 @@ use std::time::Duration;
 use xrack::{
     engine::{GameRuntime, Model, RenderStyle},
     game::{GameApp, transform::LocalTransform},
-    renderer::gpu_world::Volume,
+    layout::Interaction,
     scene3d::{Mesh3D, Transform3D},
 };
 
 let mut runtime = GameRuntime::new(GameApp::new(Duration::from_millis(20))?);
-runtime.render.register_rigid(7, "level/stone", Mesh3D::Box, 4096, Volume {
-    origin: [-8.; 3], spacing: 0.5, size: [33; 3],
-    bounces: 2, reflectance: 0.8,
-})?;
+runtime.render.add_mesh(7, Mesh3D::Box)?;
 let entity = runtime.app.world.spawn((
     LocalTransform::at(0., 0., 0.),
     Model { prefab: 7, transform: Transform3D::IDENTITY },
     RenderStyle::default(),
 ));
 runtime.set_profiling(true);
-let sample = runtime.advance(Duration::from_millis(20))?;
-let extension_names = runtime.render.extensions();
+// In a host with a renderer and a component containing one SceneView3D.
+let (image, sample) = runtime.render_frame(elapsed, &mut renderer, &component, None,
+    |renderer, root| renderer.snapshot(root, 1280, 720, 1., &Interaction::default()))?;
 ```
 
-Bind `extension_names` to the existing `SceneView3D.render-extensions` input and refresh the list when batches mount or retire. A host owning a renderer can use `runtime.frame(elapsed, renderer, |renderer, names| ...)` to configure the texture budget, advance the simulation, pass the names to a viewport and collect graphics statistics. The callback runs once per display frame and returns a `Result`. See the [AOT and interpreter integration test](../tests/engine_test.rs) for a complete example with the same viewport and pixel comparisons.
+Pass `Some("main_view")` to select a viewport when several are present. The callback receives a snapshot with the resident assets attached. It can draw to a render target or, as above, capture an image. Use the original component on every frame. The runtime updates the texture budget and GPU statistics, and retires empty batches. The component keeps its authored objects and extensions. For a host that already runs `advance`, use `runtime.render.scene(&root, target)?` to prepare the snapshot without advancing twice. Low-level hosts can still use `frame` and manage the extension list themselves. See the [AOT and interpreter integration test](../tests/engine_test.rs).
+
+For larger scenes use `runtime.render.add_asset(key, RenderAsset::mesh(mesh)?.capacity(4096))?`. [RenderAsset](../crates/xrack/src/engine/native.rs) also accepts geometry LODs, occluders, a streaming texture source, lighting volumes and a particle system. `RenderAsset::animated` imports a skinned node and clip with an explicit animation radius. Supply textures separately. The [unified scene guide](../mlir/docs/UnifiedScene.md) describes selection, resource requirements and optional compilation.
 
 ### Lifetime and extraction
 

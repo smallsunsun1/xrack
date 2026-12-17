@@ -102,6 +102,12 @@ extern "C" XrgResult xrackXrgCompile(void *pipeline, const void *module,
             uint8_t(attr.getInt()) | (keep.getValue() ? 8 : 0);
       }
     }
+    if (auto taps = task->getAttrOfType<IntegerAttr>("xrg.receiver_taps")) {
+      if (task.getKind() != 8 || result.receiver_taps != 0)
+        return fail("ambiguous forward receiver");
+      result.receiver_taps = taps.getInt();
+      result.single_shadow = task->hasAttr("xrg.single_shadow");
+    }
     order[result.tasks++] = task.getId();
   }
   for (auto op : body->getOps<BounceOp>()) {
@@ -116,6 +122,79 @@ extern "C" XrgResult xrackXrgCompile(void *pipeline, const void *module,
   result.export_ns = elapsed(start);
   if (dump)
     result.dump = compiler.trace.c_str();
+  return result;
+}
+
+extern "C" XrgResult xrackXrgImages(const void *module, XrgImage *images,
+                                    size_t count, int dump) {
+  XrgResult result{};
+  auto fail = [&](const char *s) {
+    result.error = s;
+    return result;
+  };
+  if (!module || !images || !count || count > INT32_MAX)
+    return fail("invalid XRG image graph");
+  auto graph = unwrap(MlirModule{module});
+  auto start = Clock::now();
+  if (graph.getBody()->getOperations().size() != count + 1 ||
+      failed(verify(graph)))
+    return fail("invalid image SSA");
+  result.verify_ns = elapsed(start);
+  static thread_local std::string trace;
+  trace.clear();
+  llvm::raw_string_ostream log(trace);
+  if (dump)
+    log << "// Declared images\n" << graph << "\n";
+  start = Clock::now();
+  PassManager pm(graph.getContext());
+  buildImagePipeline(pm);
+  if (failed(pm.run(graph)))
+    return fail("XRG image planning failed");
+  result.optimize_ns = elapsed(start);
+  if (dump)
+    log << "// Scheduled images\n" << graph << "\n";
+  start = Clock::now();
+  auto aliases = graph->getAttrOfType<DenseI32ArrayAttr>("xrg.producers");
+  auto slots = graph->getAttrOfType<IntegerAttr>("xrg.slots");
+  if (!aliases || size_t(aliases.size()) != count || !slots ||
+      slots.getInt() < 0 || size_t(slots.getInt()) > count)
+    return fail("invalid image layout");
+  result.slots = slots.getInt();
+  std::fill_n(
+      images, count,
+      XrgImage{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX});
+  for (auto image : graph.getOps<ImageOp>()) {
+    auto last = image->getAttrOfType<IntegerAttr>("xrg.last");
+    auto slot = image->getAttrOfType<IntegerAttr>("xrg.slot");
+    if (image.getId() >= count || !last ||
+        last.getInt() < int64_t(result.tasks) ||
+        size_t(last.getInt()) > count ||
+        bool(slot) != bool(image.getStorage()) ||
+        (slot && (slot.getInt() < 0 || size_t(slot.getInt()) >= result.slots)))
+      return fail("invalid image lifetime");
+    images[image.getId()] = {image.getId(), uint32_t(last.getInt()),
+                             slot ? uint32_t(slot.getInt()) : UINT32_MAX,
+                             uint32_t(result.tasks), UINT32_MAX};
+    ++result.tasks;
+  }
+  for (auto [id, v] : llvm::enumerate(aliases.asArrayRef())) {
+    if (v == -1)
+      continue;
+    if (v < 0 || size_t(v) > id || images[v].producer != uint32_t(v))
+      return fail("invalid image alias");
+    images[id] = images[v];
+  }
+  auto previous = graph->getAttrOfType<DenseI32ArrayAttr>("xrg.previous");
+  if (!previous || size_t(previous.size()) != count)
+    return fail("missing fusion links");
+  for (auto [id, prev] : llvm::enumerate(previous.asArrayRef())) {
+    if (prev < -1 || (prev >= 0 && size_t(prev) >= id))
+      return fail("invalid fusion chain");
+    images[id].previous = uint32_t(prev);
+  }
+  result.export_ns = elapsed(start);
+  if (dump)
+    result.dump = trace.c_str();
   return result;
 }
 

@@ -578,6 +578,26 @@ impl ViewportTextures {
             .sum()
     }
 
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub(super) fn trim_idle(&mut self, limit: u64) -> u64 {
+        let mut bytes = self.cached_texture_bytes();
+        while bytes > limit {
+            let Some(idx) = self.entries.iter().rposition(|e| {
+                e.frame != self.frame
+                    && e.committed
+                    && !e.needs_redraw
+                    && !e.sampling.is_active()
+                    && !e.sampling.feedback
+                    && e.progress.is_none()
+                    && Arc::strong_count(&e.readers) == 1
+            }) else {
+                break;
+            };
+            self.entries.remove(idx);
+            bytes = self.cached_texture_bytes();
+        }
+        bytes
+    }
     pub(crate) fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
         self.entries

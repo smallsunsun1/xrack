@@ -20,6 +20,7 @@ filegroup(
         "src/scene3d/fxaa.wgsl",
         "src/scene3d/grid.wgsl",
         "src/scene3d/instance_compact.wgsl",
+        "src/scene3d/instances/visibility.wgsl",
         "src/scene3d/lens_flare.wgsl",
         "src/scene3d/linked_capture.wgsl",
         "src/scene3d/linked_resolve.wgsl",
@@ -109,6 +110,12 @@ rust_library(
         "src/frame/viewport_gpu_timing/profile.rs",
         "src/scene3d/bloom/tiles.rs",
         "src/scene3d/bloom/tiles/**",
+        "src/scene3d/xrs_compile.rs",
+        "src/scene3d/xrs_profile.rs",
+        "src/scene3d/xrg_view.rs",
+        "src/scene3d/xrg_frame.rs",
+        "src/scene3d/occlusion/**",
+        "src/scene3d/custom_effect/**",
         "src/scene3d/world/graph/live.rs",
         "src/scene3d/world/gpu/xrg.rs",
         "src/scene3d/world/gpu/xrg/**",
@@ -145,19 +152,28 @@ _XRG_FLAGS = ["--cfg=xrg_experiment"] + select({
     "//conditions:default": [],
 })
 
-# This sibling target is the only renderer that can execute XRG plans.
+# This sibling enables the optional MLIR optimizer and profiling experiments.
 rust_library(
     name = "xrg_renderer",
     srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
     aliases = aliases(),
-    compile_data = [":renderer_data", "src/scene3d/world/gpu/xrg.wgsl"],
+    compile_data = [
+        ":renderer_data",
+        "src/scene3d/world/gpu/xrg.wgsl",
+        "//mlir:examples/effects/curve.wgsl",
+        "//mlir:examples/effects/gain.wgsl",
+        "//mlir:examples/effects/tint.wgsl",
+    ],
     crate_name = "xrack_renderer_wgpu",
     crate_root = "src/lib.rs",
     edition = "2024",
     rustc_flags = _XRG_FLAGS,
     tags = ["manual"],
     version = "0.14.0",
-    visibility = ["//tests:__pkg__"],
+    visibility = [
+        "//examples/ironwood:__pkg__",
+        "//tests:__pkg__",
+    ],
     deps = _RENDERER_DEPS + ["//mlir/xrg:xrg_plans"],
 )
 
@@ -197,6 +213,7 @@ rust_test(
 
 rust_test(
     name = "xrg_renderer_test",
+    compile_data = ["//examples/puzzle3d:blur_shader_for_xrs_test"],
     crate = ":xrg_renderer",
     rustc_flags = _XRG_FLAGS,
     tags = ["manual"],
@@ -212,6 +229,7 @@ rust_test(
     ],
     compile_data = [
         "//mlir:examples/grade.wgsl",
+        "xrs_window_reference.wgsl",
         "src/scene3d/bloom.wgsl",
         "src/scene3d/display_color.wgsl",
         "src/scene3d/occlusion.wgsl",

@@ -1,6 +1,6 @@
 //! Authoring panels present the same data used by the running systems.
-use crate::{Editor, invalid, project, watch};
-use std::{io, path::PathBuf};
+use crate::{Editor, invalid};
+use std::io;
 use studio_ui::{Entry, RuleCard, Studio};
 use xrack_ecs::{FieldEdit, ListEdit};
 use xrack_game::{
@@ -9,11 +9,12 @@ use xrack_game::{
     combat::{Attributes, Skill, Vitals},
     map::WorldMap,
 };
-use xrack_runtime::MeshAsset3D;
 
 #[derive(Default)]
 pub(super) struct Panels {
     pub mode: u8,
+    pub detached: bool,
+    selected_frame: Option<u64>,
     render_stage: usize,
     last_view: Option<xrack_runtime::RenderStats3D>,
     pub graph: super::nodes::Selection,
@@ -50,42 +51,23 @@ fn brain(map: &WorldMap, id: u32) -> Option<Brain> {
 }
 
 impl Editor {
-    pub(super) fn import_files(&mut self, files: Vec<PathBuf>) -> io::Result<()> {
-        if self.session.is_some() || files.is_empty() {
-            return Err(invalid("停止试玩后可导入模型"));
-        }
-        let (db, assets) = project::import(&files)?;
-        let mut sources = self.sources.clone();
-        for (key, s) in db.iter() {
-            if sources.source(key).is_some() {
-                return Err(invalid("已有同名模型，请重命名后导入"));
-            }
-            sources.register(key, s.file.clone(), s.inputs.clone())?;
-        }
-        let last = assets.keys().next().cloned();
-        for (name, mesh) in assets {
-            if !self.palette.contains(&name) {
-                self.palette.push(name.clone());
-            }
-            self.assets.insert(name, mesh);
-        }
-        self.sources = sources;
-        self.levels.imported = true;
-        self.inspector.assets(self.assets.keys().cloned());
-        self.panels.asset = self
-            .assets
-            .keys()
-            .position(|key| Some(key) == last.as_ref())
-            .unwrap_or(0);
-        if self.watch.is_some() {
-            self.watch = Some(watch::Watch::new(self.file.path(), &self.sources));
-        }
-        self.panels.mode = 1;
-        Ok(())
-    }
     pub(super) fn panel_action(&mut self, action: &str, a: [f64; 2]) -> io::Result<&'static str> {
         let index = a[0] as usize;
         match action {
+            "sample" | "peak" | "follow" if self.panels.mode == 3 => {
+                let session = self.session.as_ref().ok_or_else(|| invalid("请先试玩"))?;
+                self.panels.selected_frame = match action {
+                    "sample" => session
+                        .runtime
+                        .history
+                        .samples()
+                        .find(|s| s.frame == a[0] as u64),
+                    "peak" => session.runtime.history.slowest_cpu(),
+                    _ => None,
+                }
+                .map(|s| s.frame);
+                return Ok("已更新性能时间轴");
+            }
             "panel" => {
                 self.panels.mode = if self.panels.mode == index as u8 {
                     0
@@ -258,7 +240,8 @@ impl Editor {
             _ => return Err(invalid("此操作仅在编辑模式可用")),
         }
         if let Some(s) = &mut self.session {
-            s.runtime.set_profiling(self.panels.mode == 3);
+            s.runtime
+                .set_profiling(self.panels.mode == 3 || self.panels.detached);
         }
         Ok("已更新视图")
     }
@@ -267,6 +250,14 @@ impl Editor {
         let state = &mut self.panels;
         let levels = &self.levels;
         let count = levels.catalog.names().len();
+        if state.detached != ui.get_detached() {
+            state.detached = ui.get_detached();
+            if let Some(session) = self.session.as_mut() {
+                session
+                    .runtime
+                    .set_profiling(state.detached || state.mode == 3);
+            }
+        }
         let view = ui.get_view_sample();
         if self.session.is_none() {
             state.last_view = None;
@@ -274,9 +265,45 @@ impl Editor {
             state.last_view = Some(view);
         }
         ui.set_panel(state.mode as i64);
-        let sample = self.session.as_ref().and_then(|s| s.sample.as_ref());
-        ui.set_sample_revision(sample.map_or(0, |s| 1 + (s.time.tick / 30) as i64));
-        if state.mode == 3 {
+        let latest = self.session.as_ref().and_then(|s| s.sample.as_ref());
+        ui.set_sample_revision(latest.map_or(0, |s| 1 + (s.time.tick / 30) as i64));
+        let mut sample = latest;
+        if state.mode == 3 || state.detached {
+            let history: Vec<_> = self
+                .session
+                .iter()
+                .flat_map(|s| s.runtime.history.samples())
+                .collect();
+            let pinned = history
+                .iter()
+                .copied()
+                .find(|s| Some(s.frame) == state.selected_frame);
+            if pinned.is_none() {
+                state.selected_frame = None;
+            }
+            sample = pinned.or(latest);
+            let peak = history
+                .iter()
+                .map(|s| s.simulation + s.extraction)
+                .max()
+                .unwrap_or_default()
+                .as_secs_f64()
+                .max(1e-9);
+            ui.set_timeline(
+                history
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| studio_ui::FrameBar {
+                        index: i as i64,
+                        frame: s.frame as i64,
+                        fraction: (s.simulation + s.extraction).as_secs_f64() / peak,
+                        active: sample.is_some_and(|f| f.frame == s.frame),
+                    })
+                    .collect(),
+            );
+            ui.set_following(state.selected_frame.is_none());
+        }
+        if state.mode == 3 || state.detached {
             ui.set_graphics_info(state.last_view.as_ref().map_or_else(
                 || "进入 3D 试玩后采集视口统计".into(),
                 |v| {
@@ -384,7 +411,7 @@ impl Editor {
                 .cloned()
                 .unwrap_or_default(),
         );
-        if state.mode == 0 {
+        if state.mode == 0 && !state.detached {
             return;
         }
         if state.mode == 1 {
@@ -483,9 +510,7 @@ impl Editor {
                 }
             }
             ui.set_asset_details(dependencies.join("\n"));
-            let model = file
-                .map(|(_, v)| v.clone())
-                .unwrap_or_else(MeshAsset3D::default);
+            let model = file.map(|(_, v)| v.clone()).unwrap_or_default();
             let bounds = model.bounds();
             let size = bounds.size();
             let k = if bounds.valid() {
@@ -507,7 +532,7 @@ impl Editor {
             render_graph(ui, state.render_stage);
             return;
         }
-        if matches!(state.mode, 5 | 6) {
+        if matches!(state.mode, 5 | 6 | 9) {
             super::nodes::draw(ui, map, selected, state.mode, &mut state.graph, runtime);
         }
         let state_pair = world.zip(entity);
@@ -550,12 +575,15 @@ impl Editor {
                     .collect(),
             );
         }
-        if state.mode == 3 {
+        if state.mode == 3 || state.detached {
             let mut lines = Vec::new();
             if let Some(s) = runtime {
-                let mut list = s.runtime.app.schedule.timings().to_vec();
+                let mut list = sample.filter(|f| !f.systems.is_empty()).map_or_else(
+                    || s.runtime.app.schedule.timings().to_vec(),
+                    |f| f.systems.clone(),
+                );
                 list.sort_by_key(|t| std::cmp::Reverse(t.elapsed));
-                for t in list.iter().take(11) {
+                for t in list.iter().take(8) {
                     lines.push(format!(
                         "{:<23} {:>7.1} µs  {}",
                         t.name,

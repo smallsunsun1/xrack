@@ -38,6 +38,7 @@ config_setting(
     define_values = {"xrg_live": "true"},
     visibility = [
         "//crates/xrack-renderer-wgpu:__pkg__",
+        "//examples/ironwood:__pkg__",
         "//mlir/xrg:__pkg__",
     ],
 )
@@ -104,7 +105,10 @@ rust_library(
         "graph.rs",
         "graph/tests.rs",
         "graph/adaptive.rs",
+        "graph/cost.rs",
+        "graph/view.rs",
         "graph/bloom.rs",
+        "graph/images.rs",
         "graph/pixels.rs",
         "graph/shader.rs",
         "graph/naga_ir.rs",
@@ -122,6 +126,9 @@ rust_library(
             "graph/native.rs",
             "graph/material.rs",
             "graph/naga_ir/authored.rs",
+            "graph/naga_ir/effects.rs",
+            "graph/naga_ir/effects/neighborhood.rs",
+            "graph/naga_ir/effects/sampling.rs",
             "graph/naga_ir/pixel.rs",
             "graph/naga_ir/tile.rs",
             "graph/naga_ir/window.rs",

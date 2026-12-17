@@ -93,3 +93,65 @@ pub(super) fn overlay(map: &WorldMap) -> (String, String) {
     }
     (cells, lanes)
 }
+
+/// Authoring keeps full documents and only expands nearby source cells to
+/// detailed viewport rows. Changing focus does not affect the play world.
+#[derive(Clone, Copy)]
+pub(super) struct Region(Option<[u32; 2]>);
+fn cell(at: [u32; 2]) -> [u32; 2] {
+    at.map(|a| a / CELL_METERS as u32)
+}
+impl super::Editor {
+    pub(super) fn region(&self) -> Region {
+        Region(if self.work.isolate && self.session.is_none() {
+            self.selected
+                .and_then(|id| self.doc.current().objects.iter().find(|p| p.id == id))
+                .map(|p| cell(p.at))
+        } else {
+            None
+        })
+    }
+}
+impl Region {
+    pub fn contains(self, at: [u32; 2]) -> bool {
+        self.0.is_none_or(|origin| {
+            cell(at)
+                .into_iter()
+                .zip(origin)
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+        })
+    }
+    pub fn draw(
+        self,
+        ui: &mut super::Studio,
+        map: &WorldMap,
+        preview: bool,
+        camera: super::OrbitRig,
+    ) {
+        ui.set_isolated(self.0.is_some());
+        let mut groups = BTreeMap::<[u32; 2], (u32, u32)>::new();
+        if self.0.is_some() {
+            for o in map.objects.iter().filter(|p| !self.contains(p.at)) {
+                groups.entry(cell(o.at)).or_insert((o.id, 0)).1 += 1;
+            }
+        }
+        // The projected tile badges remain navigable even for distant objects.
+        let (w, h, k) = dimensions(map);
+        ui.set_distant(
+            groups
+                .into_iter()
+                .map(|([i, j], (id, n))| {
+                    let x = ((f64::from(i) + 0.5) * CELL_METERS - w / 2.) / k;
+                    let z = ((f64::from(j) + 0.5) * CELL_METERS - h / 2.) / k;
+                    let [x, y] = super::route_screen(preview, camera, [x, 0., z]);
+                    studio_ui::CellBadge {
+                        x,
+                        y,
+                        object: id.into(),
+                        count: n.into(),
+                    }
+                })
+                .collect(),
+        );
+    }
+}

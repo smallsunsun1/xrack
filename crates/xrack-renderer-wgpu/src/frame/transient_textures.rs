@@ -88,6 +88,16 @@ impl TransientTextures {
             self.evictions += 1;
         }
     }
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub(crate) fn trim_idle(&mut self, limit: u64) -> u64 {
+        self.retire();
+        // One-frame pressure must not lower the configured persistent limit.
+        let previous = self.cache_limit;
+        self.cache_limit = Some(self.limit().min(limit.saturating_sub(self.uncached)));
+        self.trim(0);
+        self.cache_limit = previous;
+        self.resident_bytes.saturating_add(self.uncached)
+    }
     pub(crate) fn begin_frame(&mut self) {
         self.retire();
         self.trim(0);

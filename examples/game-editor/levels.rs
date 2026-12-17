@@ -13,18 +13,29 @@ use xrack_game::{
 pub(super) struct Parked {
     pub file: MapFile,
     pub doc: History<WorldMap>,
-    selected: Option<u32>,
+    pub selected: Option<u32>,
+    pub view: Option<ViewState>,
+}
+pub(super) struct ViewState {
+    deck: super::viewports::Deck,
+    camera: super::OrbitRig,
+    preview: bool,
+    tool: u8,
+    isolate: bool,
+    hidden: std::collections::BTreeSet<u32>,
+    colliders: bool,
+    districts: bool,
 }
 #[derive(Default)]
 pub(super) struct Levels {
     pub catalog: SceneCatalog,
     pub index: usize,
     pub parked: BTreeMap<usize, Parked>,
-    directory: Option<PathBuf>,
-    asset_manifest: Vec<u8>,
+    pub directory: Option<PathBuf>,
+    pub asset_manifest: Vec<u8>,
     pub imported: bool,
-    pending: std::collections::BTreeSet<usize>,
-    original: Option<Vec<u8>>,
+    pub pending: std::collections::BTreeSet<usize>,
+    pub original: Option<Vec<u8>>,
 }
 fn scene_path(root: &Path, catalog: &SceneCatalog, i: usize) -> io::Result<PathBuf> {
     let file = root.join(catalog.file(i)?);
@@ -71,6 +82,7 @@ impl Editor {
             parked.insert(
                 i,
                 Parked {
+                    view: None,
                     file,
                     doc,
                     selected,
@@ -126,6 +138,16 @@ impl Editor {
         std::mem::swap(&mut self.file, &mut slot.file);
         std::mem::swap(&mut self.doc, &mut slot.doc);
         std::mem::swap(&mut self.selected, &mut slot.selected);
+        let restored = slot.view.replace(ViewState {
+            deck: std::mem::take(&mut self.deck),
+            camera: self.camera,
+            preview: self.preview,
+            tool: self.tool,
+            isolate: self.work.isolate,
+            hidden: std::mem::take(&mut self.work.hidden),
+            colliders: self.colliders,
+            districts: self.districts,
+        });
         self.levels.parked.insert(self.levels.index, slot);
         self.levels.index = index;
         self.session = next;
@@ -135,10 +157,23 @@ impl Editor {
         self.brush = None;
         self.selected_set.clear();
         self.multiple = false;
-        self.page = 0;
-        self.asset_page = 0;
         self.camera = Default::default();
         self.tool = 0;
+        self.work.isolate = false;
+        self.camera_drag = None;
+        self.drag = None;
+        if let Some(view) = restored {
+            self.camera = view.camera;
+            self.deck = view.deck;
+            self.work.hidden = view.hidden;
+            self.tool = view.tool;
+            self.colliders = view.colliders;
+            self.districts = view.districts;
+            if self.session.is_none() {
+                self.preview = view.preview;
+                self.work.isolate = view.isolate;
+            }
+        }
         self.panels = Default::default();
         self.panels.scene_page = index / 7;
         self.inspector.select_page(0);
@@ -180,6 +215,7 @@ impl Editor {
         self.levels.parked.insert(
             index,
             Parked {
+                view: None,
                 file: MapFile::new(path),
                 doc: History::new(map, 64),
                 selected,

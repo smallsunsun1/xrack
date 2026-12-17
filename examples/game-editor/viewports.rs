@@ -1,0 +1,231 @@
+//! Camera navigation is editor state. Only an explicit drag in a projection
+//! or the main view can write to the map's undo history.
+use super::{Editor, OrbitRig, Studio, WorldMap, dimensions, invalid, play};
+use std::io;
+use studio_ui::Projection;
+
+pub(super) struct Deck {
+    planes: [OrbitRig; 3],
+    pub speed: f64,
+    pub track_origin: Option<OrbitRig>,
+    active: usize,
+}
+impl Default for Deck {
+    fn default() -> Self {
+        let camera = OrbitRig::default();
+        let mut planes = [
+            camera.orthographic(1),
+            camera.orthographic(2),
+            camera.orthographic(0),
+        ];
+        for p in &mut planes[1..] {
+            p.focus([0., 2., 0.]);
+        }
+        Self {
+            planes,
+            speed: 8.,
+            active: 0,
+            track_origin: None,
+        }
+    }
+}
+impl Deck {
+    pub fn center(&mut self, at: [f64; 3]) {
+        for lens in &mut self.planes {
+            lens.focus(at);
+        }
+    }
+    pub fn publish(
+        &self,
+        ui: &mut Studio,
+        model: &xrack_runtime::VecModel<Projection>,
+        selected: Option<[f64; 3]>,
+    ) {
+        ui.set_flight_speed(self.speed);
+        ui.set_active_view(self.active as i64);
+        if !ui.get_quad() {
+            if !model.is_empty() {
+                model.clear();
+            }
+            return;
+        }
+        let views = self.planes.iter().enumerate().map(|(i, c)| {
+            let [ex, ey, ez] = c.eye();
+            let [cx, cy, cz] = c.center();
+            let [x, y] = selected.map_or([-100.; 2], |p| c.project(p));
+            let [zero_x, zero_y] = c.project([0.; 3]).map(|v| v * 0.5);
+            let px = c.pixels_per_unit() * 0.5;
+            let units = 2_f64.powf((24. / px).log2().ceil());
+            let step = px * units;
+            Projection {
+                step,
+                scale: format!("{units} u"),
+                zero_x,
+                zero_y,
+                grid_x: zero_x.rem_euclid(step),
+                grid_y: zero_y.rem_euclid(step),
+                slot: (i + 1) as i64,
+                tag: ["俯视   XZ", "正视   XY", "侧视   ZY"][i].into(),
+                ex,
+                ey,
+                ez,
+                cx,
+                cy,
+                cz,
+                height: c.height(),
+                x: x / 2.,
+                y: y / 2.,
+            }
+        });
+        // Replacing the vector would remount the drag receiver between
+        // pointer-down and pointer-up when the selection marker moves.
+        for (i, view) in views.enumerate() {
+            if i >= model.len() {
+                model.push(view);
+            } else if model.row(i).as_ref() != Some(&view) {
+                model.set_row(i, view);
+            }
+        }
+    }
+}
+
+impl Editor {
+    pub(super) fn navigate_view(
+        &mut self,
+        verb: &str,
+        slot: i64,
+        a: [f64; 2],
+        b: [f64; 2],
+    ) -> io::Result<&'static str> {
+        if self.session.is_some()
+            || !self.preview
+            || self.panels.mode != 0
+            || !(0..=3).contains(&slot)
+            || a.into_iter()
+                .chain(b)
+                .any(|n| !n.is_finite() || n.abs() > 1e5)
+        {
+            return Err(invalid("请先返回 3D 编辑视口"));
+        }
+        self.deck.active = slot as usize;
+        let speed = self.deck.speed;
+        let view = if slot == 0 {
+            &mut self.camera
+        } else {
+            &mut self.deck.planes[slot as usize - 1]
+        };
+        match verb {
+            "look" if slot == 0 => {
+                view.look(a);
+                Ok("右键环视 · WASD 飞行 · Q / E 升降 · 滚轮调速")
+            }
+            "truck" => {
+                view.truck(a);
+                Ok("平移视口")
+            }
+            "dolly" => {
+                let factor = if a[0] > 0. { 0.85 } else { 1. / 0.85 };
+                if view.perspective() {
+                    view.fly([0., 0., 1.], speed * 0.18 * a[0].signum());
+                } else {
+                    view.zoom(factor);
+                }
+                Ok("视口已更新")
+            }
+            "fly" if slot == 0 => {
+                if !view.perspective() {
+                    view.look([0.; 2])
+                }
+                view.fly([a[0], a[1], b[0]], speed * b[1].clamp(0., 0.1));
+                Ok("飞行模式 · 松开右键结束")
+            }
+            "speed" if slot == 0 => {
+                self.deck.speed = (speed * if a[0] > 0. { 2. } else { 0.5 }).clamp(0.5, 128.);
+                Ok("已调整飞行速度")
+            }
+            "quad" => {
+                self.deck.active = 0;
+                Ok("四视图共享选择，正交视图中拖动可沿对应平面移动")
+            }
+            "reset-views" => {
+                self.deck = Deck::default();
+                Ok("已重置正交视图")
+            }
+            "plane-pick" | "plane-drag" if slot > 0 => {
+                let camera = *view;
+                self.edit_plane(camera, a, b, verb == "plane-drag")
+            }
+            "plane-cancel" => {
+                self.drag = None;
+                Ok("取消视图拖动")
+            }
+            _ => Err(invalid("无效视口操作")),
+        }
+    }
+    fn edit_plane(
+        &mut self,
+        camera: OrbitRig,
+        start: [f64; 2],
+        end: [f64; 2],
+        preview: bool,
+    ) -> io::Result<&'static str> {
+        self.drag = None;
+        let id = play::pick(
+            self.doc.current(),
+            self.region(),
+            &self.work.hidden,
+            start,
+            camera,
+        )?;
+        let delta = [end[0] - start[0], end[1] - start[1]];
+        let group = self.targets(id);
+        if delta[0].hypot(delta[1]) >= 4. {
+            let [x, y, z] = camera.screen_delta(delta);
+            let map = self.doc.current();
+            let scale = dimensions(map).2;
+            let pos = map
+                .objects
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| invalid("未找到对象"))?
+                .at;
+            let shift = std::array::from_fn(|axis| {
+                let units = ([x, z][axis] * scale).round();
+                if !self.work.snap || units == 0. {
+                    return units as i64;
+                }
+                let step = f64::from(map.tile_size[axis]);
+                let p = f64::from(pos[axis]);
+                (((p + units) / step).round() * step - p) as i64
+            });
+            let lift = y.round() as i32;
+            let move_all = |m: &mut WorldMap| {
+                if shift != [0; 2] {
+                    m.move_subtrees(&group, shift)?;
+                }
+                super::lift_subtrees(&self.inspector, m, &group, lift)
+            };
+            if preview {
+                let mut draft = map.clone();
+                move_all(&mut draft)?;
+                self.drag = Some((id, draft));
+                return Ok("松开应用平面变换");
+            }
+            if lift == 0 {
+                self.doc.translate(&group, shift)?;
+            } else {
+                self.doc.edit(move_all)?;
+            }
+        } else if preview {
+            return Ok("选择对象");
+        }
+        if !self.selected_set.contains(&id) {
+            self.selected_set.clear();
+            self.multiple = false;
+        }
+        self.selected = Some(id);
+        self.linking = false;
+        self.brush = None;
+        Ok("视图选择已同步")
+    }
+}

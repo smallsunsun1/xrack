@@ -4,11 +4,18 @@
 mod authored;
 mod builder;
 #[cfg(xrg_live)]
+mod effects;
+#[cfg(xrg_live)]
 pub(super) use authored::validate_grade;
 #[cfg(all(xrs_wgsl, xrg_live))]
 pub use authored::{Wgsl, write_wgsl};
 #[cfg(xrg_live)]
 pub use authored::{compile_wgsl, grade_library, parse_wgsl};
+#[cfg(xrg_live)]
+pub use effects::{
+    FusedEffects, Neighborhood, NeighborhoodPath, PointEffect, TileLimit, compile_neighborhood,
+    fuse_effects,
+};
 #[cfg(xrg_live)]
 mod pixel;
 mod probe;

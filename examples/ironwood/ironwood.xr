@@ -328,6 +328,9 @@ export component Ironwood inherits Window {
     in property <bool> can-undo;
     in property <bool> can-redo;
     in property <bool> uhd: false;
+    in property <int> benchmark-ticks: 0;
+    in property <bool> smooth-motion: false;
+    signal sample-motion(seconds: float);
     in property <bool> playing: false;
     in property <bool> spectator: false;
     in property <float> beacon-x: -100;
@@ -479,13 +482,18 @@ export component Ironwood inherits Window {
         }
     }
     function action(code: string) { root.send(code, 0, 0, 0, 0); }
-    mounted => { keys.focus(); if root.uhd { root.set-full-screen(true); } }
+    mounted => {
+        keys.focus();
+        if root.benchmark-ticks > 0 { root.quiet = true; }
+        else if root.uhd { root.set-full-screen(true); }
+    }
     clash := SoundEffect { source <- root.sounds + "clash.wav"; volume: 0.24; muted <- root.quiet; }
     fall := SoundEffect { source <- root.sounds + "fall.wav"; volume: 0.29; muted <- root.quiet; }
     horns := SoundEffect { source <- root.sounds + "horn.wav"; volume: 0.32; muted <- root.quiet; }
+    private property <bool> advancing <- root.playing && (root.spectator || (!root.setup && !root.paused && root.result == ""));
     clock := GameClock {
         steps-per-second: 20;
-        running <- root.playing && (root.spectator || (!root.setup && !root.paused && root.result == ""));
+        running <- root.advancing;
         step(delta, elapsed, tick) => {
             if field-hover.hovered && !root.spectator && !root.selecting && !root.panning
                 && root.aim-y >= 49 && root.aim-y < 544 {
@@ -493,13 +501,20 @@ export component Ironwood inherits Window {
                 let dy = root.aim-y < 60 ? -15 : root.aim-y > 533 ? 15 : 0;
                 if dx != 0 || dy != 0 { root.issue.emit("pan", dx, dy, 0, 0); }
             }
+            if root.benchmark-ticks > 0 && tick == 134 { root.action("f1"); root.action("f1"); }
             root.frame.emit();
+            if root.benchmark-ticks > 0 && tick >= root.benchmark-ticks { root.close(); }
             if !root.quiet && !root.spectator {
                 if root.cue == 3 { horns.play(); }
                 if root.cue == 2 && !fall.playing { fall.play(); }
                 if root.cue == 1 && !clash.playing { clash.play(); }
             }
         }
+    }
+    // The fixed game clock alone advances simulation and emits orders.
+    pose-clock := FrameAnimation {
+        running <- root.smooth-motion && root.advancing;
+        triggered(delta, seconds, frame) => { root.sample-motion.emit(seconds); }
     }
     keys := FocusScope {
         width <- root.wide; height <- root.tall;

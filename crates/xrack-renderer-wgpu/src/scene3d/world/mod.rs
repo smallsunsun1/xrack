@@ -3,7 +3,7 @@
 //! bytes. Visibility, skinning, page selection and radiance stay on the GPU.
 use crate::{
     SceneExtensionPreColor, SceneExtensionPrepare, SceneExtensionRegistration, SceneExtensionStage,
-    SceneRenderExtension, register_scene_extension,
+    SceneRenderExtension,
 };
 use std::{cell::RefCell, rc::Rc};
 mod animation;
@@ -239,6 +239,11 @@ fn quaternion(q: Quaternion) -> bool {
     (q.iter().map(|v| v * v).sum::<f32>() - 1.).abs() < 0.001
 }
 impl Batch {
+    /// Validate a combined asset before registering any shard or GPU work.
+    pub fn validate_scene(&self, scene: &GpuScene) -> Result<(), String> {
+        self.validate()?;
+        Catalog::build(self, scene.clone()).map(|_| ())
+    }
     pub fn validate(&self) -> Result<(), String> {
         let vt = &self.texture;
         if !vt.side.is_power_of_two()
@@ -531,7 +536,7 @@ impl GpuWorld {
             stats: Default::default(),
         }));
         let registration =
-            register_scene_extension(name, Extension(state.clone(), name.to_owned()))?;
+            super::extensions::register_world(name, Extension(state.clone(), name.to_owned()))?;
         Ok(Self {
             state,
             registration,

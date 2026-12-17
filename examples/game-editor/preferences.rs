@@ -1,0 +1,239 @@
+//! Per-workspace editor state, kept out of the portable game project.
+//! A second window must never silently replace the first window's changes.
+use super::{Editor, Studio, invalid};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    io::Write,
+};
+use xrack_game::view::CameraPose;
+mod track;
+
+const LIMIT: usize = 256 * 1024;
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Layout {
+    split: String,
+    ratio: f64,
+    quad: bool,
+    hide_outline: bool,
+    hide_details: bool,
+    shelf: bool,
+}
+impl Layout {
+    fn capture(ui: &Studio, split: &str, ratio: f64) -> Self {
+        Self {
+            split: split.into(),
+            ratio,
+            quad: ui.get_quad(),
+            hide_outline: ui.get_hide_outline(),
+            hide_details: ui.get_hide_details(),
+            shelf: ui.get_shelf(),
+        }
+    }
+    fn apply(&self, ui: &mut Studio) {
+        ui.set_quad(self.quad);
+        ui.set_shelf(self.shelf);
+        ui.set_hide_outline(self.hide_outline);
+        ui.set_hide_details(self.hide_details);
+        ui.set_layout_state(self.split.clone());
+        ui.set_stage_ratio(if (0.1..=1.).contains(&self.ratio) {
+            self.ratio
+        } else {
+            0.
+        });
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Preferences {
+    layout: Layout,
+    layouts: [Option<Layout>; 3],
+    cameras: BTreeMap<String, [Option<CameraPose>; 4]>,
+    stars: BTreeSet<String>,
+    tracks: BTreeMap<String, track::Track>,
+    #[serde(skip)]
+    original: Option<Vec<u8>>,
+}
+impl Preferences {
+    fn read(data: &[u8]) -> io::Result<Self> {
+        if let Ok((split, ratio)) = serde_json::from_slice::<(String, f64)>(data) {
+            return Ok(Self {
+                layout: Layout {
+                    split,
+                    ratio,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        serde_json::from_slice(data).map_err(io::Error::other)
+    }
+}
+impl Editor {
+    fn pref_bytes(&self) -> io::Result<Option<Vec<u8>>> {
+        let path = self.draft_path().with_extension("layout");
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.len() <= LIMIT as u64 => fs::read(path).map(Some),
+            Ok(_) => Err(invalid("布局文件无效或过大")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    pub(super) fn read_layout(&mut self, ui: &mut Studio) {
+        self.prefs = Preferences::default();
+        match self.pref_bytes().and_then(|bytes| match bytes {
+            None => Ok(Preferences::default()),
+            Some(data) => Ok(Preferences {
+                original: Some(data.clone()),
+                ..Preferences::read(&data)?
+            }),
+        }) {
+            Ok(prefs) => self.prefs = prefs,
+            Err(e) => ui.set_notice(format!("布局未恢复 · {e}")),
+        }
+        self.prefs.layout.apply(ui);
+    }
+    fn persist(&mut self, mut next: Preferences) -> io::Result<()> {
+        let data = serde_json::to_vec(&next).map_err(io::Error::other)?;
+        if data.len() > LIMIT {
+            return Err(invalid("本地布局文件超出容量"));
+        }
+        if self.prefs.original.as_ref() == Some(&data) {
+            return Ok(());
+        }
+        let path = self.draft_path().with_extension("layout");
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| invalid("无布局目录"))?)?;
+        tmp.write_all(&data)?;
+        tmp.as_file().sync_all()?;
+        if self.pref_bytes()? != self.prefs.original {
+            return Err(invalid("工作区设置已被另一窗口修改，请重新打开项目"));
+        }
+        if self.prefs.original.is_none() {
+            tmp.persist_noclobber(&path).map_err(|e| e.error)?;
+        } else {
+            tmp.persist(&path).map_err(|e| e.error)?;
+        }
+        next.original = Some(data);
+        self.prefs = next;
+        Ok(())
+    }
+    pub(super) fn store_layout(&mut self, ui: &Studio, split: &str, ratio: f64) -> io::Result<()> {
+        let mut p = self.prefs.clone();
+        p.layout = Layout::capture(ui, split, ratio);
+        self.persist(p)
+    }
+    fn scene_key(&self) -> &str {
+        &self.levels.catalog.names()[self.levels.index]
+    }
+    pub(super) fn star_key(&self, kind: i64, name: &str) -> String {
+        if kind == 3 {
+            format!("prefab/{}/{name}", self.scene_key())
+        } else {
+            format!("{kind}/{name}")
+        }
+    }
+    pub(super) fn is_starred(&self, kind: i64, name: &str) -> bool {
+        self.prefs.stars.contains(&self.star_key(kind, name))
+    }
+    pub(super) fn publish_preferences(&self, ui: &mut Studio) {
+        let cameras = self.prefs.cameras.get(self.scene_key());
+        ui.set_camera_marks(
+            (0..4)
+                .map(|i| super::Entry {
+                    slot: i as i64,
+                    key: i as i64,
+                    label: (i + 1).to_string(),
+                    chosen: cameras.is_some_and(|c| c[i].is_some()),
+                })
+                .collect(),
+        );
+        ui.set_profiles(
+            self.prefs
+                .layouts
+                .iter()
+                .enumerate()
+                .map(|(i, l)| super::Entry {
+                    slot: i as i64,
+                    key: i as i64,
+                    label: format!("布局 {}", i + 1),
+                    chosen: l.is_some(),
+                })
+                .collect(),
+        );
+    }
+    pub(super) fn preference(
+        &mut self,
+        ui: &mut Studio,
+        request: &str,
+        index: i64,
+        split: &str,
+    ) -> io::Result<&'static str> {
+        if ui.get_player() || self.peer.is_some() || self.session.is_some() {
+            return Err(invalid("请在本地编辑模式使用工作区设置"));
+        }
+        let i = usize::try_from(index).map_err(|_| invalid("无效编号"))?;
+        let mut next = self.prefs.clone();
+        let notice = match request {
+            "save" if i < 3 => {
+                next.layout = Layout::capture(ui, split, ui.get_stage_ratio());
+                next.layouts[i] = Some(next.layout.clone());
+                "布局预设已保存"
+            }
+            "restore" if i < 3 => {
+                next.layout = next.layouts[i]
+                    .clone()
+                    .ok_or_else(|| invalid("该布局还未保存"))?;
+                "已恢复工作区布局"
+            }
+            "reset" => {
+                next.layout = Layout::default();
+                "已还原默认布局，保留个人预设"
+            }
+            "star" => {
+                let cards = ui.get_content_items();
+                let item = cards
+                    .iter()
+                    .find(|c| c.key == index)
+                    .ok_or_else(|| invalid("请选择内容"))?;
+                let key = self.star_key(item.kind, &item.name);
+                if next.stars.remove(&key) {
+                    "已取消收藏"
+                } else {
+                    next.stars.insert(key);
+                    "已收藏"
+                }
+            }
+            "mark" | "recall" | "clear" if i < 4 && self.preview => {
+                let slot = &mut next.cameras.entry(self.scene_key().into()).or_default()[i];
+                if request == "recall" {
+                    let pose = slot.ok_or_else(|| invalid("按住 Ctrl / ⌘ 并按编号保存相机"))?;
+                    if !self.camera.restore(pose) {
+                        return Err(invalid("相机书签无效"));
+                    }
+                    self.camera_drag = None;
+                    self.drag = None;
+                    self.deck.center(self.camera.center());
+                    return Ok("已恢复相机");
+                }
+                if request == "clear" {
+                    *slot = None;
+                    "书签已移除"
+                } else {
+                    *slot = Some(self.camera.pose());
+                    "已保存当前场景的相机"
+                }
+            }
+            _ => return Err(invalid("工作区操作不可用")),
+        };
+        self.persist(next)?;
+        if matches!(request, "restore" | "reset") {
+            self.prefs.layout.apply(ui);
+            ui.invoke_apply_layout();
+        }
+        Ok(notice)
+    }
+}

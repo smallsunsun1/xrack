@@ -2,6 +2,8 @@
 
 人或代码助手可以直接提交 WGSL。默认渲染器保持原来的手写路径。实时实验渲染器直接提交 Naga IR，离线工具可以把最终模块导出成可编辑的 WGSL。
 
+[跨 Shader 融合](EffectFusion.md)支持将多个独立的手写 `scene_effect` 函数合成一个片元入口，并通过 `xrs-shader --kind effects` 导出源码。使用 `--engine compute` 或 `--engine raster` 可为[整数邻域采样](Neighborhood.md#导出和复测)导出独立计算或片元入口。
+
 ## 写一个后处理函数
 
 [示例](../examples/grade.wgsl)给红色通道加一条曲线，并轻微压低蓝色。调色入口接收 LUT 之后、输出编码之前的颜色。它保留输入 alpha。
@@ -57,7 +59,11 @@ out="$(mktemp -d)"
 
 运行时调色接口接收独立的 `grade.wgsl`。包含设备绑定和入口的完整 `display.wgsl`、`bloom.wgsl` 可用于调试或作为 wgpu Shader 单独加载。Naga Writer 会规范化标识符、排版和常量，注释不会保留。导出时重新解析源码并核对入口阶段、工作组大小及绑定使用情况。名称变化写到标准错误，例如 `xrs_pixel_0` 变为 `xrs_pixel_0_`。使用导出文件创建管线时应采用导出后的名字，并沿用对应的 override 值。
 
-## 支持的导入范围
+## 导入双层窗口循环
+
+`--kind window` 可以直接从 WGSL 计算入口导入受支持的双层循环、局部状态、缓冲读写和条件分支。用 `--entry` 选入口，`--radius` 给出半径提示，`--strategy` 选择优化组合。详细语义、使用示例、局限和性能对照见 [SSAO 窗口优化](Window.md)。
+
+## 标量函数的导入范围
 
 [WGSL 导入器](../bindings/rust/graph/naga_ir/authored.rs)从已验证的 Naga 模块选择函数，使用 TableGen 生成的 Builder 构造 XRS。每个函数有独立的签名和作用域。[降低与导出](../lib/Target/Naga/Lower.cc)使用标准 `func`、`arith` 和 `math`，运行公共子表达式消除。最后按原句柄与签名替换 Naga 函数体，保留调用者和资源布局。
 

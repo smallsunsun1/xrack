@@ -2,6 +2,10 @@
 
 普通渲染器由 Rust 直接组织绘制和手写 WGSL。实验渲染器的 XRS 着色器统一生成结构化 Naga IR，通过 `wgpu::ShaderSource::Naga` 提交。[手写 WGSL 与离线导出](Authoring.md)使用 Naga 前端和 Writer。运行时直接使用 Naga 模块。分块融合详见[工作组编译与调优](Workgroup.md)。
 
+[窗口优化](Window.md)支持从 Naga 导入有界双层循环，借助 MLIR 展开、处理边缘和局部更新，再将优化区域写回原始 Naga 模块。
+
+[跨 Shader 融合](EffectFusion.md)支持将多个独立的手写 `scene_effect` 函数合成一个片元入口，并通过 `xrs-shader --kind effects` 导出源码。
+
 ## 选择路径
 
 | 构建与运行方式 | 执行内容 |

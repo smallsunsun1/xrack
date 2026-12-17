@@ -16,6 +16,10 @@ const MAX_CACHED_LIGHT_SETS: usize = 8;
 // Four mask words per cell keep the entire uniform below WebGPU's 16 KiB minimum.
 const GRID: [usize; 3] = [10, 3, 8];
 const CELLS: usize = GRID[0] * GRID[1] * GRID[2];
+// One-word masks use the same uniform allocation but split every XZ cell
+// into four cells. Keep the four-word ABI for all larger light sets.
+const DENSE_GRID: [usize; 3] = [GRID[0] * 2, GRID[1], GRID[2] * 2];
+const _: () = assert!(DENSE_GRID[0] * DENSE_GRID[1] * DENSE_GRID[2] == 4 * CELLS);
 const UNIFORM_BYTES: usize = 32 + 16 * (6 * MAX_SCENE_LIGHTS + MAX_SHADOW_MAPS + 3 + CELLS);
 const _: () = assert!(MAX_SCENE_LIGHTS == 128 && UNIFORM_BYTES <= 16384);
 
@@ -42,6 +46,11 @@ fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
         bytes.resize(UNIFORM_BYTES, 0);
         return;
     }
+    let (grid, words) = if lights.len() <= 32 {
+        (DENSE_GRID, 1)
+    } else {
+        (GRID, 4)
+    };
     let mut lower = [f32::INFINITY; 3];
     let mut upper = [f32::NEG_INFINITY; 3];
     for (p, r) in lights.iter().filter_map(|l| influence(l.source)) {
@@ -54,7 +63,7 @@ fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
     for a in 0..3 {
         let width = upper[a] - lower[a];
         if width.is_finite() && width > 1e-6 {
-            scale[a] = GRID[a] as f32 / width;
+            scale[a] = grid[a] as f32 / width;
         } else {
             lower[a] = 0.0;
         }
@@ -63,10 +72,10 @@ fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
         bytes,
         lower.into_iter().chain([0.0]).chain(scale).chain([0.0]),
     );
-    let mut cells = [[0u32; 4]; CELLS];
+    let mut cells = [0u32; CELLS * 4];
     for (i, light) in lights.iter().enumerate() {
         let mut lo = [0; 3];
-        let mut hi = GRID.map(|n| n - 1);
+        let mut hi = grid.map(|n| n - 1);
         if let Some((p, radius)) = influence(light.source) {
             for a in 0..3 {
                 // Expand outwards for cancellation near boundaries. Out-of-grid
@@ -80,12 +89,13 @@ fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
         for z in lo[2]..=hi[2] {
             for y in lo[1]..=hi[1] {
                 for x in lo[0]..=hi[0] {
-                    cells[x + GRID[0] * (y + GRID[1] * z)][i / 32] |= 1 << (i % 32);
+                    let index = x + grid[0] * (y + grid[1] * z);
+                    cells[index * words + i / 32] |= 1 << (i % 32);
                 }
             }
         }
     }
-    for word in cells.into_iter().flatten() {
+    for word in cells {
         bytes.extend_from_slice(&word.to_ne_bytes());
     }
 }
@@ -342,5 +352,44 @@ impl LightBuffers {
         }
         self.entries.push_back((state, buffer.clone()));
         buffer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cluster_masks_preserve_the_last_light_at_each_word_boundary() {
+        let node = Node::new("SceneView3D", None);
+        let sun = LightSet::from_node(&node, None, None, u64::MAX)
+            .fallback
+            .unwrap();
+        for n in [17, 31, 32, 33, 64, 65, 96, 97, 128] {
+            let mut lights = vec![sun; n];
+            // The first and last finite lamps exercise both grid edges.
+            for (i, x) in [(0, -10.), (n - 1, 10.)] {
+                lights[i].source = SceneLightSource::Point {
+                    position: [x, 0., 0.],
+                    inverse_range_squared: 1.,
+                };
+            }
+            let mut bytes = Vec::new();
+            encode_clusters(&mut bytes, &lights);
+            assert_eq!(bytes.len(), 32 + CELLS * 16);
+            let masks: Vec<_> = bytes[32..]
+                .chunks_exact(4)
+                .map(|v| u32::from_ne_bytes(v.try_into().unwrap()))
+                .collect();
+            let stride = if n <= 32 { 1 } else { 4 };
+            let last = masks.len() - stride;
+            let contains = |cell: usize, i: usize| masks[cell + i / 32] & (1 << (i % 32)) != 0;
+            for i in 0..n {
+                assert_eq!(contains(0, i), i != n - 1);
+                assert_eq!(contains(last, i), i != 0);
+            }
+            for i in n..stride * 32 {
+                assert!(!contains(last, i));
+            }
+        }
     }
 }

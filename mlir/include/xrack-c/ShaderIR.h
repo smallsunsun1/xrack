@@ -56,7 +56,11 @@ typedef enum XrsOpcode {
   XRS_POW,
   XRS_ABS,
   XRS_NEG,
-  XRS_GRADE
+  XRS_GRADE,
+  XRS_APPLY_EFFECT,
+  XRS_HALF_COLOR,
+  XRS_REGION,
+  XRS_PADDING
 } XrsOpcode;
 typedef struct XrsInstruction {
   XrsOpcode op;

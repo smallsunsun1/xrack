@@ -17,6 +17,12 @@ fn window_shape_and_rejections() -> Result<()> {
         let fixed = specialize_window(&m, "soften", r, WindowPass::Fixed, true)?;
         let flat = specialize_window(&m, "soften", r, WindowPass::Unroll, true)?;
         let interior = specialize_window(&m, "soften", r, WindowPass::Interior, true)?;
+        let pred = specialize_window(&m, "soften", r, WindowPass::Predicate, true)?;
+        assert!(
+            pred.after.contains("arith.select"),
+            "missing local predication"
+        );
+        assert!(!pred.after.contains("scf.if"));
         assert!(interior.after.contains("xrs.interior"));
         assert!(interior.after.matches("scf.if").count() < flat.after.matches("scf.if").count());
         assert_eq!(fixed.before, flat.before);
@@ -39,6 +45,12 @@ fn window_shape_and_rejections() -> Result<()> {
                 dir.join(format!("interior-{r}.wgsl")),
                 naga_ir::write_wgsl(&interior.module)?.source,
             )?;
+            std::fs::write(dir.join(format!("predicated-{r}.mlir")), pred.after)?;
+            #[cfg(xrs_wgsl)]
+            std::fs::write(
+                dir.join(format!("predicated-{r}.wgsl")),
+                naga_ir::write_wgsl(&pred.module)?.source,
+            )?;
             std::fs::write(dir.join(format!("fixed-{r}.mlir")), fixed.after)?;
             std::fs::write(dir.join(format!("unroll-{r}.mlir")), flat.after)?;
             #[cfg(xrs_wgsl)]
@@ -48,6 +60,29 @@ fn window_shape_and_rejections() -> Result<()> {
             )?;
         }
     }
+    let specialized = specialize_window(&m, "soften", 1, WindowPass::Predicate, false)?;
+    assert!(specialized.workgroup_variant([0, 8]).is_err());
+    let wide = specialized.workgroup_variant([32, 4])?;
+    for ep in wide.entry_points {
+        assert_eq!(
+            ep.workgroup_size,
+            if ep.name == "soften" {
+                [32, 4, 1]
+            } else {
+                [8, 8, 1]
+            }
+        );
+    }
+    let sensitive=AO.replace("fn soften(@builtin(global_invocation_id) id: vec3<u32>)", "fn soften(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane:u32)");
+    let sensitive = specialize_window(
+        &naga_ir::parse_wgsl(&sensitive)?,
+        "soften",
+        1,
+        WindowPass::Predicate,
+        false,
+    )?;
+    assert!(sensitive.workgroup_variant([16, 4]).is_err());
+    assert!(sensitive.workgroup_variant([8, 8]).is_ok());
     for (entry, r) in [("compute", 1), ("soften", 0), ("soften", 4), ("absent", 1)] {
         assert!(specialize_window(&m, entry, r, WindowPass::Unroll, false).is_err());
     }
@@ -65,6 +100,66 @@ fn window_shape_and_rejections() -> Result<()> {
             assert!(specialize_window(&m, "soften", 1, WindowPass::Unroll, false).is_err());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn window_proof_rejects_different_address_math_and_preserves_effects() -> Result<()> {
+    for source in [
+        AO.replace("tap < vec2<i32>(0)", "tap < vec2<i32>(1)"),
+        AO.replace("vec2<i32>(x, y)", "vec2<i32>(x+1, y)"),
+        AO.replace("vec2<u32>(tap) >= size", "vec2<u32>(tap) > size"),
+        AO.replace("vec2<i32>(id.xy) +", "vec2<i32>(id.yx) +"),
+    ] {
+        assert_ne!(source, AO);
+        let m = naga_ir::parse_wgsl(&source)?;
+        assert!(specialize_window(&m, "soften", 1, WindowPass::Interior, false).is_err());
+        assert!(specialize_window(&m, "soften", 1, WindowPass::Predicate, false).is_err());
+        specialize_window(&m, "soften", 1, WindowPass::Unroll, false)?;
+    }
+    // This additional storage access must remain behind sample.y > 0.
+    let m = naga_ir::parse_wgsl(&AO.replace(
+        "weights += weight;",
+        "weights += weight + input_samples.samples[index].x;",
+    ))?;
+    let p = specialize_window(&m, "soften", 1, WindowPass::Predicate, true)?;
+    assert_eq!(p.after.matches("scf.if").count(), 9);
+    assert!(!p.after.contains("arith.select"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "single strategy per process, includes driver pipeline creation"]
+fn window_startup() -> Result<()> {
+    let g = Gpu::new(false)?;
+    let radius = std::env::var("XRACK_WINDOW_RADIUS")
+        .unwrap_or_else(|_| "2".into())
+        .parse::<u32>()?;
+    let start = Instant::now();
+    let direct = radius == 0;
+    let mut import = 0;
+    let mut compile = 0;
+    let mut passes = 0;
+    let source = if direct {
+        gpu::ShaderSource::Wgsl(AO.into())
+    } else {
+        let m = naga_ir::parse_wgsl(AO)?;
+        import = start.elapsed().as_nanos();
+        let t = Instant::now();
+        let p = specialize_window(&m, "soften", radius, WindowPass::Predicate, false)?;
+        compile = t.elapsed().as_nanos();
+        passes = p.optimize_ns;
+        gpu::ShaderSource::Naga(Cow::Owned(p.module))
+    };
+    let driver = Instant::now();
+    let p = pipeline(&g, source);
+    let driver = driver.elapsed().as_nanos();
+    let total = start.elapsed().as_nanos();
+    // This dispatch is deliberately outside CPU compilation time.
+    let inputs = Inputs::new(&g, [65, 49], if radius == 1 { 0.25 } else { 0.8 }, false);
+    let output = inputs.read(&g, &p, &inputs.bind(&g, &p))?;
+    assert!(output[16..].iter().any(|&b| b != 0));
+    println!("startup,{radius},{import},{compile},{passes},{driver},{total}");
     Ok(())
 }
 
@@ -145,6 +240,16 @@ impl Inputs {
         group: &gpu::BindGroup,
         q: Option<&gpu::QuerySet>,
     ) {
+        self.encode_shape(encoder, p, group, q, [8, 8]);
+    }
+    fn encode_shape(
+        &self,
+        encoder: &mut gpu::CommandEncoder,
+        p: &gpu::ComputePipeline,
+        group: &gpu::BindGroup,
+        q: Option<&gpu::QuerySet>,
+        shape: [u32; 2],
+    ) {
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("SSAO soften"),
             timestamp_writes: q.map(|query_set| gpu::ComputePassTimestampWrites {
@@ -155,12 +260,25 @@ impl Inputs {
         });
         pass.set_pipeline(p);
         pass.set_bind_group(0, group, &[]);
-        pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
+        pass.dispatch_workgroups(
+            self.size[0].div_ceil(shape[0]),
+            self.size[1].div_ceil(shape[1]),
+            1,
+        );
     }
     fn read(&self, g: &Gpu, p: &gpu::ComputePipeline, group: &gpu::BindGroup) -> Result<Vec<u8>> {
+        self.read_shape(g, p, group, [8, 8])
+    }
+    fn read_shape(
+        &self,
+        g: &Gpu,
+        p: &gpu::ComputePipeline,
+        group: &gpu::BindGroup,
+        shape: [u32; 2],
+    ) -> Result<Vec<u8>> {
         let mut enc = g.device.create_command_encoder(&Default::default());
         enc.clear_buffer(&self.out, 0, None);
-        self.encode(&mut enc, p, group, None);
+        self.encode_shape(&mut enc, p, group, None, shape);
         let buf = g.buffer(
             self.out.size(),
             gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
@@ -183,6 +301,26 @@ fn pipeline(g: &Gpu, source: gpu::ShaderSource<'_>) -> gpu::ComputePipeline {
             module: &module,
             entry_point: Some("soften"),
             compilation_options: Default::default(),
+            cache: None,
+        })
+}
+
+fn specialist(g: &Gpu, r: u32) -> gpu::ComputePipeline {
+    let source = [AO, include_str!("xrs_window_reference.wgsl")].join("\n");
+    let module = g.device.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: None,
+        source: gpu::ShaderSource::Wgsl(source.into()),
+    });
+    g.device
+        .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("manual_soften"),
+            compilation_options: gpu::PipelineCompilationOptions {
+                constants: &[("BENCH_RADIUS", r as f64)],
+                ..Default::default()
+            },
             cache: None,
         })
 }
@@ -238,7 +376,12 @@ fn window_gpu_matches_dynamic_wgsl() -> Result<()> {
     let direct = pipeline(&g, gpu::ShaderSource::Wgsl(AO.into()));
     for r in [1, 2] {
         let mut variants = vec![direct.clone()];
-        for pass in [WindowPass::Fixed, WindowPass::Unroll, WindowPass::Interior] {
+        for pass in [
+            WindowPass::Fixed,
+            WindowPass::Unroll,
+            WindowPass::Interior,
+            WindowPass::Predicate,
+        ] {
             let code = specialize_window(&m, "soften", r, pass, false)?;
             #[cfg(xrs_wgsl)]
             if pass != WindowPass::Fixed {
@@ -250,6 +393,7 @@ fn window_gpu_matches_dynamic_wgsl() -> Result<()> {
                 gpu::ShaderSource::Naga(Cow::Owned(code.module)),
             ));
         }
+        variants.push(specialist(&g, r));
         for (size, amount, sparse) in [
             ([1, 1], 0.2, false),
             ([3, 7], 0.9, true),
@@ -276,9 +420,10 @@ fn benchmark_window() -> Result<()> {
     let start = Instant::now();
     let direct = pipeline(&g, gpu::ShaderSource::Wgsl(AO.into()));
     println!("direct_pipeline_ns={}", start.elapsed().as_nanos());
-    // A balanced Latin square and its reverse balance position and predecessor.
-    let orders: [[usize; 5]; 10] = std::array::from_fn(|i| {
-        std::array::from_fn(|j| ([0, 1, 4, 2, 3][if i < 5 { j } else { 4 - j }] + i) % 5)
+    // Williams design for an odd number of variants. Include the reverse
+    // orders to balance both position and ordered pairs in each cycle.
+    let orders: [[usize; 7]; 14] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| ([0, 1, 6, 2, 5, 3, 4][if i < 7 { j } else { 6 - j }] + i) % 7)
     });
     for (r, amount) in [(1, 0.25), (2, 0.8)] {
         let mut variants = vec![direct.clone()];
@@ -291,7 +436,12 @@ fn benchmark_window() -> Result<()> {
         let start = Instant::now();
         variants.push(pipeline(&g, gpu::ShaderSource::Wgsl(source.into())));
         println!("literal_pipeline,{r},{}", start.elapsed().as_nanos());
-        for pass in [WindowPass::Fixed, WindowPass::Unroll, WindowPass::Interior] {
+        for pass in [
+            WindowPass::Fixed,
+            WindowPass::Unroll,
+            WindowPass::Interior,
+            WindowPass::Predicate,
+        ] {
             let start = Instant::now();
             let program = specialize_window(&m, "soften", r, pass, false)?;
             let first = start.elapsed().as_nanos();
@@ -316,6 +466,9 @@ fn benchmark_window() -> Result<()> {
                 compile[15], passes[15]
             );
         }
+        let start = Instant::now();
+        variants.push(specialist(&g, r));
+        println!("specialist_pipeline,{r},{}", start.elapsed().as_nanos());
         for (size, sparse) in [
             ([960, 540], false),
             ([1920, 1080], false),
@@ -327,14 +480,119 @@ fn benchmark_window() -> Result<()> {
             measure_ordered(
                 &g,
                 &orders,
-                4,
+                3,
                 |i, enc, q| inputs.encode(enc, &variants[i], &groups[i], Some(q)),
                 |i, round, cpu, ns| {
                     println!(
                         "window,{r},{w},{h},{sparse},{round},{},{cpu},{ns}",
-                        ["hand", "literal", "fixed", "unroll", "interior"][i]
+                        [
+                            "hand",
+                            "literal",
+                            "fixed",
+                            "unroll",
+                            "interior",
+                            "predicate",
+                            "specialist"
+                        ][i]
                     );
                 },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+const SHAPES: [[u32; 2]; 8] = [
+    [8, 8],
+    [16, 4],
+    [32, 2],
+    [4, 16],
+    [16, 8],
+    [32, 4],
+    [16, 16],
+    [8, 16],
+];
+
+#[test]
+fn workgroup_variants_keep_output_and_launch_bounds() -> Result<()> {
+    let g = Gpu::new(false)?;
+    let m = naga_ir::parse_wgsl(AO)?;
+    let direct = pipeline(&g, gpu::ShaderSource::Wgsl(AO.into()));
+    for (r, amount) in [(1, 0.25), (2, 0.8)] {
+        let program = specialize_window(&m, "soften", r, WindowPass::Predicate, false)?;
+        let variants = SHAPES.map(|shape| {
+            pipeline(
+                &g,
+                gpu::ShaderSource::Naga(Cow::Owned(program.workgroup_variant(shape).unwrap())),
+            )
+        });
+        for (size, sparse) in [
+            ([1, 1], false),
+            ([33, 17], true),
+            ([127, 71], false),
+            ([967, 543], true),
+        ] {
+            let input = Inputs::new(&g, size, amount, sparse);
+            let reference = input.read(&g, &direct, &input.bind(&g, &direct))?;
+            for (shape, p) in SHAPES.into_iter().zip(variants.iter()) {
+                let result = input.read_shape(&g, p, &input.bind(&g, p), shape)?;
+                assert_eq!(result.len(), reference.len());
+                assert_eq!(&result[..16], &reference[..16]);
+                let mut max = 0f32;
+                for (a, b) in result[16..]
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .zip(reference[16..].as_chunks::<8>().0)
+                {
+                    assert_eq!(&a[4..], &b[4..]);
+                    let delta = (f32::from_le_bytes(a[..4].try_into()?)
+                        - f32::from_le_bytes(b[..4].try_into()?))
+                    .abs();
+                    assert!(delta <= 1e-6);
+                    max = max.max(delta);
+                }
+                println!(
+                    "variant,{r},{},{},{},{},{max}",
+                    size[0], size[1], shape[0], shape[1]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "workgroup sizes for SSAO"]
+fn benchmark_groups() -> Result<()> {
+    let g = Gpu::new(true)?;
+    let m = naga_ir::parse_wgsl(AO)?;
+    let shapes = SHAPES;
+    let orders: [[usize; 8]; 8] =
+        std::array::from_fn(|i| std::array::from_fn(|j| ([0, 1, 7, 2, 6, 3, 5, 4][j] + i) % 8));
+    for (r, amount) in [(1, 0.25), (2, 0.8)] {
+        let p = specialize_window(&m, "soften", r, WindowPass::Predicate, false)?;
+        let pipelines = shapes.map(|[x, y]| {
+            let m = p.workgroup_variant([x, y]).unwrap();
+            pipeline(&g, gpu::ShaderSource::Naga(Cow::Owned(m)))
+        });
+        for (size, sparse) in [
+            ([256, 128], false),
+            ([960, 540], false),
+            ([1920, 1080], false),
+            ([1920, 1080], true),
+            ([967, 543], true),
+            ([128, 2048], false),
+            ([2048, 128], false),
+        ] {
+            let inputs = Inputs::new(&g, size, amount, sparse);
+            let groups = pipelines.each_ref().map(|p| inputs.bind(&g, p));
+            measure_ordered(
+                &g,
+                &orders,
+                3,
+                |i, enc, q| inputs.encode_shape(enc, &pipelines[i], &groups[i], Some(q), shapes[i]),
+                |i, n, _, ns| println!("group,{r},{},{},{sparse},{i},{n},{ns}", size[0], size[1]),
             )?;
         }
     }

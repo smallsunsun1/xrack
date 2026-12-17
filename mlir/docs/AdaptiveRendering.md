@@ -1,6 +1,6 @@
 # XRG 与 XRS 的运行时选择
 
-实验渲染器把 Bloom 金字塔前两级作为选择单元。三条路径分别是原有片元绘制、两次 Compute 调度和使用工作组共享内存的一次融合调度。普通渲染器不链接这段逻辑。
+实验渲染器支持 [SSAO 工作组动态调优](DynamicWindows.md)与 Bloom 路径选择。Bloom 把金字塔前两级作为选择单元。三条路径分别是原有片元绘制、两次 Compute 调度和使用工作组共享内存的一次融合调度。普通渲染器不链接这段逻辑。
 
 ## 开关
 
@@ -8,6 +8,16 @@
 
 | 环境变量 | 行为 |
 | --- | --- |
+| `XRACK_XRG_VIEW=prepared`、`tune`、`auto` | 打开预热与跨阶段复用，选择[固定策略、整帧校准或按设备恢复](FrameProfile.md) |
+| `XRACK_XRG_FRAME_BUDGET` | 可选的多视口、UI 图层与临时纹理总软预算，单位为字节 |
+| `XRACK_XRG_CULL=auto` 或 `hybrid` | 对常规视口按工作量选择[混合实例与间接绘制](MixedVisibility.md)，或强制尝试支持的批次 |
+| `XRACK_XRG_VIEW=joint` | 联合规划[前向视图](ForwardView.md)，按跨设备成本模型调度独立分支，特化阴影与灯光采样 |
+| `XRACK_XRG_EFFECTS=tune` 或 `auto` | 为[邻域特效](Neighborhood.md)在线选择融合深度或只使用静态初选 |
+| `XRACK_XRG_EFFECTS=raster` 或 `tile` | 尝试整组片元重算或协作式 Compute，供对照测量 |
+| `XRACK_XRG_EFFECT_BUDGET` | 可选的特效图临时纹理软预算，单位为字节 |
+| `XRACK_XRG_EFFECTS=fuse` | 增加[跨 Shader 融合](EffectFusion.md)，对受支持的逐像素特效省去中间写回 |
+| `XRACK_XRG_EFFECTS=mlir` 或 `rust` | 为帧内颜色特效启用[图像依赖和纹理生命周期规划](ImageGraph.md) |
+| `XRACK_XRG_AO=tune` | 为 SSAO 柔化选择 8×8、16×4 或 32×4 工作组 |
 | `XRACK_XRG_BLOOM=auto` | 只用静态成本估算，不申请额外查询 |
 | `XRACK_XRG_BLOOM=profile` | 以同一估算为初值，用在线 GPU 时间戳调整 |
 | `XRACK_XRG_BLOOM=tune` | 融合路径胜出后，再复核工作组尺寸 |
@@ -15,12 +25,12 @@
 | `XRACK_XRG_BLOOM=split` 或 `tile` | 强制选用对应的可行方案，便于复测 |
 | `XRACK_XRG_TRACE=1` | 输出采样编号、工作负载、初选、执行路径、时间和最终决定 |
 | `XRACK_XRG_MATERIAL=mlir` | 用 XRS 构造 Fresnel 和 GGX 标量计算，独立于 Bloom 开关 |
-| `XRACK_XRG_COMPILE=async` | 将 Bloom 前缀的图计划、Shader 和 Compute 管线放到[后台编译](Workgroup.md#可选的后台编译) |
+| `XRACK_XRG_COMPILE=async` | 将自定义特效、Bloom 前缀与 SSAO 柔化的编译工作放到[后台编译](Workgroup.md#可选的后台编译) |
 | `XRACK_XRG_MATERIAL=import` | 从现有 WGSL 导入支持的标量函数到 XRS |
 | `XRACK_XRG_GRADE` 和 `XRACK_XRG_FUNCTIONS` | 后处理的[手写调色库与可选函数列表](Authoring.md) |
 | `XRACK_XRG_POST=mlir` | 使用[逐像素融合](RenderGraph.md#xrs-逐像素算子融合)的色调映射与输出编码 |
 
-不支持 GPU 时间戳时，`profile` 和 `tune` 直接沿用静态方案。尺寸、格式、设备能力或调度不满足[分块前提](TileFusion.md)时，继续使用原来的片元绘制。相邻路径可能有半精度末位差异，要求输出固定时应固定路径。
+不支持 GPU 时间戳时，`profile` 和 `tune` 直接沿用静态方案。Bloom 的尺寸、格式、设备能力或调度不满足[分块前提](TileFusion.md)时，继续使用原来的片元绘制。相邻路径可能有半精度末位差异，要求输出固定时应固定路径。
 
 ## 图和着色器共享决策
 
@@ -28,7 +38,7 @@
 
 [分块 Pass](../lib/Dialect/XRS/Transforms/TileFilters.cc)在 CSE 后统计两个阶段各自的采样点，输出 `xrs.taps`、工作组大小和每组共享内存字节数。成本估算器按向上取整的工作组数计算包含边缘的第一级总工作量，同时计入第二级采样和首层写回。权重基于 [M1 Max 对照实验](TileFusion.md)设置，是比较不同方案的初值，不能当作实测纳秒。估算不再按显卡名称或指定的分辨率选择。
 
-## 运行时反馈
+## Bloom 的运行时反馈
 
 [选择器](../bindings/rust/graph/adaptive.rs)为每个设备内的 Bloom 实例维护最多 16 个工作负载，最近使用的条目优先保留。键包括输入尺寸、高质量开关、首层写回和逐通道提取模式。亮度等连续参数保持为 uniform，变动时不会产生新的着色器。默认只保存在当前进程内。设置缓存目录后可以[跨进程复用](Workgroup.md#工作组搜索与跨进程缓存)。
 

@@ -47,3 +47,4 @@ def Store     : Step<36,["pointer","value"],2>;
 def Else      : Step<37>;
 def AbsIndex  : Step<38,["value"],1>;
 def Interior : Step<39,["base","extent","radius"]>;
+def Choose : Step<40,["condition","yes","no"],3>;

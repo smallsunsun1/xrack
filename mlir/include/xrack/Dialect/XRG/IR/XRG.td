@@ -41,11 +41,23 @@ def XRG_FinishOp : XRG_Op<"finish"> {
 // A versioned task result is an ordering token. Inputs may fan out into
 // arbitrary Rust-defined branches and need not describe lighting.
 // Kind 5 marks a pure unary image filter with an optional imported input.
+// Kinds 6,7,8 respectively certify the shadow sample pattern, clustered
+// light count and a standard forward receiver. A zero weight preserves
+// input order unless another dependency has a longer critical path.
 def XRG_TaskOp : XRG_Op<"task"> {
   let arguments = (ins Variadic<I32>:$inputs, I32Attr:$id, I32Attr:$phase,
-                       I32Attr:$kind, I32Attr:$parameter, StrAttr:$label);
+                       I32Attr:$kind, I32Attr:$parameter, I32Attr:$weight, StrAttr:$label);
   let results = (outs I32:$token);
 }
 def XRG_OutputsOp : XRG_Op<"outputs"> {
   let arguments = (ins Variadic<I32>:$roots);
+}
+
+// Immutable image versions, in declaration order. Kernel and storage are
+// graph-local equivalence classes. Zero disables merging or denotes an
+// externally supplied destination, respectively.
+def XRG_ImageOp : XRG_Op<"image"> {
+  let arguments = (ins Variadic<I32>:$inputs, I32Attr:$id, I32Attr:$kernel,
+                       I32Attr:$storage, BoolAttr:$fusible);
+  let results = (outs I32:$image);
 }

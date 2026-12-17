@@ -4,10 +4,19 @@
 #include "xrack/Dialect/XRG/Transforms/Passes.h"
 #include "xrack/Dialect/XRS/Transforms/Passes.h"
 
+void xrg::buildImagePipeline(mlir::PassManager &manager) {
+  manager.enableVerifier(true);
+  manager.addPass(createFoldImagesPass());
+  manager.addPass(createFuseImagesPass());
+  manager.addPass(createScheduleImagesPass());
+  manager.addPass(createAssignImagesPass());
+}
+
 void xrg::buildSchedulePipeline(mlir::PassManager &manager) {
   manager.enableVerifier(true);
   manager.addPass(createSchedulePass());
   manager.addPass(createFilterChainsPass());
+  manager.addPass(createSpecializeReceiverPass());
 }
 
 bool xrg::buildLightingPipeline(mlir::PassManager &manager,

@@ -114,6 +114,8 @@ xr_ui_library(
 rust_test(
     name = "engine_test",
     srcs = ["engine_test.rs"],
+    env = {"XRACK_SKIN": "$(rootpath //examples/puzzle3d:models/skinned-panel.glb)"},
+    data = ["//examples/puzzle3d:models/skinned-panel.glb"],
     compile_data = ["custom_render.xr", "city/viewport.xr"],
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
@@ -124,6 +126,7 @@ rust_test(
         "//crates/xrack:xrack_with_game",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-scene-import:xrack_scene_import",
         "@crates//:pollster",
         "@crates//:wgpu",
     ],

@@ -151,6 +151,13 @@ impl Work {
         if let Some(backend) = xrg_plans::graph::Backend::selected() {
             return live::compile(self, backend);
         }
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if super::super::render_world::use_mlir() {
+            match live::compile(self, xrg_plans::graph::Backend::Mlir) {
+                Ok(plan) => return Ok(plan),
+                Err(error) => tracing::warn!(%error,"using native GPU scene graph"),
+            }
+        }
         self.original()
     }
 
