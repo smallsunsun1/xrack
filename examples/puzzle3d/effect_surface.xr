@@ -19,7 +19,7 @@ struct InspectPass {
 }
 
 export component EffectSurfaceDemo inherits Window {
-    title <- "XRack · 后处理表面数据";
+    title <- "XRack · Surface data";
     width <- 520px; height <- 362px; resizable <- false;
     background <- #182437;
     in-out property <bool> inspect-surfaces: true;
@@ -89,26 +89,26 @@ export component EffectSurfaceDemo inherits Window {
 
     show-normals := Button {
         x <- 14px; y <- 286px; width <- 104px; height <- 28px;
-        text <- "法线"; clicked => { root.mode = 0; }
+        text <- "Normal"; clicked => { root.mode = 0; }
     }
     show-roughness := Button {
         x <- 127px; y <- 286px; width <- 104px; height <- 28px;
-        text <- "粗糙度"; clicked => { root.mode = 1; }
+        text <- "Roughness"; clicked => { root.mode = 1; }
     }
     show-position := Button {
         x <- 240px; y <- 286px; width <- 104px; height <- 28px;
-        text <- "世界坐标"; clicked => { root.mode = 2; }
+        text <- "World"; clicked => { root.mode = 2; }
     }
     CheckBox {
         x <- 370px; y <- 286px; width <- 132px; height <- 28px;
-        text <- "表面采样"; checked <-> root.inspect-surfaces;
+        text <- "Surface sample"; checked <-> root.inspect-surfaces;
     }
     CheckBox {
         x <- 14px; y <- 322px; width <- 133px; height <- 28px;
-        text <- "透视相机"; checked <-> root.use-perspective;
+        text <- "Perspective"; checked <-> root.use-perspective;
     }
     CheckBox {
         x <- 150px; y <- 322px; width <- 131px; height <- 28px;
-        text <- "透明面"; checked <-> root.glass;
+        text <- "Transparent face"; checked <-> root.glass;
     }
 }

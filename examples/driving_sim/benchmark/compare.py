@@ -18,8 +18,21 @@ DENSE_CASES = ("dense-48", "dense-96", "dense-192")
 QT_ENGINES = ("qt", "qt-instanced")
 REVIEW_CASES = ("city-review", "cockpit-city-review")
 PARKING_COCKPIT = "cockpit-parking-matched"
-VIEWPORT_CASES = ("orbit", "traffic", "intersection", "parking", "city-review", *DENSE_CASES)
-SCENARIO_CASES = ("intersection", "parking", PARKING_COCKPIT, *REVIEW_CASES, *DENSE_CASES)
+VIEWPORT_CASES = (
+    "orbit",
+    "traffic",
+    "intersection",
+    "parking",
+    "city-review",
+    *DENSE_CASES,
+)
+SCENARIO_CASES = (
+    "intersection",
+    "parking",
+    PARKING_COCKPIT,
+    *REVIEW_CASES,
+    *DENSE_CASES,
+)
 
 
 def run(*args: str | Path) -> None:
@@ -142,25 +155,40 @@ def validate_review_trace(path: Path) -> None:
         review = frame["review"]
         state = review["tracking_state"]
         if "last_seen_tag" in review and state != "occluded":
-            raise ValueError(f"Last-seen marker outside occlusion at tick {review['tick']} in {path}")
-        detections = [
-            row for row in frame["objects"] if row["id"] == "city-neighbor"
-        ]
-        if review["selected"] != "city-neighbor" or len(detections) != int(state != "occluded"):
-            raise ValueError(f"Wrong C-01 identity or visibility at tick {review['tick']} in {path}")
+            raise ValueError(
+                f"Last-seen marker outside occlusion at tick {review['tick']} in {path}"
+            )
+        detections = [row for row in frame["objects"] if row["id"] == "city-neighbor"]
+        if review["selected"] != "city-neighbor" or len(detections) != int(
+            state != "occluded"
+        ):
+            raise ValueError(
+                f"Wrong C-01 identity or visibility at tick {review['tick']} in {path}"
+            )
         if detections and detections[0]["asset"] != "vehicle":
             raise ValueError(f"C-01 changed mesh identity in {path}")
         if state == "occluded":
             if review["report_age_ticks"] != review["tick"] - last_observed_tick:
-                raise ValueError(f"Wrong C-01 observation age at tick {review['tick']} in {path}")
+                raise ValueError(
+                    f"Wrong C-01 observation age at tick {review['tick']} in {path}"
+                )
             retained_ranges.add(review["observed_range"])
-        elif review["report_age_ticks"] != 0 or review["observed_range"] != review["target_range"]:
-            raise ValueError(f"Stale C-01 observation at tick {review['tick']} in {path}")
+        elif (
+            review["report_age_ticks"] != 0
+            or review["observed_range"] != review["target_range"]
+        ):
+            raise ValueError(
+                f"Stale C-01 observation at tick {review['tick']} in {path}"
+            )
         if review["tick"] == last_observed_tick:
             preceding_range = review["target_range"]
         states.add(state)
-    if len(retained_ranges) != 1 or (preceding_range is not None and preceding_range not in retained_ranges):
-        raise ValueError(f"C-01 changed its last observed range during occlusion in {path}")
+    if len(retained_ranges) != 1 or (
+        preceding_range is not None and preceding_range not in retained_ranges
+    ):
+        raise ValueError(
+            f"C-01 changed its last observed range during occlusion in {path}"
+        )
     if states != {"adjacent", "cut-in", "occluded", "reacquired"}:
         raise ValueError(f"Replay missed tracking events in {path}")
 
@@ -175,10 +203,16 @@ def validate_parking_trace(path: Path) -> None:
         statuses.add(review["status"])
         for meter, width in zip(review["meters"], (82, 112, 76), strict=True):
             if not 0 < meter["length"] <= width or meter["color"] not in {
-                "#328a68", "#af773f", "#bd5b49"
+                "#328a68",
+                "#af773f",
+                "#bd5b49",
             }:
                 raise ValueError(f"Invalid parking clearance in {path}")
-    if statuses != {"R · 倒车演示", "行人经过 · 暂停倒车", "P · 模拟泊车完成"}:
+    if statuses != {
+        "R · Reverse demo",
+        "Pedestrian crossing · Pause reverse",
+        "P · Parking complete",
+    }:
         raise ValueError(f"Parking replay missed a phase in {path}")
 
 
@@ -264,7 +298,9 @@ def check_cockpit_snapshots(directories: list[Path]) -> dict[str, int]:
         for directory in directories[1:]:
             candidate = (directory / name).read_bytes()
             changed = 0
-            for index, (before, after) in enumerate(zip(reference, candidate, strict=True)):
+            for index, (before, after) in enumerate(
+                zip(reference, candidate, strict=True)
+            ):
                 if before == after:
                     continue
                 delta = abs(before - after)
@@ -282,8 +318,14 @@ def summarize(
     first = runs[0]
     variation = {}
     if any(sample["rgba"] != first["rgba"] for sample in runs):
-        if not qt_cockpit_dirs or len(qt_cockpit_dirs) != len(runs) or not first.get("qt_version"):
-            raise ValueError(f"Snapshot pixels changed between runs on {first['adapter']}")
+        if (
+            not qt_cockpit_dirs
+            or len(qt_cockpit_dirs) != len(runs)
+            or not first.get("qt_version")
+        ):
+            raise ValueError(
+                f"Snapshot pixels changed between runs on {first['adapter']}"
+            )
         variation["snapshot_variation"] = check_cockpit_snapshots(qt_cockpit_dirs)
     p50, p95, full_p50, full_p95 = map(
         statistics.median, zip(*map(steady_times, runs), strict=True)
@@ -397,22 +439,33 @@ def qt_timing_misses(
         metrics = ("render_p50_ms", "render_p95_ms", "first_render_median_ms")
     misses: list[str] = []
     for case, engines in result.items():
-        references = [(name, report) for name, report in engines.items() if name in QT_ENGINES]
+        references = [
+            (name, report) for name, report in engines.items() if name in QT_ENGINES
+        ]
         if not references:
             continue
         if aot_ahead:
             compared = [engines["aot"], *(report for _, report in references)]
             targets = {
-                (report["adapter"], report["backend"], tuple(report["size"]), report["pixel_ratio"])
+                (
+                    report["adapter"],
+                    report["backend"],
+                    tuple(report["size"]),
+                    report["pixel_ratio"],
+                )
                 for report in compared
             }
             if len(targets) != 1:
-                misses.append(f"{case}: AOT and Qt used different adapters or render targets")
+                misses.append(
+                    f"{case}: AOT and Qt used different adapters or render targets"
+                )
                 continue
         for backend in backends:
             for metric in metrics:
                 actual = engines[backend][metric]
-                reference, reference_name = min((report[metric], name) for name, report in references)
+                reference, reference_name = min(
+                    (report[metric], name) for name, report in references
+                )
                 if actual > reference or (aot_ahead and actual == reference):
                     comparison = ">=" if aot_ahead else ">"
                     misses.append(
@@ -472,7 +525,8 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.require_aot_ahead and not any(
-        (not args.case or name in args.case) and "qt" in engines for name, engines in CASES
+        (not args.case or name in args.case) and "qt" in engines
+        for name, engines in CASES
     ):
         parser.error("--require-aot-ahead requires a case with a matching Qt workload")
     replay_options = []
@@ -537,20 +591,34 @@ def main() -> None:
                 )
                 report = record(sample_dir / engine, engine)
                 width, height = report.get("logical_size", report["size"])
-                if (
-                    report.get("pixel_ratio", 1) != args.pixel_ratio
-                    or report["size"] != [width * args.pixel_ratio, height * args.pixel_ratio]
-                ):
-                    raise ValueError(f"Unexpected device pixel scale in {sample_dir / engine}")
+                if report.get("pixel_ratio", 1) != args.pixel_ratio or report[
+                    "size"
+                ] != [width * args.pixel_ratio, height * args.pixel_ratio]:
+                    raise ValueError(
+                        f"Unexpected device pixel scale in {sample_dir / engine}"
+                    )
                 runs[engine].append(report)
-        if len({tuple(report["size"]) for samples in runs.values() for report in samples}) != 1:
+        if (
+            len(
+                {
+                    tuple(report["size"])
+                    for samples in runs.values()
+                    for report in samples
+                }
+            )
+            != 1
+        ):
             raise ValueError(f"Engines rendered different target sizes in {case}")
         result[case] = {
             engine: summarize(
                 runs[engine],
                 qt_cockpit_dirs=[
-                    directory / str(repeat + 1) / engine for repeat in range(args.repeats)
-                ] if case in ("cockpit-city-review", PARKING_COCKPIT) and engine in QT_ENGINES else None,
+                    directory / str(repeat + 1) / engine
+                    for repeat in range(args.repeats)
+                ]
+                if case in ("cockpit-city-review", PARKING_COCKPIT)
+                and engine in QT_ENGINES
+                else None,
             )
             for engine in engines
         }

@@ -17,24 +17,24 @@ impl Game {
             "south" => (0, 1),
             "west" => (-1, 0),
             "east" => (1, 0),
-            _ => return "无法移动",
+            _ => return "Cannot move",
         };
         let (x, z) = (self.x + dx, self.z + dz);
         if self.finished {
-            return "已到达出口";
+            return "Exit reached";
         }
         if !(-2..=2).contains(&x) || !(-2..=2).contains(&z) || (z < 0 && x != 0) {
-            return "墙挡住了路";
+            return "Wall in the way";
         }
         if z == -2 && !(self.amber && self.blue) {
-            return "门还没有打开";
+            return "Door still closed";
         }
         (self.x, self.z) = (x, z);
         self.finished = z == -2;
         if self.finished {
-            "解谜完成 · 已到达出口"
+            "Puzzle solved · Exit reached"
         } else {
-            "靠近机关后点击或按 E"
+            "Click a nearby switch or press E"
         }
     }
 
@@ -42,19 +42,19 @@ impl Game {
         let x = match id {
             "amber" => -1,
             "blue" => 1,
-            _ => return "点击琥珀色或蓝色机关",
+            _ => return "Click amber or blue",
         };
         if (self.x - x).abs() + self.z.abs() > 1 {
-            return "离机关太远了";
+            return "Move closer";
         }
         if id == "amber" {
             self.amber = true;
-            "琥珀机关已激活"
+            "Amber activated"
         } else if self.amber {
             self.blue = true;
-            "蓝色机关已激活 · 门打开了"
+            "Blue activated · Door opened"
         } else {
-            "先激活琥珀机关"
+            "Activate amber first"
         }
     }
 
@@ -78,7 +78,8 @@ fn run() -> Result<(), String> {
         ..Game::default()
     }));
     ui.set_playing(true);
-    game.borrow().publish(&mut ui, "用方向键、WASD 或按钮移动");
+    game.borrow()
+        .publish(&mut ui, "Use arrows, WASD or buttons to move");
     let moving = game.clone();
     let weak = ui.as_weak();
     ui.on_move_player(move |direction| {

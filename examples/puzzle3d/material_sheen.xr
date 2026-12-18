@@ -26,7 +26,7 @@ struct StudioSky {
 }
 
 export component MaterialSheenDemo inherits Window {
-    title <- "XRack · 织物光泽"; width <- 480px; height <- 338px;
+    title <- "XRack · Sheen"; width <- 480px; height <- 338px;
     background <- #162337; resizable <- false;
 
     in-out property <bool> sheen-enabled: true;
@@ -89,11 +89,11 @@ export component MaterialSheenDemo inherits Window {
 
     fabric-toggle := CheckBox {
         x <- 12px; y <- 237px; width <- 99px; height <- 28px;
-        text <- "织物光泽"; checked <-> root.sheen-enabled;
+        text <- "Sheen"; checked <-> root.sheen-enabled;
     }
     fabric-maps := CheckBox {
         x <- 116px; y <- 237px; width <- 80px; height <- 28px;
-        text <- "贴图"; checked <-> root.use-maps;
+        text <- "Texture"; checked <-> root.use-maps;
     }
     fabric-import := CheckBox {
         x <- 200px; y <- 237px; width <- 84px; height <- 28px;
@@ -101,18 +101,18 @@ export component MaterialSheenDemo inherits Window {
     }
     fabric-light := CheckBox {
         x <- 287px; y <- 237px; width <- 90px; height <- 28px;
-        text <- "直射光"; checked <-> root.use-light;
+        text <- "Direct light"; checked <-> root.use-light;
     }
     fabric-probe := CheckBox {
         x <- 378px; y <- 237px; width <- 90px; height <- 28px;
-        text <- "环境光"; checked <-> root.use-probe;
+        text <- "Ambient"; checked <-> root.use-probe;
     }
-    Label { x <- 12px; y <- 268px; width <- 76px; height <- 28px; text <- "粗糙度"; }
+    Label { x <- 12px; y <- 268px; width <- 76px; height <- 28px; text <- "Roughness"; }
     Slider {
         x <- 91px; y <- 268px; width <- 371px; height <- 28px;
         minimum <- 0; maximum <- 1; step <- 0.01; value <-> root.sheen-roughness;
     }
-    Label { x <- 12px; y <- 300px; width <- 76px; height <- 28px; text <- "板面角度"; }
+    Label { x <- 12px; y <- 300px; width <- 76px; height <- 28px; text <- "Panel angle"; }
     Slider {
         x <- 91px; y <- 300px; width <- 371px; height <- 28px;
         minimum <- 0; maximum <- 80; step <- 1; value <-> root.angle;

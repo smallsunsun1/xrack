@@ -125,6 +125,14 @@ Use `bazel info --announce_rc output_base` to see the loaded configuration. In t
 
 GitHub Actions saves the cache from pushes to `main`. Pull requests and release tags can restore it. The first `main` build after a merge fills the cache. Bazel CI uses the default `opt` mode. Cargo runtime tests and standalone consumers use `--release`.
 
+## Source language and translations
+
+Use English for source comments, diagnostics, command names and the default copy of single-language samples. Keep localized UI text in Fluent resources. Store stable IDs, numbers and flags in the model so changing a label cannot change a command, a slider range or a saved project. Unicode, input method, shaping and translation tests can use original-language fixtures.
+
+The [stage panel](../examples/game-editor/stage/stage.xr) is a small example. Its entry file declares `translations "i18n/catalog.toml";`. The [catalog](../examples/game-editor/stage/i18n/catalog.toml) specifies the fallback and maps each locale to an FTL file. Bind a live title with `title <- @tr("xrack-scene-editor");`. The initializer form `title: @tr(...);` evaluates once. For text with variables, use a complete message such as `@tr("history-frame", number: root.sample.frame, name: root.sample.name)` so the translator controls the word order.
+
+List the catalog and locale files in `xr_ui_library.assets`. Give file-backed interpreter tests those files in their runfiles and pass `preview.take_translation_catalog()` to `Program::from_module_with_file_resources`. A live reload fixture that copies the source tree also needs the locale files at their original relative paths. The [stage parity test](../examples/game-editor/stage/stage_test.rs) changes locale on the same two running components before comparing their command events.
+
 ## Use UI files from Bazel
 
 ```python

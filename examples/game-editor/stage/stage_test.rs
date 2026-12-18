@@ -8,9 +8,17 @@ use xrack_testing::{Size, UiDriver};
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 #[test]
 fn same_stage_controls_in_aot_and_interpreter() -> Result {
-    let prepared =
-        xrack_compiler::prepare_preview(include_str!("stage.xr"), "stage.xr", Default::default())?;
-    let other = xrack_interpreter::Program::from_module(&prepared.module)?.create("StagePanel")?;
+    let path = "examples/game-editor/stage/stage.xr";
+    let mut prepared =
+        xrack_compiler::prepare_preview(include_str!("stage.xr"), path, Default::default())?;
+    let catalog = prepared.take_translation_catalog();
+    let other = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        path,
+        catalog,
+    )?
+    .0
+    .create("StagePanel")?;
     let native = StagePanel::new();
     let left = Rc::new(RefCell::new(vec![]));
     let right = Rc::new(RefCell::new(vec![]));
@@ -28,6 +36,21 @@ fn same_stage_controls_in_aot_and_interpreter() -> Result {
     let size = Size::new(1120., 740.);
     let mut a = UiDriver::headless(native, size);
     let mut b = UiDriver::headless(other.clone(), size);
+    let context = xrack::runtime::LocaleContext::default();
+    for (tag, title) in [
+        ("zh-CN", "XRack · 场景制作"),
+        ("en-US", "XRack · Scene editor"),
+    ] {
+        context.set_locale(tag)?;
+        a.update(|component| {
+            xrack::runtime::Component::set_locale_context(component, context.clone())
+        });
+        b.update(|component| {
+            xrack::runtime::Component::set_locale_context(component, context.clone())
+        });
+        assert_eq!(a.scene().text("title"), Some(title));
+        assert_eq!(b.scene().text("title"), Some(title));
+    }
     for id in [
         "city-mode",
         "loaded-mode",
@@ -108,7 +131,7 @@ fn edit_play_save_restart_and_install() -> Result {
     external.finish.roughness = 90;
     external.save(&root.join("scene.json"))?;
     app.click("save");
-    assert!(app.component().get_status().contains("磁盘"));
+    assert!(app.component().get_status().contains("disk"));
     assert_eq!(Project::load(&root.join("scene.json"))?, external);
     Ok(())
 }

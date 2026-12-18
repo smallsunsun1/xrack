@@ -5,7 +5,7 @@ struct SurfaceActor {
     animation: string, animation-time: float, animation-loop: bool,
 }
 export component ClosestSurfaceDemo inherits Window {
-    title <- "XRack · 最近表面点";
+    title <- "XRack · Closest point";
     width <- 622px; height <- 450px;
     resizable <- false;
     background <- #182535;
@@ -75,23 +75,23 @@ export component ClosestSurfaceDemo inherits Window {
     }
     Label {
         x <- 15px; y <- 310px; width <- 450px; height <- 35px;
-        text <- root.result.valid ? "最近表面  " + root.result.object-id + "   距离 " + (Math.round(root.result.distance * 100) / 100.0) : "半径范围内无表面";
+        text <- root.result.valid ? "Closest surface  " + root.result.object-id + "   Distance " + (Math.round(root.result.distance * 100) / 100.0) : "No surface in range";
     }
     target-toggle := Button {
         x <- 462px; y <- 310px; width <- 146px; height <- 35px;
-        text <- root.target == "" ? "查询所有对象" : "仅查询面板";
+        text <- root.target == "" ? "Query all" : "Panel only";
         clicked => { root.target = root.target == "" ? "panel" : ""; }
     }
-    Label { x <- 15px; y <- 351px; width <- 54px; height <- 34px; text <- "探针"; }
+    Label { x <- 15px; y <- 351px; width <- 54px; height <- 34px; text <- "Probe"; }
     probe-slider := Slider { x <- 60px; y <- 351px; width <- 232px; height <- 34px; minimum <- -3.45; maximum <- 3.45; value <-> root.probe-x; }
-    Label { x <- 311px; y <- 351px; width <- 50px; height <- 34px; text <- "半径"; }
+    Label { x <- 311px; y <- 351px; width <- 50px; height <- 34px; text <- "Radius"; }
     radius-slider := Slider { x <- 358px; y <- 351px; width <- 249px; height <- 34px; minimum <- 0; maximum <- 4.5; value <-> root.reach; }
     include-layer := CheckBox {
-        x <- 15px; y <- 398px; width <- 157px; height <- 34px; text <- "包含右侧模型";
+        x <- 15px; y <- 398px; width <- 157px; height <- 34px; text <- "Include right model";
         checked <- root.layers == 3;
         toggled => { root.layers = root.layers == 3 ? 1 : 3; }
     }
-    mesh-toggle := CheckBox { x <- 181px; y <- 398px; width <- 135px; height <- 34px; text <- "骨骼动画"; checked <-> root.skin; }
-    Label { x <- 321px; y <- 398px; width <- 70px; height <- 34px; text <- "动画时间"; }
+    mesh-toggle := CheckBox { x <- 181px; y <- 398px; width <- 135px; height <- 34px; text <- "Skeletal animation"; checked <-> root.skin; }
+    Label { x <- 321px; y <- 398px; width <- 70px; height <- 34px; text <- "Animation time"; }
     time-slider := Slider { x <- 401px; y <- 398px; width <- 206px; height <- 34px; minimum <- 0; maximum <- 1; value <-> root.time; }
 }

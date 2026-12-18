@@ -180,37 +180,37 @@ component DrivingModeStrip inherits Rectangle {
     signal toggle-appearance();
 
     width: 910px; height: 55px; cache-rendering-hint: true;
-    Text { x: 16px; height: 55px; text: "驾驶模式"; font-size: 13px; color: #526d60; vertical-alignment: center; }
+    Text { x: 16px; height: 55px; text: "Drive mode"; font-size: 13px; color: #526d60; vertical-alignment: center; }
     pilot-mode := CockpitButton {
-        x: 96px; y: 6px; width: 104px; active <- root.mode == 2; label: "领航辅助";
+        x: 96px; y: 6px; width: 104px; active <- root.mode == 2; label: "Pilot assist";
         available <- root.scenario != 2 && !root.takeover;
         action => { root.select-mode.emit(2); }
     }
     lane-mode := CockpitButton {
-        x: 208px; y: 6px; width: 104px; active <- root.mode == 1; label: "车道保持";
+        x: 208px; y: 6px; width: 104px; active <- root.mode == 1; label: "Lane keeping";
         available <- root.scenario != 2 && !root.takeover;
         action => { root.select-mode.emit(1); }
     }
     manual-mode := CockpitButton {
-        x: 320px; y: 6px; width: 104px; active <- root.mode == 0; label: "手动视图";
+        x: 320px; y: 6px; width: 104px; active <- root.mode == 0; label: "Manual view";
         available <- root.scenario != 2;
         action => { root.select-mode.emit(0); }
     }
     road-tab := CockpitButton {
-        x: 443px; y: 6px; width: 94px; active <- root.scenario == 0; label: "道路";
+        x: 443px; y: 6px; width: 94px; active <- root.scenario == 0; label: "Road";
         action => { if root.scenario != 0 { root.select-scenario.emit(0); } }
     }
     city-tab := CockpitButton {
-        x: 543px; y: 6px; width: 94px; active <- root.scenario == 1; label: "城市路口";
+        x: 543px; y: 6px; width: 94px; active <- root.scenario == 1; label: "City junction";
         action => { if root.scenario != 1 { root.select-scenario.emit(1); } }
     }
     parking-tab := CockpitButton {
-        x: 643px; y: 6px; width: 94px; active <- root.scenario == 2; label: "泊车";
+        x: 643px; y: 6px; width: 94px; active <- root.scenario == 2; label: "Parking";
         action => { if root.scenario != 2 { root.select-scenario.emit(2); } }
     }
     display-button := CockpitButton {
         x: 754px; y: 6px; width: 150px; active <- root.dusk;
-        label <- root.dusk ? "恢复日间" : "切至暮色";
+        label <- root.dusk ? "Day" : "Dusk";
         action => { root.toggle-appearance.emit(); }
     }
 }
@@ -226,17 +226,17 @@ component DrivingCameraTabs inherits Rectangle {
     }
     chase-tab := CockpitButton {
         x: 5px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 0;
-        label: "跟车";
+        label: "Follow";
         action => { root.select-view.emit(0); }
     }
     top-tab := CockpitButton {
         x: 88px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 1;
-        label: "俯视";
+        label: "Top";
         action => { root.select-view.emit(1); }
     }
     free-tab := CockpitButton {
         x: 171px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 2;
-        label: "自由";
+        label: "Free";
         action => { root.select-view.emit(2); }
     }
 }
@@ -254,7 +254,7 @@ component ParkingClearance inherits ProgressIndicator {
 }
 
 export component DrivingSimulator inherits Window {
-    title: "Pilot · 驾驶模拟";
+    title: "Pilot · Driving simulator";
     width: 1240px;
     height: 736px;
     resizable: false;
@@ -301,23 +301,23 @@ export component DrivingSimulator inherits Window {
         ? (root.requested-lane < 0 && root.left-lane-occupied ? "waiting" : "requested")
         : root.lane-result == "aborted" || root.takeover ? "aborted"
         : root.changing-lane ? "executing" : root.lane-result;
-    out property <string> mode-name <- root.mode == 2 ? "领航辅助" : root.mode == 1 ? "车道保持" : "手动视图";
+    out property <string> mode-name <- root.mode == 2 ? "Pilot assist" : root.mode == 1 ? "Lane keeping" : "Manual view";
     out property <bool> changing-lane <- Math.abs(root.ego-x - root.target-lane * 3.56) > 0.10;
     out property <int> speed <- root.recorded-mode ? root.recorded-frame.speed
         : root.reported-speed >= 0 ? root.reported-speed
         : root.scenario == 1 ? worlds.city-speed : root.lane-state == "executing" ? 68 : 72;
     out property <[ReplayMarker]> city-events <- [
-        ReplayMarker { tick: worlds.city-stop-tick, label: "停车" },
-        ReplayMarker { tick: worlds.city-green-tick, label: "绿灯" },
-        ReplayMarker { tick: worlds.cut-in-tick, label: "切入" },
-        ReplayMarker { tick: worlds.occlusion-tick, label: "遮挡" },
-        ReplayMarker { tick: worlds.reacquired-tick, label: "再捕获" },
-        ReplayMarker { tick: worlds.city-end-tick, label: "结束" },
+        ReplayMarker { tick: worlds.city-stop-tick, label: "Park" },
+        ReplayMarker { tick: worlds.city-green-tick, label: "Green light" },
+        ReplayMarker { tick: worlds.cut-in-tick, label: "Cut in" },
+        ReplayMarker { tick: worlds.occlusion-tick, label: "Occlusion" },
+        ReplayMarker { tick: worlds.reacquired-tick, label: "Capture again" },
+        ReplayMarker { tick: worlds.city-end-tick, label: "End" },
     ];
     out property <string> city-tracking-state <- worlds.city-tracking-state;
-    out property <string> city-tracking-label <- root.city-tracking-state == "adjacent" ? "右侧跟踪"
-        : root.city-tracking-state == "cut-in" ? "切入本车道"
-        : root.city-tracking-state == "occluded" ? "遮挡 · 保留身份" : "重新捕获";
+    out property <string> city-tracking-label <- root.city-tracking-state == "adjacent" ? "Track right"
+        : root.city-tracking-state == "cut-in" ? "Cut into lane"
+        : root.city-tracking-state == "occluded" ? "Occlusion · Keep identity" : "Recapture";
     out property <int> city-stop-distance <- Math.round(Math.max(0, worlds.city-ego-z + 0.53));
     out property <bool> city-past-stop-line <- worlds.city-ego-z < -0.55;
     out property <bool> city-red-light <- worlds.red-light;
@@ -356,10 +356,10 @@ export component DrivingSimulator inherits Window {
         : root.density > 0 ? worlds.dense
         : root.scenario == 1 ? city-history.scene
         : Scene3D.combine(Scene3D.combine(root.environment, root.cameras), Scene3D.combine(root.traffic, root.guidance));
-    private property <string> assist-label <- root.assist-state == "takeover" ? "请接管 · 车道线丢失"
-        : root.assist-state == "unavailable" ? "辅助暂不可用"
-        : root.assist-state == "active" ? "辅助已介入"
-        : root.assist-state == "available" ? "辅助可用" : "手动驾驶";
+    private property <string> assist-label <- root.assist-state == "takeover" ? "Take over · Lane markings lost"
+        : root.assist-state == "unavailable" ? "Assist unavailable"
+        : root.assist-state == "active" ? "Assist active"
+        : root.assist-state == "available" ? "Assist available" : "Manual drive";
     private property <[DrivingObject]> passing-vehicles: [];
     private property <DrivingObject> passing-vehicle <- Model.at(root.passing-vehicles, 0, root.unit);
     private property <float> lead-z <- -13 + Math.sin(root.ticks * 0.023) * 2.8;
@@ -392,21 +392,21 @@ export component DrivingSimulator inherits Window {
         Point3D.new(worlds.city-last-x, 1.9, worlds.city-last-z)
     );
     private property <string> selected-name <- root.recorded-mode
-        ? (root.selected == "" ? "未选择" : root.selected == "ego" ? "本车" : root.selected)
-        : root.selected == "ego" ? "本车"
-        : root.selected == "lead" ? "前方车辆"
-        : root.selected == "left" ? "左侧车辆"
-        : root.selected == "right" ? "右侧车辆"
-        : root.selected == "passing" ? "超车车辆" : "未选择";
+        ? (root.selected == "" ? "None selected" : root.selected == "ego" ? "Ego vehicle" : root.selected)
+        : root.selected == "ego" ? "Ego vehicle"
+        : root.selected == "lead" ? "Vehicle ahead"
+        : root.selected == "left" ? "Car on left"
+        : root.selected == "right" ? "Car on right"
+        : root.selected == "passing" ? "Passing car" : "None selected";
     private property <bool> has-target-range <- root.selected == "lead" || root.selected == "left"
         || root.selected == "right"
         || (root.selected == "passing" && Model.count(root.passing-vehicles) > 0);
-    private property <string> scene-action <- root.lane-state == "waiting" ? "等待左侧车辆通过"
-        : root.lane-state == "requested" ? "已请求变道"
-        : root.lane-state == "aborted" ? "变道中止 · 车道线丢失"
-        : root.lane-state == "executing" ? "模拟变道中"
-        : root.lane-state == "completed" ? "变道完成"
-        : root.mode == 0 ? "手动视图" : "保持当前车道";
+    private property <string> scene-action <- root.lane-state == "waiting" ? "Waiting for left vehicle"
+        : root.lane-state == "requested" ? "Lane change requested"
+        : root.lane-state == "aborted" ? "Lane change canceled · Lane markings lost"
+        : root.lane-state == "executing" ? "Lane change"
+        : root.lane-state == "completed" ? "Lane changed"
+        : root.mode == 0 ? "Manual view" : "Stay in lane";
 
     worlds := PilotScenarios {
         ticks <- root.ticks;
@@ -720,50 +720,50 @@ export component DrivingSimulator inherits Window {
             Rectangle { x: 19px; y: 18px; width: 11px; height: 4px; border-radius: 2px; background: #a8e0cc; }
         }
         Text { x: 86px; y: 19px; text: "Pilot"; font-size: 30px; font-weight: 750; color: #172c27; }
-        Text { x: 88px; y: 55px; text: "驾驶模拟"; font-size: 12px; font-weight: 590; color: #5a736a; }
+        Text { x: 88px; y: 55px; text: "Driving simulator"; font-size: 12px; font-weight: 590; color: #5a736a; }
         Text {
             x <- root.city-review ? 276px : 489px;
             y: 27px; width: 264px; height: 36px;
-            text <- root.recorded-mode ? "录制回放 · " + root.recorded-time-ms + " ms"
-                : root.scenario == 2 ? "低速泊车" : root.density > 0 ? "密集车流 · " + root.density + " 辆"
-                : root.scenario == 1 ? "滨江大道 · 城市路口" : "滨江大道";
+            text <- root.recorded-mode ? "Record and replay · " + root.recorded-time-ms + " ms"
+                : root.scenario == 2 ? "Low-speed parking" : root.density > 0 ? "Heavy traffic · " + root.density + " cars"
+                : root.scenario == 1 ? "Riverside Ave · City junction" : "Riverside Ave";
             font-size: 15px; font-weight: 650; color: #415d53;
             horizontal-alignment: center; vertical-alignment: center;
         }
         if root.city-review: city-playback-rate := CockpitButton {
             x: 548px; y: 24px; width: 96px;
-            label <- "速率 " + root.city-speed-label;
+            label <- "Rate " + root.city-speed-label;
             active <- root.city-speed-choice != 0;
             action => { root.city-speed-choice = (root.city-speed-choice + 1) % 3; }
         }
         step-button := CockpitButton {
             x <- root.city-review ? 651px : 754px;
-            y: 24px; width: 92px; label: "单步";
+            y: 24px; width: 92px; label: "Step";
             available <- !root.running && !root.replay-ended;
             action => { root.step-replay(); }
         }
         if root.city-review: city-previous-event := CockpitButton {
-            x: 750px; y: 24px; width: 96px; label: "上一事件";
+            x: 750px; y: 24px; width: 96px; label: "Previous event";
             available <- root.ticks > 0;
             action => { root.previous-city-event(); }
         }
         if root.city-review: city-event-button := CockpitButton {
-            x: 853px; y: 24px; width: 91px; label: "下一事件";
+            x: 853px; y: 24px; width: 91px; label: "Next event";
             action => { root.next-city-event(); }
         }
         if root.scenario == 1: density-button := CockpitButton {
             x: 950px; y: 24px; width: 90px; active <- root.density > 0;
-            label <- root.density == 0 ? "密集车流" : root.density == 192 ? "城市路口" : root.density + " 辆";
+            label <- root.density == 0 ? "Heavy traffic" : root.density == 192 ? "City junction" : root.density + " cars";
             action => { root.set-density(root.density == 0 ? 48 : root.density == 48 ? 96 : root.density == 96 ? 192 : 0); }
         }
         if root.scenario == 0: markings-button := CockpitButton {
             x: 857px; y: 24px; width: 178px;
-            label <- root.markings-visible ? "模拟车道线丢失" : "恢复模拟车道线";
+            label <- root.markings-visible ? "Lose markings" : "Restore markings";
             action => { root.set-markings(!root.markings-visible); }
         }
         if root.scenario == 2: park-view-button := CockpitButton {
             x: 857px; y: 24px; width: 178px;
-            label <- root.dual-parking ? "仅后视" : "恢复双视口";
+            label <- root.dual-parking ? "Rear only" : "Dual view";
             action => { root.dual-parking = !root.dual-parking; }
         }
         Rectangle {
@@ -775,7 +775,7 @@ export component DrivingSimulator inherits Window {
             }
             Text {
                 x: 28px; width: 119px; height: 34px; vertical-alignment: center;
-                text <- root.running ? "模拟运行中" : "模拟已暂停";
+                text <- root.running ? "Simulating" : "Simulation paused";
                 color: #456c5c; font-size: 13px; font-weight: 620;
             }
         }
@@ -833,35 +833,35 @@ export component DrivingSimulator inherits Window {
             Rectangle {
                 x: 20px; y: 20px; width: 132px; height: 38px;
                 border-radius: 12px; background: #edf6f1ed;
-                Text { x: 13px; height: 38px; vertical-alignment: center; text: "后视模拟画面"; color: #193d33; font-size: 14px; }
+                Text { x: 13px; height: 38px; vertical-alignment: center; text: "Rear view"; color: #193d33; font-size: 14px; }
             }
             if root.dual-parking: Rectangle {
                 x: 607px; y: 20px; width: 124px; height: 38px;
                 border-radius: 12px; background: #edf6f1ed;
-                Text { x: 13px; height: 38px; vertical-alignment: center; text: "俯视模拟画面"; color: #193d33; font-size: 14px; }
+                Text { x: 13px; height: 38px; vertical-alignment: center; text: "Top view"; color: #193d33; font-size: 14px; }
             }
             Rectangle {
                 x: 20px; y: 418px; width: 322px; height: 108px;
                 border-radius: 14px; background: #eaf3eff7;
                 parking-status := Text {
                     x: 16px; y: 12px;
-                    text <- worlds.parking-obstacle ? "行人经过 · 暂停倒车"
-                        : root.gear == "R" ? "R · 倒车演示" : "P · 模拟泊车完成";
+                    text <- worlds.parking-obstacle ? "Pedestrian crossing · Pause reverse"
+                        : root.gear == "R" ? "R · Reverse demo" : "P · Parking complete";
                     color <- worlds.parking-obstacle ? #9b372b : #183b32;
                     font-size: 15px; font-weight: 670;
                 }
                 Rectangle { x: 16px; y: 41px; width: 290px; height: 1px; background: #d1e3d8; }
                 parking-left-distance := Text {
                     x: 16px; y: 51px; width: 82px; height: 21px; color: #31594e; font-size: 12px;
-                    text <- "左侧 " + Math.round(worlds.parking-left-gap * 10) / 10.0 + " m";
+                    text <- "Left " + Math.round(worlds.parking-left-gap * 10) / 10.0 + " m";
                 }
                 parking-distance := Text {
                     x: 105px; y: 51px; width: 112px; height: 21px; color: #31594e; font-size: 12px;
-                    text <- "后方距离 " + Math.round(worlds.parking-gap * 10) / 10.0 + " m";
+                    text <- "Rear distance " + Math.round(worlds.parking-gap * 10) / 10.0 + " m";
                 }
                 parking-right-distance := Text {
                     x: 230px; y: 51px; width: 76px; height: 21px; color: #31594e; font-size: 12px;
-                    text <- "右侧 " + Math.round(worlds.parking-right-gap * 10) / 10.0 + " m";
+                    text <- "Right " + Math.round(worlds.parking-right-gap * 10) / 10.0 + " m";
                 }
                 parking-left-meter := ParkingClearance {
                     x: 16px; y: 78px; width: 82px;
@@ -927,7 +927,7 @@ export component DrivingSimulator inherits Window {
                     x: 16px; y: 20px; width: 258px; height: 244px; border-radius: 20px;
                     background: #ecf6eff0; border-width: 1px; border-color: #c8dbd1;
                 }
-                Text { x: 28px; y: 31px; text <- root.density > 0 ? "车辆数" : "当前车速"; font-size: 14px; font-weight: 660; color: #426459; }
+                Text { x: 28px; y: 31px; text <- root.density > 0 ? "Vehicle count" : "Speed"; font-size: 14px; font-weight: 660; color: #426459; }
                 HorizontalLayout {
                     x: 24px; y: 49px; width: 246px; height: 102px;
                     alignment: start; spacing: 12px;
@@ -937,7 +937,7 @@ export component DrivingSimulator inherits Window {
                         font-size: 86px; font-weight: 720; color: #142e26;
                     }
                     Text {
-                        text <- root.density > 0 ? "辆" : "km/h"; wrap: no-wrap;
+                        text <- root.density > 0 ? "cars" : "km/h"; wrap: no-wrap;
                         font-size: 15px; font-weight: 600; color: #426459;
                     }
                 }
@@ -950,7 +950,7 @@ export component DrivingSimulator inherits Window {
                     }
                 }
                 if root.density == 0: Text {
-                    x: 84px; y: 155px; height: 42px; text: "限速";
+                    x: 84px; y: 155px; height: 42px; text: "Speed limit";
                     font-size: 13px; color: #426459; vertical-alignment: center;
                 }
                 Rectangle {
@@ -959,8 +959,8 @@ export component DrivingSimulator inherits Window {
                     border-width: 1px; border-color <- root.takeover ? #d7a18f : #bad4c6;
                     assist-status := Text {
                         width: 164px; height: 31px;
-                        text <- root.density > 0 ? "密集渲染回放"
-                        : root.scenario == 1 ? (worlds.red-light ? "红灯 · 路口演示" : "绿灯 · 路口演示") : root.assist-label;
+                        text <- root.density > 0 ? "Dense scene replay"
+                        : root.scenario == 1 ? (worlds.red-light ? "Red light · Junction demo" : "Green light · Junction demo") : root.assist-label;
                         font-size: 12px; font-weight: 650; color <- root.takeover ? #8c3729 : #2d5b4a;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
@@ -1011,7 +1011,7 @@ export component DrivingSimulator inherits Window {
                 width: 140px; height: 24px; border-radius: 8px;
                 background: #f1ede5; border-width: 1px; border-color: #ad977c;
                 city-last-seen-caption := Text {
-                    width: 140px; height: 24px; text: "C-01 · 上次位置";
+                    width: 140px; height: 24px; text: "C-01 · Last position";
                     color: #654d34; font-size: 12px; font-weight: 650;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
@@ -1024,15 +1024,15 @@ export component DrivingSimulator inherits Window {
                     width: 253px; height: 338px; border-radius: 22px;
                     background: #f4faf6f7; border-width: 1px; border-color: #c6dbcf;
                     cache-rendering-hint: true;
-                    Text { x: 19px; y: 19px; text: "下一动作"; font-size: 12px; color: #556f64; }
-                    Text { x: 18px; y: 43px; text: "直行通过·滨江路口"; font-size: 19px; font-weight: 720; color: #213b31; }
+                    Text { x: 19px; y: 19px; text: "Next action"; font-size: 12px; color: #556f64; }
+                    Text { x: 18px; y: 43px; text: "Go straight·Riverside junction"; font-size: 19px; font-weight: 720; color: #213b31; }
                     Rectangle { x: 18px; y: 107px; width: 216px; height: 1px; background: #d1e3d8; }
-                    Text { x: 19px; y: 120px; text: "推荐车道"; font-size: 13px; color: #526f62; }
+                    Text { x: 19px; y: 120px; text: "Suggested lane"; font-size: 13px; color: #526f62; }
                     Rectangle {
                         x: 20px; y: 147px; width: 66px; height: 42px; border-radius: 10px; background: #e2ebe6;
                         left-lane-glyph := LaneDirectionGlyph {
                             outline: "M16 21 V14 Q16 8 10 8 H4 M9 3 L4 8 L9 13";
-                            description: "左转";
+                            description: "Turn left";
                         }
                     }
                     Rectangle {
@@ -1040,25 +1040,25 @@ export component DrivingSimulator inherits Window {
                         straight-lane-glyph := LaneDirectionGlyph {
                             outline: "M12 21 V4 M6 10 L12 4 L18 10";
                             tint: #216854;
-                            description: "推荐车道，直行";
+                            description: "Suggested lane, Straight";
                         }
                     }
                     Rectangle {
                         x: 168px; y: 147px; width: 66px; height: 42px; border-radius: 10px; background: #e2ebe6;
                         right-lane-glyph := LaneDirectionGlyph {
                             outline: "M8 21 V14 Q8 8 14 8 H20 M15 3 L20 8 L15 13";
-                            description: "右转";
+                            description: "Turn right";
                         }
                     }
                     Rectangle { x: 18px; y: 242px; width: 216px; height: 1px; background: #d1e3d8; }
                 }
                 Text {
-                    x: 19px; y: 75px; text <- root.city-past-stop-line ? "已过停止线"
-                        : "距停止线 " + root.city-stop-distance + " m";
+                    x: 19px; y: 75px; text <- root.city-past-stop-line ? "Past stop line"
+                        : "To stop line " + root.city-stop-distance + " m";
                     font-size: 13px; color: #526f62;
                 }
                 city-signal := Text {
-                    x: 19px; y: 211px; text <- worlds.red-light ? "红灯 · 等待" : "绿灯 · 通过路口";
+                    x: 19px; y: 211px; text <- worlds.red-light ? "Red light · Wait" : "Green light · Cross junction";
                     font-size: 16px; font-weight: 680; color <- worlds.red-light ? #9e4032 : #236c52;
                 }
                 city-target-status := Text {
@@ -1067,7 +1067,7 @@ export component DrivingSimulator inherits Window {
                 }
                 city-target-distance := Text {
                     x: 19px; y: 279px; font-size: 12px; color: #526f62;
-                    text <- worlds.city-target-visible ? "前方 " + root.city-target-range + " m" : "距离暂不可用";
+                    text <- worlds.city-target-visible ? "Ahead " + root.city-target-range + " m" : "Distance unavailable";
                 }
                 if root.city-report-age-ticks > 0: city-observation-history := Rectangle {
                     x: 18px; y: 299px; width: 116px; height: 34px; border-radius: 7px;
@@ -1075,16 +1075,16 @@ export component DrivingSimulator inherits Window {
                     city-last-observed-range := Text {
                         x: 7px; y: 2px; width: 102px; height: 15px;
                         vertical-alignment: center; font-size: 11px; font-weight: 650; color: #684a31;
-                        text <- "上次前方 " + root.city-observed-range + " m";
+                        text <- "Last seen ahead " + root.city-observed-range + " m";
                     }
                     city-observation-age := Text {
                         x: 7px; y: 17px; width: 102px; height: 15px;
                         vertical-alignment: center; font-size: 11px; color: #684a31;
-                        text <- root.city-timecode(root.city-report-age-ticks) + " 前";
+                        text <- root.city-timecode(root.city-report-age-ticks) + " ago";
                     }
                 }
                 city-focus-target := CockpitButton {
-                    x: 147px; y: 274px; width: 90px; height: 44px; label: "选中目标";
+                    x: 147px; y: 274px; width: 90px; height: 44px; label: "Selected target";
                     active <- root.city-target-selected;
                     action => { root.selected = "city-neighbor"; }
                 }
@@ -1095,12 +1095,12 @@ export component DrivingSimulator inherits Window {
                 background: #f4faf6f7; border-width: 1px; border-color: #c6dbcf;
                 city-replay-chapter := Text {
                     x: 12px; y: 8px; width: 215px;
-                    text <- "事件回放 · " + (root.city-event-index < 0 ? "接近路口" : root.city-event-marker.label);
+                    text <- "Event replay · " + (root.city-event-index < 0 ? "Approaching junction" : root.city-event-marker.label);
                     color: #31594e; font-size: 13px; font-weight: 650;
                 }
                 Text {
                     x: 220px; y: 8px; width: 198px; height: 18px;
-                    text: "Ctrl+J/K/L · 上一/播放/下一";
+                    text: "Ctrl+J/K/L · Previous/Play/Next";
                     horizontal-alignment: center; color: #526f62; font-size: 11px;
                 }
                 city-replay-frame := Text {
@@ -1121,7 +1121,7 @@ export component DrivingSimulator inherits Window {
                     width <- root.city-timeline-width;
                     layout-direction: left-to-right;
                     minimum: 0; maximum <- root.replay-end; step: 1;
-                    accessible-name: "城市路口回放进度";
+                    accessible-name: "Junction replay progress";
                     value <- root.ticks;
                     changed(value) => { root.seek-city(Math.round(value)); }
                 }
@@ -1145,13 +1145,13 @@ export component DrivingSimulator inherits Window {
                     text <- root.selected-name; font-size: 21px; font-weight: 720; color: #203d32;
                 }
                 Text {
-                    x: 18px; y: 48px; text <- "录制目标 " + root.tracked-vehicle-count + " 辆";
+                    x: 18px; y: 48px; text <- "Record target " + root.tracked-vehicle-count + " cars";
                     font-size: 13px; color: #526f62;
                 }
                 recording-timeline := Slider {
                     x: 18px; y: 88px; width: 217px;
                     minimum: 0; maximum <- root.replay-end; step: 1;
-                    accessible-name: "录制回放进度";
+                    accessible-name: "Replay progress";
                     value <- root.ticks;
                     changed(value) => { root.seek-recording(Math.round(value)); }
                 }
@@ -1168,42 +1168,42 @@ export component DrivingSimulator inherits Window {
                         horizontal-alignment: center; vertical-alignment: center; font-size: 27px; font-weight: 670; color <- root.takeover ? #9a382b : #216854;
                     }
                 }
-                Text { x: 70px; y: 16px; text: "前方路口"; font-size: 12px; color: #556f64; }
+                Text { x: 70px; y: 16px; text: "Junction ahead"; font-size: 12px; color: #556f64; }
                 Text {
                     x: 69px; y: 34px; text <- "" + root.remaining + " m";
                     font-size: 23px; font-weight: 725; color: #213b31;
                 }
-                Text { x: 18px; y: 78px; text <- root.remaining == 0 ? "到达模拟路口" : "临江路"; font-size: 20px; font-weight: 710; color: #213b31; }
+                Text { x: 18px; y: 78px; text <- root.remaining == 0 ? "Junction reached" : "Riverside Rd"; font-size: 20px; font-weight: 710; color: #213b31; }
                 lane-status := Text {
                     x: 19px; y: 105px; text <- root.scene-action; font-size: 13px;
                     color <- root.takeover || root.lane-state == "aborted" ? #9a382b : root.lane-requested ? #875019 : #526f62;
                 }
                 Rectangle { x: 17px; y: 135px; width: 219px; height: 1px; background: #d1e3d8; }
-                Text { x: 18px; y: 154px; text: "车辆跟踪"; font-size: 13px; font-weight: 640; color: #456a5b; }
+                Text { x: 18px; y: 154px; text: "Vehicle tracking"; font-size: 13px; font-weight: 640; color: #456a5b; }
                 Text {
                     x: 151px; y: 155px; width: 85px;
-                    text <- "监测到 " + root.tracked-vehicle-count + " 辆";
+                    text <- "Detected " + root.tracked-vehicle-count + " cars";
                     font-size: 11px; color: #4e7765; horizontal-alignment: right;
                 }
                 Text { x: 18px; y: 180px; text <- root.selected-name; font-size: 21px; font-weight: 720; color: #203d32; }
                 Text {
                     x: 19px; y: 210px; font-size: 13px; color: #566f63;
-                    text <- root.selected == "passing" ? "左侧车道 · 超车中"
-                        : root.selected == "left" ? "左侧车道"
-                        : root.selected == "right" ? "右侧车道"
-                        : root.selected == "lead" ? "同向跟踪目标"
-                        : root.selected == "ego" ? "模拟车辆" : "点选场景中的车辆";
+                    text <- root.selected == "passing" ? "Left lane · Passing"
+                        : root.selected == "left" ? "Left lane"
+                        : root.selected == "right" ? "Right lane"
+                        : root.selected == "lead" ? "Track target"
+                        : root.selected == "ego" ? "Simulated car" : "Select a vehicle";
                 }
                 if root.has-target-range: target-range := Text {
                     x: 19px; y: 234px; font-size: 12px; font-weight: 610; color: #346d59;
-                    text <- (root.target-z <= 4.0 ? "前方 " : "后方 ")
+                    text <- (root.target-z <= 4.0 ? "Ahead " : "Behind ")
                         + Math.round(Math.abs(root.target-z - 4.0)) + " m";
                 }
                 lane-button := CockpitButton {
                     x: 17px; y: 263px; width: 219px; height: 42px;
                     active <- root.takeover || root.lane-requested;
-                    label <- root.takeover ? "确认接管" : root.lane-requested ? "取消变道请求"
-                        : root.changing-lane ? "变道中" : root.target-lane == 0 ? "模拟向左变道" : "模拟返回中间车道";
+                    label <- root.takeover ? "Take control" : root.lane-requested ? "Cancel lane change"
+                        : root.changing-lane ? "Changing lanes" : root.target-lane == 0 ? "Change left" : "Return to middle lane";
                     available <- root.takeover || (root.mode == 2 && root.markings-visible && !root.changing-lane && root.remaining > 0);
                     action => { root.request-lane-change(); }
                 }
@@ -1216,13 +1216,13 @@ export component DrivingSimulator inherits Window {
                 }
                 Rectangle { x: 30px; y: 513px; width: 15px; height: 3px; border-radius: 2px; background: #21866b; }
                 Text {
-                    x: 51px; y: 504px; text <- root.scenario == 1 ? "推荐车道" : "规划轨迹";
+                    x: 51px; y: 504px; text <- root.scenario == 1 ? "Suggested lane" : "Planned path";
                     font-size: 13px; font-weight: 590; color: #395c4d;
                 }
             }
             if root.view-mode == 2: camera-reset := CockpitButton {
                 x: 1035px; y: 486px; width: 108px; height: 42px;
-                label: "复位视角";
+                label: "Reset view";
                 action => { root.reset-camera(); }
             }
             if root.density == 0 && (root.view-mode == 2 || root.scenario == 0): Rectangle {
@@ -1231,7 +1231,7 @@ export component DrivingSimulator inherits Window {
                 background: #edf6f1ed;
                 Text {
                     width: 172px; height: 32px; font-size: 13px; color: #385e4d;
-                    text <- root.view-mode == 2 ? "拖动旋转 · 滚轮缩放" : "点选车辆查看目标";
+                    text <- root.view-mode == 2 ? "Drag to rotate · Scroll to zoom" : "Click a vehicle to inspect";
                     horizontal-alignment: center; vertical-alignment: center;
                 }
             }
@@ -1257,14 +1257,14 @@ export component DrivingSimulator inherits Window {
             toggle-appearance => { root.dusk = !root.dusk; }
         }
         reset-button := CockpitButton {
-            x: 916px; y: 6px; width: 94px; label: "重置";
+            x: 916px; y: 6px; width: 94px; label: "Reset";
             action => { root.reset(); }
         }
         play-button := CockpitButton {
             x: 1018px; y: 6px; width: 151px; featured: true;
-            label <- root.running ? "暂停演示" : root.scenario == 2
-                ? (root.gear == "P" ? "重新倒车" : "开始倒车")
-                : root.replay-ended ? "重新演示" : "开始演示";
+            label <- root.running ? "Pause demo" : root.scenario == 2
+                ? (root.gear == "P" ? "Reverse again" : "Reverse")
+                : root.replay-ended ? "Restart demo" : "Start demo";
             action => { root.toggle-replay(); }
         }
     }

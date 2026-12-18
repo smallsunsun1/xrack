@@ -25,7 +25,7 @@ struct SignalProbe {
 struct SignalEffect { shader: string, strength: float, buffers: [FeedInput] }
 
 export component ProbeCaptureFeedDemo inherits Window {
-    title <- "XRack · 探针反射命名画面";
+    title <- "XRack · Named reflection";
     width <- 532px; height <- 366px; resizable <- false;
     background <- #172437;
 
@@ -162,29 +162,29 @@ export component ProbeCaptureFeedDemo inherits Window {
 
     change-source := Button {
         x <- 14px; y <- 283px; width <- 112px; height <- 38px;
-        text <- "切换画面"; clicked => { root.source-layer = root.source-layer == 2 ? 4 : 2; }
+        text <- "Switch view"; clicked => { root.source-layer = root.source-layer == 2 ? 4 : 2; }
     }
     refresh-policy := Button {
         x <- 133px; y <- 283px; width <- 115px; height <- 38px;
-        text <- root.refresh == "first-frame" ? "固定首帧" : "按变化刷新";
+        text <- root.refresh == "first-frame" ? "Hold first frame" : "Refresh on change";
         clicked => { root.refresh = root.refresh == "first-frame" ? "on-change" : "first-frame"; }
     }
     refresh-cube := Button {
         x <- 257px; y <- 283px; width <- 109px; height <- 38px;
-        text <- "刷新探针"; clicked => { root.revision += 1; }
+        text <- "Refresh probe"; clicked => { root.revision += 1; }
     }
     CheckBox {
         x <- 385px; y <- 283px; width <- 132px; height <- 38px;
-        text <- "显示源小窗"; checked <-> root.inset;
+        text <- "Source inset"; checked <-> root.inset;
     }
     slicing-policy := Button {
         x <- 14px; y <- 324px; width <- 112px; height <- 38px;
-        text <- root.slicing == "individual-faces" ? "整组捕获" : "逐面捕获";
+        text <- root.slicing == "individual-faces" ? "Capture group" : "Per-face capture";
         clicked => { root.slicing = root.slicing == "individual-faces" ? "none" : "individual-faces"; }
     }
     merge-feed := Button {
         x <- 133px; y <- 324px; width <- 115px; height <- 38px;
-        text <- root.combine-feed ? "拆分附件" : "合并附件";
+        text <- root.combine-feed ? "Split attachments" : "Merge attachments";
         clicked => {
             root.inset = true;
             root.inset-depth = true;
@@ -193,7 +193,7 @@ export component ProbeCaptureFeedDemo inherits Window {
     }
     item-mode := Button {
         x <- 257px; y <- 324px; width <- 109px; height <- 38px;
-        text <- root.item-source ? "命名捕获" : "控件贴图";
+        text <- root.item-source ? "Named capture" : "UI texture";
         clicked => {
             root.item-source = !root.item-source;
             root.inset = true;
@@ -201,12 +201,12 @@ export component ProbeCaptureFeedDemo inherits Window {
     }
     mip-mode := Button {
         x <- 385px; y <- 324px; width <- 132px; height <- 38px; visible <- root.item-source;
-        text <- root.item-mipmaps ? "关闭 Mip" : "开启 Mip";
+        text <- root.item-mipmaps ? "Close Mip" : "On Mip";
         clicked => { root.item-mipmaps = !root.item-mipmaps; }
     }
     probe-budget := Button {
         x <- 385px; y <- 324px; width <- 132px; height <- 38px; visible <- !root.item-source;
-        text <- root.two-probes ? "解除帧预算" : "限制帧预算";
+        text <- root.two-probes ? "Unlimited budget" : "Limit budget";
         clicked => {
             root.two-probes = !root.two-probes;
             root.face-budget = root.two-probes ? 1 : 0;

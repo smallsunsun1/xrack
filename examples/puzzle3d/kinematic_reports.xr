@@ -5,7 +5,7 @@ struct ReportsActor {
 }
 
 export component KinematicReportsDemo inherits Window {
-    title <- "XRack · 运动学接触报告";
+    title <- "XRack · Kinematic contacts";
     width <- 736px; height <- 462px; resizable <- false; background <- #172735;
 
     property <vector3d> zero <- Vector3D.new(0, 0, 0);
@@ -79,25 +79,25 @@ export component KinematicReportsDemo inherits Window {
     }
     report-status := Text {
         x <- 18px; y <- 14px; color <- #edf1f7;
-        text <- "接触点 · 固定 " + root.fixed-count + "   ·   运动学 " + root.pair-count;
+        text <- "Contact point · Pin " + root.fixed-count + "   ·   Kinematic " + root.pair-count;
     }
     report-detail := Text {
         x <- 18px; y <- 42px; color <- #c3d6e1;
-        text <- "法向冲量 · 蓝 " + root.blue-contact.normal-impulse
-            + "   ·   青 " + root.teal-contact.normal-impulse;
+        text <- "Normal impulse · Blue " + root.blue-contact.normal-impulse
+            + "   ·   Cyan " + root.teal-contact.normal-impulse;
     }
     HorizontalLayout {
         x <- 16px; y <- 397px; width <- 704px; height <- 44px; spacing <- 9px;
-        forward := Button { text <- "移向薄壁"; clicked => { root.place(true); } }
-        back := Button { text <- "退回"; clicked => { root.place(false); } }
+        forward := Button { text <- "Approach wall"; clicked => { root.place(true); } }
+        back := Button { text <- "Back"; clicked => { root.place(false); } }
         fixed-mode := Button {
-            text <- root.report-fixed ? "固定报告开" : "固定报告关";
+            text <- root.report-fixed ? "Fixed reports on" : "Fixed reports off";
             clicked => { root.configure(!root.report-fixed, root.report-pair); root.advance(); }
         }
         pair-mode := Button {
-            text <- root.report-pair ? "运动学报告开" : "运动学报告关";
+            text <- root.report-pair ? "Kinematic reports on" : "Kinematic reports off";
             clicked => { root.configure(root.report-fixed, !root.report-pair); root.advance(); }
         }
-        reset := Button { text <- "重置"; clicked => { root.reset(); } }
+        reset := Button { text <- "Reset"; clicked => { root.reset(); } }
     }
 }

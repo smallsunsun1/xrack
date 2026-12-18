@@ -10,7 +10,7 @@ impl Editor {
             .objects
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| invalid("固定对象已被删除"))?;
+            .ok_or_else(|| invalid("Pinned object deleted"))?;
         let visual = play::visual(map, id);
         let key = visual
             .as_ref()
@@ -19,7 +19,7 @@ impl Editor {
         let base = self
             .assets
             .get(key)
-            .ok_or_else(|| invalid("只能分离带模型的对象"))?;
+            .ok_or_else(|| invalid("Only objects with models can be detached"))?;
         let model = self.edited_models.model(map, id, key, base, &self.assets);
         let a = play::appearance(map, id);
         let mut data = BenchData {
@@ -73,13 +73,15 @@ impl Editor {
         value: i64,
     ) -> io::Result<&'static str> {
         if self.peer.is_some() || self.session.is_some() || ui.get_player() {
-            return Err(invalid("请在本地编辑模式中分离资产"));
+            return Err(invalid("Detach assets in local edit mode"));
         }
         if verb == "wb-pin" {
             if !matches!(self.bench.mode, 4..=7) || self.selected != self.bench.actor {
-                return Err(invalid("请选择对象资产"));
+                return Err(invalid("Select an object asset"));
             }
-            let id = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
+            let id = self
+                .selected
+                .ok_or_else(|| invalid("Select an object first"))?;
             let data = self.pinned_data(id, &ui.get_work_data().clip, 0)?;
             if !ui.get_pin_a() {
                 ui.set_view_a(data);
@@ -88,17 +90,17 @@ impl Editor {
                 ui.set_view_b(data);
                 ui.set_pin_b(true);
             } else {
-                return Err(invalid("已有两个独立编辑器，请先关闭其中一个"));
+                return Err(invalid("Two editors already open. Close one first"));
             }
-            return Ok("已分离对象资产，主视图可继续选择其他对象");
+            return Ok("Asset detached. Select other objects in the main view");
         }
         let old = match slot {
             0 if ui.get_pin_a() => ui.get_view_a(),
             1 if ui.get_pin_b() => ui.get_view_b(),
-            _ => return Err(invalid("资产窗口已关闭")),
+            _ => return Err(invalid("Asset window closed")),
         };
         if old.scene != self.levels.index as i64 {
-            return Err(invalid("场景已切换"));
+            return Err(invalid("Scene switched"));
         }
         let id = old.object as u32;
         let next = self.pinned_data(
@@ -111,7 +113,7 @@ impl Editor {
             },
         )?;
         if old.asset_name != next.asset_name {
-            return Err(invalid("模型已变化，请重新分离"));
+            return Err(invalid("Model changed, Detach again"));
         }
         match verb {
             "wb-pin-step" => {
@@ -166,11 +168,11 @@ impl Editor {
                     ui.set_pin_b(false)
                 }
             }
-            _ => return Err(invalid("无效资产编辑命令")),
+            _ => return Err(invalid("Invalid asset command")),
         }
         if self.bench.mode != 0 && self.bench.actor == Some(id) {
             self.publish_work(ui)?;
         }
-        Ok("已更新固定资产")
+        Ok("Pinned assets updated")
     }
 }

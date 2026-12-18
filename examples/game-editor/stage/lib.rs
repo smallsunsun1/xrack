@@ -27,10 +27,10 @@ const SCRIPT: u32 = u32::MAX;
 const AUDIO: u32 = u32::MAX - 1;
 const SHADER: u32 = u32::MAX - 2;
 const LANES: [(Channel, &str, f64); 4] = [
-    (Channel::CameraYaw, "镜头旋转", 5.),
-    (Channel::ActorX, "角色位置", 0.1),
-    (Channel::Light, "灯光强度", 0.2),
-    (Channel::Volume, "音量", 0.05),
+    (Channel::CameraYaw, "Camera rotation", 5.),
+    (Channel::ActorX, "Actor position", 0.1),
+    (Channel::Light, "Light intensity", 0.2),
+    (Channel::Volume, "Volume", 0.05),
 ];
 struct Palette;
 impl Tool for Palette {
@@ -140,7 +140,7 @@ impl Host {
         };
         let snapshot = Snapshot::open(&path).map_err(err)?;
         if snapshot.revision().is_none() {
-            return Err("请先生成或安装资源包".into());
+            return Err("Build or install an asset package".into());
         }
         let source = CompiledWorld::new(snapshot);
         let mut stage = source.regions(Registry::default(), 32 << 20, 2);
@@ -168,14 +168,14 @@ impl Host {
         self.unload(ui);
         self.world = Some(runtime);
         ui.set_loading(true);
-        ui.set_status("正在异步读取分区".into());
+        ui.set_status("Loading cells asynchronously".into());
         Ok(())
     }
     fn poll(&mut self, ui: &mut StagePanel) -> Result<()> {
         if !ui.get_loading() {
             return Ok(());
         }
-        let rt = self.world.as_mut().ok_or("分区未打开")?;
+        let rt = self.world.as_mut().ok_or("Cell not open")?;
         let sample = rt.step().map_err(err)?;
         if let Some((_, error)) = rt.stage.report().and_then(|r| r.failures.first()) {
             return Err(error.clone());
@@ -186,7 +186,7 @@ impl Host {
             ui.set_district(true);
             ui.set_loading(false);
             ui.set_status(format!(
-                "已读取分区 (0, 0)  ·  {} 个实体  ·  {} 个 GPU 批次",
+                "Cells loaded (0, 0)  ·  {} entities  ·  {} items GPU Batch",
                 sample.render.visible, sample.render.batches
             ));
             self.seek(ui)?;
@@ -218,7 +218,7 @@ impl Host {
         }
         let parcels = p.district.generate([0, 0], 1).map_err(err)?;
         ui.set_counts(format!(
-            "GPU    /    {} 个材质节点    ·    {} 个力场算子    ·    {} 个街区对象",
+            "GPU    /    {} material nodes    ·    {} force operators    ·    {} block objects",
             s.active_nodes,
             p.fx.len(),
             parcels.len()
@@ -289,7 +289,7 @@ impl Host {
             Err(e) => return Err(err(e)),
         };
         if disk != self.saved {
-            return Err("磁盘版本已改变，请重新载入工程".into());
+            return Err("File changed on disk. Reload project".into());
         }
         self.session.project().save(&file).map_err(err)?;
         self.saved = Some(self.session.project().clone());
@@ -297,7 +297,7 @@ impl Host {
     }
     fn handle(&mut self, ui: &mut StagePanel, code: &str, v: f64) -> Result<()> {
         if !v.is_finite() {
-            return Err("参数无效".into());
+            return Err("Invalid parameter".into());
         }
         let time = self.cursor.round() as u32;
         let (ch, _, step) = LANES[self.lane];
@@ -323,18 +323,18 @@ impl Host {
             }
             "save" => {
                 self.save()?;
-                ui.set_status("工程已保存".into());
+                ui.set_status("Project saved".into());
                 return Ok(());
             }
             "publish" => {
                 self.save()?;
                 let count = publish(self.session.project(), &self.path).map_err(err)?;
-                ui.set_status(format!("已发布 {count} 个对象及其几何资源"));
+                ui.set_status(format!("Published {count} objects and their geometry"));
                 return Ok(());
             }
             "wave" => {
                 audio(self.session.project(), &self.path).map_err(err)?;
-                ui.set_status("已生成 mix.wav · 立体声 48 kHz".into());
+                ui.set_status("Generated mix.wav · Stereo 48 kHz".into());
                 return Ok(());
             }
             "undo" => {
@@ -373,7 +373,11 @@ impl Host {
                                     Some(Modifier::Drag(d)) => {
                                         *d = (*d + v as f32 * 0.1).clamp(0., 5.)
                                     }
-                                    _ => return Err(io::Error::other("当前工程没有对应力场")),
+                                    _ => {
+                                        return Err(io::Error::other(
+                                            "Force field missing from project",
+                                        ));
+                                    }
                                 }
                             }
                             "insert" | "key" => {
@@ -393,7 +397,7 @@ impl Host {
                             "remove" => {
                                 p.sequence.tracks.entry(ch).or_default().remove(time);
                             }
-                            _ => return Err(io::Error::other("未知操作")),
+                            _ => return Err(io::Error::other("Unknown action")),
                         }
                         Ok(())
                     })
@@ -401,9 +405,9 @@ impl Host {
             }
         }
         ui.set_status(if self.saved.as_ref() == Some(self.session.project()) {
-            "已保存".into()
+            "Saved".into()
         } else {
-            "未保存的工程 · 使用时间线定位或调整轨道".into()
+            "Unsaved project · Use the timeline to seek or adjust tracks".into()
         });
         if matches!(code, "play" | "home" | "channel" | "seek") {
             self.seek(ui)
@@ -443,7 +447,7 @@ pub fn open(path: &Path) -> Result<(StagePanel, SceneScope)> {
     let mut ui = StagePanel::new();
     ui.set_extensions(host.rt.render.extensions());
     host.refresh(&mut ui)?;
-    ui.set_status(format!("工程目录  {}", path.display()));
+    ui.set_status(format!("Project folder  {}", path.display()));
     let shared = Rc::new(RefCell::new(host));
     let mut scope = SceneScope::new();
     let events = shared.clone();
@@ -547,7 +551,7 @@ fn mix(p: &Project) -> io::Result<Vec<u8>> {
     let mut mixer = Mixer::new(48000, 1, 8)?;
     let seq = &p.sequence;
     if seq.duration_ms > 60_000 {
-        return Err(io::Error::other("离线试听最多 60 秒"));
+        return Err(io::Error::other("Offline preview limit 60 s"));
     }
     let pulse: Arc<[f32]> = (0..12000)
         .map(|i| {

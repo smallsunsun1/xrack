@@ -51,9 +51,10 @@ fn animated_scene_uses_one_decoder_and_a_compile_time_pack() -> std::io::Result<
 #[test]
 fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Error>> {
     const PATH: &str = "examples/ironwood/bundle/ironwood.xr";
-    let preview =
+    let mut preview =
         xrack_compiler::prepare_preview(include_str!("ironwood.xr"), PATH, Default::default())?;
-    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, None)?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, catalog)?;
     let live = program.create("Ironwood")?;
     let size = Size::new(1280., 720.);
     let mut generated = Ironwood::new();
@@ -62,7 +63,7 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
             index,
             icon: index,
             tier: 0,
-            hint: "试装".into(),
+            hint: "Equip".into(),
         })
         .collect();
     let records = slots
@@ -121,6 +122,17 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     live.set("council", Value::Bool(true))?;
     let mut a = UiDriver::headless(generated, size);
     let mut b = UiDriver::headless(live.clone(), size);
+    let context = xrack_runtime::LocaleContext::default();
+    for (tag, title) in [
+        ("zh-CN", "铁木 · 暮岭围城    IRONWOOD"),
+        ("en-US", "Ironwood · Siege of Duskridge"),
+    ] {
+        context.set_locale(tag)?;
+        a.update(|component| component.set_locale_context(context.clone()));
+        b.update(|component| component.set_locale_context(context.clone()));
+        assert_eq!(a.scene().text("title"), Some(title));
+        assert_eq!(b.scene().text("title"), Some(title));
+    }
     for (button, code) in [
         (ContactButton::Primary, "select"),
         (ContactButton::Secondary, "order"),
@@ -290,7 +302,7 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         idx: 0,
         slot: 0,
         kind: 1,
-        title: "铁卫".into(),
+        title: "Iron Guard".into(),
         ratio: 0.37,
         chosen: true,
     };
@@ -302,7 +314,7 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
                 ("idx".into(), Value::Int(0)),
                 ("slot".into(), Value::Int(0)),
                 ("kind".into(), Value::Int(1)),
-                ("title".into(), Value::String("铁卫".into())),
+                ("title".into(), Value::String("Iron Guard".into())),
                 ("ratio".into(), Value::Float(0.37)),
                 ("chosen".into(), Value::Bool(true)),
             ]
@@ -312,14 +324,15 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     a.update(|app| {
         app.set_hero_selected(false);
         app.set_realms(true);
-        app.set_alarm("工匠受袭".into());
+        app.set_alarm("Worker under attack".into());
         app.set_roster(vec![slot.clone()]);
         app.set_recruits(vec![slot]);
     });
     b.update(|app| {
         app.set("hero-selected", Value::Bool(false)).unwrap();
         app.set("realms", Value::Bool(true)).unwrap();
-        app.set("alarm", Value::String("工匠受袭".into())).unwrap();
+        app.set("alarm", Value::String("Worker under attack".into()))
+            .unwrap();
         app.set("roster", v.clone()).unwrap();
         app.set("recruits", v).unwrap();
     });
@@ -449,7 +462,7 @@ fn mounted_host_follows_a_right_click_and_stops() -> Result<(), String> {
         [1030., 395.],
         [1030., 395.],
     )?;
-    assert!(ui.component().get_hint().starts_with("移动"));
+    assert!(ui.component().get_hint().starts_with("Move"));
     let start = ui
         .component()
         .get_figures()
@@ -661,7 +674,7 @@ fn workshop_gestures_save_play_resume_and_guard_external_edits()
         "{}",
         ui.component().get_draft_note()
     );
-    assert!(ui.component().get_draft_detail().contains("路径长度"));
+    assert!(ui.component().get_draft_detail().contains("Path length"));
     assert!(!ui.component().get_can_undo());
     assert!(ui.component().get_editing());
     ui.click("atelier-tree");
@@ -684,7 +697,7 @@ fn workshop_gestures_save_play_resume_and_guard_external_edits()
     ui.click("atelier-chest");
     gesture(&mut ui, ContactButton::Primary, [400., 364.], [400., 364.])?;
     assert!(
-        ui.component().get_draft_counts().contains("宝箱 2"),
+        ui.component().get_draft_counts().contains("Chest 2"),
         "{}",
         ui.component().get_draft_note()
     );
@@ -693,7 +706,7 @@ fn workshop_gestures_save_play_resume_and_guard_external_edits()
     ui.click("atelier-undo");
     ui.click("atelier-load");
     ui.click("atelier-load");
-    assert!(ui.component().get_draft_counts().contains("宝箱 2"));
+    assert!(ui.component().get_draft_counts().contains("Chest 2"));
     assert!(!ui.component().get_can_undo());
     fs::write(&map, b"external edit")?;
     ui.click("atelier-save");
@@ -701,18 +714,18 @@ fn workshop_gestures_save_play_resume_and_guard_external_edits()
     assert_eq!(fs::read(&map)?, b"external edit");
     ui.click("atelier-load");
     assert!(ui.component().get_draft_error());
-    assert!(ui.component().get_draft_counts().contains("宝箱 2"));
+    assert!(ui.component().get_draft_counts().contains("Chest 2"));
     fs::write(&map, saved)?;
     ui.click("atelier-play");
     assert!(!ui.component().get_setup());
-    assert!(ui.component().get_raid().contains("工坊"));
-    assert!(ui.component().get_raid().contains("困难"));
+    assert!(ui.component().get_raid().contains("Custom map"));
+    assert!(ui.component().get_raid().contains("Hard"));
     assert!(!ui.component().get_treasures().is_empty());
     assert!(ui.advance_tick());
     assert_eq!(ui.component().get_world_time(), 0.05);
     ui.click("key-r");
     ui.click("open-atelier");
-    assert!(ui.component().get_draft_counts().contains("宝箱 2"));
+    assert!(ui.component().get_draft_counts().contains("Chest 2"));
     drop(ui);
     drop(session);
     let (host, connection) =
@@ -782,7 +795,7 @@ fn scene_assets_and_painted_ground_survive_save_load_and_play()
     drag(&mut ui, [342., 352.], [367., 380.])?;
     assert_eq!(ui.component().get_studio_list().len(), 4);
     drag(&mut ui, [355., 398.], [355., 398.])?;
-    assert!(ui.component().get_draft_counts().contains("宝箱 4"));
+    assert!(ui.component().get_draft_counts().contains("Chest 4"));
     ui.click("tab-rules");
     ui.click("mana-inc");
     ui.click("cd-dec");
@@ -813,7 +826,7 @@ fn scene_assets_and_painted_ground_survive_save_load_and_play()
     assert!(map_text.contains("xrack.scene.v1") && map_text.contains("starfall"));
     ui.click("atelier-load");
     ui.click("atelier-play");
-    assert!(ui.component().get_chapter().contains("交付金矿"));
+    assert!(ui.component().get_chapter().contains("Deliver gold"));
     assert!(ui.component().get_custom_ground());
     assert!(ui.component().get_ground_mesh().is_loaded());
     let figures = ui.component().get_figures();
@@ -934,8 +947,8 @@ fn two_live_drivers_share_the_clock_but_not_selection_or_treasuries()
     let west = server.join().unwrap()?;
     assert_eq!((west.0, east.0), (1., 1.));
     assert_eq!((west.1, east.1), (90, 160));
-    assert_eq!(west.2, "逐风庭");
-    assert_eq!(east.2, "熔火誓");
+    assert_eq!(west.2, "Wind Court");
+    assert_eq!(east.2, "Molten Oath");
     assert!(west.3 < 0. && east.3 > 0.);
     Ok(())
 }
@@ -945,9 +958,10 @@ fn native_and_interpreted_clocks_sample_between_fixed_steps()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{cell::RefCell, rc::Rc, time::Duration};
     const PATH: &str = "examples/ironwood/bundle/ironwood.xr";
-    let preview =
+    let mut preview =
         xrack_compiler::prepare_preview(include_str!("ironwood.xr"), PATH, Default::default())?;
-    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, None)?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, catalog)?;
     let live = program.create("Ironwood")?;
     let mut native = Ironwood::new();
     live.set("smooth-motion", Value::Bool(true))?;
@@ -1039,9 +1053,10 @@ fn combat_labels_follow_sparse_updates_and_reordering_in_both_hosts()
     use ironwood_ui::Mark;
     use xrack_runtime::{Node, RecordList, RecordValue, VecModel};
     const PATH: &str = "examples/ironwood/bundle/ironwood.xr";
-    let preview =
+    let mut preview =
         xrack_compiler::prepare_preview(include_str!("ironwood.xr"), PATH, Default::default())?;
-    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, None)?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, catalog)?;
     let live = program.create("Ironwood")?;
     let mut native = Ironwood::new();
     let mark = |s: &str| Mark {

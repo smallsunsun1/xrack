@@ -4,7 +4,7 @@ struct ClockCapture { name: string, camera: string, effects: [ClockPass] }
 
 export component EffectClockDemo inherits Window {
     width: 446px; height: 220px; resizable: false;
-    title: "XRack · 后处理时钟";
+    title: "XRack · Effect clock";
     background: #101b2d;
     in-out property <bool> running: false;
     in-out property <int> revision: 0;
@@ -34,16 +34,16 @@ export component EffectClockDemo inherits Window {
     }
     toggle := Button {
         x: 12px; y: 171px; width: 128px; height: 32px;
-        text <- root.running ? "暂停" : "播放";
+        text <- root.running ? "Pause" : "Play";
         clicked => { root.running = !root.running; }
     }
     reset := Button {
         x: 152px; y: 171px; width: 128px; height: 32px;
-        text: "重置时钟";
+        text: "Reset clock";
         clicked => { root.revision = root.revision + 1; }
     }
     Text {
         x: 325px; y: 177px; width: 109px; height: 21px;
-        text: "独立视口"; color: #e9f3ff;
+        text: "Separate view"; color: #e9f3ff;
     }
 }

@@ -14,15 +14,17 @@ pub(super) fn effective(map: &WorldMap, id: u32) -> io::Result<Option<MaterialGr
         return Ok(graph);
     };
     if graph.is_some() {
-        return Err(super::invalid("同一对象不能同时拥有材质图和材质实例"));
+        return Err(super::invalid(
+            "An object cannot have both a material graph and a material instance",
+        ));
     }
     let source = value
         .source
         .id()
         .filter(|&k| k != id)
-        .ok_or_else(|| super::invalid("请选择独立的父材质对象"))?;
+        .ok_or_else(|| super::invalid("Select an independent parent material"))?;
     let parent = play::read(map, source, "MaterialGraph")
-        .ok_or_else(|| super::invalid("父对象没有材质图"))?;
+        .ok_or_else(|| super::invalid("Parent has no material graph"))?;
     Ok(Some(value.resolve(parent).map_err(super::invalid)?))
 }
 pub(super) fn validate(map: &WorldMap) -> io::Result<()> {
@@ -57,7 +59,7 @@ pub(super) fn validate(map: &WorldMap) -> io::Result<()> {
                             .find_map(|(id, &at)| (at == number).then_some(*id))
                     })
                     .unwrap_or(graph.graph.entry);
-                io::Error::other(format!("对象 #{} · 材质节点 #{node} · {e}", p.id))
+                io::Error::other(format!("Object #{} · Material node #{node} · {e}", p.id))
             })?;
         }
     }
@@ -153,11 +155,11 @@ impl Surfaces {
             let diagnostics=g.nodes.iter().enumerate().map(|(i,node)|{
                 use xrack_game::graph::NodeKind;
                 let count=g.wires.iter().filter(|w|w.from==node.id).count();
-                let issue=if !active.contains(&node.id){"未参与输出"}
-                else if matches!(&node.kind,NodeKind::Texture{image,..}|NodeKind::NormalMap{image,..} if image.key().is_none_or(|k|!images.contains_key(k))){"图像缺失"}
-                else if !matches!(node.kind,NodeKind::Finish{..}) && count<node.kind.material_inputs().unwrap_or_default(){"使用默认输入"}
-                else if matches!(node.kind,NodeKind::NormalMap{..}){"法线绑定"}
-                else {"已生成"};
+                let issue=if !active.contains(&node.id){"Unused by output"}
+                else if matches!(&node.kind,NodeKind::Texture{image,..}|NodeKind::NormalMap{image,..} if image.key().is_none_or(|k|!images.contains_key(k))){"Image missing"}
+                else if !matches!(node.kind,NodeKind::Finish{..}) && count<node.kind.material_inputs().unwrap_or_default(){"Use default input"}
+                else if matches!(node.kind,NodeKind::NormalMap{..}){"Normal binding"}
+                else {"Generated"};
                 let line=surface.program.node_lines.get(&node.id).map_or(String::new(),|n|format!("L{n}"));
                 studio_ui::Entry{slot:i as i64,key:node.id.into(),label:format!("#{}  {line}  {issue}",node.id),chosen:node.id as i64==ui.get_material_node()}
             }).collect();
@@ -171,27 +173,27 @@ impl Surfaces {
             }
             let channel = |value: u8| format!("{:.2}", f32::from(value) / 255.);
             let base = if surface.packed {
-                "粗糙度 / 金属度    ORM".into()
+                "Roughness / Metallic    ORM".into()
             } else {
                 format!(
-                    "粗糙度  {}     金属度  {}",
+                    "Roughness  {}     Metallic  {}",
                     channel(program.roughness),
                     channel(program.metal)
                 )
             };
             let glow = if surface.emissive {
-                "节点驱动".into()
+                "Node driven".into()
             } else {
                 channel(program.glow)
             };
             ui.set_finish_info(format!(
-                "{base}\n自发光  {glow}     节点  {}",
+                "{base}\nEmission  {glow}     Node  {}",
                 program.active_nodes
             ));
         } else {
             ui.set_finish(Default::default());
             ui.set_program_text(String::new());
-            ui.set_finish_info("选择已启用材质图的对象".to_owned());
+            ui.set_finish_info("Select an object with a material graph".to_owned());
         }
     }
 }
@@ -205,7 +207,7 @@ pub(super) fn preview(
     images: &super::project::Images,
 ) -> io::Result<()> {
     use xrack_game::graph::{NodeKind, Wire};
-    let mut material = effective(map, id)?.ok_or_else(|| super::invalid("未绑定材质"))?;
+    let mut material = effective(map, id)?.ok_or_else(|| super::invalid("No material bound"))?;
     let key = ui.get_material_node() as u32;
     let g = &mut material.graph;
     if matches!(
@@ -243,7 +245,7 @@ pub(super) fn preview(
     ui.set_node_finish(program.bind(tint, |key| images.get(key).cloned()));
     ui.set_node_code(program.source.to_string());
     ui.set_node_stats(format!(
-        "节点 #{key}    ·    {} 个依赖节点\n{} 个纹理输入   /   {} 行",
+        "Node #{key}    ·    {} dependencies\n{} texture inputs   /   {} rows",
         program.active_nodes.saturating_sub(1),
         program.textures.len() + usize::from(program.normal.is_some()),
         program.source.lines().count()
@@ -281,10 +283,10 @@ impl super::Editor {
             .get(&name)
             .and_then(|f| MaterialGraph::from_fields(f).ok())
             .map_or_else(
-                || "选择颜色输出并输入名称，保存后可跨场景使用".to_owned(),
+                || "Select color output and name it. Save to use across scenes".to_owned(),
                 |g| {
                     format!(
-                        "{} 个节点    ·    {} 个颜色参数    ·    输出 #{}",
+                        "{} nodes    ·    {} color parameters    ·    Output #{}",
                         g.graph.nodes.len(),
                         g.parameters().len(),
                         g.graph.entry
@@ -319,9 +321,9 @@ impl super::Editor {
                             .count()
                             + latest.keys().filter(|k| !past.contains_key(*k)).count()
                     });
-            format!("v{target}    ·    {different} 项变化")
+            format!("v{target}    ·    {different} changes")
         } else {
-            "尚无历史版本".into()
+            "No earlier versions".into()
         });
         let mut uses = 0;
         let mut old = 0;
@@ -339,9 +341,9 @@ impl super::Editor {
         }
         ui.set_function_version(
             if self.levels.materials.material_functions.contains_key(&name) {
-                format!("v{version}   ·   {uses} 处引用   ·   {old} 处待同步")
+                format!("v{version}   ·   {uses} references   ·   {old} pending")
             } else {
-                "新函数".into()
+                "New function".into()
             },
         );
     }
@@ -354,11 +356,11 @@ impl super::Editor {
         use super::invalid;
         use xrack_ecs::{Inspection, Reflect};
         if self.panels.mode != 9 || self.session.is_some() || self.peer.is_some() {
-            return Err(invalid("请打开本地材质图"));
+            return Err(invalid("Open a local material graph"));
         }
-        let id = self.selected.ok_or_else(|| invalid("请选择对象"))?;
+        let id = self.selected.ok_or_else(|| invalid("Select an object"))?;
         let mut g = play::read::<MaterialGraph>(self.doc.current(), id, "MaterialGraph")
-            .ok_or_else(|| invalid("请先建立独立材质图"))?;
+            .ok_or_else(|| invalid("Create an independent material graph"))?;
         let key = self.panels.graph.node;
         let name = ui.get_function_name().trim().to_owned();
         if matches!(action, "mf-export" | "mf-import") {
@@ -371,12 +373,12 @@ impl super::Editor {
                 .material_functions
                 .keys()
                 .nth(index as usize)
-                .ok_or_else(|| invalid("函数已移除"))?;
+                .ok_or_else(|| invalid("Function removed"))?;
             ui.set_function_name(key.clone());
             ui.set_function_revision(0);
             ui.set_function_a(0);
             ui.set_function_b(0);
-            return Ok("已选中函数，可使用默认输入或指定颜色节点");
+            return Ok("Function selected. Use defaults or select a color node");
         }
         if matches!(action, "mf-a" | "mf-b") {
             let slot = if action == "mf-a" {
@@ -407,25 +409,27 @@ impl super::Editor {
             } else {
                 ui.set_function_b(next);
             }
-            return Ok("已调整参数绑定");
+            return Ok("Parameter binding adjusted");
         }
         if action == "mf-open" {
-            return Ok("插入引用会跟随发布版本，独立插入保留当前节点");
+            return Ok(
+                "Linked references track published versions. Insert a copy to keep the current node.",
+            );
         }
         if name.is_empty() || name.chars().count() > 36 || name.chars().any(char::is_control) {
-            return Err(invalid("请输入 1 至 36 个字符的函数名"));
+            return Err(invalid("Enter 1 to 36 characters in function name"));
         }
         match action {
             "mf-previous" | "mf-next" => {
                 let count = self.function_version(&name) as i64 - 1;
                 if count < 1 {
-                    return Err(invalid("尚无历史版本"));
+                    return Err(invalid("No earlier versions"));
                 }
                 ui.set_function_revision(
                     (ui.get_function_revision() + if action == "mf-next" { 1 } else { -1 })
                         .clamp(1, count),
                 );
-                Ok("回退将以所选历史版本为基础发布新版本")
+                Ok("Rollback publishes a new version based on the selected revision")
             }
             "mf-publish" | "mf-revert" | "mf-sync" => {
                 let new = match action {
@@ -442,21 +446,21 @@ impl super::Editor {
                                     .or_else(|| v.last())
                             })
                             .cloned()
-                            .ok_or_else(|| invalid("尚无历史版本"))?,
+                            .ok_or_else(|| invalid("No earlier versions"))?,
                     ),
                     _ => None,
                 };
                 self.update_calls(&name, new)?;
                 ui.set_function_revision(0);
-                Ok("已校验并同步全部场景引用，请保存全部场景")
+                Ok("All scene references checked and synced. Save all scenes")
             }
             "mf-detach" => {
-                self.doc.transaction("分离材质函数", |m| {
+                self.doc.transaction("Detach material function", |m| {
                     let links = m
                         .scene
                         .material_calls
                         .get_mut(&id)
-                        .ok_or_else(|| invalid("对象没有函数引用"))?;
+                        .ok_or_else(|| invalid("No function reference"))?;
                     let n = links
                         .iter()
                         .position(|c| {
@@ -464,26 +468,26 @@ impl super::Editor {
                                 && c.nodes.values().any(|&v| v == key)
                                 && !c.arguments.contains(&Some(key))
                         })
-                        .ok_or_else(|| invalid("请选择此函数的引用节点"))?;
+                        .ok_or_else(|| invalid("Select a reference to this function"))?;
                     links.remove(n);
                     if links.is_empty() {
                         m.scene.material_calls.remove(&id);
                     }
                     Ok::<_, io::Error>(())
                 })?;
-                Ok("已保留节点并解除版本跟随")
+                Ok("Nodes retained and version link removed")
             }
             "mf-store" | "mf-remove" => {
                 let mut prefs = self.levels.materials.clone();
                 let msg = if action == "mf-store" {
                     if prefs.material_functions.contains_key(&name) {
-                        return Err(invalid("已存在同名函数，请另起名称"));
+                        return Err(invalid("Function name taken. Choose another name"));
                     }
                     let body = g.function(key).map_err(invalid)?;
                     prefs
                         .material_functions
                         .insert(name.clone(), Inspection::collect(&body).stored);
-                    "函数已保存，可插入其他材质"
+                    "Function saved, Insert into other materials"
                 } else {
                     if self.documents().any(|(_, map)| {
                         map.scene
@@ -492,14 +496,16 @@ impl super::Editor {
                             .flatten()
                             .any(|c| c.name == name)
                     }) {
-                        return Err(invalid("仍有场景引用此函数，请先分离"));
+                        return Err(invalid(
+                            "Scenes still reference this function, Detach first",
+                        ));
                     }
                     prefs.function_versions.remove(&name);
                     prefs
                         .material_functions
                         .remove(&name)
-                        .ok_or_else(|| invalid("函数不存在"))?;
-                    "已移除函数，已插入的节点不受影响"
+                        .ok_or_else(|| invalid("Function not found"))?;
+                    "Function removed, Existing nodes unchanged"
                 };
                 self.store_library(prefs)?;
                 ui.set_function_name(if action == "mf-store" {
@@ -517,7 +523,7 @@ impl super::Editor {
                     .materials
                     .material_functions
                     .get(&name)
-                    .ok_or_else(|| invalid("请先选择材质函数"))?;
+                    .ok_or_else(|| invalid("Select a material function"))?;
                 let f = MaterialGraph::from_fields(fields).map_err(io::Error::other)?;
                 let mut args = [ui.get_function_a(), ui.get_function_b()]
                     .map(|v| u32::try_from(v).ok().filter(|&id| id != 0));
@@ -531,13 +537,13 @@ impl super::Editor {
                     .map_err(invalid)?;
                 let version = self.function_version(&name);
                 if linked && args.contains(&Some(output)) {
-                    return Err(invalid("引用需要一个独立输出节点"));
+                    return Err(invalid("References need a separate output node"));
                 }
                 let program = g.surface_program().map_err(invalid)?;
                 xrack_resources::prepare_material_shader(&program.source)
                     .map_err(|e| io::Error::other(e.to_string()))?;
                 self.doc
-                    .transaction(format!("应用材质函数 · {name}"), |map| {
+                    .transaction(format!("Apply material function · {name}"), |map| {
                         let mut components = map.scene.components(id).cloned().unwrap_or_default();
                         components.insert("MaterialGraph".into(), Inspection::collect(&g).stored);
                         map.set_components(id, components)?;
@@ -561,12 +567,12 @@ impl super::Editor {
                 };
                 ui.set_function_open(false);
                 Ok(if linked {
-                    "已创建版本引用，发布后自动同步"
+                    "Version reference created, Sync after publishing"
                 } else {
-                    "已展开并选中函数结果，可一次撤销"
+                    "Function result expanded and selected. Undo in one step"
                 })
             }
-            _ => Err(invalid("未知材质函数操作")),
+            _ => Err(invalid("Unknown material function action")),
         }
     }
 }
@@ -590,11 +596,11 @@ impl super::Editor {
         let body = prefs
             .material_functions
             .get_mut(name)
-            .ok_or_else(|| invalid("函数不可用"))?;
+            .ok_or_else(|| invalid("Function unavailable"))?;
         let log = prefs.function_versions.entry(name.to_owned()).or_default();
         if let Some(new) = replacement {
             if *body == new {
-                return Err(invalid("函数内容没有变化"));
+                return Err(invalid("Function unchanged"));
             }
             log.push(std::mem::replace(body, new));
         }
@@ -615,7 +621,7 @@ impl super::Editor {
             for (&id, links) in &map.scene.material_calls {
                 let mut changed = false;
                 let mut graph = play::read::<MaterialGraph>(map, id, "MaterialGraph")
-                    .ok_or_else(|| invalid("引用的材质已移除"))?;
+                    .ok_or_else(|| invalid("Referenced material removed"))?;
                 for (index, link) in links
                     .iter()
                     .enumerate()
@@ -623,7 +629,7 @@ impl super::Editor {
                 {
                     let fields = log
                         .get(link.version.saturating_sub(1) as usize)
-                        .ok_or_else(|| invalid("缺少源函数历史版本"))?;
+                        .ok_or_else(|| invalid("Missing function version"))?;
                     let previous = MaterialGraph::from_fields(fields).map_err(io::Error::other)?;
                     link.update(&mut graph, &previous, &new).map_err(|why| {
                         invalid(&format!(
@@ -661,10 +667,10 @@ impl super::Editor {
                     .levels
                     .parked
                     .get_mut(&level)
-                    .ok_or_else(|| invalid("场景已关闭"))?
+                    .ok_or_else(|| invalid("Scene closed"))?
                     .doc
             };
-            doc.transaction(format!("材质函数 {name} · v{version}"), |map| {
+            doc.transaction(format!("Material function {name} · v{version}"), |map| {
                 *map = draft;
                 Ok::<_, io::Error>(())
             })?;

@@ -9,7 +9,7 @@ struct WalkActor {
 }
 
 export component SphereWalkDemo inherits Window {
-    title <- "XRack · 地面行走";
+    title <- "XRack · Walk";
     width <- 620px; height <- 438px;
     resizable <- false;
     background <- #172638;
@@ -237,56 +237,56 @@ export component SphereWalkDemo inherits Window {
         }
         Text {
             x <- 14px; y <- 12px; color <- #edf1fa;
-            text <- "触发区  进入 " + root.entries + "   离开 " + root.exits + "   区内 " + root.active-triggers;
+            text <- "Trigger  Enter " + root.entries + "   Leave " + root.exits + "   Inside " + root.active-triggers;
         }
         Text {
             x <- 14px; y <- 40px; color <- #edf1fa;
-            text <- (root.grounded ? "接地" : "腾空") +
-                (root.hit-wall ? "   撞墙" : "") + (root.jump-bumped || root.hit-ceiling ? "   撞顶" : "");
+            text <- (root.grounded ? "Grounded" : "In air") +
+                (root.hit-wall ? "   Hit wall" : "") + (root.jump-bumped || root.hit-ceiling ? "   Hit ceiling" : "");
         }
         Text {
             x <- 14px; y <- 68px; color <- #ffd679; visible <- root.last-shape-hit.valid;
-            text <- "碰到 " + root.last-shape-hit.object-id;
+            text <- "Touching " + root.last-shape-hit.object-id;
         }
         low-roof-toggle := CheckBox {
             x <- 414px; y <- 13px; width <- 96px; height <- 36px;
-            text <- "低顶棚"; checked <-> root.ceiling;
+            text <- "Low ceiling"; checked <-> root.ceiling;
         }
         jump-button := Button {
             x <- 523px; y <- 13px; width <- 82px; height <- 36px;
-            text <- "跳跃"; clicked => { root.jump(); }
+            text <- "Jump"; clicked => { root.jump(); }
         }
         Text {
             x <- 14px; y <- 96px; color <- #edf1fa;
             visible <- root.ground-contact.valid;
-            text <- "支撑 " + root.ground-contact.object-id + (root.platform-blocked ? "   平台受阻" : "");
+            text <- "Support " + root.ground-contact.object-id + (root.platform-blocked ? "   Platform blocked" : "");
         }
         lift-platform := Button {
             x <- 404px; y <- 56px; width <- 96px; height <- 35px;
-            text <- "升降平台";
+            text <- "Elevator";
             enabled <- root.ground-contact.object-id == "step" && !root.jumping;
             clicked => { root.move-platform(Vector3D.new(0, root.platform-position.y > 0.2 ? -0.14 : 0.14, 0)); }
         }
         slide-platform := Button {
             x <- 509px; y <- 56px; width <- 96px; height <- 35px;
-            text <- "横移平台";
+            text <- "Slide platform";
             enabled <- root.ground-contact.object-id == "step" && !root.jumping;
             clicked => { root.move-platform(Vector3D.new(0, 0, root.platform-position.z > 0.2 ? -0.45 : 0.45)); }
         }
         HorizontalLayout {
             x <- 15px; y <- 377px; width <- 590px; height <- 44px; spacing <- 10px;
             advance := Button {
-                width <- 89px; text <- "走一步";
+                width <- 89px; text <- "Step";
                 clicked => { root.commit-walk(Vector3D.new(root.drive, root.vertical, 0)); }
             }
             reset := Button {
-                width <- 67px; text <- "复位";
+                width <- 67px; text <- "Reset";
                 clicked => { root.reset-walk(); }
             }
-            step-toggle := CheckBox { width <- 100px; text <- "上台阶"; checked <-> root.steps; }
-            snap-toggle := CheckBox { width <- 96px; text <- "贴地"; checked <-> root.snapping; }
+            step-toggle := CheckBox { width <- 100px; text <- "Step up"; checked <-> root.steps; }
+            snap-toggle := CheckBox { width <- 96px; text <- "Ground"; checked <-> root.snapping; }
             shape-toggle := Button {
-                width <- 84px; text <- root.upright ? "胶囊体" : "球体";
+                width <- 84px; text <- root.upright ? "Capsule" : "Sphere";
                 clicked => {
                     root.upright = !root.upright;
                     root.platform-blocked = false;

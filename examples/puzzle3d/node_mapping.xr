@@ -8,7 +8,7 @@ struct MappingActor {
 }
 
 export component NodeMappingDemo inherits Window {
-    title <- "XRack · 节点坐标";
+    title <- "XRack · Node position";
     width <- 600px; height <- 412px; resizable <- false;
     background <- #152232;
     in-out property <float> yaw: 0;
@@ -90,7 +90,7 @@ export component NodeMappingDemo inherits Window {
         multisampling <- true; cache-rendering <- true;
     }
     rotate-rig := Button {
-        x <- 14px; y <- 316px; width <- 93px; height <- 36px; text <- "旋转";
+        x <- 14px; y <- 316px; width <- 93px; height <- 36px; text <- "Rotation";
         clicked => { root.yaw = root.yaw + 45; }
     }
     Slider {
@@ -99,16 +99,16 @@ export component NodeMappingDemo inherits Window {
     }
     CheckBox {
         x <- 305px; y <- 316px; width <- 130px; height <- 36px;
-        text <- "显示机架"; checked <-> root.show-rig;
+        text <- "Show rack"; checked <-> root.show-rig;
     }
     coordinate-mode := Button {
         x <- 447px; y <- 316px; width <- 138px; height <- 36px;
-        text <- root.destination == "" ? "世界坐标" : "基座坐标";
+        text <- root.destination == "" ? "World" : "Base coordinates";
         clicked => { root.destination = root.destination == "" ? "dock" : ""; }
     }
     Label {
         x <- 14px; y <- 369px; width <- 570px; height <- 30px;
-        text <- "挂点  X " + Math.round(root.socket-relative.x * 100) / 100.0
+        text <- "Socket  X " + Math.round(root.socket-relative.x * 100) / 100.0
             + "  Y " + Math.round(root.socket-relative.y * 100) / 100.0
             + "  Z " + Math.round(root.socket-relative.z * 100) / 100.0;
     }

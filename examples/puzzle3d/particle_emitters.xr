@@ -18,7 +18,7 @@ struct EmitterCamera {
 }
 
 export component ParticleEmittersDemo inherits Window {
-    title <- "XRack · 空间粒子发射";
+    title <- "XRack · 3D particles";
     width <- 670px; height <- 466px;
     background <- #182333;
 
@@ -97,28 +97,28 @@ export component ParticleEmittersDemo inherits Window {
     }
     shape-toggle := Button {
         x <- 14px; y <- 372px; width <- 96px; height <- 35px;
-        text <- root.shape == "box" ? "盒体" : root.shape == "sphere" ? "球体" : "圆柱";
+        text <- root.shape == "box" ? "Box" : root.shape == "sphere" ? "Sphere" : "Cylinder";
         clicked => { root.shape = root.shape == "box" ? "sphere" : root.shape == "sphere" ? "cylinder" : "box"; }
     }
     fill-toggle := CheckBox {
-        x <- 114px; y <- 372px; width <- 89px; height <- 35px; text <- "体积采样"; checked <-> root.filled;
+        x <- 114px; y <- 372px; width <- 89px; height <- 35px; text <- "Volume sampling"; checked <-> root.filled;
     }
-    Label { x <- 216px; y <- 372px; width <- 46px; height <- 35px; text <- "旋转"; }
+    Label { x <- 216px; y <- 372px; width <- 46px; height <- 35px; text <- "Rotation"; }
     turn-slider := Slider { x <- 268px; y <- 372px; width <- 157px; height <- 35px; minimum <- 0; maximum <- 180; value <-> root.turn; }
     mode-toggle := Button {
         x <- 438px; y <- 372px; width <- 108px; height <- 35px;
-        text <- root.direction == "cone" ? "锥形喷射" : root.direction == "target" ? "目标聚拢" : "向量扰动";
+        text <- root.direction == "cone" ? "Cone spray" : root.direction == "target" ? "Converge" : "Vector noise";
         clicked => {
             root.direction = root.direction == "cone" ? "target" : root.direction == "target" ? "normalized-vector" : "cone";
         }
     }
     CheckBox {
-        x <- 554px; y <- 372px; width <- 106px; height <- 35px; text <- "固定速率";
+        x <- 554px; y <- 372px; width <- 106px; height <- 35px; text <- "Fixed rate";
         enabled <- root.direction == "target"; checked <-> root.target-normalized;
     }
-    Label { x <- 14px; y <- 421px; width <- 49px; height <- 32px; text <- "时间"; }
+    Label { x <- 14px; y <- 421px; width <- 49px; height <- 32px; text <- "Time"; }
     time-slider := Slider { x <- 66px; y <- 421px; width <- 352px; height <- 32px; minimum <- 0; maximum <- 1.3; value <-> root.time; }
-    Label { x <- 438px; y <- 421px; width <- 54px; height <- 32px; text <- root.direction == "target" ? "倍率" : "锥半角"; }
+    Label { x <- 438px; y <- 421px; width <- 54px; height <- 32px; text <- root.direction == "target" ? "Multiplier" : "Half angle"; }
     angle-slider := Slider {
         x <- 496px; y <- 421px; width <- 158px; height <- 32px; minimum <- 0; maximum <- 75; value <-> root.angle;
         visible <- root.direction != "target";

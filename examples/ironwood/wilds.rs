@@ -25,34 +25,34 @@ use Relic::*;
 impl Relic {
     pub fn name(self) -> &'static str {
         match self {
-            Fang => "月牙坠",
-            Hide => "岩纹甲",
-            Lens => "鹰眼石",
-            Boots => "踏风靴",
-            Ember => "烬火印",
-            Heart => "青藤心",
-            Tonic => "赤露",
-            Dew => "蓝露",
-            Drum => "踏风鼓",
-            Return => "归城行印",
-            Veil => "雾纱坠",
-            Bell => "清泉铃",
+            Fang => "Moon charm",
+            Hide => "Rock armor",
+            Lens => "Hawkstone",
+            Boots => "Wind boots",
+            Ember => "Ember Seal",
+            Heart => "Ivy Heart",
+            Tonic => "Red dew",
+            Dew => "Blue dew",
+            Drum => "Wind drum",
+            Return => "Recall seal",
+            Veil => "Mist charm",
+            Bell => "Spring bell",
         }
     }
     pub fn effect(self) -> &'static str {
         match self {
-            Fang => "攻击 +6",
-            Hide => "每次受击减伤 3",
-            Lens => "视野 +2 格",
-            Boots => "移速 +15%",
-            Ember => "攻击 +10，Q 伤害 +20",
-            Heart => "每秒回复 6 生命",
-            Tonic => "使用后回复 100 生命",
-            Dew => "使用后回复 60 法力",
-            Drum => "附近友军 7 秒内移速 +30%",
-            Return => "原地引导 2 秒，携附近 5 人回城",
-            Veil => "75 点护盾 7 秒 · 冷却 30 秒",
-            Bell => "群疗 38 并净化 · 冷却 24 秒",
+            Fang => "Attack +6",
+            Hide => "Damage reduced per hit 3",
+            Lens => "Vision +2 cells",
+            Boots => "Move speed +15%",
+            Ember => "Attack +10, Q Damage +20",
+            Heart => "Regen per second 6 Health",
+            Tonic => "Use to restore 100 Health",
+            Dew => "Use to restore 60 Mana",
+            Drum => "Nearby allies 7 s movement speed +30%",
+            Return => "Channel for 2 s to recall up to 5 nearby allies",
+            Veil => "75 shield 7 s · Cooldown 30 s",
+            Bell => "Group heal 38 and cleanse · Cooldown 24 s",
         }
     }
 }
@@ -101,10 +101,10 @@ impl Wilds {
             next: 0,
             camps: std::array::from_fn(|i| {
                 let (p, names, tier) = [
-                    (Pos(-14., -8.9), ["松烟坡", "白杉坡"], 0),
-                    (Pos(-14., 9.05), ["南风岗", "北风岗"], 1),
-                    (Pos(-24.2, -10.8), ["鸦巢岭", "赤石峰"], 2),
-                    (Pos(-7.25, -15.), ["残星顶", "月岩台"], 1),
+                    (Pos(-14., -8.9), ["Pinesmoke", "Whitefir"], 0),
+                    (Pos(-14., 9.05), ["Southwatch", "Northwatch"], 1),
+                    (Pos(-24.2, -10.8), ["Crow Ridge", "Redstone"], 2),
+                    (Pos(-7.25, -15.), ["Starfall Peak", "Moonstone"], 1),
                 ][i / 2];
                 Camp {
                     pos: crate::skirmish::Side::ALL[i % 2].position(p),
@@ -334,7 +334,7 @@ impl Battle {
             let item = self.wilds.spoils(camp);
             if self.blue.vision.sees(camp.pos) {
                 self.hint = format!(
-                    "{}已肃清  ·  {}  ·  G 或右键拾取",
+                    "{} Cleared  ·  {}  ·  G or right-click to collect",
                     camp.name,
                     item.relic.name()
                 );
@@ -362,7 +362,9 @@ impl Battle {
             .find(|v| v.is_none())
         else {
             if side == crate::skirmish::Side::West {
-                self.hint = "背包已满  ·  右键物品放下，腾出空格后按 G 拾取".into();
+                self.hint =
+                    "Inventory full. Right-click an item to drop it, then press G to collect."
+                        .into();
             }
             return true;
         };
@@ -372,7 +374,7 @@ impl Battle {
             return true;
         }
         self.hint = format!(
-            "拾取{}  ·  {}  ·  右键放下",
+            "Collect {}  ·  {}  ·  Right-click to drop",
             item.relic.name(),
             item.relic.effect()
         );
@@ -380,7 +382,7 @@ impl Battle {
     }
     pub fn recover(&mut self, id: u32, queue: bool) {
         let Some(hero) = self.hero() else {
-            self.hint = "英雄复苏后才能拾取".into();
+            self.hint = "Revive the hero before pickup".into();
             return;
         };
         let Some(drop) = self
@@ -397,15 +399,19 @@ impl Battle {
             .iter()
             .all(Option::is_some)
         {
-            self.hint = "背包已满  ·  右键物品放下".into();
+            self.hint = "Inventory full  ·  Right-click an item to drop".into();
             return;
         }
-        self.hint = format!("{}前往拾取{}", self.hero_name(), drop.item.relic.name());
+        self.hint = format!(
+            "{} Moving to collect {}",
+            self.hero_name(),
+            drop.item.relic.name()
+        );
         self.marker = Some((drop.pos, self.tick + 20));
         if let Some(unit) = self.edit(hero.id) {
             if queue {
                 if !unit.enqueue(Order::Loot(id)) {
-                    self.hint = "英雄队列已满  ·  未追加拾取".into();
+                    self.hint = "Hero queue full  ·  Pickup not queued".into();
                 }
             } else {
                 unit.command(Order::Loot(id));
@@ -419,11 +425,11 @@ impl Battle {
             .copied()
             .flatten()
         else {
-            self.hint = "空格  ·  清剿营地后按 G 拾取战利品".into();
+            self.hint = "Space  ·  After clearing the camp press G Collect loot".into();
             return;
         };
         let Some(hero) = self.hero() else {
-            self.hint = "英雄正在复苏".into();
+            self.hint = "Hero reviving".into();
             return;
         };
         if self.paused {
@@ -434,7 +440,7 @@ impl Battle {
             .get::<Status>(hero.id)
             .is_some_and(|s| s.recall.is_some())
         {
-            self.hint = "归城引导中 · 移动取消".into();
+            self.hint = "Channeling recall · Move canceled".into();
             return;
         }
         if self.training.selling && !discard {
@@ -442,7 +448,7 @@ impl Battle {
             return;
         }
         if discard && self.field_orders && self.item_cooling(item.relic) {
-            self.hint = "装备冷却中，暂时无法放下".into();
+            self.hint = "Item on cooldown. Cannot drop now".into();
             return;
         }
         if discard {
@@ -461,7 +467,7 @@ impl Battle {
                 })
                 .unwrap_or(hero.pos);
             self.wilds.leave(item, point);
-            self.hint = format!("放下{}  ·  G 可重新拾取", item.relic.name());
+            self.hint = format!("Drop {}  ·  G Can be collected again", item.relic.name());
         } else {
             match item.relic {
                 Veil | Bell => {
@@ -469,7 +475,7 @@ impl Battle {
                     if self.profile().item_cd[slot] != 0
                         || self.world.get::<Status>(hero.id).is_none_or(|s| s.stun > 0)
                     {
-                        self.hint = "装备冷却中或英雄被眩晕".into();
+                        self.hint = "Item cooling down or hero stunned".into();
                         return;
                     }
                     let paired = self.expedition
@@ -502,28 +508,28 @@ impl Battle {
                     });
                     self.hint = if paired {
                         format!(
-                            "共鸣 · {} · {}",
+                            "Resonance · {} · {}",
                             item.relic.name(),
                             if slot == 0 {
-                                "护盾 95"
+                                "Shield 95"
                             } else {
-                                "群疗 50 并净化"
+                                "Group heal 50 and cleanse"
                             }
                         )
                     } else {
-                        format!("发动{} · {}", item.relic.name(), item.relic.effect())
+                        format!("Activate {} · {}", item.relic.name(), item.relic.effect())
                     };
                     return;
                 }
                 Return => {
                     if self.world.get::<Status>(hero.id).is_none_or(|s| s.stun > 0) {
-                        self.hint = "眩晕中无法归城".into();
+                        self.hint = "Cannot recall while stunned".into();
                         return;
                     }
                     if let Some((u, s)) = self.world.get_pair_mut::<Unit, Status>(hero.id) {
                         u.command(Order::Halt);
                         s.recall = Some((index, 40));
-                        self.hint = "归城引导 · 原地等待 2 秒".into();
+                        self.hint = "Channeling recall · Wait here 2 s".into();
                     }
                     return;
                 }
@@ -553,14 +559,14 @@ impl Battle {
                         return;
                     };
                     if unit.hp >= hero.kind.max_hp() {
-                        self.hint = "生命已满".into();
+                        self.hint = "Full health".into();
                         return;
                     }
                     unit.hp = (unit.hp + 100).min(hero.kind.max_hp());
                 }
                 Dew => {
                     if self.blue.heroes[self.active].mana == 100 {
-                        self.hint = "法力已满".into();
+                        self.hint = "Full mana".into();
                         return;
                     }
                     self.blue.heroes[self.active].mana =
@@ -568,14 +574,14 @@ impl Battle {
                 }
                 _ => {
                     self.hint = format!(
-                        "{}  ·  {}  ·  携带生效，右键放下",
+                        "{}  ·  {}  ·  Passive while carried, Right-click to drop",
                         item.relic.name(),
                         item.relic.effect()
                     );
                     return;
                 }
             }
-            self.hint = format!("使用了{}", item.relic.name());
+            self.hint = format!("used {}", item.relic.name());
         }
         self.blue.heroes[self.active].bag[index] = None;
     }

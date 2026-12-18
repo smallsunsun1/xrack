@@ -5,7 +5,7 @@ struct NodeMarkerActor {
 }
 
 export component MeshNodeDemo inherits Window {
-    title <- "XRack · glTF 节点查询";
+    title <- "XRack · glTF Find node";
     width <- 565px; height <- 345px; background <- #182638;
     in-out property <string> path: "models/node-query.gltf";
     in-out property <string> selector: "/Workshop/Door~1Leaf/Pivot";
@@ -40,28 +40,28 @@ export component MeshNodeDemo inherits Window {
     }
     Label {
         x <- 12px; y <- 229px; width <- 540px; height <- 27px;
-        text <- root.status == "loading" ? "正在导入…" : root.selected.valid
+        text <- root.status == "loading" ? "Importing…" : root.selected.valid
             ? "#" + root.selected.source-index + "  " + root.selected.path + "  |  x = " + root.selected.origin.x
-            : "名称不唯一或节点不存在";
+            : "Duplicate name or missing node";
     }
     first-node := Button {
-        x <- 12px; y <- 266px; width <- 125px; height <- 34px; text <- "门轴路径";
+        x <- 12px; y <- 266px; width <- 125px; height <- 34px; text <- "Hinge path";
         clicked => { root.path = "models/node-query.gltf"; root.selector = "/Workshop/Door~1Leaf/Pivot"; }
     }
     second-node := Button {
-        x <- 145px; y <- 266px; width <- 125px; height <- 34px; text <- "柜轴路径";
+        x <- 145px; y <- 266px; width <- 125px; height <- 34px; text <- "Cabinet pivot";
         clicked => { root.path = "models/node-query.gltf"; root.selector = "/Workshop/Cabinet/Pivot"; }
     }
     ambiguous := Button {
-        x <- 278px; y <- 266px; width <- 125px; height <- 34px; text <- "同名 Pivot";
+        x <- 278px; y <- 266px; width <- 125px; height <- 34px; text <- "Same name Pivot";
         clicked => { root.path = "models/node-query.gltf"; root.selector = "Pivot"; }
     }
     instance-node := Button {
-        x <- 411px; y <- 266px; width <- 140px; height <- 34px; text <- "实例节点";
+        x <- 411px; y <- 266px; width <- 140px; height <- 34px; text <- "Instance node";
         clicked => { root.path = "models/instance-picking.gltf"; root.selector = "Rear table"; }
     }
     Label {
         x <- 12px; y <- 307px; width <- 540px; height <- 28px;
-        text <- "节点数  " + Model.count(root.indices) + "  ·  黄色标记表示查询节点的原点";
+        text <- "Nodes  " + Model.count(root.indices) + "  ·  Yellow marks the node origin";
     }
 }

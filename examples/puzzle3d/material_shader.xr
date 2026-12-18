@@ -11,7 +11,7 @@ struct ProgramActor {
 }
 
 export component MaterialShaderDemo inherits Window {
-    title <- "XRack · 可编程材质";
+    title <- "XRack · Custom shader";
     width <- 634px; height <- 385px; resizable <- false;
     background <- #1a2638;
 
@@ -64,15 +64,15 @@ export component MaterialShaderDemo inherits Window {
     }
     surface-toggle := CheckBox {
         x <- 18px; y <- 338px; width <- 148px; height <- 33px;
-        text <- "PBR 纹理"; checked <-> root.surface-program;
+        text <- "PBR Textures"; checked <-> root.surface-program;
     }
     trim-toggle := CheckBox {
         x <- 169px; y <- 338px; width <- 141px; height <- 33px;
-        text <- "无光照饰条"; checked <-> root.trim-program;
+        text <- "Unlit trim"; checked <-> root.trim-program;
     }
     cutout-toggle := CheckBox {
         x <- 316px; y <- 338px; width <- 125px; height <- 33px;
-        text <- "裁切外壳"; checked <-> root.cutout;
+        text <- "Clip shell"; checked <-> root.cutout;
     }
     amount := Slider {
         x <- 453px; y <- 338px; width <- 157px; height <- 33px;

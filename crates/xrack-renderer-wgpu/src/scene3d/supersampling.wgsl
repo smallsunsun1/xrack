@@ -8,8 +8,7 @@ fn vertex(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
 }
 
-@fragment
-fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+fn area(position: vec4<f32>) -> vec4<f32> {
     let output_pixel = vec2<u32>(position.xy);
     let input_size = textureDimensions(scene_color);
     if all(input_size == output_size * 2u) {
@@ -37,6 +36,26 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return sum / (f32(input_size.x) * f32(input_size.y));
 }
 
+
+@fragment
+fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return area(position);
+}
+
+// The Metal color attachment truncates positive normalized half-floats.
+// Clamp only after averaging. Values outside [0,1] map to endpoints.
+fn truncated_half(value: vec3f) -> vec3f {
+    let v=clamp(value,vec3f(0.),vec3f(1.));
+    let normal=bitcast<vec3f>(bitcast<vec3u>(v)&vec3u(0xffffe000u));
+    return select(normal,floor(v*16777216.)/16777216.,v<vec3f(0.00006103515625));
+}
+// Preserve the intermediate rgba16float rounding before the sRGB store.
+// Clamping each original sample before averaging would lose highlights.
+@fragment
+fn area_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let rgba = area(position);
+    return vec4f(truncated_half(rgba.rgb),1.);
+}
 
 @fragment
 fn decode_item(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {

@@ -12,7 +12,7 @@ struct SurfaceCamera {
     color: color, camera-kind: string, camera-height: float,
 }
 export component ParticleMeshEmittersDemo inherits Window {
-    title <- "XRack · 网格表面发射";
+    title <- "XRack · Mesh emitter";
     width <- 670px; height <- 462px;
     background <- #182333;
 
@@ -52,25 +52,25 @@ export component ParticleMeshEmittersDemo inherits Window {
         particle-emitters <- root.emitters; particle-time <- root.time;
         order-independent-transparency <- true; cache-rendering <- true;
     }
-    Text { x <- 21px; y <- 32px; text <- "出生位置"; color <- #9eb7c9; }
-    Text { x <- 21px; y <- 186px; text <- "运行轨迹"; color <- #d0b291; }
+    Text { x <- 21px; y <- 32px; text <- "Spawn position"; color <- #9eb7c9; }
+    Text { x <- 21px; y <- 186px; text <- "Motion path"; color <- #d0b291; }
     mesh-toggle := Button {
         x <- 16px; y <- 367px; width <- 105px; height <- 35px;
-        text <- root.mesh-key == "primitive:box" ? "盒体" : "glTF 模型";
+        text <- root.mesh-key == "primitive:box" ? "Box" : "glTF Model";
         clicked => {
             root.mesh-key = root.mesh-key == "primitive:box" ? @mesh-url("models/particle-surface.gltf") : "primitive:box";
         }
     }
     mode-toggle := Button {
         x <- 130px; y <- 367px; width <- 105px; height <- 35px;
-        text <- root.direction == "surface-normal" ? "沿面法线" : "聚向目标";
+        text <- root.direction == "surface-normal" ? "Surface normal" : "Seek target";
         clicked => { root.direction = root.direction == "surface-normal" ? "target" : "surface-normal"; }
     }
-    Label { x <- 249px; y <- 367px; width <- 52px; height <- 35px; text <- "旋转"; }
+    Label { x <- 249px; y <- 367px; width <- 52px; height <- 35px; text <- "Rotation"; }
     turn-slider := Slider { x <- 302px; y <- 367px; width <- 130px; height <- 35px; minimum <- 0; maximum <- 90; value <-> root.turn; }
-    Label { x <- 444px; y <- 367px; width <- 57px; height <- 35px; text <- "横向缩放"; }
+    Label { x <- 444px; y <- 367px; width <- 57px; height <- 35px; text <- "Scale X"; }
     stretch-slider := Slider { x <- 508px; y <- 367px; width <- 143px; height <- 35px; minimum <- 0.25; maximum <- 2; value <-> root.stretch; }
-    Label { x <- 16px; y <- 418px; width <- 54px; height <- 33px; text <- "时间"; }
+    Label { x <- 16px; y <- 418px; width <- 54px; height <- 33px; text <- "Time"; }
     time-slider := Slider { x <- 72px; y <- 418px; width <- 579px; height <- 33px; minimum <- 0; maximum <- 1.25; value <-> root.time; }
 }
 
@@ -90,7 +90,7 @@ struct BounceEmitter {
 }
 
 export component ParticleSurfaceBounceDemo inherits Window {
-    title <- "XRack · 粒子表面反射";
+    title <- "XRack · Particle reflections";
     width <- 624px; height <- 408px; background <- #182333;
 
     in-out property <float> time: 0.8;
@@ -143,29 +143,29 @@ export component ParticleSurfaceBounceDemo inherits Window {
             },
         ];
     }
-    Label { x <- 18px; y <- 292px; width <- 62px; height <- 34px; text <- "时间"; }
+    Label { x <- 18px; y <- 292px; width <- 62px; height <- 34px; text <- "Time"; }
     timeline := Slider {
         x <- 82px; y <- 292px; width <- 524px; height <- 34px;
         minimum <- 0; maximum <- 2; value <-> root.time;
     }
     mode := Button {
         x <- 18px; y <- 349px; width <- 112px; height <- 34px;
-        text <- root.mode == "surface-reflected" ? "镜面反射" : "沿法线发射";
+        text <- root.mode == "surface-reflected" ? "Specular" : "Emit along normals";
         clicked => { root.mode = root.mode == "surface-reflected" ? "surface-normal" : "surface-reflected"; }
     }
     shape := Button {
         x <- 142px; y <- 349px; width <- 103px; height <- 34px;
-        text <- root.shape == "point" ? "点" : root.shape == "box" ? "盒体" :
-            root.shape == "sphere" ? "椭球" : root.shape == "cylinder" ? "圆柱" : "网格";
+        text <- root.shape == "point" ? "points" : root.shape == "box" ? "Box" :
+            root.shape == "sphere" ? "Ellipsoid" : root.shape == "cylinder" ? "Cylinder" : "Meshes";
         clicked => {
             root.shape = root.shape == "point" ? "box" : root.shape == "box" ? "sphere" :
                 root.shape == "sphere" ? "cylinder" : root.shape == "cylinder" ? "mesh" : "point";
         }
     }
-    CheckBox { x <- 258px; y <- 349px; width <- 125px; height <- 34px; text <- "非均匀缩放"; checked <-> root.nonuniform; }
-    CheckBox { x <- 389px; y <- 349px; width <- 83px; height <- 34px; text <- "镜像"; checked <-> root.mirror; }
-    CheckBox { x <- 475px; y <- 349px; width <- 77px; height <- 34px; text <- "拖尾"; checked <-> root.ribbons; }
-    CheckBox { x <- 553px; y <- 349px; width <- 70px; height <- 34px; text <- "模型"; checked <-> root.model-particles; }
+    CheckBox { x <- 258px; y <- 349px; width <- 125px; height <- 34px; text <- "Nonuniform scale"; checked <-> root.nonuniform; }
+    CheckBox { x <- 389px; y <- 349px; width <- 83px; height <- 34px; text <- "Mirror"; checked <-> root.mirror; }
+    CheckBox { x <- 475px; y <- 349px; width <- 77px; height <- 34px; text <- "Trail"; checked <-> root.ribbons; }
+    CheckBox { x <- 553px; y <- 349px; width <- 70px; height <- 34px; text <- "Model"; checked <-> root.model-particles; }
 }
 
 struct SceneShapeActor {
@@ -187,7 +187,7 @@ struct SceneShapeAttractor {
 }
 
 export component ParticleSceneShapeDemo inherits Window {
-    title <- "XRack · 场景表面粒子";
+    title <- "XRack · Surface emitter";
     width <- 640px; height <- 438px;
     background <- #182333;
 
@@ -251,14 +251,14 @@ export component ParticleSceneShapeDemo inherits Window {
     }
     mode-button := Button {
         x <- 18px; y <- 354px; width <- 121px; height <- 36px;
-        text <- root.attract ? "吸引到场景" : "从场景发射";
+        text <- root.attract ? "Attract to scene" : "Emit from scene";
         clicked => { root.attract = !root.attract; }
     }
-    CheckBox { x <- 153px; y <- 354px; width <- 116px; height <- 36px; text <- "排除右子树"; checked <-> root.exclude-right; }
-    CheckBox { x <- 278px; y <- 354px; width <- 101px; height <- 36px; text <- "局部裁剪"; checked <-> root.crop; }
-    CheckBox { x <- 388px; y <- 354px; width <- 104px; height <- 36px; text <- "隐藏右侧"; checked <-> root.hide-right; }
-    CheckBox { x <- 504px; y <- 354px; width <- 117px; height <- 36px; text <- "显示网格"; checked <-> root.show-source; }
-    Label { x <- 18px; y <- 394px; width <- 55px; height <- 34px; text <- "时间"; }
+    CheckBox { x <- 153px; y <- 354px; width <- 116px; height <- 36px; text <- "Exclude right subtree"; checked <-> root.exclude-right; }
+    CheckBox { x <- 278px; y <- 354px; width <- 101px; height <- 36px; text <- "Local clip"; checked <-> root.crop; }
+    CheckBox { x <- 388px; y <- 354px; width <- 104px; height <- 36px; text <- "Hide right"; checked <-> root.hide-right; }
+    CheckBox { x <- 504px; y <- 354px; width <- 117px; height <- 36px; text <- "Show grid"; checked <-> root.show-source; }
+    Label { x <- 18px; y <- 394px; width <- 55px; height <- 34px; text <- "Time"; }
     time-slider := Slider { x <- 78px; y <- 394px; width <- 543px; height <- 34px; minimum <- 0; maximum <- 2; value <-> root.time; }
 }
 
@@ -276,7 +276,7 @@ struct PointCloudAttractor {
 }
 
 export component ParticlePointCloudDemo inherits Window {
-    title <- "XRack · CBOR 粒子点集";
+    title <- "XRack · CBOR Particle points";
     width <- 640px; height <- 438px; background <- #182333;
     in-out property <float> time: 0.81;
     in-out property <int> population: 259;
@@ -334,13 +334,13 @@ export component ParticlePointCloudDemo inherits Window {
     }
     mode-button := Button {
         x <- 18px; y <- 354px; width <- 118px; height <- 36px;
-        text <- root.attract ? "吸引到点集" : "从点集发射";
+        text <- root.attract ? "Attract to points" : "Emit from points";
         clicked => { root.attract = !root.attract; }
     }
-    CheckBox { x <- 149px; y <- 354px; width <- 110px; height <- 36px; text <- "种子打乱"; checked <-> root.shuffle; }
-    CheckBox { x <- 270px; y <- 354px; width <- 104px; height <- 36px; text <- "径向发射"; checked <-> root.radial; }
-    CheckBox { x <- 387px; y <- 354px; width <- 107px; height <- 36px; text <- "网格混合"; checked <-> root.mixed; }
-    CheckBox { x <- 508px; y <- 354px; width <- 112px; height <- 36px; text <- "持续发射"; checked <-> root.stream; }
-    Label { x <- 18px; y <- 394px; width <- 55px; height <- 34px; text <- "时间"; }
+    CheckBox { x <- 149px; y <- 354px; width <- 110px; height <- 36px; text <- "Shuffle seed"; checked <-> root.shuffle; }
+    CheckBox { x <- 270px; y <- 354px; width <- 104px; height <- 36px; text <- "Radial emission"; checked <-> root.radial; }
+    CheckBox { x <- 387px; y <- 354px; width <- 107px; height <- 36px; text <- "Mesh blend"; checked <-> root.mixed; }
+    CheckBox { x <- 508px; y <- 354px; width <- 112px; height <- 36px; text <- "Continuous emission"; checked <-> root.stream; }
+    Label { x <- 18px; y <- 394px; width <- 55px; height <- 34px; text <- "Time"; }
     time-slider := Slider { x <- 78px; y <- 394px; width <- 543px; height <- 34px; minimum <- 0; maximum <- 2; value <-> root.time; }
 }

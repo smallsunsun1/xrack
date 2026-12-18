@@ -6,8 +6,8 @@ import subprocess
 
 from examples.android.uiautomator import Device
 
-READY = "点击按钮或按 F2"
-PLAYING = "正在播放音效"
+READY = "Click or press F2"
+PLAYING = "Playing sound"
 
 
 def verify(
@@ -18,13 +18,13 @@ def verify(
     device.call("shell", "am", "start", "-W", "-n", target, *extras)
     try:
         device.find(READY)
-        device.tap("循环播放")
-        device.tap("播放确认音")
+        device.tap("Loop playback")
+        device.tap("Play chime")
         device.find(PLAYING)
-        device.tap("停止音效（F3）")
+        device.tap("Stop sound (F3)")
         device.find(READY)
 
-        device.tap("播放确认音")
+        device.tap("Play chime")
         device.find(PLAYING)
         device.call("shell", "input", "keyevent", "KEYCODE_HOME")
         device.call(

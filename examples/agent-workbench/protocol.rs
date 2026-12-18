@@ -386,7 +386,7 @@ impl Snapshot {
             vec![ConversationSummary {
                 id: 0,
                 workspace: workspace.clone(),
-                title: "新会话".into(),
+                title: "New conversation".into(),
                 archived: false,
                 pinned: false,
                 project_workspace: None,
@@ -745,7 +745,7 @@ fn conversation_title(text: &str) -> String {
 
 fn fork_error_with_worktree(message: String, worktree: Option<&str>) -> String {
     if let Some(path) = worktree {
-        format!("{message}。工作树保留在 {path}")
+        format!("{message}. Worktree kept at {path}")
     } else {
         message
     }
@@ -793,9 +793,9 @@ fn history_fork_point(turn: &Value) -> Option<ForkPoint> {
         .map_or_else(
             || {
                 if items.iter().any(|item| item["type"] == "contextCompaction") {
-                    "上下文压缩".into()
+                    "Context compaction".into()
                 } else {
-                    "会话活动".into()
+                    "Conversation activity".into()
                 }
             },
             |text| conversation_title(&text),
@@ -926,7 +926,9 @@ impl Protocol {
         if self.snapshot.view.project_workspace.is_empty() {
             match self.project_index.load() {
                 Ok(projects) => self.snapshot.projects = Arc::new(projects),
-                Err(error) => self.snapshot.project_status = format!("读取项目列表失败：{error}"),
+                Err(error) => {
+                    self.snapshot.project_status = format!("Could not load projects: {error}")
+                }
             }
             self.dirty = true;
         } else {
@@ -936,7 +938,9 @@ impl Protocol {
         match self.tabs.load() {
             Ok(saved) if !saved.open.is_empty() => self.startup_tabs = Some(saved),
             Ok(_) => {}
-            Err(error) => self.snapshot.project_status = format!("读取会话标签失败（{error}）"),
+            Err(error) => {
+                self.snapshot.project_status = format!("Failed to read conversation tags ({error})")
+            }
         }
         self.snapshot.tabs_restoring = self.startup_tabs.is_some();
         self.snapshot.composer_ready = true;
@@ -957,7 +961,7 @@ impl Protocol {
             }
             let mut title = conversation_title(&record.content.text);
             if title.is_empty() {
-                title = "未发送的草稿".into();
+                title = "Unsent draft".into();
             }
             if !reused_startup
                 && record.workspace == self.snapshot.view.workspace
@@ -1027,7 +1031,7 @@ impl Protocol {
             }
         }
         if let Err(error) = self.tabs.save(&saved) {
-            self.status(format!("保存会话标签失败（{error}）"));
+            self.status(format!("Could not save conversation tags ({error})"));
         }
     }
 
@@ -1062,7 +1066,7 @@ impl Protocol {
                     self.inactive.insert(id, conversation);
                     self.snapshot.conversations.push(ConversationSummary {
                         id,
-                        title: "新会话".into(),
+                        title: "New conversation".into(),
                         workspace: tab.workspace,
                         project_workspace: project,
                         archived: false,
@@ -1166,7 +1170,9 @@ impl Protocol {
                 Arc::make_mut(&mut self.snapshot.projects),
             )
             .err()
-            .map_or_else(String::new, |error| format!("保存项目列表失败：{error}"));
+            .map_or_else(String::new, |error| {
+                format!("Could not save projects: {error}")
+            });
         self.dirty = true;
     }
 
@@ -1214,48 +1220,59 @@ impl Protocol {
     fn request_expired(&mut self, request: Request) {
         match request {
             Request::RestoreTab(_) => self.finish_tab_restore(),
-            Request::Handoff { .. } => {
-                self.handoff_failed("工作目录更新超时，可在核对后重试".into())
+            Request::Handoff { .. } => self
+                .handoff_failed("Working directory update timed out. Check before retrying".into()),
+            Request::SearchProjects => {
+                self.project_search_failed("Search timed out. Try again".into())
             }
-            Request::SearchProjects => self.project_search_failed("搜索超时，可重试".into()),
             Request::ProjectSessions { project, .. } => {
-                self.project_history_failed(&project, "读取超时，可重试".into());
+                self.project_history_failed(&project, "Read timed out. Try again".into());
             }
             Request::Sessions { .. } | Request::IndexedThread { .. } => {
                 self.settle_session_list();
-                self.snapshot.history_status = "读取会话列表超时，可重试".into();
+                self.snapshot.history_status = "Conversation list timed out. Try again".into();
             }
             Request::History { .. } => {
                 self.snapshot.view.restoring = false;
-                self.status("读取会话历史超时，可重新选择会话");
+                self.status("History request timed out. Select the conversation again");
             }
             Request::Rename { conversation, .. } => {
-                self.rename_failed(conversation, "重命名请求超时，可重试".into())
+                self.rename_failed(conversation, "Rename timed out. Try again".into())
             }
             Request::SetArchived { conversation, .. } => {
-                self.archive_failed(conversation, "归档操作超时，可重试".into());
+                self.archive_failed(
+                    conversation,
+                    "Archive operation timed out. Try again".into(),
+                );
             }
-            Request::Models { .. } => self.models_failed("读取模型列表超时，可重试".into()),
+            Request::Models { .. } => self.models_failed("Model list timed out. Try again".into()),
             Request::Skills => self.set_skill_state(SkillCatalogState::Failed(String::new())),
-            Request::Followup { .. } => self.followup_failed("发送状态未确认，草稿已保留".into()),
+            Request::Followup { .. } => {
+                self.followup_failed("Send status unconfirmed, Draft kept".into())
+            }
             Request::QueueAction { action, .. } => {
-                self.queue_action_failed(&action, "队列操作超时，可刷新后重试".into());
+                self.queue_action_failed(
+                    &action,
+                    "Queue operation timed out. Refresh and retry".into(),
+                );
             }
             Request::QueueList { .. } => {
                 self.snapshot.view.queue_loading = false;
                 self.dirty = true;
             }
             Request::Compact { .. } if self.snapshot.view.compacting => {
-                self.finish("等待压缩响应超时", ActivityState::Unfinished);
+                self.finish("Compaction timed out", ActivityState::Unfinished);
             }
             Request::Review { .. } if self.snapshot.view.reviewing => {
-                self.finish("等待审阅响应超时", ActivityState::Unfinished);
+                self.finish("Review timed out", ActivityState::Unfinished);
             }
             Request::Fork { worktree, .. } => self.fork_failed(fork_error_with_worktree(
-                "分支创建响应超时".into(),
+                "Branch creation timed out".into(),
                 worktree.as_deref(),
             )),
-            Request::ForkTitle { .. } => self.fork_failed("分支已创建，名称保存超时".into()),
+            Request::ForkTitle { .. } => {
+                self.fork_failed("Branch created, Saving name timed out".into())
+            }
             Request::Thread { attempt, .. }
             | Request::Resume { attempt, .. }
             | Request::Turn(attempt)
@@ -1266,14 +1283,14 @@ impl Protocol {
                         .as_ref()
                         .is_some_and(|turn| turn.id.is_none()) =>
             {
-                self.finish("等待轮次响应超时", ActivityState::Unfinished);
+                self.finish("Turn timed out", ActivityState::Unfinished);
             }
             Request::Interrupt(attempt) if self.is_current(attempt) => {
                 self.snapshot.view.stopping = false;
                 if let Some(turn) = &mut self.runtime.turn {
                     turn.interrupt_sent = false;
                 }
-                self.status("停止响应超时，可重试");
+                self.status("Stop request timed out. Try again");
             }
             _ => {}
         }
@@ -1406,12 +1423,12 @@ impl Protocol {
         self.invalidate_skills();
         self.snapshot.tabs_restoring = false;
         if self.snapshot.project_search.loading {
-            self.project_search_failed("Codex 未连接".into());
+            self.project_search_failed("Codex Disconnected".into());
         }
         for history in Arc::make_mut(&mut self.snapshot.project_histories).values_mut() {
             if history.loading {
                 history.loading = false;
-                history.status = "Codex 未连接".into();
+                history.status = "Codex Disconnected".into();
             }
         }
         self.snapshot.view.restoring = false;
@@ -1419,7 +1436,7 @@ impl Protocol {
         self.snapshot.view.archive_pending = false;
         self.snapshot.models_loading = false;
         if self.snapshot.fork_pending {
-            self.fork_failed("连接已关闭，分支操作未确认".into());
+            self.fork_failed("Connection closed, Branch operation unconfirmed".into());
         }
         let parked: Vec<_> = self.inactive.keys().copied().collect();
         for id in parked {
@@ -1436,13 +1453,16 @@ impl Protocol {
         self.snapshot.view.queue_loading = false;
         self.snapshot.view.queue_pending = false;
         if self.snapshot.view.handoff_pending {
-            self.handoff_failed("连接已关闭，工作目录更新未确认".into());
+            self.handoff_failed("Connection closed, Directory change unconfirmed".into());
         }
         if self.snapshot.view.followup_pending {
-            self.followup_failed("连接已关闭，草稿已保留".into());
+            self.followup_failed("Connection closed, Draft kept".into());
         }
         if self.snapshot.view.rename_pending {
-            self.rename_failed(self.snapshot.view.conversation, "Codex 连接已关闭".into());
+            self.rename_failed(
+                self.snapshot.view.conversation,
+                "Codex Connection closed".into(),
+            );
         }
         self.finish(reason, ActivityState::Unfinished);
     }
@@ -1650,7 +1670,7 @@ impl Protocol {
                     .is_some_and(|thread| !thread.resumed)
                     && (self.snapshot.view.queue_loading || !self.snapshot.view.queued.is_empty())
                 {
-                    self.status("请先接回待发队列");
+                    self.status("Reconnect the queue first");
                     return;
                 }
                 if self.snapshot.view.workspace.is_empty() || prompt.is_empty() {
@@ -1666,7 +1686,9 @@ impl Protocol {
                     self.snapshot.view.turn_options.model.as_str()
                 };
                 if !self.model_accepts_prompt(model, &prompt) {
-                    self.status("当前模型接受文本，请选择支持图片的模型");
+                    self.status(
+                        "This model accepts text only. Choose a model that accepts images.",
+                    );
                     return;
                 }
                 self.snapshot.fork_error.clear();
@@ -1803,7 +1825,7 @@ impl Protocol {
             || workspace == original
         {
             self.status(format!(
-                "工作树已在 {workspace} 创建，当前会话未能切换到该目录"
+                "Created worktree at {workspace}. Could not change the conversation directory."
             ));
             return;
         }
@@ -1813,7 +1835,8 @@ impl Protocol {
             .relocate(key, &workspace)
             .and_then(|()| self.tabs.relocate(key, &workspace))
         {
-            self.snapshot.project_status = format!("工作树草稿位置保存失败（{error}）");
+            self.snapshot.project_status =
+                format!("Could not save worktree draft location ({error})");
         }
         self.snapshot.view.workspace = workspace.clone();
         let project = self.snapshot.project_workspace().to_owned();
@@ -1845,7 +1868,8 @@ impl Protocol {
             || !Path::new(&worktree).is_absolute()
             || !Path::new(&workspace).is_dir()
         {
-            self.snapshot.view.handoff_error = "请等会话和待发队列空闲后再交接".into();
+            self.snapshot.view.handoff_error =
+                "Wait for conversation and queue to become idle".into();
             self.dirty = true;
             return;
         }
@@ -1893,7 +1917,7 @@ impl Protocol {
             .as_mut()
             .filter(|thread| thread.id == thread_id)
         else {
-            self.handoff_failed("会话已变化，无法确认交接".into());
+            self.handoff_failed("Conversation changed. Cannot confirm handoff".into());
             return;
         };
         thread.resumed = true;
@@ -1905,7 +1929,8 @@ impl Protocol {
             .and_then(|()| self.drafts.relocate(key, &workspace))
             .and_then(|()| self.tabs.relocate(key, &workspace));
         if let Err(error) = persisted {
-            self.snapshot.project_status = format!("工作目录已更新，交接记录保存失败（{error}）");
+            self.snapshot.project_status =
+                format!("Working directory updated, Could not save handoff ({error})");
         }
         self.snapshot.view.workspace = workspace.clone();
         self.snapshot.view.associated_worktree = Some(worktree);
@@ -1942,7 +1967,7 @@ impl Protocol {
         }
         if self.snapshot.current_archived() {
             self.fork_failed(fork_error_with_worktree(
-                "请先恢复归档会话，再创建分支".into(),
+                "Restore the conversation first, then create a branch".into(),
                 worktree.as_deref(),
             ));
             return;
@@ -1951,7 +1976,7 @@ impl Protocol {
             .as_deref()
             .is_some_and(|path| !Path::new(path).is_absolute())
         {
-            self.fork_failed("工作树需要绝对路径".into());
+            self.fork_failed("Absolute worktree path required".into());
             return;
         }
         if !self.snapshot.connected
@@ -1961,7 +1986,7 @@ impl Protocol {
             || self.snapshot.view.archive_pending
         {
             self.fork_failed(fork_error_with_worktree(
-                "请等当前操作完成后再创建分支".into(),
+                "Wait before creating a branch".into(),
                 worktree.as_deref(),
             ));
             return;
@@ -1983,7 +2008,7 @@ impl Protocol {
             }
             _ => {
                 self.fork_failed(fork_error_with_worktree(
-                    "所选轮次已不可用，请重新选择".into(),
+                    "Turn unavailable. Select again".into(),
                     worktree.as_deref(),
                 ));
                 return;
@@ -1996,8 +2021,8 @@ impl Protocol {
                 .conversations
                 .iter()
                 .find(|row| row.id == self.snapshot.view.conversation)
-                .map_or("会话", |row| row.title.as_str());
-            format!("{} · 分支", current.chars().take(65).collect::<String>())
+                .map_or("Conversation", |row| row.title.as_str());
+            format!("{} · Branch", current.chars().take(65).collect::<String>())
         } else {
             name
         };
@@ -2044,7 +2069,7 @@ impl Protocol {
     ) {
         let Some(thread_id) = result["thread"]["id"].as_str().filter(|id| !id.is_empty()) else {
             self.fork_failed(fork_error_with_worktree(
-                "Codex 未返回分支会话 ID".into(),
+                "Codex No forked conversation returned ID".into(),
                 worktree.as_deref(),
             ));
             return;
@@ -2063,7 +2088,7 @@ impl Protocol {
             })
         {
             self.fork_failed(fork_error_with_worktree(
-                "Codex 返回了已存在的会话 ID".into(),
+                "Codex An existing conversation was returned ID".into(),
                 worktree.as_deref(),
             ));
             return;
@@ -2075,7 +2100,7 @@ impl Protocol {
             && reported != Some(expected)
         {
             self.fork_failed(fork_error_with_worktree(
-                "Codex 返回的分支目录与工作树不一致".into(),
+                "Codex Branch and worktree directories differ".into(),
                 Some(expected),
             ));
             return;
@@ -2088,7 +2113,7 @@ impl Protocol {
             .as_str()
             .or_else(|| result["thread"]["preview"].as_str())
             .filter(|title| !title.trim().is_empty())
-            .map_or_else(|| "会话分支".into(), conversation_title);
+            .map_or_else(|| "Conversation branch".into(), conversation_title);
         let workspace = worktree.unwrap_or_else(|| self.snapshot.view.workspace.clone());
         let project = (workspace != self.snapshot.project_workspace())
             .then(|| self.snapshot.project_workspace().to_owned());
@@ -2125,7 +2150,8 @@ impl Protocol {
             self.fork_index
                 .remember(thread_id, &workspace, false, project.as_deref())
         {
-            self.snapshot.fork_error = format!("分支已创建，侧栏索引保存失败（{error}）");
+            self.snapshot.fork_error =
+                format!("Branch created, Could not save sidebar index ({error})");
         }
         self.snapshot.archive_view = false;
         self.clear_search();
@@ -2167,9 +2193,9 @@ impl Protocol {
                     .iter()
                     .any(|entry| matches!(entry.as_ref(), Entry::Compaction))
                 {
-                    "上下文压缩".into()
+                    "Context compaction".into()
                 } else {
-                    "会话活动".into()
+                    "Conversation activity".into()
                 }
             });
         let points = Arc::make_mut(&mut self.snapshot.view.fork_points);
@@ -2292,7 +2318,7 @@ impl Protocol {
             return;
         }
         let Some(thread) = &self.runtime.thread else {
-            self.followup_failed("当前会话还未连接，草稿已保留".into());
+            self.followup_failed("Conversation not connected, Draft kept".into());
             return;
         };
         if conversation != self.snapshot.view.conversation
@@ -2304,11 +2330,13 @@ impl Protocol {
             || !thread.resumed
             || prompt.is_empty()
         {
-            self.followup_failed("当前无法发送追加消息，草稿已保留".into());
+            self.followup_failed("Cannot send follow-up now, Draft kept".into());
             return;
         }
         if !self.model_accepts_prompt(&thread.reported_options.model, &prompt) {
-            self.followup_failed("当前轮次的模型接受文本，图片草稿已保留".into());
+            self.followup_failed(
+                "The current model accepts text only. Your image draft was kept.".into(),
+            );
             return;
         }
         let mut params = json!({
@@ -2323,7 +2351,7 @@ impl Protocol {
                 .as_ref()
                 .is_some_and(|active| active.id.as_deref() == Some(turn_id.as_str()))
             {
-                self.followup_failed("这轮已结束，草稿已保留".into());
+                self.followup_failed("Turn ended, Draft kept".into());
                 return;
             }
             params["expectedTurnId"] = json!(turn_id);
@@ -2460,7 +2488,7 @@ impl Protocol {
             .iter()
             .any(|item| item == &original)
         {
-            self.snapshot.view.queue_edit_error = "待发消息已变动，编辑内容已保留".into();
+            self.snapshot.view.queue_edit_error = "Queued message changed. Edits kept".into();
             self.dirty = true;
             return;
         }
@@ -2632,7 +2660,7 @@ impl Protocol {
             return;
         };
         let Some(thread) = &runtime.thread else {
-            self.rename_failed(conversation, "会话尚未保存".into());
+            self.rename_failed(conversation, "Conversation not saved yet".into());
             return;
         };
         if !self
@@ -2643,13 +2671,13 @@ impl Protocol {
                 .conversation_state(conversation)
                 .is_some_and(|(view, _)| view.rename_pending)
             {
-                self.rename_failed(conversation, "当前无法重命名，可稍后重试".into());
+                self.rename_failed(conversation, "Cannot rename now. Retry later".into());
             }
             return;
         }
         let name = conversation_title(&name);
         if name.is_empty() {
-            self.rename_failed(conversation, "请输入会话名称".into());
+            self.rename_failed(conversation, "Enter a conversation name".into());
             return;
         }
         let params = json!({"threadId":thread.id,"name":name});
@@ -2696,9 +2724,9 @@ impl Protocol {
             view.archive_pending = true;
         }
         let (method, status) = if archived {
-            ("thread/archive", "正在归档…")
+            ("thread/archive", "Archiving…")
         } else {
-            ("thread/unarchive", "正在恢复…")
+            ("thread/unarchive", "Restoring…")
         };
         self.manage_status(conversation, status.into());
         self.request(
@@ -2765,7 +2793,7 @@ impl Protocol {
             }
             Err(error) => {
                 self.snapshot.sidebar_status.clear();
-                self.snapshot.pin_status = format!("无法更新置顶状态（{error}）");
+                self.snapshot.pin_status = format!("Cannot update pin ({error})");
             }
         }
         self.dirty = true;
@@ -2797,7 +2825,7 @@ impl Protocol {
             if row.pinned
                 && let Err(error) = self.pin_index.archive(&thread.id, archived)
             {
-                self.snapshot.pin_status = format!("无法更新置顶索引（{error}）");
+                self.snapshot.pin_status = format!("Cannot update pin index ({error})");
             }
         }
         self.dirty = true;
@@ -2893,7 +2921,7 @@ impl Protocol {
 
     fn models_listed(&mut self, result: &Value, requested_cursor: Option<String>) {
         let Some(data) = result["data"].as_array() else {
-            self.models_failed("无法读取模型列表".into());
+            self.models_failed("Cannot read models".into());
             return;
         };
         let models = &mut self.discovered_models;
@@ -2912,7 +2940,7 @@ impl Protocol {
         } else {
             self.snapshot.models = Arc::new(std::mem::take(models));
             if self.snapshot.models.is_empty() {
-                self.models_failed("当前没有可选择的模型".into());
+                self.models_failed("No models available".into());
             } else {
                 self.snapshot.models_loading = false;
                 self.dirty = true;
@@ -2922,10 +2950,10 @@ impl Protocol {
 
     fn install_thread(&mut self, result: &Value) -> Result<(), String> {
         let Some(thread_id) = result["thread"]["id"].as_str().filter(|id| !id.is_empty()) else {
-            return Err("Codex 没有返回会话 ID".into());
+            return Err("Codex No conversation returned ID".into());
         };
         if self.conversation_for_thread(thread_id).is_some() {
-            return Err("Codex 返回了已存在的会话 ID".into());
+            return Err("Codex An existing conversation was returned ID".into());
         }
         self.runtime.thread = Some(Thread {
             id: thread_id.to_owned(),
@@ -2943,7 +2971,9 @@ impl Protocol {
                 Some(project),
             )
         {
-            self.status(format!("会话已创建，工作树索引保存失败（{error}）"));
+            self.status(format!(
+                "Conversation created, Failed to save worktree index ({error})"
+            ));
         }
         self.remember_thread_defaults(result);
         Ok(())
@@ -2958,10 +2988,10 @@ impl Protocol {
             return;
         }
         if let Err(error) = self.drafts.rekey(&self.snapshot.view.draft_key, &key) {
-            self.status(format!("迁移会话草稿失败（{error}）"));
+            self.status(format!("Could not migrate drafts ({error})"));
         } else {
             if let Err(error) = self.tabs.rekey(&self.snapshot.view.draft_key, &key) {
-                self.snapshot.project_status = format!("迁移会话标签失败（{error}）");
+                self.snapshot.project_status = format!("Could not migrate tags ({error})");
             }
             self.snapshot.view.draft_key = key;
             self.dirty = true;
@@ -3175,7 +3205,7 @@ impl Protocol {
 
     fn project_sessions_listed(&mut self, project: &str, workspaces: &[String], result: &Value) {
         let Some(threads) = result["data"].as_array() else {
-            self.project_history_failed(project, "无法读取会话，可重试".into());
+            self.project_history_failed(project, "Cannot read conversation. Try again".into());
             return;
         };
         let workspaces = workspaces
@@ -3229,7 +3259,7 @@ impl Protocol {
             return;
         }
         if !self.snapshot.connected {
-            self.project_search_failed("Codex 未连接".into());
+            self.project_search_failed("Codex Disconnected".into());
             return;
         }
         if !more {
@@ -3261,7 +3291,7 @@ impl Protocol {
         }
         let search = Arc::make_mut(&mut self.snapshot.project_search);
         if search.workspaces.is_empty() {
-            self.project_search_failed("还没有可搜索的项目".into());
+            self.project_search_failed("No searchable projects yet".into());
             return;
         }
         search.loading = true;
@@ -3284,7 +3314,7 @@ impl Protocol {
 
     fn project_search_listed(&mut self, result: &Value) {
         let Some(threads) = result["data"].as_array() else {
-            self.project_search_failed("搜索结果无法读取，可重试".into());
+            self.project_search_failed("Cannot read search results. Try again".into());
             return;
         };
         let request = self.snapshot.project_search.clone();
@@ -3315,7 +3345,7 @@ impl Protocol {
     fn sessions_listed(&mut self, result: &Value, more: bool) {
         let threads = result["data"].as_array().map_or(&[][..], Vec::as_slice);
         if !result["data"].is_array() {
-            self.snapshot.history_status = "无法读取历史会话".into();
+            self.snapshot.history_status = "Cannot read earlier conversation".into();
         }
         self.merge_sessions(threads, None);
         let native_ids = threads
@@ -3352,8 +3382,11 @@ impl Protocol {
         let project = self.snapshot.project_workspace();
         let archived = self.snapshot.archive_view;
         let indexes = [
-            (self.fork_index.records(project, archived), "分支"),
-            (self.pin_index.records(project, archived), "置顶会话"),
+            (self.fork_index.records(project, archived), "Branch"),
+            (
+                self.pin_index.records(project, archived),
+                "Pinned conversation",
+            ),
         ];
         let mut requested = HashSet::new();
         for (result, label) in indexes {
@@ -3377,7 +3410,7 @@ impl Protocol {
                     }
                 }
                 Err(error) => {
-                    self.snapshot.history_status = format!("读取{label}索引失败（{error}）")
+                    self.snapshot.history_status = format!("Load {label} Indexing failed ({error})")
                 }
             }
         }
@@ -3497,7 +3530,7 @@ impl Protocol {
                 && !scope.linked_read
                 && let Err(error) = self.pin_index.archive(id, scope.archived)
             {
-                self.snapshot.pin_status = format!("无法更新置顶索引（{error}）");
+                self.snapshot.pin_status = format!("Cannot update pin index ({error})");
             }
             if let Some(&conversation) = known.get(id) {
                 matches.push(conversation);
@@ -3529,7 +3562,7 @@ impl Protocol {
                 .or_else(|| (workspace != project).then(|| project.clone()))
                 .filter(|project| project != workspace);
             let thread = id.to_owned();
-            let title = conversation_title(title.unwrap_or("历史会话"));
+            let title = conversation_title(title.unwrap_or("Previous conversation"));
             let id = self.next_conversation;
             self.next_conversation += 1;
             matches.push(id);
@@ -3684,7 +3717,7 @@ impl Protocol {
             ConversationSummary {
                 id,
                 workspace,
-                title: "新会话".into(),
+                title: "New conversation".into(),
                 archived: false,
                 pinned: false,
                 project_workspace,
@@ -3770,7 +3803,7 @@ impl Protocol {
     fn history_loaded(&mut self, result: &Value, earlier: bool) {
         self.snapshot.view.restoring = false;
         let Some(turns) = result["data"].as_array() else {
-            self.status("无法读取会话历史");
+            self.status("Cannot read conversation history");
             return;
         };
         let Some(thread) = &mut self.runtime.thread else {
@@ -3870,7 +3903,7 @@ impl Protocol {
                 };
             } else if plan {
                 self.finish(
-                    "请选择一个可用模型再发送计划请求",
+                    "Select a model before requesting a plan",
                     ActivityState::Unfinished,
                 );
                 return;
@@ -3928,7 +3961,7 @@ impl Protocol {
                 } else if let Some(thread) = params["threadId"].as_str()
                     && let Err(error) = self.pin_index.archive(thread, archived)
                 {
-                    self.snapshot.pin_status = format!("无法更新置顶索引（{error}）");
+                    self.snapshot.pin_status = format!("Cannot update pin index ({error})");
                     self.dirty = true;
                 }
                 self.pending.retain(|_, pending| {
@@ -3960,36 +3993,46 @@ impl Protocol {
 
     fn response(&mut self, request: Request, message: &Value) -> Result<(), String> {
         if let Some(error) = message.get("error") {
-            let reason = error["message"].as_str().unwrap_or("未知协议错误");
+            let reason = error["message"]
+                .as_str()
+                .unwrap_or("Unknown protocol error");
             match request {
-                Request::Initialize => return Err(format!("连接失败：{reason}")),
+                Request::Initialize => return Err(format!("Connection failed: {reason}")),
                 Request::RestoreTab(_) => self.finish_tab_restore(),
                 Request::Handoff { .. } => {
-                    self.handoff_failed(format!("工作目录更新失败（{reason}）"))
+                    self.handoff_failed(format!("Working directory update failed ({reason})"))
                 }
-                Request::Models { .. } => self.models_failed(format!("读取模型失败（{reason}）")),
+                Request::Models { .. } => {
+                    self.models_failed(format!("Could not read model ({reason})"))
+                }
                 Request::Skills => self.set_skill_state(SkillCatalogState::Failed(reason.into())),
                 Request::Followup { .. } => {
-                    self.followup_failed(format!("追加失败（{reason}），草稿已保留"))
+                    self.followup_failed(format!("Append failed ({reason}), Draft kept"))
                 }
                 Request::Compact { conversation, .. }
                     if conversation == self.snapshot.view.conversation
                         && self.snapshot.view.compacting =>
                 {
-                    self.finish(format!("压缩失败（{reason}）"), ActivityState::Unfinished);
+                    self.finish(
+                        format!("Compaction failed ({reason})"),
+                        ActivityState::Unfinished,
+                    );
                 }
                 Request::Review { conversation, .. }
                     if conversation == self.snapshot.view.conversation
                         && self.snapshot.view.reviewing =>
                 {
-                    self.finish(format!("审阅失败（{reason}）"), ActivityState::Unfinished);
+                    self.finish(
+                        format!("Review failed ({reason})"),
+                        ActivityState::Unfinished,
+                    );
                 }
                 Request::Fork { worktree, .. } => self.fork_failed(fork_error_with_worktree(
-                    format!("创建分支失败（{reason}）"),
+                    format!("Branch creation failed ({reason})"),
                     worktree.as_deref(),
                 )),
                 Request::ForkTitle { .. } => {
-                    self.fork_failed(format!("分支已创建，名称保存失败（{reason}）"))
+                    self.fork_failed(format!("Branch created, Could not save name ({reason})"))
                 }
                 Request::QueueList { conversation, .. }
                     if conversation == self.snapshot.view.conversation =>
@@ -4001,19 +4044,20 @@ impl Protocol {
                     conversation,
                     action,
                 } if conversation == self.snapshot.view.conversation => {
-                    self.queue_action_failed(&action, format!("队列操作失败（{reason}）"));
+                    self.queue_action_failed(&action, format!("Queue operation failed ({reason})"));
                 }
                 Request::Thread { attempt, .. }
                 | Request::Resume { attempt, .. }
                 | Request::Turn(attempt)
                     if self.is_current(attempt) =>
                 {
-                    self.finish(format!("发送失败：{reason}"), ActivityState::Unfinished);
+                    self.finish(format!("Send failed: {reason}"), ActivityState::Unfinished);
                 }
                 Request::Sessions { workspace, more }
                     if workspace == self.snapshot.view.workspace =>
                 {
-                    self.snapshot.history_status = format!("会话列表加载失败：{reason}");
+                    self.snapshot.history_status =
+                        format!("Could not load conversations: {reason}");
                     if !more {
                         self.lookup_indexed_threads(&HashSet::new());
                     }
@@ -4021,33 +4065,36 @@ impl Protocol {
                 }
                 Request::IndexedThread { .. } => self.settle_session_list(),
                 Request::ProjectSessions { project, .. } => {
-                    self.project_history_failed(&project, format!("读取会话失败（{reason}）"));
+                    self.project_history_failed(
+                        &project,
+                        format!("Could not read conversation ({reason})"),
+                    );
                 }
                 Request::SearchProjects => {
-                    self.project_search_failed(format!("搜索会话失败（{reason}）"));
+                    self.project_search_failed(format!("Conversation search failed ({reason})"));
                 }
                 Request::Rename { conversation, .. } => {
-                    self.rename_failed(conversation, format!("重命名失败（{reason}）"))
+                    self.rename_failed(conversation, format!("Rename failed ({reason})"))
                 }
                 Request::SetArchived {
                     conversation,
                     archived,
                 } => {
-                    let action = if archived { "归档" } else { "恢复" };
-                    self.archive_failed(conversation, format!("{action}失败（{reason}）"));
+                    let action = if archived { "Archive" } else { "Restore" };
+                    self.archive_failed(conversation, format!("{action} Failed ({reason})"));
                 }
                 Request::History { conversation, .. }
                     if conversation == self.snapshot.view.conversation =>
                 {
                     self.snapshot.view.restoring = false;
-                    self.status(format!("会话历史加载失败：{reason}"));
+                    self.status(format!("Could not load conversation history: {reason}"));
                 }
                 Request::Interrupt(attempt) if self.is_current(attempt) => {
                     self.snapshot.view.stopping = false;
                     if let Some(turn) = &mut self.runtime.turn {
                         turn.interrupt_sent = false;
                     }
-                    self.status(format!("停止失败：{reason}"));
+                    self.status(format!("Stop failed: {reason}"));
                 }
                 _ => {}
             }
@@ -4086,7 +4133,9 @@ impl Protocol {
                 if confirmed {
                     self.handoff_confirmed(&thread, workspace, worktree);
                 } else {
-                    self.handoff_failed("Codex 返回的会话或运行目录与目标不一致".into());
+                    self.handoff_failed(
+                        "Codex Conversation or directory does not match target".into(),
+                    );
                 }
             }
             Request::Models { cursor } => self.models_listed(result, cursor),
@@ -4107,7 +4156,10 @@ impl Protocol {
                 if let Some(thread) = &mut self.runtime.thread {
                     if result["thread"]["id"] != thread.id {
                         if self.snapshot.view.reviewing {
-                            self.finish("Codex 返回了不同的会话 ID", ActivityState::Unfinished);
+                            self.finish(
+                                "Codex Different conversation returned ID",
+                                ActivityState::Unfinished,
+                            );
                         }
                         return Ok(());
                     }
@@ -4120,12 +4172,12 @@ impl Protocol {
                     }
                     self.set_title(
                         conversation,
-                        conversation_title(&format!("审阅 · {}", target.title())),
+                        conversation_title(&format!("Review · {}", target.title())),
                     );
                 }
                 if self.snapshot.view.reviewing {
                     if self.snapshot.view.stopping {
-                        self.finish("已取消审阅", ActivityState::Interrupted);
+                        self.finish("Review canceled", ActivityState::Interrupted);
                     } else {
                         self.send_review(target);
                     }
@@ -4148,7 +4200,7 @@ impl Protocol {
                 {
                     self.native_turn_started(turn_id);
                 } else {
-                    self.finish("Codex 未确认当前会话的审阅轮次", ActivityState::Unfinished);
+                    self.finish("Codex Review turn not confirmed", ActivityState::Unfinished);
                 }
             }
             Request::Fork {
@@ -4185,7 +4237,10 @@ impl Protocol {
                 };
                 if result["thread"]["id"] != thread.id {
                     if self.snapshot.view.compacting {
-                        self.finish("Codex 返回了不同的会话 ID", ActivityState::Unfinished);
+                        self.finish(
+                            "Codex Different conversation returned ID",
+                            ActivityState::Unfinished,
+                        );
                     }
                     return Ok(());
                 }
@@ -4193,7 +4248,7 @@ impl Protocol {
                 self.remember_thread_defaults(result);
                 if self.snapshot.view.compacting {
                     if self.snapshot.view.stopping {
-                        self.finish("已取消压缩", ActivityState::Interrupted);
+                        self.finish("Compaction canceled", ActivityState::Interrupted);
                     } else {
                         let params = json!({"threadId":result["thread"]["id"]});
                         self.request(
@@ -4214,7 +4269,7 @@ impl Protocol {
                     None => QueuedMessage::parse(&result["queuedSubmission"]).is_some(),
                 };
                 if !acknowledged {
-                    self.followup_failed("发送回执无法确认，草稿已保留".into());
+                    self.followup_failed("Delivery unconfirmed, Draft kept".into());
                     return Ok(());
                 }
                 self.snapshot.view.followup_pending = false;
@@ -4271,7 +4326,7 @@ impl Protocol {
                 self.snapshot.view.queue_pending = false;
                 match action {
                     QueueAction::Remove if result["deleted"] == false => {
-                        self.status("该消息已离开待发队列")
+                        self.status("Message left the queue")
                     }
                     QueueAction::Start => {
                         if let Some(turn_id) = result["turn"]["id"].as_str() {
@@ -4295,7 +4350,7 @@ impl Protocol {
                         } else {
                             self.queue_action_failed(
                                 &QueueAction::Update(id),
-                                "无法确认待发消息已保存，编辑内容已保留".into(),
+                                "Cannot confirm queued message was saved. Edits kept".into(),
                             );
                             return Ok(());
                         }
@@ -4319,7 +4374,10 @@ impl Protocol {
                     self.remember_thread_defaults(result);
                     self.start_turn(prompt);
                 } else {
-                    self.finish("Codex 返回了不同的会话 ID", ActivityState::Unfinished);
+                    self.finish(
+                        "Codex Different conversation returned ID",
+                        ActivityState::Unfinished,
+                    );
                 }
             }
             Request::Sessions { workspace, more } if workspace == self.snapshot.view.workspace => {
@@ -4346,7 +4404,7 @@ impl Protocol {
                         self.list_sessions(false);
                     }
                 } else {
-                    self.manage_status(conversation, "会话已重命名".into());
+                    self.manage_status(conversation, "Conversation renamed".into());
                 }
             }
             Request::SetArchived {
@@ -4376,7 +4434,7 @@ impl Protocol {
                     if archived {
                         self.idle_status();
                     } else {
-                        self.status("会话已恢复");
+                        self.status("Conversation restored");
                         self.read_queue();
                     }
                     self.list_sessions(false);
@@ -4384,16 +4442,16 @@ impl Protocol {
                     self.manage_status(
                         conversation,
                         if archived {
-                            "会话已归档".into()
+                            "Conversation archived".into()
                         } else {
-                            "会话已恢复".into()
+                            "Conversation restored".into()
                         },
                     );
                 }
                 if let Err(error) = index_update {
                     self.manage_status(
                         conversation,
-                        format!("会话状态已保存，分支索引更新失败（{error}）"),
+                        format!("Conversation state saved, Branch index update failed ({error})"),
                     );
                 }
             }
@@ -4411,7 +4469,10 @@ impl Protocol {
                         .as_ref()
                         .is_some_and(|turn| turn.id.is_none())
                     {
-                        self.finish("Codex 没有返回消息轮次 ID", ActivityState::Unfinished);
+                        self.finish(
+                            "Codex No message turn returned ID",
+                            ActivityState::Unfinished,
+                        );
                     }
                     return Ok(());
                 };
@@ -4609,23 +4670,23 @@ impl Protocol {
                     }
                     Some("completed") => self.finish(Status::Completed, ActivityState::Unfinished),
                     Some("interrupted") if self.snapshot.view.compacting => {
-                        self.finish("已停止压缩", ActivityState::Interrupted)
+                        self.finish("Compaction stopped", ActivityState::Interrupted)
                     }
                     Some("interrupted") if self.snapshot.view.reviewing => {
-                        self.finish("已停止审阅", ActivityState::Interrupted)
+                        self.finish("Review stopped", ActivityState::Interrupted)
                     }
                     Some("interrupted") => self.finish(Status::Stopped, ActivityState::Interrupted),
                     _ => self.finish(
                         format!(
-                            "{}失败（{}）",
+                            "{} Failed ({})",
                             if self.snapshot.view.compacting {
-                                "压缩"
+                                "Compact"
                             } else if self.snapshot.view.reviewing {
-                                "审阅"
+                                "Review"
                             } else {
-                                "回复"
+                                "Reply"
                             },
-                            turn["error"]["message"].as_str().unwrap_or("未完成")
+                            turn["error"]["message"].as_str().unwrap_or("Incomplete")
                         ),
                         ActivityState::Unfinished,
                     ),
@@ -4752,7 +4813,7 @@ mod tests {
             workspace: worktree.clone(),
             project: project.clone(),
             content: crate::drafts::DraftContent {
-                text: "保留的交接草稿".into(),
+                text: "Retained handoff draft".into(),
                 ..Default::default()
             },
         })?;
@@ -4783,14 +4844,14 @@ mod tests {
         reopened.drain_outbound().for_each(drop);
         reopened.snapshot.connected = true;
         reopened.merge_sessions(
-            &[json!({"id":"native","cwd":worktree,"name":"已交接会话"})],
+            &[json!({"id":"native","cwd":worktree,"name":"Conversation handed off"})],
             Some(&worktree),
         );
         let row = reopened
             .snapshot
             .conversations
             .iter()
-            .find(|row| row.title == "已交接会话")
+            .find(|row| row.title == "Conversation handed off")
             .unwrap();
         assert_eq!(row.workspace, project);
         let restored = reopened.inactive.get(&row.id).unwrap();
@@ -4817,7 +4878,7 @@ mod tests {
             resume,
             json!({"thread":{"id":"native","cwd":project},"cwd":worktree}),
         );
-        reopened.input(Input::Send("从工作树继续".into()));
+        reopened.input(Input::Send("Continue in worktree".into()));
         let turn = next(&mut reopened);
         assert_eq!(turn["method"], "turn/start");
         assert_eq!(turn["params"]["threadId"], "native");
@@ -4846,13 +4907,15 @@ mod tests {
         let id = session.snapshot.view.conversation;
         let draft = session.snapshot.view.draft_key.clone();
         let prompt = Prompt {
-            text: "工作树中的第一条消息".into(),
+            text: "First message in the worktree".into(),
             attachments: vec![crate::prompt::Attachment {
                 path: Path::new(&source)
                     .join("note.md")
                     .to_string_lossy()
                     .into_owned(),
-                content: crate::prompt::AttachmentContent::Text("选中的项目说明".into()),
+                content: crate::prompt::AttachmentContent::Text(
+                    "Selected project instructions".into(),
+                ),
             }],
         };
         session.drafts.save(crate::drafts::SavedDraft {
@@ -4916,8 +4979,8 @@ mod tests {
         let first = DraftKey::local();
         let second = DraftKey::local();
         for (key, text) in [
-            (first.clone(), "先写的草稿"),
-            (second.clone(), "后写的草稿"),
+            (first.clone(), "First draft"),
+            (second.clone(), "Later draft"),
         ] {
             store.save(crate::drafts::SavedDraft {
                 key,
@@ -4933,8 +4996,8 @@ mod tests {
         let mut session = Protocol::new(workspace, false, None);
         session.restore_workspace_state(directory, false);
         assert_eq!(session.snapshot.view.draft_key, second);
-        assert_eq!(session.snapshot.conversations[0].title, "后写的草稿");
-        assert_eq!(session.snapshot.conversations[1].title, "先写的草稿");
+        assert_eq!(session.snapshot.conversations[0].title, "Later draft");
+        assert_eq!(session.snapshot.conversations[1].title, "First draft");
         let id = session.snapshot.conversations[1].id;
         session.select_conversation(id, None);
         assert_eq!(session.snapshot.view.draft_key, first);
@@ -4944,7 +5007,7 @@ mod tests {
         assert_eq!(session.snapshot.view.draft_key, first);
         session.drain_outbound().for_each(drop);
         session.snapshot.connected = true;
-        session.input(Input::Send("先写的草稿".into()));
+        session.input(Input::Send("First draft".into()));
         let request = next(&mut session);
         assert_eq!(request["method"], "turn/start");
         assert_eq!(session.snapshot.view.draft_key, first);
@@ -4954,7 +5017,7 @@ mod tests {
         let records = store.records()?;
         assert_eq!(records[0].key, second);
         assert_eq!(records[1].key, thread);
-        assert_eq!(records[1].content.text, "先写的草稿");
+        assert_eq!(records[1].content.text, "First draft");
         Ok(())
     }
 
@@ -5048,7 +5111,7 @@ mod tests {
     #[test]
     fn rejected_turn_does_not_acknowledge_the_composer() {
         let mut session = initialized();
-        session.input(Input::Send("保留这条草稿".into()));
+        session.input(Input::Send("Keep this draft".into()));
         assert!(session.snapshot.view.prompt_pending);
         assert_eq!(session.snapshot.view.sent_prompts, 0);
         let create = next(&mut session);
@@ -5065,7 +5128,7 @@ mod tests {
             session.snapshot.view.draft_key,
             DraftKey::Local(_)
         ));
-        session.input(Input::Send("重试".into()));
+        session.input(Input::Send("Retry".into()));
         let send = next(&mut session);
         reply(&mut session, send, json!({"turn": {"id": "accepted"}}));
         assert!(!session.snapshot.view.prompt_pending);
@@ -5382,7 +5445,7 @@ mod tests {
                 .unwrap()
                 .archived
         );
-        assert_eq!(session.snapshot.sidebar_status, "会话已恢复");
+        assert_eq!(session.snapshot.sidebar_status, "Conversation restored");
         assert_eq!(session.snapshot.view.conversation, 0);
         assert_eq!(session.snapshot.view.workspace, "/workspace");
         assert_eq!(
@@ -5485,8 +5548,8 @@ mod tests {
             token: 1,
             index: 0,
             total: 1,
-            header: "确认".into(),
-            text: "继续吗？".into(),
+            header: "Confirm".into(),
+            text: "Continue??".into(),
             options: Vec::new(),
             allows_text: true,
             secret: false,
@@ -5543,7 +5606,7 @@ mod tests {
     fn pins_a_saved_thread_and_loads_it_after_restart_outside_the_first_page()
     -> Result<(), Box<dyn std::error::Error>> {
         let state = tempfile::tempdir()?;
-        let pinned = json!({"id":"old-thread","cwd":"/workspace","name":"老会话"});
+        let pinned = json!({"id":"old-thread","cwd":"/workspace","name":"Old conversation"});
         let (mut first, page) = initial_listing(false);
         first.restore_workspace_state(Some(state.path().to_owned()), false);
         reply(&mut first, page, json!({"data":[pinned]}));
@@ -5565,7 +5628,7 @@ mod tests {
             &mut reopened,
             page,
             json!({
-                "data":[{"id":"recent","cwd":"/workspace","name":"新会话"}],
+                "data":[{"id":"recent","cwd":"/workspace","name":"New conversation"}],
                 "nextCursor":"second-page"
             }),
         );
@@ -5579,7 +5642,7 @@ mod tests {
         let row = reopened.snapshot.conversations.last().unwrap();
         assert_ne!(row.id, original);
         assert!(row.pinned && reopened.snapshot.shows_conversation(row));
-        assert_eq!(row.title, "老会话");
+        assert_eq!(row.title, "Old conversation");
         let id = row.id;
 
         reopened.input(Input::History { more: true });
@@ -5640,7 +5703,7 @@ mod tests {
     #[test]
     fn streams_a_thread_and_interrupts_even_before_the_turn_response() {
         let mut session = initialized();
-        session.input(Input::Send("检查布局".into()));
+        session.input(Input::Send("Check layout".into()));
         let thread = next(&mut session);
         assert_eq!(thread["method"], "thread/start");
         assert_eq!(thread["params"]["cwd"], "/workspace");
@@ -5648,7 +5711,7 @@ mod tests {
         assert_eq!(thread["params"]["approvalPolicy"], "never");
         reply(&mut session, thread, json!({"thread":{"id":"t1"}}));
         let start = next(&mut session);
-        assert_eq!(start["params"]["input"][0]["text"], "检查布局");
+        assert_eq!(start["params"]["input"][0]["text"], "Check layout");
         session.input(Input::Interrupt(session.snapshot.view.conversation));
         assert!(session.drain_outbound().next().is_none());
         session
@@ -5660,7 +5723,7 @@ mod tests {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["turnId"], "a");
 
-        for (turn, delta) in [("old", "旧消息"), ("a", "流"), ("a", "式")] {
+        for (turn, delta) in [("old", "Old message"), ("a", "Stream"), ("a", "ing")] {
             session
                 .server(json!({
                     "method":"item/agentMessage/delta",
@@ -5670,7 +5733,7 @@ mod tests {
         }
         session.server(json!({
             "method":"item/completed",
-            "params":{"threadId":"t1","turnId":"a","item":{"id":"i1","type":"agentMessage","text":"流式"}},
+            "params":{"threadId":"t1","turnId":"a","item":{"id":"i1","type":"agentMessage","text":"Streaming"}},
         })).unwrap();
         session.server(json!({
             "method":"turn/completed","params":{"threadId":"t1","turn":{"id":"a","status":"interrupted"}},
@@ -5680,13 +5743,13 @@ mod tests {
         let state = session.take_snapshot().unwrap();
         assert_eq!(state.view.entries.len(), 2);
         assert!(
-            matches!(state.view.entries[1].as_ref(), Entry::Assistant {text, ..} if text == "流式")
+            matches!(state.view.entries[1].as_ref(), Entry::Assistant {text, ..} if text == "Streaming")
         );
         assert!(!state.view.busy);
         assert_eq!(state.view.status, Status::Stopped);
         assert_eq!(state.view.fork_points[0].response, Some(1));
 
-        session.input(Input::Send("继续".into()));
+        session.input(Input::Send("Resume".into()));
         let second = next(&mut session);
         assert_eq!(second["method"], "turn/start");
         assert_eq!(second["params"]["threadId"], "t1");
@@ -5784,7 +5847,7 @@ mod tests {
     #[test]
     fn updates_activity_in_place_and_keeps_the_final_command_output() {
         let mut session = initialized();
-        session.input(Input::Send("检查例子".into()));
+        session.input(Input::Send("Check example".into()));
         let thread = next(&mut session);
         reply(&mut session, thread, json!({"thread":{"id":"t"}}));
         let turn = next(&mut session);
@@ -5794,8 +5857,8 @@ mod tests {
             (
                 "turn/plan/updated",
                 json!({
-                    "explanation":"先看构建入口",
-                    "plan":[{"step":"查看示例","status":"inProgress"}]
+                    "explanation":"Check build entry first",
+                    "plan":[{"step":"View example","status":"inProgress"}]
                 }),
             ),
             (
@@ -5806,7 +5869,7 @@ mod tests {
             ),
             (
                 "item/commandExecution/outputDelta",
-                json!({"itemId":"cmd","delta":"临时结果\n"}),
+                json!({"itemId":"cmd","delta":"Partial result\n"}),
             ),
         ] {
             event(&mut session, "a", method, payload);
@@ -5815,33 +5878,33 @@ mod tests {
         assert_eq!(running.view.entries.len(), 3);
         assert!(
             matches!(running.view.entries[2].as_ref(), Entry::Command(command)
-            if command.state == ActivityState::Running && command.output == "临时结果\n")
+            if command.state == ActivityState::Running && command.output == "Partial result\n")
         );
 
         for (turn, method, payload) in [
             (
                 "old",
                 "item/commandExecution/outputDelta",
-                json!({"itemId":"cmd","delta":"过期输出"}),
+                json!({"itemId":"cmd","delta":"Stale output"}),
             ),
             (
                 "a",
                 "item/completed",
                 json!({"item":{
                     "type":"commandExecution","id":"cmd","command":"ls examples",
-                    "status":"completed","exitCode":2,"aggregatedOutput":"最终结果\n"
+                    "status":"completed","exitCode":2,"aggregatedOutput":"Final result\n"
                 }}),
             ),
             (
                 "a",
                 "item/commandExecution/outputDelta",
-                json!({"itemId":"cmd","delta":"迟到输出"}),
+                json!({"itemId":"cmd","delta":"Late output"}),
             ),
             (
                 "a",
                 "turn/plan/updated",
                 json!({"plan":[
-                    {"step":"查看示例","status":"completed"},{"step":"整理结论","status":"inProgress"},
+                    {"step":"View example","status":"completed"},{"step":"Summarize findings","status":"inProgress"},
                 ]}),
             ),
             (
@@ -5872,7 +5935,7 @@ mod tests {
         assert!(
             matches!(stopped.view.entries[2].as_ref(), Entry::Command(command)
             if command.state == ActivityState::Failed && command.exit_code == Some(2)
-                && command.output == "最终结果\n")
+                && command.output == "Final result\n")
         );
         assert!(
             matches!(stopped.view.entries[3].as_ref(), Entry::Command(command)
@@ -5927,7 +5990,7 @@ mod tests {
             .server(json!({
                 "method":"item/tool/requestUserInput","id":"question-a",
                 "params":{"threadId":"t","turnId":"turn-a","questions":[
-                    {"id":"check","header":"范围","question":"继续吗？","options":[]}
+                    {"id":"check","header":"Range","question":"Continue??","options":[]}
                 ]},
             }))
             .unwrap();
@@ -5969,7 +6032,7 @@ mod tests {
         session.input(Input::AnswerQuestion {
             token: question.token,
             index: 0,
-            value: Some("继续".into()),
+            value: Some("Resume".into()),
         });
         assert_eq!(next(&mut session)["id"], "question-a");
 
@@ -6028,7 +6091,7 @@ mod tests {
         assert!(session.snapshot.connected && session.snapshot.view.busy);
         assert_eq!(
             session.inactive[&0].view.status,
-            Status::from("等待轮次响应超时")
+            Status::from("Turn timed out")
         );
         assert_eq!(
             session.inactive[&0].view.activity(),
@@ -6428,12 +6491,12 @@ mod tests {
         session.input(Input::Rename("    ".into()));
         assert!(session.drain_outbound().next().is_none());
         assert!(!session.snapshot.view.rename_error.is_empty());
-        session.input(Input::Rename("  新名称  ".into()));
+        session.input(Input::Rename("  New name  ".into()));
         let first = next(&mut session);
         assert_eq!(first["method"], "thread/name/set");
         assert_eq!(
             first["params"],
-            json!({"threadId":"stored","name":"新名称"})
+            json!({"threadId":"stored","name":"New name"})
         );
         assert!(session.snapshot.view.rename_pending);
         assert_eq!(session.snapshot.conversations[1].title, "Original");
@@ -6451,7 +6514,7 @@ mod tests {
                 .contains("fixture write failed")
         );
         assert_eq!(session.snapshot.conversations[1].title, "Original");
-        session.input(Input::Rename("新名称".into()));
+        session.input(Input::Rename("New name".into()));
         let retry = next(&mut session);
         session.input(Input::History { more: false });
         let stale_listing = next(&mut session);
@@ -6464,11 +6527,11 @@ mod tests {
         );
         assert!(!session.snapshot.view.rename_pending);
         assert!(session.snapshot.view.rename_error.is_empty());
-        assert_eq!(session.snapshot.conversations[1].title, "新名称");
+        assert_eq!(session.snapshot.conversations[1].title, "New name");
         reply(
             &mut session,
             new_listing,
-            json!({"data":[{"id":"stored","cwd":"/workspace","name":"新名称"}]}),
+            json!({"data":[{"id":"stored","cwd":"/workspace","name":"New name"}]}),
         );
         assert_eq!(session.snapshot.conversations.len(), 2);
     }
@@ -6707,7 +6770,7 @@ mod tests {
         ]}));
         assert!(session.snapshot.plan_available);
         session.input(Input::ChoosePlanMode(true));
-        session.input(Input::Send("先讨论".into()));
+        session.input(Input::Send("Discuss first".into()));
         let thread = next(&mut session);
         reply(
             &mut session,
@@ -6726,22 +6789,22 @@ mod tests {
             &mut session,
             "a",
             "item/plan/delta",
-            json!({"itemId":"p","delta":"草稿"}),
+            json!({"itemId":"p","delta":"Draft"}),
         );
         assert!(
-            matches!(session.snapshot.view.entries[1].as_ref(), Entry::Proposal{text,finalized:false} if text == "草稿")
+            matches!(session.snapshot.view.entries[1].as_ref(), Entry::Proposal{text,finalized:false} if text == "Draft")
         );
         event(
             &mut session,
             "a",
             "item/completed",
-            json!({"item":{"type":"plan","id":"p","text":"定稿"}}),
+            json!({"item":{"type":"plan","id":"p","text":"Final"}}),
         );
         event(
             &mut session,
             "a",
             "item/plan/delta",
-            json!({"itemId":"p","delta":"迟到"}),
+            json!({"itemId":"p","delta":"Late"}),
         );
         event(
             &mut session,
@@ -6751,11 +6814,11 @@ mod tests {
         );
         assert_eq!(session.snapshot.view.entries.len(), 2);
         assert!(
-            matches!(session.snapshot.view.entries[1].as_ref(), Entry::Proposal{text,finalized:true} if text == "定稿")
+            matches!(session.snapshot.view.entries[1].as_ref(), Entry::Proposal{text,finalized:true} if text == "Final")
         );
 
         session.input(Input::ChoosePlanMode(false));
-        session.input(Input::Send("按方案执行".into()));
+        session.input(Input::Send("Implement plan".into()));
         let execute = next(&mut session);
         assert_eq!(execute["params"]["collaborationMode"]["mode"], "default");
         assert_eq!(execute["params"]["threadId"], "t");
@@ -6766,7 +6829,7 @@ mod tests {
         let mut session = initialized();
         session.modes_listed(&json!({"data":[{"mode":"plan"},{"mode":"default"}]}));
         session.input(Input::ChoosePlanMode(true));
-        session.input(Input::Send("先讨论".into()));
+        session.input(Input::Send("Discuss first".into()));
         let start = next(&mut session);
         reply(
             &mut session,
@@ -6781,28 +6844,28 @@ mod tests {
                 "params":{"threadId":"t","turnId":turn,"questions":questions}
             })
         };
-        let options = json!([{"id":"example","header":"范围","question":"选哪个示例？",
-             "options":[{"label":"计数器","description":"桌面计数器"}]}]);
+        let options = json!([{"id":"example","header":"Range","question":"Which example?",
+             "options":[{"label":"Counter","description":"Desktop counter"}]}]);
         session
             .server(question("stale", "old", options.clone()))
             .unwrap();
         assert_eq!(next(&mut session)["error"]["code"], -32602);
         assert!(session.snapshot.view.question.is_none());
         let mut two = options.as_array().unwrap().clone();
-        two.push(json!({"id":"detail","header":"细节","question":"补充说明？","isSecret":true}));
+        two.push(json!({"id":"detail","header":"Details","question":"Additional notes?","isSecret":true}));
         session.server(question("first", "a", two.into())).unwrap();
         session.server(question("second", "a", options)).unwrap();
         let token = session.snapshot.view.question.as_ref().unwrap().token;
         session.input(Input::AnswerQuestion {
             token,
             index: 0,
-            value: Some("不在选项内".into()),
+            value: Some("Not an option".into()),
         });
         assert_eq!(session.snapshot.view.question.as_ref().unwrap().index, 0);
         session.input(Input::AnswerQuestion {
             token,
             index: 0,
-            value: Some("计数器".into()),
+            value: Some("Counter".into()),
         });
         let page = session.snapshot.view.question.as_ref().unwrap();
         assert_eq!(page.index, 1);
@@ -6821,7 +6884,7 @@ mod tests {
         assert_eq!(
             next(&mut session),
             json!({
-                "jsonrpc":"2.0","id":"first","result":{"answers":{"example":{"answers":["计数器"]}}}
+                "jsonrpc":"2.0","id":"first","result":{"answers":{"example":{"answers":["Counter"]}}}
             })
         );
         assert_ne!(
@@ -6845,8 +6908,8 @@ mod tests {
             .unwrap();
         session.read_queue();
         let first = next(&mut session);
-        let a = json!({"id":"a","input":[{"type":"text","text":"第一项"}]});
-        let b = json!({"id":"b","input":[{"type":"text","text":"第二项"}]});
+        let a = json!({"id":"a","input":[{"type":"text","text":"First item"}]});
+        let b = json!({"id":"b","input":[{"type":"text","text":"Second item"}]});
         reply(
             &mut session,
             first,
@@ -6892,9 +6955,9 @@ mod tests {
             .unwrap();
         let encoded = json!({
             "id":"a","input":[
-                {"type":"text","text":"原正文","text_elements":[]},
+                {"type":"text","text":"Original text","text_elements":[]},
                 {"type":"text","text":"XRack attached file: {\"path\":\"/workspace/readme.md\",\"contents\":\"instructions\"}",
-                    "text_elements":[{"byteRange":{"start":0,"end":1},"placeholder":"附件"}]},
+                    "text_elements":[{"byteRange":{"start":0,"end":1},"placeholder":"Attachment"}]},
                 {"type":"skill","name":"lint","path":"/workspace/SKILL.md"},
                 {"type":"localImage","path":"/workspace/picture.png"}
             ]
@@ -6904,13 +6967,13 @@ mod tests {
         session.input(Input::UpdateQueued {
             conversation: 0,
             original: original.clone(),
-            text: "  新正文\n下一行".into(),
+            text: "  New text\nNext line".into(),
         });
         let request = next(&mut session);
         assert_eq!(request["method"], "thread/queue/update");
         assert_eq!(request["params"]["queuedSubmissionId"], "a");
         let input = &request["params"]["input"];
-        assert_eq!(input[0]["text"], "  新正文\n下一行");
+        assert_eq!(input[0]["text"], "  New text\nNext line");
         assert_eq!(
             input.as_array().unwrap()[1..],
             encoded["input"].as_array().unwrap()[1..]
@@ -6923,7 +6986,7 @@ mod tests {
         session.input(Input::UpdateQueued {
             conversation: 0,
             original,
-            text: "另一版".into(),
+            text: "Another version".into(),
         });
         assert!(session.drain_outbound().next().is_none());
         assert!(!session.snapshot.view.queue_edit_error.is_empty());
@@ -6932,7 +6995,7 @@ mod tests {
         session.input(Input::UpdateQueued {
             conversation: 0,
             original: current,
-            text: "修改".into(),
+            text: "Edit".into(),
         });
         let request = next(&mut session);
         session
@@ -6953,7 +7016,7 @@ mod tests {
     #[test]
     fn steer_uses_the_active_turn_id_and_native_queue_turns_remain_distinct() {
         let mut session = initialized();
-        session.input(Input::Send("开始检查".into()));
+        session.input(Input::Send("Start check".into()));
         let create = next(&mut session);
         reply(&mut session, create, json!({"thread":{"id":"t"}}));
         let start = next(&mut session);
@@ -6971,13 +7034,13 @@ mod tests {
             &mut session,
             "a",
             "item/started",
-            user_item("original", client_id.as_str(), "开始检查"),
+            user_item("original", client_id.as_str(), "Start check"),
         );
         assert_eq!(session.snapshot.view.entries.len(), 1);
         session.input(Input::Followup {
             conversation: 0,
             turn: Some("stale".into()),
-            prompt: "保留草稿".into(),
+            prompt: "Keep draft".into(),
         });
         assert!(session.drain_outbound().next().is_none());
         assert!(!session.snapshot.view.followup_error.is_empty());
@@ -6985,7 +7048,7 @@ mod tests {
         session.input(Input::Followup {
             conversation: 0,
             turn: Some("a".into()),
-            prompt: "关注焦点".into(),
+            prompt: "Focus".into(),
         });
         let steer = next(&mut session);
         assert_eq!(steer["method"], "turn/steer");
@@ -6999,30 +7062,30 @@ mod tests {
             &mut session,
             "a",
             "item/started",
-            user_item("s", steer_id.as_str(), "关注焦点"),
+            user_item("s", steer_id.as_str(), "Focus"),
         );
         event(
             &mut session,
             "a",
             "item/completed",
-            user_item("s", steer_id.as_str(), "关注焦点"),
+            user_item("s", steer_id.as_str(), "Focus"),
         );
         assert_eq!(session.snapshot.view.entries.len(), 2);
 
         session.input(Input::Followup {
             conversation: 0,
             turn: None,
-            prompt: "下一轮见".into(),
+            prompt: "Next turn".into(),
         });
         let add = next(&mut session);
         assert_eq!(add["method"], "thread/queue/add");
         let queued = json!({"id":"q","clientUserMessageId":add["params"]["clientUserMessageId"],
-            "input":[{"type":"text","text":"下一轮见"}]});
+            "input":[{"type":"text","text":"Next turn"}]});
         reply(&mut session, add, json!({"queuedSubmission":queued}));
         let list = next(&mut session);
         assert_eq!(list["method"], "thread/queue/list");
         reply(&mut session, list, json!({"data":[queued]}));
-        assert_eq!(session.snapshot.view.queued[0].text, "下一轮见");
+        assert_eq!(session.snapshot.view.queued[0].text, "Next turn");
         assert_eq!(session.snapshot.view.entries.len(), 2);
 
         event(
@@ -7048,7 +7111,7 @@ mod tests {
             &mut session,
             "b",
             "item/started",
-            user_item("next", "queued-client", "下一轮见"),
+            user_item("next", "queued-client", "Next turn"),
         );
         event(&mut session, "b", "thread/queue/changed", json!({}));
         let list = next(&mut session);
@@ -7057,7 +7120,7 @@ mod tests {
         assert_eq!(snapshot.view.active_turn_id, "b");
         assert!(snapshot.view.queued.is_empty());
         assert!(
-            matches!(snapshot.view.entries[2].as_ref(), Entry::User(message) if message.prompt_text() == "下一轮见")
+            matches!(snapshot.view.entries[2].as_ref(), Entry::User(message) if message.prompt_text() == "Next turn")
         );
         event(
             &mut session,
@@ -7084,8 +7147,8 @@ mod tests {
             &mut session,
             frames[1].clone(),
             json!({"data":[
-                {"id":"drop","input":[{"type":"text","text":"删除我"}]},
-                {"id":"resume","input":[{"type":"text","text":"继续我"}]}
+                {"id":"drop","input":[{"type":"text","text":"Delete me"}]},
+                {"id":"resume","input":[{"type":"text","text":"Resume me"}]}
             ]}),
         );
         session.input(Input::RemoveQueued("drop".into()));
@@ -7096,7 +7159,7 @@ mod tests {
         reply(
             &mut session,
             list,
-            json!({"data":[{"id":"resume","input":[{"type":"text","text":"继续我"}]}]}),
+            json!({"data":[{"id":"resume","input":[{"type":"text","text":"Resume me"}]}]}),
         );
         session.input(Input::ResumeQueue);
         let resume = next(&mut session);
@@ -7149,10 +7212,10 @@ mod tests {
         assert_eq!(start["params"]["input"][0]["type"], "localImage");
         assert_eq!(session.snapshot.conversations[0].title, "image.png");
         assert!(
-            matches!(session.snapshot.view.entries[0].as_ref(), Entry::User(message) if message.display.contains("附件 · README.md"))
+            matches!(session.snapshot.view.entries[0].as_ref(), Entry::User(message) if message.display.contains("Attachment · README.md"))
         );
         assert!(
-            matches!(session.snapshot.view.entries[0].as_ref(), Entry::User(message) if message.display.contains("草稿选段 · main.rs:14"))
+            matches!(session.snapshot.view.entries[0].as_ref(), Entry::User(message) if message.display.contains("Draft selection · main.rs:14"))
         );
         reply(&mut session, start, json!({"turn":{"id":"a"}}));
         session.input(Input::Followup {
@@ -7189,7 +7252,7 @@ mod tests {
         );
         session.input(Input::ChooseModel("text-model".into()));
         session.input(Input::Send(Prompt {
-            text: "看图".into(),
+            text: "View image".into(),
             attachments: vec![Attachment {
                 path: "/workspace/image.png".into(),
                 content: AttachmentContent::Image,
@@ -7204,14 +7267,14 @@ mod tests {
                 .status
                 .presentation()
                 .1
-                .contains("支持图片")
+                .contains("accepts images")
         );
     }
 
     #[test]
     fn compaction_updates_the_context_measurement_without_starting_a_user_message() {
         let mut session = initialized();
-        session.input(Input::Send("开始".into()));
+        session.input(Input::Send("Start".into()));
         let create = next(&mut session);
         reply(&mut session, create, json!({"thread":{"id":"t"}}));
         let turn = next(&mut session);
@@ -7258,7 +7321,7 @@ mod tests {
         assert_eq!(compact["params"]["threadId"], "t");
         assert!(session.snapshot.view.compacting);
         assert!(session.snapshot.view.busy);
-        session.input(Input::Send("等待压缩完成".into()));
+        session.input(Input::Send("Waiting for compaction".into()));
         assert!(session.drain_outbound().next().is_none());
         reply(&mut session, compact, json!({}));
         event(
@@ -7380,7 +7443,7 @@ mod tests {
             workspace: alpha.clone(),
             project: alpha.clone(),
             content: crate::drafts::DraftContent {
-                text: "原有本地草稿".into(),
+                text: "Original local draft".into(),
                 attachments: Vec::new(),
                 ..crate::drafts::DraftContent::default()
             },
@@ -7423,7 +7486,7 @@ mod tests {
             reply(
                 &mut session,
                 request("older-than-the-sidebar-page"),
-                json!({"thread":{"id":"older-than-the-sidebar-page","cwd":alpha,"name":"以前的任务"}}),
+                json!({"thread":{"id":"older-than-the-sidebar-page","cwd":alpha,"name":"Previous task"}}),
             );
             let missing = request("unavailable");
             session
@@ -7434,7 +7497,7 @@ mod tests {
             reply(
                 &mut session,
                 request("other-project"),
-                json!({"thread":{"id":"other-project","cwd":beta,"name":"另一个项目","parentThreadId":"source"}}),
+                json!({"thread":{"id":"other-project","cwd":beta,"name":"Other project","parentThreadId":"source"}}),
             );
             assert!(!session.snapshot.tabs_restoring);
             let first = session.conversation_for_thread("other-project").unwrap();
@@ -7454,7 +7517,10 @@ mod tests {
                 assert_eq!(history["params"]["threadId"], "other-project");
             }
             assert_eq!(store.load()?.open, saved.open);
-            assert_eq!(session.drafts.records()?[0].content.text, "原有本地草稿");
+            assert_eq!(
+                session.drafts.records()?[0].content.text,
+                "Original local draft"
+            );
             if keep_launch_workspace {
                 session.input(Input::SaveOpenTabs {
                     open: vec![last, first, 0],
@@ -7476,7 +7542,7 @@ mod tests {
     #[test]
     fn edited_first_prompt_forks_before_its_turn_and_seeds_only_the_new_conversation() {
         let mut session = initialized();
-        session.input(Input::Send("原始提示".into()));
+        session.input(Input::Send("Original prompt".into()));
         let create = next(&mut session);
         reply(&mut session, create, json!({"thread":{"id":"t"}}));
         let start = next(&mut session);
@@ -7495,13 +7561,13 @@ mod tests {
         session.input(Input::ForkBeforePrompt {
             conversation: source,
             turn: "unknown".into(),
-            draft: "修改后的提示".into(),
+            draft: "Edited prompt".into(),
         });
         assert!(session.drain_outbound().next().is_none());
         session.input(Input::ForkBeforePrompt {
             conversation: source,
             turn: "first".into(),
-            draft: "修改后的提示".into(),
+            draft: "Edited prompt".into(),
         });
         let fork = next(&mut session);
         assert_eq!(fork["method"], "thread/fork");
@@ -7514,7 +7580,7 @@ mod tests {
         assert_ne!(session.snapshot.view.conversation, source);
         assert_eq!(
             session.snapshot.view.initial_draft.as_deref(),
-            Some("修改后的提示")
+            Some("Edited prompt")
         );
         assert!(!session.snapshot.view.busy);
         let previous = &session.inactive[&source].view;
@@ -7535,14 +7601,14 @@ mod tests {
         assert!(session.snapshot.view.entries.is_empty());
         assert_eq!(
             session.snapshot.view.initial_draft.as_deref(),
-            Some("修改后的提示")
+            Some("Edited prompt")
         );
     }
 
     #[test]
     fn a_cutoff_fork_reads_the_native_branch_history_and_preserves_the_source() {
         let mut session = initialized();
-        session.input(Input::Send("第一个问题".into()));
+        session.input(Input::Send("First question".into()));
         let create = next(&mut session);
         reply(&mut session, create, json!({"thread":{"id":"t"}}));
         let turn = next(&mut session);
@@ -7553,7 +7619,7 @@ mod tests {
             "turn/completed",
             json!({"turn":{"id":"a","status":"completed"}}),
         );
-        session.input(Input::Send("只留在原会话".into()));
+        session.input(Input::Send("Only in original conversation".into()));
         let turn = next(&mut session);
         reply(&mut session, turn, json!({"turn":{"id":"b"}}));
         event(
@@ -7563,18 +7629,21 @@ mod tests {
             json!({"turn":{"id":"b","status":"completed"}}),
         );
         assert_eq!(session.snapshot.view.fork_points[0].id, "a");
-        assert_eq!(session.snapshot.view.fork_points[1].label, "只留在原会话");
+        assert_eq!(
+            session.snapshot.view.fork_points[1].label,
+            "Only in original conversation"
+        );
         let parent_entries = session.snapshot.view.entries.clone();
 
         session.input(Input::Fork {
-            title: "新分支".into(),
+            title: "New branch".into(),
             last_turn: "unknown".into(),
             worktree: None,
         });
         assert!(!session.snapshot.fork_error.is_empty());
         assert!(session.drain_outbound().next().is_none());
         session.input(Input::Fork {
-            title: " 参数对照 ".into(),
+            title: " Parameter comparison ".into(),
             last_turn: "a".into(),
             worktree: None,
         });
@@ -7587,7 +7656,7 @@ mod tests {
         reply(
             &mut session,
             fork,
-            json!({"thread":{"id":"branch","preview":"第一个问题"},"model":"fixture"}),
+            json!({"thread":{"id":"branch","preview":"First question"},"model":"fixture"}),
         );
         assert_eq!(session.snapshot.view.conversation, 1);
         assert!(session.snapshot.view.entries.is_empty());
@@ -7598,7 +7667,7 @@ mod tests {
             (
                 "thread/turns/list",
                 json!({"data":[{"id":"a","status":"completed","items":[
-                    {"type":"userMessage","content":[{"type":"text","text":"第一个问题"}]}
+                    {"type":"userMessage","content":[{"type":"text","text":"First question"}]}
                 ]}]}),
             ),
             ("thread/queue/list", json!({"data":[]})),
@@ -7611,7 +7680,7 @@ mod tests {
                 .unwrap()
                 .clone();
             if method == "thread/name/set" {
-                assert_eq!(request["params"]["name"], "参数对照");
+                assert_eq!(request["params"]["name"], "Parameter comparison");
             }
             if method != "thread/list" {
                 assert_eq!(request["params"]["threadId"], "branch");
@@ -7619,10 +7688,13 @@ mod tests {
             reply(&mut session, request, result);
         }
         assert!(!session.snapshot.view.restoring && !session.snapshot.fork_pending);
-        assert_eq!(session.snapshot.conversations[0].title, "参数对照");
+        assert_eq!(
+            session.snapshot.conversations[0].title,
+            "Parameter comparison"
+        );
         assert_eq!(session.snapshot.view.entries.len(), 1);
         assert_eq!(session.snapshot.view.fork_points.len(), 1);
-        session.input(Input::Send("分支继续".into()));
+        session.input(Input::Send("Continue on branch".into()));
         let continue_branch = next(&mut session);
         assert_eq!(continue_branch["params"]["threadId"], "branch");
         let source = session.inactive.get(&0).unwrap();
@@ -7634,7 +7706,7 @@ mod tests {
     #[test]
     fn a_source_turn_starting_during_fork_does_not_move_its_live_entries() {
         let mut session = initialized();
-        session.input(Input::Send("原会话".into()));
+        session.input(Input::Send("Original conversation".into()));
         let create = next(&mut session);
         reply(&mut session, create, json!({"thread":{"id":"t"}}));
         let turn = next(&mut session);
@@ -7666,7 +7738,7 @@ mod tests {
             &mut session,
             "queued",
             "item/agentMessage/delta",
-            json!({"itemId":"answer","delta":"留在原会话"}),
+            json!({"itemId":"answer","delta":"Stay in original conversation"}),
         );
         event(
             &mut session,
@@ -7675,7 +7747,7 @@ mod tests {
             json!({"turn":{"id":"queued","status":"completed"}}),
         );
         assert!(
-            matches!(session.snapshot.view.entries[1].as_ref(), Entry::Assistant {text,..} if text == "留在原会话")
+            matches!(session.snapshot.view.entries[1].as_ref(), Entry::Assistant {text,..} if text == "Stay in original conversation")
         );
     }
 
@@ -7686,7 +7758,7 @@ mod tests {
         let path = tmp.path().join("forks");
         let mut before = initialized();
         before.fork_index = ThreadIndex::new(Some(path.clone()));
-        before.input(Input::Send("原会话".into()));
+        before.input(Input::Send("Original conversation".into()));
         let create = next(&mut before);
         reply(&mut before, create, json!({"thread":{"id":"t"}}));
         let turn = next(&mut before);
@@ -7698,7 +7770,7 @@ mod tests {
             json!({"turn":{"id":"a","status":"completed"}}),
         );
         before.input(Input::Fork {
-            title: "构建分支".into(),
+            title: "Build branch".into(),
             last_turn: String::new(),
             worktree: None,
         });
@@ -7716,21 +7788,21 @@ mod tests {
         assert_eq!(stale_lookup["method"], "thread/read");
         assert_eq!(stale_lookup["params"]["threadId"], "branch");
 
-        after.input(Input::Search("构建".into()));
+        after.input(Input::Search("Build".into()));
         let list = next(&mut after);
         reply(&mut after, list, json!({"data":[]}));
         let fresh_lookup = next(&mut after);
         reply(
             &mut after,
             stale_lookup,
-            json!({"thread":{"id":"branch","cwd":"/workspace","name":"旧标题"}}),
+            json!({"thread":{"id":"branch","cwd":"/workspace","name":"Old title"}}),
         );
         assert_eq!(after.snapshot.conversations.len(), 1);
         assert!(after.snapshot.history_loading);
-        let branch = json!({"id":"branch","cwd":"/workspace","name":"构建分支"});
+        let branch = json!({"id":"branch","cwd":"/workspace","name":"Build branch"});
         reply(&mut after, fresh_lookup, json!({"thread":branch}));
         assert_eq!(after.snapshot.conversations.len(), 2);
-        assert_eq!(after.snapshot.conversations[1].title, "构建分支");
+        assert_eq!(after.snapshot.conversations[1].title, "Build branch");
         assert!(
             after
                 .snapshot
@@ -7753,7 +7825,7 @@ mod tests {
         let index = tmp.path().join("index");
         let mut source = initialized();
         source.fork_index = ThreadIndex::new(Some(index.clone()));
-        source.input(Input::Send("原项目".into()));
+        source.input(Input::Send("Original project".into()));
         let create = next(&mut source);
         reply(&mut source, create, json!({"thread":{"id":"t"}}));
         let turn = next(&mut source);
@@ -7765,7 +7837,7 @@ mod tests {
             json!({"turn":{"id":"a","status":"completed"}}),
         );
         source.input(Input::Fork {
-            title: "隔离验证".into(),
+            title: "Isolated verification".into(),
             last_turn: "a".into(),
             worktree: Some("/trees/linux/src".into()),
         });
@@ -7802,7 +7874,7 @@ mod tests {
             &mut source,
             listing.clone(),
             json!({"data":[
-                {"id":"branch","cwd":"/trees/linux/src","name":"隔离验证"}
+                {"id":"branch","cwd":"/trees/linux/src","name":"Isolated verification"}
             ]}),
         );
         assert_eq!(source.fork_index.ids("/workspace", false)?, ["branch"]);
@@ -7810,7 +7882,7 @@ mod tests {
 
         let mut opened = initialized();
         opened.fork_index = ThreadIndex::new(Some(index));
-        opened.input(Input::Search("验证".into()));
+        opened.input(Input::Search("verification".into()));
         let list = next(&mut opened);
         reply(&mut opened, list, json!({"data":[]}));
         let lookup = next(&mut opened);
@@ -7819,7 +7891,7 @@ mod tests {
             &mut opened,
             lookup,
             json!({"thread":{
-                "id":"branch","cwd":"/trees/linux/src","name":"隔离验证"
+                "id":"branch","cwd":"/trees/linux/src","name":"Isolated verification"
             }}),
         );
         let branch = &opened.snapshot.conversations[1];

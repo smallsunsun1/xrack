@@ -3,7 +3,7 @@ struct Style { unlit: bool, base-color-map: Sampler }
 
 export component KtxCompressionDemo inherits Window {
     width: 448px; height: 278px; resizable: false;
-    title: "XRack · KTX 压缩封装";
+    title: "XRack · KTX Compressed container";
     background: #182537;
     in-out property <bool> minify: false;
     in-out property <bool> rgba: false;
@@ -42,9 +42,9 @@ export component KtxCompressionDemo inherits Window {
             };
         }
     }
-    Label { x: 48px; y: 217px; width: 96px; height: 24px; text: "PNG 参考"; }
+    Label { x: 48px; y: 217px; width: 96px; height: 24px; text: "PNG Reference"; }
     Label { x: 172px; y: 217px; width: 114px; height: 24px; text: "KTX 1 · BC3"; }
     Label { x: 300px; y: 217px; width: 148px; height: 24px; text <- root.rgba ? "Zstd · RGBA8" : "Zstd · BC3"; }
-    CheckBox { x: 15px; y: 245px; width: 195px; height: 26px; text: "查看文件中的 mip"; checked <-> root.minify; }
-    CheckBox { x: 230px; y: 245px; width: 201px; height: 26px; text: "切换到 RGBA8"; checked <-> root.rgba; }
+    CheckBox { x: 15px; y: 245px; width: 195px; height: 26px; text: "View file mip"; checked <-> root.minify; }
+    CheckBox { x: 230px; y: 245px; width: 201px; height: 26px; text: "Switch to RGBA8"; checked <-> root.rgba; }
 }

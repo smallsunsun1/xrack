@@ -14,7 +14,7 @@ struct ShadowLamp {
 
 export component ShadowFiltersDemo inherits Window {
     width <- 512px; height <- 402px;
-    title <- "XRack · 阴影过滤";
+    title <- "XRack · Shadow filter";
     background <- #141d29; resizable <- false;
 
     in-out property <string> light-kind: "directional";
@@ -72,7 +72,7 @@ export component ShadowFiltersDemo inherits Window {
         x <- 12px; y <- 313px; width <- 488px; height <- 37px; spacing <- 10px;
         lamp-mode := Button {
             width <- 104px;
-            text <- root.light-kind == "directional" ? "方向光" : root.light-kind == "spot" ? "聚光灯" : "点光源";
+            text <- root.light-kind == "directional" ? "Directional" : root.light-kind == "spot" ? "Spotlight" : "Point light";
             clicked => {
                 root.light-kind = root.light-kind == "directional" ? "spot"
                     : root.light-kind == "spot" ? "point" : "directional";
@@ -96,16 +96,16 @@ export component ShadowFiltersDemo inherits Window {
                 root.sampling-mode = root.sampling-mode == "fixed" ? "blue-noise" : "fixed";
             }
         }
-        Text { text <- "半径"; color <- #e2eaf4; }
+        Text { text <- "Radius"; color <- #e2eaf4; }
         if !root.world-units : Slider { minimum <- 0; maximum <- 16; value <-> root.radius; }
         if root.world-units : Slider { minimum <- 0; maximum <- 1.5; value <-> root.world-radius; }
     }
     HorizontalLayout {
         x <- 12px; y <- 355px; width <- 488px; height <- 35px; spacing <- 10px;
-        Text { text <- "阴影强度"; color <- #e2eaf4; }
+        Text { text <- "Shadow strength"; color <- #e2eaf4; }
         Slider { minimum <- 0; maximum <- 1; value <-> root.strength; }
         world-toggle := CheckBox {
-            width <- 114px; text <- "世界单位"; checked <- root.world-units;
+            width <- 114px; text <- "world units"; checked <- root.world-units;
             toggled => { root.world-units = !root.world-units; }
         }
         resolution-button := Button {

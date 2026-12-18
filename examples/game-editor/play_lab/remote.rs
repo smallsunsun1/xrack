@@ -17,6 +17,125 @@ const INPUT: u8 = 91;
 const STEP: u8 = 92;
 const RESYNC: u8 = 83;
 const REJECT: u8 = 84;
+const REWIND: u8 = 93;
+const REPLAY: u8 = 94;
+const WINDOW: usize = 32;
+// Cold solver caches cannot reproduce a motor mid-flight. For the first
+// seconds of a physical scene keep the initial state even before peers join.
+const WARMUP: usize = 160;
+const MAX_TAPE: u64 = 8 << 20;
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayTape {
+    format: u8,
+    base: SceneSave,
+    steps: Vec<Vec<Input>>,
+    checks: Vec<[u8; 32]>,
+}
+impl ReplayTape {
+    fn replay(&self, editor: &Editor, verify: bool) -> io::Result<(Session, Vec<[u8; 32]>)> {
+        if self.format != 1
+            || self.steps.is_empty()
+            || self.steps.len() > WARMUP
+            || self.steps.iter().any(|s| s.len() > 16)
+            || (verify && self.checks.len() != self.steps.len())
+        {
+            return Err(invalid("Replay version, invalid step or digest count"));
+        }
+        let map = editor.doc.current();
+        let reg = editor.inspector.registry();
+        let mut session = Session::restore_checkpoint(map, reg, &self.base, Default::default())?;
+        // Recreate the original spawn order, broad phase and controller
+        // state when the authoritative base is the beginning of the scene.
+        if session.runtime.app.time().tick == 0 {
+            let cold = Session::start(map, reg)?;
+            if cold.checkpoint(map)?.state_digest()? != self.base.state_digest()? {
+                return Err(invalid("Frame 0 does not match the initial project state"));
+            }
+            session = cold;
+        } else if self.steps.len() > WINDOW {
+            return Err(invalid("Mid-session checkpoints replay up to 32 steps"));
+        }
+        let mut checks = Vec::with_capacity(self.steps.len());
+        for (i, inputs) in self.steps.iter().enumerate() {
+            for &input in inputs {
+                let id = input
+                    .actor
+                    .ok_or_else(|| invalid("Missing replay input source"))?;
+                if !map
+                    .objects
+                    .iter()
+                    .any(|p| p.id == id && p.kind == "spawn" && map.scene.parent_id(id).is_none())
+                {
+                    return Err(invalid("Invalid replay actor"));
+                }
+                input.apply(&mut session, map)?;
+            }
+            session.step().map_err(io::Error::other)?;
+            let digest = session.checkpoint(map)?.state_digest()?;
+            if verify && self.checks[i] != digest {
+                return Err(invalid(&format!(
+                    "First replay difference at frame {}",
+                    session.runtime.app.time().tick
+                )));
+            }
+            checks.push(digest);
+        }
+        Ok((session, checks))
+    }
+    fn write(&self, path: &Path) -> io::Result<()> {
+        use std::io::Write;
+        let data = serde_json::to_vec(self)?;
+        if data.len() as u64 > MAX_TAPE {
+            return Err(invalid("Replay file exceeds limit"));
+        }
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&data)?;
+        file.persist_noclobber(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+pub fn verify_replay(root: &Path, path: &Path) -> io::Result<u64> {
+    use std::io::Read;
+    let mut data = vec![];
+    let f = std::fs::File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(invalid("Replay file required"));
+    }
+    f.take(MAX_TAPE + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_TAPE {
+        return Err(invalid("Replay file too large"));
+    }
+    let tape: ReplayTape = serde_json::from_slice(&data)?;
+    SceneSave::decode(&tape.base.encode()?)?;
+    let (session, _) = tape.replay(&open(root)?, true)?;
+    Ok(session.runtime.app.time().tick)
+}
+pub fn record_replay(root: &Path, path: &Path, steps: u32) -> io::Result<()> {
+    if !(1..=WARMUP as u32).contains(&steps) {
+        return Err(invalid(
+            "Recording from scene start requires 1 to 160 steps",
+        ));
+    }
+    let editor = open(root)?;
+    let map = editor.doc.current();
+    let mut session = Session::start(map, editor.inspector.registry())?;
+    let mut tape = ReplayTape {
+        format: 1,
+        base: session.checkpoint(map)?,
+        steps: vec![vec![]; steps as usize],
+        checks: vec![],
+    };
+    for _ in 0..steps {
+        session.step().map_err(io::Error::other)?;
+        tape.checks.push(session.checkpoint(map)?.state_digest()?);
+    }
+    tape.write(path)
+}
 const PROBE: u8 = 85;
 const ECHO: u8 = 86;
 const AUDIT_WIDTH: usize = 8;
@@ -43,7 +162,7 @@ struct Prediction {
 impl Prediction {
     fn confirm(&mut self, serial: u64) -> io::Result<()> {
         if serial < self.ack || serial > self.sent {
-            return Err(invalid("服务端输入确认越界"));
+            return Err(invalid("Invalid server acknowledgment"));
         }
         self.ack = serial;
         while self
@@ -156,12 +275,12 @@ impl ActorSample {
             (Some(a), Some(b)) => {
                 for (i, (x, y)) in a.into_iter().zip(b).enumerate() {
                     if !y.is_finite() || (x - y).abs() > 0.001 {
-                        return Some(format!("位置{}  {x:.4} / {y:.4}", ["X", "Y", "Z"][i]));
+                        return Some(format!("Position {}  {x:.4} / {y:.4}", ["X", "Y", "Z"][i]));
                     }
                 }
             }
             (None, None) => {}
-            _ => return Some("位置组件不一致".into()),
+            _ => return Some("Position component mismatch".into()),
         }
         fn compare<T: PartialEq + std::fmt::Display, const N: usize>(
             a: Option<[T; N]>,
@@ -176,22 +295,35 @@ impl ActorSample {
                     .find(|((x, y), _)| x != y)
                     .map(|((x, y), field)| format!("{field}  {x} / {y}")),
                 (None, None) => None,
-                _ => Some(format!("{}组件不一致", names[0])),
+                _ => Some(format!("{} Component mismatch", names[0])),
             }
         }
         compare(
             self.stats,
             other.stats,
-            ["生命", "法力", "护盾", "护盾剩余", "冷却", "施法"],
+            [
+                "Health",
+                "Mana",
+                "Shield",
+                "Shield remaining",
+                "Cooldown",
+                "Cast",
+            ],
         )
         .or_else(|| {
             compare(
                 self.transform,
                 other.transform,
-                ["偏航", "俯仰", "翻滚", "缩放"],
+                ["Yaw", "Pitch", "Roll", "Scale"],
             )
         })
-        .or_else(|| compare(self.animation, other.animation, ["动画节点", "动画帧"]))
+        .or_else(|| {
+            compare(
+                self.animation,
+                other.animation,
+                ["Animation node", "Animation frame"],
+            )
+        })
     }
 }
 #[derive(Default)]
@@ -201,10 +333,11 @@ struct Seat {
     confirmed: u64,
     sync: bool,
     last_sync: u64,
+    rewind: bool,
 }
 fn security(addr: SocketAddr, tls: Option<&Path>) -> io::Result<Option<Identity>> {
     if !addr.ip().is_loopback() && tls.is_none() {
-        return Err(invalid("跨设备联调必须指定 --tls-dir 双向证书"));
+        return Err(invalid("Remote testing requires --tls-dir mutual TLS"));
     }
     tls.map(Identity::load).transpose()
 }
@@ -216,7 +349,31 @@ fn open(root: &Path) -> io::Result<Editor> {
     Ok(e)
 }
 
+struct Window {
+    base: Vec<u8>,
+    steps: Vec<Vec<Input>>,
+}
+impl Window {
+    fn packet(&self, now: u64, snapshot: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        if self.steps.is_empty() || self.steps.len() > WARMUP {
+            return Ok(None);
+        }
+        let journal = serde_json::to_vec(&self.steps)?;
+        if journal.len() > 128 * 1024 || self.base.len() + journal.len() + 56 > MAX_FRAME_BYTES {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        bytes.extend(now.to_le_bytes());
+        bytes.extend(SceneSave::decode(snapshot)?.state_digest()?);
+        bytes.extend((self.base.len() as u32).to_le_bytes());
+        bytes.extend(&self.base);
+        bytes.extend(journal);
+        Ok(Some(bytes))
+    }
+}
 pub struct PlayServer {
+    window: Option<Window>,
+    physics_origin: Option<Window>,
     listener: Listener,
     seats: BTreeMap<NetId, Seat>,
     session: Session,
@@ -240,14 +397,31 @@ impl PlayServer {
             .map(|p| p.id)
             .collect();
         if actors.is_empty() {
-            return Err(invalid("联调至少需要一个未开启重力的根级 spawn"));
+            return Err(invalid("Multiplayer needs a root with gravity off spawn"));
         }
         let session = Session::start(&source, editor.inspector.registry())?;
+        let physical = source.objects.iter().any(|p| {
+            crate::play::collider(&source, p.id).is_some()
+                || source
+                    .scene
+                    .components(p.id)
+                    .is_some_and(|c| c.contains_key("CharacterMotor") || c.contains_key("Vehicle"))
+        });
+        let physics_origin = if physical {
+            Some(Window {
+                base: session.checkpoint(&source)?.encode()?,
+                steps: vec![],
+            })
+        } else {
+            None
+        };
         let mut listener = Listener::bind(addr, 16, 256).await?;
         if let Some(identity) = credentials {
             listener.require_tls(identity)?;
         }
         Ok(Self {
+            window: None,
+            physics_origin,
             listener,
             session,
             source,
@@ -297,7 +471,10 @@ impl PlayServer {
                                 self.listener.close(id);
                             }
                         }
-                        RESYNC => seat.sync = true,
+                        REWIND | RESYNC if p.bytes.is_empty() => {
+                            seat.sync = true;
+                            seat.rewind = p.kind == REWIND;
+                        }
                         _ => self.listener.close(id),
                     }
                 }
@@ -311,9 +488,31 @@ impl PlayServer {
         {
             let bytes = self.session.checkpoint(&self.source)?.encode()?;
             if bytes.len() + 12 > MAX_FRAME_BYTES {
-                return Err(invalid("联调快照超过传输上限"));
+                return Err(invalid("Snapshot exceeds transport limit"));
             }
             snapshot = Some(bytes);
+        }
+        // Serialize at most once per window. Retain no history in empty rooms.
+        let replay = if let (Some(old), Some(bytes)) = (
+            self.physics_origin.as_ref().or(self.window.as_ref()),
+            &snapshot,
+        ) && self.seats.values().any(|s| s.rewind)
+        {
+            old.packet(now, bytes)?
+        } else {
+            None
+        };
+        if self.seats.is_empty() {
+            self.window = None;
+        } else if self.window.as_ref().is_none_or(|w| w.steps.len() >= WINDOW) {
+            let bytes = match &snapshot {
+                Some(bytes) => bytes.clone(),
+                None => self.session.checkpoint(&self.source)?.encode()?,
+            };
+            self.window = Some(Window {
+                base: bytes,
+                steps: Vec::with_capacity(WINDOW),
+            });
         }
         let mut commands = Vec::new();
         for (&id, s) in &mut self.seats {
@@ -323,8 +522,14 @@ impl PlayServer {
             {
                 let mut payload = s.actor.unwrap_or_default().to_le_bytes().to_vec();
                 payload.extend_from_slice(&s.confirmed.to_le_bytes());
-                payload.extend_from_slice(bytes);
-                self.listener.send(id, SNAPSHOT, &payload);
+                if let Some(history) = replay.as_ref().filter(|_| s.rewind) {
+                    payload.extend_from_slice(history);
+                    self.listener.send(id, REPLAY, &payload);
+                } else {
+                    payload.extend_from_slice(bytes);
+                    self.listener.send(id, SNAPSHOT, &payload);
+                }
+                s.rewind = false;
                 s.last_sync = now;
                 s.sync = false;
             }
@@ -341,6 +546,16 @@ impl PlayServer {
             }
         }
         self.session.step().map_err(io::Error::other)?;
+        if let Some(origin) = &mut self.physics_origin {
+            if origin.steps.len() < WARMUP {
+                origin.steps.push(commands.clone());
+            } else {
+                self.physics_origin = None;
+            }
+        }
+        if let Some(window) = &mut self.window {
+            window.steps.push(commands.clone());
+        }
         if !self.seats.is_empty() {
             let mut ids = self
                 .seats
@@ -417,14 +632,14 @@ impl Diagnostics {
         let current = self
             .timings
             .back()
-            .map_or_else(|| "采样中".to_owned(), |n| format!("{n:.1} ms"));
+            .map_or_else(|| "Sampling".to_owned(), |n| format!("{n:.1} ms"));
         format!(
-            "往返    {current}       P95    {p95:.1} ms\n抖动    {jitter:.1} ms       样本    {}\n下行    {} KiB        对照    {} 次\n{}",
+            "RTT  {current}     P95  {p95:.1} ms\nJitter  {jitter:.1} ms     Samples  {}\nReceived  {} KiB     Checks  {}\n{}",
             latency.len(),
             self.bytes / 1024,
             self.compared,
             if self.last_difference.is_empty() {
-                "已采样字段一致"
+                "Sampled fields match"
             } else {
                 &self.last_difference
             }
@@ -445,6 +660,10 @@ impl Diagnostics {
     }
 }
 pub struct PlayClient {
+    verified: Option<ReplayTape>,
+    rolled: u64,
+    replay_frames: usize,
+    rejected_replay: u64,
     prediction: Prediction,
     stats: Diagnostics,
     channel: Channel,
@@ -457,15 +676,61 @@ pub struct PlayClient {
     rejected: Option<String>,
 }
 impl PlayClient {
+    fn rollback(&mut self, editor: &mut Editor, payload: &[u8]) -> io::Result<()> {
+        fn take<const N: usize>(b: &mut &[u8]) -> io::Result<[u8; N]> {
+            let Some((v, rest)) = b.split_first_chunk::<N>() else {
+                return Err(invalid("Incomplete rollback header"));
+            };
+            *b = rest;
+            Ok(*v)
+        }
+        let mut bytes = payload;
+        let actor = u32::from_le_bytes(take(&mut bytes)?);
+        let ack = u64::from_le_bytes(take(&mut bytes)?);
+        let current = u64::from_le_bytes(take(&mut bytes)?);
+        let expected = take::<32>(&mut bytes)?;
+        let size = u32::from_le_bytes(take(&mut bytes)?) as usize;
+        if actor != self.actor
+            || current < self.tick
+            || size > bytes.len()
+            || bytes.len() - size > 128 * 1024
+        {
+            return Err(invalid("Invalid rollback window"));
+        }
+        let (base, journal) = bytes.split_at(size);
+        let steps: Vec<Vec<Input>> = serde_json::from_slice(journal)?;
+        let mut tape = ReplayTape {
+            format: 1,
+            base: SceneSave::decode(base)?,
+            steps,
+            checks: vec![],
+        };
+        let (candidate, checks) = tape.replay(editor, false)?;
+        if candidate.runtime.app.time().tick != current || checks.last() != Some(&expected) {
+            return Err(invalid("Replay time or digest mismatch"));
+        }
+        tape.checks = checks;
+        self.prediction.confirm(ack)?;
+        self.tick = current;
+        self.rolled += 1;
+        self.replay_frames = tape.steps.len();
+        self.verified = Some(tape);
+        self.last = std::time::Instant::now();
+        editor.predicted = None;
+        editor.session = Some(candidate);
+        editor.mix_grids = Default::default();
+        editor.foot_locks.clear();
+        self.syncing = false;
+        Ok(())
+    }
     fn restore(&mut self, editor: &mut Editor, bytes: &[u8]) -> io::Result<()> {
         let (id, data) = bytes
             .split_first_chunk::<4>()
-            .ok_or_else(|| invalid("联调快照不完整"))?;
+            .ok_or_else(|| invalid("Incomplete session snapshot"))?;
         let (confirmed, data) = data
             .split_first_chunk::<8>()
-            .ok_or_else(|| invalid("快照缺少输入序号"))?;
-        self.prediction.confirm(u64::from_le_bytes(*confirmed))?;
-        editor.predicted = None;
+            .ok_or_else(|| invalid("Snapshot missing input sequence"))?;
+
         let save = SceneSave::decode(data)?;
         let session = Session::restore_checkpoint(
             editor.doc.current(),
@@ -473,6 +738,10 @@ impl PlayClient {
             &save,
             Default::default(),
         )?;
+        self.prediction.confirm(u64::from_le_bytes(*confirmed))?;
+        editor.predicted = None;
+        editor.mix_grids = Default::default();
+        editor.foot_locks.clear();
         self.stats.bytes += bytes.len() as u64 + 5;
         self.actor = u32::from_le_bytes(*id);
         self.tick = session.runtime.app.time().tick;
@@ -483,17 +752,19 @@ impl PlayClient {
     }
     fn send(&mut self, input: Request) -> io::Result<()> {
         if self.actor == 0 {
-            return Err(invalid("当前为观战席，增加根级 spawn 可扩展玩家席位"));
+            return Err(invalid(
+                "Spectating. Add a root spawn to enable another player.",
+            ));
         }
         if self.syncing || self.prediction.pending.len() >= MAX_INPUTS {
-            return Err(invalid("等待服务端确认输入"));
+            return Err(invalid("Waiting for server acknowledgment"));
         }
         let next = Sequenced {
             serial: self
                 .prediction
                 .sent
                 .checked_add(1)
-                .ok_or_else(|| invalid("输入序号已耗尽"))?,
+                .ok_or_else(|| invalid("Input sequence exhausted"))?,
             command: input,
         };
         self.channel.send(INPUT, &serde_json::to_vec(&next)?)?;
@@ -531,6 +802,15 @@ impl PlayClient {
                             .push_back(time.elapsed().as_secs_f64() * 1000.);
                     }
                 }
+                REPLAY if self.syncing => {
+                    if let Err(err) = self.rollback(e, &packet.bytes) {
+                        self.rejected_replay += 1;
+                        self.stats.last_difference = format!("{err} · Full snapshot requested");
+                        self.channel.send(RESYNC, &[])?;
+                    } else {
+                        self.corrections += 1;
+                    }
+                }
                 SNAPSHOT => {
                     self.restore(e, &packet.bytes)?;
                     self.corrections += 1;
@@ -538,16 +818,19 @@ impl PlayClient {
                 REJECT => self.rejected = Some(String::from_utf8_lossy(&packet.bytes).into_owned()),
                 STEP if !self.syncing => {
                     let frame: Tick = serde_json::from_slice(&packet.bytes)?;
-                    let s = e.session.as_mut().ok_or_else(|| invalid("联调会话丢失"))?;
+                    let s = e
+                        .session
+                        .as_mut()
+                        .ok_or_else(|| invalid("Multiplayer session lost"))?;
                     if frame.number != self.tick + 1 {
-                        return Err(invalid("联调帧不连续，请重连"));
+                        return Err(invalid("Discontinuous simulation ticks, Reconnect"));
                     }
                     if self.actor != 0 {
                         let ack = frame
                             .acknowledgements
                             .iter()
                             .find(|(key, _)| *key == self.actor)
-                            .ok_or_else(|| invalid("联调角色已离开"))?;
+                            .ok_or_else(|| invalid("Player left"))?;
                         self.prediction.confirm(ack.1)?;
                     }
                     for input in frame.commands {
@@ -564,7 +847,7 @@ impl PlayClient {
                         if let Some(diff) = actor.difference(s) {
                             error = actor.id;
                             self.stats.last_difference =
-                                format!("帧 {}   #{}   {diff}", self.tick, error);
+                                format!("Frame {}   #{}   {diff}", self.tick, error);
                             break;
                         }
                     }
@@ -585,27 +868,27 @@ impl PlayClient {
                         error,
                     ));
                     if error != 0 {
-                        self.channel.send(RESYNC, &[])?;
+                        self.channel.send(REWIND, &[])?;
                         self.syncing = true;
                     }
                 }
                 STEP => {}
-                _ => return Err(invalid("未知联调协议")),
+                _ => return Err(invalid("Unknown multiplayer protocol")),
             }
         }
         if self.last.elapsed() > TIMEOUT {
-            return Err(invalid("联调超时，请重新连接"));
+            return Err(invalid("Connection timed out, Reconnect"));
         }
         Ok(())
     }
     fn label(&self) -> String {
         let role = if self.actor == 0 {
-            "观战".into()
+            "Spectate".into()
         } else {
-            format!("#{}   点地移动   Q 施放", self.actor)
+            format!("#{}   Click to move   Q Cast", self.actor)
         };
         format!(
-            "联机  {} 人    帧 {}   {}    校正 {}",
+            "Online  {} players    Frame {}   {}    Corrections {}",
             self.peers, self.tick, role, self.corrections
         )
     }
@@ -623,16 +906,36 @@ impl PlayClient {
                 let [x, z] = e
                     .camera
                     .intersect_plane(point, 0.)
-                    .ok_or_else(|| invalid("请点击地面"))?;
+                    .ok_or_else(|| invalid("Click the ground"))?;
                 self.send(Request::Move([
                     (360. + x * 20.).round() as i16,
                     (240. + z * 20.).round() as i16,
                 ]))?;
             }
+            "remote-tape" => {
+                let tape = self
+                    .verified
+                    .as_ref()
+                    .ok_or_else(|| invalid("Verify a rollback first"))?;
+                let path = e
+                    .file
+                    .path()
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join(format!("verified-{}-{}.xrreplay", self.actor, self.tick));
+                tape.write(&path)?;
+                ui.set_remote_report(path.display().to_string());
+            }
             "remote-export" => {
                 let dir = e.file.path().parent().unwrap_or(Path::new("."));
                 ui.set_remote_report(self.stats.export(dir)?);
             }
+            "remote-rollback" if !self.syncing => {
+                self.verified = None;
+                self.channel.send(REWIND, &[])?;
+                self.syncing = true;
+            }
+            "remote-rollback" => {}
             "remote-sync" if !self.syncing => {
                 self.channel.send(RESYNC, &[])?;
                 self.syncing = true;
@@ -646,7 +949,7 @@ impl PlayClient {
                 updated = self.tick != before;
             }
             "world-poll" => return Ok(()),
-            _ => return Err(invalid("联机时由服务端控制场景和时间")),
+            _ => return Err(invalid("The server controls scene and time")),
         }
         let next = if self.syncing {
             None
@@ -660,6 +963,9 @@ impl PlayClient {
             e.predicted = next;
             e.draw(ui, true);
         }
+        ui.set_verified_rollbacks(self.rolled as i64);
+        ui.set_replayed_frames(self.replay_frames as i64);
+        ui.set_replay_fallbacks(self.rejected_replay as i64);
         ui.set_prediction_enabled(!self.prediction.disabled);
         ui.set_input_ack(self.prediction.ack as i64);
         ui.set_prediction_steps(self.prediction.replayed as i64);
@@ -671,7 +977,7 @@ impl PlayClient {
             ui.set_remote_stats(self.stats.summary());
         }
         ui.set_remote_info(if self.syncing {
-            "正在接收服务端校正快照".into()
+            "Receiving authoritative snapshot".into()
         } else {
             self.label()
         });
@@ -693,6 +999,10 @@ async fn connect(
             None => Channel::connect(addr).await?,
         };
         let mut client = PlayClient {
+            verified: None,
+            rolled: 0,
+            replay_frames: 0,
+            rejected_replay: 0,
             prediction: Prediction::default(),
             stats: Diagnostics::default(),
             channel,
@@ -707,7 +1017,7 @@ async fn connect(
         loop {
             if let Some(p) = client.channel.receive()? {
                 if p.kind != SNAPSHOT {
-                    return Err(invalid("需要服务端联调快照"));
+                    return Err(invalid("Server snapshot required"));
                 }
                 client.restore(&mut editor, &p.bytes)?;
                 return Ok((editor, client));
@@ -716,7 +1026,7 @@ async fn connect(
         }
     })
     .await
-    .map_err(|_| invalid("连接联调主机超时"))?
+    .map_err(|_| invalid("Connection to host timed out"))?
 }
 pub async fn join_play(
     root: &Path,
@@ -739,11 +1049,41 @@ pub async fn check_play(
     name: Option<&str>,
     count: u32,
 ) -> io::Result<String> {
+    check_play_recording(root, addr, tls, name, count, None).await
+}
+/// Verify an actual authoritative window before recording accepted inputs.
+pub async fn check_play_recording(
+    root: &Path,
+    addr: SocketAddr,
+    tls: Option<&Path>,
+    name: Option<&str>,
+    count: u32,
+    record: Option<&Path>,
+) -> io::Result<String> {
     let (mut editor, mut client) = connect(root, addr, tls, name).await?;
     let end = client.tick + u64::from(count);
     while client.tick < end {
         client.poll(&mut editor)?;
         tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    if let Some(path) = record {
+        client.channel.send(REWIND, &[])?;
+        client.syncing = true;
+        tokio::time::timeout(TIMEOUT, async {
+            while client.syncing {
+                client.poll(&mut editor)?;
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            let tape = client.verified.as_ref().ok_or_else(|| {
+                invalid(&format!(
+                    "No verifiable replay received  {}",
+                    client.stats.last_difference
+                ))
+            })?;
+            tape.write(path)
+        })
+        .await
+        .map_err(|_| invalid("Replay verification timed out"))??;
     }
     Ok(format!("{}\n{}", client.label(), client.stats.summary()))
 }

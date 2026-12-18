@@ -120,6 +120,8 @@ pub(super) struct Preferences {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) plugin_presets: super::plugins::Presets,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) packages: BTreeMap<String, super::plugins::packages::Installed>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) regions: BTreeMap<String, Vec<super::world::Bookmark>>,
     layouts: [Option<Layout>; 3],
     cameras: BTreeMap<String, [Option<CameraPose>; 4]>,
@@ -154,7 +156,7 @@ impl Editor {
         let path = self.draft_path().with_extension("layout");
         match path.symlink_metadata() {
             Ok(meta) if meta.is_file() && meta.len() <= LIMIT as u64 => fs::read(path).map(Some),
-            Ok(_) => Err(invalid("布局文件无效或过大")),
+            Ok(_) => Err(invalid("Invalid or oversized layout file")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -169,7 +171,7 @@ impl Editor {
             }),
         }) {
             Ok(prefs) => self.prefs = prefs,
-            Err(e) => ui.set_notice(format!("布局未恢复 · {e}")),
+            Err(e) => ui.set_notice(format!("Layout not restored · {e}")),
         }
         self.restore_local_functions();
         self.restore_pins();
@@ -178,18 +180,22 @@ impl Editor {
     pub(super) fn persist(&mut self, mut next: Preferences) -> io::Result<()> {
         let data = serde_json::to_vec(&next).map_err(io::Error::other)?;
         if data.len() > LIMIT {
-            return Err(invalid("本地布局文件超出容量"));
+            return Err(invalid("Workspace layout exceeds limit"));
         }
         if self.prefs.original.as_ref() == Some(&data) {
             return Ok(());
         }
         let path = self.draft_path().with_extension("layout");
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| invalid("无布局目录"))?)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(
+            path.parent()
+                .ok_or_else(|| invalid("No layout directory"))?,
+        )?;
         tmp.write_all(&data)?;
         tmp.as_file().sync_all()?;
         if self.pref_bytes()? != self.prefs.original {
-            return Err(invalid("工作区设置已被另一窗口修改，请重新打开项目"));
+            return Err(invalid(
+                "Workspace settings changed in another window. Reopen the project",
+            ));
         }
         if self.prefs.original.is_none() {
             tmp.persist_noclobber(&path).map_err(|e| e.error)?;
@@ -238,7 +244,7 @@ impl Editor {
                 .map(|(i, l)| super::Entry {
                     slot: i as i64,
                     key: i as i64,
-                    label: format!("布局 {}", i + 1),
+                    label: format!("Layout {}", i + 1),
                     chosen: l.is_some(),
                 })
                 .collect(),
@@ -252,21 +258,21 @@ impl Editor {
         split: &str,
     ) -> io::Result<&'static str> {
         if ui.get_player() || self.peer.is_some() || self.session.is_some() {
-            return Err(invalid("请在本地编辑模式使用工作区设置"));
+            return Err(invalid("Use workspace settings in local edit mode"));
         }
-        let i = usize::try_from(index).map_err(|_| invalid("无效编号"))?;
+        let i = usize::try_from(index).map_err(|_| invalid("Invalid ID"))?;
         let mut next = self.prefs.clone();
         let notice = match request {
             "save" if i < 3 => {
                 next.layout = Layout::capture(ui, split, ui.get_stage_ratio(), &next.layout);
                 next.layouts[i] = Some(next.layout.clone());
-                "布局预设已保存"
+                "Layout saved"
             }
             "restore" if i < 3 => {
                 next.layout = next.layouts[i]
                     .clone()
-                    .ok_or_else(|| invalid("该布局还未保存"))?;
-                "已恢复工作区布局"
+                    .ok_or_else(|| invalid("Layout not saved"))?;
+                "Workspace layout restored"
             }
             "tabs" => {
                 let mut layout = Layout::capture(ui, split, 0., &next.layout);
@@ -280,50 +286,51 @@ impl Editor {
                 layout.hide_details = false;
                 next.layout = layout;
                 if ui.get_tabbed() {
-                    "已恢复标准面板"
+                    "Default panels restored"
                 } else {
-                    "拖动面板标签可重排或移动到另一侧"
+                    "Drag tabs to reorder or move panels"
                 }
             }
             "reset" => {
                 next.layout = Layout::default();
-                "已还原默认布局，保留个人预设"
+                "Default layout restored. Keep personal presets"
             }
             "star" => {
                 let cards = ui.get_content_items();
                 let item = cards
                     .iter()
                     .find(|c| c.key == index)
-                    .ok_or_else(|| invalid("请选择内容"))?;
+                    .ok_or_else(|| invalid("Select content"))?;
                 let key = self.star_key(item.kind, &item.name);
                 if next.stars.remove(&key) {
-                    "已取消收藏"
+                    "Favorite removed"
                 } else {
                     next.stars.insert(key);
-                    "已收藏"
+                    "Starred"
                 }
             }
             "mark" | "recall" | "clear" if i < 4 && self.preview => {
                 let slot = &mut next.cameras.entry(self.scene_key().into()).or_default()[i];
                 if request == "recall" {
-                    let pose = slot.ok_or_else(|| invalid("按住 Ctrl / ⌘ 并按编号保存相机"))?;
+                    let pose =
+                        slot.ok_or_else(|| invalid("Hold Ctrl / ⌘ and save the numbered camera"))?;
                     if !self.camera.restore(pose) {
-                        return Err(invalid("相机书签无效"));
+                        return Err(invalid("Invalid camera bookmark"));
                     }
                     self.camera_drag = None;
                     self.drag = None;
                     self.deck.center(self.camera.center());
-                    return Ok("已恢复相机");
+                    return Ok("Camera restored");
                 }
                 if request == "clear" {
                     *slot = None;
-                    "书签已移除"
+                    "Bookmark removed"
                 } else {
                     *slot = Some(self.camera.pose());
-                    "已保存当前场景的相机"
+                    "Scene camera saved"
                 }
             }
-            _ => return Err(invalid("工作区操作不可用")),
+            _ => return Err(invalid("Workspace action unavailable")),
         };
         self.persist(next)?;
         if matches!(request, "restore" | "reset" | "tabs") {

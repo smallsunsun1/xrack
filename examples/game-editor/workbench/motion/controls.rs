@@ -42,22 +42,197 @@ impl Space<'_> {
         [local.x, local.y, local.z].map(|v| v / self.scale)
     }
 }
+#[derive(Default)]
+pub(crate) struct FootLocks {
+    tick: u64,
+    anchors: BTreeMap<u32, [f64; 3]>,
+}
+struct Support<'a> {
+    feet: &'a [u32],
+    weights: [f64; 2],
+    total: f64,
+}
+fn support_weights<'a>(
+    library: &'a xrack_game::motion::MotionMatching,
+    motion: &MeshAnimationBlend,
+    mix: Option<&studio_ui::SpaceMix>,
+) -> Support<'a> {
+    let blend = motion.weight.clamp(0., 1.);
+    let vertical = mix.map_or(0., |m| m.vertical_weight.clamp(0., 1.));
+    let mut weights = [0.; 2];
+    let mut total = 0.;
+    let mut vote = |name: &str, time: f64, weight: f64| {
+        if let Some(g) = library.clips.iter().find(|g| g.clip == name) {
+            let mask = g.contacts_at(time);
+            total += weight;
+            for (bit, v) in weights.iter_mut().enumerate() {
+                if mask & (1 << bit) != 0 {
+                    *v += weight;
+                }
+            }
+        }
+    };
+    vote(
+        &motion.from.clip,
+        motion.from.time,
+        (1. - blend) * (1. - vertical),
+    );
+    vote(&motion.to.clip, motion.to.time, blend * (1. - vertical));
+    if let Some(m) = mix {
+        vote(&m.vertical, m.vertical_time, vertical);
+    }
+    Support {
+        feet: &library.feet,
+        weights,
+        total,
+    }
+}
+impl FootLocks {
+    fn apply(
+        &mut self,
+        goals: &mut ControlRig,
+        mesh: &MeshAsset3D,
+        motion: &MeshAnimationBlend,
+        space: &Space<'_>,
+        contact: Support<'_>,
+        tick: u64,
+    ) -> io::Result<()> {
+        if tick < self.tick || tick.saturating_sub(self.tick) > 1 {
+            self.anchors.clear();
+        }
+        self.tick = tick;
+        let Support {
+            feet,
+            weights,
+            total,
+        } = contact;
+        if total < 0.001 {
+            self.anchors.clear();
+            return Ok(());
+        }
+        let skel = rig(mesh).ok_or_else(|| invalid("Missing skeleton"))?;
+        let transforms = skel.sampled_transforms(motion);
+        goals.contacts.retain_mut(|goal| {
+            let Some(bit) = feet.iter().position(|&node| node == goal.node) else {
+                return true;
+            };
+            if !goal.ground {
+                return true;
+            }
+            let threshold = if self.anchors.contains_key(&goal.node) {
+                0.4
+            } else {
+                0.6
+            };
+            if weights.get(bit).copied().unwrap_or_default() < threshold * total {
+                self.anchors.remove(&goal.node);
+                return false;
+            }
+            let Some(p) = skel
+                .nodes()
+                .iter()
+                .position(|n| n.source_node == goal.node)
+                .and_then(|i| transforms[i])
+                .map(|t| t.origin())
+            else {
+                return true;
+            };
+            let target = space.contact([p.x, p.y, p.z], goal.offset_cm);
+            let desired = space.rotation.rotate(V::new(
+                target[0] * space.scale,
+                target[1] * space.scale,
+                target[2] * space.scale,
+            ));
+            let [x, y, z] = space.origin;
+            let point = [x + desired.x, y + desired.y, z + desired.z];
+            let anchor = self.anchors.entry(goal.node).or_insert(point);
+            if (point[0] - anchor[0]).hypot(point[2] - anchor[2]) > space.scale * 0.5
+                || (point[1] - anchor[1]).abs() > space.scale * 0.4
+            {
+                *anchor = point;
+            }
+            let local = space.rotation.inverse().rotate(V::new(
+                anchor[0] - x,
+                anchor[1] - y,
+                anchor[2] - z,
+            ));
+            goal.target = [local.x, local.y, local.z].map(|v| v / space.scale);
+            goal.ground = false;
+            true
+        });
+        Ok(())
+    }
+}
+fn detect_contacts(
+    mesh: &MeshAsset3D,
+    profile: &ControlRig,
+    library: &mut xrack_game::motion::MotionMatching,
+) -> io::Result<()> {
+    let skel = rig(mesh).ok_or_else(|| invalid("Missing skeleton"))?;
+    library.feet = profile
+        .contacts
+        .iter()
+        .filter(|g| g.ground)
+        .map(|g| g.node)
+        .take(2)
+        .collect();
+    for gait in &mut library.clips {
+        gait.support = [0; 2];
+        if library.feet.is_empty() {
+            continue;
+        }
+        let count = gait.trajectory.len().saturating_sub(1);
+        let mut heights = [Vec::new(), Vec::new()];
+        for i in 0..count {
+            let pose = MeshAnimationBlend {
+                from: MeshPlayback {
+                    clip: gait.clip.clone(),
+                    time: f64::from(gait.duration_ms) * 0.001 * i as f64 / count as f64,
+                    looping: true,
+                },
+                ..Default::default()
+            };
+            let transforms = skel.sampled_transforms(&pose);
+            for (k, &id) in library.feet.iter().enumerate() {
+                let at = skel
+                    .nodes()
+                    .iter()
+                    .position(|n| n.source_node == id)
+                    .and_then(|i| transforms[i])
+                    .ok_or_else(|| invalid("Ground joint not found"))?;
+                heights[k].push(at.origin().y);
+            }
+        }
+        for (k, values) in heights.iter().enumerate().take(library.feet.len()) {
+            let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            for (i, &height) in values.iter().enumerate() {
+                if height <= lo + ((hi - lo) * 0.28).max(0.001) {
+                    gait.support[k] |= 1 << i;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 struct Solution {
     local: BTreeMap<u32, Q>,
     residual: f64,
+    lift: f64,
 }
 fn solve(
     profile: &ControlRig,
     mesh: &MeshAsset3D,
     motion: &MeshAnimationBlend,
     space: &Space<'_>,
+    live: bool,
 ) -> io::Result<Solution> {
-    let skel = rig(mesh).ok_or_else(|| invalid("控制器需要骨骼模型"))?;
+    let skel = rig(mesh).ok_or_else(|| invalid("Rigged model required"))?;
     let index = |key: u32| {
         skel.nodes()
             .iter()
             .position(|n| n.source_node == key)
-            .ok_or_else(|| invalid("约束引用的骨骼已移除"))
+            .ok_or_else(|| invalid("Constraint bone removed"))
     };
     let refs = profile
         .contacts
@@ -76,7 +251,7 @@ fn solve(
         }
     }
     if members.is_empty() {
-        return Err(invalid("请先配置约束"));
+        return Err(invalid("Set constraints first"));
     }
     let transforms = skel.sampled_transforms(motion);
     let mut slots = BTreeMap::new();
@@ -87,20 +262,20 @@ fn solve(
     for i in members {
         let n = &skel.nodes()[i];
         parents.push(n.parent.map(|p| slots[&skel.nodes()[p].source_node]));
-        let tr = transforms[i].ok_or_else(|| invalid("无法采样约束节点"))?;
+        let tr = transforms[i].ok_or_else(|| invalid("Cannot sample constraint node"))?;
         frames.push(super::rig::from_axes(
             tr.origin(),
             [tr.basis_x(), tr.basis_y(), tr.basis_z()],
         )?);
         let MeshNodeTransform::Trs { rotation, .. } = n.transform else {
-            return Err(invalid("关节必须有 TRS 变换"));
+            return Err(invalid("Joint requires TRS Transform"));
         };
         let [x, y, z, w] = rotation.map(f64::from);
         rest.push(Q::new(x, y, z, w));
         slots.insert(n.source_node, keys.len());
         keys.push(n.source_node);
     }
-    let goals = profile
+    let mut goals = profile
         .contacts
         .iter()
         .map(|f| {
@@ -117,6 +292,26 @@ fn solve(
             }
         })
         .collect::<Vec<_>>();
+    let lift = if live && profile.balance_cm > 0 && space.scale > 0. {
+        let axis = space.rotation.inverse().rotate(V::new(0., 1., 0.));
+        let up = [axis.x, axis.y, axis.z];
+        let delta = xrack_game::motion::balance_offset(
+            &frames,
+            &parents,
+            &goals,
+            up,
+            f64::from(profile.balance_cm.min(40)) * 0.01 / space.scale,
+        )
+        .ok_or_else(|| invalid("Invalid balance constraint"))?;
+        for g in &mut goals {
+            for (v, a) in g.target.iter_mut().zip(up) {
+                *v -= a * delta;
+            }
+        }
+        delta * space.scale
+    } else {
+        0.
+    };
     let limits = profile
         .limits
         .iter()
@@ -125,11 +320,12 @@ fn solve(
             (i, (rest[i], f64::from(l.degrees)))
         })
         .collect();
-    let mut result = solve_body(&frames, &parents, &goals, &limits)
-        .ok_or_else(|| invalid("无法求解，请检查链长、骨长或重复目标"))?;
+    let mut result = solve_body(&frames, &parents, &goals, &limits).ok_or_else(|| {
+        invalid("Cannot solve. Check chain length, bone lengths and duplicate targets.")
+    })?;
     for d in profile
         .driver_order()
-        .ok_or_else(|| invalid("旋转约束存在环或重复目标"))?
+        .ok_or_else(|| invalid("Cycle or duplicate rotation target"))?
     {
         let a = slots[&d.source];
         let b = slots[&d.target];
@@ -149,6 +345,7 @@ fn solve(
     Ok(Solution {
         local,
         residual: result.residual,
+        lift,
     })
 }
 
@@ -171,7 +368,7 @@ pub(super) fn validate(
         rotation: Q::IDENTITY,
         scale: 1.,
     };
-    solve(profile, model, &motion, &space).map(drop)
+    solve(profile, model, &motion, &space, false).map(drop)
 }
 
 pub(crate) fn live(
@@ -180,7 +377,8 @@ pub(crate) fn live(
     sample: &xrack_game::animation::ClipSample<'_>,
     mix: Option<&studio_ui::SpaceMix>,
     space: Space<'_>,
-) -> io::Result<Vec<studio_ui::JointEdit>> {
+    contact: Option<(&mut FootLocks, &xrack_game::motion::MotionMatching, u64)>,
+) -> io::Result<(Vec<studio_ui::JointEdit>, f64)> {
     let play = |clip: &str, time, looping| MeshPlayback {
         clip: clip.to_string(),
         time,
@@ -208,16 +406,28 @@ pub(crate) fn live(
             ..Default::default()
         }
     };
-    let solution = solve(profile, mesh, &motion, &space)?;
-    Ok(solution
-        .local
-        .into_iter()
-        .map(|(key, rotation)| studio_ui::JointEdit {
-            node: format!("#{key}"),
-            rotation,
-            weight: 1.,
-        })
-        .collect())
+    let mut locked;
+    let profile = if let Some((locks, library, tick)) = contact {
+        locked = profile.clone();
+        let support = support_weights(library, &motion, mix);
+        locks.apply(&mut locked, mesh, &motion, &space, support, tick)?;
+        &locked
+    } else {
+        profile
+    };
+    let solution = solve(profile, mesh, &motion, &space, true)?;
+    Ok((
+        solution
+            .local
+            .into_iter()
+            .map(|(key, rotation)| studio_ui::JointEdit {
+                node: format!("#{key}"),
+                rotation,
+                weight: 1.,
+            })
+            .collect(),
+        solution.lift,
+    ))
 }
 
 impl Editor {
@@ -235,7 +445,7 @@ impl Editor {
         if verb == "wb-control-clear" {
             components.remove(COMPONENT);
             self.doc.edit(|m| m.set_components(id, components))?;
-            return Ok("已移除全部控制器");
+            return Ok("All controls removed");
         }
         let base = &crate::workbench::transfer::base(
             self.doc.current(),
@@ -247,23 +457,26 @@ impl Editor {
             .unwrap_or_default()
             .unpack()?;
         let mesh = edits.bake(base, &data.asset_name)?;
-        let skel = rig(&mesh).ok_or_else(|| invalid("请选择动画模型"))?;
-        if matches!(verb, "wb-control-drive" | "wb-control-match") {
+        let skel = rig(&mesh).ok_or_else(|| invalid("Select an animated model"))?;
+        if matches!(
+            verb,
+            "wb-control-drive" | "wb-control-match" | "wb-control-contacts"
+        ) {
             use xrack_game::motion::{Gait, MotionMatching, RootMotion, RootPoint};
             let clip = skel
                 .clips()
                 .get(self.bench.clip)
-                .ok_or_else(|| invalid("请选择一个片段"))?;
+                .ok_or_else(|| invalid("Select a clip"))?;
             let duration = clip.duration();
             if !duration.is_finite() || !(0.001..=600.).contains(&duration) {
-                return Err(invalid("请选择非空片段"));
+                return Err(invalid("Select a nonempty clip"));
             }
             let mut channels = clip.tracks.iter().filter(|t| {
                 t.property == Property::Translation && skel.nodes()[t.node].parent.is_none()
             });
             let root = channels.next();
             if channels.next().is_some() {
-                return Err(invalid("存在多个根位移轨道"));
+                return Err(invalid("Multiple root translation tracks"));
             }
             let size = mesh.bounds().size();
             let factor = 1500. / size.x.max(size.y).max(size.z).max(0.001);
@@ -272,12 +485,14 @@ impl Editor {
                 let Some(track) = root else {
                     return Ok(vec![RootPoint::default(); steps as usize + 1]);
                 };
-                let base = track.sample_at(0.).ok_or_else(|| invalid("根位移为空"))?;
+                let base = track
+                    .sample_at(0.)
+                    .ok_or_else(|| invalid("Empty root translation"))?;
                 (0..=steps)
                     .map(|step| {
                         let point = track
                             .sample_at(duration * (step as f32 / steps as f32))
-                            .ok_or_else(|| invalid("位移采样失败"))?;
+                            .ok_or_else(|| invalid("Translation sample failed"))?;
                         let delta =
                             |i: usize| (f64::from(point[i] - base[i]) * factor).round() as i32;
                         Ok(RootPoint {
@@ -293,10 +508,9 @@ impl Editor {
                     if old.owns_motor {
                         components.remove("CharacterMotor");
                     }
-                    "已解除根运动驱动，片段恢复原始位移"
+                    "Root motion released, Original translation restored"
                 } else {
-                    if map.scene.terrain.is_some()
-                        || map.scene.parent_id(id).is_some()
+                    if map.scene.parent_id(id).is_some()
                         || [
                             "Collider",
                             "Vehicle",
@@ -313,7 +527,7 @@ impl Editor {
                             .is_some_and(|m| m.gravity || m.speed != 0)
                     {
                         return Err(invalid(
-                            "需要平面场景中的独立根角色，不能与其他运动控制器或独立碰撞体共用",
+                            "Select a root actor with no other motor or collider.",
                         ));
                     }
                     let drive = RootMotion {
@@ -324,7 +538,7 @@ impl Editor {
                         owns_motor: !components.contains_key("CharacterMotor"),
                     };
                     if !drive.samples.iter().any(|p| p.x != 0 || p.z != 0) {
-                        return Err(invalid("请选择含水平根位移的片段"));
+                        return Err(invalid("Select a clip with horizontal root motion"));
                     }
                     drive.validate().map_err(invalid)?;
                     self.inspector
@@ -341,12 +555,21 @@ impl Editor {
                             .insert("CharacterMotor".into(), Inspection::collect(&motor).stored);
                     }
                     components.insert("RootMotion".into(), Inspection::collect(&drive).stored);
-                    "胶囊控制器已接管水平根运动，点击地面可改变目标"
+                    "Capsule now drives horizontal root motion. Click ground to retarget"
                 }
             } else {
                 let mut library =
                     play::read::<MotionMatching>(map, id, "MotionMatching").unwrap_or_default();
-                if let Some(at) = library.clips.iter().position(|g| g.clip == data.clip) {
+                if verb == "wb-control-contacts" {
+                    if library.clips.is_empty() {
+                        return Err(invalid("Add the clip to the library first"));
+                    }
+                    if !profile.contacts.iter().any(|c| c.ground) {
+                        return Err(invalid("Set a ground constraint on a bone first"));
+                    }
+                    profile.live = true;
+                    components.insert(COMPONENT.into(), Inspection::collect(&profile).stored);
+                } else if let Some(at) = library.clips.iter().position(|g| g.clip == data.clip) {
                     library.clips.remove(at);
                 } else {
                     library.clips.push(Gait {
@@ -354,11 +577,15 @@ impl Editor {
                         duration_ms,
                         speed_cm: index.clamp(0, 2000) as u32,
                         trajectory: trajectory(16)?,
+                        support: [0; 2],
                     });
                 }
                 if library.clips.is_empty() {
                     components.remove("MotionMatching");
                 } else {
+                    if verb == "wb-control-contacts" || !library.feet.is_empty() {
+                        detect_contacts(&mesh, &profile, &mut library)?;
+                    }
                     library.database().map_err(invalid)?;
                     self.inspector
                         .registry()
@@ -369,9 +596,9 @@ impl Editor {
                         Inspection::collect(&library).stored,
                     );
                 }
-                "动作匹配库已更新 · 状态单独绑定优先"
+                "Motion library updated · State bindings take priority"
             };
-            self.doc.transaction("角色运动配置", |m| {
+            self.doc.transaction("Character motion", |m| {
                 m.set_components(id, components)?;
                 self.inspector.validate(m)?;
                 super::validate(m, &self.assets)
@@ -385,19 +612,19 @@ impl Editor {
                 .find(|m| m.selected)
                 .and_then(|m| skel.nodes().get(m.node as usize))
                 .map(|n| n.source_node)
-                .ok_or_else(|| invalid("请点击骨骼节点"))
+                .ok_or_else(|| invalid("Click a bone"))
         };
         match verb {
             "wb-control-source" => {
                 self.bench.rig.source = Some(key()?);
-                return Ok("已选驱动源，再点击目标关节并连接");
+                return Ok("Driver selected, then select the target joint and connect");
             }
             "wb-control-link" => {
                 let source = self
                     .bench
                     .rig
                     .source
-                    .ok_or_else(|| invalid("请先指定驱动源"))?;
+                    .ok_or_else(|| invalid("Set a driver first"))?;
                 let target = key()?;
                 profile.drivers.retain(|d| d.target != target);
                 profile.drivers.push(RotationDriver {
@@ -443,18 +670,32 @@ impl Editor {
                     return self.control_action(ui, id, "wb-control-clear", 0);
                 }
             }
+            "wb-control-balance" => {
+                if !profile.contacts.iter().any(|g| g.ground) {
+                    return Err(invalid("Set a ground target first"));
+                }
+                profile.balance_cm = match profile.balance_cm {
+                    0 => 10,
+                    1..=10 => 20,
+                    11..=20 => 40,
+                    _ => 0,
+                };
+                if profile.balance_cm > 0 {
+                    profile.live = true;
+                }
+            }
             "wb-control-live" => profile.live = !profile.live,
             "wb-control-preview"
             | "wb-control-bake"
             | "wb-control-sequence"
             | "wb-control-root" => {}
-            _ => return Err(invalid("未知约束操作")),
+            _ => return Err(invalid("Unknown constraint action")),
         }
         let obj = map
             .objects
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| invalid("对象已移除"))?;
+            .ok_or_else(|| invalid("Object removed"))?;
         let [x, y, z] = play::position(map, obj);
         let a = play::appearance(map, id);
         let bounds = mesh.bounds();
@@ -472,38 +713,42 @@ impl Editor {
                 cinematic::{ClipKey, FPS, MAX_FRAME, TransformKey},
             };
             if map.scene.parent_id(id).is_some() {
-                return Err(invalid("根运动提取需要根级对象"));
+                return Err(invalid("Root motion requires a root object"));
             }
             let mut film = map.scene.cinematic.clone().unwrap_or_default();
             let track = film.actors.entry(id).or_default();
             if !track.poses.is_empty() || !track.clips.is_empty() {
-                return Err(invalid("已有变换或动作轨道，请先保留副本或清空对应轨道"));
+                return Err(invalid(
+                    "Transform or clip track already exists. Keep a copy or clear the track",
+                ));
             }
             let clip = skel
                 .clips()
                 .get(self.bench.clip)
-                .ok_or_else(|| invalid("动画已变化"))?;
+                .ok_or_else(|| invalid("Animation changed"))?;
             let mut choices = clip.tracks.iter().filter(|c| {
                 c.property == Property::Translation && skel.nodes()[c.node].parent.is_none()
             });
             let channel = choices
                 .next()
-                .ok_or_else(|| invalid("片段没有根位移轨道"))?;
+                .ok_or_else(|| invalid("No root translation track"))?;
             if choices.next().is_some()
                 || channel.interpolation == super::MeshInterpolation::CubicSpline
             {
-                return Err(invalid("仅支持单根线性或阶梯位移轨道"));
+                return Err(invalid("Use one linear or stepped root track"));
             }
-            let start = channel.sample_at(0.).ok_or_else(|| invalid("根位移为空"))?;
+            let start = channel
+                .sample_at(0.)
+                .ok_or_else(|| invalid("Empty root translation"))?;
             let last = (clip.duration() * FPS as f32).ceil() as u32;
             if last == 0 || last > MAX_FRAME {
-                return Err(invalid("片段长度超过时间轴范围"));
+                return Err(invalid("Clip exceeds timeline"));
             }
             let mut moved = false;
             for f in 0..=last {
                 let v = channel
                     .sample_at((f as f32 / FPS as f32).min(clip.duration()))
-                    .ok_or_else(|| invalid("根位移采样失败"))?;
+                    .ok_or_else(|| invalid("Root translation sampling failed"))?;
                 let delta = |i: usize| f64::from(v[i] - start[i]) * scale;
                 let d = rotation.rotate(V::new(delta(0), delta(1), delta(2)));
                 let mm = [x + d.x, y + d.y, z + d.z].map(|n| (n * 1000.).round() as i64);
@@ -524,7 +769,7 @@ impl Editor {
                 );
             }
             if !moved {
-                return Err(invalid("根骨骼没有可提取的位移"));
+                return Err(invalid("No translation to extract"));
             }
             track.clips.insert(
                 0,
@@ -555,18 +800,20 @@ impl Editor {
                 });
             }
             if edits.keys.len() > Edits::CAPACITY {
-                return Err(invalid("根位移覆盖超过容量"));
+                return Err(invalid("Root motion overrides full"));
             }
             edits.bake(base, &data.asset_name)?;
             components.insert(NAME.into(), Inspection::collect(&edits.packed()?).stored);
-            self.doc.transaction("提取根运动", |m| {
+            self.doc.transaction("Extract root", |m| {
                 m.scene.cinematic = Some(film);
                 m.set_components(id, components)?;
                 self.inspector.validate(m)?;
                 crate::sequencer::validate(m, &self.assets)?;
                 m.to_tiled().map(|_| ())
             })?;
-            return Ok("根位移已转为过场变换，当前对象片段改为原地播放 · 可一次撤销");
+            return Ok(
+                "Root motion moved to a cinematic track. The clip plays in place. Undo restores both.",
+            );
         }
         let mut motion = MeshAnimationBlend {
             from: MeshPlayback {
@@ -586,22 +833,22 @@ impl Editor {
                 z + offset.z,
             ],
         };
-        let solution = solve(&profile, &mesh, &motion, &space)?;
+        let solution = solve(&profile, &mesh, &motion, &space, false)?;
         if matches!(
             verb,
             "wb-control-preview" | "wb-control-bake" | "wb-control-sequence"
         ) {
             edits.model.clone_from(&data.asset_name);
-            let original = rig(base).ok_or_else(|| invalid("模型已变化"))?;
+            let original = rig(base).ok_or_else(|| invalid("Model changed"))?;
             let clip = original
                 .clips()
                 .get(self.bench.clip)
-                .ok_or_else(|| invalid("动画已变化"))?;
+                .ok_or_else(|| invalid("Animation changed"))?;
             let mut samples = vec![time as f32];
             if verb == "wb-control-sequence" {
                 let count = (clip.duration() * 30.).ceil() as usize;
                 if count == 0 || count >= Edits::CAPACITY || solution.local.is_empty() {
-                    return Err(invalid("请设置有效约束，并选择长度适中的片段"));
+                    return Err(invalid("Set valid constraints, and choose a shorter clip"));
                 }
                 samples = (0..=count)
                     .map(|f| (f as f32 / 30.).min(clip.duration()))
@@ -618,12 +865,12 @@ impl Editor {
                 samples.sort_by(f32::total_cmp);
                 samples.dedup();
                 if samples.len().saturating_mul(solution.local.len()) > Edits::CAPACITY {
-                    return Err(invalid("整段烘焙超出关键帧容量"));
+                    return Err(invalid("Too many keys to bake this clip"));
                 }
             }
             for t in samples {
                 motion.from.time = f64::from(t);
-                let frame = solve(&profile, &mesh, &motion, &space)?;
+                let frame = solve(&profile, &mesh, &motion, &space, false)?;
                 for (node, q) in frame.local {
                     let track = clip.tracks.iter().find(|t| {
                         t.property == Property::Rotation
@@ -654,15 +901,15 @@ impl Editor {
                 }
             }
             if edits.keys.len() > Edits::CAPACITY {
-                return Err(invalid("关键帧覆盖超过容量"));
+                return Err(invalid("Too many keyframe overrides"));
             }
             data.model = edits.bake(base, &data.asset_name)?;
             if verb == "wb-control-preview" {
                 ui.set_work_data(data);
                 return Ok(if solution.residual > 0.01 {
-                    "约束预览 · 部分目标不可达，已保留骨长"
+                    "Constraint preview · Some targets are unreachable, Bone lengths preserved"
                 } else {
-                    "约束预览 · 未写入关键帧"
+                    "Constraint preview · Key not written"
                 });
             }
             components.insert(NAME.into(), Inspection::collect(&edits.packed()?).stored);
@@ -678,11 +925,11 @@ impl Editor {
             self.inspector.validate(m)
         })?;
         Ok(if verb == "wb-control-sequence" {
-            "已按 30 Hz 烘焙整段约束，实时解算已关闭"
+            "Applied 30 Hz Bake clip constraints, Live IK off"
         } else if verb == "wb-control-bake" {
-            "当前姿态已写入，已关闭实时解算"
+            "Current pose written, Live IK disabled"
         } else {
-            "已保存关节约束，可撤销"
+            "Joint constraints saved, Undoable"
         })
     }
 }

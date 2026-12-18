@@ -595,38 +595,42 @@ impl DevicePrograms for gpu::Device {
         )
     }
     fn cached_render_pipeline(&self, d: &gpu::RenderPipelineDescriptor<'_>) -> gpu::RenderPipeline {
-        let Some(c) = find(self) else {
-            return self.create_render_pipeline(d);
-        };
-        c.graphics.get(self, &c.counts, Graphics::new(d), 0, || {
-            if d.cache.is_none()
-                && let Some(driver) = c.driver.get()
-            {
-                let mut desc = d.clone();
-                desc.cache = Some(driver);
-                self.create_render_pipeline(&desc)
-            } else {
-                self.create_render_pipeline(d)
-            }
+        super::PipelineActivity::measure(false, || {
+            let Some(c) = find(self) else {
+                return super::PipelineActivity::measure(true, || self.create_render_pipeline(d));
+            };
+            c.graphics.get(self, &c.counts, Graphics::new(d), 0, || {
+                if d.cache.is_none()
+                    && let Some(driver) = c.driver.get()
+                {
+                    let mut desc = d.clone();
+                    desc.cache = Some(driver);
+                    super::PipelineActivity::measure(true, || self.create_render_pipeline(&desc))
+                } else {
+                    super::PipelineActivity::measure(true, || self.create_render_pipeline(d))
+                }
+            })
         })
     }
     fn cached_compute_pipeline(
         &self,
         d: &gpu::ComputePipelineDescriptor<'_>,
     ) -> gpu::ComputePipeline {
-        let Some(c) = find(self) else {
-            return self.create_compute_pipeline(d);
-        };
-        c.compute.get(self, &c.counts, Compute::new(d), 0, || {
-            if d.cache.is_none()
-                && let Some(driver) = c.driver.get()
-            {
-                let mut desc = d.clone();
-                desc.cache = Some(driver);
-                self.create_compute_pipeline(&desc)
-            } else {
-                self.create_compute_pipeline(d)
-            }
+        super::PipelineActivity::measure(false, || {
+            let Some(c) = find(self) else {
+                return super::PipelineActivity::measure(true, || self.create_compute_pipeline(d));
+            };
+            c.compute.get(self, &c.counts, Compute::new(d), 0, || {
+                if d.cache.is_none()
+                    && let Some(driver) = c.driver.get()
+                {
+                    let mut desc = d.clone();
+                    desc.cache = Some(driver);
+                    super::PipelineActivity::measure(true, || self.create_compute_pipeline(&desc))
+                } else {
+                    super::PipelineActivity::measure(true, || self.create_compute_pipeline(d))
+                }
+            })
         })
     }
 }

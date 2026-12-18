@@ -7,7 +7,7 @@ struct TableSeed {
 
 export component InstanceModelDemo inherits Window {
     width: 526px; height: 292px; resizable: false;
-    title: "XRack · 3D 实例列表";
+    title: "XRack · 3D Instance list";
     background: #152137;
     in-out property <int> start: 0;
     in-out property <int> selected: 0;
@@ -51,18 +51,18 @@ export component InstanceModelDemo inherits Window {
         x: 324px; y: 10px; width: 192px; height: 226px;
         row-height: 44px;
         for entry[index] in root.visible-table: ItemDelegate {
-            text <- "实例 " + entry.instance-index + " · " + entry.scale.x;
+            text <- "Instances " + entry.instance-index + " · " + entry.scale.x;
             clicked => { root.selected = entry.instance-index; }
         }
     }
     advance := Button {
         x: 10px; y: 249px; width: 110px; height: 30px;
-        text: "移动实例窗口";
+        text: "Move instances";
         clicked => { root.start = root.start < 72 ? root.start + 6 : 0; }
     }
     count-rows := Button {
         x: 132px; y: 249px; width: 110px; height: 30px;
-        text: "遍历可读行";
+        text: "Read visible rows";
         clicked => {
             root.counted = 0;
             for row in root.visible-table { root.counted = root.counted + (row.valid ? 1 : 0); }
@@ -70,6 +70,6 @@ export component InstanceModelDemo inherits Window {
     }
     Text {
         x: 252px; y: 255px; width: 260px; height: 22px; color: #e3eefc;
-        text <- "选中 " + root.selected + " · 首行 " + root.first + " · 已遍历 " + root.counted;
+        text <- "Selected " + root.selected + " · First line " + root.first + " · Visited " + root.counted;
     }
 }

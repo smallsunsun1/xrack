@@ -113,10 +113,20 @@ impl Site {
     pub fn map() -> [Self; 8] {
         use Place::*;
         let half = [
-            (Beacon, Pos(-7.4, -10.8), "北岭烽台", "南岭烽台"),
-            (Spring, Pos(-8.2, 10.65), "西岸月辉泉", "东岸月辉泉"),
-            (Outpost, Pos(13., -13.7), "北矿前哨", "南矿前哨"),
-            (Caravan, Pos(4.1, 7.1), "南桥商队", "北桥商队"),
+            (Beacon, Pos(-7.4, -10.8), "North beacon", "South beacon"),
+            (
+                Spring,
+                Pos(-8.2, 10.65),
+                "West Moonspring",
+                "East Moonspring",
+            ),
+            (
+                Outpost,
+                Pos(13., -13.7),
+                "North mine outpost",
+                "South mine outpost",
+            ),
+            (Caravan, Pos(4.1, 7.1), "South caravan", "North caravan"),
         ];
         std::array::from_fn(|i| {
             let (place, pos, west, east) = half[i % 4];
@@ -138,10 +148,10 @@ impl Site {
     }
     pub fn benefit(self) -> &'static str {
         match self.place {
-            Place::Beacon => "持续照亮附近的桥头",
-            Place::Spring => "附近恢复生命和法力",
-            Place::Outpost => "工匠就近交付资源",
-            Place::Caravan => "赤金 +120  木材 +80",
+            Place::Beacon => "Keeps nearby bridges lit",
+            Place::Spring => "Restore nearby health and mana",
+            Place::Outpost => "Workers deliver to the nearest base",
+            Place::Caravan => "Gold +120  Wood +80",
         }
     }
 }
@@ -184,7 +194,7 @@ impl Battle {
                 if !site.known {
                     site.known = true;
                     self.hint = format!(
-                        "发现{}  ·  清敌后驻留 2 秒  ·  {}",
+                        "Discovered {}  ·  Stay after clearing 2 s  ·  {}",
                         site.name,
                         site.benefit()
                     );
@@ -214,9 +224,9 @@ impl Battle {
                 {
                     site.last_seen = Some(side);
                     self.hint = if side == Side::West {
-                        format!("已控制{}  ·  {}", site.name, site.benefit())
+                        format!("Controlled {}  ·  {}", site.name, site.benefit())
                     } else {
-                        format!("东堡夺取了{}", site.name)
+                        format!("East captured {}", site.name)
                     };
                 }
                 changed |= site.place == Place::Beacon;

@@ -86,7 +86,7 @@ impl PublishedFigures {
                 xrack_runtime::current_step_interpolation().unwrap_or(0.)
             };
             self.motion.advance(ids, rows, tick);
-            self.sample(ui, phase);
+            self.sample_full(ui, phase);
         } else {
             self.motion = Motion::default();
             self.write(ui, ids, rows);
@@ -94,6 +94,35 @@ impl PublishedFigures {
     }
 
     fn sample(&mut self, ui: &mut Ironwood, alpha: f64) {
+        #[cfg(not(feature = "live-ui"))]
+        if let Some(tick) = self.motion.tick
+            && ui.model_figures() == self.projection.model()
+        {
+            // A fixed step already published identity, appearance, status
+            // and stationary poses. Change only interpolated transforms.
+            let motion = &self.motion;
+            self.sample_phase = alpha;
+            if !motion.flight.is_empty() {
+                let flying = motion
+                    .flight
+                    .iter()
+                    .map(|&index| motion.row(index, alpha))
+                    .collect();
+                publish_rows(ui, true, Ironwood::get_flight, Ironwood::set_flight, flying);
+            }
+            ui.set_world_time((f64::from(tick.saturating_sub(1)) + alpha) / 20.);
+            if self
+                .projection
+                .update_changed(&motion.ids, &motion.moving, |i| motion.row(i, alpha))
+                .is_ok()
+            {
+                return;
+            }
+        }
+        self.sample_full(ui, alpha);
+    }
+
+    fn sample_full(&mut self, ui: &mut Ironwood, alpha: f64) {
         let Some(tick) = self.motion.tick else { return };
         self.sample_phase = alpha;
         let rows = self.motion.sample(alpha);
@@ -140,8 +169,12 @@ struct Motion {
     ids: Vec<xrack_ecs::Entity>,
     start: Vec<Pose>,
     target: Vec<Figure>,
+    #[cfg(not(feature = "live-ui"))]
+    moving: Vec<usize>,
+    #[cfg(not(feature = "live-ui"))]
+    flight: Vec<usize>,
 }
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq)]
 struct Pose {
     x: f64,
     z: f64,
@@ -162,20 +195,21 @@ impl From<&Figure> for Pose {
 }
 impl Motion {
     fn advance(&mut self, ids: Vec<xrack_ecs::Entity>, rows: Vec<Figure>, tick: u32) {
-        let old: std::collections::HashMap<_, _> = self
-            .ids
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(i, k)| (k, i))
-            .collect();
+        let old = (self.ids != ids).then(|| {
+            self.ids
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, k)| (k, i))
+                .collect::<std::collections::HashMap<_, _>>()
+        });
         let next = self.tick.is_some_and(|t| t.checked_add(1) == Some(tick));
         let same = self.tick == Some(tick);
         let mut start = Vec::with_capacity(rows.len());
-        for (id, row) in ids.iter().zip(&rows) {
+        for (i, (id, row)) in ids.iter().zip(&rows).enumerate() {
             let mut a = Pose::from(row);
             if (next || same)
-                && let Some(&index) = old.get(id)
+                && let Some(index) = old.as_ref().map_or(Some(i), |map| map.get(id).copied())
             {
                 let last = &self.target[index];
                 if last.kind == row.kind
@@ -197,23 +231,38 @@ impl Motion {
         *self = Self {
             tick: Some(tick),
             ids,
+            #[cfg(not(feature = "live-ui"))]
+            moving: start
+                .iter()
+                .zip(&rows)
+                .enumerate()
+                .filter_map(|(i, (a, b))| (*a != Pose::from(b)).then_some(i))
+                .collect(),
+            #[cfg(not(feature = "live-ui"))]
+            flight: rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| (r.kind == Kind::Kite as i64).then_some(i))
+                .collect(),
             start,
             target: rows,
         };
     }
     fn sample(&self, t: f64) -> Vec<Figure> {
-        let mut rows = self.target.clone();
+        (0..self.target.len()).map(|i| self.row(i, t)).collect()
+    }
+    fn row(&self, index: usize, t: f64) -> Figure {
+        let mut row = self.target[index].clone();
+        let a = self.start[index];
         let mix = |x: f64, y: f64| x + (y - x) * t;
-        for (a, row) in self.start.iter().zip(&mut rows) {
-            row.x = mix(a.x, row.x);
-            row.z = mix(a.z, row.z);
-            row.altitude = mix(a.altitude, row.altitude);
-            row.phase = mix(a.phase, row.phase);
-            if a.yaw != row.yaw {
-                row.yaw = a.yaw + ((row.yaw - a.yaw + 180.).rem_euclid(360.) - 180.) * t;
-            }
+        row.x = mix(a.x, row.x);
+        row.z = mix(a.z, row.z);
+        row.altitude = mix(a.altitude, row.altitude);
+        row.phase = mix(a.phase, row.phase);
+        if a.yaw != row.yaw {
+            row.yaw = a.yaw + ((row.yaw - a.yaw + 180.).rem_euclid(360.) - 180.) * t;
         }
-        rows
+        row
     }
 }
 #[derive(Default)]
@@ -544,7 +593,7 @@ impl Battle {
             }
             if !unit.orders.is_empty() {
                 note = format!(
-                    "排队  {} / 16    ·    退格撤回末条    S 停止",
+                    "Queue  {} / 16    ·    Backspace cancels last    S Stop",
                     unit.orders.len()
                 );
             }
@@ -566,7 +615,7 @@ impl Battle {
         let pages = self.picked.len().div_ceil(PAGE_SIZE);
         let page = self.roster_page.min(pages.saturating_sub(1));
         ui.set_roster_page(if pages > 1 {
-            format!("部队   {} / {}   ›", page + 1, pages)
+            format!("Units   {} / {}   ›", page + 1, pages)
         } else {
             String::new()
         });
@@ -609,7 +658,7 @@ impl Battle {
                         slot: i as i64,
                         kind: kind as i64,
                         title: format!(
-                            "{}  ·  {}s   {} 金   {} 木",
+                            "{}  ·  {}s   {} Gold   {} wood",
                             kind.name(),
                             t.div_ceil(20),
                             gold,
@@ -632,14 +681,14 @@ impl Battle {
             .max(0.0000001);
         let measured = samples.iter().map(|s| s.elapsed.as_secs_f64()).sum::<f64>() * 1e6;
         ui.set_system_summary(if samples.is_empty() {
-            "等待下一个模拟步".into()
+            "Waiting for next step".into()
         } else {
             format!(
-                "{}   ·   {} 个实体   ·   系统合计 {:.1} μs",
+                "{}   ·   {} entities   ·   System total {:.1} μs",
                 if preview {
-                    "草稿独立试算".to_owned()
+                    "Draft simulation".to_owned()
                 } else {
-                    format!("模拟步 {}", self.tick)
+                    format!("Tick {}", self.tick)
                 },
                 self.world.len(),
                 measured
@@ -656,9 +705,9 @@ impl Battle {
                         phase: format!(
                             "{}  {:02}",
                             if s.stage == xrack_ecs::Stage::PreUpdate {
-                                "预处理"
+                                "Pre-update"
                             } else {
-                                "更新"
+                                "Update"
                             },
                             s.wave + 1
                         ),
@@ -676,7 +725,7 @@ impl Battle {
                             s.elapsed.as_secs_f64() / peak
                         },
                         cost: if s.skipped {
-                            "跳过".into()
+                            "Skip".into()
                         } else {
                             format!("{:.2}", s.elapsed.as_secs_f64() * 1e6)
                         },
@@ -774,12 +823,12 @@ impl Battle {
         ui.set_can_hire(can_hire && self.hire_block().is_none());
         ui.set_hire_note(if can_hire {
             let label = if self.blue.hire_cd > 0 {
-                format!("补货 {}s", self.blue.hire_cd.div_ceil(20))
+                format!("Restock {}s", self.blue.hire_cd.div_ceil(20))
             } else {
-                self.hire_block().unwrap_or("95 金").into()
+                self.hire_block().unwrap_or("95 Gold").into()
             };
             format!(
-                "雇佣{}    ·    {label}",
+                "Hire {}    ·    {label}",
                 self.blue.realm.house.mercenary().name()
             )
         } else {
@@ -790,7 +839,7 @@ impl Battle {
             ui.set_alarm(format!(
                 "◆   {}{}",
                 name,
-                if a.urgent { "告急" } else { "受袭" }
+                if a.urgent { "Critical" } else { "Under attack" }
             ));
             ui.set_alarm_x(a.at.0);
             ui.set_alarm_z(a.at.1);
@@ -801,9 +850,9 @@ impl Battle {
         ui.set_duel(self.multiplayer);
         ui.set_seat(
             if self.local == skirmish::Side::West {
-                "对战中 · 西堡"
+                "In battle · West keep"
             } else {
-                "对战中 · 东堡"
+                "In battle · East keep"
             }
             .into(),
         );
@@ -814,12 +863,12 @@ impl Battle {
         };
         ui.set_own_house(own.name().into());
         ui.set_other_house(other.name().into());
-        ui.set_own_trait(format!("我方   {}", own.summary()));
-        ui.set_other_trait(format!("对手   {}", other.summary()));
+        ui.set_own_trait(format!("Allies   {}", own.summary()));
+        ui.set_other_trait(format!("Opponent   {}", other.summary()));
         let realm = &self.blue.realm;
         ui.set_stronghold(if realm.building > 0 {
             format!(
-                "{}   ·   升级中  {}s",
+                "{}   ·   Upgrading  {}s",
                 own.name(),
                 realm.building.div_ceil(20)
             )
@@ -840,10 +889,10 @@ impl Battle {
         ui.set_darkness(self.night());
         ui.set_season(
             match self.tick % 3600 {
-                1200..1600 => "黄昏",
-                1600..2600 => "夜幕",
-                2600..3000 => "黎明",
-                _ => "白昼",
+                1200..1600 => "dusk",
+                1600..2600 => "night",
+                2600..3000 => "dawn",
+                _ => "day",
             }
             .into(),
         );
@@ -907,7 +956,7 @@ impl Battle {
         ui.set_height_px(orders::HEIGHT);
         ui.set_map_scale(230. / (2. * frontier::HALF_X));
         ui.set_expedition(format!(
-            "探索 {}%   ·   据点 {}/{}   N",
+            "Explore {}%   ·   Outpost {}/{}   N",
             self.blue.vision.percent,
             self.sites.iter().filter(|s| s.claimed()).count(),
             self.sites.len()
@@ -940,7 +989,7 @@ impl Battle {
                 .collect(),
         );
         ui.set_hunt(format!(
-            "营地 {}/8    C",
+            "Camp {}/8    C",
             self.wilds.camps.iter().filter(|c| c.seen_cleared).count()
         ));
         publish_rows(
@@ -963,9 +1012,9 @@ impl Battle {
                         "{} · {}",
                         c.name,
                         if c.dormant && self.blue.vision.sees(c.pos) {
-                            "休眠".into()
+                            "Dormant".into()
                         } else {
-                            format!("{}级", c.tier + 1)
+                            format!("{} levels", c.tier + 1)
                         }
                     ),
                 })
@@ -985,7 +1034,7 @@ impl Battle {
                     icon: item.map_or(-1, |v| v.relic as i64),
                     tier: item.map_or(0, |v| i64::from(v.tier)),
                     hint: item.map_or_else(
-                        || format!("{}背包  ·  空格", self.hero_name()),
+                        || format!("{} Inventory  ·  Space", self.hero_name()),
                         |v| {
                             let cd = match v.relic {
                                 wilds::Relic::Veil => self.profile().item_cd[0],
@@ -996,11 +1045,13 @@ impl Battle {
                                 && self.profile().count(wilds::Relic::Veil) > 0
                                 && self.profile().count(wilds::Relic::Bell) > 0;
                             if cd > 0 {
-                                format!("{}  ·  冷却 {} 秒", v.relic.name(), cd.div_ceil(20))
+                                format!("{}  ·  Cooldown {} s", v.relic.name(), cd.div_ceil(20))
                             } else {
                                 let effect = match v.relic {
-                                    wilds::Relic::Veil if pair => "共鸣 · 护盾 95",
-                                    wilds::Relic::Bell if pair => "共鸣 · 群疗 50 并净化",
+                                    wilds::Relic::Veil if pair => "Resonance · Shield 95",
+                                    wilds::Relic::Bell if pair => {
+                                        "Resonance · Group heal 50 and cleanse"
+                                    }
                                     r => r.effect(),
                                 };
                                 format!("{}  ·  {}", v.relic.name(), effect)
@@ -1017,13 +1068,13 @@ impl Battle {
                 .map_or_else(String::new, |h| {
                     let height = self.surface.height(h.pos);
                     format!(
-                        "{}   视野 {:.1}   减伤 {}",
+                        "{}   Vision {:.1}   Mitigation {}",
                         if height > 1. {
-                            "高地"
+                            "High ground"
                         } else if height > 0.1 {
-                            "坡地"
+                            "Slope"
                         } else {
-                            "平地"
+                            "Plains"
                         },
                         ((if self.active == 2 { 10. } else { 8.8 })
                             + self.sight_bonus(skirmish::Side::West, self.active) as f64)
@@ -1052,7 +1103,7 @@ impl Battle {
             "{}  ·  {}",
             self.arena.name(),
             if self.multiplayer {
-                "双人"
+                "Duo"
             } else {
                 self.bot.name()
             }
@@ -1061,14 +1112,14 @@ impl Battle {
         ui.set_journal(self.journal);
         ui.set_idle_count(self.idle_count() as i64);
         let m = &self.blue.missions;
-        ui.set_upkeep(format!("采金 {}%", m.income));
-        ui.set_contracts(format!("矿车交付    {} / 4    ·    +30 金\n清剿营地    {} / 2    ·    +35 木\n连续驻守    {} / 10 秒    ·    +45 金",
+        ui.set_income(m.income.into());
+        ui.set_contracts(format!("Cart deliveries    {} / 4    ·    +30 gold\nClear camps    {} / 2    ·    +35 wood\nHold outpost    {} / 10 s    ·    +45 gold",
             m.deliveries.progress(),m.camps.progress(),m.control.progress()/20));
         ui.set_target(
             if self.local == skirmish::Side::West {
-                "攻破东堡"
+                "Take east keep"
             } else {
-                "攻破西堡"
+                "Take west keep"
             }
             .into(),
         );
@@ -1127,11 +1178,11 @@ impl Battle {
         ui.set_ranger_selected(self.active == 2);
         ui.set_points(i64::from(self.profile().skill_points()));
         ui.set_command_title(match self.page {
-            commands::Page::Build => "建造目录".into(),
-            commands::Page::Skills => format!("技能点   {}", self.profile().skill_points()),
-            commands::Page::Research => "兵营科技".into(),
-            commands::Page::Main if hero_selected => "英雄属性".into(),
-            commands::Page::Main => focus.map_or("等待选择", Kind::name).into(),
+            commands::Page::Build => "Build menu".into(),
+            commands::Page::Skills => format!("Skill points   {}", self.profile().skill_points()),
+            commands::Page::Research => "Barracks tech".into(),
+            commands::Page::Main if hero_selected => "Hero stats".into(),
+            commands::Page::Main => focus.map_or("Awaiting selection", Kind::name).into(),
         });
         publish_rows(
             ui,
@@ -1157,7 +1208,7 @@ impl Battle {
                         format!("+{}", self.profile().skill_points())
                     } else {
                         match c.blocked {
-                            Some(reason) if reason.chars().count() > 4 => "未解锁".to_owned(),
+                            Some(reason) if reason.chars().count() > 4 => "Locked".to_owned(),
                             Some(reason) => reason.to_owned(),
                             None => String::new(),
                         }
@@ -1194,7 +1245,7 @@ impl Battle {
                 .any(|(_, unit)| unit.queue.iter().any(|(k, _)| *k == kind));
             let title = if profile.revival > 0 {
                 format!(
-                    "复苏中  {} 秒",
+                    "Reviving  {} s",
                     profile.revival.div_ceil(
                         if self.expanded && self.has_altar(skirmish::Side::West) {
                             40
@@ -1205,15 +1256,15 @@ impl Battle {
                 )
             } else if body.is_none() {
                 if waiting {
-                    "训练中".into()
+                    "Training".into()
                 } else {
-                    "未招募".into()
+                    "Not recruited".into()
                 }
             } else {
                 format!(
                     "F{}   {}   Lv.{}",
                     i + 1,
-                    ["守望者", "霜语者", "巡林使"][i],
+                    ["Warden", "Frostcaller", "Ranger"][i],
                     profile.level()
                 )
             };
@@ -1237,19 +1288,19 @@ impl Battle {
         }
         ui.set_study_status(if let Some((study, ticks)) = self.blue.academy.project {
             if self.has_hall() {
-                format!("{}  ·  {} 秒", study.name(), ticks.div_ceil(20))
+                format!("{}  ·  {} s", study.name(), ticks.div_ceil(20))
             } else {
-                "缺少兵营 · 暂停".into()
+                "Barracks missing · Pause".into()
             }
         } else {
-            format!("锻造   {}/3", self.blue.academy.forge)
+            format!("Forge   {}/3", self.blue.academy.forge)
         });
         let groups = self.subgroups();
         ui.set_mixed(groups.len() > 1);
         ui.set_roster_hint(if groups.len() > 1 {
-            "Tab  切换分组".into()
+            "Tab  Cycle groups".into()
         } else if hero_selected {
-            format!("技能点  {}    [ K ]", self.profile().skill_points())
+            format!("Skill points  {}    [ K ]", self.profile().skill_points())
         } else {
             focus.map_or("", Kind::matchup).into()
         });
@@ -1286,21 +1337,21 @@ impl Battle {
                     .and_then(|(id, _)| self.world.get::<Status>(id));
                 let note = match status {
                     Some(u) if u.ward_time > 0 => {
-                        format!("护盾 {}   {}s", u.barrier, u.ward_time.div_ceil(20))
+                        format!("Shield {}   {}s", u.barrier, u.ward_time.div_ceil(20))
                     }
                     Some(u) if u.inspiration > 0 => {
-                        format!("战吼   {}s", u.inspiration.div_ceil(20))
+                        format!("War Cry   {}s", u.inspiration.div_ceil(20))
                     }
                     Some(s) if self.expanded && s.rescue > 0 => {
-                        format!("护命  {}s", s.rescue.div_ceil(20))
+                        format!("Safeguard  {}s", s.rescue.div_ceil(20))
                     }
-                    _ if self.expanded => "护命  就绪".to_owned(),
-                    _ => format!("背包   {} / 6", profile.bag.iter().flatten().count()),
+                    _ if self.expanded => "Safeguard  Ready".to_owned(),
+                    _ => format!("Inventory   {} / 6", profile.bag.iter().flatten().count()),
                 };
                 (
-                    format!("攻击距离   {:.1}", k.reach()),
+                    format!("Attack range   {:.1}", k.reach()),
                     format!(
-                        "移速   {:.2}",
+                        "Move speed   {:.2}",
                         2.3 * (1. + profile.count(wilds::Relic::Boots) as f64 * 0.15)
                             * if self.expanded {
                                 self.blue.realm.speed(k)
@@ -1317,84 +1368,84 @@ impl Battle {
                 )
             }
             Some(Kind::Kite) => (
-                "无视河道与树木".into(),
-                "可攻击空中单位".into(),
-                "Q   阵营战技".into(),
+                "Ignores rivers and trees".into(),
+                "Can attack air".into(),
+                "Q   Faction ability".into(),
             ),
             Some(Kind::Hall) => (
-                "Y   科技研究".into(),
-                "L   招募霜语者".into(),
+                "Y   Research".into(),
+                "L   Recruit Frostcaller".into(),
                 if self.expedition {
                     format!("T   {}", self.blue.realm.house.wing().0)
                 } else {
-                    "J   训练破阵者".into()
+                    "J   Train linebreaker".into()
                 },
             ),
             Some(Kind::Altar) => (
-                "R   巡林使".into(),
-                "复苏速度翻倍".into(),
-                "自动防御".into(),
+                "R   Ranger".into(),
+                "Revival speed doubled".into(),
+                "Auto defense".into(),
             ),
             Some(Kind::Keep) => (
-                "W   训练工匠".into(),
-                "F   指定集结点".into(),
+                "W   Train worker".into(),
+                "F   Set rally point".into(),
                 if self.expanded {
-                    "U   升级主堡".into()
+                    "U   Upgrade keep".into()
                 } else {
-                    "X   撤销生产".into()
+                    "X   Cancel production".into()
                 },
             ),
             Some(Kind::Worker) => (
-                "B   建造目录".into(),
-                "G   采集资源".into(),
-                "右键工地可协建".into(),
+                "B   Build menu".into(),
+                "G   Gather resources".into(),
+                "Right-click a site to help build".into(),
             ),
             Some(k) if k.mobile() => (
-                "A   进攻移动".into(),
-                "H   原地坚守".into(),
-                "P   往返巡逻".into(),
+                "A   Attack move".into(),
+                "H   Hold position".into(),
+                "P   Patrol route".into(),
             ),
-            _ => ("1   全军".into(), "2   工匠".into(), "Home   主堡".into()),
+            _ => ("1   Army".into(), "2   Worker".into(), "Home   Keep".into()),
         };
         let panel = match focus {
             Some(Kind::Worker) => [
-                "工事  金 / 木",
-                "兵营   35 / 60",
-                "民居   10 / 35",
-                "哨塔   25 / 45",
+                "Fortifications  Gold / wood",
+                "Barracks   35 / 60",
+                "House   10 / 35",
+                "Tower   25 / 45",
             ],
             Some(Kind::Hall) if self.page == commands::Page::Research => [
-                "研究路线",
-                "锻造 › 列阵 › 重构",
-                "符文 › 灵泉",
-                "X  撤回研究",
+                "Tech path",
+                "Forge › Form up › Rebuild",
+                "Rune › Spirit spring",
+                "X  Cancel research",
             ],
             Some(Kind::Hall) => [
-                "训练  金 / 木",
-                "铁卫   40 / 10",
-                "术师   60 / 20",
-                "破阵   75 / 30",
+                "Train  Gold / wood",
+                "Iron Guard   40 / 10",
+                "Mage   60 / 20",
+                "Break ranks   75 / 30",
             ],
             Some(Kind::Altar) => [
-                "星火祭坛",
-                "主动防御 4.5 格",
-                "英雄复苏加速",
-                "巡林使  140 / 55",
+                "Star altar",
+                "Active defense 4.5 cells",
+                "Faster revival",
+                "Ranger  140 / 55",
             ],
             Some(Kind::Keep) => [
-                "领地指令",
-                "招募工匠  25 金",
-                "右键矿木自动采集",
-                "工匠可建造兵营",
+                "Territory orders",
+                "Recruit worker  25 Gold",
+                "Right-click mines or trees to gather",
+                "Workers can build barracks",
             ],
             Some(Kind::Tower | Kind::Cabin) | None => {
-                ["快速选择", "1    全军", "2    工匠", "Home    主堡"]
+                ["Quick select", "1    Army", "2    Worker", "Home    Keep"]
             }
             _ => [
-                "兵 种 克 制",
-                "步兵   ›   术师",
-                "术师   ›   重装",
-                "重装   ›   步兵",
+                "units types counters mode",
+                "Infantry   ›   Mage",
+                "Mage   ›   Heavy",
+                "Heavy   ›   Infantry",
             ],
         };
         ui.set_guide_title(panel[0].into());
@@ -1428,21 +1479,21 @@ impl Battle {
             Some(u) => format!(
                 "{}  × {}",
                 if self.subgroups().len() > 1 {
-                    "混编部队"
+                    "Mixed army"
                 } else {
                     u.kind.name()
                 },
                 selected.len()
             ),
-            None => "未选择单位".into(),
+            None => "No unit selected".into(),
         });
         let hp: i32 = selected.iter().map(|(_, u)| u.hp).sum();
         let max: i32 = selected.iter().map(|(_, u)| u.kind.max_hp()).sum();
         ui.set_hp(f64::from(hp) / f64::from(max.max(1)));
         ui.set_detail(match primary {
-            Some(u) if self.debug => format!("碰撞半径   {:.2}", u.radius),
+            Some(u) if self.debug => format!("Collision radius   {:.2}", u.radius),
             Some(u) if selected.len() == 1 && u.kind.power() > 0 => format!(
-                "生命 {hp}/{max}   攻击 {}",
+                "Health {hp}/{max}   Attack {}",
                 u.kind.power()
                     + if self.expanded {
                         realm.attack(u.kind)
@@ -1461,36 +1512,37 @@ impl Battle {
                         0
                     }
             ),
-            Some(_) => format!("生命 {hp} / {max}    锻造 {}", self.blue.academy.forge),
-            None => "拖动鼠标框选部队".into(),
+            Some(_) => format!("Health {hp} / {max}    Forge {}", self.blue.academy.forge),
+            None => "Drag to select units".into(),
         });
         let lifetime =
             lead.and_then(|(id, _)| self.world.get::<xrack_game::gameplay::Lifetime>(id));
         let (status, progress) = match primary {
-            Some(_) if let Some(life) = lifetime => {
-                (format!("召唤剩余 {} 秒", life.remaining().div_ceil(20)), 0.)
-            }
+            Some(_) if let Some(life) = lifetime => (
+                format!("Summon remaining {} s", life.remaining().div_ceil(20)),
+                0.,
+            ),
             Some(u) if u.remaining > 0 => (
-                format!("建造中  {}%", 100 - u.remaining),
+                format!("Building  {}%", 100 - u.remaining),
                 1. - u.remaining as f64 / 100.,
             ),
             Some(u) if u.kind == Kind::Keep && realm.building > 0 => {
                 let total = realm.upgrade().map_or(1, |v| v.2);
                 (
-                    format!("升级主堡  {}s  ·  U 撤销", realm.building.div_ceil(20)),
+                    format!("Upgrade keep  {}s  ·  U Undo", realm.building.div_ceil(20)),
                     1. - f64::from(realm.building) / f64::from(total),
                 )
             }
             Some(u) if !u.queue.is_empty() => {
                 let (k, t) = u.queue[0];
                 (
-                    format!("训练{}   ·   队列 {}", k.name(), u.queue.len()),
+                    format!("Train {}   ·   Queue {}", k.name(), u.queue.len()),
                     1. - t as f64 / f64::from(self.training_ticks(k)),
                 )
             }
             Some(u) if u.kind == self.active_kind() => (
                 format!(
-                    "法力 {}    经验 {}/90",
+                    "Mana {}    XP {}/90",
                     self.profile().mana,
                     if self.level() == self.profile().max_level() {
                         90
@@ -1506,8 +1558,8 @@ impl Battle {
             ),
             Some(u) if u.kind == Kind::Worker && u.cargo > 0 => (
                 format!(
-                    "运送{}  {}",
-                    if u.gold_cargo { "赤金" } else { "木材" },
+                    "Deliver {}  {}",
+                    if u.gold_cargo { "Gold" } else { "Wood" },
                     u.cargo
                 ),
                 1.,
@@ -1518,40 +1570,40 @@ impl Battle {
                         Some(Order::Harvest(id))
                             if self.unit(id).is_some_and(|n| n.kind == Kind::Mine) =>
                         {
-                            "集结  ·  自动采金"
+                            "Rally  ·  Auto gold"
                         }
-                        Some(Order::Harvest(_)) => "集结  ·  自动伐木",
-                        Some(Order::Follow(_)) => "集结  ·  跟随友军",
-                        Some(_) => "已设集结点",
-                        None => "右键设置集结点",
+                        Some(Order::Harvest(_)) => "Rally  ·  Auto wood",
+                        Some(Order::Follow(_)) => "Rally  ·  Follow ally",
+                        Some(_) => "Rally point set",
+                        None => "Right-click to set rally",
                     }
                     .into()
                 } else {
-                    "驻地防御".into()
+                    "Base defense".into()
                 },
                 0.,
             ),
             Some(u) => (
                 format!(
-                    "{}   ·   待执行 {}",
+                    "{}   ·   Pending {}",
                     match u.order {
-                        Order::Idle => "警戒",
-                        Order::Halt => "停止",
-                        Order::Hold => "坚守",
-                        Order::Patrol(..) => "巡逻",
-                        Order::Move(_) => "移动",
-                        Order::AttackMove(_) => "进攻",
-                        Order::Follow(_) => "跟随",
-                        Order::Focus(_) => "集火",
-                        Order::Build(_) => "施工",
-                        Order::Harvest(_) => "采集",
-                        Order::Loot(_) => "拾取",
+                        Order::Idle => "Alert",
+                        Order::Halt => "Stop",
+                        Order::Hold => "Hold",
+                        Order::Patrol(..) => "Patrol",
+                        Order::Move(_) => "Move",
+                        Order::AttackMove(_) => "Attack",
+                        Order::Follow(_) => "Follow",
+                        Order::Focus(_) => "Focus fire",
+                        Order::Build(_) => "Building",
+                        Order::Harvest(_) => "Gather",
+                        Order::Loot(_) => "Collect",
                     },
                     u.orders.len()
                 ),
                 0.,
             ),
-            None => ("按 F1 定位英雄".into(), 0.),
+            None => ("Press F1 Find hero".into(), 0.),
         };
         ui.set_status(status);
         ui.set_progress(progress);
@@ -1564,28 +1616,28 @@ impl Battle {
             ui.set_hp(f64::from(u.hp) / f64::from(k.max_hp()));
             ui.set_altitude_label(
                 if k.resource() {
-                    "资源"
+                    "Resources"
                 } else if k.neutral() {
-                    "野外生物"
+                    "Wildlife"
                 } else {
-                    "敌方"
+                    "Enemy"
                 }
                 .into(),
             );
             ui.set_detail(format!(
                 "{}    {} / {}",
-                if k.resource() { "剩余" } else { "生命" },
+                if k.resource() { "Remaining" } else { "Health" },
                 u.hp,
                 k.max_hp()
             ));
             ui.set_status(if k.resource() {
-                "工匠右键采集".into()
+                "Right-click to gather".into()
             } else if k.power() > 0 {
-                format!("基础攻击 {}   距离 {:.1}", k.power(), k.reach())
+                format!("Base attack {}   Distance {:.1}", k.power(), k.reach())
             } else {
-                "无主动攻击".into()
+                "No active attacks".into()
             });
-            ui.set_study_status("仅查看 · 无法下令".into());
+            ui.set_study_status("View only · Cannot issue order".into());
         }
         let mut effects: Vec<_> = self
             .bolts
@@ -2023,11 +2075,11 @@ pub fn replay(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, S
                     }
                 }
                 Ok(None) => {
-                    end = Some("回放结束".to_owned());
+                    end = Some("Replay complete".to_owned());
                     break;
                 }
                 Err(e) => {
-                    end = Some(format!("回放中断 · {e}"));
+                    end = Some(format!("Replay interrupted · {e}"));
                     break;
                 }
             }
@@ -2172,7 +2224,7 @@ fn launch_player(
             {
                 record = None;
                 eprintln!("Recording stopped: {e}");
-                game.hint = "录像写入失败，已停止录制".into();
+                game.hint = "Could not write replay, Recording stopped".into();
             }
             if feed.as_ref().is_some_and(|tx| tx.try_send(event).is_err()) {
                 // Never omit an event and continue an already divergent replay.
@@ -2255,7 +2307,7 @@ pub fn watch(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
         landscape.update(game, ui);
         if disconnected {
             ui.set_playing(false);
-            ui.set_hint("观战连接已关闭".into());
+            ui.set_hint("Spectator disconnected".into());
         }
     }));
     ui.set_playing(true);
@@ -2307,7 +2359,7 @@ pub fn duel_play(
                 if let Some(ev) = Event::input(code, Pos(*x, *y), Pos(*tx, *ty))
                     && !input.borrow_mut().enqueue(ev)
                 {
-                    ui.set_hint("联机模式不支持此命令或本步输入已满".into());
+                    ui.set_hint("Order unsupported online or input buffer full".into());
                 }
             }),
     );
@@ -2323,7 +2375,7 @@ pub fn duel_play(
             Ok(false) => {}
             Err(e) => {
                 ui.set_playing(false);
-                ui.set_hint(format!("联机已停止 · {e}"));
+                ui.set_hint(format!("Multiplayer stopped · {e}"));
             }
         }
     }));
@@ -2374,7 +2426,7 @@ pub fn room_play(
                             b.draw(ui);
                         });
                     } else {
-                        ui.set_hint("该指令不适用于房间，或输入队列已满".into());
+                        ui.set_hint("Order unavailable in this room, or input queue full".into());
                     }
                 }
             }),
@@ -2397,7 +2449,7 @@ pub fn room_play(
             }
             Err(e) => {
                 ui.set_playing(false);
-                ui.set_hint(format!("房间已停止 · {e}"));
+                ui.set_hint(format!("Room stopped · {e}"));
             }
         }
     }));

@@ -903,7 +903,7 @@ export component MobileAppearance inherits Window {
                 vertical-alignment <- center;
             }
             Label {
-                text <- "颜色示例";
+                text <- "Colors";
                 vertical-alignment <- center;
             }
         }

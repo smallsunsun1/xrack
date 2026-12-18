@@ -7,7 +7,7 @@ struct PanelActor {
 }
 
 export component WavefrontDemo inherits Window {
-    title <- "XRack · OBJ 导入";
+    title <- "XRack · OBJ Import";
     width <- 440px; height <- 285px; background <- #192638;
     in-out property <bool> painted: false;
     in-out property <float> ray-x: 0;
@@ -36,11 +36,11 @@ export component WavefrontDemo inherits Window {
     }
     CheckBox {
         x <- 16px; y <- 239px; width <- 183px; height <- 36px;
-        text <- "覆盖 Trim 材质"; checked <-> root.painted;
+        text <- "Override Trim Material"; checked <-> root.painted;
     }
     ray-toggle := Button {
         x <- 213px; y <- 239px; width <- 211px; height <- 36px;
-        text <- root.ray-x == 0 ? "拾取凹口：z = " + root.ray-hit.position.z : "拾取前板：z = " + root.ray-hit.position.z;
+        text <- root.ray-x == 0 ? "Pick notch: z = " + root.ray-hit.position.z : "Pick front panel: z = " + root.ray-hit.position.z;
         clicked => { root.ray-x = root.ray-x == 0 ? 1.25 : 0; }
     }
 }

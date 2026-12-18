@@ -29,6 +29,13 @@ fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
                 )?;
             }
         }
+        fs::create_dir(root.join("i18n"))?;
+        for name in ["catalog.toml", "en-US.ftl", "zh-CN.ftl"] {
+            fs::copy(
+                PathBuf::from("examples/ironwood/bundle/i18n").join(name),
+                root.join("i18n").join(name),
+            )?;
+        }
         let path = root.join("ironwood.xr");
         fs::write(&path, fs::read("examples/ironwood/bundle/ironwood.xr")?)?;
         let status = Command::new(std::env::current_exe()?)

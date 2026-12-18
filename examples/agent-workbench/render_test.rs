@@ -29,7 +29,7 @@ fn transcript_benchmark_window(rows: usize) -> Result<AgentWorkbench, Box<dyn st
         entries.push(TranscriptEntry {
             kind: "assistant".into(),
             heading: "Codex".into(),
-            status: "已完成".into(),
+            status: "Completed".into(),
             body: StyledText::from_markdown(&text)?,
             ..Default::default()
         });
@@ -456,7 +456,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     conversations.push(ConversationRow {
         id: 2,
         title: "检查编辑器的预览逻辑".into(),
-        folder: "工作树".into(),
+        folder: "Worktree".into(),
         activity: "running".into(),
         pinned: false,
         pinned_shown: false,
@@ -476,14 +476,14 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     let entries = ui.model_entries();
     entries.push(TranscriptEntry {
         kind: "user".into(),
-        heading: "你".into(),
+        heading: "You".into(),
         status: String::new(),
         status_tone: String::new(),
         body: StyledText::from_plain_text("把桌面计数器的运行方式补到文档里。"),
     });
     entries.push(TranscriptEntry {
         kind: "plan".into(),
-        heading: "执行计划".into(),
+        heading: "Plan".into(),
         status: "2/2 已完成".into(),
         status_tone: String::new(),
         body: StyledText::from_plain_text("✓  定位桌面示例\n✓  核对运行命令"),
@@ -491,7 +491,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     entries.push(TranscriptEntry {
         kind: "command".into(),
         heading: "ls examples/counter".into(),
-        status: "已完成".into(),
+        status: "Completed".into(),
         status_tone: "done".into(),
         body: StyledText::from_plain_text("BUILD.bazel\ncounter.xr\nmain.rs"),
     });
@@ -499,7 +499,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     entries.push(TranscriptEntry {
         kind: "assistant".into(),
         heading: "Codex".into(),
-        status: "已完成".into(),
+        status: "Completed".into(),
         status_tone: String::new(),
         body: StyledText::from_markdown(assistant_source)?,
     });
@@ -507,7 +507,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         3,
         TranscriptEntry {
             kind: "changes".into(),
-            heading: "本轮改动".into(),
+            heading: "Turn changes".into(),
             status: "2 个文件 · +4 −1".into(),
             status_tone: String::new(),
             body: StyledText::from_plain_text(""),
@@ -591,7 +591,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         assert!(entries.set_row(
             0,
             TranscriptEntry {
-                status: "可编辑".into(),
+                status: "Editable".into(),
                 ..prompt.clone()
             }
         ));
@@ -668,14 +668,14 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     if snapshots.includes_any(&["project-groups", "sidebar-menu"]) {
         let groups = ui.model_project_groups();
         for (key, parent, title, detail, kind, selected) in [
-            (4, -1, "xrack", "运行中", "project", true),
-            (7, 4, "梳理项目的构建入口", "置顶", "thread", true),
+            (4, -1, "xrack", "Running", "project", true),
+            (7, 4, "梳理项目的构建入口", "Pin", "thread", true),
             (5, 4, "检查预览逻辑", "工作树 · 运行中", "thread", false),
-            (8, -1, "widget-lab", "待确认", "project", false),
-            (3, 8, "核对表格键盘操作", "待确认", "thread", false),
-            (10, 8, "加载更多会话", "", "more", false),
+            (8, -1, "widget-lab", "Pending", "project", false),
+            (3, 8, "核对表格键盘操作", "Pending", "thread", false),
+            (10, 8, "Load more conversations", "", "more", false),
             (12, -1, "desktop-tools", "", "project", false),
-            (14, 12, "读取历史会话", "", "load", false),
+            (14, 12, "Read conversation history", "", "load", false),
         ] {
             groups.push(ProjectGroupRow {
                 key,
@@ -847,7 +847,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             ui.model_attachment_rows().push(AttachmentRow {
                 path: "excerpt-1".into(),
                 name: "Shell 2".into(),
-                kind: "终端输出".into(),
+                kind: "Terminal output".into(),
                 preview: Image::Empty,
                 has_preview: true,
             });
@@ -895,7 +895,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             (
                 4,
                 "bazel build //examples/agent-workbench:agent_workbench",
-                "进行中",
+                "In progress",
                 "running",
                 "Compiling agent_workbench…",
             ),
@@ -1216,7 +1216,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_renamable(true);
         ui.set_worktree_available(true);
         for (key, label) in [
-            ("", "完整会话"),
+            ("", "Full conversation"),
             ("later", "最近一轮 · 验证 Linux 桌面示例"),
             ("earlier", "向前 1 轮 · 梳理构建入口"),
         ] {
@@ -1275,14 +1275,14 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.model_attachment_rows().push(AttachmentRow {
             path: "/workspace/landscape.png".into(),
             name: "landscape.png".into(),
-            kind: "图片".into(),
+            kind: "Image".into(),
             preview: image.clone(),
             has_preview: true,
         });
         ui.model_attachment_rows().push(AttachmentRow {
             path: "/workspace/notes.md".into(),
             name: "notes.md".into(),
-            kind: "文本".into(),
+            kind: "Text".into(),
             preview: Image::Empty,
             has_preview: false,
         });
@@ -1311,11 +1311,11 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
 
     if let Some(path) = snapshots.path("draft-restore") {
         ui.set_draft("继续整理桌面示例。先用笔记核对窗口布局，再补交互测试。".into());
-        ui.set_draft_storage_status("已恢复草稿".into());
+        ui.set_draft_storage_status("Draft restored".into());
         ui.model_attachment_rows().push(AttachmentRow {
             path: "/workspace/notes.md".into(),
             name: "notes.md".into(),
-            kind: "文本".into(),
+            kind: "Text".into(),
             preview: Image::Empty,
             has_preview: false,
         });
@@ -1414,15 +1414,15 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         entries.clear();
         entries.push(TranscriptEntry {
             kind: "user".into(),
-            heading: "你".into(),
+            heading: "You".into(),
             status: String::new(),
             status_tone: String::new(),
             body: StyledText::from_plain_text("先规划一下 Linux 上的计数器验证。"),
         });
         entries.push(TranscriptEntry {
             kind: "proposal".into(),
-            heading: "建议方案".into(),
-            status: "已完成".into(),
+            heading: "Proposal".into(),
+            status: "Completed".into(),
             status_tone: String::new(),
             body: StyledText::from_markdown(
                 "**验证 Linux 桌面计数器**\n\n1. 用 Bazel 构建计数器示例。\n2. 启动窗口并检查增减按钮与键盘焦点。\n3. 把启动命令和验证结果补到示例 README。"
@@ -1444,7 +1444,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             ui.set_question_text("这次需要验证哪个场景？".into());
             ui.set_question_allows_text(true);
             for (key, label) in [
-                ("", "请选择"),
+                ("", "Select"),
                 ("counter", "桌面计数器"),
                 ("gallery", "控件演示"),
             ] {
@@ -1475,7 +1475,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
 
     if snapshots.includes_any(&["model", "model-narrow"]) {
         for (key, label) in [
-            ("", "会话默认"),
+            ("", "Conversation default"),
             ("gpt-6-astra", "GPT-6 Astra"),
             ("gpt-6-sol", "GPT-6 Sol"),
         ] {
@@ -1484,7 +1484,11 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
                 label: label.into(),
             });
         }
-        for (key, label) in [("medium", "中"), ("high", "高"), ("xhigh", "极高")] {
+        for (key, label) in [
+            ("medium", "Medium"),
+            ("high", "High"),
+            ("xhigh", "Extra high"),
+        ] {
             ui.model_effort_choices().push(GenerationChoice {
                 key: key.into(),
                 label: label.into(),
@@ -1922,7 +1926,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         assert!(lines.set_row(
             0,
             ReviewLine {
-                section: "未暂存".into(),
+                section: "Unstaged".into(),
                 ..header.clone()
             }
         ));
@@ -2058,7 +2062,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             ui.set_review_unstaged_count(2);
             for (index, mut pair) in pairs.snapshot().into_iter().enumerate() {
                 if pair.right.new_line > 0 {
-                    pair.right.section = "未暂存".into();
+                    pair.right.section = "Unstaged".into();
                     pairs.set_row(index, pair);
                 }
             }
@@ -2258,7 +2262,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_earlier_turns(false);
         entries.push(TranscriptEntry {
             kind: "user".into(),
-            heading: "你".into(),
+            heading: "You".into(),
             status: String::new(),
             status_tone: String::new(),
             body: StyledText::from_plain_text("计数器里的点击处理在哪？"),
@@ -2331,7 +2335,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             ui.model_attachment_rows().push(AttachmentRow {
                 path: "excerpt-0".into(),
                 name: "counter.xr:7".into(),
-                kind: "草稿选段".into(),
+                kind: "Draft selection".into(),
                 preview: Image::Empty,
                 has_preview: false,
             });
@@ -2495,19 +2499,19 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
 
     if let Some(path) = snapshots.path("latest-message") {
         for (kind, heading, body) in [
-            ("user", "你", "请把桌面计数器做成仓库的验证入口。"),
+            ("user", "You", "请把桌面计数器做成仓库的验证入口。"),
             (
                 "assistant",
                 "Codex",
                 "我会先核对三个入口。\n\n构建目标负责生成可执行文件。\n测试目标覆盖点击和状态更新。\nREADME 记录运行方式。",
             ),
-            ("user", "你", "Linux 和 macOS 的运行方式能统一吗？"),
+            ("user", "You", "Linux 和 macOS 的运行方式能统一吗？"),
             (
                 "assistant",
                 "Codex",
                 "两边都通过 Bazel 启动同一个 Rust 目标。\n\n从仓库根目录运行：\n\nbazel run //examples/counter:counter\n\n验证时可以直接执行示例的测试目标。",
             ),
-            ("user", "你", "把测试命令也加进去。"),
+            ("user", "You", "把测试命令也加进去。"),
             (
                 "assistant",
                 "Codex",
@@ -2547,7 +2551,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         0,
         ConversationRow {
             id: 4,
-            title: "新会话".into(),
+            title: "New conversation".into(),
             folder: "xrack".into(),
             activity: String::new(),
             pinned: false,
@@ -2556,7 +2560,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         }
     ));
     ui.set_conversation_id(4);
-    ui.set_conversation_title("新会话".into());
+    ui.set_conversation_title("New conversation".into());
     ui.set_status_kind("ready-read".into());
     let (scene, layout) =
         renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);

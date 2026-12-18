@@ -60,10 +60,10 @@ fn opposite(k: Kind) -> Kind {
 }
 fn result(s: &'static str) -> &'static str {
     match s {
-        "暮岭大捷" => "主堡陷落",
-        "主堡陷落" => "暮岭大捷",
-        "战役达成" => "对手完成战役",
-        "对手完成战役" => "战役达成",
+        "Duskridge victory" => "Keep fallen",
+        "Keep fallen" => "Duskridge victory",
+        "Mission complete" => "Opponent finished the campaign",
+        "Opponent finished the campaign" => "Mission complete",
         _ => s,
     }
 }
@@ -91,7 +91,7 @@ impl Seat {
                 .units()
                 .filter_map(|(id, u)| (u.kind == side.unit(Kind::Champion)).then_some(id))
                 .collect(),
-            hint: "协同指挥 · 同盟共用资源与军队".into(),
+            hint: "Joint command · Allies share resources and troops".into(),
             ..Self::default()
         }
     }
@@ -260,7 +260,7 @@ impl Duel {
         let mut other = Seat {
             pan: Side::East.position(game.pan),
             zoom: game.zoom,
-            hint: "东堡已就绪 · 进攻西堡".into(),
+            hint: "East ready · Take west keep".into(),
             ..Default::default()
         };
         other.picked = game
@@ -411,7 +411,7 @@ impl Duel {
             || remote.tick != local.tick
             || local.digest != remote.digest
         {
-            return Err(invalid("对局不同步，已停止推进"));
+            return Err(invalid("Match desynced, Simulation stopped"));
         }
         let (west, east) = if self.side == Side::West {
             (local, remote)
@@ -580,7 +580,7 @@ impl Worker {
                 Err(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::ConnectionAborted,
-                        "连接已断开",
+                        "Disconnected",
                     ));
                 }
             }
@@ -588,7 +588,7 @@ impl Worker {
         if duel.game.result.is_empty() {
             self.out
                 .try_send(duel.frame(std::mem::take(&mut self.events)))
-                .map_err(|_| io::Error::other("发送失败"))?;
+                .map_err(|_| io::Error::other("Send failed"))?;
             self.pending = true;
         }
         Ok(changed)

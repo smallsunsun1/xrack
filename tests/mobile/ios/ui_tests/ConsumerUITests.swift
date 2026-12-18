@@ -42,7 +42,7 @@ final class ConsumerUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "dev.xrack.mobile-swipe")
         app.launch()
         defer { app.terminate() }
-        XCTAssertTrue(app.staticTexts["滑过四分之三可直接操作"].waitForExistence(timeout: 25), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Swipe past 75% to act"].waitForExistence(timeout: 25), app.debugDescription)
 
         func swipe(_ text: String, from: CGFloat, to: CGFloat) {
             let row = app.buttons[text]
@@ -54,11 +54,11 @@ final class ConsumerUITests: XCTestCase {
         }
 
         swipe("邮件 01 · 点击 0", from: 0.77, to: 0.45)
-        XCTAssertTrue(app.buttons["归档"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Archive"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["邮件 01 · 点击 0"].exists)
 
         swipe("邮件 02 · 点击 0", from: 0.88, to: 0.09)
-        XCTAssertTrue(app.buttons["邮件 02 · 已归档 · 点击 0"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Mail 02 · Archived · Click 0"].waitForExistence(timeout: 5), app.debugDescription)
         swipe("邮件 03 · 点击 0", from: 0.10, to: 0.90)
         XCTAssertTrue(app.buttons["邮件 03 · 已置顶 · 点击 0"].waitForExistence(timeout: 5), app.debugDescription)
         let screenshot = XCTAttachment(screenshot: app.screenshot())

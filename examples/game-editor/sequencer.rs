@@ -50,11 +50,11 @@ fn keys(film: &Cinematic, id: u32, lane: i64) -> Vec<u32> {
 }
 fn edit<T>(track: &mut BTreeMap<u32, T>, from: u32, to: u32, remove: bool) -> io::Result<()> {
     if !remove && track.contains_key(&to) {
-        return Err(invalid("目标帧已有关键帧"));
+        return Err(invalid("Target frame occupied"));
     }
     let value = track
         .remove(&from)
-        .ok_or_else(|| invalid("请先定位到关键帧"))?;
+        .ok_or_else(|| invalid("Select a keyframe first"))?;
     if !remove {
         track.insert(to, value);
     }
@@ -72,7 +72,7 @@ fn number(text: &str) -> io::Result<f64> {
         .parse::<f64>()
         .ok()
         .filter(|n| n.is_finite() && n.abs() <= 1e7)
-        .ok_or_else(|| invalid("请输入有限数值"))
+        .ok_or_else(|| invalid("Enter a finite value"))
 }
 
 pub(super) fn validate(
@@ -91,7 +91,7 @@ pub(super) fn validate(
                 .is_some_and(|m| m.contains_key("Appearance"))
         {
             return Err(io::Error::other(format!(
-                "对象 #{id} 的过场事件需要 Appearance"
+                "Object #{id} cinematic event requires Appearance"
             )));
         }
         let visual = play::visual(map, id);
@@ -107,7 +107,7 @@ pub(super) fn validate(
                 .is_some_and(|m| m.animation_duration(&clip.name) > 0.)
             {
                 return Err(io::Error::other(format!(
-                    "对象 #{id} 没有动画片段 {}",
+                    "Object #{id} No animation clips {}",
                     clip.name
                 )));
             }
@@ -208,9 +208,9 @@ impl Editor {
                     count: frames.len() as i64,
                 });
             };
-            add(0, 0, "镜头".into(), false);
+            add(0, 0, "Camera".into(), false);
             for (&key, track) in &film.actors {
-                for (kind, label) in [(1, "变换"), (2, "片段"), (3, "事件")] {
+                for (kind, label) in [(1, "Transform"), (2, "Clip"), (3, "Event")] {
                     add(key, kind, format!("#{key}   {label}"), track.muted);
                 }
             }
@@ -236,10 +236,10 @@ impl Editor {
         };
         ui.set_film_curve(
             match interpolation {
-                Some(CameraCurve::Linear) => "线性",
-                Some(CameraCurve::Cut) => "切换",
-                Some(CameraCurve::Smooth) => "平滑",
-                None => "插值",
+                Some(CameraCurve::Linear) => "Linear",
+                Some(CameraCurve::Cut) => "Switch",
+                Some(CameraCurve::Smooth) => "Smooth",
+                None => "Interpolation",
             }
             .into(),
         );
@@ -284,11 +284,11 @@ impl Editor {
             || ui.get_player()
             || !values.iter().all(|v| v.is_finite())
         {
-            return Err(invalid("请在本地编辑场景中过场编排"));
+            return Err(invalid("Use Sequencer in a local scene"));
         }
         if verb == "film-close" {
             self.leave_film(ui);
-            return Ok("已返回场景");
+            return Ok("Back in scene");
         }
         let running = ui.get_film_running();
         if verb != "film-step" {
@@ -305,10 +305,10 @@ impl Editor {
             ui.set_sequencing(false);
             ui.set_track_running(false);
             self.show_film(ui);
-            return Ok("选择对象后添加轨道，拖动时间轴预览。更改随场景保存。");
+            return Ok("Select an object to add a track, Scrub to preview. Saved with the scene.");
         }
         if self.film.origin.is_none() {
-            return Err(invalid("请先打开过场时间线"));
+            return Err(invalid("Open Sequencer"));
         }
         // Scrub and playback only touch the cursor. Replacing all rows on
         // every pointer move can lose capture and would copy off-screen tracks.
@@ -325,7 +325,7 @@ impl Editor {
                 .selection
                 .unwrap_or([0, film.end])
                 .map(|f| f.min(film.end));
-            let mut result = "已更新轨道选区";
+            let mut result = "Track selection updated";
             match verb {
                 "film-range-toggle" => {
                     state.batch = !state.batch;
@@ -339,7 +339,7 @@ impl Editor {
                 "film-range-lane" if state.batch => {
                     let lane = lane_key(values[0] as u32, values[1] as i64);
                     if !exists(&film, lane) {
-                        return Err(invalid("请选择有效轨道"));
+                        return Err(invalid("Select a valid track"));
                     }
                     if !state.lanes.remove(&lane) {
                         state.lanes.insert(lane);
@@ -371,17 +371,17 @@ impl Editor {
                         ui.get_film_delta()
                             .trim()
                             .parse::<i32>()
-                            .map_err(|_| invalid("请输入整数帧数"))
+                            .map_err(|_| invalid("Enter a whole frame number"))
                     };
                     let op = match verb {
                         "film-range-move" => RangeEdit::Move(number()?),
                         "film-range-copy" => RangeEdit::Copy(number()?),
                         "film-range-stretch" => RangeEdit::Stretch(
-                            u32::try_from(number()?).map_err(|_| invalid("结束帧无效"))?,
+                            u32::try_from(number()?).map_err(|_| invalid("Invalid final frame"))?,
                         ),
                         "film-range-delete" => RangeEdit::Delete,
                         "film-range-reverse" => RangeEdit::Reverse,
-                        _ => return Err(invalid("未知多轨编辑操作")),
+                        _ => return Err(invalid("Unknown multi-track action")),
                     };
                     film.edit_range(&state.lanes, [first, last], op)?;
                     let after = match op {
@@ -391,7 +391,7 @@ impl Editor {
                         RangeEdit::Stretch(end) => [first, end],
                         _ => [first, last],
                     };
-                    self.doc.transaction("多轨关键帧编辑", |map| {
+                    self.doc.transaction("Multi-track key edit", |map| {
                         map.scene.cinematic = Some(film);
                         validate(map, &self.assets)?;
                         map.to_tiled()?;
@@ -399,9 +399,9 @@ impl Editor {
                     })?;
                     state.selection = Some(after);
                     state.frame = after[0];
-                    result = "已批量更新所选轨道，一次撤销可还原";
+                    result = "Selected tracks updated. Undo in one step";
                 }
-                _ => return Err(invalid("请先开启多轨选择")),
+                _ => return Err(invalid("Enable multi-track selection")),
             }
             self.seek_camera();
             self.publish_film(ui, true);
@@ -438,7 +438,7 @@ impl Editor {
                     if !((id == 0 && lane == 0)
                         || ((1..=3).contains(&lane) && film.actors.contains_key(&id)))
                     {
-                        return Err(invalid("轨道已变化"));
+                        return Err(invalid("Track changed"));
                     }
                     refresh = self.film.actor != id || self.film.lane != lane;
                     self.film.actor = id;
@@ -460,7 +460,7 @@ impl Editor {
                 }
                 "film-play" => {
                     if running {
-                        return Ok("已暂停过场预览");
+                        return Ok("Cinematic preview paused");
                     }
                     if *f >= end || *f < start {
                         *f = start;
@@ -469,7 +469,7 @@ impl Editor {
                 }
                 "film-step" => {
                     if !running {
-                        return Ok("已暂停");
+                        return Ok("Paused");
                     }
                     *f = if (*f >= end || *f < start) && (film.repeat || looping) {
                         start
@@ -486,7 +486,7 @@ impl Editor {
                 self.seek_camera();
             }
             self.publish_film(ui, refresh);
-            return Ok("预览时间线 · 不触发游戏事件");
+            return Ok("Preview timeline · Game events disabled");
         }
         let mut film = self
             .doc
@@ -503,7 +503,9 @@ impl Editor {
         let frame = |n: f64| n.round().clamp(0., f64::from(film.end)) as u32;
         match verb {
             "film-add" => {
-                id = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
+                id = self
+                    .selected
+                    .ok_or_else(|| invalid("Select an object first"))?;
                 lane = 1;
                 if let std::collections::btree_map::Entry::Vacant(e) = film.actors.entry(id) {
                     let map = self.doc.current();
@@ -511,7 +513,7 @@ impl Editor {
                         .objects
                         .iter()
                         .find(|p| p.id == id)
-                        .ok_or_else(|| invalid("目标已移除"))?;
+                        .ok_or_else(|| invalid("Target removed"))?;
                     let a = play::appearance(map, id);
                     e.insert(ActorTrack {
                         poses: [(
@@ -533,7 +535,7 @@ impl Editor {
             "film-import" => {
                 let keys = self.local_camera_keys()?;
                 if !film.camera.is_empty() {
-                    return Err(invalid("已有场景镜头，请先移除对应的关键帧"));
+                    return Err(invalid("Camera track exists. Remove the matching keyframe"));
                 }
                 film.camera = keys;
                 lane = 0;
@@ -558,7 +560,7 @@ impl Editor {
                 let t = film
                     .actors
                     .get_mut(&id)
-                    .ok_or_else(|| invalid("请选择对象轨道"))?;
+                    .ok_or_else(|| invalid("Select an object track"))?;
                 if verb == "film-mute" {
                     t.muted = !t.muted;
                 } else {
@@ -578,7 +580,7 @@ impl Editor {
                         .map(|k| &mut k.curve),
                     _ => None,
                 }
-                .ok_or_else(|| invalid("请先定位镜头或变换关键帧"))?;
+                .ok_or_else(|| invalid("Locate a camera or transform keyframe"))?;
                 *c = curve(*c);
                 changed = true;
             }
@@ -591,7 +593,7 @@ impl Editor {
                     let t = film
                         .actors
                         .get_mut(&id)
-                        .ok_or_else(|| invalid("对象轨道不存在"))?;
+                        .ok_or_else(|| invalid("Object track not found"))?;
                     match lane {
                         1 => edit(&mut t.poses, f, to, remove)?,
                         2 => edit(&mut t.clips, f, to, remove)?,
@@ -613,7 +615,7 @@ impl Editor {
                     let t = film
                         .actors
                         .get_mut(&id)
-                        .ok_or_else(|| invalid("请选择轨道"))?;
+                        .ok_or_else(|| invalid("Select a track"))?;
                     match lane {
                         1 => {
                             let mm = [
@@ -642,10 +644,9 @@ impl Editor {
                                 ClipKey {
                                     name: ui.get_film_clip().trim().into(),
                                     looping: ui.get_film_repeat(),
-                                    fade: ui
-                                        .get_film_fade()
-                                        .parse()
-                                        .map_err(|_| invalid("过渡帧需要非负整数"))?,
+                                    fade: ui.get_film_fade().parse().map_err(|_| {
+                                        invalid("Blend frames must be nonnegative integers")
+                                    })?,
                                 },
                             );
                         }
@@ -657,20 +658,22 @@ impl Editor {
                                 .components(id)
                                 .is_some_and(|d| d.contains_key("Appearance"))
                             {
-                                return Err(invalid("事件轨道需要 Appearance 组件"));
+                                return Err(invalid(
+                                    "Event tracks require an Appearance component",
+                                ));
                             }
                             t.cues.insert(
                                 f,
                                 ui.get_film_code()
                                     .parse()
-                                    .map_err(|_| invalid("事件编号需要整数"))?,
+                                    .map_err(|_| invalid("Integer event ID required"))?,
                             );
                         }
                     }
                 }
                 changed = true;
             }
-            _ => return Err(invalid("未知时间线命令")),
+            _ => return Err(invalid("Unknown timeline command")),
         }
         if changed {
             self.doc.edit(|m| {
@@ -687,9 +690,9 @@ impl Editor {
         }
         self.publish_film(ui, true);
         Ok(if changed {
-            "已更新场景过场，可撤销"
+            "Cinematic updated, Undoable"
         } else {
-            "预览时间线 · 不触发游戏事件"
+            "Preview timeline · Game events disabled"
         })
     }
 }

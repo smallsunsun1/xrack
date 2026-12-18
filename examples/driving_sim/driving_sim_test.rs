@@ -158,7 +158,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     draw(&mut scenes, &mut renderers)?;
     assert_eq!(draw(&mut scenes, &mut renderers)?, chase);
 
-    check_text(&scenes, "target-range", "前方 17 m")?;
+    check_text(&scenes, "target-range", "Ahead 17 m")?;
     click(&mut scenes, "display-button")?;
     assert!(draw(&mut scenes, &mut renderers)? != chase);
     let dusk = renderers[0].scene_draw_stats();
@@ -232,7 +232,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     draw(&mut scenes, &mut renderers)?;
     click(&mut scenes, "lane-button")?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "lane-status", "已请求变道")?;
+    check_text(&scenes, "lane-status", "Lane change requested")?;
     assert_eq!(app.get_lane_state(), "requested");
     assert_eq!(
         instance.get("lane-state"),
@@ -253,7 +253,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     let moved = draw(&mut scenes, &mut renderers)?;
     assert_eq!(app.get_ego_x(), -3.56);
     assert!(!app.get_changing_lane());
-    check_text(&scenes, "lane-status", "变道完成")?;
+    check_text(&scenes, "lane-status", "Lane changed")?;
     assert_eq!(app.get_remaining(), 1160);
     assert_ne!(moved, lane_change);
     assert_eq!(renderers[0].scene_mesh_uploads(), uploads);
@@ -322,7 +322,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
         Ok(Value::String("passing".into()))
     );
 
-    check_text(&scenes, "target-range", "后方 2 m")?;
+    check_text(&scenes, "target-range", "Behind 2 m")?;
 
     for _ in 40..111 {
         app.invoke_advance();
@@ -330,7 +330,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     }
     draw(&mut scenes, &mut renderers)?;
     assert_traffic(&app, &scenes, true)?;
-    check_text(&scenes, "target-range", "前方 16 m")?;
+    check_text(&scenes, "target-range", "Ahead 16 m")?;
     let exit = vehicle_point(&scenes[0], "passing", "top")?;
     assert_ne!(exit, entry);
 
@@ -374,18 +374,18 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     draw(&mut scenes, &mut renderers)?;
     click(&mut scenes, "lane-button")?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "lane-status", "等待左侧车辆通过")?;
+    check_text(&scenes, "lane-status", "Waiting for left vehicle")?;
     assert_eq!(app.get_target_lane(), 0);
     assert_eq!(instance.get("target-lane"), Ok(Value::Int(0)));
 
     click(&mut scenes, "lane-button")?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "lane-status", "保持当前车道")?;
+    check_text(&scenes, "lane-status", "Stay in lane")?;
     click(&mut scenes, "lane-button")?;
     draw(&mut scenes, &mut renderers)?;
     click(&mut scenes, "lane-mode")?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "lane-status", "保持当前车道")?;
+    check_text(&scenes, "lane-status", "Stay in lane")?;
 
     click(&mut scenes, "pilot-mode")?;
     draw(&mut scenes, &mut renderers)?;
@@ -395,12 +395,12 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
         instance.invoke("advance", &[])?;
     }
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "lane-status", "等待左侧车辆通过")?;
+    check_text(&scenes, "lane-status", "Waiting for left vehicle")?;
     assert_eq!(app.get_target_lane(), 0);
     app.invoke_advance();
     instance.invoke("advance", &[])?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "lane-status", "模拟变道中")?;
+    check_text(&scenes, "lane-status", "Lane change")?;
     assert_eq!(app.get_target_lane(), -1);
     assert_eq!(instance.get("target-lane"), Ok(Value::Int(-1)));
 
@@ -419,8 +419,12 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     assert!((-3.56..0.0).contains(&lane_position));
     click(&mut scenes, "markings-button")?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "assist-status", "请接管 · 车道线丢失")?;
-    check_text(&scenes, "lane-status", "变道中止 · 车道线丢失")?;
+    check_text(&scenes, "assist-status", "Take over · Lane markings lost")?;
+    check_text(
+        &scenes,
+        "lane-status",
+        "Lane change canceled · Lane markings lost",
+    )?;
     assert_eq!(
         instance.get("assist-state"),
         Ok(Value::from("takeover".to_owned()))
@@ -434,23 +438,27 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     assert_eq!(app.get_assist_state(), "takeover");
     click(&mut scenes, "lane-button")?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "assist-status", "手动驾驶")?;
+    check_text(&scenes, "assist-status", "Manual drive")?;
     assert_eq!(app.get_mode(), 0);
 
     click(&mut scenes, "city-tab")?;
     let city = draw(&mut scenes, &mut renderers)?;
     assert_eq!(app.get_scenario(), 1);
     assert_eq!(app.get_camera_name(), "city-chase");
-    check_text(&scenes, "city-signal", "红灯 · 等待")?;
-    check_text(&scenes, "city-replay-chapter", "事件回放 · 接近路口")?;
+    check_text(&scenes, "city-signal", "Red light · Wait")?;
+    check_text(
+        &scenes,
+        "city-replay-chapter",
+        "Event replay · Approaching junction",
+    )?;
     check_text(&scenes, "city-replay-frame", "0.00 s / 8.95 s")?;
-    check_text(&scenes, "city-playback-rate", "速率 1×")?;
+    check_text(&scenes, "city-playback-rate", "Rate 1×")?;
     for scene in &scenes {
         let (root, layout, _) = scene.inspect_frame().ok_or("missing review frame")?;
         for (id, description) in [
-            ("left-lane-glyph", "左转"),
-            ("straight-lane-glyph", "推荐车道，直行"),
-            ("right-lane-glyph", "右转"),
+            ("left-lane-glyph", "Turn left"),
+            ("straight-lane-glyph", "Suggested lane, Straight"),
+            ("right-lane-glyph", "Turn right"),
         ] {
             let (glyph, layout) = item(root, layout, id).ok_or("missing lane direction glyph")?;
             assert_eq!(glyph.kind, ItemKind::Path);
@@ -473,7 +481,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
         assert_eq!(app.get_running(), expected);
         assert_eq!(instance.get("running"), Ok(Value::Bool(expected)));
     }
-    for (label, delay) in [("速率 0.5×", 100), ("速率 2×", 25), ("速率 1×", 50)] {
+    for (label, delay) in [("Rate 0.5×", 100), ("Rate 2×", 25), ("Rate 1×", 50)] {
         click(&mut scenes, "city-playback-rate")?;
         draw(&mut scenes, &mut renderers)?;
         check_text(&scenes, "city-playback-rate", label)?;
@@ -563,7 +571,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     click(&mut scenes, "play-button")?;
     step(&mut app, 65)?;
     assert!(draw(&mut scenes, &mut renderers)? != city);
-    check_text(&scenes, "city-signal", "红灯 · 等待")?;
+    check_text(&scenes, "city-signal", "Red light · Wait")?;
     let stopped = city_position(&scenes[0], "city-ego")?;
     assert!((stopped.z + 0.52).abs() < 0.001);
     let crossing_actors = ["city-east-1", "city-west-1", "city-person"];
@@ -576,7 +584,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     let before_green = crossing_positions(&scenes[0])?;
     step(&mut app, 1)?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "city-signal", "绿灯 · 通过路口")?;
+    check_text(&scenes, "city-signal", "Green light · Cross junction")?;
     let green = crossing_positions(&scenes[0])?;
     assert_ne!(before_green, green);
     step(&mut app, 6)?;
@@ -592,7 +600,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     draw(&mut scenes, &mut renderers)?;
     assert_eq!(app.get_ticks(), 78);
     assert!(!app.get_running());
-    check_text(&scenes, "city-target-status", "C-01 · 切入本车道")?;
+    check_text(&scenes, "city-target-status", "C-01 · Cut into lane")?;
     let adjacent = city_position(&scenes[0], "city-neighbor")?;
     let uploads_before_reacquisition = renderers[0].scene_mesh_uploads();
 
@@ -607,15 +615,19 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     click(&mut scenes, "city-marker-occlusion")?;
     draw(&mut scenes, &mut renderers)?;
     assert_eq!(app.get_ticks(), 104);
-    check_text(&scenes, "city-target-status", "C-01 · 遮挡 · 保留身份")?;
-    check_text(&scenes, "city-target-distance", "距离暂不可用")?;
+    check_text(
+        &scenes,
+        "city-target-status",
+        "C-01 · Occlusion · Keep identity",
+    )?;
+    check_text(&scenes, "city-target-distance", "Distance unavailable")?;
     check_text(
         &scenes,
         "city-last-observed-range",
-        &format!("上次前方 {last_observed_range} m"),
+        &format!("Last seen ahead {last_observed_range} m"),
     )?;
-    check_text(&scenes, "city-observation-age", "0.05 s 前")?;
-    check_text(&scenes, "city-last-seen-caption", "C-01 · 上次位置")?;
+    check_text(&scenes, "city-observation-age", "0.05 s ago")?;
+    check_text(&scenes, "city-last-seen-caption", "C-01 · Last position")?;
     for scene in &scenes {
         let (root, layout, _) = scene.inspect_frame().ok_or("missing review frame")?;
         let (slider, slider_layout) =
@@ -678,12 +690,16 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     draw(&mut scenes, &mut renderers)?;
     assert_eq!(app.get_ticks(), 113);
     assert_eq!(instance.get("ticks"), Ok(Value::Int(113)));
-    check_text(&scenes, "city-target-status", "C-01 · 遮挡 · 保留身份")?;
-    check_text(&scenes, "city-observation-age", "0.50 s 前")?;
+    check_text(
+        &scenes,
+        "city-target-status",
+        "C-01 · Occlusion · Keep identity",
+    )?;
+    check_text(&scenes, "city-observation-age", "0.50 s ago")?;
     check_text(
         &scenes,
         "city-last-observed-range",
-        &format!("上次前方 {last_observed_range} m"),
+        &format!("Last seen ahead {last_observed_range} m"),
     )?;
     assert_eq!(app.get_city_report_age_ticks(), 10);
     assert_eq!(instance.get("city-report-age-ticks"), Ok(Value::Int(10)));
@@ -698,7 +714,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
         instance.get("city-observed-range")?,
         instance.get("city-target-range")?
     );
-    check_text(&scenes, "city-target-status", "C-01 · 重新捕获")?;
+    check_text(&scenes, "city-target-status", "C-01 · Recapture")?;
     for scene in &scenes {
         let (root, layout, _) = scene.inspect_frame().ok_or("missing cockpit frame")?;
         assert!(item(root, layout, "city-last-seen-tag").is_none());
@@ -733,8 +749,8 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     assert!((48..=57).contains(&app.get_ticks()));
     assert_eq!(instance.get("ticks"), Ok(Value::Int(app.get_ticks())));
     assert!(!app.get_running());
-    check_text(&scenes, "city-target-status", "C-01 · 右侧跟踪")?;
-    check_text(&scenes, "city-replay-chapter", "事件回放 · 停车")?;
+    check_text(&scenes, "city-target-status", "C-01 · Track right")?;
+    check_text(&scenes, "city-replay-chapter", "Event replay · Park")?;
     for scene in &scenes {
         let rewound = crossing_positions(scene)?;
         assert!(rewound[0].x < before_green[0].x);
@@ -753,18 +769,26 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     // Let the instrument settle after changing from the stopped speed.
     draw(&mut scenes, &mut renderers)?;
     assert_eq!(draw(&mut scenes, &mut renderers)?, reacquired);
-    check_text(&scenes, "city-replay-chapter", "事件回放 · 再捕获")?;
+    check_text(
+        &scenes,
+        "city-replay-chapter",
+        "Event replay · Capture again",
+    )?;
     app.set_running(true);
     instance.set("running", Value::Bool(true))?;
     click(&mut scenes, "city-previous-event")?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "city-replay-chapter", "事件回放 · 遮挡")?;
-    check_text(&scenes, "city-observation-age", "0.05 s 前")?;
+    check_text(&scenes, "city-replay-chapter", "Event replay · Occlusion")?;
+    check_text(&scenes, "city-observation-age", "0.05 s ago")?;
     assert!(!app.get_running());
     assert_eq!(instance.get("ticks"), Ok(Value::Int(app.get_ticks())));
     click(&mut scenes, "city-event-button")?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "city-replay-chapter", "事件回放 · 再捕获")?;
+    check_text(
+        &scenes,
+        "city-replay-chapter",
+        "Event replay · Capture again",
+    )?;
     assert_eq!(instance.get("ticks"), Ok(Value::Int(app.get_ticks())));
 
     click(&mut scenes, "top-tab")?;
@@ -854,7 +878,11 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     assert!(started_curve.x > -2.0 && started_curve.x < 0.0);
     step(&mut app, 18)?;
     draw(&mut scenes, &mut renderers)?;
-    check_text(&scenes, "parking-status", "行人经过 · 暂停倒车")?;
+    check_text(
+        &scenes,
+        "parking-status",
+        "Pedestrian crossing · Pause reverse",
+    )?;
     assert_eq!(city_position(&scenes[0], "park-ego")?, started_curve);
     step(&mut app, 1)?;
     draw(&mut scenes, &mut renderers)?;
@@ -865,7 +893,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     assert_eq!(instance.get("gear"), Ok(Value::from("P".to_owned())));
     assert!(!app.get_running());
     assert_eq!(renderers[0].scene_mesh_uploads(), uploads);
-    check_text(&scenes, "parking-distance", "后方距离 0.9 m")?;
+    check_text(&scenes, "parking-distance", "Rear distance 0.9 m")?;
     for scene in &scenes {
         let (root, layout, _) = scene.inspect_frame().ok_or("missing cockpit frame")?;
         let (meter, _) = item(root, layout, "parking-rear-meter").ok_or("missing rear meter")?;
@@ -889,7 +917,7 @@ fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::er
     click(&mut scenes, "markings-button")?;
     draw(&mut scenes, &mut renderers)?;
     assert_eq!(app.get_assist_state(), "unavailable");
-    check_text(&scenes, "assist-status", "辅助暂不可用")?;
+    check_text(&scenes, "assist-status", "Assist unavailable")?;
     click(&mut scenes, "markings-button")?;
     draw(&mut scenes, &mut renderers)?;
     assert_eq!(app.get_assist_state(), "available");

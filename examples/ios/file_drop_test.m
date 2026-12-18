@@ -46,7 +46,7 @@ static NSItemProvider *FilePromise(NSURL *source, NSString *name, NSTimeInterval
 
 - (void)testTitleFollowsUIKitSafeAreaChangesWithoutResizingTheWindow {
   self.continueAfterFailure = NO;
-  NSString *title = @"拖入图片或文档";
+  NSString *title = @"Drop image or document";
   NSPredicate *ready = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
     return AccessibleElement(WindowAccessibilityHost(), title) != nil;
   }];
@@ -124,7 +124,7 @@ static NSItemProvider *FilePromise(NSURL *source, NSString *name, NSTimeInterval
   XCTAssertTrue([delegate dropInteraction:interaction canHandleSession:valid]);
   XCTAssertEqual([delegate dropInteraction:interaction sessionDidUpdate:valid].operation,
                  UIDropOperationCopy);
-  XCTAssertNotNil(AccessibleElement(host, @"尚未接收"));
+  XCTAssertNotNil(AccessibleElement(host, @"Nothing received"));
   [delegate dropInteraction:interaction performDrop:valid];
   [delegate dropInteraction:interaction sessionDidEnd:valid];
 

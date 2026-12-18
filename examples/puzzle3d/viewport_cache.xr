@@ -6,7 +6,7 @@ struct CacheActor {
 }
 
 export component ViewportCacheDemo inherits Window {
-    title <- "XRack · 3D 视口纹理缓存";
+    title <- "XRack · 3D Viewport cache";
     width <- 552px;
     height <- 310px;
     resizable <- false;
@@ -49,8 +49,8 @@ export component ViewportCacheDemo inherits Window {
         },
     ];
 
-    Text { x <- 12px; y <- 6px; text <- "主视口"; color <- #e2eaf4; }
-    if root.reference: Text { x <- 284px; y <- 6px; text <- "固定参考视口"; color <- #e2eaf4; }
+    Text { x <- 12px; y <- 6px; text <- "Main viewport"; color <- #e2eaf4; }
+    if root.reference: Text { x <- 284px; y <- 6px; text <- "Reference view"; color <- #e2eaf4; }
     if root.reference: reference-view := SceneView3D {
         x <- 284px; y <- 34px; width <- 256px; height <- 202px;
         model <- root.scene; cache-rendering <- root.use-cache;
@@ -78,15 +78,15 @@ export component ViewportCacheDemo inherits Window {
     HorizontalLayout {
         x <- 12px; y <- 247px; width <- 528px; height <- 47px; spacing <- 9px;
         cache-mode := Button {
-            width <- 112px; text <- root.use-cache ? "缓存已启用" : "逐帧渲染";
+            width <- 112px; text <- root.use-cache ? "Cache on" : "Render each frame";
             clicked => { root.use-cache = !root.use-cache; }
         }
         count-update := Button {
-            width <- 128px; text <- "2D 计数 · " + root.tick;
+            width <- 128px; text <- "2D Count · " + root.tick;
             clicked => { root.tick = (root.tick + 1) % 100; }
         }
         auto-count := Button {
-            width <- 96px; text <- root.ticking ? "暂停" : "自动计数";
+            width <- 96px; text <- root.ticking ? "Pause" : "Count";
             clicked => { root.ticking = !root.ticking; }
         }
         angle-slider := Slider { minimum <- -30; maximum <- 30; value <-> root.angle; }

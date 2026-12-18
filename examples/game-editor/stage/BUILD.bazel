@@ -1,7 +1,14 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
+_TRANSLATIONS = [
+    "i18n/catalog.toml",
+    "i18n/en-US.ftl",
+    "i18n/zh-CN.ftl",
+]
+
 xr_ui_library(
+    assets = _TRANSLATIONS,
     name = "stage_ui",
     src = "stage.xr",
     component = "StagePanel",
@@ -31,6 +38,7 @@ rust_binary(
 
 rust_test(
     name = "stage_test",
+    data = _TRANSLATIONS,
     srcs = ["stage_test.rs"],
     compile_data = ["stage.xr"],
     edition = "2024",

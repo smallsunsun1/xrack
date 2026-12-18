@@ -21,6 +21,7 @@ use crate::renderer::ShaderType;
 use super::Renderer;
 
 pub use wgpu;
+mod layers;
 
 /// Describes the render surface for the WGPU renderer.
 ///
@@ -472,6 +473,7 @@ pub struct WGPURenderer {
     screen_stencil: TargetStencil,
     stencil_buffer_for_textures: HashMap<wgpu::Texture, TargetStencil>,
     viewport_bind_groups: ViewportBindGroups,
+    draw_bindings: FnvHashMap<BindGroupState, DrawBinding>,
     /// Without and with a coverage mask.
     draw_layouts: [DrawLayout; 2],
     pipeline_cache: Rc<RefCell<HashMap<PipelineState, CachedPipeline>>>,
@@ -634,9 +636,14 @@ impl WGPURenderer {
         let mut keys = Vec::new();
         for stencil in [true, false] {
             for (program, topology) in [
+                (DrawProgram::AtlasInstances, atlas_topology()),
                 (
-                    DrawProgram::AtlasInstances,
+                    DrawProgram::DisplayImage,
                     wgpu::PrimitiveTopology::TriangleList,
+                ),
+                (
+                    DrawProgram::DisplayImage,
+                    wgpu::PrimitiveTopology::TriangleStrip,
                 ),
                 (
                     DrawProgram::MaskLayer,
@@ -647,6 +654,9 @@ impl WGPURenderer {
                     wgpu::PrimitiveTopology::TriangleStrip,
                 ),
             ] {
+                if program == DrawProgram::DisplayImage && !fast_display_image() {
+                    continue;
+                }
                 let mut key = PipelineState::new(
                     Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     StencilTest::Disabled,
@@ -659,6 +669,28 @@ impl WGPURenderer {
                 key.program = program;
                 if !self.pipeline_cache.borrow().contains_key(&key) {
                     keys.push(key);
+                }
+            }
+        }
+        if std::env::var_os("XRACK_PAINT_PREWARM").is_none_or(|v| v != "0") {
+            let existing = self.pipeline_cache.borrow();
+            // Isolated layers are RGBA8 even with a BGRA drawable. The
+            // auxiliary canvas also treats its own target as a screen,
+            // which uses a different vertex entry point. Compile both
+            // orientations against the real destination formats.
+            let mut formats = vec![format];
+            if format != wgpu::TextureFormat::Rgba8Unorm {
+                formats.push(wgpu::TextureFormat::Rgba8Unorm);
+            }
+            for target in formats {
+                for key in PipelineState::overlay_paint(target) {
+                    for render_to_texture in [true, false] {
+                        let mut candidate = key.clone();
+                        candidate.render_to_texture = render_to_texture;
+                        if !existing.contains_key(&candidate) {
+                            keys.push(candidate);
+                        }
+                    }
                 }
             }
         }
@@ -680,8 +712,10 @@ impl WGPURenderer {
                 let pipeline = key.materialize(&device, &layout, &shader);
                 if let Some(start) = start {
                     eprintln!(
-                        "painter prewarm format={format:?} program={:?} us={}",
+                        "painter prewarm format={:?} program={:?} offscreen={} us={}",
+                        key.color_target_state.format,
                         key.program,
+                        key.render_to_texture,
                         start.elapsed().as_micros()
                     );
                 }
@@ -826,6 +860,7 @@ impl WGPURenderer {
             screen_stencil: TargetStencil::default(),
             stencil_buffer_for_textures: HashMap::new(),
             viewport_bind_groups: ViewportBindGroups::new(viewport_bind_group_layout),
+            draw_bindings: Default::default(),
             draw_layouts,
             pipeline_cache: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1251,6 +1286,9 @@ impl Renderer for WGPURenderer {
 
         // The bind groups recorded below hold this buffer, so it cannot grow mid-frame.
         let needed_slots = commands.len() as u64 * UNIFORM_SLOTS_PER_COMMAND;
+        if self.uniform_buffer.size() < needed_slots * self.uniform_stride {
+            self.draw_bindings.clear();
+        }
         grow_buffer(
             &self.device,
             &mut self.uniform_buffer,
@@ -1260,6 +1298,13 @@ impl Renderer for WGPURenderer {
         );
 
         let output = output.into();
+        let commands = if self.slicing.is_none()
+            && u64::from(output.width) * u64::from(output.height) >= 1024 * 1024
+        {
+            layers::schedule(commands, images, output.view.texture())
+        } else {
+            commands
+        };
 
         #[cfg(not(target_arch = "wasm32"))]
         self.publish_overlay_pipelines();
@@ -1384,6 +1429,7 @@ impl Renderer for WGPURenderer {
             self.flush_count,
         );
 
+        pipeline_and_bindgroup_mapper.bind_groups = std::mem::take(&mut self.draw_bindings);
         let mut current_render_target = RenderTarget::Screen;
         // Whether the last `StartBlur` drew.
         let mut sampled = false;
@@ -1596,6 +1642,18 @@ impl Renderer for WGPURenderer {
         let (command_buffer, slices) = render_pass_builder.finish();
         self.last_frame_slices = slices;
 
+        let mapper = pipeline_and_bindgroup_mapper;
+        super::programs::PipelineActivity::ui_groups(mapper.reused, mapper.created);
+        static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *CACHE.get_or_init(|| std::env::var_os("XRACK_UI_BIND_CACHE").is_none_or(|v| v != "0")) {
+            // Carry just the hot set. Drop transient filter views, stale
+            // images and oversized maps at the flush boundary.
+            let mut live = mapper.bind_groups;
+            if live.len() <= 256 {
+                live.retain(|_, v| v.last == self.flush_count && v.resources.is_some());
+                self.draw_bindings = live;
+            }
+        }
         self.viewport_bind_groups.evict(self.flush_count);
         evict_least_recently_used(
             &mut self.pipeline_cache.borrow_mut(),
@@ -1810,7 +1868,9 @@ impl Renderer for WGPURenderer {
         Ok(())
     }
 
-    fn delete_image(&mut self, image: Self::Image, _image_id: crate::ImageId) {
+    fn delete_image(&mut self, image: Self::Image, id: crate::ImageId) {
+        self.draw_bindings
+            .retain(|state, _| !state.ids().contains(&Some(id)));
         if let Texture::Internal(texture) = &image.texture {
             self.stencil_buffer_for_textures.remove(texture);
         }
@@ -2362,6 +2422,51 @@ fn single_pass_filter(
 }
 
 impl crate::Canvas<WGPURenderer> {
+    /// Replace only an untouched screen clear. A later pass loads the
+    /// attachment produced by the scene instead of sampling a second image.
+    #[doc(hidden)]
+    pub fn take_opaque_background(&mut self, size: [u32; 2]) -> bool {
+        use super::CommandType;
+        let state = self.state();
+        if self.current_render_target != RenderTarget::Screen
+            || self.width != size[0]
+            || self.height != size[1]
+            || state.alpha != 1.
+            || state.composite_operation != crate::CompositeOperationState::default()
+            || state.shadow_color.a != 0.
+            || !self.layers.is_empty()
+            || !self.clip_stack.is_empty()
+            || self.clip_active()
+            || state.scissor.radius != 0.
+            || self.device_clip_boxes().into_iter().any(|b| b.is_some())
+            || !self.commands.iter().all(|c| {
+                matches!(
+                    c.cmd_type,
+                    CommandType::SetRenderTarget(RenderTarget::Screen)
+                        | CommandType::ClearRect {
+                            keep_clip: false,
+                            ..
+                        }
+                )
+            })
+            || !self
+                .commands
+                .iter()
+                .any(|c| matches!(c.cmd_type, CommandType::ClearRect { .. }))
+        {
+            return false;
+        }
+        if state.scissor.extent.is_some()
+            && !self.device_scissor_bounds().is_some_and(|[x, y, w, h]| {
+                x <= 0. && y <= 0. && x + w >= size[0] as f32 && y + h >= size[1] as f32
+            })
+        {
+            return false;
+        }
+        self.commands.clear();
+        true
+    }
+
     /// Draw a single tinted image with the intermediate RGBA8 rounding
     /// of an isolated opacity layer. Keep the scissor outside the quantizer.
     #[doc(hidden)]
@@ -2491,7 +2596,11 @@ fn triangles(
     pipeline_and_bindgroup_mapper.update_renderpass(
         render_pass_builder,
         blend_state(command).into(),
-        wgpu::PrimitiveTopology::TriangleList,
+        if params.atlas_instances {
+            atlas_topology()
+        } else {
+            wgpu::PrimitiveTopology::TriangleList
+        },
         clip_guard(command.clip_active),
         Some(wgpu::Face::Back),
         params,
@@ -2668,6 +2777,110 @@ fn stroke(
     }
 }
 
+fn concave_winding(clip: bool) -> StencilTest {
+    StencilTest::Enabled {
+        stencil_state: wgpu::StencilState {
+            front: wgpu::StencilFaceState {
+                // With a clip armed, winding accumulates only inside
+                // the clip and bit 7 stays write-protected.
+                compare: if clip {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::Always
+                },
+                fail_op: wgpu::StencilOperation::Keep,
+                depth_fail_op: wgpu::StencilOperation::Keep,
+                pass_op: wgpu::StencilOperation::IncrementWrap,
+            },
+            back: wgpu::StencilFaceState {
+                compare: if clip {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::Always
+                },
+                fail_op: wgpu::StencilOperation::Keep,
+                depth_fail_op: wgpu::StencilOperation::Keep,
+                pass_op: wgpu::StencilOperation::DecrementWrap,
+            },
+            read_mask: if clip { 0x80 } else { !0 },
+            write_mask: if clip { 0x7f } else { !0 },
+        },
+        stencil_reference: if clip { 0x80 } else { 0 },
+    }
+}
+fn concave_fringe(clip: bool, rule: FillRule) -> StencilTest {
+    StencilTest::Enabled {
+        stencil_state: wgpu::StencilState {
+            front: wgpu::StencilFaceState {
+                compare: wgpu::CompareFunction::Equal,
+                fail_op: wgpu::StencilOperation::Keep,
+                depth_fail_op: wgpu::StencilOperation::Keep,
+                pass_op: wgpu::StencilOperation::Keep,
+            },
+            back: wgpu::StencilFaceState {
+                compare: wgpu::CompareFunction::Equal,
+                fail_op: wgpu::StencilOperation::Keep,
+                depth_fail_op: wgpu::StencilOperation::Keep,
+                pass_op: wgpu::StencilOperation::Keep,
+            },
+            read_mask: match (clip, rule) {
+                (false, FillRule::NonZero) => 0xff,
+                (false, FillRule::EvenOdd) => 0x1,
+                // Fringe where the clip bit is set and no winding
+                // arrived (stencil == exactly 0x80).
+                (true, FillRule::NonZero) => 0xff,
+                (true, FillRule::EvenOdd) => 0x81,
+            },
+            write_mask: match rule {
+                FillRule::NonZero => 0xff,
+                FillRule::EvenOdd => 0x1,
+            },
+        },
+        stencil_reference: if clip { 0x80 } else { 0 },
+    }
+}
+fn concave_cover(clip: bool, rule: FillRule) -> StencilTest {
+    StencilTest::Enabled {
+        stencil_state: wgpu::StencilState {
+            front: wgpu::StencilFaceState {
+                // Under a clip, only in-clip pixels can carry winding
+                // and 0x80|w > 0x80 exactly when w != 0, so LESS
+                // (reference < stencil) is the whole test; the ZERO
+                // ops are masked to the winding bits below.
+                compare: if clip {
+                    wgpu::CompareFunction::Less
+                } else {
+                    wgpu::CompareFunction::NotEqual
+                },
+                fail_op: wgpu::StencilOperation::Zero,
+                depth_fail_op: wgpu::StencilOperation::Zero,
+                pass_op: wgpu::StencilOperation::Zero,
+            },
+            back: wgpu::StencilFaceState {
+                compare: if clip {
+                    wgpu::CompareFunction::Less
+                } else {
+                    wgpu::CompareFunction::NotEqual
+                },
+                fail_op: wgpu::StencilOperation::Zero,
+                depth_fail_op: wgpu::StencilOperation::Zero,
+                pass_op: wgpu::StencilOperation::Zero,
+            },
+            read_mask: match (clip, rule) {
+                (false, FillRule::NonZero) => 0xff,
+                (false, FillRule::EvenOdd) => 0x1,
+                (true, FillRule::NonZero) => 0xff,
+                (true, FillRule::EvenOdd) => 0x81,
+            },
+            // Even-odd reads only the parity bit, but the winding pass
+            // wrote the full count (2 in overlaps, 0xff for a wrapped
+            // -1); clear every winding bit so nothing leaks into the
+            // next fill. The clip bit stays write-protected.
+            write_mask: if clip { 0x7f } else { 0xff },
+        },
+        stencil_reference: if clip { 0x80 } else { 0 },
+    }
+}
 fn concave_fill(
     command: &super::Command,
     fans: u32,
@@ -2686,35 +2899,7 @@ fn concave_fill(
             render_pass_builder,
             None,
             wgpu::PrimitiveTopology::TriangleList,
-            StencilTest::Enabled {
-                stencil_state: wgpu::StencilState {
-                    front: wgpu::StencilFaceState {
-                        // With a clip armed, winding accumulates only inside
-                        // the clip and bit 7 stays write-protected.
-                        compare: if command.clip_active {
-                            wgpu::CompareFunction::Equal
-                        } else {
-                            wgpu::CompareFunction::Always
-                        },
-                        fail_op: wgpu::StencilOperation::Keep,
-                        depth_fail_op: wgpu::StencilOperation::Keep,
-                        pass_op: wgpu::StencilOperation::IncrementWrap,
-                    },
-                    back: wgpu::StencilFaceState {
-                        compare: if command.clip_active {
-                            wgpu::CompareFunction::Equal
-                        } else {
-                            wgpu::CompareFunction::Always
-                        },
-                        fail_op: wgpu::StencilOperation::Keep,
-                        depth_fail_op: wgpu::StencilOperation::Keep,
-                        pass_op: wgpu::StencilOperation::DecrementWrap,
-                    },
-                    read_mask: if command.clip_active { 0x80 } else { !0 },
-                    write_mask: if command.clip_active { 0x7f } else { !0 },
-                },
-                stencil_reference: if command.clip_active { 0x80 } else { 0 },
-            },
+            concave_winding(command.clip_active),
             None,
             stencil_params,
             images,
@@ -2743,35 +2928,7 @@ fn concave_fill(
                 render_pass_builder,
                 blend_state.into(),
                 wgpu::PrimitiveTopology::TriangleStrip,
-                StencilTest::Enabled {
-                    stencil_state: wgpu::StencilState {
-                        front: wgpu::StencilFaceState {
-                            compare: wgpu::CompareFunction::Equal,
-                            fail_op: wgpu::StencilOperation::Keep,
-                            depth_fail_op: wgpu::StencilOperation::Keep,
-                            pass_op: wgpu::StencilOperation::Keep,
-                        },
-                        back: wgpu::StencilFaceState {
-                            compare: wgpu::CompareFunction::Equal,
-                            fail_op: wgpu::StencilOperation::Keep,
-                            depth_fail_op: wgpu::StencilOperation::Keep,
-                            pass_op: wgpu::StencilOperation::Keep,
-                        },
-                        read_mask: match (command.clip_active, command.fill_rule) {
-                            (false, FillRule::NonZero) => 0xff,
-                            (false, FillRule::EvenOdd) => 0x1,
-                            // Fringe where the clip bit is set and no winding
-                            // arrived (stencil == exactly 0x80).
-                            (true, FillRule::NonZero) => 0xff,
-                            (true, FillRule::EvenOdd) => 0x81,
-                        },
-                        write_mask: match command.fill_rule {
-                            FillRule::NonZero => 0xff,
-                            FillRule::EvenOdd => 0x1,
-                        },
-                    },
-                    stencil_reference: if command.clip_active { 0x80 } else { 0 },
-                },
+                concave_fringe(command.clip_active, command.fill_rule),
                 Some(wgpu::Face::Back),
                 fill_params,
                 images,
@@ -2790,46 +2947,7 @@ fn concave_fill(
             render_pass_builder,
             blend_state.into(),
             wgpu::PrimitiveTopology::TriangleStrip,
-            StencilTest::Enabled {
-                stencil_state: wgpu::StencilState {
-                    front: wgpu::StencilFaceState {
-                        // Under a clip, only in-clip pixels can carry winding
-                        // and 0x80|w > 0x80 exactly when w != 0, so LESS
-                        // (reference < stencil) is the whole test; the ZERO
-                        // ops are masked to the winding bits below.
-                        compare: if command.clip_active {
-                            wgpu::CompareFunction::Less
-                        } else {
-                            wgpu::CompareFunction::NotEqual
-                        },
-                        fail_op: wgpu::StencilOperation::Zero,
-                        depth_fail_op: wgpu::StencilOperation::Zero,
-                        pass_op: wgpu::StencilOperation::Zero,
-                    },
-                    back: wgpu::StencilFaceState {
-                        compare: if command.clip_active {
-                            wgpu::CompareFunction::Less
-                        } else {
-                            wgpu::CompareFunction::NotEqual
-                        },
-                        fail_op: wgpu::StencilOperation::Zero,
-                        depth_fail_op: wgpu::StencilOperation::Zero,
-                        pass_op: wgpu::StencilOperation::Zero,
-                    },
-                    read_mask: match (command.clip_active, command.fill_rule) {
-                        (false, FillRule::NonZero) => 0xff,
-                        (false, FillRule::EvenOdd) => 0x1,
-                        (true, FillRule::NonZero) => 0xff,
-                        (true, FillRule::EvenOdd) => 0x81,
-                    },
-                    // Even-odd reads only the parity bit, but the winding pass
-                    // wrote the full count (2 in overlaps, 0xff for a wrapped
-                    // -1); clear every winding bit so nothing leaks into the
-                    // next fill. The clip bit stays write-protected.
-                    write_mask: if command.clip_active { 0x7f } else { 0xff },
-                },
-                stencil_reference: if command.clip_active { 0x80 } else { 0 },
-            },
+            concave_cover(command.clip_active, command.fill_rule),
             Some(wgpu::Face::Back),
             fill_params,
             images,
@@ -3186,9 +3304,78 @@ enum DrawProgram {
     Paint,
     AtlasInstances,
     MaskLayer,
+    DisplayImage,
+}
+
+fn fast_display_image() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("XRACK_VIEW_IMAGE").is_none_or(|v| v != "0"))
+}
+
+fn atlas_topology() -> wgpu::PrimitiveTopology {
+    static STRIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *STRIP.get_or_init(|| std::env::var_os("XRACK_ATLAS_QUADS").is_none_or(|v| v != "0")) {
+        wgpu::PrimitiveTopology::TriangleStrip
+    } else {
+        wgpu::PrimitiveTopology::TriangleList
+    }
 }
 
 impl PipelineState {
+    // Use the production winding, fringe and cover descriptors. Reference
+    // values are dynamic and don't split a render pipeline. Plain paint is
+    // distinct from both MaskLayer and AtlasInstances.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn overlay_paint(format: wgpu::TextureFormat) -> Vec<Self> {
+        use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
+        let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let back = Some(wgpu::Face::Back);
+        let mut keys = Vec::with_capacity(10);
+        for stencil in [true, false] {
+            for topology in [TriangleList, TriangleStrip] {
+                keys.push(Self::new(
+                    blend,
+                    StencilTest::Disabled,
+                    format,
+                    true,
+                    topology,
+                    back,
+                    stencil,
+                ));
+            }
+        }
+        keys.push(Self::new(
+            None,
+            concave_winding(false),
+            format,
+            true,
+            TriangleList,
+            None,
+            true,
+        ));
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            keys.push(Self::new(
+                blend,
+                concave_fringe(false, rule),
+                format,
+                true,
+                TriangleStrip,
+                back,
+                true,
+            ));
+            keys.push(Self::new(
+                blend,
+                concave_cover(false, rule),
+                format,
+                true,
+                TriangleStrip,
+                back,
+                true,
+            ));
+        }
+        keys
+    }
+
     fn new(
         color_blend: Option<wgpu::BlendState>,
         stencil_test: StencilTest,
@@ -3260,7 +3447,11 @@ impl PipelineState {
             wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
         let atlas_instances = *program == DrawProgram::AtlasInstances;
         let vertex_entry_point = if atlas_instances {
-            "vs_atlas_instances"
+            if *primitive_topology == wgpu::PrimitiveTopology::TriangleStrip {
+                "vs_atlas_strip"
+            } else {
+                "vs_atlas_instances"
+            }
         } else if *render_to_texture {
             "vs_main_texture"
         } else {
@@ -3269,6 +3460,7 @@ impl PipelineState {
         let fragment_entry_point = match (*clip_shape, *clip_mask) {
             (false, false) if atlas_instances => "fs_atlas_instances",
             (false, false) if *program == DrawProgram::MaskLayer => "fs_mask_layer",
+            (false, false) if *program == DrawProgram::DisplayImage => "fs_display_image",
             (false, false) => "fs_main",
             (true, false) => "fs_main_clip",
             (false, true) => "fs_main_mask",
@@ -3416,20 +3608,76 @@ impl DrawLayout {
 
 /// The texture a draw samples as its image: one of the canvas's, or a view
 /// the renderer holds itself.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum MainTexture {
     Image(Option<ImageId>),
     View(wgpu::TextureView),
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct BindGroupState {
     image: MainTexture,
     glyph_texture: GlyphTexture,
     clip_mask: Option<ImageId>,
 }
 
+// IDs are scoped to an ImageStore. Validate the actual texture handles
+// and sampler flags before the first use in a different flush.
+#[derive(Debug)]
+struct DrawBinding {
+    group: wgpu::BindGroup,
+    last: u64,
+    resources: Option<[Option<(wgpu::Texture, crate::ImageFlags)>; 3]>,
+}
+impl DrawBinding {
+    fn matches(&self, key: &BindGroupState, images: &ImageStore<Image>) -> bool {
+        let Some(cached) = &self.resources else {
+            return false;
+        };
+        key.ids()
+            .into_iter()
+            .zip(cached)
+            .all(|(id, was)| match (id, was) {
+                (None, None) => true,
+                (Some(id), Some((texture, flags))) => images.get(id).is_some_and(|image| {
+                    matches!(&image.texture,Texture::Internal(t) if t==texture)
+                        && image.info.flags() == *flags
+                }),
+                _ => false,
+            })
+    }
+}
 impl BindGroupState {
+    fn ids(&self) -> [Option<ImageId>; 3] {
+        [
+            match self.image {
+                MainTexture::Image(id) => id,
+                MainTexture::View(_) => None,
+            },
+            self.glyph_texture.image_id(),
+            self.clip_mask,
+        ]
+    }
+    fn snapshot(
+        &self,
+        images: &ImageStore<Image>,
+    ) -> Option<[Option<(wgpu::Texture, crate::ImageFlags)>; 3]> {
+        if matches!(self.image, MainTexture::View(_)) {
+            return None;
+        }
+        let mut saved = [None, None, None];
+        for (slot, id) in saved.iter_mut().zip(self.ids()) {
+            if let Some(id) = id {
+                let image = images.get(id)?;
+                let Texture::Internal(t) = &image.texture else {
+                    return None;
+                };
+                *slot = Some((t.clone(), image.info.flags()));
+            }
+        }
+        Some(saved)
+    }
+
     fn materialize(
         &self,
         device: &wgpu::Device,
@@ -4145,10 +4393,14 @@ impl<'a> RenderPassBuilder<'a> {
         reason = "The atlas pipeline is bound inside a render pass."
     )]
     fn draw_instances(&mut self, range: std::ops::Range<u32>) {
-        self.rpass
-            .as_mut()
-            .expect("atlas render pass")
-            .draw(0..6, range);
+        self.rpass.as_mut().expect("atlas render pass").draw(
+            0..if atlas_topology() == wgpu::PrimitiveTopology::TriangleStrip {
+                4
+            } else {
+                6
+            },
+            range,
+        );
     }
 
     /// Draws the fan of `count` vertices whose triangles start at `first` in
@@ -4198,12 +4450,11 @@ struct CommandToPipelineAndBindGroupMapper {
 
     current_bind_group_state: Option<BindGroupState>,
     current_bind_group: Option<wgpu::BindGroup>,
-    /// The flush's bind groups by what they bind. Draws alternate between a
-    /// few states - a concave fill's winding pass carries no soft clip mask
-    /// and its cover does, a glyph quad binds its atlas between fills - so
-    /// each is made once a flush, not at every change. The images and the
-    /// uniform buffer they hold do not change within a flush.
-    bind_groups: FnvHashMap<BindGroupState, wgpu::BindGroup>,
+    /// Validate at most once per state and flush. The uniform buffer,
+    /// texture identities and sampler state stay fixed within a flush.
+    bind_groups: FnvHashMap<BindGroupState, DrawBinding>,
+    reused: u64,
+    created: u64,
     /// Without and with a coverage mask.
     draw_layouts: [DrawLayout; 2],
     pipeline_cache: Rc<RefCell<HashMap<PipelineState, CachedPipeline>>>,
@@ -4231,6 +4482,8 @@ impl CommandToPipelineAndBindGroupMapper {
             current_bind_group_state: None,
             current_bind_group: None,
             bind_groups: FnvHashMap::default(),
+            reused: 0,
+            created: 0,
             draw_layouts,
             pipeline_cache,
             flush_count,
@@ -4308,21 +4561,40 @@ impl CommandToPipelineAndBindGroupMapper {
 
         let bind_group_changed = self.current_bind_group_state.as_ref() != Some(&bind_group_state);
         if bind_group_changed {
-            let bind_group = self
-                .bind_groups
-                .entry(bind_group_state.clone())
-                .or_insert_with(|| {
-                    bind_group_state.materialize(
-                        &self.device,
-                        images,
-                        &self.draw_layouts[usize::from(bind_group_state.clip_mask.is_some())]
-                            .bind_group,
-                        &self.empty_texture_view,
-                        &self.sampler_cache,
-                        &self.uniform_buffer,
-                    )
-                });
-            self.current_bind_group = Some(bind_group.clone());
+            let make = || DrawBinding {
+                group: bind_group_state.materialize(
+                    &self.device,
+                    images,
+                    &self.draw_layouts[usize::from(bind_group_state.clip_mask.is_some())]
+                        .bind_group,
+                    &self.empty_texture_view,
+                    &self.sampler_cache,
+                    &self.uniform_buffer,
+                ),
+                resources: bind_group_state.snapshot(images),
+                last: self.flush_count,
+            };
+            use std::collections::hash_map::Entry;
+            let binding = match self.bind_groups.entry(bind_group_state.clone()) {
+                Entry::Vacant(slot) => {
+                    self.created += 1;
+                    slot.insert(make())
+                }
+                Entry::Occupied(slot) => {
+                    let entry = slot.into_mut();
+                    if entry.last != self.flush_count {
+                        if entry.matches(&bind_group_state, images) {
+                            self.reused += 1;
+                            entry.last = self.flush_count;
+                        } else {
+                            self.created += 1;
+                            *entry = make();
+                        }
+                    }
+                    entry
+                }
+            };
+            self.current_bind_group = Some(binding.group.clone());
             self.current_bind_group_state = Some(bind_group_state);
         }
 
@@ -4356,6 +4628,20 @@ impl CommandToPipelineAndBindGroupMapper {
         } else if matches!(params.shader_type, ShaderType::FillImage) && params.paint_mat[11] > 0.0
         {
             DrawProgram::MaskLayer
+        } else if matches!(
+            params.shader_type,
+            ShaderType::FillImage | ShaderType::TextureCopyUnclipped
+        ) && params.extent[0] * params.extent[1] >= 512. * 512.
+            && params.tex_type == 0.
+            && params.inner_col == [1.; 4]
+            && params.glyph_texture_type == 0
+            && params.image_transfer.is_none()
+            && params.clip.is_none()
+            && params.clip_mask.is_none()
+            && !render_pass_builder.rendering_to_texture
+            && fast_display_image()
+        {
+            DrawProgram::DisplayImage
         } else {
             DrawProgram::Paint
         };
@@ -4378,7 +4664,7 @@ impl CommandToPipelineAndBindGroupMapper {
                             pipeline_state.materialize(&self.device, layout, &self.shader_module);
                         if let Some(start) = trace {
                             eprintln!(
-                                "painter pipeline flush={} us={} {:?} target={:?} offscreen={} topo={:?} stencil={} cull={:?} clip={} mask={}",
+                                "painter pipeline flush={} us={} {:?} target={:?} offscreen={} topo={:?} stencil={} cull={:?} clip={} mask={} state={:?}",
                                 self.flush_count,
                                 start.elapsed().as_micros(),
                                 pipeline_state.program,
@@ -4388,7 +4674,8 @@ impl CommandToPipelineAndBindGroupMapper {
                                 pipeline_state.stencil_state.is_some(),
                                 pipeline_state.cull_mode,
                                 pipeline_state.clip_shape,
-                                pipeline_state.clip_mask
+                                pipeline_state.clip_mask,
+                                pipeline_state.stencil_state
                             );
                         }
                         CachedPipeline {

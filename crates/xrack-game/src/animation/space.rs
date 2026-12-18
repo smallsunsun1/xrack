@@ -19,31 +19,31 @@ impl BlendPoint {
 
 #[derive(Component, Reflect, Clone, Debug, PartialEq, Eq)]
 pub struct BlendSpace {
-    #[inspect(label = "中心")]
+    #[inspect(label = "Center")]
     pub center: String,
-    #[inspect(label = "左移")]
+    #[inspect(label = "Left")]
     pub left: String,
-    #[inspect(label = "右移")]
+    #[inspect(label = "Right")]
     pub right: String,
-    #[inspect(label = "前进")]
+    #[inspect(label = "Forward")]
     pub forward: String,
-    #[inspect(label = "后退")]
+    #[inspect(label = "Back")]
     pub back: String,
-    #[inspect(label = "按世界速度驱动")]
+    #[inspect(label = "Drive by world speed")]
     pub automatic: bool,
-    #[inspect(label = "满速 cm/s", min = 1, max = 100000)]
+    #[inspect(label = "Full speed cm/s", min = 1, max = 100000)]
     pub speed: i32,
-    #[inspect(label="横向 %",min=-100,max=100)]
+    #[inspect(label="Horizontal %",min=-100,max=100)]
     pub horizontal: i32,
-    #[inspect(label="纵向 %",min=-100,max=100)]
+    #[inspect(label="Vertical %",min=-100,max=100)]
     pub vertical: i32,
-    #[inspect(label = "自定义采样")]
+    #[inspect(label = "Custom sample")]
     pub points: Vec<BlendPoint>,
     /// A prefix-ordered full binary tree. Empty selects the existing blend space.
-    #[inspect(label = "混合树")]
+    #[inspect(label = "Blend tree")]
     pub tree: Vec<BlendNode>,
     /// Optional imported skeleton selector. The unmasked pose is the center clip.
-    #[inspect(label = "遮罩根骨骼")]
+    #[inspect(label = "Mask root bone")]
     pub mask_root: String,
 }
 impl Default for BlendSpace {
@@ -222,7 +222,7 @@ impl BlendSpace {
     pub const MAX_TREE_NODES: usize = 15;
     pub fn branch_range(&self, slot: usize) -> Result<std::ops::Range<usize>, &'static str> {
         let nodes = self.contributions([0., 0.])?;
-        let depth = nodes.get(slot).ok_or("节点不存在")?.depth;
+        let depth = nodes.get(slot).ok_or("Node not found")?.depth;
         let end = nodes
             .iter()
             .enumerate()
@@ -236,7 +236,7 @@ impl BlendSpace {
         let a = self.branch_range(first.min(second))?;
         let b = self.branch_range(first.max(second))?;
         if a.end > b.start {
-            return Err("不能交换自身或包含祖先的子树");
+            return Err("Cannot swap a subtree with itself or an ancestor");
         }
         let mut nodes = self.tree.clone();
         let x = nodes[a.clone()].to_vec();
@@ -251,7 +251,7 @@ impl BlendSpace {
             || self.tree.len() > Self::MAX_TREE_NODES
             || !input.iter().all(|x| x.is_finite())
         {
-            return Err("混合树需要 1 至 15 个节点和有限的输入值");
+            return Err("Blend trees require 1 to 15 nodes and finite inputs");
         }
         let mut todo = vec![Contribution {
             depth: 0,
@@ -259,11 +259,11 @@ impl BlendSpace {
         }];
         let mut out = Vec::with_capacity(self.tree.len());
         for node in &self.tree {
-            let p = todo.pop().ok_or("混合树存在未连接的节点")?;
+            let p = todo.pop().ok_or("Disconnected blend tree node")?;
             out.push(p);
             if node.axis == BlendAxis::Clip {
                 if node.clip.trim().is_empty() {
-                    return Err("混合树缺少动画片段");
+                    return Err("Missing blend tree clip");
                 }
             } else {
                 if node.low >= node.high
@@ -271,7 +271,7 @@ impl BlendSpace {
                     || node.high > 100
                     || !(0..=100).contains(&node.weight)
                 {
-                    return Err("混合范围无效");
+                    return Err("Invalid blend range");
                 }
                 let b = node.ratio(input);
                 for k in [b, 1. - b] {
@@ -283,7 +283,7 @@ impl BlendSpace {
             }
         }
         if !todo.is_empty() {
-            return Err("混合节点需要两个子节点");
+            return Err("Blend nodes require two children");
         }
         Ok(out)
     }
@@ -364,7 +364,7 @@ impl StateBlends {
                     Some(crate::graph::NodeKind::State { .. })
                 )
             {
-                return Err("动画混合引用了不存在或重复的状态");
+                return Err("Animation blend references a missing or duplicate state");
             }
             if !b.space.tree.is_empty() {
                 b.space.contributions([0., 0.])?;

@@ -3,15 +3,15 @@ use std::{fmt::Write, io};
 use xrack_game::animation::Animator;
 use xrack_runtime::scene3d::{MeshAsset3D, MeshInterpolation};
 const COMMANDS: [(i64, &str); 9] = [
-    (2, "预制体    隔离与变体"),
-    (3, "资源    依赖与重新关联"),
-    (4, "材质    预览与诊断"),
-    (5, "动画    片段与关键帧"),
-    (6, "物理    碰撞体与关节"),
-    (7, "动画    移动混合空间"),
-    (8, "动画    骨骼重定向"),
-    (9, "粒子    发射层与拖尾"),
-    (10, "材质    实例参数与父材质对比"),
+    (2, "Prefab    Isolation and variants"),
+    (3, "Resources    Dependencies and relinking"),
+    (4, "Material    Preview and diagnostics"),
+    (5, "Animation    Clips and keyframes"),
+    (6, "Physics    Colliders and joints"),
+    (7, "Animation    Move blend space"),
+    (8, "Animation    Retarget"),
+    (9, "Particles    Emitters and trails"),
+    (10, "Material    Instance and parent parameters"),
 ];
 
 pub(super) fn geometry(
@@ -62,7 +62,8 @@ fn animation(
         );
     }
     let Some(name) = clips.get(slot) else {
-        data.info = "当前对象没有动画片段。请先在场景中选择导入的动画模型。".into();
+        data.info =
+            "Object has no animation clips. Select an imported animated model in the scene.".into();
         return;
     };
     data.clip = name.clone();
@@ -101,21 +102,21 @@ fn animation(
     for (i, n) in rig.nodes().iter().take(512).enumerate() {
         let info = data.model.node_at(i64::from(n.source_node));
         let kind = if joint_nodes.contains(&i) {
-            "关节"
+            "Joint"
         } else if n.mesh.is_some() {
-            "网格"
+            "Meshes"
         } else {
-            "节点"
+            "Node"
         };
-        let parent = n.parent.map_or("根".into(), |v| format!("#{v}"));
+        let parent = n.parent.map_or("Root".into(), |v| format!("#{v}"));
         let _ = writeln!(data.rig, "#{i}   {kind}   {}    ←   {parent}", info.name);
     }
     if rig.nodes().len() > 512 {
-        data.rig.push_str("仅显示前 512 个节点");
+        data.rig.push_str("Showing first 512 nodes");
     }
 
     data.stats = format!(
-        "{} 个节点    ·    {} 个关节    ·    {} 条变换轨道    ·    {} 条形态轨道",
+        "{} nodes    ·    {} joints    ·    {} transform tracks    ·    {} morph tracks",
         rig.nodes().len(),
         joints,
         clip.tracks.len(),
@@ -127,11 +128,11 @@ fn animation(
             .get(t.node)
             .map(|n| data.model.node_at(i64::from(n.source_node)).name)
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("节点 {}", t.node));
+            .unwrap_or_else(|| format!("Node {}", t.node));
         row(
             lines,
             i as i64,
-            format!("{}  /  {:?}  ·  {} 键", label, t.property, t.times.len()),
+            format!("{}  /  {:?}  ·  {} Key", label, t.property, t.times.len()),
             i == track,
         );
     }
@@ -176,7 +177,7 @@ fn animation(
         })
         .collect::<Vec<_>>();
     data.info = format!(
-        "轨道 {}    ·    {:?}    ·    {} 个关键帧    ·    {} 分量",
+        "Track {}    ·    {:?}    ·    {} keyframes    ·    {} Channel",
         track + 1,
         t.interpolation,
         keys.len(),
@@ -226,20 +227,20 @@ impl Editor {
                 return;
             }
         }) else {
-            data.info = "此对象没有材质图。可进入节点编辑器创建材质。".into();
+            data.info = "No material graph. Create materials in the graph editor.".into();
             return;
         };
         let program = match graph.surface_program() {
             Ok(v) => v,
             Err(e) => {
-                data.info = format!("材质编译失败 · {e}");
+                data.info = format!("Material compilation failed · {e}");
                 data.warning = true;
                 return;
             }
         };
         if let Err(reason) = xrack_resources::prepare_material_shader(&program.source) {
             data.warning = true;
-            data.info = "WGSL 校验失败，请查看着色器诊断".into();
+            data.info = "WGSL Validation failed. Check shader diagnostics".into();
             data.code = format!("{reason}\n\n{}", program.source);
             return;
         }
@@ -253,7 +254,7 @@ impl Editor {
             .chain(program.normal.iter().map(|(key, _)| key))
             .collect::<Vec<_>>();
         data.stats = format!(
-            "{} / {} 活跃节点    ·    {} 个纹理输入    ·    WGSL {} 行",
+            "{} / {} Active node    ·    {} texture inputs    ·    WGSL {} rows",
             program.active_nodes,
             graph.graph.nodes.len(),
             textures.len(),
@@ -262,19 +263,19 @@ impl Editor {
         let mut report = Vec::new();
         for key in textures {
             if !self.images.contains_key(key) {
-                report.push(format!("纹理未加载   {key}"));
+                report.push(format!("Texture not loaded   {key}"));
             }
         }
         let unused = graph.graph.nodes.len().saturating_sub(program.active_nodes);
         if unused != 0 {
-            report.push(format!("{unused} 个节点未接入输出"));
+            report.push(format!("{unused} nodes disconnected from output"));
         }
         data.warning = !report.is_empty();
         if report.is_empty() {
-            report.push("图结构和 WGSL 校验通过".into());
+            report.push("Graph structure and WGSL Validated".into());
         }
         data.info = format!(
-            "粗糙度  {:.2}    金属度  {:.2}    发光  {:.2}\n{}",
+            "Roughness  {:.2}    Metallic  {:.2}    Glow  {:.2}\n{}",
             program.roughness as f64 / 255.,
             program.metal as f64 / 255.,
             program.glow as f64 / 255.,
@@ -297,7 +298,7 @@ impl Editor {
             .unwrap_or_default();
         let mut data = BenchData {
             title: if id == 0 {
-                "未选择对象".into()
+                "No object selected".into()
             } else {
                 title(map, id)
             },
@@ -328,12 +329,12 @@ impl Editor {
                     )
                 }
                 data.stats = format!(
-                    "{} 个对象    ·    {} 个预制体    ·    {} 个模型",
+                    "{} objects    ·    {} prefabs    ·    {} models",
                     map.objects.len(),
                     map.scene.prefabs().len(),
                     self.assets.len()
                 );
-                data.info = "用 .Animator 查找组件，用 @ 查找模型。点击结果可跳到所在场景。".into();
+                data.info = "Use .Animator to find components and @ to find models. Select a result to open its scene.".into();
             }
             2 => {
                 if let Some(instance) = map.scene.parent(id) {
@@ -342,14 +343,14 @@ impl Editor {
                     let parent = def.base().map(|k| map.scene.prefabs()[k].name.as_str());
                     data.variant = parent.is_some();
                     data.stats = format!(
-                        "{}    ·    {} 个直接成员    ·    {} 处覆盖",
+                        "{}    ·    {} direct members    ·    {} overrides",
                         def.name,
                         def.len(),
                         map.prefab_overrides(id)?.len()
                     );
                     data.info = format!(
-                        "基础模板   {}\n嵌套 {} 项    ·    共 {} 个实例",
-                        parent.unwrap_or("无"),
+                        "Base template   {}\nNested {} items    ·    total {} instances",
+                        parent.unwrap_or("None"),
                         def.nested_count(),
                         map.scene
                             .instances()
@@ -371,7 +372,7 @@ impl Editor {
                         )
                     }
                 } else {
-                    data.info = "选中一个子树并点击视口下方的「创建预制体」。".into();
+                    data.info = "Select a subtree and click New prefab.".into();
                 }
             }
             3 => {
@@ -384,9 +385,16 @@ impl Editor {
                     );
                 }
                 if let Some(key) = &state.model {
-                    let asset = self.assets.get(key).ok_or_else(|| invalid("未找到模型"))?;
+                    let asset = self
+                        .assets
+                        .get(key)
+                        .ok_or_else(|| invalid("Model not found"))?;
                     geometry(map, id, key, Some(asset), &mut data);
                     data.title = key.clone();
+                    if let Some(b) = map.scene.gpu_models.get(key) {
+                        data.gpu_kib = i64::from(b.kib);
+                        data.voxel = b.voxel;
+                    }
                     if let Some(study) = state.study.as_ref().filter(|s| s.matches(asset)) {
                         data.study_open = true;
                         data.study_pending = study.pending;
@@ -394,10 +402,10 @@ impl Editor {
                             .rows
                             .iter()
                             .enumerate()
-                            .map(|(i, label)| Entry {
+                            .map(|(i, (ok, label))| Entry {
                                 slot: i as i64,
                                 key: i as i64,
-                                chosen: !label.contains("未通过"),
+                                chosen: *ok,
                                 label: label.clone(),
                             })
                             .collect::<Vec<_>>()
@@ -406,7 +414,7 @@ impl Editor {
                     let source = self
                         .sources
                         .source(key)
-                        .ok_or_else(|| invalid("未找到源文件"))?;
+                        .ok_or_else(|| invalid("Source file not found"))?;
                     let mut bad = 0;
                     for (i, input) in source.inputs.iter().enumerate() {
                         let missing = !input.is_file();
@@ -415,8 +423,8 @@ impl Editor {
                             &mut lines,
                             i as i64,
                             format!(
-                                "{}{}   ·   {} 个模型",
-                                if missing { "失效  " } else { "" },
+                                "{}{}   ·   {} models",
+                                if missing { "Expired  " } else { "" },
                                 input.file_name().unwrap_or_default().to_string_lossy(),
                                 self.sources.affected(input).count()
                             ),
@@ -428,7 +436,7 @@ impl Editor {
                         .palette
                         .iter()
                         .position(|k| k == key)
-                        .ok_or_else(|| invalid("资源不在目录"))?;
+                        .ok_or_else(|| invalid("Asset outside directory"))?;
                     for (index, scene) in self.levels.catalog.names().iter().enumerate() {
                         if let Some(level) = self.level_map(index) {
                             let count = self.users_of(level, model).len();
@@ -442,7 +450,7 @@ impl Editor {
                                 row(
                                     &mut lines,
                                     index as i64,
-                                    format!("{scene}   ·   {count} 个对象 / {layers} 层"),
+                                    format!("{scene}   ·   {count} objects / {layers} Layer"),
                                     index == self.levels.index,
                                 );
                             }
@@ -463,7 +471,7 @@ impl Editor {
                     }
                     data.warning = bad != 0;
                     data.stats = format!(
-                        "{} 个输入    ·    {} 个场景    ·    {} 个失效文件",
+                        "{} inputs    ·    {} scenes    ·    {} invalid files",
                         data.inputs,
                         lines.len() as i64 - data.inputs,
                         bad
@@ -474,7 +482,7 @@ impl Editor {
                         data.review_import = true;
                     }
                 } else {
-                    data.info = "项目内没有模型，请先通过内容浏览器导入。".into();
+                    data.info = "No project models, Import from the content browser first.".into();
                 }
             }
             4 => {
@@ -503,11 +511,12 @@ impl Editor {
                 let profile = play::read::<xrack_game::motion::ControlRig>(map, id, "ControlRig")
                     .unwrap_or_default();
                 data.live_rig = profile.live;
+                data.balance_cm = profile.balance_cm.into();
                 data.limit = 180;
                 let mut report = String::new();
                 let label = |node: u32| data.model.node_at(i64::from(node)).name;
                 if let Some(node) = control.source {
-                    let _ = writeln!(report, "驱动源   {}", label(node));
+                    let _ = writeln!(report, "Driver   {}", label(node));
                 }
                 for d in &profile.drivers {
                     let _ = writeln!(
@@ -521,14 +530,14 @@ impl Editor {
                 for f in &profile.contacts {
                     let _ = writeln!(
                         report,
-                        "{}   ·   {}   ·   {} 段",
+                        "{}   ·   {}   ·   {} segments",
                         label(f.node),
-                        if f.ground { "贴地" } else { "固定" },
+                        if f.ground { "Ground" } else { "Pin" },
                         f.links
                     );
                 }
                 for l in &profile.limits {
-                    let _ = writeln!(report, "{}   ·   限制 {}°", label(l.node), l.degrees);
+                    let _ = writeln!(report, "{}   ·   Limit {}°", label(l.node), l.degrees);
                 }
                 data.rig.insert_str(0, &report);
                 if let Some(i) = control.node
@@ -540,6 +549,7 @@ impl Editor {
                 let library =
                     play::read::<xrack_game::motion::MotionMatching>(map, id, "MotionMatching")
                         .unwrap_or_default();
+                data.foot_count = library.feet.len() as i64;
                 data.gait_count = library.clips.len() as i64;
                 data.gait_member = library.clips.iter().any(|p| p.clip == data.clip);
                 data.driving =
@@ -559,7 +569,7 @@ impl Editor {
                 ui.set_work_seconds(ui.get_work_seconds().clamp(0., data.duration));
                 if let Some(anim) = play::read::<Animator>(map, id, "Animator") {
                     data.binding = format!(
-                        "待机  {}    移动  {}    施放  {}    受击  {}    倒地  {}",
+                        "Idle  {}    Move  {}    Cast  {}    Hit  {}    Downed  {}",
                         anim.idle, anim.travel, anim.cast, anim.hurt, anim.fallen
                     );
                 }
@@ -580,7 +590,7 @@ impl Editor {
                 data.gravity = state.gravity;
                 data.spherical = state.joint.spherical;
                 let target = state.joint.target.id();
-                row(&mut rows, 0, "无关节".into(), target.is_none());
+                row(&mut rows, 0, "No joint".into(), target.is_none());
                 for p in map
                     .objects
                     .iter()
@@ -594,17 +604,17 @@ impl Editor {
                     );
                 }
                 data.stats = format!(
-                    "{}    ·    半径 {} cm    ·    回弹 {}%",
-                    if data.sphere { "球形" } else { "立方体" },
+                    "{}    ·    Radius {} cm    ·    Bounce {}%",
+                    if data.sphere { "Sphere" } else { "Cube" },
                     data.radius,
                     data.bounce
                 );
                 data.info = target.map_or_else(
-                    || "独立刚体    /    选择左侧碰撞体可连接关节".into(),
+                    || "Independent body    /    Select a collider to attach a joint".into(),
                     |key| {
                         format!(
-                            "{}关节    →    {}     ·     锚点  ({}, {}, {}) cm",
-                            if data.spherical { "球形" } else { "固定" },
+                            "{} Joint    →    {}     ·     Anchor  ({}, {}, {}) cm",
+                            if data.spherical { "Sphere" } else { "Pin" },
                             title(map, key),
                             state.joint.anchor_x,
                             state.joint.anchor_y,
@@ -613,7 +623,7 @@ impl Editor {
                     },
                 );
             }
-            _ => return Err(invalid("无效的工作台页面")),
+            _ => return Err(invalid("Invalid workbench page")),
         }
         let query = ui.get_work_query().trim().to_lowercase();
         rows.retain(|r| r.label.to_lowercase().contains(&query));

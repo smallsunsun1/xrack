@@ -36,7 +36,8 @@ impl Editor {
     }
     pub(super) fn draw_content(&self, ui: &mut Studio, map: &WorldMap) {
         let shelf = if ui.get_tabbed() {
-            ui.get_float_active() == 1
+            (ui.get_tiled_float() && ui.get_tile_content().shown)
+                || ui.get_float_active() == 1
                 || ui.get_left_active() == 1
                 || ui.get_right_active() == 1
                 || ui.get_lower_left() == 1
@@ -55,7 +56,7 @@ impl Editor {
                 Ok(counts) => Some(counts),
                 Err(e) => {
                     ui.set_batch_unused(false);
-                    ui.set_notice(format!("项目引用统计不可用 · {e}"));
+                    ui.set_notice(format!("Reference count unavailable · {e}"));
                     None
                 }
             }
@@ -107,15 +108,15 @@ impl Editor {
                 && kind == 1
             {
                 counts.get(name).map_or_else(
-                    || "未引用".into(),
-                    |(refs, levels)| format!("{refs} 引用 · {levels} 场景"),
+                    || "Unused".into(),
+                    |(refs, levels)| format!("{refs} References · {levels} Scene"),
                 )
             } else {
                 match kind {
-                    1 if !mesh.animation_clip_selectors().snapshot().is_empty() => "动画网格",
-                    1 => "静态网格",
-                    2 => "场景对象",
-                    _ => "预制体",
+                    1 if !mesh.animation_clip_selectors().snapshot().is_empty() => "Animated mesh",
+                    1 => "Static mesh",
+                    2 => "Scene objects",
+                    _ => "Prefab",
                 }
                 .to_owned()
             };
@@ -142,7 +143,7 @@ impl Editor {
         ui.set_starred(selected.is_some_and(|item| item.favorite));
         ui.set_content_key(selected.map_or(-1, |item| item.key));
         ui.set_content_title(
-            selected.map_or_else(|| "没有匹配内容".into(), |item| item.name.clone()),
+            selected.map_or_else(|| "No matches".into(), |item| item.name.clone()),
         );
         let mesh = selected
             .filter(|item| item.kind == 1)
@@ -178,13 +179,13 @@ impl Editor {
         key: i64,
     ) -> io::Result<&'static str> {
         if self.session.is_some() || self.peer.is_some() || !ui.get_drawer() {
-            return Err(invalid("请在本地内容浏览器操作"));
+            return Err(invalid("Use the local content browser"));
         }
         let cards = ui.get_content_items();
         match verb {
             "batch-clear" => {
                 self.marked_assets.clear();
-                return Ok("已清空模型选择");
+                return Ok("Model selection cleared");
             }
             "batch-all" | "batch-mark" => {
                 let names = cards
@@ -193,10 +194,10 @@ impl Editor {
                     .map(|item| item.name.clone())
                     .collect::<Vec<_>>();
                 if names.is_empty() {
-                    return Err(invalid("当前筛选中没有模型"));
+                    return Err(invalid("No models match filter"));
                 }
                 if verb == "batch-mark" && self.marked_assets.remove(&names[0]) {
-                    return Ok("已取消选择");
+                    return Ok("Selection cleared");
                 }
                 if self
                     .marked_assets
@@ -206,22 +207,22 @@ impl Editor {
                     .len()
                     > 64
                 {
-                    return Err(invalid("单批最多 64 个模型，请缩小筛选范围"));
+                    return Err(invalid("Batch limit 64 models, Narrow the filter"));
                 }
                 self.marked_assets.extend(names);
-                return Ok("已添加模型 · 切换筛选保留多选");
+                return Ok("Model added · Selection persists across filters");
             }
             _ => {}
         }
         if self.marked_assets.is_empty() {
-            return Err(invalid("先勾选模型"));
+            return Err(invalid("Check models first"));
         }
         if self
             .marked_assets
             .iter()
             .any(|key| !self.assets.contains_key(key))
         {
-            return Err(invalid("选择中的模型已移除，请清空后重新选择"));
+            return Err(invalid("Selected model removed, Clear and select again"));
         }
         match verb {
             "batch-star" | "batch-unstar" => {
@@ -235,7 +236,7 @@ impl Editor {
                     }
                 }
                 self.persist(next)?;
-                Ok("已更新所有勾选模型的本地收藏")
+                Ok("Favorites updated for checked models")
             }
             "batch-review" => self.batch_reimport(ui),
             "batch-place" => {
@@ -243,7 +244,7 @@ impl Editor {
                 let cols = (count as f64).sqrt().ceil() as usize;
                 let rows = count.div_ceil(cols);
                 let map = self.doc.current();
-                let size = map.extent().ok_or_else(|| invalid("地图尺寸无效"))?;
+                let size = map.extent().ok_or_else(|| invalid("Invalid dimensions"))?;
                 let center = self.ground_at([360., 240.])?;
                 let mut ids = Vec::new();
                 self.doc.edit(|map| {
@@ -256,7 +257,7 @@ impl Editor {
                             let last = size[axis]
                                 .checked_sub(1)
                                 .and_then(|n| n.checked_sub(width))
-                                .ok_or_else(|| invalid("地图过小，无法排下所选模型"))?;
+                                .ok_or_else(|| invalid("Map too small. Selection will not fit"))?;
                             let start = center[axis].saturating_sub(width / 2).min(last);
                             at[axis] = start + [i % cols, i / cols][axis] as u32 * step;
                         }
@@ -270,9 +271,9 @@ impl Editor {
                 self.brush = None;
                 self.panels.mode = 0;
                 ui.set_drawer(false);
-                Ok("已在视口中心排列模型 · 撤销可移除整批")
+                Ok("Models arranged at viewport center · Undo the entire batch")
             }
-            _ => Err(invalid("未知批量操作")),
+            _ => Err(invalid("Unknown batch action")),
         }
     }
     pub(super) fn users_of(&self, map: &WorldMap, key: usize) -> Vec<u32> {
@@ -315,9 +316,9 @@ impl Editor {
     // Prefab IDs are local to their owning document.
     pub(super) fn show_references(&self, ui: &mut Studio) -> io::Result<&'static str> {
         if self.session.is_some() || self.peer.is_some() || !ui.get_drawer() {
-            return Err(invalid("请在本地内容浏览器中选择资源"));
+            return Err(invalid("Select an asset in the local content browser"));
         }
-        let key = usize::try_from(ui.get_content_key()).map_err(|_| invalid("请选择资源"))?;
+        let key = usize::try_from(ui.get_content_key()).map_err(|_| invalid("Select an asset"))?;
         let mut rows = Vec::new();
         let mut layers = 0;
         for (i, scene) in self.levels.catalog.names().iter().enumerate() {
@@ -368,19 +369,21 @@ impl Editor {
         ui.set_usage_rows(rows);
         ui.set_input_files(inputs);
         ui.set_viewing_references(true);
-        Ok("点击引用对象，在所属场景中聚焦")
+        Ok("Click a referencing object, Focus in source scene")
     }
 
     pub(super) fn jump_reference(&mut self, ui: &Studio, row: usize) -> io::Result<&'static str> {
         if self.session.is_some() || self.peer.is_some() || !ui.get_viewing_references() {
-            return Err(invalid("未打开引用查看器"));
+            return Err(invalid("Reference viewer closed"));
         }
         let rows = ui.get_usage_rows();
-        let item = rows.get(row).ok_or_else(|| invalid("无效的引用"))?;
+        let item = rows.get(row).ok_or_else(|| invalid("Invalid reference"))?;
         let level = item.level as usize;
         let id = item.object as u32;
         let key = ui.get_content_key() as usize;
-        let map = self.level_map(level).ok_or_else(|| invalid("场景不存在"))?;
+        let map = self
+            .level_map(level)
+            .ok_or_else(|| invalid("Scene not found"))?;
         let name = self.palette.get(key).or_else(|| {
             let i = key.checked_sub(self.palette.len())?;
             (level == self.levels.index)
@@ -391,13 +394,13 @@ impl Editor {
             || name != Some(&ui.get_content_title())
             || !self.users_of(map, key).contains(&id)
         {
-            return Err(invalid("引用已更改，请重新打开引用查看器"));
+            return Err(invalid("Reference changed. Reopen the reference viewer"));
         }
         let p = map
             .objects
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| invalid("对象不存在"))?;
+            .ok_or_else(|| invalid("Object not found"))?;
         let at = super::play::position(map, p);
         self.switch_level(level)?;
         self.selected = Some(id);
@@ -417,13 +420,13 @@ impl Editor {
         self.preview = true;
         self.camera.focus(at);
         self.deck.center(at);
-        Ok("已聚焦引用对象")
+        Ok("Reference focused")
     }
 
     pub(super) fn locate_users(&mut self, key: usize) -> io::Result<()> {
         let ids = self.users_of(self.doc.current(), key);
         let Some(&id) = ids.first() else {
-            return Err(invalid("此场景没有使用该资源"));
+            return Err(invalid("Scene does not use asset"));
         };
         self.multiple = ids.len() > 1;
         self.selected = Some(id);
@@ -451,7 +454,7 @@ impl Editor {
             let px = [x * scale + w / 2., z * scale + h / 2.];
             let [x, z] = px.map(f64::round);
             if !(0.0..w).contains(&x) || !(0.0..h).contains(&z) {
-                return Err(invalid("落点在地图之外"));
+                return Err(invalid("Outside map"));
             }
             [x as u32, z as u32]
         };
@@ -462,7 +465,7 @@ impl Editor {
             }
         }
         if !self.region().contains(at) {
-            return Err(invalid("请先载入目标分区"));
+            return Err(invalid("Load the target cell"));
         }
         Ok(at)
     }
@@ -479,18 +482,18 @@ impl Editor {
             || !ui.get_viewing_references()
             || !ui.get_drawer()
         {
-            return Err(invalid("请先打开引用查看器"));
+            return Err(invalid("Open the reference viewer"));
         }
         let title = ui.get_content_title();
         let source = self
             .sources
             .source(&title)
-            .ok_or_else(|| invalid("找不到源文件"))?;
+            .ok_or_else(|| invalid("Source file not found"))?;
         let path = source
             .inputs
             .iter()
             .nth(slot)
-            .ok_or_else(|| invalid("依赖文件已改变"))?;
+            .ok_or_else(|| invalid("Dependency file changed"))?;
         let mut entries = vec![];
         for model in self.sources.affected(path) {
             let Some(key) = self.palette.iter().position(|n| n == model) else {
@@ -510,11 +513,11 @@ impl Editor {
         }
         ui.set_dependency_slot(slot as i64);
         ui.set_dependents(entries);
-        Ok("右侧显示使用该文件的模型和对象数量，点击模型可查看其场景引用")
+        Ok("Select a model on the right to see where the scene uses it.")
     }
     pub(super) fn open_dependent(&self, ui: &mut Studio, slot: usize) -> io::Result<&'static str> {
         let list = ui.get_dependents();
-        let target = list.get(slot).ok_or_else(|| invalid("未找到模型"))?;
+        let target = list.get(slot).ok_or_else(|| invalid("Model not found"))?;
         if self.session.is_some()
             || self.peer.is_some()
             || !ui.get_viewing_references()
@@ -522,19 +525,19 @@ impl Editor {
             || self.palette.get(target.key as usize) != Some(&target.name)
             || !self.assets.contains_key(&target.name)
         {
-            return Err(invalid("资源选择已变化"));
+            return Err(invalid("Asset selection changed"));
         }
         let source = self
             .sources
             .source(&ui.get_content_title())
-            .ok_or_else(|| invalid("源模型已移除"))?;
+            .ok_or_else(|| invalid("Source model removed"))?;
         let path = source
             .inputs
             .iter()
             .nth(ui.get_dependency_slot() as usize)
-            .ok_or_else(|| invalid("依赖已变化"))?;
+            .ok_or_else(|| invalid("Dependencies changed"))?;
         if !self.sources.affected(path).any(|m| m == target.name) {
-            return Err(invalid("依赖已变化"));
+            return Err(invalid("Dependencies changed"));
         }
         ui.set_content_search(String::new());
         ui.set_content_filter(1);

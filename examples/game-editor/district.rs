@@ -17,7 +17,7 @@ fn read(map: &WorldMap, id: u32) -> io::Result<Junction> {
 
 pub(super) fn link(map: &mut WorldMap, a: u32, b: u32) -> io::Result<()> {
     if a == b || [a, b].iter().any(|&k| map.scene.parent_id(k).is_some()) {
-        return Err(invalid("请选择两个不同的根对象作为路口"));
+        return Err(invalid("Select two different root objects as junctions"));
     }
     for id in [a, b] {
         let mut j = read(map, id)?;
@@ -26,7 +26,7 @@ pub(super) fn link(map: &mut WorldMap, a: u32, b: u32) -> io::Result<()> {
                 .iter()
                 .any(|l| l.to.id() == Some(b) && l.mode == Mode::Road)
             {
-                return Err(invalid("这条车道已存在"));
+                return Err(invalid("Lane already exists"));
             }
             j.lanes.push(Lane {
                 to: EntityRef::new(b),

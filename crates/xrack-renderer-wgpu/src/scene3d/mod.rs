@@ -281,6 +281,10 @@ pub struct SceneDrawStats {
     pub viewport_transparent_bundle_hits: u64,
     /// Floating-point views converted to premultiplied sRGB for 2D.
     pub viewport_display_resolves: u64,
+    /// Opaque one-to-one viewports that resolved into the final queue attachment.
+    pub direct_underlays: u64,
+    /// Active lights in the last recorded forward view (including directional).
+    pub last_forward_lights: u32,
     /// Viewports composited from a completed offscreen color texture.
     pub viewport_cache_hits: u64,
     /// Color textures allocated for retained viewports.
@@ -295,6 +299,7 @@ pub struct SceneDrawStats {
     pub raster_pixels: u64,
     /// Prepared light buffers uploaded for changed lights or shadow assignments.
     pub light_buffer_uploads: u64,
+    pub cluster_build_dispatches: u64,
     /// Instances rejected by the camera frustum, excluding shadow queries.
     pub culled_instances: u64,
     /// Instances excluded by the viewport or named camera's content mask.
@@ -531,6 +536,7 @@ pub struct SceneDrawStats {
     pub color_adjustment_resolves: u64,
     /// Full-screen resolves shared by tone mapping, grading and final display effects.
     pub display_resolves: u64,
+    pub fused_display_resolves: u64,
     /// Format and attachment variants compiled for the display resolve.
     pub display_pipeline_builds: u64,
     /// Display resolves that reused the scene and upstream postprocessing inputs.
@@ -1466,7 +1472,12 @@ impl<const LIMIT: usize> UniformUploads<LIMIT> {
         let Some(size) = size.filter(|_| self.next < LIMIT && SceneUploads::supported(device))
         else {
             return (
-                buffer(device, label, bytes, wgpu::BufferUsages::UNIFORM),
+                buffer(
+                    device,
+                    label,
+                    bytes,
+                    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                ),
                 true,
             );
         };
@@ -5841,6 +5852,7 @@ impl SceneRenderer {
             && fog.color_density[3] == 0.0
             && specular_aa == 0.0
             && shadow.atlas.slots.iter().all(|&slot| slot == 0);
+        self.stats.last_forward_lights = lights.lights().len() as u32;
         let output = ColorOutput {
             direct_lighting,
             compact_view,
@@ -5864,6 +5876,7 @@ impl SceneRenderer {
             scene.lights.get(ctx.device, lights, shadow.atlas.slots)
         };
         self.stats.light_buffer_uploads = scene.lights.uploads;
+        self.stats.cluster_build_dispatches = scene.lights.dispatches;
         self.stats.particle_shadow_draws = shadow.particle_draws;
         self.stats.shadow_fit_bounds = shadow.fit_bounds;
         self.stats.shadow_atlas_bytes = shadow.atlas.bytes;
@@ -7478,6 +7491,7 @@ impl SceneRenderer {
             .stats
             .color_adjustment_resolves
             .saturating_add(u64::from(settings.has_adjustments()));
+        self.stats.fused_display_resolves += work.fused_display;
         self.stats.display_resolves = self
             .stats
             .display_resolves

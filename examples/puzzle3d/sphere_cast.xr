@@ -10,7 +10,7 @@ struct SweepActor {
 }
 
 export component SphereCastDemo inherits Window {
-    title <- "XRack · 球体扫掠";
+    title <- "XRack · Sphere sweep";
     width <- 604px; height <- 422px;
     resizable <- false;
     background <- #172638;
@@ -104,16 +104,16 @@ export component SphereCastDemo inherits Window {
     }
     proxy-toggle := CheckBox {
         x <- 413px; y <- 12px; width <- 170px; height <- 35px;
-        text <- "独立碰撞形状"; checked <-> root.proxy;
+        text <- "Separate collider"; checked <-> root.proxy;
     }
     capsule-toggle := CheckBox {
         x <- 413px; y <- 51px; width <- 170px; height <- 35px;
-        text <- "胶囊碰撞形状"; enabled <- root.proxy; checked <-> root.capsule-proxy;
+        text <- "Capsule collider"; enabled <- root.proxy; checked <-> root.capsule-proxy;
     }
     HorizontalLayout {
         x <- 14px; y <- 365px; width <- 580px; height <- 42px; spacing <- 12px;
-        block-toggle := CheckBox { width <- 98px; text <- "墙体阻挡"; checked <-> root.blocking; }
-        Text { width <- 91px; color <- #dbe6ef; text <- root.contact.valid ? "接触 " + root.contact.object-id : "可通过"; }
+        block-toggle := CheckBox { width <- 98px; text <- "Blocked by wall"; checked <-> root.blocking; }
+        Text { width <- 91px; color <- #dbe6ef; text <- root.contact.valid ? "Contact " + root.contact.object-id : "Passable"; }
         travel-slider := Slider { width <- 165px; minimum <- 0; maximum <- 6.5; value <-> root.requested; }
         radius-slider := Slider { width <- 169px; minimum <- 0.09; maximum <- 0.8; value <-> root.radius; }
     }

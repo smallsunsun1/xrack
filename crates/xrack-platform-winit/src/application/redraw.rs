@@ -432,7 +432,13 @@ impl<C: Component> Application<C> {
         };
         let render_sample = if profile.is_some() || self.frame_profiler.is_some() {
             let mut result = Ok(());
-            let sample = xrack_runtime::update_profile::measure(|| result = draw());
+            let sample = xrack_runtime::update_profile::measure(|| {
+                if let Some(profiler) = &mut self.frame_profiler {
+                    (result, profiler.encoding) = xrack_renderer_wgpu::measure_encoding(&mut draw);
+                } else {
+                    result = draw();
+                }
+            });
             result?;
             sample
         } else {

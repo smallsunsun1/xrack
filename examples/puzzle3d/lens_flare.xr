@@ -5,7 +5,7 @@ struct LensActor {
 }
 
 export component LensFlareDemo inherits Window {
-    title <- "XRack · 镜头光晕";
+    title <- "XRack · Lens flare";
     width <- 384px; height <- 264px; resizable <- false;
     background <- #182334;
     in-out property <bool> flare-enabled: true;
@@ -64,22 +64,22 @@ export component LensFlareDemo inherits Window {
         lens-flare-starburst-map <- root.artwork ? @image-url("models/lens-starburst.png") : @image-url("");
         scene-lut <- root.grading ? @image-url("models/lut-warm.png") : @image-url("");
     }
-    flare-toggle := CheckBox { x <- 10px; y <- 184px; width <- 87px; height <- 30px; text <- "光晕"; checked <-> root.flare-enabled; }
-    bloom-toggle := CheckBox { x <- 99px; y <- 184px; width <- 81px; height <- 30px; text <- "泛光"; checked <-> root.glow; }
-    map-toggle := CheckBox { x <- 181px; y <- 184px; width <- 111px; height <- 30px; text <- "镜头纹理"; checked <-> root.artwork; }
-    cover-toggle := CheckBox { x <- 293px; y <- 184px; width <- 87px; height <- 30px; text <- "遮挡"; checked <-> root.covered; }
+    flare-toggle := CheckBox { x <- 10px; y <- 184px; width <- 87px; height <- 30px; text <- "Halo"; checked <-> root.flare-enabled; }
+    bloom-toggle := CheckBox { x <- 99px; y <- 184px; width <- 81px; height <- 30px; text <- "Bloom"; checked <-> root.glow; }
+    map-toggle := CheckBox { x <- 181px; y <- 184px; width <- 111px; height <- 30px; text <- "Lens texture"; checked <-> root.artwork; }
+    cover-toggle := CheckBox { x <- 293px; y <- 184px; width <- 87px; height <- 30px; text <- "Occlusion"; checked <-> root.covered; }
     bias-toggle := CheckBox {
-        x: 10px; y: 224px; width: 115px; height: 30px; text: "逐通道筛选";
+        x: 10px; y: 224px; width: 115px; height: 30px; text: "Channel filter";
         checked <- root.color-bias >= 0;
         toggled => { root.color-bias = root.color-bias >= 0 ? -1 : 0.95; }
     }
     blur-toggle := CheckBox {
-        x: 132px; y: 224px; width: 105px; height: 30px; text: "光晕模糊";
+        x: 132px; y: 224px; width: 105px; height: 30px; text: "Halo blur";
         checked <- root.detail-blur > 0;
         toggled => { root.detail-blur = root.detail-blur > 0 ? 0 : 20; }
     }
     heading-toggle := Button {
-        x: 244px; y: 224px; width: 130px; height: 30px; text: "切换镜头方向";
+        x: 244px; y: 224px; width: 130px; height: 30px; text: "Camera direction";
         clicked => {
             root.artwork = true;
             root.camera-heading = root.camera-heading.x == 0

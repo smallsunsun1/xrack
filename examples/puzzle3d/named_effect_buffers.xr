@@ -12,7 +12,7 @@ struct BufferPass {
 }
 
 export component NamedEffectBuffersDemo inherits Window {
-    title <- "XRack · 命名后处理纹理";
+    title <- "XRack · Named textures";
     width <- 481px; height <- 310px; resizable <- false;
     background <- #172332;
     in-out property <bool> use-accent: true;
@@ -67,11 +67,11 @@ export component NamedEffectBuffersDemo inherits Window {
     }
     accent-toggle := CheckBox {
         x <- 12px; y <- 258px; width <- 120px; height <- 34px;
-        text <- "冷色分支"; checked <-> root.use-accent;
+        text <- "Cool branch"; checked <-> root.use-accent;
     }
     input-toggle := CheckBox {
         x <- 140px; y <- 258px; width <- 154px; height <- 34px;
-        text <- "保留清晰分支"; checked <-> root.sharp-input;
+        text <- "Keep sharp pass"; checked <-> root.sharp-input;
     }
     tint-slider := Slider {
         x <- 306px; y <- 258px; width <- 148px; height <- 34px;

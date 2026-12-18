@@ -6,7 +6,7 @@ struct DisplayActor {
 }
 
 export component DisplayFinishDemo inherits Window {
-    title <- "XRack · 场景显示效果";
+    title <- "XRack · Scene effects";
     width <- 392px; height <- 190px; resizable <- false;
     background <- #253045;
 
@@ -62,17 +62,17 @@ export component DisplayFinishDemo inherits Window {
         depth-of-field <- root.focus; dof-focus-distance <- 4;
     }
     vignette-toggle := CheckBox {
-        x <- 10px; y <- 150px; width <- 99px; height <- 32px; text <- "暗角";
+        x <- 10px; y <- 150px; width <- 99px; height <- 32px; text <- "Vignette";
         checked <- root.vignette > 0;
         toggled => { root.vignette = root.vignette > 0 ? 0 : 1; }
     }
     sharpness-toggle := CheckBox {
-        x <- 111px; y <- 150px; width <- 99px; height <- 32px; text <- "锐化";
+        x <- 111px; y <- 150px; width <- 99px; height <- 32px; text <- "Sharpen";
         checked <- root.sharpness > 0;
         toggled => { root.sharpness = root.sharpness > 0 ? 0 : 0.8; }
     }
     dither-toggle := CheckBox {
-        x <- 211px; y <- 150px; width <- 164px; height <- 32px; text <- "8 位抖动";
+        x <- 211px; y <- 150px; width <- 164px; height <- 32px; text <- "8 bit dither";
         checked <-> root.dithering;
     }
 }

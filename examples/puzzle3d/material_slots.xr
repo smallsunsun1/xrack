@@ -15,7 +15,7 @@ struct PaletteActor {
 }
 
 export component MaterialSlotsDemo inherits Window {
-    title <- "XRack · 逐槽材质";
+    title <- "XRack · Slot materials";
     width <- 634px; height <- 466px;
     resizable <- false; background <- #1a2638;
 
@@ -70,21 +70,21 @@ export component MaterialSlotsDemo inherits Window {
     Label { x <- 106px; y <- 328px; width <- 150px; height <- 31px; text <- "Body finish · #2"; horizontal-alignment <- center; }
     Label { x <- 250px; y <- 328px; width <- 134px; height <- 31px; text <- "Trim · #0"; horizontal-alignment <- center; }
     Label { x <- 385px; y <- 328px; width <- 128px; height <- 31px; text <- "#default"; horizontal-alignment <- center; }
-    palette-toggle := CheckBox { x <- 13px; y <- 371px; width <- 87px; height <- 34px; text <- "暖色"; checked <-> root.warm; }
-    mask-toggle := CheckBox { x <- 112px; y <- 371px; width <- 124px; height <- 34px; text <- "裁切外壳"; checked <-> root.cutout; }
-    trim-toggle := CheckBox { x <- 249px; y <- 371px; width <- 122px; height <- 34px; text <- "覆盖饰条"; checked <-> root.accent; }
-    default-toggle := CheckBox { x <- 382px; y <- 371px; width <- 130px; height <- 34px; text <- "覆盖默认槽"; checked <-> root.implicit-style; }
+    palette-toggle := CheckBox { x <- 13px; y <- 371px; width <- 87px; height <- 34px; text <- "Warm"; checked <-> root.warm; }
+    mask-toggle := CheckBox { x <- 112px; y <- 371px; width <- 124px; height <- 34px; text <- "Clip shell"; checked <-> root.cutout; }
+    trim-toggle := CheckBox { x <- 249px; y <- 371px; width <- 122px; height <- 34px; text <- "Trim override"; checked <-> root.accent; }
+    default-toggle := CheckBox { x <- 382px; y <- 371px; width <- 130px; height <- 34px; text <- "Override default"; checked <-> root.implicit-style; }
     selector-toggle := Button {
         x <- 516px; y <- 370px; width <- 103px; height <- 35px;
-        text <- root.target == "#2" ? "按索引" : "按名称";
+        text <- root.target == "#2" ? "By index" : "By name";
         clicked => { root.target = root.target == "#2" ? "Body finish" : "#2"; }
     }
-    Label { x <- 13px; y <- 421px; width <- 107px; height <- 32px; text <- "外壳不透明度"; }
+    Label { x <- 13px; y <- 421px; width <- 107px; height <- 32px; text <- "Shell opacity"; }
     body-fade := Slider {
         x <- 125px; y <- 421px; width <- 169px; height <- 32px;
         minimum <- 0; maximum <- 1; step <- 0.05; value <-> root.body-opacity;
     }
-    Label { x <- 325px; y <- 421px; width <- 107px; height <- 32px; text <- "模型不透明度"; }
+    Label { x <- 325px; y <- 421px; width <- 107px; height <- 32px; text <- "Model opacity"; }
     model-fade := Slider {
         x <- 440px; y <- 421px; width <- 169px; height <- 32px;
         minimum <- 0; maximum <- 1; step <- 0.05; value <-> root.model-opacity;

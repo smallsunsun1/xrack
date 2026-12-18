@@ -4,43 +4,43 @@ use xrack_ecs::{Component, Reflect};
 
 #[derive(Component, Reflect, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParticleEffect {
-    #[inspect(label = "发射层")]
+    #[inspect(label = "Emitter")]
     pub layers: Vec<Emitter>,
 }
 
 #[derive(Reflect, Clone, Debug, PartialEq, Eq)]
 pub struct Emitter {
-    #[inspect(label = "启用")]
+    #[inspect(label = "Enable")]
     pub enabled: bool,
-    #[inspect(label = "每秒发射", min = 0, max = 500)]
+    #[inspect(label = "Emission rate", min = 0, max = 500)]
     pub rate: i32,
-    #[inspect(label = "爆发数量", min = 0, max = 512)]
+    #[inspect(label = "Burst count", min = 0, max = 512)]
     pub burst: i32,
-    #[inspect(label = "延时 ms", min = 0, max = 10000)]
+    #[inspect(label = "Delay ms", min = 0, max = 10000)]
     pub delay: i32,
-    #[inspect(label = "寿命 ms", min = 50, max = 8000)]
+    #[inspect(label = "Lifetime ms", min = 50, max = 8000)]
     pub lifetime: i32,
-    #[inspect(label = "起始尺寸 cm", min = 1, max = 300)]
+    #[inspect(label = "Start size cm", min = 1, max = 300)]
     pub size: i32,
-    #[inspect(label = "结束尺寸 cm", min = 0, max = 300)]
+    #[inspect(label = "End size cm", min = 0, max = 300)]
     pub end_size: i32,
-    #[inspect(label="向上速度 cm/s",min=-2000,max=2000)]
+    #[inspect(label="Upward speed cm/s",min=-2000,max=2000)]
     pub lift: i32,
-    #[inspect(label = "扩散 cm/s", min = 0, max = 1500)]
+    #[inspect(label = "Spread cm/s", min = 0, max = 1500)]
     pub spread: i32,
-    #[inspect(label="重力 cm/s²",min=-3000,max=3000)]
+    #[inspect(label="Gravity cm/s²",min=-3000,max=3000)]
     pub gravity: i32,
-    #[inspect(label = "强度 %", min = 0, max = 800)]
+    #[inspect(label = "Intensity %", min = 0, max = 800)]
     pub intensity: i32,
-    #[inspect(label = "拖尾段数", min = 0, max = 24)]
+    #[inspect(label = "Trail segments", min = 0, max = 24)]
     pub trail: i32,
-    #[inspect(label = "随机种子", min = 1, max = 65535)]
+    #[inspect(label = "Random seed", min = 1, max = 65535)]
     pub seed: i32,
-    #[inspect(label = "颜色")]
+    #[inspect(label = "Color")]
     pub rgba: [u8; 4],
-    #[inspect(label = "偏移 cm")]
+    #[inspect(label = "Offset cm")]
     pub offset: [i32; 3],
-    #[inspect(label = "发射模块")]
+    #[inspect(label = "Emitter module")]
     pub modules: Vec<EmitterModule>,
 }
 impl Default for Emitter {
@@ -69,11 +69,11 @@ impl Default for Emitter {
 impl ParticleEffect {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.layers.len() > 8 {
-            return Err("每个对象最多 8 个发射层");
+            return Err("Up to 8 emitters per object");
         }
         for layer in &self.layers {
             if layer.offset.iter().any(|v| v.unsigned_abs() > 100000) {
-                return Err("粒子偏移过大");
+                return Err("Particle offset too large");
             }
             if layer.modules.len() > 12
                 || layer
@@ -81,10 +81,12 @@ impl ParticleEffect {
                     .iter()
                     .any(|m| !(-1000..=1000).contains(&m.amount))
             {
-                return Err("粒子模块数量或参数超出范围");
+                return Err("Particle module count or value out of range");
             }
             if layer.resolved().capacity() > 4096 {
-                return Err("发射层粒子数量过多，请降低速率、爆发数量或寿命");
+                return Err(
+                    "Too many particles in this emitter, reduce the rate, burst count or lifetime",
+                );
             }
         }
         Ok(())

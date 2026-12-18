@@ -12,6 +12,10 @@ pub struct ControlRig {
     pub drivers: Vec<RotationDriver>,
     pub limits: Vec<RotationLimit>,
     pub live: bool,
+    /// Live visual correction along scene up, in centimeters. The motor
+    /// remains authoritative for collision, movement and replication.
+    #[inspect(min = 0, max = 40)]
+    pub balance_cm: u32,
 }
 #[derive(Clone, Default, Debug, Reflect)]
 pub struct ContactGoal {
@@ -88,6 +92,212 @@ pub fn clamp_rotation(rest: Q, current: Q, degrees: f64) -> Q {
     } else {
         rest.slerp(current, degrees / angle)
     }
+}
+
+/// Match a complete bipartite set by unambiguous labels. Exact pairs win,
+/// then namespace, exporter prefix and side aliases may fill unused slots.
+pub fn match_joint_names(source: &[(u32, String)], target: &[(u32, String)]) -> Vec<(u32, u32)> {
+    fn canonical(name: &str, aliases: bool) -> String {
+        let raw = name.trim().to_lowercase();
+        if !aliases {
+            return raw;
+        }
+        let leaf = raw.rsplit([':', '|']).next().unwrap_or_default();
+        let mut text = leaf.replace(['_', '.', '-', ' '], "");
+        for prefix in ["mixamorig", "bip001", "bip01", "jbip", "def"] {
+            if let Some(s) = text.strip_prefix(prefix) {
+                text = s.to_owned();
+                break;
+            }
+        }
+        let joints = [
+            ("upperarm", "upperarm"),
+            ("arm", "upperarm"),
+            ("forearm", "lowerarm"),
+            ("lowerarm", "lowerarm"),
+            ("hand", "hand"),
+            ("upleg", "thigh"),
+            ("thigh", "thigh"),
+            ("upperleg", "thigh"),
+            ("leg", "calf"),
+            ("lowerleg", "calf"),
+            ("calf", "calf"),
+            ("foot", "foot"),
+            ("toe", "toe"),
+            ("toebase", "toe"),
+            ("shoulder", "clavicle"),
+            ("clavicle", "clavicle"),
+        ];
+        for (side, marker) in [("left", "l"), ("right", "r")] {
+            for prefix in [side, marker] {
+                if let Some(stem) = text
+                    .strip_prefix(prefix)
+                    .or_else(|| text.strip_suffix(prefix))
+                    && let Some((_, part)) = joints.iter().find(|(name, _)| *name == stem)
+                {
+                    return format!("{side}:{part}");
+                }
+            }
+        }
+        if text == "hips" {
+            "pelvis".into()
+        } else {
+            text
+        }
+    }
+    let index = |set: &[(u32, String)], aliases| {
+        let mut out = BTreeMap::new();
+        for (id, name) in set {
+            let key = canonical(name, aliases);
+            if key.is_empty() || key.starts_with('#') {
+                continue;
+            }
+            out.entry(key)
+                .and_modify(|id| *id = None)
+                .or_insert(Some(*id));
+        }
+        out
+    };
+    let mut taken = BTreeSet::new();
+    let mut result = BTreeMap::new();
+    for aliases in [false, true] {
+        let src = index(source, aliases);
+        for (name, to) in index(target, aliases) {
+            if let Some(to) = to
+                && !result.contains_key(&to)
+                && let Some(&Some(from)) = src.get(&name)
+                && taken.insert(from)
+            {
+                result.insert(to, from);
+            }
+        }
+    }
+    target
+        .iter()
+        .filter_map(|(dst, _)| result.remove(dst).map(|src| (src, *dst)))
+        .collect()
+}
+#[test]
+fn joint_mapping_keeps_sides_separate_and_skips_ambiguous_aliases() {
+    let src = [
+        (1, "mixamorig:LeftArm".into()),
+        (2, "rightArm".into()),
+        (3, "Hips".into()),
+        (4, "Hand.L".into()),
+        (5, "leftHand".into()),
+    ];
+    let dst = [
+        (10, "upperarm_r".into()),
+        (11, "DEF-upper_arm.L".into()),
+        (12, "Pelvis".into()),
+        (13, "hand_l".into()),
+    ];
+    assert_eq!(
+        match_joint_names(&src, &dst),
+        vec![(2, 10), (1, 11), (3, 12)]
+    );
+}
+
+/// Find the smallest translation along scene up that puts every target
+/// within reach. If the intervals do not overlap, minimize the weighted
+/// squared reach deficit. The skeleton stays rigid and feet keep their goals.
+pub fn balance_offset(
+    frames: &[JointFrame],
+    parents: &[Option<usize>],
+    goals: &[Effector],
+    up: Position,
+    limit: f64,
+) -> Option<f64> {
+    if !valid(up)
+        || (norm(up) - 1.).abs() > 1e-5
+        || !limit.is_finite()
+        || limit < 0.
+        || frames.len() != parents.len()
+        || goals.len() > 16
+    {
+        return None;
+    }
+    let dot = |p: Position| p[0] * up[0] + p[1] * up[1] + p[2] * up[2];
+    let mut intervals = vec![];
+    for g in goals {
+        if !(1..=16).contains(&g.depth) || !(0.0..=1.).contains(&g.weight) || !valid(g.target) {
+            return None;
+        }
+        if g.weight == 0. {
+            continue;
+        }
+        let mut id = g.tip;
+        let mut reach = 0.;
+        for _ in 0..g.depth {
+            let parent = (*parents.get(id)?)?;
+            if parent >= id {
+                return None;
+            }
+            reach += norm(sub(frames[id].origin, frames[parent].origin));
+            id = parent;
+        }
+        let d = sub(g.target, frames[id].origin);
+        let y = dot(d);
+        let flat = sub(d, up.map(|v| v * y));
+        if !reach.is_finite() || !valid(d) {
+            return None;
+        }
+        let h = (reach * reach - norm(flat).powi(2)).max(0.).sqrt();
+        intervals.push((y - h, y + h, g.weight));
+    }
+    let derivative = |v: f64| {
+        intervals
+            .iter()
+            .map(|&(min, max, w)| (v - v.clamp(min, max)) * w)
+            .sum::<f64>()
+    };
+    if derivative(0.) == 0. {
+        return Some(0.);
+    }
+    let (mut lo, mut hi) = (-limit, limit);
+    for _ in 0..32 {
+        let mid = (lo + hi) * 0.5;
+        let slope = derivative(mid);
+        if slope < 0. || (slope == 0. && mid < 0.) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some((lo + hi) * 0.5)
+}
+
+#[test]
+fn balanced_rig_limits_displacement_and_compromises_between_feet() {
+    let frames = [[0., 0., 0.], [0., -1., 0.], [0., 1., 0.]].map(|origin| JointFrame {
+        origin,
+        rotation: Q::IDENTITY,
+    });
+    let a = Effector {
+        target: [0., -1.2, 0.],
+        depth: 1,
+        weight: 1.,
+        tip: 1,
+    };
+    let b = Effector {
+        target: [0., 1.4, 0.],
+        tip: 2,
+        ..a
+    };
+    let balance = |goals: &[Effector], limit| {
+        balance_offset(
+            &frames,
+            &[None, Some(0), Some(0)],
+            goals,
+            [0., 1., 0.],
+            limit,
+        )
+    };
+    assert!((balance(&[a], 0.3).unwrap() + 0.2).abs() < 1e-6);
+    assert!((balance(&[a], 0.1).unwrap() + 0.1).abs() < 1e-6);
+    assert!((balance(&[a, b], 1.).unwrap() - 0.1).abs() < 1e-6);
+    assert_eq!(balance(&[], 1.), Some(0.));
+    assert_eq!(balance(&[Effector { tip: 99, ..a }], 1.), None);
 }
 
 /// Parents precede children. Limits are cones around the supplied local

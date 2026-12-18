@@ -1195,7 +1195,7 @@ fn scroll_position_repaints_the_requested_content_and_virtual_rows() {
     assert!(
         rows.children
             .iter()
-            .any(|row| { row.children[0].children[0].text("text") == Some("记录 9000") })
+            .any(|row| { row.children[0].children[0].text("text") == Some("History 9000") })
     );
     driver.click("reset");
     assert!(driver.drag_viewport_from("canvas-button", Point { x: -96.0, y: -60.0 }));
@@ -1745,7 +1745,7 @@ fn expander_reflows_the_group_preserves_drafts_and_rejects_stale_child_input() {
         assert_eq!(focus, Some(group.as_slice()));
         assert!(scene.find("endpoint").is_none());
         assert_eq!(after_y(&preview), collapsed_y);
-        assert_eq!(draft(&preview), "草稿 · draft.example");
+        assert_eq!(draft(&preview), "Draft · draft.example");
         key(&mut preview, renderer, "Enter");
         assert_eq!(
             preview
@@ -1942,10 +1942,10 @@ fn calendar_browser_virtualizes_months_and_keeps_each_grid_fixed() {
                 .unwrap()
                 .to_owned()
         };
-        assert_eq!(label(&preview), "请选择终点 · 2024-03-04");
+        assert_eq!(label(&preview), "Choose destination · 2024-03-04");
         key(&mut preview, renderer, "PageUp");
         key(&mut preview, renderer, "End");
-        assert_eq!(label(&preview), "请选择终点 · 2024-03-04");
+        assert_eq!(label(&preview), "Choose destination · 2024-03-04");
         let (scene, layout, _) = preview.inspect_frame().unwrap();
         let (grid, item) = grid_at(scene, layout, february).unwrap();
         let geometry = CalendarGeometry::for_layout(grid, item);
@@ -1956,7 +1956,7 @@ fn calendar_browser_virtualizes_months_and_keeps_each_grid_fixed() {
         assert!(leap_day.highlight.in_range);
         assert!(!leap_day.enabled);
         key(&mut preview, renderer, "Enter");
-        assert_eq!(label(&preview), "区间 · 2024-02-28 → 2024-03-04");
+        assert_eq!(label(&preview), "Range · 2024-02-28 → 2024-03-04");
         preview.click(Point { x: 280.0, y: 62.0 });
         preview.render_animated(renderer).unwrap();
         let (scene, layout, _) = preview.inspect_frame().unwrap();
@@ -2402,7 +2402,7 @@ fn preview_mouse_selection_modes_match_between_interpreter_and_aot() {
             .unwrap()
             .text("text")
             .unwrap()
-            .strip_prefix("选中文字：")
+            .strip_prefix("Selected text:")
             .unwrap()
     }
 
@@ -2570,25 +2570,31 @@ fn persistent_text_selection_survives_toolbar_focus_in_both_backends() {
         let mut preview = PreviewScene::new(ui);
         preview.render_animated(renderer).unwrap();
         press(&mut preview, renderer, 80.0, 153.0);
-        assert_eq!(description(&preview), "选中：e\u{301} · 已记录：");
+        assert_eq!(description(&preview), "Selected:e\u{301} · Recorded:");
         preview.set_window_active(false);
         preview.render_animated(renderer).unwrap();
-        assert_eq!(description(&preview), "选中：e\u{301} · 已记录：");
+        assert_eq!(description(&preview), "Selected:e\u{301} · Recorded:");
         preview.set_window_active(true);
         preview.render_animated(renderer).unwrap();
         press(&mut preview, renderer, 228.0, 153.0);
-        assert_eq!(description(&preview), "选中：e\u{301} · 已记录：e\u{301}");
+        assert_eq!(
+            description(&preview),
+            "Selected:e\u{301} · Recorded:e\u{301}"
+        );
         assert_eq!(preview.inspect_frame().unwrap().2, Some(&[2][..]));
         press(&mut preview, renderer, 390.0, 153.0);
-        assert_eq!(description(&preview), "选中：e\u{301} · 已记录：e\u{301}");
+        assert_eq!(
+            description(&preview),
+            "Selected:e\u{301} · Recorded:e\u{301}"
+        );
         assert_eq!(preview.inspect_frame().unwrap().2, Some(&[0][..]));
 
         press(&mut preview, renderer, 228.0, 153.0);
         change();
         preview.render_animated(renderer).unwrap();
-        assert_eq!(description(&preview), "选中： · 已记录：e\u{301}");
+        assert_eq!(description(&preview), "Selected: · Recorded:e\u{301}");
         press(&mut preview, renderer, 390.0, 153.0);
-        assert_eq!(description(&preview), "选中： · 已记录：e\u{301}");
+        assert_eq!(description(&preview), "Selected: · Recorded:e\u{301}");
         preview.edit(EditAction::Insert("!"));
         preview.render_animated(renderer).unwrap();
         let scene = preview.inspect_frame().unwrap().0;
@@ -2597,9 +2603,12 @@ fn persistent_text_selection_survives_toolbar_focus_in_both_backends() {
             Some("e\u{301}lan!")
         );
         press(&mut preview, renderer, 80.0, 153.0);
-        assert_eq!(description(&preview), "选中：e\u{301} · 已记录：e\u{301}");
+        assert_eq!(
+            description(&preview),
+            "Selected:e\u{301} · Recorded:e\u{301}"
+        );
         press(&mut preview, renderer, 100.0, 196.0);
-        assert_eq!(description(&preview), "选中： · 已记录：e\u{301}");
+        assert_eq!(description(&preview), "Selected: · Recorded:e\u{301}");
     }
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -3365,7 +3374,7 @@ fn preview_overwrite_and_select_word_match_between_interpreter_and_aot() {
         let scene = preview.inspect_frame().unwrap().0;
         assert_eq!(
             scene.find("selection-text").unwrap().text("text"),
-            Some("选中文字：cat")
+            Some("Selected text:cat")
         );
     }
 
@@ -4604,7 +4613,7 @@ fn window_palette_updates_controls_and_overlays_without_rebuilding_the_scene() {
     assert_eq!(forced.pixel(10, 10), light.pixel(10, 10));
     assert_eq!(light.pixel(30, 72), Some([62, 101, 232, 255]));
     assert_eq!(forced.pixel(30, 72), Some([245, 166, 59, 255]));
-    assert_eq!(ui.get_draft(), "保留输入状态");
+    assert_eq!(ui.get_draft(), "Keep input state");
     assert!(ui.get_selected());
 }
 
@@ -5326,16 +5335,16 @@ fn time_field_preserves_hidden_seconds_and_rechecks_the_open_popup_range() {
                 .unwrap()
                 .boolean("enabled", true)
         };
-        assert_eq!(label(&preview, 3), "已提交 · 13:30:42");
+        assert_eq!(label(&preview, 3), "Submitted · 13:30:42");
         paste(&mut preview, renderer, "2400");
-        assert_eq!(label(&preview, 2), "请检查时间或营业时段");
+        assert_eq!(label(&preview, 2), "Check time and business hours");
         key(&mut preview, renderer, "Enter");
-        assert_eq!(label(&preview, 3), "已提交 · 13:30:42");
+        assert_eq!(label(&preview, 3), "Submitted · 13:30:42");
         key(&mut preview, renderer, "Escape");
-        assert_eq!(label(&preview, 2), "可提交");
+        assert_eq!(label(&preview, 2), "Ready to submit");
         paste(&mut preview, renderer, "1459");
         key(&mut preview, renderer, "Enter");
-        assert_eq!(label(&preview, 3), "已提交 · 14:59:42");
+        assert_eq!(label(&preview, 3), "Submitted · 14:59:42");
         preview.click(Point { x: 75.0, y: 198.0 });
         preview.render_animated(renderer).unwrap();
         assert_eq!(
@@ -5350,19 +5359,19 @@ fn time_field_preserves_hidden_seconds_and_rechecks_the_open_popup_range() {
         );
         for incomplete_or_late in ["1459", "173001"] {
             paste(&mut preview, renderer, incomplete_or_late);
-            assert_eq!(label(&preview, 2), "请检查时间或营业时段");
+            assert_eq!(label(&preview, 2), "Check time and business hours");
         }
         paste(&mut preview, renderer, "153005");
         key(&mut preview, renderer, "Enter");
-        assert_eq!(label(&preview, 3), "已提交 · 15:30:05");
+        assert_eq!(label(&preview, 3), "Submitted · 15:30:05");
         paste(&mut preview, renderer, "240000");
         let clock = Point { x: 380.0, y: 76.0 };
         preview.click(clock);
         preview.render_animated(renderer).unwrap();
         assert!(accept_enabled(&preview));
         key(&mut preview, renderer, "Escape");
-        assert_eq!(label(&preview, 2), "请检查时间或营业时段");
-        assert_eq!(label(&preview, 3), "已提交 · 15:30:05");
+        assert_eq!(label(&preview, 2), "Check time and business hours");
+        assert_eq!(label(&preview, 3), "Submitted · 15:30:05");
         preview.click(clock);
         preview.render_animated(renderer).unwrap();
         maximum(Time::new(15, 0, 0).unwrap());
@@ -5374,8 +5383,8 @@ fn time_field_preserves_hidden_seconds_and_rechecks_the_open_popup_range() {
             key(&mut preview, renderer, "Tab");
         }
         key(&mut preview, renderer, "Enter");
-        assert_eq!(label(&preview, 3), "已提交 · 14:30:05");
-        assert_eq!(label(&preview, 2), "可提交");
+        assert_eq!(label(&preview, 3), "Submitted · 14:30:05");
+        assert_eq!(label(&preview, 2), "Ready to submit");
     }
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -5454,25 +5463,25 @@ fn date_field_keeps_drafts_separate_and_shares_keyboard_and_picker_rules() {
             preview.paste(value);
             preview.render_animated(renderer).unwrap();
         };
-        assert_eq!(display(&preview), "已提交 · 2024-02-28");
+        assert_eq!(display(&preview), "Submitted · 2024-02-28");
         for invalid in ["20240230", "20240229"] {
             paste(&mut preview, renderer, invalid);
-            assert_eq!(validation(&preview), "请检查日期或停约规则");
+            assert_eq!(validation(&preview), "Check date and availability");
             key(&mut preview, renderer, "Enter");
-            assert_eq!(display(&preview), "已提交 · 2024-02-28");
+            assert_eq!(display(&preview), "Submitted · 2024-02-28");
         }
         closed.clear();
         preview.render_animated(renderer).unwrap();
-        assert_eq!(validation(&preview), "可提交");
+        assert_eq!(validation(&preview), "Ready to submit");
         closed.push(Date::new(2024, 2, 29).unwrap());
         preview.render_animated(renderer).unwrap();
-        assert_eq!(validation(&preview), "请检查日期或停约规则");
+        assert_eq!(validation(&preview), "Check date and availability");
         key(&mut preview, renderer, "Escape");
-        assert_eq!(validation(&preview), "可提交");
+        assert_eq!(validation(&preview), "Ready to submit");
         paste(&mut preview, renderer, "20240301");
-        assert_eq!(display(&preview), "已提交 · 2024-02-28");
+        assert_eq!(display(&preview), "Submitted · 2024-02-28");
         key(&mut preview, renderer, "Enter");
-        assert_eq!(display(&preview), "已提交 · 2024-03-01");
+        assert_eq!(display(&preview), "Submitted · 2024-03-01");
         paste(&mut preview, renderer, "20240229");
         let calendar = Point { x: 380.0, y: 76.0 };
         preview.click(calendar);
@@ -5480,21 +5489,21 @@ fn date_field_keeps_drafts_separate_and_shares_keyboard_and_picker_rules() {
         assert!(visible(&preview, "date-picker"));
         key(&mut preview, renderer, "Escape");
         assert!(!visible(&preview, "date-picker"));
-        assert_eq!(display(&preview), "已提交 · 2024-03-01");
-        assert_eq!(validation(&preview), "请检查日期或停约规则");
+        assert_eq!(display(&preview), "Submitted · 2024-03-01");
+        assert_eq!(validation(&preview), "Check date and availability");
         preview.click(calendar);
         preview.render_animated(renderer).unwrap();
         key(&mut preview, renderer, "ArrowRight");
         key(&mut preview, renderer, "Tab");
         key(&mut preview, renderer, "Tab");
         key(&mut preview, renderer, "Enter");
-        assert_eq!(display(&preview), "已提交 · 2024-03-04");
-        assert_eq!(validation(&preview), "可提交");
+        assert_eq!(display(&preview), "Submitted · 2024-03-04");
+        assert_eq!(validation(&preview), "Ready to submit");
         paste(&mut preview, renderer, "20240230");
         preview.click(Point { x: 80.0, y: 198.0 });
         preview.render_animated(renderer).unwrap();
-        assert_eq!(display(&preview), "已提交 · 2024-03-04");
-        assert_eq!(validation(&preview), "可提交");
+        assert_eq!(display(&preview), "Submitted · 2024-03-04");
+        assert_eq!(validation(&preview), "Ready to submit");
     }
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -6635,7 +6644,7 @@ fn list_view_only_builds_visible_rows_and_selects_absolute_indices() {
     let count = evaluations.clone();
     ui.on_row_caption(move |index| {
         count.set(count.get() + 1);
-        format!("记录 {}", index + 1)
+        format!("History {}", index + 1)
     });
     let mut input = Interaction::default();
     let viewport = Size::new(540.0, 380.0);
@@ -6695,7 +6704,7 @@ fn list_view_only_builds_visible_rows_and_selects_absolute_indices() {
     assert!(last_row.boolean("selected", false));
     assert_eq!(
         last_row.children[0].children[0].text("text"),
-        Some("记录 100000")
+        Some("History 100000")
     );
     assert_eq!(
         evaluations.get(),
@@ -6765,7 +6774,7 @@ fn flow_layout_rewraps_the_command_bar_and_keeps_hit_targets_in_sync() {
     let target = input.pointer_release_target().unwrap();
     assert_eq!(target.path, button);
     assert!(demo.dispatch_at(&scene, &target.path, "clicked"));
-    assert_eq!(demo.get_selected(), "已导出");
+    assert_eq!(demo.get_selected(), "Exported");
 }
 
 #[test]
@@ -6778,7 +6787,7 @@ fn editable_combo_clips_completion_and_ime_preedit_to_its_entry() {
     ))
     .unwrap();
     let mut ui = EditableChoiceDemo::new();
-    ui.set_draft("研".into());
+    ui.set_draft("Re".into());
     let scene = ui.render_shared();
     let mut input = Interaction::default();
     let layout = renderer.layout_with_input(&scene, Size::new(470.0, 278.0), &input);
@@ -6796,7 +6805,7 @@ fn editable_combo_clips_completion_and_ime_preedit_to_its_entry() {
     input.sync_editor(&scene);
     let before = renderer.snapshot(&scene, 470, 278, 1.0, &input).unwrap();
     let painted = renderer.take_painted_combo_completion().unwrap();
-    assert_eq!(painted.suffix(), "发");
+    assert_eq!(painted.suffix(), "search");
     input
         .editor
         .as_mut()
@@ -7159,7 +7168,7 @@ fn combo_option_artwork_matches_between_backends_and_reflects_popup_state() {
     ui.update(|ui| {
         let model = ui.model_options();
         let mut row = model.row(4).unwrap();
-        row.notes = "紧急".into();
+        row.notes = "Urgent".into();
         assert!(model.set_row(4, row));
     });
     interpreted.update(|ui| {
@@ -7168,7 +7177,7 @@ fn combo_option_artwork_matches_between_backends_and_reflects_popup_state() {
         let row = model
             .row(4)
             .unwrap()
-            .with_field(&["notes".into()], "紧急".to_owned().into())
+            .with_field(&["notes".into()], "Urgent".to_owned().into())
             .unwrap();
         assert!(model.set_row(4, row));
     });
@@ -8022,7 +8031,7 @@ fn flexbox_wrap_and_reverse_share_gpu_geometry_with_hit_testing() {
     let target = input.pointer_release_target().unwrap();
     assert_eq!(target.id, Some("flex-export"));
     assert!(ui.dispatch_at(&scene, &target.path, "clicked"));
-    assert_eq!(ui.get_status(), "已导出");
+    assert_eq!(ui.get_status(), "Exported");
 }
 
 #[test]
@@ -8619,7 +8628,7 @@ fn standard_table_shows_the_invalid_typed_draft_until_it_is_corrected() {
     let mut ui = StandardTableDemo::new();
     ui.set_edit_columns(true);
     ui.set_inventory(vec![InventoryRow {
-        name: "交换机".into(),
+        name: "Switch".into(),
         units: 12,
         available: true,
         ..InventoryRow::default()
@@ -8774,7 +8783,7 @@ fn table_header_stays_above_partially_scrolled_rows_on_gpu() {
     ))
     .unwrap();
     let mut ui = TableDemo::new();
-    ui.set_records((0..100).map(|row| format!("记录 {row:03}")).collect());
+    ui.set_records((0..100).map(|row| format!("History {row:03}")).collect());
     let viewport = Size::new(560.0, 370.0);
     let path = [0, 2];
     let mut input = Interaction::default();
@@ -9018,7 +9027,7 @@ fn record_table_renders_field_updates_and_draft_independently() {
         scene.at_path(&[0, 1, 0, 0, 2]).unwrap().int("value"),
         Some(17)
     );
-    assert_eq!(model.row(0).unwrap().owner, "网络组");
+    assert_eq!(model.row(0).unwrap().owner, "Network team");
     let frame = renderer.snapshot(&scene, 650, 330, 1.0, &input).unwrap();
     assert_ne!(frame.rgba, before.rgba);
     if let Ok(path) = std::env::var("TEST_UNDECLARED_OUTPUTS_DIR") {
@@ -9079,7 +9088,7 @@ fn table_multiselection_paints_disjoint_rows() {
     .unwrap();
     let mut ui = TableDemo::new();
     ui.set_records(
-        ["草稿", "进行中", "已审核", "已归档"]
+        ["Draft", "In progress", "已审核", "Archived"]
             .map(str::to_owned)
             .to_vec(),
     );
@@ -9129,7 +9138,7 @@ fn table_grid_selection_paints_only_the_selected_cells_and_headers() {
     ))
     .unwrap();
     let mut ui = TableDemo::new();
-    ui.set_records(["草稿", "已审核", "已归档"].map(str::to_owned).to_vec());
+    ui.set_records(["Draft", "已审核", "Archived"].map(str::to_owned).to_vec());
     let viewport = Size::new(560.0, 370.0);
     let path = [0, 2];
     let input = Interaction::default();
@@ -9394,14 +9403,14 @@ fn counter_click_updates_both_bindings_and_the_frame() {
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(320.0, 180.0),
     );
-    assert_eq!(ui.node("label").text("text"), Some("计数：0"));
+    assert_eq!(ui.node("label").text("text"), Some("Count: 0"));
     let before = renderer
         .snapshot(ui.scene(), 320, 180, 1.0, ui.input())
         .unwrap();
     ui.click("add");
     ui.click("add");
-    assert_eq!(ui.node("label").text("text"), Some("计数：2"));
-    assert_eq!(ui.node("status").text("text"), Some("加倍：4"));
+    assert_eq!(ui.node("label").text("text"), Some("Count: 2"));
+    assert_eq!(ui.node("status").text("text"), Some("Double: 4"));
     assert_eq!(ui.focused(), Some("add"));
     let after = renderer
         .snapshot(ui.scene(), 320, 180, 1.0, ui.input())
@@ -9816,7 +9825,7 @@ fn multiline_editor_draws_selection_and_preedit_then_commits_text() {
     editor.place_caret(&note, hit, false);
     area.move_caret(&note, editor, TextAreaMotion::Down, true, advance);
     area.move_caret(&note, editor, TextAreaMotion::Down, true, advance);
-    assert!(editor.selection(&note).end > "项目笔记\n".len());
+    assert!(editor.selection(&note).end > "Project notes\n".len());
     let selected = renderer.snapshot(&scene, 590, 376, 1.0, &input).unwrap();
     if let Ok(path) = std::env::var("TEST_UNDECLARED_OUTPUTS_DIR") {
         selected
@@ -9894,7 +9903,7 @@ fn editable_list_delegates_keep_state_by_model_row_identity() {
     ))
     .unwrap();
     let mut ui = DelegatesDemo::new();
-    ui.set_records((0..1_000).map(|i| format!("记录 {i}")).collect());
+    ui.set_records((0..1_000).map(|i| format!("History {i}")).collect());
     let model = ui.model_records();
     let key = model.row_key(0);
     let viewport = Size::new(630.0, 396.0);
@@ -9945,7 +9954,7 @@ fn editable_list_delegates_keep_state_by_model_row_identity() {
     input.pointer_press();
     assert_eq!(input.focused.as_ref().unwrap().row_key, key);
 
-    assert!(model.insert(0, "新记录".into()));
+    assert!(model.insert(0, "New record".into()));
     assert!(!ui.edit_at(&edited, &field, "过期事件".into()));
     let (shifted, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     input.reconcile(&shifted, &layout);
@@ -9958,10 +9967,10 @@ fn editable_list_delegates_keep_state_by_model_row_identity() {
     assert_eq!(shifted_row.children[0].text("text"), Some("#2"));
     assert_eq!(shifted_row.children[1].text("text"), Some("用户已编辑"));
     assert!(shifted_row.children[2].boolean("checked", false));
-    assert_eq!(shifted_row.children[3].text("text"), Some("加一 · 1"));
+    assert_eq!(shifted_row.children[3].text("text"), Some("Add one · 1"));
     assert_eq!(
         shifted.at_path(&field).unwrap().text("text"),
-        Some("新记录")
+        Some("New record")
     );
 
     assert!(input.scroll_y(&layout, 46.0 * 50.0));
@@ -9998,7 +10007,7 @@ fn editable_list_delegates_keep_state_by_model_row_identity() {
     let (undone, _) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     assert_eq!(
         undone.at_path(&moved_field).unwrap().text("text"),
-        Some("记录 0")
+        Some("History 0")
     );
     assert!(input.replay_text_edit(&mut ui, &undone, true));
 
@@ -10008,9 +10017,9 @@ fn editable_list_delegates_keep_state_by_model_row_identity() {
     let (replaced, _) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     assert_ne!(replaced.row_key_at(&[0, 2, 1, 0, 1]), key);
     let replacement = row(&replaced);
-    assert_eq!(replacement.children[1].text("text"), Some("记录 0"));
+    assert_eq!(replacement.children[1].text("text"), Some("History 0"));
     assert!(!replacement.children[2].boolean("checked", false));
-    assert_eq!(replacement.children[3].text("text"), Some("加一 · 0"));
+    assert_eq!(replacement.children[3].text("text"), Some("Add one · 0"));
 }
 
 #[test]
@@ -10025,7 +10034,7 @@ fn large_string_model_updates_one_visible_row_without_losing_selection() {
     let mut ui = AsyncDemo::new();
     let model = VecModel::from(
         (0..100_000)
-            .map(|i| format!("记录 {i}"))
+            .map(|i| format!("History {i}"))
             .collect::<Vec<_>>(),
     );
     ui.bind_model_results(model.clone());
@@ -10085,7 +10094,7 @@ fn large_string_model_updates_one_visible_row_without_losing_selection() {
     );
     assert_eq!(
         before.at_path(&[0, 3, 0, 0, 0]).unwrap().text("text"),
-        Some("记录 45000")
+        Some("History 45000")
     );
     assert_eq!(count.get(), before_count + 1);
     let after_frame = renderer.snapshot(&after, 540, 350, 1.0, &input).unwrap();
@@ -10109,9 +10118,9 @@ fn groups_keep_exclusive_selection_and_lazy_pages() {
         counts[index as usize] += 1;
         observed.set(counts);
         if index == 0 {
-            "切换标签页后，计数仍会保留".into()
+            "After switching tabs, Count is preserved".into()
         } else {
-            "只有当前页内容参与求值".into()
+            "Only the current page is evaluated".into()
         }
     });
     let mut input = Interaction::default();
@@ -10134,7 +10143,7 @@ fn groups_keep_exclusive_selection_and_lazy_pages() {
     assert_eq!(selection.path, group);
     assert!(ui.control_at(&scene, &selection.path, selection.action));
     assert_eq!(ui.get_profile(), 1);
-    assert_eq!(ui.get_profile_label(), "高性能");
+    assert_eq!(ui.get_profile_label(), "Performance");
     let selected = ui.render_shared();
     let options = &selected.at_path(&group).unwrap().children;
     assert!(!options[0].boolean("checked", false));
@@ -10178,7 +10187,7 @@ fn groups_keep_exclusive_selection_and_lazy_pages() {
     let overview = ui.render_shared();
     assert_eq!(
         overview.find("counter").unwrap().children[0].text("text"),
-        Some("此页计数：1")
+        Some("Page count:1")
     );
     assert_eq!(visits.get(), [1, 1]);
 
@@ -10213,7 +10222,7 @@ fn groups_keep_exclusive_selection_and_lazy_pages() {
         },
     );
     input.pointer_press();
-    ui.set_profiles(vec!["新选项".into(), "高性能".into()]);
+    ui.set_profiles(vec!["新选项".into(), "Performance".into()]);
     let changed_model = ui.render_shared();
     let updated_layout = renderer.layout(&changed_model, xrack_layout::Size::new(632.0, 358.0));
     input.reconcile(&changed_model, &updated_layout);
@@ -10350,7 +10359,7 @@ fn swipe_view_switches_lazily_and_restores_page_component_state() {
     );
     assert_eq!(
         scene.at_path(&[7, 0, 0, 0, 0]).unwrap().text("text"),
-        Some("此页计数：1")
+        Some("Page count:1")
     );
     assert!(
         input
@@ -13094,7 +13103,7 @@ fn positioned_unicode_labels_preserve_bidi_and_fallback_font_order() {
     let first_text = scene.children[0].text("text").unwrap().to_owned();
     let second_text = first_text
         .replace("release", "version")
-        .replace("文档", "报告");
+        .replace("Documents", "Report");
     assert_eq!(first_text.len(), second_text.len());
     for (frame, text) in [
         &first_text,
@@ -19435,7 +19444,7 @@ fn navigation_stack_renders_only_the_top_and_rejects_a_stale_back_action() {
     let capture = calls.clone();
     ui.on_visit_route(move |route| {
         capture.borrow_mut().push(route.clone());
-        format!("当前页面 · {route}")
+        format!("Current page · {route}")
     });
     let initial = ui.render_shared();
     let input = Interaction::default();
@@ -19594,7 +19603,7 @@ fn numeric_drafts_and_choice_overlays_reach_generated_bindings() {
     let selected = input.choice_release(&scene, layout).unwrap();
     assert!(ui.control_at(&scene, &selected.path, selected.action));
     assert_eq!(ui.get_choice(), 8);
-    assert_eq!(ui.get_selected_label(), "反馈");
+    assert_eq!(ui.get_selected_label(), "Feedback");
     assert_eq!(ui.get_underlay_clicks(), 0);
 
     let scene = ui.render_shared();
@@ -19625,7 +19634,7 @@ fn numeric_drafts_and_choice_overlays_reach_generated_bindings() {
     assert!(input.choice_key(&scene, layout, ChoiceKey::End).is_none());
     let selected = input.choice_key(&scene, layout, ChoiceKey::Accept).unwrap();
     assert!(ui.control_at(&scene, &selected.path, selected.action));
-    assert_eq!(ui.get_selected_label(), "帮助");
+    assert_eq!(ui.get_selected_label(), "Help");
 
     open(&mut input, &ui.render_shared());
     ui.set_locked(true);
@@ -19887,7 +19896,7 @@ fn range_slider_keeps_order_and_lets_overlapping_handles_separate() {
     ))
     .unwrap();
     let mut ui = ControlsDemo::new();
-    ui.on_interval_caption(|lower, upper| format!("区间 {lower:.1} – {upper:.1}"));
+    ui.on_interval_caption(|lower, upper| format!("Range {lower:.1} – {upper:.1}"));
     let mut input = Interaction::default();
     let path = [5, 1];
     let lower = [5, 1, 0];
@@ -20183,7 +20192,7 @@ fn form_links_text_and_reflows_imported_grid_and_model() {
     assert!(scene.find("preview").is_none());
     assert_eq!(
         scene.find("label").unwrap().children[0].text("text"),
-        Some("搜索关键词")
+        Some("Search terms")
     );
     let field = [0, 2, 0, 1];
     let meter = [0, 4, 0];
@@ -20225,7 +20234,7 @@ fn form_links_text_and_reflows_imported_grid_and_model() {
     let updated = form.render();
     assert_eq!(
         updated.find("preview").unwrap().text("text"),
-        Some("预览：你好")
+        Some("Preview:你好")
     );
     let transition = SceneTransition::between(&scene, &updated);
     let frame = transition.frame(&updated, std::time::Duration::from_millis(110));
@@ -20799,7 +20808,7 @@ fn styled_text_shapes_bidi_spans_and_elides_without_losing_the_source_text() {
     .unwrap();
     let mut ui = StyledTextDemo::new();
     let initial = ui.get_body();
-    assert!(initial.text().contains("粗体、斜体、xrackc"));
+    assert!(initial.text().contains("Bold, Italic, xrackc"));
     assert!(initial.runs().iter().any(|run| run.style.monospace));
 
     let body = "א ב\n\nHIDDEN";
@@ -24529,14 +24538,14 @@ fn preview_list_typeahead_accepts_committed_text_and_cancels_an_old_focus_sessio
     assert!(preview.begin_text_composition(&mut renderer, 17));
     assert!(preview.update_text_composition(17, "部".into()));
     assert_eq!(ui.get("selected-row"), Ok(Value::Int(1)));
-    assert!(preview.finish_text_composition(17, "部署"));
+    assert!(preview.finish_text_composition(17, "Deploy"));
     preview.render_animated(&mut renderer).unwrap();
     assert_eq!(ui.get("selected-row"), Ok(Value::Int(4)));
 
     assert!(preview.begin_text_composition(&mut renderer, 18));
     preview.click(Point { x: 240.0, y: 92.0 });
     preview.render_animated(&mut renderer).unwrap();
-    assert!(!preview.finish_text_composition(18, "文档"));
+    assert!(!preview.finish_text_composition(18, "Documents"));
     assert_eq!(ui.get("selected-row"), Ok(Value::Int(4)));
     let key = KeyEvent {
         key: "b".into(),

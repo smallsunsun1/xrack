@@ -29,6 +29,22 @@ pub struct PhysicsShape3D {
 pub struct PhysicsCollider3D(Vec<PhysicsShape3D>);
 
 impl PhysicsShape3D {
+    /// A fixed height field centered on the XZ origin. Width and depth
+    /// span the entire grid. Samples are signed heights in world units.
+    pub fn height_grid(
+        dimensions: [usize; 2],
+        samples: &[f32],
+        width: f64,
+        depth: f64,
+    ) -> Option<Self> {
+        let scale = vector([width, 1., depth])?;
+        let shape = super::mesh_shapes::height_grid(dimensions, samples, scale)?;
+        Some(Self {
+            shape,
+            local: Pose::IDENTITY,
+            kind: PartKind::Surface,
+        })
+    }
     pub fn new(shape: &str, position: Point3D, size: Vector3D, angles: [f64; 3]) -> Option<Self> {
         Self::new_with_mesh(shape, position, size, angles, "", |_| None)
     }

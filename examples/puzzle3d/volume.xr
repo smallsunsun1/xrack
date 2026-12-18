@@ -15,7 +15,7 @@ struct VolumeLamp {
 }
 
 export component VolumeDemo inherits Window {
-    title <- "XRack · 体积折射与吸收";
+    title <- "XRack · Refraction and absorption";
     width <- 460px;
     height <- 282px;
     background <- #141d29;
@@ -68,8 +68,8 @@ export component VolumeDemo inherits Window {
         multisampling <- root.msaa;
         scene-background <- #ffffff;
     }
-    volume-toggle := CheckBox { x <- 16px; y <- 230px; width <- 112px; height <- 40px; text <- "体积折射"; checked <-> root.volume; }
-    pattern-toggle := CheckBox { x <- 139px; y <- 230px; width <- 102px; height <- 40px; text <- "棋盘格"; checked <-> root.patterned; }
-    Label { x <- 246px; y <- 230px; width <- 54px; height <- 40px; text <- "厚度"; }
+    volume-toggle := CheckBox { x <- 16px; y <- 230px; width <- 112px; height <- 40px; text <- "Volume refraction"; checked <-> root.volume; }
+    pattern-toggle := CheckBox { x <- 139px; y <- 230px; width <- 102px; height <- 40px; text <- "Checker"; checked <-> root.patterned; }
+    Label { x <- 246px; y <- 230px; width <- 54px; height <- 40px; text <- "Thickness"; }
     thickness := Slider { x <- 299px; y <- 232px; width <- 139px; height <- 35px; minimum <- 0.5; maximum <- 2; value <-> root.depth-scale; }
 }

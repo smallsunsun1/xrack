@@ -27,7 +27,7 @@ struct Snapshot {
 fn stamp_file(path: &Path) -> io::Result<(std::time::SystemTime, u64)> {
     let info = fs::symlink_metadata(path)?;
     if !info.is_file() {
-        return Err(invalid("需要普通资源文件"));
+        return Err(invalid("A regular asset file is required"));
     }
     Ok((info.modified()?, info.len()))
 }
@@ -36,7 +36,7 @@ fn load_snapshot(root: &Path) -> io::Result<Snapshot> {
     if manifest_path.canonicalize()? != manifest_path
         || manifest_path.metadata()?.len() > 16 * 1024 * 1024
     {
-        return Err(invalid("无效资源清单"));
+        return Err(invalid("Invalid asset manifest"));
     }
     let manifest = fs::read(manifest_path)?;
     let db = xrack_assets::AssetDatabase::from_manifest(&manifest)?;
@@ -47,10 +47,12 @@ fn load_snapshot(root: &Path) -> io::Result<Snapshot> {
         .collect::<BTreeSet<_>>();
     let mut remain = MAX_PROJECT_BYTES
         .checked_sub(manifest.len())
-        .ok_or_else(|| invalid("项目资源过大"))?;
+        .ok_or_else(|| invalid("Project asset too large"))?;
     let mut files = BTreeMap::from([("assets.json".into(), manifest)]);
     for (key, source) in db.iter() {
-        let entry = resolved.source(key).ok_or_else(|| invalid("模型缺失"))?;
+        let entry = resolved
+            .source(key)
+            .ok_or_else(|| invalid("Missing model"))?;
         let inputs = if project::image_key(key) {
             project::image(&entry.file)?;
             BTreeSet::from([entry.file.clone()])
@@ -65,11 +67,13 @@ fn load_snapshot(root: &Path) -> io::Result<Snapshot> {
                 || file.canonicalize()? != file
                 || !inputs.contains(&file)
             {
-                return Err(invalid("仅发布 assets 目录中模型实际使用的文件"));
+                return Err(invalid(
+                    "Publish only assets Files used by models in this folder",
+                ));
             }
             let name = path
                 .to_str()
-                .ok_or_else(|| invalid("无效资源路径"))?
+                .ok_or_else(|| invalid("Invalid asset path"))?
                 .replace('\\', "/");
             if files.contains_key(&name) {
                 continue;
@@ -80,7 +84,7 @@ fn load_snapshot(root: &Path) -> io::Result<Snapshot> {
                 .read_to_end(&mut bytes)?;
             remain = remain
                 .checked_sub(bytes.len())
-                .ok_or_else(|| invalid("项目资源超过 128 MiB"))?;
+                .ok_or_else(|| invalid("Project assets exceed 128 MiB"))?;
             files.insert(name, bytes);
         }
     }
@@ -97,7 +101,7 @@ fn load_snapshot(root: &Path) -> io::Result<Snapshot> {
             || fs::read(&path)? != *data
             || stamp_file(&path)? != before
         {
-            return Err(invalid("读取时资源发生变化"));
+            return Err(invalid("Asset changed while reading"));
         }
         stamp.insert(name.clone(), before);
     }
@@ -188,7 +192,7 @@ fn prepare_upload(
         let stamp = stamp_file(&file)?;
         if stamp.1 != base.len() as u64 || file.canonicalize()? != file || fs::read(&file)? != base
         {
-            return Err(invalid("服务端文件已改变"));
+            return Err(invalid("Server file changed"));
         }
         stamps.push((file, stamp));
     }
@@ -197,10 +201,12 @@ fn prepare_upload(
     let temp = stage_files(change.files())?;
     let staged = load_snapshot(&temp.path().canonicalize()?)?;
     if staged.files.len() != change.files().count() {
-        return Err(invalid("不能修改已发布文件集合"));
+        return Err(invalid("Published files cannot be changed"));
     }
     let path = root.join(change.key());
-    let parent = path.parent().ok_or_else(|| invalid("缺少资源目录"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Missing asset folder"))?;
     let mut output = tempfile::NamedTempFile::new_in(parent)?;
     output.write_all(change.replacement())?;
     output
@@ -211,11 +217,11 @@ fn prepare_upload(
     Ok(Box::new(move || {
         for (file, stamp) in stamps {
             if stamp_file(&file)? != stamp || file.canonicalize()? != file {
-                return Err(invalid("导入期间项目资源已改变"));
+                return Err(invalid("Project assets changed during import"));
             }
         }
         if fs::read(&path)? != expected {
-            return Err(invalid("资源基线已改变"));
+            return Err(invalid("Asset baseline changed"));
         }
         output.persist(path).map_err(|e| e.error)?;
         Ok(())
@@ -292,7 +298,7 @@ impl Authority {
         let root = self
             .refresh
             .as_ref()
-            .ok_or_else(|| invalid("仅共享项目可回传资源"))?
+            .ok_or_else(|| invalid("Only shared projects can upload assets"))?
             .root
             .clone();
         self.server = self
@@ -318,13 +324,13 @@ impl Authority {
                             refresh.stamp = next.stamp;
                         }
                         Err(e) => {
-                            eprintln!("保留已发布的项目资源，更新失败 {e}");
+                            eprintln!("Keep published assets, Update failed {e}");
                             refresh.retry();
                         }
                     }
                 }
                 Err(e) => {
-                    eprintln!("保留已发布的项目资源，导入失败 {e}");
+                    eprintln!("Keep published assets, Import failed {e}");
                     refresh.retry();
                 }
                 Ok(None) => {}
@@ -354,7 +360,7 @@ fn local_bytes(file: &Path) -> io::Result<Vec<u8>> {
         .take(MAX_PROJECT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_PROJECT_BYTES {
-        return Err(invalid("文件超过项目资源上限"));
+        return Err(invalid("File exceeds project size limit"));
     }
     Ok(bytes)
 }
@@ -375,10 +381,10 @@ pub async fn transfer_asset(
         let bytes = peer
             .asset_files()
             .get(name)
-            .ok_or_else(|| invalid("找不到已发布资源"))?;
+            .ok_or_else(|| invalid("Published asset not found"))?;
         fs::File::create_new(file)?.write_all(bytes)?;
         return Ok(format!(
-            "已下载 {name}，资源版本 {}，共 {} 字节",
+            "Downloaded {name}, Asset revision {}, total {} bytes",
             peer.asset_generation(),
             bytes.len()
         ));
@@ -390,11 +396,11 @@ pub async fn transfer_asset(
             .asset_files()
             .get(name)
             .cloned()
-            .ok_or_else(|| invalid("找不到已发布资源"))?;
+            .ok_or_else(|| invalid("Published asset not found"))?;
         let merged = xrack_game::collaboration::merge_asset_blocks(&original, &draft, &remote)?;
         if merged == remote.as_ref() {
             return Ok(format!(
-                "远端已包含此修改，资源版本 {}",
+                "Already applied remotely, Asset revision {}",
                 peer.asset_generation()
             ));
         }
@@ -410,7 +416,9 @@ pub async fn transfer_asset(
                 local = *next;
             }
             if let Some(result) = peer.take_asset_result() {
-                return result.map(|n| format!("已发布 {name}，资源版本 {n}，增量包 {size} 字节"));
+                return result.map(|n| {
+                    format!("Published {name}, Asset revision {n}, Delta package {size} bytes")
+                });
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
@@ -440,7 +448,9 @@ pub async fn join_scene(
     scene: Option<&str>,
 ) -> io::Result<(Studio, SceneScope)> {
     if path.try_exists()? {
-        return Err(invalid("协作副本需要一个新路径，请保留现有文件"));
+        return Err(invalid(
+            "Collaborative copy needs a new path. Keep the existing file",
+        ));
     }
     let channel = if let Some((dir, name)) = tls {
         Channel::connect_tls(addr, Identity::load(dir)?, name).await?
@@ -451,7 +461,9 @@ pub async fn join_scene(
     let mut cache = None;
     let (sources, assets) = if peer.scene_name().is_some() {
         if !imports.is_empty() {
-            return Err(invalid("共享项目已有资源快照，请移除 --asset"));
+            return Err(invalid(
+                "Shared project already has a snapshot. Remove --asset",
+            ));
         }
         let (tmp, db, assets) = materialize(
             peer.asset_files()
@@ -508,13 +520,13 @@ impl Editor {
         if let Some(peer) = &self.peer {
             ui.set_conflict(peer.conflicted());
             let status = if self.offline {
-                "已断开"
+                "Disconnected"
             } else if peer.conflicted() {
-                "冲突"
+                "Conflict"
             } else if self.doc.dirty() {
-                "同步中"
+                "Syncing"
             } else {
-                "协作"
+                "Collaboration"
             };
             let name = peer.scene_name().unwrap_or("");
             ui.set_room(format!(
@@ -546,19 +558,21 @@ impl Editor {
         if action == "resolve-close" {
             self.review_edits = None;
             ui.set_resolve_open(false);
-            return Ok("本地与远端版本均未修改".into());
+            return Ok("Both versions unchanged".into());
         }
         let peer = self
             .peer
             .as_mut()
-            .ok_or_else(|| invalid("请先连接共享场景"))?;
+            .ok_or_else(|| invalid("Connect to a shared scene"))?;
         if self.offline || self.session.is_some() {
-            return Err(invalid("需要保持在线并停止试玩"));
+            return Err(invalid("Stay online and stop play"));
         }
         if action == "resolve-open" {
             let mut rows = vec![];
             let revision = peer.revision();
-            peer.review_edits(
+            // The provisional all-remote choice may leave a dangling local
+            // reference. Review all rows before validating the actual choices.
+            let provisional = peer.review_edits(
                 self.doc.current(),
                 revision,
                 self.inspector.registry(),
@@ -566,10 +580,11 @@ impl Editor {
                     rows.push((row, None));
                     Ok(EditChoice::Remote)
                 },
-            )?;
+            );
             if rows.is_empty() {
+                provisional?;
                 return Err(invalid(
-                    "当前没有可逐项选择的冲突，请检查区域锁、权限与服务器提示",
+                    "No conflicts to review. Check the region lock, permissions and server messages.",
                 ));
             }
             self.review_edits = Some(Box::new(Review {
@@ -582,11 +597,11 @@ impl Editor {
         let state = self
             .review_edits
             .as_mut()
-            .ok_or_else(|| invalid("请重新打开冲突检查"))?;
+            .ok_or_else(|| invalid("Reopen conflict review"))?;
         if peer.revision() != state.revision || self.doc.current() != &state.original {
             self.review_edits = None;
             ui.set_resolve_open(false);
-            return Err(invalid("场景已变化，旧选择已失效，请重新检查"));
+            return Err(invalid("Scene changed. Selection expired. Check again"));
         }
         let count = state.rows.len();
         match action {
@@ -604,11 +619,11 @@ impl Editor {
                         rows.next()
                             .filter(|(item, _)| item == &row)
                             .and_then(|(_, choice)| *choice)
-                            .ok_or_else(|| invalid("请为每一处冲突选择保留版本"))
+                            .ok_or_else(|| invalid("Choose a version for each conflict"))
                     },
                 )?;
                 if rows.next().is_some() {
-                    return Err(invalid("冲突集合已变化"));
+                    return Err(invalid("Conflict set changed"));
                 }
                 self.inspector.validate(&merged)?;
                 super::workbench::motion::validate(&merged, &self.assets)?;
@@ -621,19 +636,23 @@ impl Editor {
                 self.review_edits = None;
                 ui.set_resolve_open(false);
                 self.sync_label(ui);
-                return Ok(format!("已合并 · 本地副本 {}", copy.display()));
+                return Ok(format!("Merged · Local copy {}", copy.display()));
             }
             "resolve-open" => {}
-            _ => return Err(invalid("未知冲突操作")),
+            _ => return Err(invalid("Unknown conflict action")),
         }
         let (row, choice) = &state.rows[state.selected];
         let remaining = state.rows.iter().filter(|(_, c)| c.is_none()).count();
         ui.set_resolve_title(format!(
-            "r{}   ·   {} / {}    #{}    {}",
+            "r{}   ·   {} / {}    {}    {}",
             state.revision,
             state.selected + 1,
             count,
-            row.actor,
+            if row.actor == 0 {
+                "Scene".to_owned()
+            } else {
+                format!("#{}", row.actor)
+            },
             row.path
         ));
         ui.set_resolve_choice(match choice {
@@ -646,7 +665,7 @@ impl Editor {
         ui.set_resolve_remote(row.remote.clone());
         ui.set_resolve_left(remaining as i64);
         ui.set_resolve_open(true);
-        Ok("未冲突的改动自动保留 · 确认后保留本地副本".into())
+        Ok("Non-conflicting edits are kept · Keep a local copy on confirmation".into())
     }
     pub(super) fn next_peer(&mut self, ui: &mut Studio) {
         let Some(peer) = &self.peer else {
@@ -663,9 +682,9 @@ impl Editor {
             self.preview = true;
         }
         ui.set_notice(if next != 0 {
-            format!("正在跟随 P{next} · 点击房间状态切换或退出")
+            format!("Following P{next} · Click room status to switch or leave")
         } else {
-            "跟随已关闭 · 需要在线同伴移动场景光标".into()
+            "Follow off · An online peer must move the scene cursor".into()
         });
         self.follow_peer(ui);
         self.draw(ui, false);
@@ -744,7 +763,7 @@ impl Editor {
         };
         if resolve {
             if !peer.conflicted() {
-                return Err(invalid("没有待处理的冲突"));
+                return Err(invalid("No pending conflicts"));
             }
             let copy = backup(self.file.path(), peer.revision(), self.doc.current())?;
             self.review_edits = None;
@@ -753,7 +772,7 @@ impl Editor {
             self.accept_map(map, true)?;
             self.set_terrain(ui)?;
             return Ok(Some(format!(
-                "已接收共享地图，本地冲突副本保存在 {}",
+                "Shared map received, Local conflict copy saved to {}",
                 copy.display()
             )));
         }
@@ -790,7 +809,7 @@ impl Editor {
                 self.doc.mark_saved();
             }
             return Ok(Some(format!(
-                "模型与材质已同步  ·  资源版本 {}  ·  累计传输 {} 字节",
+                "Models and materials synced  ·  Asset revision {}  ·  Transferred {} bytes",
                 peer.asset_generation(),
                 peer.asset_delta_bytes()
             )));
@@ -809,14 +828,18 @@ impl Editor {
             if matches!(update, Update::Saved) {
                 self.doc.mark_saved();
             }
-            return result.map(|n| Some(format!("服务器已确认资源锁操作 · 资源版本 {n}")));
+            return result.map(|n| {
+                Some(format!(
+                    "Server confirmed asset lock operation · Asset revision {n}"
+                ))
+            });
         }
         match update {
             Update::Assets => {
                 let reload = self
                     .reload
                     .as_mut()
-                    .ok_or_else(|| invalid("未初始化资源同步"))?;
+                    .ok_or_else(|| invalid("Asset sync not initialized"))?;
                 let files = peer.asset_files().clone();
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 reload.pending = Some(rx);
@@ -829,11 +852,11 @@ impl Editor {
             }
             Update::Idle | Update::Sent => Ok(None),
             Update::Conflict(reason) => Err(io::Error::other(format!(
-                "协作冲突，已保留本地草稿。{reason}"
+                "Edit conflict, Local draft kept. {reason}"
             ))),
             Update::Saved => {
                 self.doc.mark_saved();
-                Ok(Some(format!("共享地图已保存  ·  r{revision}")))
+                Ok(Some(format!("Shared map saved  ·  r{revision}")))
             }
             Update::Replace(map) => {
                 let saved = map.as_ref() == peer.document();
@@ -842,7 +865,7 @@ impl Editor {
                     return Err(e);
                 }
                 self.set_terrain(ui)?;
-                Ok(Some(format!("已同步共享地图  ·  r{revision}")))
+                Ok(Some(format!("Shared map synced  ·  r{revision}")))
             }
         }
     }

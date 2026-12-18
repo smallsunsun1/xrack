@@ -73,7 +73,9 @@ impl Editor {
         let previous = self.location();
         let current = next.location();
         if previous == current {
-            return Err(invalid("已经打开此项目。如需读取磁盘版本，请使用重新加载"));
+            return Err(invalid(
+                "Project already open. Use Reload to read from disk.",
+            ));
         }
         self.clear_owned()?;
         next.open_workspace();
@@ -122,22 +124,22 @@ impl Editor {
         path: &str,
     ) -> io::Result<&'static str> {
         if self.session.is_some() || self.peer.is_some() || ui.get_player() {
-            return Err(invalid("请先结束试玩或协作"));
+            return Err(invalid("Stop play or collaboration first"));
         }
         if self.pending_import.is_some() && operation != "cancel" {
-            return Err(invalid("请先完成或取消正在进行的资源导入"));
+            return Err(invalid("Finish or cancel asset import"));
         }
         if operation == "cancel" {
             self.nav.pending = None;
-            return Ok("已保留当前工作区");
+            return Ok("Current workspace retained");
         }
         if operation == "export-as" {
             if path.trim().is_empty() {
-                return Err(invalid("请选择导出位置"));
+                return Err(invalid("Choose export location"));
             }
             self.export(Path::new(path))?;
             ui.set_hub(false);
-            return Ok("项目副本已导出，继续编辑当前项目");
+            return Ok("Project copy exported. Keep editing this project");
         }
         let destination = match operation {
             "save-open" | "discard-open" => {
@@ -145,12 +147,14 @@ impl Editor {
                     .nav
                     .pending
                     .clone()
-                    .ok_or_else(|| invalid("没有待切换的项目"))?;
+                    .ok_or_else(|| invalid("No pending project switch"))?;
                 if operation == "save-open" {
                     if self.levels.directory.is_none()
                         && (self.levels.imported || self.levels.catalog.names().len() > 1)
                     {
-                        return Err(invalid("请先取消切换并导出工程，保留模型和多场景数据"));
+                        return Err(invalid(
+                            "Cancel switch and export project. Keep models and scene data",
+                        ));
                     }
                     self.save_documents(true)?;
                 }
@@ -158,7 +162,7 @@ impl Editor {
             }
             _ => {
                 if path.trim().is_empty() {
-                    return Err(invalid("请选择路径"));
+                    return Err(invalid("Select a path"));
                 }
                 let target = match operation {
                     "project" => Target::Project(path.into()),
@@ -171,18 +175,18 @@ impl Editor {
                         .ok()
                         .and_then(|i| self.nav.recent.get(i))
                         .cloned()
-                        .ok_or_else(|| invalid("请选择历史项目"))?,
-                    _ => return Err(invalid("未知的文件操作")),
+                        .ok_or_else(|| invalid("Select a recent project"))?,
+                    _ => return Err(invalid("Unknown file action")),
                 };
                 if !self.can_leave() {
                     self.nav.pending = Some(target);
-                    return Ok("请确认如何处理尚未保存的修改");
+                    return Ok("Choose what to do with unsaved edits");
                 }
                 target
             }
         };
         self.move_to(ui, destination)?;
-        Ok("已切换工作区")
+        Ok("Workspace switched")
     }
 
     pub(super) fn bind_documents(

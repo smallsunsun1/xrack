@@ -55,8 +55,8 @@ pub fn prepare_fork(
         let result = match task {
             Ok(_) => receiver
                 .await
-                .unwrap_or_else(|_| Err("工作树任务已退出".into())),
-            Err(error) => Err(format!("无法启动工作树任务（{error}）")),
+                .unwrap_or_else(|_| Err("Worktree task exited".into())),
+            Err(error) => Err(format!("Cannot start worktree task ({error})")),
         };
         let Some(mut ui) = weak.upgrade() else { return };
         ui.set_worktree_preparing(false);
@@ -78,7 +78,9 @@ pub fn prepare_fork(
                         return;
                     }
                 }
-                ui.set_worktree_error(format!("工作树已在 {path} 创建，可从该目录继续"));
+                ui.set_worktree_error(format!(
+                    "Worktree created at {path}. Continue from that directory."
+                ));
             }
             Err(error) => ui.set_worktree_error(error),
         }
@@ -133,7 +135,7 @@ fn commit(repository: &Path, reference: &str) -> Result<String, String> {
         || !matches!(oid.len(), 40 | 64)
         || !oid.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
-        return Err("无法读取工作树的起始提交".into());
+        return Err("Cannot read initial worktree commit".into());
     }
     Ok(oid.into())
 }
@@ -148,14 +150,14 @@ fn prepare_from(
         .canonicalize()
         .map_err(|error| error.to_string())?;
     let repository = git_root(&original)
-        .map_err(|error| format!("独立工作树需要 Git 仓库（{error}）"))?
+        .map_err(|error| format!("A separate worktree requires a Git repository ({error})"))?
         .canonicalize()
         .map_err(|error| error.to_string())?;
     let relative = original
         .strip_prefix(&repository)
-        .map_err(|_| "无法定位工作目录相对路径")?;
+        .map_err(|_| "Cannot resolve working directory relative path")?;
     if base.starts_with(&repository) {
-        return Err("请使用原仓库之外的工作树存储目录".into());
+        return Err("Choose a worktree directory outside the source repository".into());
     }
     let head = commit(&repository, "HEAD");
     let oid = if let Some((expected_repository, start)) = selected {
@@ -167,7 +169,7 @@ fn prepare_from(
         if expected_repository != repository
             || commit(&repository, &reference).ok().as_deref() != Some(start.commit.as_str())
         {
-            return Err("起始分支已变化，请重新选择运行位置".into());
+            return Err("Starting branch changed, Reselect execution location".into());
         }
         start.commit.as_str()
     } else {
@@ -176,7 +178,10 @@ fn prepare_from(
 
     let patch = if copy_changes {
         if head.as_deref().ok() != Some(oid) {
-            return Err("带上改动时，起点需要与当前工作目录的 HEAD 一致".into());
+            return Err(
+                "To copy changes, use the current working directory’s HEAD as the starting point."
+                    .into(),
+            );
         }
         tracked_patch(&repository, oid)?
     } else {
@@ -187,7 +192,7 @@ fn prepare_from(
     fs::create_dir_all(base).map_err(|error| error.to_string())?;
     let base = base.canonicalize().map_err(|error| error.to_string())?;
     if base.starts_with(&repository) {
-        return Err("请使用原仓库之外的工作树存储目录".into());
+        return Err("Choose a worktree directory outside the source repository".into());
     }
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let serial = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -196,7 +201,7 @@ fn prepare_from(
         .unwrap_or_default()
         .as_nanos();
     let destination = base.join(format!("worktree-{stamp}-{}-{serial}", std::process::id()));
-    let path = destination.to_str().ok_or("工作树路径必须为 UTF-8")?;
+    let path = destination.to_str().ok_or("Worktree path must be UTF-8")?;
     git(
         &repository,
         &[
@@ -212,14 +217,17 @@ fn prepare_from(
         ],
         16 * 1024,
     )
-    .map_err(|error| format!("创建工作树失败（{error}）"))?;
+    .map_err(|error| format!("Failed to create worktree ({error})"))?;
     if !patch.is_empty() {
-        apply_changes(&destination, &patch)
-            .map_err(|error| format!("工作树已在 {path} 创建，复制改动失败（{error}）"))?;
+        apply_changes(&destination, &patch).map_err(|error| {
+            format!("Created worktree at {path}. Failed to copy changes ({error})")
+        })?;
     }
     included
         .copy_into(&repository, &destination)
-        .map_err(|error| format!("工作树已在 {path} 创建，复制本地配置失败（{error}）"))?;
+        .map_err(|error| {
+            format!("Created worktree at {path}. Failed to copy local configuration ({error})")
+        })?;
     let selected = destination
         .join(relative)
         .canonicalize()
@@ -229,7 +237,7 @@ fn prepare_from(
     selected
         .into_os_string()
         .into_string()
-        .map_err(|_| "工作树路径必须为 UTF-8".into())
+        .map_err(|_| "Worktree path must be UTF-8".into())
 }
 
 pub(super) fn tracked_patch(repository: &Path, oid: &str) -> Result<Vec<u8>, String> {
@@ -249,7 +257,7 @@ pub(super) fn tracked_patch(repository: &Path, oid: &str) -> Result<Vec<u8>, Str
         PATCH_LIMIT,
     )?;
     if truncated {
-        return Err("已跟踪改动超过 24 MiB".into());
+        return Err("Tracked changes exceed 24 MiB".into());
     }
     Ok(patch)
 }
@@ -268,7 +276,7 @@ pub(super) fn apply_handoff_changes(destination: &Path, patch: &[u8]) -> Result<
     if git_apply(destination, &["--check", "--reverse"], patch).is_ok() {
         return Ok(());
     }
-    Err("目标工作目录有冲突，无法复制改动".into())
+    Err("Target directory conflict. Cannot copy changes".into())
 }
 
 fn git_apply(destination: &Path, flags: &[&str], patch: &[u8]) -> Result<(), String> {
@@ -284,13 +292,13 @@ fn git_apply(destination: &Path, flags: &[&str], patch: &[u8]) -> Result<(), Str
     let written = child
         .stdin
         .take()
-        .ok_or_else(|| "无法打开 Git 输入".to_owned())
+        .ok_or_else(|| "Cannot open Git input".to_owned())
         .and_then(|mut stdin| stdin.write_all(patch).map_err(|error| error.to_string()));
     let status = child.wait().map_err(|error| error.to_string())?;
     if status.success() {
         written
     } else {
-        Err(format!("Git apply 执行失败（{status}）"))
+        Err(format!("Git apply Execution failed ({status})"))
     }
 }
 
@@ -338,7 +346,7 @@ impl Catalog {
                 .map(|(name, commit)| Start { name, commit }),
         );
         if starts.is_empty() {
-            return Err("Git 仓库还没有可作为工作树起点的提交".into());
+            return Err("Git Repository has no commits for a new worktree".into());
         }
         let included = IncludedFiles::read(&repository)?.len();
         let (setups, environment_error) = match environment::profiles(&repository) {
@@ -431,7 +439,7 @@ fn prepare_config(
             .iter()
             .any(|profile| profile.setup.as_ref() == Some(setup))
     {
-        return Err("初始化配置已变化，请重新查看并选择环境".into());
+        return Err("Setup configuration changed, Review and reselect environment".into());
     }
     let path = if let Some(prepared) = existing {
         prepared.path
@@ -695,7 +703,7 @@ impl ComposerWorktrees {
             .filter(|configuration| configuration.scope == scope)
             .cloned();
         let (Some(configuration), Some(base)) = (selection, self.base.clone()) else {
-            ui.set_worktree_start_error("请重新选择新会话的运行位置".into());
+            ui.set_worktree_start_error("Reselect where to run the new conversation".into());
             return;
         };
         if ui.get_worktree_preparing() {
@@ -754,7 +762,7 @@ impl ComposerWorktrees {
                     }
                 }
                 Ok(attempt) => ui.set_worktree_start_error(format!(
-                    "工作树已在 {} 创建，可在连接后重试发送",
+                    "Worktree created at {}. Reconnect before retrying.",
                     attempt.prepared.path
                 )),
                 Err(error) => ui.set_worktree_start_error(error),
@@ -998,7 +1006,7 @@ printf 'retried' > .setup-result
                 false
             )
             .unwrap_err()
-            .contains("起始分支已变化")
+            .contains("Starting branch changed")
         );
         assert_eq!(fs::read_dir(&storage)?.count(), 1);
         run(&workspace, &["restore", "--", "source.txt"])?;

@@ -13,3 +13,4 @@ window-count = { $count ->
     [one] { $count } click
    *[other] { $count } clicks
 }
+language-chinese = 简体中文

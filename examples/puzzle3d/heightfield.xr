@@ -7,7 +7,7 @@ struct TerrainActor {
 }
 
 export component HeightfieldDemo inherits Window {
-    title <- "XRack · 高度图地形";
+    title <- "XRack · Heightmap terrain";
     width <- 600px; height <- 422px;
     resizable <- false;
     background <- #17283b;
@@ -68,8 +68,8 @@ export component HeightfieldDemo inherits Window {
     }
     HorizontalLayout {
         x <- 18px; y <- 369px; width <- 564px; height <- 36px; spacing <- 12px;
-        flatten := CheckBox { width <- 112px; text <- "压平地形"; checked <-> root.flat; }
-        Text { width <- 120px; text <- "高度 " + Math.round(root.contact.position.y * 100) + " cm"; color <- #edf4fc; }
+        flatten := CheckBox { width <- 112px; text <- "Flatten terrain"; checked <-> root.flat; }
+        Text { width <- 120px; text <- "Height " + Math.round(root.contact.position.y * 100) + " cm"; color <- #edf4fc; }
         azimuth := Slider { width <- 230px; minimum <- -70; maximum <- 70; value <-> root.azimuth; }
     }
 }

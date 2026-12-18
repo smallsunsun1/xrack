@@ -26,7 +26,7 @@ impl FileJob {
         if path.to_str().is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "需要 UTF-8 文件路径",
+                "Requires UTF-8 File path",
             ));
         }
         match self {
@@ -110,8 +110,8 @@ fn send(
     }
     ui.set_working(true);
     ui.set_status(match &job {
-        FileJob::Open(_) => "正在打开…".into(),
-        FileJob::Save { .. } => "正在保存…".into(),
+        FileJob::Open(_) => "Opening…".into(),
+        FileJob::Save { .. } => "Saving…".into(),
     });
     let weak = ui.as_weak();
     if let Err(error) = submit(
@@ -137,15 +137,8 @@ fn apply_file_result(ui: &mut FieldNotes, result: io::Result<FileResult>) {
                 ui.set_content(result.content.clone());
             }
             ui.set_saved_content(result.content);
-            ui.set_status(
-                if result.opened {
-                    "已打开"
-                } else {
-                    "已保存"
-                }
-                .into(),
-            );
+            ui.set_status(if result.opened { "Opened" } else { "Saved" }.into());
         }
-        Err(error) => ui.set_status(format!("文件操作失败：{error}")),
+        Err(error) => ui.set_status(format!("File operation failed: {error}")),
     }
 }

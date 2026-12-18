@@ -39,7 +39,7 @@ struct Lamp {
 struct Feed { name: string, camera: string }
 
 export component MaterialDebugDemo inherits Window {
-    title <- "XRack · 材质调试"; width <- 480px; height <- 500px;
+    title <- "XRack · Material debug"; width <- 480px; height <- 500px;
     background <- #172437; resizable <- false;
     in-out property <int> mode: 0;
     in-out property <bool> effects: false;
@@ -187,7 +187,7 @@ export component MaterialDebugDemo inherits Window {
 
     mode-next := Button {
         x <- 12px; y <- 259px; width <- 108px; height <- 33px;
-        text <- "下一视图"; clicked => { root.mode = (root.mode + 1) % 13; }
+        text <- "Next view"; clicked => { root.mode = (root.mode + 1) % 13; }
     }
     ComboBox {
         x <- 133px; y <- 259px; width <- 208px; height <- 33px;
@@ -195,26 +195,26 @@ export component MaterialDebugDemo inherits Window {
     }
     wireframe-toggle := CheckBox {
         x <- 356px; y <- 261px; width <- 104px; height <- 28px;
-        text <- "线框"; checked <-> root.wireframe;
+        text <- "Wireframe"; checked <-> root.wireframe;
     }
-    Label { x <- 12px; y <- 303px; width <- 155px; text <- "左 内建  ·  右 自定义"; }
+    Label { x <- 12px; y <- 303px; width <- 155px; text <- "Left Built-in  ·  Right Custom"; }
     effects-toggle := CheckBox {
         x <- 190px; y <- 300px; width <- 91px; height <- 26px;
-        text <- "后期效果"; checked <-> root.effects;
+        text <- "Post effects"; checked <-> root.effects;
     }
     glass-toggle := CheckBox {
         x <- 291px; y <- 300px; width <- 91px; height <- 26px;
-        text <- "透明面"; checked <-> root.glass;
+        text <- "Transparent face"; checked <-> root.glass;
     }
     metalness-toggle := CheckBox {
         x <- 12px; y <- 338px; width <- 132px; height <- 28px;
-        text <- "金属度贴图"; checked <-> root.use-metalness-map;
+        text <- "Metallic map"; checked <-> root.use-metalness-map;
     }
     roughness-toggle := CheckBox {
         x <- 153px; y <- 338px; width <- 132px; height <- 28px;
-        text <- "粗糙度贴图"; checked <-> root.use-roughness-map;
+        text <- "Roughness map"; checked <-> root.use-roughness-map;
     }
-    Label { x <- 292px; y <- 338px; width <- 58px; height <- 28px; text <- "U 偏移"; }
+    Label { x <- 292px; y <- 338px; width <- 58px; height <- 28px; text <- "U Offset"; }
     metalness-offset-control := Slider {
         x <- 354px; y <- 338px; width <- 112px; height <- 28px;
         minimum <- 0; maximum <- 1; step <- 0.05; value <-> root.metalness-offset;
@@ -226,35 +226,35 @@ export component MaterialDebugDemo inherits Window {
     }
     reflection-toggle := CheckBox {
         x <- 12px; y <- 380px; width <- 142px; height <- 28px;
-        text <- "材质反射贴图"; checked <-> root.material-reflection;
+        text <- "Reflection map"; checked <-> root.material-reflection;
     }
     reflection-source-toggle := Button {
-        x <- 158px; y <- 380px; width <- 123px; height <- 28px; text <- "实时反射来源";
+        x <- 158px; y <- 380px; width <- 123px; height <- 28px; text <- "Reflection source";
         clicked => { root.reflection-item = root.reflection-item == "" ? "studio-swatch" : ""; }
     }
     reflection-color-toggle := Button {
-        x <- 287px; y <- 380px; width <- 84px; height <- 28px; text <- "切换色温";
+        x <- 287px; y <- 380px; width <- 84px; height <- 28px; text <- "Color temperature";
         clicked => { root.warm-reflection = !root.warm-reflection; }
     }
     reflection-shift-toggle := Button {
-        x <- 379px; y <- 380px; width <- 91px; height <- 28px; text <- "旋转贴图";
+        x <- 379px; y <- 380px; width <- 91px; height <- 28px; text <- "Rotate map";
         clicked => { root.reflection-offset = root.reflection-offset == 0.125 ? 0.375 : 0.125; }
     }
 
-    Label { x <- 12px; y <- 422px; width <- 101px; height <- 28px; text <- "高光底色比例"; }
+    Label { x <- 12px; y <- 422px; width <- 101px; height <- 28px; text <- "Specular tint"; }
     specular-tint-control := Slider {
         x <- 115px; y <- 422px; width <- 168px; height <- 28px;
         minimum <- 0; maximum <- 1; step <- 0.05; value <-> root.specular-tint;
     }
     emission-toggle := Button {
-        x <- 311px; y <- 422px; width <- 153px; height <- 28px; text <- "切换发光向量";
+        x <- 311px; y <- 422px; width <- 153px; height <- 28px; text <- "Emission vector";
         clicked => {
             root.emissive-factor = root.emissive-factor.x > 0
                 ? Vector3D.new(0, 0, 0) : Vector3D.new(0.75, 0.0, 0.25);
         }
     }
     iridescence-toggle := Button {
-        x <- 12px; y <- 464px; width <- 110px; height <- 28px; text <- "薄膜虹彩";
+        x <- 12px; y <- 464px; width <- 110px; height <- 28px; text <- "Thin-film color";
         clicked => { root.film-strength = root.film-strength > 0 ? 0 : 1; }
     }
     iridescence-thickness := Slider {
@@ -263,7 +263,7 @@ export component MaterialDebugDemo inherits Window {
     }
     iridescence-map-toggle := CheckBox {
         x <- 270px; y <- 464px; width <- 96px; height <- 28px;
-        text <- "虹彩贴图"; checked <-> root.film-maps;
+        text <- "Iridescence map"; checked <-> root.film-maps;
     }
     iridescence-import-toggle := CheckBox {
         x <- 375px; y <- 464px; width <- 90px; height <- 28px;

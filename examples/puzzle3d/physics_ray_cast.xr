@@ -7,7 +7,7 @@ struct RayActor {
 struct ProbeShape { shape: string, position: point3d, size: vector3d }
 
 export component PhysicsRayDemo inherits Window {
-    title <- "XRack · 物理空间查询";
+    title <- "XRack · Physics queries";
     width <- 720px; height <- 466px; resizable <- false; background <- #182937;
 
     property <vector3d> zero <- Vector3D.new(0, 0, 0);
@@ -109,31 +109,31 @@ export component PhysicsRayDemo inherits Window {
     }
     ray-status := Text {
         x <- 18px; y <- 14px; color <- #e9f1fa;
-        text <- root.mode == 3 ? "重叠 " + Model.count(root.overlaps)
-            : "最近 " + root.nearest.body + "   ·   命中 " + root.hit-count
-            + "   ·   距离 " + Math.round(root.nearest.distance * 1000) / 1000.0;
+        text <- root.mode == 3 ? "Overlap " + Model.count(root.overlaps)
+            : "Recent " + root.nearest.body + "   ·   Hit " + root.hit-count
+            + "   ·   Distance " + Math.round(root.nearest.distance * 1000) / 1000.0;
     }
     VerticalLayout {
         x <- 18px; y <- 44px; width <- 138px; height <- 98px;
         for hit in root.hits : Text {
-            text <- (hit.sensor ? "感应区 " : "刚体 ") + hit.body;
+            text <- (hit.sensor ? "Sensor " : "Rigid body ") + hit.body;
             color <- hit.sensor ? #dcc3ff : #b9e9e2;
         }
         for body in root.overlaps : Text {
-            text <- (body == root.sensor-body ? "感应区 " : "刚体 ") + body;
+            text <- (body == root.sensor-body ? "Sensor " : "Rigid body ") + body;
             color <- body == root.sensor-body ? #dcc3ff : #b9e9e2;
         }
     }
     HorizontalLayout {
         x <- 16px; y <- 395px; width <- 688px; height <- 45px; spacing <- 9px;
-        start := Button { text <- "重置场景"; clicked => { root.reset(); } }
+        start := Button { text <- "Reset scene"; clicked => { root.reset(); } }
         mode-button := Button {
-            text <- root.mode == 0 ? "射线" : root.mode == 1 ? "球体扫掠" : root.mode == 2 ? "复合扫掠" : "重叠查询";
+            text <- root.mode == 0 ? "Ray" : root.mode == 1 ? "Sphere sweep" : root.mode == 2 ? "Compound sweep" : "Overlap query";
             clicked => { root.mode = (root.mode + 1) % 4; }
         }
-        move := Button { text <- "移动前箱"; clicked => { root.advance(); } }
-        sensors := Button { text <- root.include-sensors ? "包含感应区" : "忽略感应区"; clicked => { root.include-sensors = !root.include-sensors; } }
-        groups := Button { text <- root.group-only ? "第 2 组" : "全部分组"; clicked => { root.group-only = !root.group-only; } }
-        ignored := Button { text <- root.skip-moving ? "跳过前箱" : "检测前箱"; clicked => { root.skip-moving = !root.skip-moving; } }
+        move := Button { text <- "Move front box"; clicked => { root.advance(); } }
+        sensors := Button { text <- root.include-sensors ? "Include sensors" : "Ignore sensors"; clicked => { root.include-sensors = !root.include-sensors; } }
+        groups := Button { text <- root.group-only ? "Group 2" : "All groups"; clicked => { root.group-only = !root.group-only; } }
+        ignored := Button { text <- root.skip-moving ? "Skip front box" : "Detect front box"; clicked => { root.skip-moving = !root.skip-moving; } }
     }
 }

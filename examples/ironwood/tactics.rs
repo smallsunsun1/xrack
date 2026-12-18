@@ -59,28 +59,28 @@ impl Status {
     pub fn effect_line(&self) -> String {
         let mut names = Vec::new();
         for (name, left) in [
-            ("定身", self.root),
-            ("眩晕", self.stun),
-            ("霜冻", self.chill),
-            ("战吼", self.inspiration),
-            ("星幕", self.ward_time),
+            ("Root", self.root),
+            ("Stun", self.stun),
+            ("Frost", self.chill),
+            ("War Cry", self.inspiration),
+            ("Star Veil", self.ward_time),
         ] {
             if left > 0 {
                 names.push(format!("{name} {}s", left.div_ceil(20)));
             }
         }
         for (name, key) in [
-            ("齐射", Buff::Volley),
-            ("列盾", Buff::Brace),
-            ("震地", Buff::Siege),
-            ("疾行", Buff::Haste),
+            ("Volley", Buff::Volley),
+            ("Shield wall", Buff::Brace),
+            ("Earthshaker", Buff::Siege),
+            ("Fleetfoot", Buff::Haste),
         ] {
             if let Some(e) = self.buffs.get(key) {
                 names.push(format!("{name} {}s", e.remaining.div_ceil(20)));
             }
         }
         if let Some((_, left)) = self.recall {
-            names.push(format!("归城 {:.1}s", left as f64 / 20.));
+            names.push(format!("Recall {:.1}s", left as f64 / 20.));
         }
         names.join("  ·  ")
     }
@@ -115,7 +115,7 @@ impl Battle {
             .map(|(id, _)| id)
             .collect();
         if idle.is_empty() {
-            self.hint = "没有空闲工匠".into();
+            self.hint = "No idle workers".into();
             return;
         }
         let i = idle
@@ -129,7 +129,11 @@ impl Battle {
         if let Some(&p) = self.world.get::<Pos>(id) {
             self.center(p);
         }
-        self.hint = format!("空闲工匠  {}/{}  ·  右键采集或协建", i + 1, idle.len());
+        self.hint = format!(
+            "Idle workers  {}/{}  ·  Right-click to gather or build",
+            i + 1,
+            idle.len()
+        );
     }
     pub fn update_economy(&mut self) {
         let mut living = [0; 2];
@@ -152,7 +156,7 @@ impl Battle {
             if state.missions.control.observe(controlled) {
                 state.gold += 45;
                 if side == Side::West {
-                    self.hint = "驻守据点完成 · 赤金 +45".into();
+                    self.hint = "Outpost held · Gold +45".into();
                 }
             }
         }
@@ -184,16 +188,16 @@ impl Battle {
             }
         }
         self.hint = if count == 0 {
-            "技能冷却中或单位无法行动".into()
+            "Ability cooling down or unit disabled".into()
         } else if kind == Mender {
             if manual {
-                "已关闭自动治疗"
+                "Auto heal off"
             } else {
-                "已开启自动治疗"
+                "Auto heal on"
             }
             .into()
         } else {
-            format!("{}  ·  {count} 人发动战技", kind.name())
+            format!("{}  ·  {count} used abilities", kind.name())
         };
     }
     pub fn activate_tactic(&mut self, id: Entity) -> bool {
@@ -343,7 +347,7 @@ impl Battle {
                 .bag[slot]
                 .is_none_or(|item| item.relic != Relic::Return)
         {
-            self.hint = "归城中断 · 未消耗行印".into();
+            self.hint = "Recall canceled · Seal preserved".into();
             return;
         }
         if remaining > 1 {
@@ -379,7 +383,7 @@ impl Battle {
                 });
             let Some(p) = dest else {
                 if b.id == hero.id {
-                    self.hint = "主堡周围没有空位".into();
+                    self.hint = "No space around keep".into();
                     return;
                 }
                 continue;
@@ -394,7 +398,7 @@ impl Battle {
             }
         }
         self.faction_mut(side).heroes[i].bag[slot] = None;
-        self.hint = format!("{count} 人返回主堡");
+        self.hint = format!("{count} returning to keep");
         self.pulses.push(Pulse {
             at: home,
             age: 0,

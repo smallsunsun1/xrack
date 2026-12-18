@@ -9,7 +9,7 @@ struct InlineActor {
 struct Scissor { x: length, y: length, width: length, height: length, enabled: bool }
 
 export component InlineViewDemo inherits Window {
-    title <- "XRack · 窗口内联 3D";
+    title <- "XRack · Inline window 3D";
     width <- 408px; height <- 292px; background <- #192838;
     in-out property <bool> inline: true;
     in-out property <bool> msaa: false;
@@ -59,11 +59,11 @@ export component InlineViewDemo inherits Window {
     Rectangle {
         x <- 199px; y <- 186px; width <- 184px; height <- 31px; border-radius <- 6px;
         background <- #26394bea;
-        Text { x <- 12px; y <- 6px; text <- "2D 内容覆盖视口"; color <- #ecf4ff; }
+        Text { x <- 12px; y <- 6px; text <- "2D Overlay content"; color <- #ecf4ff; }
     }
     inline-toggle := CheckBox {
         x <- 14px; y <- 237px; width <- 130px; height <- 31px;
-        text <- "窗口内联"; checked <-> root.inline;
+        text <- "Inline window"; checked <-> root.inline;
     }
     samples-toggle := CheckBox {
         x <- 148px; y <- 237px; width <- 76px; height <- 31px;
@@ -71,10 +71,10 @@ export component InlineViewDemo inherits Window {
     }
     second-toggle := CheckBox {
         x <- 229px; y <- 237px; width <- 97px; height <- 31px;
-        text <- "第二视口"; checked <-> root.second;
+        text <- "Second view"; checked <-> root.second;
     }
     scissor-toggle := CheckBox {
         x <- 331px; y <- 237px; width <- 70px; height <- 31px;
-        text <- "裁剪"; checked <-> root.scissored;
+        text <- "Clip"; checked <-> root.scissored;
     }
 }

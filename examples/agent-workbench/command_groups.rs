@@ -28,13 +28,13 @@ impl Status {
 
     fn label(&self) -> (String, String) {
         if self.active == 0 && self.failed == 0 && self.incomplete == 0 {
-            return ("全部完成".into(), "done".into());
+            return ("All done".into(), "done".into());
         }
         let mut parts = Vec::new();
         for (count, label) in [
-            (self.failed, "失败"),
-            (self.active, "进行中"),
-            (self.incomplete, "未完成"),
+            (self.failed, "Failed"),
+            (self.active, "In progress"),
+            (self.incomplete, "Incomplete"),
         ] {
             if count > 0 {
                 parts.push(format!("{count} {label}"));

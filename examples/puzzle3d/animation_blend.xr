@@ -41,7 +41,7 @@ struct MountedField {
 }
 
 export component AnimationBlendDemo inherits Window {
-    title <- "XRack · 动画混合";
+    title <- "XRack · Blend clips";
     width <- 580px;
     height <- 418px;
     resizable <- false;
@@ -164,34 +164,34 @@ export component AnimationBlendDemo inherits Window {
     }
     Label {
         x <- 14px; y <- 388px; width <- 552px; height <- 22px;
-        text <- "相机挂点  " + root.dolly-node.name + "  世界 x = " + root.dolly-node.origin.x;
+        text <- "Camera socket  " + root.dolly-node.name + "  World x = " + root.dolly-node.origin.x;
     }
     VerticalLayout {
         x <- 14px; y <- 246px; width <- 552px; height <- 138px; spacing <- 6px;
         HorizontalLayout {
             height <- 42px; spacing <- 8px;
-            from := Button { text <- "原片段"; width <- 80px; clicked => { root.blend = 0; } }
-            to := Button { text <- "目标片段"; width <- 96px; clicked => { root.blend = 1; } }
+            from := Button { text <- "Original clip"; width <- 80px; clicked => { root.blend = 0; } }
+            to := Button { text <- "Target clip"; width <- 96px; clicked => { root.blend = 1; } }
             blend-slider := Slider { minimum <- 0; maximum <- 1; value <-> root.blend; }
         }
         HorizontalLayout {
             height <- 42px; spacing <- 10px;
-            Text { text <- "原时间"; color <- #edf3ff; }
+            Text { text <- "Original time"; color <- #edf3ff; }
             from-slider := Slider { minimum <- 0; maximum <- 1; width <- 204px; value <-> root.from-time; }
-            Text { text <- "目标时间"; color <- #edf3ff; }
+            Text { text <- "Target time"; color <- #edf3ff; }
             to-slider := Slider { minimum <- 0; maximum <- 1; width <- 188px; value <-> root.to-time; }
         }
         HorizontalLayout {
             height <- 42px; spacing <- 10px;
-            Text { text <- "叠加权重"; width <- 80px; color <- #edf3ff; }
+            Text { text <- "Layer weight"; width <- 80px; color <- #edf3ff; }
             layer-slider := Slider { minimum <- 0; maximum <- 1; value <-> root.layer-weight; }
             field-toggle := Button {
-                text <- root.field-active ? "关闭力场" : "挂点力场";
+                text <- root.field-active ? "Force off" : "Socket field";
                 width <- 102px;
                 clicked => { root.field-active = !root.field-active; }
             }
             sparks-toggle := Button {
-                text <- root.sparks ? "关闭粒子" : "挂点粒子";
+                text <- root.sparks ? "Particles off" : "Socket particles";
                 width <- 112px;
                 clicked => { root.sparks = !root.sparks; }
             }
@@ -200,7 +200,7 @@ export component AnimationBlendDemo inherits Window {
 }
 
 export component NodePoseDemo inherits Window {
-    title <- "XRack · glTF 关节覆盖";
+    title <- "XRack · glTF Joint override";
     width <- 460px; height <- 310px;
     resizable <- false; background <- #141d29;
 
@@ -239,16 +239,16 @@ export component NodePoseDemo inherits Window {
     }
     Text {
         x <- 12px; y <- 240px; width <- 436px; color <- #d9efff;
-        text <- "Bend " + root.time + " s  ·  关节覆盖 " + root.angle + "°";
+        text <- "Bend " + root.time + " s  ·  Joint override " + root.angle + "°";
     }
     HorizontalLayout {
         x <- 12px; y <- 268px; width <- 436px; height <- 32px; spacing <- 8px;
         bend := Button {
-            text <- root.angle == 0 ? "转动关节" : "恢复关节";
+            text <- root.angle == 0 ? "Turn joint" : "Restore joint";
             clicked => { root.angle = root.angle == 0 ? 90 : 0; }
         }
         step-clip := Button {
-            text <- "切换片段时刻";
+            text <- "Clip time";
             clicked => { root.time = root.time == 0 ? 0.5 : 0; }
         }
     }
@@ -275,7 +275,7 @@ struct ClipStage {
 }
 
 export component ParticleClipDemo inherits Window {
-    title <- "XRack · glTF 动画发射";
+    title <- "XRack · glTF Animated emission";
     width <- 624px; height <- 428px; background <- #182333;
     in-out property <float> time: 1.65;
     in-out property <string> clip: "Slide";
@@ -332,34 +332,34 @@ export component ParticleClipDemo inherits Window {
             },
         ];
     }
-    Label { x <- 18px; y <- 294px; width <- 62px; height <- 34px; text <- "时间"; }
+    Label { x <- 18px; y <- 294px; width <- 62px; height <- 34px; text <- "Time"; }
     clip-time := Slider {
         x <- 82px; y <- 294px; width <- 522px; height <- 34px;
         minimum <- 0; maximum <- 2.8; value <-> root.time;
     }
     playback := Button {
         x <- 18px; y <- 344px; width <- 100px; height <- 34px;
-        text <- root.playing ? "暂停" : "播放";
+        text <- root.playing ? "Pause" : "Play";
         clicked => { root.playing = !root.playing; }
     }
     slide-key := Button {
-        x <- 130px; y <- 344px; width <- 100px; height <- 34px; text <- "平移";
+        x <- 130px; y <- 344px; width <- 100px; height <- 34px; text <- "Shift";
         clicked => { root.clip = "Slide"; }
     }
     step-key := Button {
-        x <- 242px; y <- 344px; width <- 100px; height <- 34px; text <- "阶跃";
+        x <- 242px; y <- 344px; width <- 100px; height <- 34px; text <- "Step";
         clicked => { root.clip = "Step"; }
     }
     turn-key := Button {
-        x <- 354px; y <- 344px; width <- 100px; height <- 34px; text <- "转向";
+        x <- 354px; y <- 344px; width <- 100px; height <- 34px; text <- "Steer";
         clicked => { root.clip = "Turn"; }
     }
     loop-choice := CheckBox {
         x <- 466px; y <- 344px; width <- 138px; height <- 34px;
-        text <- "循环出生"; checked <-> root.loop-births;
+        text <- "Loop spawn"; checked <-> root.loop-births;
     }
     burst-choice := CheckBox {
         x <- 18px; y <- 380px; width <- 250px; height <- 34px;
-        text <- "定时爆发（0.25s / 0.5–1s）"; checked <-> root.scheduled;
+        text <- "Timed burst (0.25s / 0.5–1s)"; checked <-> root.scheduled;
     }
 }

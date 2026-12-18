@@ -40,7 +40,9 @@ impl Editor {
     }
     fn layer_plan(&self, index: usize) -> io::Result<Review> {
         let names = self.levels.catalog.names();
-        let name = names.get(index).ok_or_else(|| invalid("未找到源关卡"))?;
+        let name = names
+            .get(index)
+            .ok_or_else(|| invalid("Source level not found"))?;
         let maps = WorldMap::resolve_sublevels(
             name,
             |k| self.level_map(names.iter().position(|n| n == k)?),
@@ -52,11 +54,13 @@ impl Editor {
             let id = names
                 .iter()
                 .position(|n| n == &key)
-                .ok_or_else(|| invalid("关卡已移除"))?;
+                .ok_or_else(|| invalid("Level removed"))?;
             if index != self.levels.index && id == self.levels.index {
-                return Err(invalid("此组合会产生子关卡循环引用"));
+                return Err(invalid("This group would create a sublevel cycle"));
             }
-            let previous = self.level_map(id).ok_or_else(|| invalid("找不到源关卡"))?;
+            let previous = self
+                .level_map(id)
+                .ok_or_else(|| invalid("Source level not found"))?;
             if previous != &map {
                 self.check_layer_candidate(&map)?;
                 updates.push((id, map));
@@ -68,7 +72,7 @@ impl Editor {
         Ok(Review {
             source: self.levels.index,
             revisions: self.revisions(),
-            summary: format!("{} 处更新   ·   {}", updates.len(), path.join("  →  ")),
+            summary: format!("{} updates   ·   {}", updates.len(), path.join("  →  ")),
             updates,
         })
     }
@@ -80,7 +84,7 @@ impl Editor {
     }
     fn commit_layers(&mut self, review: Review) -> io::Result<()> {
         if review.source != self.levels.index || self.revisions() != review.revisions {
-            return Err(invalid("预览后场景发生变化，请重新分析"));
+            return Err(invalid("Scene changed since preview, Analyze again"));
         }
         for (_, map) in &review.updates {
             self.check_layer_candidate(map)?;
@@ -93,10 +97,10 @@ impl Editor {
                     .levels
                     .parked
                     .get_mut(&i)
-                    .ok_or_else(|| invalid("场景已关闭"))?
+                    .ok_or_else(|| invalid("Scene closed"))?
                     .doc
             };
-            history.transaction("同步子关卡", |draft| {
+            history.transaction("Sync sublevel", |draft| {
                 *draft = map;
                 Ok::<_, io::Error>(())
             })?;
@@ -185,7 +189,7 @@ impl Editor {
                 .collect(),
         );
         ui.set_layer_summary(format!(
-            "{}   ·   {} / {} 层开启    ·    {} 个对象可见",
+            "{}   ·   {} / {} layers on    ·    {} objects visible",
             self.levels.catalog.names()[self.levels.index],
             count,
             layers.len(),
@@ -251,16 +255,16 @@ impl Editor {
             .and_then(|id| self.doc.current().objects.iter().find(|p| p.id == id))
             .map(|p| p.at.map(|x| x / 128));
         let mut caption = pos.map_or_else(
-            || "先选择一个对象".to_owned(),
-            |p| format!("所选分区    X {}    Z {}", p[0], p[1]),
+            || "Select an object first".to_owned(),
+            |p| format!("Selected cells    X {}    Z {}", p[0], p[1]),
         );
         if let Some(peer) = self.peer.as_ref() {
             for (at, id, own) in peer.reserved_cells() {
                 if own || Some(at) == pos {
                     caption.push_str(&format!(
-                        "    ·    {}占用 [{}, {}]",
+                        "    ·    {} In use [{}, {}]",
                         if own {
-                            "我".to_owned()
+                            "Me".to_owned()
                         } else {
                             format!("P{}", id.0)
                         },
@@ -279,33 +283,35 @@ impl Editor {
         key: i64,
     ) -> io::Result<&'static str> {
         if self.session.is_some() || ui.get_player() {
-            return Err(invalid("请先停止试玩"));
+            return Err(invalid("Stop play first"));
         }
         if verb == "layer-open" {
             ui.set_layers_open(true);
-            return Ok("数据层与子关卡");
+            return Ok("Layers and sublevels");
         }
         if !ui.get_layers_open() {
-            return Err(invalid("请打开数据层面板"));
+            return Err(invalid("Open Data Layers"));
         }
         if matches!(verb, "layer-preview" | "layer-update" | "layer-restore") {
             if self.peer.is_some() {
-                return Err(invalid("请在本地项目中操作子关卡"));
+                return Err(invalid("Manage sublevels in a local project"));
             }
             match verb {
                 "layer-preview" => {
                     self.layer_tools.review = None;
                     self.layer_tools.review = Some(self.layer_plan(self.levels.index)?);
-                    return Ok("星号表示有变化的关卡，确认后按依赖顺序刷新");
+                    return Ok(
+                        "Star marks modified levels, Confirm to refresh in dependency order",
+                    );
                 }
                 "layer-update" => {
                     let review = self
                         .layer_tools
                         .review
                         .take()
-                        .ok_or_else(|| invalid("请先分析依赖"))?;
+                        .ok_or_else(|| invalid("Analyze dependencies first"))?;
                     self.commit_layers(review)?;
-                    return Ok("已刷新依赖链。可在各关卡分别撤销");
+                    return Ok("Dependencies refreshed. Undo in each level");
                 }
                 _ => {
                     let active = self
@@ -314,12 +320,12 @@ impl Editor {
                         .get(&self.levels.index)
                         .and_then(|f| self.doc.current().scene.layers.get(&f.active))
                         .cloned()
-                        .ok_or_else(|| invalid("请选择子关卡"))?;
-                    self.doc.transaction("还原子关卡的位置调整", |map| {
+                        .ok_or_else(|| invalid("Select a sublevel"))?;
+                    self.doc.transaction("Reset sublevel offsets", |map| {
                         active.reset_positions(map)?;
                         map.validate()
                     })?;
-                    return Ok("已还原子关卡位置");
+                    return Ok("Sublevel positions reset");
                 }
             }
         }
@@ -330,7 +336,11 @@ impl Editor {
         let active = filter.active.clone();
         let name = ui.get_layer_name().trim().to_owned();
         let layers = &map.scene.layers;
-        let current = || layers.get(&active).ok_or_else(|| invalid("请选择数据层"));
+        let current = || {
+            layers
+                .get(&active)
+                .ok_or_else(|| invalid("Select a data layer"))
+        };
         match verb {
             "layer-reserve" | "layer-release" => {
                 let pos = if verb == "layer-reserve" {
@@ -338,7 +348,7 @@ impl Editor {
                         map.objects
                             .iter()
                             .find(|p| Some(p.id) == self.selected)
-                            .ok_or_else(|| invalid("请先选择对象"))?
+                            .ok_or_else(|| invalid("Select an object first"))?
                             .at
                             .map(|v| v / 128),
                     )
@@ -347,31 +357,31 @@ impl Editor {
                 };
                 self.peer
                     .as_mut()
-                    .ok_or_else(|| invalid("请先连接协作服务"))?
+                    .ok_or_else(|| invalid("Connect to collaboration"))?
                     .reserve_cell(pos)?;
-                return Ok("已请求服务器变更分区预留");
+                return Ok("Cell reservation change requested");
             }
             "layer-pick" => {
                 filter.active = layers
                     .keys()
                     .nth(key as usize)
                     .cloned()
-                    .ok_or_else(|| invalid("图层已改变"))?;
-                return Ok("已切换图层");
+                    .ok_or_else(|| invalid("Layer changed"))?;
+                return Ok("Layer switched");
             }
             "layer-choose"
                 if self.levels.catalog.names().get(key as usize).is_some()
                     && key as usize != level =>
             {
                 filter.source = key as usize;
-                return Ok("已选择子关卡源");
+                return Ok("Sublevel source selected");
             }
             "layer-eye" => {
                 current()?;
                 if !filter.hidden.remove(&active) {
                     filter.hidden.insert(active);
                 }
-                return Ok("已切换本地可见性");
+                return Ok("Local visibility changed");
             }
             "layer-solo" => {
                 current()?;
@@ -381,29 +391,29 @@ impl Editor {
                 } else {
                     Some(active)
                 };
-                return Ok("已切换图层隔离");
+                return Ok("Layer isolation toggled");
             }
             "layer-all" => {
                 filter.solo = None;
                 filter.hidden.clear();
-                return Ok("已显示所有数据层");
+                return Ok("All layers visible");
             }
             "layer-focus" => {
-                let actor = u32::try_from(key).map_err(|_| invalid("对象已改变"))?;
+                let actor = u32::try_from(key).map_err(|_| invalid("Object changed"))?;
                 let p = map
                     .objects
                     .iter()
                     .find(|p| p.id == actor && current().is_ok_and(|l| l.members.contains(&actor)))
-                    .ok_or_else(|| invalid("对象不在此层"))?;
+                    .ok_or_else(|| invalid("Object outside layer"))?;
                 self.selected = Some(actor);
                 self.multiple = false;
                 self.selected_set.clear();
                 self.camera.focus(super::play::position(map, p));
-                return Ok("已定位对象");
+                return Ok("Object located");
             }
             "layer-compose" | "layer-refresh" => {
                 if self.peer.is_some() {
-                    return Err(invalid("子关卡组合仅限本地编辑"));
+                    return Err(invalid("Compose sublevels in local mode"));
                 }
                 let refresh = verb == "layer-refresh";
                 let (title, idx, offset) = if refresh {
@@ -414,19 +424,19 @@ impl Editor {
                         .names()
                         .iter()
                         .position(|s| *s == row.source)
-                        .ok_or_else(|| invalid("源关卡已移除"))?;
+                        .ok_or_else(|| invalid("Source level removed"))?;
                     (active, i, row.offset)
                 } else {
                     let x = ui
                         .get_layer_dx()
                         .trim()
                         .parse::<i32>()
-                        .map_err(|_| invalid("请输入整数偏移"))?;
+                        .map_err(|_| invalid("Enter an integer offset"))?;
                     let z = ui
                         .get_layer_dz()
                         .trim()
                         .parse::<i32>()
-                        .map_err(|_| invalid("请输入整数偏移"))?;
+                        .map_err(|_| invalid("Enter an integer offset"))?;
                     (name, filter.source, [x.into(), z.into()])
                 };
                 let source = &self
@@ -434,13 +444,13 @@ impl Editor {
                     .catalog
                     .names()
                     .get(idx)
-                    .ok_or_else(|| invalid("无效源关卡"))?
+                    .ok_or_else(|| invalid("Invalid source level"))?
                     .clone();
                 if idx == level {
-                    return Err(invalid("请从列表选择另一关卡"));
+                    return Err(invalid("Choose another level"));
                 }
                 if !refresh && layers.contains_key(&title) {
-                    return Err(invalid("已有同名数据层"));
+                    return Err(invalid("Data layer name taken"));
                 }
                 let mut plan = self.layer_plan(idx)?;
                 let other = plan
@@ -448,7 +458,7 @@ impl Editor {
                     .iter()
                     .find_map(|(i, map)| (*i == idx).then_some(map))
                     .or_else(|| self.level_map(idx))
-                    .ok_or_else(|| invalid("找不到子关卡"))?;
+                    .ok_or_else(|| invalid("Sublevel not found"))?;
                 let mut candidate = self.doc.current().clone();
                 candidate.compose_sublevel(
                     &title,
@@ -460,17 +470,17 @@ impl Editor {
                 plan.updates.push((level, candidate));
                 self.commit_layers(plan)?;
                 self.layer_tools.filters.entry(level).or_default().active = title;
-                return Ok("已同步子关卡对象与层级，可整体撤销");
+                return Ok("Sublevel objects and hierarchy synced. Undo as one edit");
             }
             _ => {}
         }
         let mut next_name = active.clone();
-        self.doc.transaction("编辑数据层", |m| {
+        self.doc.transaction("Edit data layer", |m| {
             let layers = &mut m.scene.layers;
             match verb {
                 "layer-new" => {
                     if layers.contains_key(&name) {
-                        return Err(invalid("图层已存在"));
+                        return Err(invalid("Layer already exists"));
                     }
                     layers.insert(name.clone(), DataLayer::new(selected));
                     next_name = name;
@@ -478,17 +488,17 @@ impl Editor {
                 "layer-drop" => {
                     layers
                         .remove(&active)
-                        .ok_or_else(|| invalid("请选择图层"))?;
+                        .ok_or_else(|| invalid("Select a layer"))?;
                 }
                 "layer-add" | "layer-remove" => {
                     let layer = layers
                         .get_mut(&active)
-                        .ok_or_else(|| invalid("请选择图层"))?;
+                        .ok_or_else(|| invalid("Select a layer"))?;
                     if !layer.source.is_empty() {
-                        return Err(invalid("请先分离子关卡"));
+                        return Err(invalid("Detach sublevel first"));
                     }
                     if selected.is_empty() {
-                        return Err(invalid("请选择对象"));
+                        return Err(invalid("Select an object"));
                     }
                     for id in selected {
                         if verb == "layer-add" {
@@ -501,15 +511,15 @@ impl Editor {
                 "layer-detach" => {
                     let layer = layers
                         .get_mut(&active)
-                        .ok_or_else(|| invalid("请选择子关卡"))?;
+                        .ok_or_else(|| invalid("Select a sublevel"))?;
                     *layer = DataLayer::new(layer.members.iter().copied());
                 }
-                _ => return Err(invalid("未知图层操作")),
+                _ => return Err(invalid("Unknown layer action")),
             }
             m.to_tiled()?;
             Ok::<_, io::Error>(())
         })?;
         filter.active = next_name;
-        Ok("已更新数据层，移除图层不会删除场景对象")
+        Ok("Data layer updated, Removing the layer keeps its objects")
     }
 }

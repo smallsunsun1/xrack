@@ -34,16 +34,16 @@ impl Rule {
         if let Some(change) = self
             .comparison
             .checked_sub(6)
-            .and_then(|i| ["变化", "增大", "减小"].get(i as usize))
+            .and_then(|i| ["Changed", "Increased", "Decreased"].get(i as usize))
         {
-            return format!("{} {}   ·   每 {} 次", self.source, change, self.every);
+            return format!("{} {}   ·   per {} times", self.source, change, self.every);
         }
         let op = [">=", "<=", "=", "≠", ">", "<"]
             .get(self.comparison as usize)
             .copied()
             .unwrap_or("?");
         format!(
-            "{} {op} {}   ·   每 {} 次",
+            "{} {op} {}   ·   per {} times",
             self.source, self.threshold, self.every
         )
     }
@@ -124,8 +124,11 @@ impl Editor {
         delta: [f64; 2],
     ) -> io::Result<&'static str> {
         let canvas = &self.panels.xr;
-        let id = self.selected.ok_or_else(|| invalid("请选择对象"))?;
-        let doc = canvas.doc.as_ref().ok_or_else(|| invalid("请先检查源码"))?;
+        let id = self.selected.ok_or_else(|| invalid("Select an object"))?;
+        let doc = canvas
+            .doc
+            .as_ref()
+            .ok_or_else(|| invalid("Check source first"))?;
         let mut prefs = self.prefs.clone();
         let scene = self.levels.catalog.names()[self.levels.index].clone();
         let objects = prefs.blueprints.entry(scene.clone()).or_default();
@@ -147,7 +150,7 @@ impl Editor {
                 let row = entries
                     .get(key)
                     .filter(|_| ui.get_xr_mode() == 0 && ui.get_xr_palette())
-                    .ok_or_else(|| invalid("请先选择组件字段"))?;
+                    .ok_or_else(|| invalid("Select a component field"))?;
                 let watch = Watch {
                     owner: row.owner.clone(),
                     path: row.path.clone(),
@@ -158,55 +161,57 @@ impl Editor {
                         .values()
                         .any(|rule| rule.source == format!("{}.{}", watch.owner, watch.path))
                     {
-                        return Err(invalid("该字段正用于条件断点，请先清除条件"));
+                        return Err(invalid("Field used by a breakpoint, Clear condition first"));
                     }
                     marks.watches.remove(i);
-                    "已取消字段监视"
+                    "Watch removed"
                 } else {
                     if marks.watches.len() >= 3 {
-                        return Err(invalid("每个对象最多同时监视三个字段，点击 ★ 可取消"));
+                        return Err(invalid(
+                            "Watch up to three fields per object. Click ★ Cancelable",
+                        ));
                     }
                     marks.watches.push(watch);
-                    "已监视字段，下一次调用完成后将记录帧末值"
+                    "Watching field, Final value recorded after the next call"
                 }
             }
             "xr-layout" => {
                 marks.positions.clear();
-                "已恢复自动排列"
+                "Automatic layout restored"
             }
             "xr-select" => {
                 let n = doc.node(key)?;
                 let (x, y) = canvas.position(key, n);
                 if !delta.iter().all(|v| v.is_finite()) {
-                    return Err(invalid("坐标无效"));
+                    return Err(invalid("Invalid coordinates"));
                 }
                 let position = (
                     (x + delta[0].clamp(-9600., 9600.) as i64).clamp(4, 9400),
                     (y + delta[1].clamp(-9600., 9600.) as i64).clamp(4, 9450),
                 );
                 marks.positions.insert(doc.anchors[key].clone(), position);
-                "节点布局已更新"
+                "Node layout updated"
             }
             "xr-clear-breaks" => {
                 marks.stops.clear();
                 marks.rules.clear();
-                "已清除此对象的断点"
+                "Object breakpoints cleared"
             }
             "xr-rule-apply" | "xr-rule-reset" => {
                 if !ui.get_xr_attached() {
-                    return Err(invalid("请先添加蓝图到对象"));
+                    return Err(invalid("Attach a blueprint first"));
                 }
                 let anchor = &doc.anchors[canvas.selected];
                 if action == "xr-rule-reset" {
                     marks.rules.remove(anchor);
-                    "已恢复无条件断点"
+                    "Unconditional breakpoint restored"
                 } else {
                     let source = ui.get_xr_rule_source().trim().to_owned();
                     if source.is_empty()
                         || source.len() > 128
                         || source.chars().any(char::is_whitespace)
                     {
-                        return Err(invalid("填写 tick、局部变量名或已监视的组件.字段"));
+                        return Err(invalid("Fill tick, Local name or watched component.Field"));
                     }
                     if source.contains('.')
                         && !marks
@@ -214,19 +219,19 @@ impl Editor {
                             .iter()
                             .any(|w| format!("{}.{}", w.owner, w.path) == source)
                     {
-                        return Err(invalid("请先在组件接口中监视该字段"));
+                        return Err(invalid("Watch this field in Component API first"));
                     }
                     let comparison = u8::try_from(ui.get_xr_rule_op())
                         .ok()
                         .filter(|&n| n < 9)
-                        .ok_or_else(|| invalid("比较方式无效"))?;
+                        .ok_or_else(|| invalid("Invalid comparison"))?;
                     let threshold = if comparison >= 6 {
                         0
                     } else {
                         ui.get_xr_rule_limit()
                             .trim()
                             .parse::<i32>()
-                            .map_err(|_| invalid("阈值必须为整数"))?
+                            .map_err(|_| invalid("Integer threshold required"))?
                     };
                     let every = ui
                         .get_xr_rule_every()
@@ -234,7 +239,7 @@ impl Editor {
                         .parse::<u32>()
                         .ok()
                         .filter(|n| (1..=1000000).contains(n))
-                        .ok_or_else(|| invalid("匹配间隔应为 1 至 1000000"))?;
+                        .ok_or_else(|| invalid("Hit interval must be 1 to 1000000"))?;
                     marks.stops.insert(anchor.clone());
                     marks.rules.insert(
                         anchor.clone(),
@@ -245,23 +250,23 @@ impl Editor {
                             every,
                         },
                     );
-                    "条件断点已启用，每次试玩重新计数"
+                    "Conditional breakpoint enabled, Count resets on play"
                 }
             }
             "xr-break" => {
                 if !ui.get_xr_attached() {
-                    return Err(invalid("请先添加蓝图到对象"));
+                    return Err(invalid("Attach a blueprint first"));
                 }
                 let anchor = &doc.anchors[canvas.selected];
                 if marks.stops.remove(anchor) {
                     marks.rules.remove(anchor);
-                    "已移除断点"
+                    "Breakpoint removed"
                 } else {
                     marks.stops.insert(anchor.clone());
-                    "已设置断点，命中后在当前模拟帧结束时暂停"
+                    "Breakpoint set, Pause at the end of the current tick on hit"
                 }
             }
-            _ => return Err(invalid("未知蓝图设置")),
+            _ => return Err(invalid("Unknown blueprint setting")),
         };
         if temporary {
             if let Some(s) = self.session.as_mut() {

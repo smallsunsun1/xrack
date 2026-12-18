@@ -9,8 +9,8 @@ export component FieldNotes inherits Window {
     in-out property <string> content: "";
     in property <string> saved-content: "";
     in property <string> path: "";
-    in property <string> document-name: "未命名";
-    in-out property <string> status: "支持 UTF-8 文本与 Markdown";
+    in property <string> document-name: "Untitled";
+    in-out property <string> status: "Support UTF-8 Text and Markdown";
     in property <bool> working: false;
     out property <bool> dirty <- root.content != root.saved-content;
     private property <bool> locked <- root.working || open-picker.pending || save-picker.pending || discard.pending;
@@ -47,30 +47,30 @@ export component FieldNotes inherits Window {
 
     open-picker := FileDialog {
         mode <- open-file;
-        title <- "打开笔记";
+        title <- "Open notes";
         name-filters <- ["Text and Markdown (*.txt *.md)"];
         accepted(paths) => { root.open-document(self.selected-file); }
-        canceled => { root.status = "已取消打开"; }
+        canceled => { root.status = "Open canceled"; }
         failed(message) => { root.status = message; }
     }
 
     save-picker := FileDialog {
         mode <- save-file;
-        title <- "保存笔记";
+        title <- "Save notes";
         file-name <- root.path == "" ? "notes.txt" : root.document-name;
         name-filters <- ["Text and Markdown (*.txt *.md)"];
         accepted(paths) => { root.save-document(self.selected-file); }
-        canceled => { root.status = "已取消保存"; }
+        canceled => { root.status = "Save canceled"; }
         failed(message) => { root.status = message; }
     }
 
     discard := MessageDialog {
-        title <- "放弃未保存的修改？";
-        text <- root.opening ? "打开另一份笔记会替换当前内容。" : "关闭窗口后将丢失当前修改。";
+        title <- "Discard unsaved changes?";
+        text <- root.opening ? "Opening another note replaces this one." : "Closing loses current changes.";
         level <- warning;
         buttons <- ok-cancel;
         accepted => { root.discard-confirmed(); }
-        rejected => { root.status = "继续编辑"; }
+        rejected => { root.status = "Keep editing"; }
         failed(message) => { root.status = message; }
     }
 
@@ -81,31 +81,31 @@ export component FieldNotes inherits Window {
     VerticalLayout {
         padding <- 16px;
         spacing <- 10px;
-        Text { font-size <- 20px; text <- root.document-name + (root.dirty ? "  ·  未保存" : ""); }
+        Text { font-size <- 20px; text <- root.document-name + (root.dirty ? "  ·  Unsaved" : ""); }
         HorizontalLayout {
             alignment <- start;
             spacing <- 8px;
             open := Button {
-                text <- "打开…";
+                text <- "Open…";
                 enabled <- !root.locked;
                 clicked => { root.request-open(); }
             }
             save := Button {
-                text <- "保存";
+                text <- "Save";
                 primary <- true;
                 enabled <- !root.locked && root.dirty;
                 clicked => { root.request-save(); }
             }
             save-as := Button {
-                text <- "另存为…";
+                text <- "Save as…";
                 enabled <- !root.locked;
                 clicked => { save-picker.open(); }
             }
         }
         editor := TextEdit {
-            accessible-name <- "笔记正文";
+            accessible-name <- "Note body";
             text <-> root.content;
-            placeholder-text <- "写下你的笔记…";
+            placeholder-text <- "Write your notes…";
             read-only <- root.locked;
             wrap <- word-wrap;
             padding <- 10px;

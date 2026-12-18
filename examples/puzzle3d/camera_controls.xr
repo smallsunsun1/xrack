@@ -75,12 +75,12 @@ export component CameraControlsDemo inherits Window {
 
     Text {
         x <- 12px; y <- 218px;
-        text <- "绕视 / 平移 / 缩放";
+        text <- "Orbit / Shift / Scale";
         color <- #cdd9e5;
     }
     toggle-navigation := Button {
         x <- 304px; y <- 215px; width <- 126px; height <- 28px;
-        text <- root.navigation-enabled ? "停用相机操作" : "启用相机操作";
+        text <- root.navigation-enabled ? "Lock camera" : "Unlock camera";
         clicked => { root.navigation-enabled = !root.navigation-enabled; }
     }
     Text {

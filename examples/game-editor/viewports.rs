@@ -65,7 +65,7 @@ impl Deck {
                 grid_x: zero_x.rem_euclid(step),
                 grid_y: zero_y.rem_euclid(step),
                 slot: (i + 1) as i64,
-                tag: ["俯视   XZ", "正视   XY", "侧视   ZY"][i].into(),
+                tag: ["Top   XZ", "Front   XY", "Side   ZY"][i].into(),
                 ex,
                 ey,
                 ez,
@@ -105,7 +105,7 @@ impl Editor {
                 .chain(b)
                 .any(|n| !n.is_finite() || n.abs() > 1e5)
         {
-            return Err(invalid("请先返回 3D 编辑视口"));
+            return Err(invalid("Return first 3D Editor viewport"));
         }
         self.deck.active = slot as usize;
         let speed = self.deck.speed;
@@ -117,11 +117,11 @@ impl Editor {
         match verb {
             "look" if slot == 0 => {
                 view.look(a);
-                Ok("右键环视 · WASD 飞行 · Q / E 升降 · 滚轮调速")
+                Ok("Right-drag to orbit · WASD Fly · Q / E Elevate · Scroll for speed")
             }
             "truck" => {
                 view.truck(a);
-                Ok("平移视口")
+                Ok("Pan view")
             }
             "dolly" => {
                 let factor = if a[0] > 0. { 0.85 } else { 1. / 0.85 };
@@ -130,26 +130,26 @@ impl Editor {
                 } else {
                     view.zoom(factor);
                 }
-                Ok("视口已更新")
+                Ok("Viewport updated")
             }
             "fly" if slot == 0 => {
                 if !view.perspective() {
                     view.look([0.; 2])
                 }
                 view.fly([a[0], a[1], b[0]], speed * b[1].clamp(0., 0.1));
-                Ok("飞行模式 · 松开右键结束")
+                Ok("Fly mode · Release right button to finish")
             }
             "speed" if slot == 0 => {
                 self.deck.speed = (speed * if a[0] > 0. { 2. } else { 0.5 }).clamp(0.5, 128.);
-                Ok("已调整飞行速度")
+                Ok("Flight speed adjusted")
             }
             "quad" => {
                 self.deck.active = 0;
-                Ok("四视图共享选择，正交视图中拖动可沿对应平面移动")
+                Ok("Views share selection. Drag in ortho view to move along the plane")
             }
             "reset-views" => {
                 self.deck = Deck::default();
-                Ok("已重置正交视图")
+                Ok("Ortho view reset")
             }
             "plane-pick" | "plane-drag" if slot > 0 => {
                 let camera = *view;
@@ -157,9 +157,9 @@ impl Editor {
             }
             "plane-cancel" => {
                 self.drag = None;
-                Ok("取消视图拖动")
+                Ok("Cancel viewport drag")
             }
-            _ => Err(invalid("无效视口操作")),
+            _ => Err(invalid("Invalid viewport action")),
         }
     }
     fn edit_plane(
@@ -187,7 +187,7 @@ impl Editor {
                 .objects
                 .iter()
                 .find(|p| p.id == id)
-                .ok_or_else(|| invalid("未找到对象"))?
+                .ok_or_else(|| invalid("Object not found"))?
                 .at;
             let shift = std::array::from_fn(|axis| {
                 let units = ([x, z][axis] * scale * self.gizmo().gain()).round();
@@ -209,7 +209,7 @@ impl Editor {
                 let mut draft = map.clone();
                 move_all(&mut draft)?;
                 self.drag = Some((id, draft));
-                return Ok("松开应用平面变换");
+                return Ok("Release to apply plane transform");
             }
             if lift == 0 {
                 self.doc.translate(&group, shift)?;
@@ -217,7 +217,7 @@ impl Editor {
                 self.doc.edit(move_all)?;
             }
         } else if preview {
-            return Ok("选择对象");
+            return Ok("Select object");
         }
         if !self.selected_set.contains(&id) {
             self.selected_set.clear();
@@ -226,6 +226,6 @@ impl Editor {
         self.selected = Some(id);
         self.linking = false;
         self.brush = None;
-        Ok("视图选择已同步")
+        Ok("Selection synced")
     }
 }

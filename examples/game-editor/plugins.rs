@@ -1,4 +1,5 @@
 //! Trusted, statically linked Rust extensions. No project file can load code.
+pub(crate) mod packages;
 use super::{Editor, Registry, SceneScope, Studio, WorldMap, invalid};
 use std::{
     collections::BTreeMap,
@@ -37,7 +38,7 @@ pub trait EditorPlugin {
         ids: &[u32],
     ) -> io::Result<()> {
         if !self.parameters(key).is_empty() {
-            return Err(invalid("多参数命令需要实现 run_with"));
+            return Err(invalid("Multi-parameter commands must implement run_with"));
         }
         self.run(
             key,
@@ -55,7 +56,7 @@ pub trait EditorPlugin {
     fn on_event(&self, _event: PluginEvent, _map: &WorldMap, _selection: &[u32]) {}
     fn run(&self, key: &str, _value: i32, map: &mut WorldMap, selection: &[u32]) -> io::Result<()> {
         if key != "apply" {
-            return Err(invalid("未实现该命令"));
+            return Err(invalid("Command not implemented"));
         }
         self.apply(map, selection)
     }
@@ -64,7 +65,7 @@ pub trait EditorPlugin {
     }
     fn describe(&self, map: &WorldMap, selection: &[u32]) -> String;
     fn apply(&self, _map: &mut WorldMap, _selection: &[u32]) -> io::Result<()> {
-        Err(invalid("扩展未提供默认工具"))
+        Err(invalid("Extension has no default tool"))
     }
     /// Return a local converted source with dependencies beneath its directory.
     /// None passes the original path to the next importer.
@@ -86,7 +87,7 @@ pub fn open_project_with_plugins(
             || p.title().trim().is_empty()
             || !names.insert(p.title())
         {
-            return Err(invalid("扩展名称为空或重复"));
+            return Err(invalid("Empty or duplicate extension name"));
         }
         validate_commands(p.as_ref())?;
         p.register(&mut registry)?;
@@ -128,7 +129,7 @@ impl EditorPlugin for Align {
             PropertyEditor {
                 component: "Appearance",
                 path: "yaw",
-                title: "偏航角 °",
+                title: "Yaw °",
                 control: PropertyControl::Slider {
                     min: -360,
                     max: 360,
@@ -138,12 +139,12 @@ impl EditorPlugin for Align {
             PropertyEditor {
                 component: "Appearance",
                 path: "scale",
-                title: "尺寸预设",
+                title: "Size preset",
                 control: PropertyControl::Presets(&[
-                    ("半尺寸", "50"),
-                    ("原尺寸", "100"),
-                    ("1.5 倍", "150"),
-                    ("2 倍", "200"),
+                    ("Half size", "50"),
+                    ("Original size", "100"),
+                    ("1.5 x", "150"),
+                    ("2 x", "200"),
                 ]),
             },
         ]
@@ -152,11 +153,11 @@ impl EditorPlugin for Align {
         &[
             PluginPanel {
                 key: "selection",
-                title: "选区与布局",
+                title: "Selection and layout",
             },
             PluginPanel {
                 key: "scene",
-                title: "场景构成",
+                title: "Scene composition",
             },
         ]
     }
@@ -178,20 +179,20 @@ impl EditorPlugin for Align {
                     .count()
             };
             return vec![
-                PanelItem::Heading("组件覆盖率".into()),
-                metric("拥有材质图", count("MaterialGraph")),
-                metric("拥有动画", count("Animator")),
-                metric("拥有蓝图", count("XRack")),
-                metric("拥有碰撞体", count("Collider")),
+                PanelItem::Heading("Component coverage".into()),
+                metric("Has material graph", count("MaterialGraph")),
+                metric("Animated", count("Animator")),
+                metric("Has blueprint", count("XRack")),
+                metric("Has collider", count("Collider")),
                 PanelItem::Value {
-                    label: "装饰植被".into(),
+                    label: "Decorative foliage".into(),
                     value: map.scene.foliage.len().to_string(),
                 },
             ];
         }
         let mut items = vec![
-            PanelItem::Heading("当前选区".into()),
-            metric("已选对象", selection.len()),
+            PanelItem::Heading("Selection".into()),
+            metric("Selected object", selection.len()),
         ];
         for id in selection.iter().take(4) {
             if let Some(p) = map.objects.iter().find(|p| p.id == *id) {
@@ -203,11 +204,11 @@ impl EditorPlugin for Align {
         }
         items.push(PanelItem::Command {
             key: "offset".into(),
-            label: "配置平面偏移".into(),
+            label: "Set plane offset".into(),
         });
         items.push(PanelItem::Command {
             key: "apply".into(),
-            label: "对齐至首个对象".into(),
+            label: "Align to first object".into(),
         });
         items
     }
@@ -220,7 +221,7 @@ impl EditorPlugin for Align {
                 PluginParameter {
                     key: "x",
                     input: PluginInput {
-                        label: "X 偏移",
+                        label: "X Offset",
                         initial: 12,
                         min: -512,
                         max: 512,
@@ -229,7 +230,7 @@ impl EditorPlugin for Align {
                 PluginParameter {
                     key: "z",
                     input: PluginInput {
-                        label: "Z 偏移",
+                        label: "Z Offset",
                         initial: 8,
                         min: -512,
                         max: 512,
@@ -256,10 +257,10 @@ impl EditorPlugin for Align {
             );
         }
         let (Some(&x), Some(&z)) = (args.get("x"), args.get("z")) else {
-            return Err(invalid("需要两个方向的偏移量"));
+            return Err(invalid("Offsets required for both axes"));
         };
         if ids.is_empty() {
-            return Err(invalid("请选择待移动的对象"));
+            return Err(invalid("Select objects to move"));
         }
         map.move_subtrees(ids, [x.into(), z.into()])
     }
@@ -267,14 +268,14 @@ impl EditorPlugin for Align {
         &[
             PluginCommand {
                 key: "apply",
-                title: "对齐至首个对象",
+                title: "Align to first object",
                 input: None,
             },
             PluginCommand {
                 key: "shift",
-                title: "沿 X 轴偏移",
+                title: "Offset X",
                 input: Some(PluginInput {
-                    label: "地图像素",
+                    label: "map pixels",
                     initial: 12,
                     min: -512,
                     max: 512,
@@ -282,9 +283,9 @@ impl EditorPlugin for Align {
             },
             PluginCommand {
                 key: "shift-z",
-                title: "沿 Z 轴偏移",
+                title: "Offset Z",
                 input: Some(PluginInput {
-                    label: "地图像素",
+                    label: "map pixels",
                     initial: 12,
                     min: -512,
                     max: 512,
@@ -292,7 +293,7 @@ impl EditorPlugin for Align {
             },
             PluginCommand {
                 key: "offset",
-                title: "平面偏移 · X / Z",
+                title: "Plane offset · X / Z",
                 input: None,
             },
         ]
@@ -308,15 +309,15 @@ impl EditorPlugin for Align {
                     [0, value.into()]
                 },
             ),
-            _ => Err(invalid("请选择待移动的对象")),
+            _ => Err(invalid("Select objects to move")),
         }
     }
     fn title(&self) -> &str {
-        "对齐到对象中心线"
+        "Align object centers"
     }
     fn describe(&self, map: &WorldMap, selection: &[u32]) -> String {
         format!(
-            "场景中有 {} 个对象，选中 {} 个。将所选根对象的 X 坐标对齐到第一个对象，子树跟随。",
+            "{} objects, {} selected. Align selected roots to the first object on X. Children follow.",
             map.objects.len(),
             selection.len()
         )
@@ -327,7 +328,7 @@ impl EditorPlugin for Align {
                 .iter()
                 .any(|&id| map.scene.parent_id(id).is_some())
         {
-            return Err(invalid("请多选至少两个根对象"));
+            return Err(invalid("Select at least two roots"));
         }
         let positions = selection
             .iter()
@@ -336,7 +337,7 @@ impl EditorPlugin for Align {
                     .iter()
                     .find(|p| p.id == id)
                     .map(|p| i64::from(p.at[0]))
-                    .ok_or_else(|| invalid("对象不存在"))
+                    .ok_or_else(|| invalid("Object not found"))
             })
             .collect::<io::Result<Vec<_>>>()?;
         for (&id, x) in selection.iter().zip(&positions).skip(1) {
@@ -364,7 +365,7 @@ impl Editor {
             ));
             let commands = p.commands();
             if commands.is_empty() {
-                ui.set_plugin_tool_name("只读扩展".into());
+                ui.set_plugin_tool_name("Read-only extension".into());
                 ui.set_plugin_argument(String::new());
                 ui.set_plugin_parameters(vec![]);
                 ui.set_plugin_preset(false);
@@ -442,14 +443,14 @@ impl Editor {
     }
     pub(super) fn plugin_action(&mut self, apply: bool, delta: i32) -> io::Result<&'static str> {
         if self.plugins.is_empty() || self.peer.is_some() || self.session.is_some() {
-            return Err(invalid("仅本地编辑模式可用"));
+            return Err(invalid("Local edit mode only"));
         }
         self.panels.mode = 8;
         if !apply {
             self.tools = Tools::default();
             self.plugin = (self.plugin as i64 + i64::from(delta))
                 .rem_euclid(self.plugins.len() as i64) as usize;
-            return Ok("扩展工具");
+            return Ok("Extensions");
         }
         let candidate = if let Some(saved) = self.tools.staged.take() {
             if saved.level != self.levels.index
@@ -459,7 +460,7 @@ impl Editor {
                 || saved.tool != self.plugin
                 || self.tools.values != saved.values
             {
-                return Err(invalid("场景或参数已经变化，请重新预览"));
+                return Err(invalid("Scene or parameters changed. Preview again"));
             }
             self.check_tool(&saved.draft)?;
             saved
@@ -471,7 +472,7 @@ impl Editor {
             Ok::<_, io::Error>(())
         })?;
         self.reconcile_selection();
-        Ok("工具已执行，可撤销")
+        Ok("Tool ran, Undoable")
     }
     pub(super) fn import_source(&self, path: PathBuf) -> io::Result<PathBuf> {
         for p in &self.plugins {
@@ -508,12 +509,12 @@ fn arguments(
     for p in inputs(plugin, command) {
         let value = values.get(p.key).copied().unwrap_or(p.input.initial);
         if !(p.input.min..=p.input.max).contains(&value) {
-            return Err(invalid("参数超出范围"));
+            return Err(invalid("Parameter out of range"));
         }
         args.insert(p.key.to_owned(), value);
     }
     if values.keys().any(|key| !args.contains_key(key)) {
-        return Err(invalid("参数列表已变更，请重设预设"));
+        return Err(invalid("Parameter list changed. Reset preset"));
     }
     Ok(args)
 }
@@ -545,7 +546,7 @@ pub enum PluginEvent {
 }
 const DEFAULT: &[PluginCommand] = &[PluginCommand {
     key: "apply",
-    title: "执行工具",
+    title: "Run tool",
     input: None,
 }];
 
@@ -591,10 +592,10 @@ fn describe_delta(original: &WorldMap, draft: &WorldMap) -> String {
                     let _ = writeln!(rows, "#{}   {:?} → {:?}", p.id, o.at, p.at);
                 }
                 Some(_) => {
-                    let _ = writeln!(rows, "#{}   更新属性或层级", p.id);
+                    let _ = writeln!(rows, "#{}   Update properties or hierarchy", p.id);
                 }
                 None => {
-                    let _ = writeln!(rows, "#{}   新建 {}", p.id, p.kind);
+                    let _ = writeln!(rows, "#{}   New {}", p.id, p.kind);
                 }
             }
         }
@@ -605,7 +606,7 @@ fn describe_delta(original: &WorldMap, draft: &WorldMap) -> String {
             .iter()
             .filter(|p| old.contains_key(&p.id))
             .count();
-    format!("预览 · 更新或新建 {count} 个对象，删除 {removed} 个对象\n{rows}")
+    format!("Preview · Create or update {count} objects, delete {removed}\n{rows}")
 }
 
 fn validate_commands(plugin: &dyn EditorPlugin) -> io::Result<()> {
@@ -617,7 +618,7 @@ fn validate_commands(plugin: &dyn EditorPlugin) -> io::Result<()> {
         })
     {
         return Err(invalid(
-            "插件面板需要唯一标识和非空标题，每个扩展最多 32 项",
+            "Panels need unique IDs and nonempty titles. Each extension supports up to 32 panels.",
         ));
     }
     let list = plugin.commands();
@@ -634,7 +635,7 @@ fn validate_commands(plugin: &dyn EditorPlugin) -> io::Result<()> {
             })
         {
             return Err(invalid(
-                "扩展参数需要唯一标识、有效范围，且每条命令最多 16 个命名参数",
+                "Use unique parameter IDs and valid ranges. Each command accepts up to 16 named parameters.",
             ));
         }
     }
@@ -650,7 +651,9 @@ fn validate_commands(plugin: &dyn EditorPlugin) -> io::Result<()> {
                 })
         })
     {
-        return Err(invalid("扩展命令需要唯一标识、标题和有效的参数范围"));
+        return Err(invalid(
+            "Extension commands require unique IDs, titles and valid parameter ranges",
+        ));
     }
     Ok(())
 }
@@ -673,15 +676,15 @@ impl Editor {
     }
     pub(super) fn tool_action(&mut self, action: &str, value: i64) -> io::Result<&'static str> {
         if self.panels.mode != 8 || self.session.is_some() || self.peer.is_some() {
-            return Err(invalid("请先打开本地扩展工具"));
+            return Err(invalid("Open local extension tools"));
         }
         let plugin = self
             .plugins
             .get(self.plugin)
-            .ok_or_else(|| invalid("扩展已移除"))?;
+            .ok_or_else(|| invalid("Extension removed"))?;
         let commands = plugin.commands();
         match action {
-            "plugin-filter" => return Ok("搜索名称或命令标识"),
+            "plugin-filter" => return Ok("Search by name or command ID"),
             "plugin-pick" if value >= 0 => {
                 let owner = value as usize / 128;
                 let index = value as usize % 128;
@@ -691,25 +694,25 @@ impl Editor {
                     .and_then(|p| p.commands().get(index))
                     .is_none()
                 {
-                    return Err(invalid("扩展命令不存在"));
+                    return Err(invalid("Extension command not found"));
                 }
                 self.plugin = owner;
                 self.tools = Tools {
                     command: index,
                     ..Default::default()
                 };
-                return Ok("已切换扩展命令");
+                return Ok("Extension command switched");
             }
             _ => {}
         }
         let command = commands
             .get(self.tools.command)
-            .ok_or_else(|| invalid("命令不存在"))?;
+            .ok_or_else(|| invalid("Command not found"))?;
         let fields = inputs(plugin.as_ref(), command);
         match action {
             "plugin-parameter" if (value as usize) < fields.len() => {
                 self.tools.cursor = value as usize;
-                Ok("已选择参数")
+                Ok("Parameter selected")
             }
             "plugin-save" if !fields.is_empty() => {
                 let args = arguments(plugin.as_ref(), command, &self.tools.values)?;
@@ -719,7 +722,7 @@ impl Editor {
                     .or_default()
                     .insert(command.key.to_owned(), args);
                 self.persist(next)?;
-                Ok("已在本地保存命令参数")
+                Ok("Command arguments saved locally")
             }
             "plugin-restore" => {
                 let args = self
@@ -727,58 +730,58 @@ impl Editor {
                     .plugin_presets
                     .get(plugin.id())
                     .and_then(|p| p.get(command.key))
-                    .ok_or_else(|| invalid("此命令没有预设"))?;
+                    .ok_or_else(|| invalid("No presets for this command"))?;
                 if args.len() != fields.len() {
-                    return Err(invalid("预设已过期，参数数量发生变化"));
+                    return Err(invalid("Preset expired, Parameter count changed"));
                 }
                 self.tools.values = arguments(plugin.as_ref(), command, args)?;
                 self.tools.staged = None;
-                Ok("已恢复预设，请预览变更")
+                Ok("Preset restored. Preview changes")
             }
             "plugin-reset" => {
                 self.tools.values.clear();
                 self.tools.staged = None;
-                Ok("已恢复默认参数")
+                Ok("Default parameters restored")
             }
             "plugin-command" if (value as usize) < commands.len() => {
                 self.tools = Tools {
                     command: value as usize,
                     ..Default::default()
                 };
-                Ok("已选择工具命令")
+                Ok("Tool selected")
             }
             "plugin-input" => {
                 let p = fields
                     .get(self.tools.cursor)
-                    .ok_or_else(|| invalid("命令不接收数值"))?;
+                    .ok_or_else(|| invalid("Command takes no value"))?;
                 if !(i64::from(p.input.min)..=i64::from(p.input.max)).contains(&value) {
-                    return Err(invalid("参数超出范围"));
+                    return Err(invalid("Parameter out of range"));
                 }
                 self.tools.values.insert(p.key.to_owned(), value as i32);
                 self.tools.staged = None;
-                Ok("参数已更新，请重新预览")
+                Ok("Parameters updated. Preview again")
             }
             "plugin-preview" => {
                 self.tools.staged = None;
                 self.tools.staged = Some(self.prepare_tool()?);
-                Ok("已生成候选场景，执行工具后才会写入草稿")
+                Ok("Candidate scene ready. Run the tool to update the draft")
             }
             "plugin-cancel" => {
                 self.tools.staged = None;
-                Ok("预览已取消")
+                Ok("Preview canceled")
             }
-            _ => Err(invalid("扩展命令已变化")),
+            _ => Err(invalid("Extension command changed")),
         }
     }
     fn prepare_tool(&self) -> io::Result<Staged> {
         let plugin = self
             .plugins
             .get(self.plugin)
-            .ok_or_else(|| invalid("扩展不存在"))?;
+            .ok_or_else(|| invalid("Extension not found"))?;
         let command = plugin
             .commands()
             .get(self.tools.command)
-            .ok_or_else(|| invalid("命令不存在"))?;
+            .ok_or_else(|| invalid("Command not found"))?;
         let args = arguments(plugin.as_ref(), command, &self.tools.values)?;
         let ids = self.selection();
         let original = self.doc.current();
@@ -836,7 +839,7 @@ impl Editor {
         );
         let Some(&(owner, panel)) = panels.get(selected) else {
             ui.set_extension_items(vec![]);
-            ui.set_extension_heading("当前宿主没有注册面板".into());
+            ui.set_extension_heading("No registered panels".into());
             return;
         };
         let plugin = &self.plugins[owner];
@@ -881,7 +884,7 @@ impl Editor {
                         if let Some(index) = plugin.commands().iter().position(|c| c.key == key) {
                             row.action = (owner * 128 + index) as i64;
                         } else {
-                            row.value = "命令未注册".into();
+                            row.value = "Command not registered".into();
                         }
                     }
                 }
@@ -897,35 +900,35 @@ impl Editor {
         index: i64,
     ) -> io::Result<&'static str> {
         if self.peer.is_some() || self.session.is_some() || !ui.get_tools_open() {
-            return Err(invalid("请先打开本地编辑工具"));
+            return Err(invalid("Open local editing tools"));
         }
         let panels = self.extension_panels();
         match verb {
-            "ext-refresh" => Ok("扩展面板已刷新"),
+            "ext-refresh" => Ok("Panel refreshed"),
             "ext-panel" if (index as usize) < panels.len() => {
                 self.work.extension = index as usize;
-                Ok("已切换扩展面板")
+                Ok("Extension panel switched")
             }
             "ext-command" if index >= 0 => {
                 let &(owner, panel) = panels
                     .get(self.work.extension)
-                    .ok_or_else(|| invalid("面板已移除"))?;
+                    .ok_or_else(|| invalid("Panel removed"))?;
                 let p = &self.plugins[owner];
                 let command = p
                     .commands()
                     .get(index as usize % 128)
                     .filter(|_| index as usize / 128 == owner)
-                    .ok_or_else(|| invalid("面板命令已失效"))?;
+                    .ok_or_else(|| invalid("Panel command expired"))?;
                 if !p
                     .panel_items(panel.key, self.doc.current(), &self.selection())
                     .iter()
                     .take(256)
                     .any(|v| matches!(v,PanelItem::Command{key,..} if key==command.key))
                 {
-                    return Err(invalid("指定命令不在当前面板"));
+                    return Err(invalid("Command unavailable in this panel"));
                 }
                 if self.panels.mode == 10 && ui.get_xr_source() != ui.get_xr_buffer() {
-                    return Err(invalid("请先应用蓝图草稿"));
+                    return Err(invalid("Apply the blueprint draft first"));
                 }
                 if ui.get_work_mode() != 0 {
                     self.work_action(ui, "wb-close", 0, [0., 0.])?;
@@ -935,9 +938,9 @@ impl Editor {
                 ui.set_landscape(false);
                 ui.set_drawer(false);
                 self.tool_action("plugin-pick", index)?;
-                Ok("已打开扩展命令，可调整参数和预览")
+                Ok("Extension command opened, Adjust parameters and preview")
             }
-            _ => Err(invalid("扩展面板操作已失效")),
+            _ => Err(invalid("Panel action expired")),
         }
     }
 }

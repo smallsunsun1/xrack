@@ -15,7 +15,7 @@ struct CameraActor {
 }
 
 export component ImportedCamerasDemo inherits Window {
-    title <- "XRack · glTF 相机";
+    title <- "XRack · glTF Camera";
     width <- 480px;
     height <- 338px;
     background <- #141d29;
@@ -103,13 +103,13 @@ export component ImportedCamerasDemo inherits Window {
     }
     HorizontalLayout {
         x <- 10px; y <- 246px; width <- 460px; height <- 42px; spacing <- 8px;
-        perspective := Button { width <- 92px; text <- "透视"; clicked => { root.selected-camera = "rig/Hero"; } }
-        orthographic := Button { width <- 92px; text <- "正交"; clicked => { root.selected-camera = "rig/Map"; } }
-        infinite := Button { width <- 108px; text <- "无限远"; clicked => { root.selected-camera = "rig/Far"; } }
+        perspective := Button { width <- 92px; text <- "Perspective"; clicked => { root.selected-camera = "rig/Hero"; } }
+        orthographic := Button { width <- 92px; text <- "Ortho"; clicked => { root.selected-camera = "rig/Map"; } }
+        infinite := Button { width <- 108px; text <- "Infinity"; clicked => { root.selected-camera = "rig/Far"; } }
         timeline := Slider { width <- 130px; minimum <- 0; maximum <- 2; value <-> root.time; }
     }
     edit-toggle := CheckBox {
-        x: 16px; y: 294px; width: 125px; height: 32px; text: "镜头覆盖"; checked <-> root.edit-camera;
+        x: 16px; y: 294px; width: 125px; height: 32px; text: "Camera override"; checked <-> root.edit-camera;
     }
     Slider {
         x: 154px; y: 294px; width: 300px; height: 32px;

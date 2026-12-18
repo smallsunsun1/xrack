@@ -3,7 +3,7 @@ export component StepperDemo inherits Window {
     out property <int> left-count <- left.value;
     out property <int> right-count <- right.value;
 
-    title <- "XRack 双计数器";
+    title <- "XRack Two counters";
     width <- 480px;
     height <- 230px;
     background <- #18202b;
@@ -17,12 +17,12 @@ export component StepperDemo inherits Window {
             right := Stepper { step <- 2; }
         }
         summary := Text {
-            text <- "父组件读数：左 " + left-count + "，右 " + right-count;
+            text <- "Parent value: Left " + left-count + ", Right " + right-count;
             color <- #ffffff;
             font-size <- 18px;
         }
         reset-left := Button {
-            text <- "重置左侧";
+            text <- "Reset left";
             clicked() => { left.count = 0; }
         }
     }
@@ -35,13 +35,13 @@ component Stepper inherits VerticalBox {
 
     spacing <- 8px;
     Text {
-        text <- "计数：" + root.count;
+        text <- "Count:" + root.count;
         color <- #ffffff;
         font-size <- 22px;
     }
     add := Button {
         property <int> presses: 0;
-        text <- "加 " + root.step + "（点击 " + self.presses + " 次）";
+        text <- "Add " + root.step + " (Click " + self.presses + " times)";
         clicked() => {
             self.presses += 1;
             root.count += root.step;
@@ -55,35 +55,35 @@ export struct LinkedTask {
 }
 
 export component LinkedControlsDemo inherits Window {
-    title <- "XRack · 双向组件链接";
+    title <- "XRack · Two-way links";
     width <- 560px;
     height <- 340px;
     background <- #18202b;
-    in-out property <string> shared: "共享草稿";
+    in-out property <string> shared: "Shared draft";
     in-out property <[LinkedTask]> tasks: [
-        LinkedTask { name: "检查模型", done: true },
-        LinkedTask { name: "编辑第二行", done: false },
-        LinkedTask { name: "排序后继续编辑", done: false },
+        LinkedTask { name: "Inspect model", done: true },
+        LinkedTask { name: "Edit second row", done: false },
+        LinkedTask { name: "Keep editing after sort", done: false },
     ];
-    in-out property <[string]> tags: ["界面", "编译器", "虚拟列表"];
+    in-out property <[string]> tags: ["UI", "Compiler", "Virtual list"];
     out property <string> read-back <- second.draft;
-    out property <string> last-submitted: "按 Enter 提交";
+    out property <string> last-submitted: "Press Enter Commit";
     out property <int> submitted-index: -1;
     callback reset-through-second;
-    reset-through-second => { second.draft = "由兄弟组件写回"; }
+    reset-through-second => { second.draft = "Updated by sibling"; }
     callback sort-tasks;
 
     VerticalLayout {
         padding <- 16px;
         spacing <- 8px;
-        Text { text <- "两个编辑器通过组件链接共享值"; }
+        Text { text <- "Two editors share a linked value"; }
         first := LinkedEditorWrapper {
             draft <-> root.shared;
             submitted => { root.last-submitted = root.shared; root.submitted-index = -1; }
         }
         second := LinkedEditorWithDefault { draft <-> first.draft; }
         reset-link := Button { text <- root.last-submitted; clicked => { root.reset-through-second(); } }
-        sort-rows := Button { text <- "按名称排序"; clicked => { root.sort-tasks(); } }
+        sort-rows := Button { text <- "Sort by name"; clicked => { root.sort-tasks(); } }
         HorizontalLayout {
             spacing <- 12px;
             vertical-stretch <- 1;
@@ -92,7 +92,7 @@ export component LinkedControlsDemo inherits Window {
                 horizontal-stretch <- 1;
                 for item[index] in root.tasks : LinkedEditor {
                     draft <-> item.name;
-                    caption <- item.done ? "完成" : "待办";
+                    caption <- item.done ? "Done" : "To do";
                     submitted => { root.last-submitted = item.name; root.submitted-index = index; }
                 }
             }
@@ -101,7 +101,7 @@ export component LinkedControlsDemo inherits Window {
                 horizontal-stretch <- 1;
                 for tag in root.tags : LinkedEditor {
                     draft <-> tag;
-                    caption <- "标签";
+                    caption <- "Label";
                 }
             }
         }
@@ -109,18 +109,18 @@ export component LinkedControlsDemo inherits Window {
 }
 
 component LinkedEditorWrapper inherits HorizontalLayout {
-    property <string> storage: "包装控件默认值";
+    property <string> storage: "Wrapped control defaults";
     in-out property <string> draft <-> editor.alternate;
     callback submitted <-> editor.submitted;
-    editor := LinkedEditor { draft <-> root.storage; caption <- "共享"; }
+    editor := LinkedEditor { draft <-> root.storage; caption <- "Share"; }
 }
 
 component LinkedEditor inherits HorizontalLayout {
-    property <string> text-storage: "编辑器默认值";
+    property <string> text-storage: "Editor defaults";
     in-out property <string> draft <-> root.text-storage;
     in-out property <string> alternate <-> root.text-storage;
     callback submitted <-> entry.accepted;
-    in property <string> caption: "同步";
+    in property <string> caption: "Sync";
     spacing <- 8px;
     Text { text <- root.caption; width <- 52px; color <- #ffffff; }
     entry := LineEdit {
@@ -132,8 +132,8 @@ component LinkedEditor inherits HorizontalLayout {
 
 component LinkedEditorWithDefault inherits HorizontalLayout {
     in-out property <string> draft <-> editor.alternate;
-    property <string> text-storage: "内部默认值";
-    editor := LinkedEditor { draft <-> root.text-storage; caption <- "同步"; }
+    property <string> text-storage: "Internal default";
+    editor := LinkedEditor { draft <-> root.text-storage; caption <- "Sync"; }
 }
 
 export component AliasDefaultsDemo inherits Window {

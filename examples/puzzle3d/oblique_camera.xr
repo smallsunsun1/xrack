@@ -72,13 +72,13 @@ export component ObliqueCameraDemo inherits Window {
     HorizontalLayout {
         x <- 12px; y <- 263px; width <- 408px; height <- 34px; spacing <- 8px;
         cut := Button {
-            text <- root.tilted ? "斜裁剪" : "垂直裁剪";
+            text <- root.tilted ? "Oblique clip" : "Clip Y";
             clicked => { root.tilted = !root.tilted; }
         }
         lens := Button {
-            text <- root.parallel ? "正交" : "透视";
+            text <- root.parallel ? "Ortho" : "Perspective";
             clicked => { root.parallel = !root.parallel; }
         }
-        effects-toggle := CheckBox { text <- "特效"; checked <-> root.effects; }
+        effects-toggle := CheckBox { text <- "FX"; checked <-> root.effects; }
     }
 }

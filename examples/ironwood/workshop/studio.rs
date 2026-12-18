@@ -41,13 +41,13 @@ fn move_by(map: &mut WorldMap, id: u32, delta: [i64; 2], group: bool) -> io::Res
         map.translate_group(id, delta)?;
     } else {
         let Some(point) = map.get_mut(id) else {
-            return Err(invalid("请选择地图对象"));
+            return Err(invalid("Select a map object"));
         };
         if point.kind == "keep" {
-            return Err(invalid("主堡位置固定"));
+            return Err(invalid("Keep position is fixed"));
         }
         for (coord, d) in point.at.iter_mut().zip(delta) {
-            *coord = u32::try_from(i64::from(*coord) + d).map_err(|_| invalid("超出地图"))?;
+            *coord = u32::try_from(i64::from(*coord) + d).map_err(|_| invalid("Outside map"))?;
         }
     }
     maps::validate(map)
@@ -68,26 +68,31 @@ fn capture(map: &mut WorldMap, a: Pos, b: Pos) -> io::Result<usize> {
         .map(|o| o.id)
         .collect::<Vec<_>>();
     if ids.is_empty() {
-        return Err(invalid("请框选树木、矿场或宝箱"));
+        return Err(invalid("Drag to select trees, mine or chest"));
     }
     if ids.iter().any(|&id| map.scene.parent(id).is_some()) {
-        return Err(invalid("选区包含已关联对象，请先在层级中解除关联"));
+        return Err(invalid(
+            "Selection includes linked objects, Unlink in the hierarchy first",
+        ));
     }
-    map.capture_prefab(format!("资源组 {:02}", map.scene.prefabs().len() + 1), &ids)
+    map.capture_prefab(
+        format!("Resource group {:02}", map.scene.prefabs().len() + 1),
+        &ids,
+    )
 }
 
 type Stamp = (&'static str, &'static [(&'static str, i32, i32)]);
 const STARTERS: [Stamp; 3] = [
     (
-        "松林",
+        "Pines",
         &[("wood", -62, -36), ("wood", 62, -36), ("wood", 0, 72)],
     ),
     (
-        "矿场",
+        "Mine",
         &[("mine", 0, 0), ("wood", -160, -75), ("wood", 160, 75)],
     ),
     (
-        "补给站",
+        "Supply post",
         &[("chest", 0, 0), ("wood", -110, 0), ("wood", 110, 0)],
     ),
 ];
@@ -96,7 +101,7 @@ fn drop_group(map: &mut WorldMap, asset: i64, p: Pos) -> io::Result<u32> {
     let ids = if asset < 0 {
         let &(name, items) = STARTERS
             .get((-1 - asset) as usize)
-            .ok_or_else(|| invalid("无效资源"))?;
+            .ok_or_else(|| invalid("Invalid resource"))?;
         if let Some(i) = map.scene.prefabs().iter().position(|v| v.name == name) {
             map.instantiate(i, origin)?
         } else {
@@ -115,9 +120,7 @@ fn drop_group(map: &mut WorldMap, asset: i64, p: Pos) -> io::Result<u32> {
         map.instantiate(asset as usize, origin)?
     };
     maps::validate(map)?;
-    ids.first()
-        .copied()
-        .ok_or_else(|| invalid("预制体没有对象"))
+    ids.first().copied().ok_or_else(|| invalid("Empty prefab"))
 }
 
 impl Studio {
@@ -161,7 +164,7 @@ impl Studio {
         }
         self.group = true;
         self.capture = false;
-        Ok("已创建关联实例。打开场景层级可整组移动或编辑单个成员。")
+        Ok("Linked instance created. Use the hierarchy to move a group or edit a member.")
     }
     pub fn command(
         &mut self,
@@ -182,17 +185,19 @@ impl Studio {
                     self.reveal(history.current(), *selected);
                 }
                 Ok(match self.tab {
-                    1 => "拖动绘制地形。调整笔刷半径后可细化岸线，试玩查看三维效果。",
-                    2 => "点选地图或右侧名称，拖动改变位置。带 * 的对象有实例覆盖。",
-                    5 => "按顺序完成全部目标即可获胜。清空列表恢复常规遭遇战。",
-                    4 => "对双方同时生效。选择技能后调整法力和冷却，保存到当前地图。",
-                    3 => "把资源拖入画布，或先选择资源再点地图。框选可保存新的组合。",
-                    _ => "在任意一岸编辑，另一侧同步调整。",
+                    1 => "Drag to sculpt. Adjust brush radius for banks. Play to preview in 3D.",
+                    2 => "Select a point or name. Drag to move. A star marks instance overrides.",
+                    5 => "Complete all goals in order to win. Clear all for a standard skirmish.",
+                    4 => "Skill costs and cooldowns apply to both sides. Save to this map.",
+                    3 => {
+                        "Drag resources to the canvas, or select a resource then click the map. Save a selection as a new group."
+                    }
+                    _ => "Edit either bank, Other side updated.",
                 })
             }
             "atlas-row" if self.tab == 5 => {
                 self.mission = key.clamp(0, 5) as usize;
-                Ok("选择目标类型、数量和完成奖励。上移可调整阶段顺序。")
+                Ok("Select target type, count and completion reward. Move up to reorder stages.")
             }
             "task-add" | "task-delete" | "task-type" | "task-count" | "task-pay" | "task-up"
                 if self.tab == 5 =>
@@ -203,7 +208,7 @@ impl Studio {
                     let plan = &mut map.scene.missions;
                     if code == "task-add" {
                         if plan.len() >= 6 {
-                            return Err(invalid("最多六个阶段"));
+                            return Err(invalid("Up to six stages"));
                         }
                         index = plan.len();
                         let (objective, _, target) = OBJECTIVES[index % OBJECTIVES.len()];
@@ -214,7 +219,7 @@ impl Studio {
                         });
                     } else {
                         let Some(task) = plan.get_mut(index) else {
-                            return Err(invalid("先添加一个阶段"));
+                            return Err(invalid("Add a stage first"));
                         };
                         match code {
                             "task-delete" => {
@@ -255,11 +260,11 @@ impl Studio {
                     maps::validate(map)
                 })?;
                 self.mission = index;
-                Ok("任务顺序和奖励已更新。每阶段重新计数，双方规则相同。")
+                Ok("Mission order and rewards updated. Progress resets per stage for both sides.")
             }
             "atlas-row" if self.tab == 4 => {
                 self.skill = key.clamp(0, 8) as usize;
-                Ok("技能调整只对本地图生效。")
+                Ok("Skill changes apply to this map only.")
             }
             "atlas-ability" | "atlas-default" if self.tab == 4 => {
                 let (name, _, hero, slot) = crate::heroes::SKILLS[self.skill];
@@ -285,21 +290,21 @@ impl Studio {
                     }
                     maps::validate(map)
                 })?;
-                Ok("已更新技能规则。双方英雄与电脑使用相同配置。")
+                Ok("Ability rules updated. Both sides and AI use the same settings.")
             }
             "atlas-brush" => {
                 self.brush = key.clamp(0, 9) as usize;
                 Ok([
-                    "向上塑形，坡面影响通行速度和视野。",
-                    "向下塑形，最低可至 −1 格。",
-                    "按周围采样点平滑地形。",
-                    "以起笔处的高度为基准整平。",
-                    "河水阻止通行。保留两岸之间至少一条通路。",
-                    "绘制可通行桥面。桥面不允许建造。",
-                    "道路使移动速度提高 18%。",
-                    "将地表还原为可通行草地。",
-                    "绘制赤土地表。",
-                    "岩石地表使移动速度降低 22%。",
+                    "Raise terrain, Slopes affect movement and sight.",
+                    "Lower terrain, Minimum −1 cells.",
+                    "Smooth using nearby samples.",
+                    "Flatten to the initial elevation.",
+                    "River blocks movement. Keep one route between banks.",
+                    "Paint a walkable bridge. Cannot build on bridges.",
+                    "Roads boost movement speed 18%.",
+                    "Restore walkable grass.",
+                    "Paint red soil.",
+                    "Rock slows movement 22%.",
                 ][self.brush])
             }
             "atlas-smaller" | "atlas-larger" => {
@@ -307,27 +312,27 @@ impl Studio {
                     .radius
                     .saturating_add_signed(if code == "atlas-larger" { 1 } else { -1 })
                     .clamp(2, 10);
-                Ok("已调整半径。左右两侧的圆环标出镜像笔刷范围。")
+                Ok("Radius adjusted. Rings show the mirrored brush areas.")
             }
             "atlas-prev" | "atlas-next" => {
                 self.page =
                     self.page
                         .saturating_add_signed(if code == "atlas-prev" { -1 } else { 1 });
-                Ok("已切换列表页")
+                Ok("Page changed")
             }
             "atlas-row" if self.tab == 3 => {
                 self.asset = key;
                 self.capture = false;
-                Ok("已选择资源，点击地图放置实例。")
+                Ok("Resource selected. Click map to place instance.")
             }
             "atlas-row" => {
                 *selected = Some(key as u32);
                 self.group = a.1 == 1.;
-                Ok("用 X / Z 微调坐标，也可以在地图上直接拖动。")
+                Ok("use X / Z Adjust position, or drag on the map.")
             }
             "atlas-drop" => {
                 if !(0.0..900.).contains(&p.0) || !(0.0..540.).contains(&p.1) {
-                    return Err(invalid("请把资源拖到地图内"));
+                    return Err(invalid("Drop resources inside the map"));
                 }
                 self.asset = key;
                 *redraw = true;
@@ -335,24 +340,25 @@ impl Studio {
             }
             "atlas-capture" => {
                 self.capture = true;
-                Ok("在地图拖框，把树木、矿场或宝箱组合成可复用的预制体。")
+                Ok("Drag on the map, Trees, mines or chests as a reusable prefab.")
             }
             "atlas-group" => {
                 if selected
                     .and_then(|id| history.current().scene.parent(id))
                     .is_none()
                 {
-                    return Err(invalid("该对象没有关联预制体"));
+                    return Err(invalid("No linked prefab"));
                 }
                 self.group = !self.group;
                 Ok(if self.group {
-                    "移动整组，成员局部偏移保留"
+                    "Move group, Local member offsets kept"
                 } else {
-                    "仅编辑一个成员，形成实例覆盖"
+                    "Edit one member, Instance override"
                 })
             }
             _ => {
-                let id = selected.ok_or_else(|| invalid("请先在场景层级中选中一个实例或成员"))?;
+                let id = selected
+                    .ok_or_else(|| invalid("Select an instance or member in the hierarchy"))?;
                 history.edit(|map| {
                     match code {
                         "atlas-nudge" => {
@@ -361,7 +367,7 @@ impl Studio {
                         "atlas-apply" => map.apply_prefab(id)?,
                         "atlas-revert" => map.reset_instance(id)?,
                         "atlas-detach" if map.scene.detach(id) => {}
-                        _ => return Err(invalid("该对象未关联预制体")),
+                        _ => return Err(invalid("Object has no prefab")),
                     }
                     maps::validate(map)
                 })?;
@@ -370,10 +376,12 @@ impl Studio {
                 }
                 self.reveal(history.current(), Some(id));
                 Ok(match code {
-                    "atlas-apply" => "共享定义已更新，其他实例的局部覆盖保留。",
-                    "atlas-revert" => "已还原至共享定义。",
-                    "atlas-detach" => "已解除该组关联，地图对象继续保留。",
-                    _ => "已调整 0.1 格。",
+                    "atlas-apply" => {
+                        "Shared definition updated, Overrides on other instances kept."
+                    }
+                    "atlas-revert" => "Shared defaults restored.",
+                    "atlas-detach" => "Group unlinked, Map objects kept.",
+                    _ => "Adjusted 0.1 cells.",
                 })
             }
         }
@@ -419,12 +427,12 @@ impl Studio {
                     }
                     maps::validate(map)
                 })?;
-                Ok("地形已更新，两岸通行检查通过。")
+                Ok("Terrain updated, Both banks reachable.")
             }
             2 => {
                 let Some(item) = nearest(history.current(), from) else {
                     *selected = None;
-                    return Ok("已取消选择");
+                    return Ok("Selection cleared");
                 };
                 let id = item.id;
                 *selected = Some(id);
@@ -437,7 +445,7 @@ impl Studio {
                     history.edit(|map| move_by(map, id, delta, self.group))?;
                 }
                 self.reveal(history.current(), Some(id));
-                Ok("已定位对象。坐标按西岸显示，另一岸保持镜像。")
+                Ok("Object located. Coordinates use the west bank, Opposite bank mirrored.")
             }
             3 if self.capture => {
                 let mut index = 0;
@@ -458,10 +466,10 @@ impl Studio {
                     .len()
                     .saturating_sub(1)
                     / PAGE;
-                Ok("新预制体已放入资源库。原对象也已关联，点击地图可放置副本。")
+                Ok("Prefab added to library. Source also linked. Click map to place a copy.")
             }
             3 if !erase => self.place(history, selected, to),
-            _ => Ok("右键仅在布置和地形工具下使用。"),
+            _ => Ok("Right-click works in layout and terrain tools only."),
         }
     }
 
@@ -488,7 +496,7 @@ impl Studio {
                 add(
                     i as i64,
                     format!(
-                        "{}    {}   × {}    +{} 金",
+                        "{}    {}   × {}    +{} Gold",
                         i + 1,
                         crate::realm::objective_name(&m.objective),
                         m.target,
@@ -513,7 +521,7 @@ impl Studio {
                     let key = -(i as i64) - 1;
                     add(
                         key,
-                        format!("◆   {name}     ·    {} 件", parts.len()),
+                        format!("◆   {name}     ·    {} items", parts.len()),
                         key == self.asset,
                         true,
                     );
@@ -528,7 +536,7 @@ impl Studio {
                     .count();
                 add(
                     i as i64,
-                    format!("◆   {}     ·    {uses} 组", prefab.name),
+                    format!("◆   {}     ·    {uses} group", prefab.name),
                     self.asset == i as i64,
                     true,
                 );
@@ -617,10 +625,10 @@ impl Studio {
         ui.set_studio_info(match self.tab {
             5 => {
                 if map.scene.missions.is_empty() {
-                    "常规遭遇战 · 添加阶段切换战役".into()
+                    "Skirmish · Add a stage to play a campaign".into()
                 } else {
                     format!(
-                        "第 {} 阶段    /    共 {} 阶段",
+                        "No. {} Stage    /    total {} Stage",
                         self.mission + 1,
                         map.scene.missions.len()
                     )
@@ -635,14 +643,14 @@ impl Studio {
                     .copied()
                     .unwrap_or_else(|| crate::heroes::spell(hero, slot));
                 format!(
-                    "法力  {}      冷却  {:.1} 秒",
+                    "Mana  {}      Cooldown  {:.1} s",
                     ability.cost,
                     ability.cooldown as f64 / 20.
                 )
             }
-            1 => format!("半径  {:.1} 格", f64::from(self.radius) * 0.5),
-            3 if self.capture => "框选树木、矿场和宝箱".into(),
-            3 if parent.is_none() => "拖入画布或点选放置".into(),
+            1 => format!("Radius  {:.1} cells", f64::from(self.radius) * 0.5),
+            3 if self.capture => "Select trees, mines and chests".into(),
+            3 if parent.is_none() => "Drag onto canvas or click to place".into(),
             _ => point
                 .map(|o| {
                     let p = maps::position(o);
@@ -654,7 +662,7 @@ impl Studio {
                         if map.scene.overridden(o) { "*" } else { "" }
                     )
                 })
-                .unwrap_or_else(|| "选择一项查看坐标".into()),
+                .unwrap_or_else(|| "Select to view coordinates".into()),
         });
         if let Some(group) = parent
             && self.group

@@ -38,8 +38,20 @@ pub struct Page {
     pub actors: Vec<Hint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hulls: Vec<Hull>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<u32, FarModel>,
     pub patch: Option<[usize; 4]>,
     payload: Blob,
+}
+
+/// The model key retains all material slots and UV sets of its imported LOD.
+/// Placement and scale share the same ID as the lightweight shape hint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarModel {
+    pub key: String,
+    pub euler: [i16; 3],
+    pub tint: [u8; 3],
 }
 
 /// Identity, position, host-defined coarse shape and uniform scale percent.
@@ -129,6 +141,15 @@ fn pinned(map: &WorldMap, reg: &Registry) -> io::Result<BTreeSet<u32>> {
 }
 
 impl Index {
+    pub fn bake_models(&mut self, mut lookup: impl FnMut(u32) -> Option<FarModel>) {
+        for p in &mut self.pages {
+            p.models = p
+                .actors
+                .iter()
+                .filter_map(|hint| lookup(hint.0).map(|model| (hint.0, model)))
+                .collect();
+        }
+    }
     pub fn pages(&self) -> &[Page] {
         &self.pages
     }
@@ -193,6 +214,7 @@ impl Index {
             let payload = cache.store(&bytes)?;
             pages.push(Page {
                 cell,
+                models: Default::default(),
                 hulls: hlod::cook(map, &entries)?,
                 actors: entries,
                 patch,
@@ -237,6 +259,17 @@ impl Index {
                 || p.payload.bytes > MAX_BYTES - total
             {
                 return Err(invalid("invalid scenery page descriptor"));
+            }
+            if !p.models.is_empty() {
+                let known = p.actors.iter().map(|h| h.0).collect::<BTreeSet<_>>();
+                if p.models.iter().any(|(id, m)| {
+                    !known.contains(id)
+                        || m.key.trim().is_empty()
+                        || m.key.len() > 256
+                        || m.euler.iter().any(|v| v.unsigned_abs() > 360)
+                }) {
+                    return Err(invalid("invalid distant model binding"));
+                }
             }
             if !p.hulls.is_empty() && !hlod::check(&p.hulls, &p.actors) {
                 return Err(invalid("invalid baked scenery hulls"));

@@ -5,7 +5,7 @@ struct MaterialActor {
 }
 
 export component PhysicsMaterialsDemo inherits Window {
-    title <- "XRack · 物理材质";
+    title <- "XRack · Physics material";
     width <- 736px; height <- 462px; resizable <- false; background <- #172735;
 
     property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -10, 0), 0.016);
@@ -94,35 +94,35 @@ export component PhysicsMaterialsDemo inherits Window {
     material-status := Text {
         x <- 18px; y <- 15px; color <- #f1ebdd;
         text <- root.mode == 0
-            ? "橙色 · 静摩擦 " + Math.round(root.grip * 100) / 100.0
-                + "   ·   动摩擦 " + Math.round(root.slide * 100) / 100.0
-            : "橙色 · 弹性 " + root.elasticity
-                + "   ·   回弹高度 " + Math.round(root.peak * 100) / 100.0;
+            ? "Orange · Static friction " + Math.round(root.grip * 100) / 100.0
+                + "   ·   Dynamic friction " + Math.round(root.slide * 100) / 100.0
+            : "Orange · Flexible " + root.elasticity
+                + "   ·   Bounce height " + Math.round(root.peak * 100) / 100.0;
     }
     travel-status := Text {
         x <- 18px; y <- 44px; color <- #cfeced;
         text <- root.mode == 0
-            ? "位移 · 橙 " + Math.round((root.amber-position.x + 2) * 100) / 100.0
-                + "   ·   青 " + Math.round((root.teal-position.x + 2) * 100) / 100.0
-                + "   ·   步数 " + root.ticks
-            : "高度 · 橙 " + Math.round(root.amber-position.y * 100) / 100.0
-                + "   ·   青 " + Math.round(root.teal-position.y * 100) / 100.0
-                + "   ·   步数 " + root.ticks;
+            ? "Translation · Orange " + Math.round((root.amber-position.x + 2) * 100) / 100.0
+                + "   ·   Cyan " + Math.round((root.teal-position.x + 2) * 100) / 100.0
+                + "   ·   Steps " + root.ticks
+            : "Height · Orange " + Math.round(root.amber-position.y * 100) / 100.0
+                + "   ·   Cyan " + Math.round(root.teal-position.y * 100) / 100.0
+                + "   ·   Steps " + root.ticks;
     }
     HorizontalLayout {
         x <- 16px; y <- 397px; width <- 704px; height <- 44px; spacing <- 9px;
         weak-push := Button {
-            text <- "轻推两块"; clicked => { root.reset(0); root.push(3); root.running = true; }
+            text <- "Nudge both"; clicked => { root.reset(0); root.push(3); root.running = true; }
         }
         strong-push := Button {
-            text <- "用力推"; clicked => { root.reset(0); root.push(14); root.running = true; }
+            text <- "Push hard"; clicked => { root.reset(0); root.push(14); root.running = true; }
         }
         grip-switch := Button {
-            text <- root.low-grip ? "恢复抓地" : "降低抓地"; clicked => { root.change-grip(); }
+            text <- root.low-grip ? "Restore grip" : "Reduce grip"; clicked => { root.change-grip(); }
         }
         bounce := Button {
-            text <- "落球对比"; clicked => { root.reset(1); root.running = true; }
+            text <- "Ball drop"; clicked => { root.reset(1); root.running = true; }
         }
-        reset := Button { text <- "重置"; clicked => { root.reset(0); } }
+        reset := Button { text <- "Reset"; clicked => { root.reset(0); } }
     }
 }

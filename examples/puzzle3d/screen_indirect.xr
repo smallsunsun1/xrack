@@ -6,7 +6,7 @@ struct IndirectActor {
 }
 
 export component ScreenIndirectDemo inherits Window {
-    title <- "XRack · 屏幕空间全局光照";
+    title <- "XRack · Screen-space GI";
     width <- 600px; height <- 394px;
     resizable <- false;
     background <- #141d29;
@@ -90,14 +90,14 @@ export component ScreenIndirectDemo inherits Window {
 
     HorizontalLayout {
         x <- 12px; y <- 346px; width <- 576px; height <- 36px; spacing <- 12px;
-        gi-switch := CheckBox { width <- 80px; text <- "间接光"; checked <-> root.global-light; }
+        gi-switch := CheckBox { width <- 80px; text <- "Indirect light"; checked <-> root.global-light; }
         color-switch := Button {
-            width <- 64px; text <- root.warm-panel ? "红色" : "蓝色";
+            width <- 64px; text <- root.warm-panel ? "Red" : "Blue";
             clicked => { root.warm-panel = !root.warm-panel; }
         }
         msaa-switch := CheckBox { width <- 76px; text <- "MSAA"; checked <-> root.msaa; }
-        reflection-switch := CheckBox { width <- 90px; text <- "屏幕反射"; checked <-> root.reflect-screen; }
-        bounce-switch := CheckBox { width <- 96px; text <- "二次反弹"; checked <-> root.second-bounce; }
+        reflection-switch := CheckBox { width <- 90px; text <- "Screen reflection"; checked <-> root.reflect-screen; }
+        bounce-switch := CheckBox { width <- 96px; text <- "Second bounce"; checked <-> root.second-bounce; }
         strength-slider := Slider { minimum <- 0; maximum <- 8; value <-> root.strength; }
     }
 }

@@ -11,110 +11,110 @@ use xrack_ecs::{Component, Reflect};
 #[derive(Clone, Debug, Default, Reflect, PartialEq, Eq)]
 pub enum NodeKind {
     #[default]
-    #[inspect(label = "优先选择")]
+    #[inspect(label = "Selector")]
     Select,
-    #[inspect(label = "顺序")]
+    #[inspect(label = "Sequence")]
     Sequence,
-    #[inspect(label = "条件")]
+    #[inspect(label = "Condition")]
     Check(Condition),
-    #[inspect(label = "行动")]
+    #[inspect(label = "Action")]
     Act(Task),
-    #[inspect(label = "常量颜色")]
+    #[inspect(label = "Constant color")]
     Color(#[inspect(label = "RGB")] [u8; 3]),
-    #[inspect(label = "颜色混合")]
-    Mix(#[inspect(label = "权重")] u8),
-    #[inspect(label = "纹理采样")]
+    #[inspect(label = "Mix colors")]
+    Mix(#[inspect(label = "Weight")] u8),
+    #[inspect(label = "Texture sample")]
     Texture {
-        #[inspect(label = "图像")]
+        #[inspect(label = "Image")]
         image: xrack_ecs::AssetRef,
-        #[inspect(label = "U 平铺", min = 1, max = 32)]
+        #[inspect(label = "U tiling", min = 1, max = 32)]
         u: u8,
-        #[inspect(label = "V 平铺", min = 1, max = 32)]
+        #[inspect(label = "V tiling", min = 1, max = 32)]
         v: u8,
-        #[inspect(label = "旋转", max = 3)]
+        #[inspect(label = "Rotation", max = 3)]
         turn: u8,
     },
-    #[inspect(label = "法线贴图")]
+    #[inspect(label = "Normal map")]
     NormalMap {
-        #[inspect(label = "图像")]
+        #[inspect(label = "Image")]
         image: xrack_ecs::AssetRef,
-        #[inspect(label = "法线强度")]
+        #[inspect(label = "Normal strength")]
         strength: u8,
     },
-    #[inspect(label = "正片叠底")]
+    #[inspect(label = "Multiply")]
     Multiply,
-    #[inspect(label = "相加")]
+    #[inspect(label = "Add")]
     Add,
-    #[inspect(label = "棋盘")]
-    Checker(#[inspect(label = "密度", min = 1)] u8),
-    #[inspect(label = "条纹")]
-    Stripes(#[inspect(label = "密度", min = 1)] u8),
-    #[inspect(label = "遮蔽 · 粗糙度 · 金属度")]
+    #[inspect(label = "Checkerboard")]
+    Checker(#[inspect(label = "Density", min = 1)] u8),
+    #[inspect(label = "Stripes")]
+    Stripes(#[inspect(label = "Density", min = 1)] u8),
+    #[inspect(label = "Occlusion · Roughness · Metallic")]
     PackedOrm,
-    #[inspect(label = "发光颜色")]
+    #[inspect(label = "Emission color")]
     Emission,
-    #[inspect(label = "边缘反射")]
+    #[inspect(label = "Fresnel")]
     Fresnel,
-    #[inspect(label = "颜色反相")]
+    #[inspect(label = "Invert color")]
     Invert,
-    #[inspect(label = "表面输出")]
+    #[inspect(label = "Surface output")]
     Finish {
-        #[inspect(label = "粗糙度", step = 5)]
+        #[inspect(label = "Roughness", step = 5)]
         roughness: u8,
-        #[inspect(label = "金属度", step = 5)]
+        #[inspect(label = "Metallic", step = 5)]
         metal: u8,
-        #[inspect(label = "自发光", step = 5)]
+        #[inspect(label = "Emission", step = 5)]
         glow: u8,
     },
-    #[inspect(label = "状态")]
+    #[inspect(label = "State")]
     State {
-        #[inspect(label = "状态")]
+        #[inspect(label = "State")]
         pose: Pose,
-        #[inspect(label = "片段")]
+        #[inspect(label = "Clip")]
         clip: String,
-        #[inspect(label = "循环")]
+        #[inspect(label = "Loop")]
         repeat: bool,
     },
 }
 #[derive(Clone, Default, Debug, Reflect, PartialEq, Eq)]
 pub struct Node {
-    #[inspect(label = "节点 ID")]
+    #[inspect(label = "Node ID")]
     pub id: u32,
-    #[inspect(label = "横坐标", max = 3980)]
+    #[inspect(label = "X", max = 3980)]
     pub x: u32,
-    #[inspect(label = "纵坐标", max = 4040)]
+    #[inspect(label = "Y", max = 4040)]
     pub y: u32,
-    #[inspect(label = "种类")]
+    #[inspect(label = "Type")]
     pub kind: NodeKind,
 }
 #[derive(Clone, Copy, Default, Debug, Reflect, PartialEq, Eq)]
 pub enum Guard {
     #[default]
-    #[inspect(label = "匹配目标")]
+    #[inspect(label = "Match target")]
     Match,
-    #[inspect(label = "输入")]
+    #[inspect(label = "Input")]
     On(Pose),
-    #[inspect(label = "停留帧")]
-    After(#[inspect(label = "帧数", max = 60000)] u32),
+    #[inspect(label = "Hold frames")]
+    After(#[inspect(label = "Frames", max = 60000)] u32),
 }
 #[derive(Clone, Default, Debug, Reflect, PartialEq, Eq)]
 pub struct Wire {
-    #[inspect(label = "来源")]
+    #[inspect(label = "Source")]
     pub from: u32,
-    #[inspect(label = "目标")]
+    #[inspect(label = "Target")]
     pub to: u32,
-    #[inspect(label = "触发")]
+    #[inspect(label = "Trigger")]
     pub guard: Guard,
-    #[inspect(label = "过渡帧", max = 500)]
+    #[inspect(label = "Transition frames", max = 500)]
     pub blend: u32,
 }
 #[derive(Clone, Default, Debug, Reflect, PartialEq, Eq)]
 pub struct Graph {
-    #[inspect(label = "入口")]
+    #[inspect(label = "Entry")]
     pub entry: u32,
-    #[inspect(label = "节点")]
+    #[inspect(label = "Node")]
     pub nodes: Vec<Node>,
-    #[inspect(label = "连线")]
+    #[inspect(label = "Link")]
     pub wires: Vec<Wire>,
 }
 #[derive(Clone, Debug, Component, Reflect, PartialEq, Eq)]
@@ -162,7 +162,7 @@ impl MaterialOverride {
             .nodes
             .iter_mut()
             .find(|n| n.id == self.node)
-            .ok_or("父材质已移除被覆盖的节点")?;
+            .ok_or("Overridden node removed from the parent material")?;
         let v = self.value;
         match (&mut node.kind, self.channel) {
             (NodeKind::Color(rgb), Red) => rgb[0] = v,
@@ -179,7 +179,11 @@ impl MaterialOverride {
             (NodeKind::Texture { v: tile, .. }, ScaleV) if (1..=32).contains(&v) => *tile = v,
             (NodeKind::Texture { turn, .. }, QuarterTurns) if v <= 3 => *turn = v,
             (NodeKind::NormalMap { strength, .. }, NormalStrength) => *strength = v,
-            _ => return Err("材质参数超出范围或与父节点类型不匹配"),
+            _ => {
+                return Err(
+                    "Material parameter is out of range or incompatible with the parent type",
+                );
+            }
         }
         Ok(())
     }
@@ -188,15 +192,15 @@ impl MaterialOverride {
 /// Instances cannot chain, so resolving a shared graph never recurses.
 #[derive(Clone, Debug, Component, Reflect, PartialEq, Eq)]
 pub struct MaterialInstance {
-    #[inspect(label = "父材质对象")]
+    #[inspect(label = "Parent material object")]
     pub source: xrack_ecs::EntityRef,
-    #[inspect(label="粗糙度",min=-1,max=255)]
+    #[inspect(label="Roughness",min=-1,max=255)]
     pub roughness: i32,
-    #[inspect(label="金属度",min=-1,max=255)]
+    #[inspect(label="Metallic",min=-1,max=255)]
     pub metal: i32,
-    #[inspect(label="自发光",min=-1,max=255)]
+    #[inspect(label="Emission",min=-1,max=255)]
     pub glow: i32,
-    #[inspect(label = "节点参数")]
+    #[inspect(label = "Node parameters")]
     pub overrides: Vec<MaterialOverride>,
 }
 impl Default for MaterialInstance {
@@ -223,7 +227,7 @@ impl MaterialInstance {
             ..
         }) = graph.graph.nodes.iter_mut().find(|n| n.id == id)
         else {
-            return Err("父材质需要表面输出节点");
+            return Err("Parent material requires a surface output");
         };
         for (field, value) in [
             (roughness, self.roughness),
@@ -231,13 +235,13 @@ impl MaterialInstance {
             (glow, self.glow),
         ] {
             if value != -1 {
-                *field = u8::try_from(value).map_err(|_| "材质实例参数无效")?
+                *field = u8::try_from(value).map_err(|_| "Invalid material instance parameter")?
             }
         }
         let mut keys = BTreeSet::new();
         for entry in &self.overrides {
             if !keys.insert((entry.node, entry.channel)) {
-                return Err("材质参数重复");
+                return Err("Duplicate material parameter");
             }
             entry.apply(&mut graph)?;
         }
@@ -382,7 +386,7 @@ impl Graph {
     }
     pub fn add(&mut self, kind: NodeKind, x: u32, y: u32) -> Result<u32, &'static str> {
         if self.nodes.len() >= 64 {
-            return Err("最多 64 个节点");
+            return Err("Up to 64 nodes");
         }
         let id = self
             .nodes
@@ -391,7 +395,7 @@ impl Graph {
             .max()
             .unwrap_or(0)
             .checked_add(1)
-            .ok_or("节点 ID 用尽")?;
+            .ok_or("Node ID space exhausted")?;
         self.nodes.push(Node {
             id,
             x: x.min(3980),
@@ -405,7 +409,7 @@ impl Graph {
     }
     pub fn remove(&mut self, id: u32) -> Result<(), &'static str> {
         if self.nodes.len() < 2 || self.node(id).is_none() {
-            return Err("必须保留入口节点");
+            return Err("The entry node is required");
         }
         self.nodes.retain(|n| n.id != id);
         self.wires.retain(|e| e.from != id && e.to != id);
@@ -427,12 +431,12 @@ impl Graph {
     }
     pub fn compile(&self, domain: Domain) -> Result<Plan, &'static str> {
         if self.nodes.len() > 64 || self.wires.len() > 64 {
-            return Err("节点或连线超过上限");
+            return Err("Too many nodes or links");
         }
         let mut slots = BTreeMap::new();
         for (i, n) in self.nodes.iter().enumerate() {
             if n.id == 0 || slots.insert(n.id, i).is_some() {
-                return Err("节点 ID 为零或重复");
+                return Err("Node IDs must be nonzero and unique");
             }
             let expected = match &n.kind {
                 NodeKind::State { .. } => Domain::Motion,
@@ -440,36 +444,36 @@ impl Graph {
                 _ => Domain::Behavior,
             };
             if domain != expected {
-                return Err("节点种类与图不匹配");
+                return Err("Node type does not match graph");
             }
             if let NodeKind::State { clip, .. } = &n.kind
                 && clip.trim().is_empty()
             {
-                return Err("动画片段不能为空");
+                return Err("Animation clip cannot be empty");
             }
         }
-        let root = *slots.get(&self.entry).ok_or("找不到入口节点")?;
+        let root = *slots.get(&self.entry).ok_or("Entry node not found")?;
         if matches!(
             self.nodes[root].kind,
             NodeKind::PackedOrm | NodeKind::Emission
         ) {
-            return Err("通道需要连接到表面输出");
+            return Err("Connect the channel to the surface output");
         }
         if matches!(self.nodes[root].kind, NodeKind::NormalMap { .. }) {
-            return Err("法线贴图不能作为材质输出");
+            return Err("A normal map cannot be the material output");
         }
         let mut next = vec![Vec::<usize>::new(); self.nodes.len()];
         let mut degree = vec![0usize; self.nodes.len()];
         let mut pairs = BTreeSet::new();
         for w in &self.wires {
-            let a = *slots.get(&w.from).ok_or("找不到起点")?;
-            let b = *slots.get(&w.to).ok_or("找不到终点")?;
+            let a = *slots.get(&w.from).ok_or("Start point not found")?;
+            let b = *slots.get(&w.to).ok_or("End point not found")?;
             if a == b || !pairs.insert((a, b)) {
-                return Err("禁止自连或重复连线");
+                return Err("Self-links and duplicate links are invalid");
             }
             if let Some(inputs) = self.nodes[a].kind.material_inputs() {
                 if next[a].len() >= inputs {
-                    return Err("材质节点的输入已满");
+                    return Err("All material inputs are connected");
                 }
                 let channel = |i: usize| match self.nodes[i].kind {
                     NodeKind::NormalMap { .. } => 1,
@@ -479,23 +483,25 @@ impl Graph {
                 };
                 if matches!(self.nodes[a].kind, NodeKind::Finish { .. }) {
                     if next[a].iter().any(|&other| channel(other) == channel(b)) {
-                        return Err("表面的颜色、法线、ORM 和自发光各允许一个输入");
+                        return Err(
+                            "Surface color, normal, ORM and emission accept one input each",
+                        );
                     }
                 } else if channel(b) != 0 {
-                    return Err("专用通道只能连接到表面输出");
+                    return Err("Dedicated channels can only connect to the surface output");
                 }
                 if matches!(self.nodes[b].kind, NodeKind::Finish { .. }) {
-                    return Err("表面输出不能作为颜色输入");
+                    return Err("A surface output cannot supply a color");
                 }
             }
             if matches!(self.nodes[a].kind, NodeKind::Act(_)) {
-                return Err("行动节点没有输出");
+                return Err("Action nodes have no outputs");
             }
             if matches!(self.nodes[a].kind, NodeKind::Check(_)) && next[a].len() >= 2 {
-                return Err("条件节点最多两条输出");
+                return Err("Condition nodes support at most two outputs");
             }
             if domain != Domain::Motion && w.guard != Guard::Match {
-                return Err("行为连线不能使用动画触发器");
+                return Err("Behavior links cannot use animation triggers");
             }
             next[a].push(b);
             degree[b] += 1;
@@ -512,7 +518,7 @@ impl Graph {
             }
         }
         if domain != Domain::Motion && order.len() != self.nodes.len() {
-            return Err("行为图和材质图不能形成回路");
+            return Err("Behavior and material graphs cannot contain cycles");
         }
         if domain == Domain::Material {
             let mut live = BTreeSet::from([root]);
@@ -529,7 +535,7 @@ impl Graph {
                 }
             }
             if textures.len() > xrack_runtime::material_shader::MAX_TEXTURES {
-                return Err("颜色纹理超过着色器上限");
+                return Err("Too many color textures for this shader");
             }
         }
         Ok(Plan {

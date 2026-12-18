@@ -9,7 +9,7 @@ struct EffectStep {
 }
 
 export component EffectChainDemo inherits Window {
-    title <- "XRack · 多阶段后处理";
+    title <- "XRack · Effect chain";
     width <- 481px; height <- 310px; resizable <- false;
     background <- #172332;
     in-out property <bool> apply-effects: true;
@@ -51,15 +51,15 @@ export component EffectChainDemo inherits Window {
     }
     effects := CheckBox {
         x <- 12px; y <- 258px; width <- 92px; height <- 34px;
-        text <- "效果"; checked <-> root.apply-effects;
+        text <- "Effect"; checked <-> root.apply-effects;
     }
     composite-toggle := CheckBox {
         x <- 108px; y <- 258px; width <- 104px; height <- 34px;
-        text <- "合成原图"; checked <-> root.composite;
+        text <- "Composite source"; checked <-> root.composite;
     }
     order := CheckBox {
         x <- 216px; y <- 258px; width <- 102px; height <- 34px;
-        text <- "先合成"; checked <-> root.composite-first;
+        text <- "Composite first"; checked <-> root.composite-first;
     }
     radius-slider := Slider {
         x <- 327px; y <- 258px; width <- 132px; height <- 34px;

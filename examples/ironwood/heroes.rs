@@ -38,15 +38,15 @@ impl Default for Hero {
     }
 }
 pub const SKILLS: [(&str, &str, usize, usize); 9] = [
-    ("starfall", "守望者    Q   星落", 0, 0),
-    ("spring", "守望者    W   春潮", 0, 1),
-    ("rally", "守望者    R   战吼", 0, 3),
-    ("frost", "霜语者    Q   霜环", 1, 0),
-    ("ward", "霜语者    W   星幕", 1, 1),
-    ("winter", "霜语者    R   极夜", 1, 3),
-    ("snare", "巡林使    Q   藤缚", 2, 0),
-    ("tailwind", "巡林使    W   顺风", 2, 1),
-    ("renewal", "巡林使    R   复苏林", 2, 3),
+    ("starfall", "Warden    Q   Starfall", 0, 0),
+    ("spring", "Warden    W   Spring Tide", 0, 1),
+    ("rally", "Warden    R   War Cry", 0, 3),
+    ("frost", "Frostcaller    Q   Frost Ring", 1, 0),
+    ("ward", "Frostcaller    W   Star Veil", 1, 1),
+    ("winter", "Frostcaller    R   Polar Night", 1, 3),
+    ("snare", "Ranger    Q   Entangle", 2, 0),
+    ("tailwind", "Ranger    W   Tailwind", 2, 1),
+    ("renewal", "Ranger    R   Revival grove", 2, 3),
 ];
 pub fn spell(hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
     let (cost, cooldown) = match (hero, slot) {
@@ -78,13 +78,13 @@ impl Hero {
     }
     pub fn learn_block(&self, i: usize) -> Option<&'static str> {
         if i >= 4 || self.rank(i) >= self.max_rank(i) {
-            Some("已满级")
+            Some("Max level")
         } else if (i == 3 || self.rank(i) == 1) && self.level() < 3 {
-            Some("需 3 级")
+            Some("requires 3 levels")
         } else if self.rank(i) == 2 && self.level() < 5 {
-            Some("需 5 级")
+            Some("requires 5 levels")
         } else if self.skill_points() == 0 {
-            Some("没有技能点")
+            Some("No skill points")
         } else {
             None
         }
@@ -188,10 +188,14 @@ impl Battle {
         }
     }
     pub fn hero_name(&self) -> &'static str {
-        ["守望者", "霜语者", "巡林使"][self.active]
+        ["Warden", "Frostcaller", "Ranger"][self.active]
     }
     pub fn spell_name(&self, support: bool) -> &'static str {
-        [["星落", "春潮"], ["霜环", "星幕"], ["藤缚", "顺风"]][self.active][usize::from(support)]
+        [
+            ["Starfall", "Spring Tide"],
+            ["Frost Ring", "Star Veil"],
+            ["Entangle", "Tailwind"],
+        ][self.active][usize::from(support)]
     }
     pub fn ability(&self, hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
         if !self.classic
@@ -209,16 +213,24 @@ impl Battle {
     }
     pub fn skill_meta(&self, i: usize) -> (&'static str, i64, &'static str) {
         match (self.active, i) {
-            (0, 0) => ("星落", 7, "区域伤害与短暂眩晕"),
-            (0, 1) => ("春潮", 8, "立即治疗附近友军"),
-            (1, 0) => ("霜环", 26, "区域伤害并减速 4 秒"),
-            (1, 1) => ("星幕", 27, "为附近友军提供 6 秒护盾"),
-            (2, 0) => ("藤缚", 26, "范围伤害并定身 2 秒"),
-            (2, 1) => ("顺风", 24, "友军移速提高 30%，持续 6 秒"),
-            (2, 3) => ("复苏林", 8, "净化并治疗附近友军 110 生命"),
-            (_, 2) => ("铁腕", 21, "每级增加 4 点普通攻击"),
-            (0, _) => ("战吼", 28, "周围友军攻击 +12，持续 10 秒"),
-            _ => ("极夜", 29, "冻结周围敌军 3 秒并造成 85 点伤害"),
+            (0, 0) => ("Starfall", 7, "Area damage and brief stun"),
+            (0, 1) => ("Spring Tide", 8, "Heal nearby allies now"),
+            (1, 0) => ("Frost Ring", 26, "Area damage and slow 4 s"),
+            (1, 1) => ("Star Veil", 27, "Give nearby allies 6 s shield"),
+            (2, 0) => ("Entangle", 26, "Area damage and root 2 s"),
+            (2, 1) => ("Tailwind", 24, "Ally speed increased 30%, Duration 6 s"),
+            (2, 3) => (
+                "Revival grove",
+                8,
+                "Cleanse and heal nearby allies 110 Health",
+            ),
+            (_, 2) => ("Iron Fist", 21, "Per level 4 attack damage"),
+            (0, _) => ("War Cry", 28, "Nearby ally attack +12, Duration 10 s"),
+            _ => (
+                "Polar Night",
+                29,
+                "Freeze nearby enemies 3 s and deals 85 damage",
+            ),
         }
     }
     pub fn learn_block(&self, i: usize) -> Option<&'static str> {
@@ -230,7 +242,7 @@ impl Battle {
         }
         self.blue.heroes[self.active].learn(i);
         self.hint = format!(
-            "{}学会了 {} 级{}",
+            "{} learned {} levels {}",
             self.hero_name(),
             self.profile().rank(i),
             self.skill_meta(i).0
@@ -257,7 +269,11 @@ impl Battle {
                     unit.hp = (unit.hp + 60).min(b.kind.max_hp());
                 }
                 if side == Side::West {
-                    self.hint = format!("{}提升至 {} 级 · 获得 1 技能点", b.kind.name(), level);
+                    self.hint = format!(
+                        "{} Upgraded to {} levels · Gained 1 Skill points",
+                        b.kind.name(),
+                        level
+                    );
                 }
             }
         }

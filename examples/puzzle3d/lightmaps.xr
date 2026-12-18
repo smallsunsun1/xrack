@@ -14,7 +14,7 @@ struct LightmapLamp {
 }
 
 export component LightmapsDemo inherits Window {
-    title <- "XRack · 烘焙光照";
+    title <- "XRack · Baked lighting";
     width <- 600px; height <- 394px;
     resizable <- false;
     background <- #141d29;
@@ -65,17 +65,17 @@ export component LightmapsDemo inherits Window {
 
     HorizontalLayout {
         x <- 12px; y <- 347px; width <- 576px; height <- 36px; spacing <- 10px;
-        bake-switch := CheckBox { width <- 100px; text <- "烘焙"; checked <-> root.baked; }
+        bake-switch := CheckBox { width <- 100px; text <- "Bake"; checked <-> root.baked; }
         mode-switch := Button {
             width <- 133px;
-            text <- root.full-diffuse ? "完整漫反射" : "仅间接光";
+            text <- root.full-diffuse ? "Full diffuse" : "Indirect only";
             clicked => { root.full-diffuse = !root.full-diffuse; }
         }
         tile-switch := Button {
-            width <- 104px; text <- "交换图块";
+            width <- 104px; text <- "Swap tiles";
             clicked => { root.swap-tiles = !root.swap-tiles; }
         }
-        Text { text <- "实时灯"; color <- #edf4ff; }
+        Text { text <- "Live light"; color <- #edf4ff; }
         live-slider := Slider { minimum <- 0; maximum <- 4; value <-> root.live-light; }
     }
 }

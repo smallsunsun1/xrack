@@ -3,7 +3,7 @@ struct SampleMaterial { unlit: bool, base-color-map: texturedata2d }
 
 export component TextureCatalogDemo inherits Window {
     width: 448px; height: 298px; resizable: false;
-    title: "XRack · glTF 纹理目录";
+    title: "XRack · glTF Texture folder";
     background: #182335;
     in property <meshasset3d> external-asset;
     in-out property <bool> soft: false;
@@ -36,8 +36,8 @@ export component TextureCatalogDemo inherits Window {
             material <- SampleMaterial { unlit: true, base-color-map: root.sampled };
         }
     }
-    Label { x: 14px; y: 218px; width: 170px; height: 24px; text: "源模型纹理"; }
+    Label { x: 14px; y: 218px; width: 170px; height: 24px; text: "Source texture"; }
     Label { x: 236px; y: 218px; width: 196px; height: 24px; text <- root.texture-name; }
-    CheckBox { x: 14px; y: 254px; width: 192px; height: 30px; text: "运行时加载 glTF"; checked <-> root.load-file; }
-    CheckBox { x: 236px; y: 254px; width: 200px; height: 30px; text: "使用线性采样器"; checked <-> root.soft; }
+    CheckBox { x: 14px; y: 254px; width: 192px; height: 30px; text: "Runtime loading glTF"; checked <-> root.load-file; }
+    CheckBox { x: 236px; y: 254px; width: 200px; height: 30px; text: "Linear sampling"; checked <-> root.soft; }
 }

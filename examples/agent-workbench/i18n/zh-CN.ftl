@@ -550,3 +550,20 @@ worktree-setup-script = 工作树初始化脚本
 view-worktree-setup-output = 查看初始化输出
 worktree-setup-output = 工作树初始化输出
 preparing-worktree-and-environment = 正在准备工作树和环境…
+
+user-label = 你
+image-label = 图片
+entry-state =
+    { $state ->
+        [Completed] 已完成
+        [Editable] 可编辑
+        [Copied] 已复制
+        [Draft] 草稿
+        [Waiting] 等待
+        [Stopped] 已停止
+        [Pending] 待处理
+        [Rejected] 已拒绝
+        [Failed] 失败
+        [Incomplete] 未完成
+       *[other] { $state }
+    }

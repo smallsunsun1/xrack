@@ -31,10 +31,10 @@ fn model_controls_columns_without_changing_edit_and_selection_identity() -> Resu
     let interpreted = program.create("DynamicColumnsDemo").unwrap();
     let mut compiled = DynamicColumnsDemo::new();
 
-    assert_eq!(headers(&compiled.render_shared())?, ["地区", "订单数量"]);
+    assert_eq!(headers(&compiled.render_shared())?, ["Region", "Quantity"]);
     assert_eq!(
         headers(&interpreted.try_render().unwrap())?,
-        ["地区", "订单数量"]
+        ["Region", "Quantity"]
     );
 
     compiled.invoke_select_quantity();
@@ -46,11 +46,11 @@ fn model_controls_columns_without_changing_edit_and_selection_identity() -> Resu
     interpreted.invoke("financial-view", &[]).unwrap();
     assert_eq!(
         headers(&compiled.render_shared())?,
-        ["金额", "销售地区", "已付款", "订单数"]
+        ["Amount", "Sales region", "Paid", "Orders"]
     );
     assert_eq!(
         headers(&interpreted.try_render().unwrap())?,
-        ["金额", "销售地区", "已付款", "订单数"]
+        ["Amount", "Sales region", "Paid", "Orders"]
     );
     assert_eq!(
         compiled.table_selection("report").unwrap().current_column(),
@@ -92,14 +92,17 @@ fn model_controls_columns_without_changing_edit_and_selection_identity() -> Resu
     });
     assert_eq!(
         headers(compiled.scene())?,
-        ["销售地区", "已付款", "订单数", "金额"]
+        ["Sales region", "Paid", "Orders", "Amount"]
     );
     assert_eq!(headers(compiled.scene())?, headers(interpreted.scene())?);
     compiled.update(|ui| ui.invoke_hide_quantity());
     interpreted.update(|ui| {
         ui.invoke("hide-quantity", &[]).unwrap();
     });
-    assert_eq!(headers(compiled.scene())?, ["销售地区", "已付款", "金额"]);
+    assert_eq!(
+        headers(compiled.scene())?,
+        ["Sales region", "Paid", "Amount"]
+    );
     assert_eq!(headers(compiled.scene())?, headers(interpreted.scene())?);
 
     compiled.update(|ui| ui.model_columns().clear());
@@ -112,7 +115,7 @@ fn model_controls_columns_without_changing_edit_and_selection_identity() -> Resu
     });
     assert_eq!(
         headers(compiled.scene())?,
-        ["金额", "销售地区", "已付款", "订单数"]
+        ["Amount", "Sales region", "Paid", "Orders"]
     );
     assert_eq!(headers(compiled.scene())?, headers(interpreted.scene())?);
     Ok(())
@@ -120,18 +123,15 @@ fn model_controls_columns_without_changing_edit_and_selection_identity() -> Resu
 
 #[test]
 fn descriptor_schema_is_checked() {
-    let source = SOURCE.replace(
-        "field: string, title: string,",
-        "field: string, title: int,",
-    );
+    let source = SOURCE.replace("title: string,", "title: int,");
     // A reachable column variable with a wrong role type must fail independently of widgets.
     let source = source
-        .replace(r#"title: "地区""#, "title: 1")
-        .replace(r#"title: "订单数量""#, "title: 2")
-        .replace(r#"title: "金额""#, "title: 3")
-        .replace(r#"title: "销售地区""#, "title: 4")
-        .replace(r#"title: "已付款""#, "title: 5")
-        .replace(r#"title: "订单数""#, "title: 6");
+        .replace(r#"title: "Region""#, "title: 1")
+        .replace(r#"title: "Quantity""#, "title: 2")
+        .replace(r#"title: "Amount""#, "title: 3")
+        .replace(r#"title: "Sales region""#, "title: 4")
+        .replace(r#"title: "Paid""#, "title: 5")
+        .replace(r#"title: "Orders""#, "title: 6");
     let error = xrack_compiler::prepare_preview(&source, "invalid_columns.xr", Default::default())
         .err()
         .unwrap()

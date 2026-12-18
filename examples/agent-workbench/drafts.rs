@@ -106,13 +106,16 @@ impl DraftStore {
         let mut bytes = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > LIMIT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "草稿存档过大"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Draft archive too large",
+            ));
         }
         let records: Vec<SavedDraft> = serde_json::from_slice(&bytes)?;
         if records.iter().any(|record| !record.valid()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "草稿存档包含无效的会话",
+                "Draft archive contains an invalid conversation",
             ));
         }
         Ok(records)
@@ -120,7 +123,10 @@ impl DraftStore {
 
     pub fn save(&self, draft: SavedDraft) -> io::Result<()> {
         if !draft.valid() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "草稿会话无效"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid draft conversation",
+            ));
         }
         self.edit(|records| {
             records.retain(|record| record.key != draft.key);
@@ -138,7 +144,10 @@ impl DraftStore {
             return Ok(());
         }
         if !new.valid() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "草稿会话无效"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid draft conversation",
+            ));
         }
         self.edit(|records| {
             if let Some(index) = records.iter().position(|record| &record.key == old) {
@@ -180,7 +189,10 @@ impl DraftStore {
         update(&mut records);
         let contents = serde_json::to_vec(&records)?;
         if contents.len() as u64 > LIMIT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "草稿存档过大"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Draft archive too large",
+            ));
         }
         let mut staged = tempfile::NamedTempFile::new_in(directory)?;
         staged.write_all(&contents)?;

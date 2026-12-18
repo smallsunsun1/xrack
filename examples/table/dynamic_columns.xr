@@ -17,28 +17,28 @@ export struct ReportColumn {
 }
 
 export component DynamicColumnsDemo inherits Window {
-    title: "XRack 动态报表";
+    title: "XRack Live report";
     width: 570px;
     height: 258px;
     color-scheme: light;
     background: #f4f7fb;
 
     in-out property <[OrderRow]> rows: [
-        OrderRow { region: "华东", totals: OrderTotals { quantity: 12, amount: 1680.50 }, paid: true },
-        OrderRow { region: "华北", totals: OrderTotals { quantity: 7, amount: 749.75 }, paid: false },
-        OrderRow { region: "华南", totals: OrderTotals { quantity: 25, amount: 2930.00 }, paid: true },
+        OrderRow { region: "East China", totals: OrderTotals { quantity: 12, amount: 1680.50 }, paid: true },
+        OrderRow { region: "North China", totals: OrderTotals { quantity: 7, amount: 749.75 }, paid: false },
+        OrderRow { region: "South China", totals: OrderTotals { quantity: 25, amount: 2930.00 }, paid: true },
     ];
     in-out property <[ReportColumn]> columns: [
-        ReportColumn { field: "region", title: "地区", width: 122px, editable: false, sortable: true },
-        ReportColumn { field: "totals.quantity", title: "订单数量", width: 132px, editable: true, sortable: true },
+        ReportColumn { field: "region", title: "Region", width: 122px, editable: false, sortable: true },
+        ReportColumn { field: "totals.quantity", title: "Quantity", width: 132px, editable: true, sortable: true },
     ];
 
     callback financial-view() => {
         root.columns = [
-            ReportColumn { field: "totals.amount", title: "金额", width: 135px, editable: true, sortable: true },
-            ReportColumn { field: "region", title: "销售地区", width: 122px, editable: false, sortable: true },
-            ReportColumn { field: "paid", title: "已付款", width: 122px, editable: true, sortable: true },
-            ReportColumn { field: "totals.quantity", title: "订单数", width: 110px, editable: true, sortable: true },
+            ReportColumn { field: "totals.amount", title: "Amount", width: 135px, editable: true, sortable: true },
+            ReportColumn { field: "region", title: "Sales region", width: 122px, editable: false, sortable: true },
+            ReportColumn { field: "paid", title: "Paid", width: 122px, editable: true, sortable: true },
+            ReportColumn { field: "totals.quantity", title: "Orders", width: 110px, editable: true, sortable: true },
         ];
     }
 
@@ -66,7 +66,7 @@ export component DynamicColumnsDemo inherits Window {
         y: 12px;
         width: 132px;
         height: 36px;
-        text: "切换财务列";
+        text: "Finance columns";
         clicked => {
             root.financial-view();
         }
@@ -76,7 +76,7 @@ export component DynamicColumnsDemo inherits Window {
         y: 12px;
         width: 132px;
         height: 36px;
-        text: "首列移到最后";
+        text: "First column last";
         clicked => {
             root.move-first();
         }

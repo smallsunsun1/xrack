@@ -19,7 +19,7 @@ fn secondary_window_preserves_its_component_and_writes_back_approved_closure() {
     assert!(child.scene_dirty());
     assert_eq!(
         child.render().find("shared").unwrap().text("text"),
-        Some("共享计数 · 3")
+        Some("Shared count · 3")
     );
     assert!(parent.dispatch("hide-inspector", "clicked"));
     assert!(!parent.get_inspecting());
@@ -74,7 +74,7 @@ fn generated_component_updates_bindings_and_dispatches_events() {
     assert_eq!(scene.properties["width"], Value::Length(Length(320.0)));
     assert_eq!(
         scene.find("label").unwrap().properties["text"],
-        Value::String("计数：0".into())
+        Value::String("Count: 0".into())
     );
     ui.set_count(4);
     assert_eq!(ui.get_doubled(), 8);
@@ -83,7 +83,7 @@ fn generated_component_updates_bindings_and_dispatches_events() {
     assert_eq!(ui.get_doubled(), 10);
     assert_eq!(
         ui.render().find("label").unwrap().properties["text"],
-        Value::String("计数：5".into())
+        Value::String("Count: 5".into())
     );
     assert!(!ui.dispatch("missing", "clicked"));
     let observed = Rc::new(Cell::new(0));

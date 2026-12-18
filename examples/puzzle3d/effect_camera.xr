@@ -6,7 +6,7 @@ struct MatrixCapture { name: string, camera: string, scale: float, effects: [Mat
 
 export component EffectCameraDemo inherits Window {
     width: 420px; height: 246px; resizable: false;
-    title: "XRack · 后处理相机矩阵";
+    title: "XRack · Effect matrices";
     background: #122131;
     in-out property <float> eye-x: 0.8;
     in-out property <bool> perspective: false;
@@ -52,15 +52,15 @@ export component EffectCameraDemo inherits Window {
     }
     shift := Button {
         x: 8px; y: 208px; width: 112px; height: 30px;
-        text: "移动主相机";
+        text: "Move main camera";
         clicked => { root.eye-x = root.eye-x > 0.5 ? 0.35 : 0.8; }
     }
     lens := CheckBox {
         x: 129px; y: 208px; width: 114px; height: 30px;
-        text: "透视"; checked <-> root.perspective;
+        text: "Perspective"; checked <-> root.perspective;
     }
     reverse := CheckBox {
         x: 250px; y: 208px; width: 150px; height: 30px;
-        text: "反向深度"; checked <-> root.reversed-depth;
+        text: "Reverse depth"; checked <-> root.reversed-depth;
     }
 }

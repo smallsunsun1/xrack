@@ -11,7 +11,7 @@ struct CompoundVisual {
 }
 
 export component CompoundBodiesDemo inherits Window {
-    title <- "XRack · 复合碰撞形状";
+    title <- "XRack · Compound collider";
     width <- 690px; height <- 474px;
     resizable <- false; background <- #172738;
 
@@ -125,24 +125,24 @@ export component CompoundBodiesDemo inherits Window {
     }
     body-status := Text {
         x <- 18px; y <- 16px; color <- #e1edf5;
-        text <- (root.open-lane ? "中央通道" : "侧面立柱") + "   ·   进入 " + root.entries + "   离开 "
-            + root.exits + "   ·   步数 " + root.ticks;
+        text <- (root.open-lane ? "Center lane" : "Side column") + "   ·   Enter " + root.entries + "   Leave "
+            + root.exits + "   ·   Steps " + root.ticks;
     }
     HorizontalLayout {
         x <- 14px; y <- 412px; width <- 662px; height <- 44px; spacing <- 10px;
         gap-button := Button {
-            width <- 122px; text <- "穿过通道";
+            width <- 122px; text <- "Pass corridor";
             clicked => { root.launch(true); root.running = true; }
         }
         collision-button := Button {
-            width <- 122px; text <- "撞向立柱";
+            width <- 122px; text <- "Hit column";
             clicked => { root.launch(false); root.running = true; }
         }
         lift-button := Button {
-            width <- 122px; text <- root.raised ? "放下门框" : "抬起门框";
+            width <- 122px; text <- root.raised ? "Lower frame" : "Raise frame";
             clicked => { root.set-gate-raised(!root.raised); root.advance(); }
         }
-        step-button := Button { width <- 110px; text <- "单步"; clicked => { root.advance(); } }
-        reset-button := Button { width <- 104px; text <- "重置"; clicked => { root.reset(true); } }
+        step-button := Button { width <- 110px; text <- "Step"; clicked => { root.advance(); } }
+        reset-button := Button { width <- 104px; text <- "Reset"; clicked => { root.reset(true); } }
     }
 }

@@ -15,7 +15,7 @@ struct Reflector {
 }
 
 export component ReflectionProbesDemo inherits Window {
-    title <- "XRack · 局部反射探针";
+    title <- "XRack · Reflection probe";
     width <- 580px;
     height <- 310px;
     resizable <- false;
@@ -68,12 +68,12 @@ export component ReflectionProbesDemo inherits Window {
         x <- 14px; y <- 257px; width <- 552px; height <- 42px; spacing <- 8px;
         local-switch := Button {
             width <- 105px;
-            text <- root.enabled ? "局部探针" : "全局反射";
+            text <- root.enabled ? "Local probe" : "Global reflection";
             clicked => { root.enabled = !root.enabled; }
         }
         parallax-switch := Button {
             width <- 114px;
-            text <- root.parallax ? "视差已校正" : "关闭视差";
+            text <- root.parallax ? "Parallax corrected" : "Parallax off";
             clicked => { root.parallax = !root.parallax; }
         }
         orbit-slider := Slider { minimum <- -30; maximum <- 30; value <-> root.orbit; }

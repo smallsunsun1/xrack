@@ -101,18 +101,18 @@ export component Loader3DDemo inherits Window {
     }
     toggle := Button {
         x: 12px; y: 192px; width: 128px; height: 30px;
-        text <- root.enabled-scene ? "卸载子场景" : "加载子场景";
+        text <- root.enabled-scene ? "Unload scene" : "Load scene";
         clicked => { root.enabled-scene = !root.enabled-scene; }
     }
     switch-chunk := Button {
         x: 150px; y: 192px; width: 96px; height: 30px;
-        text: "切换模型";
+        text: "Switch model";
         clicked => { root.selected-chunk = root.selected-chunk == "box" ? "sphere" : "box"; }
     }
     load-status := Label { x: 253px; y: 197px; text <- root.state; }
     adjust-chunk := Button {
         x: 12px; y: 226px; width: 186px; height: 28px;
-        text: "移动已加载的对象";
+        text: "Move loaded objects";
         enabled <- root.item-ready;
         clicked => {
             root.remember();
@@ -121,7 +121,7 @@ export component Loader3DDemo inherits Window {
     }
     inspect-chunk := Button {
         x: 210px; y: 226px; width: 98px; height: 28px;
-        text <- root.capture-selection ? "显示场景" : "查看选中";
+        text <- root.capture-selection ? "Show scene" : "Show selection";
         enabled <- root.state == "ready";
         clicked => {
             if !root.capture-selection { root.selected-node = root.current-node; }

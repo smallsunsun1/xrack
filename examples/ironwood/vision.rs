@@ -270,23 +270,133 @@ impl Vision {
     }
 }
 
-// A new projection is only needed if the visibility mask changed. Holding a
-// weak reference distinguishes the same tick in two successive matches.
+// Keep the unfiltered projection separate. A changed fog row also changes
+// two output rows on either side, including rows with no movement.
 #[derive(Default)]
-pub(crate) struct MapCache(std::sync::Weak<Vec<u8>>);
+pub(crate) struct MapCache {
+    light: Option<Arc<Vec<u8>>>,
+    terrain: Option<std::sync::Weak<xrack_game::terrain::Terrain>>,
+    charted: Vec<bool>,
+    source_rows: Vec<std::ops::RangeInclusive<usize>>,
+    alpha: Vec<u8>,
+    sums: Vec<u16>,
+    fog: Vec<u8>,
+    map: Vec<u8>,
+}
 impl MapCache {
     pub fn update(&mut self, vision: &Vision) -> Option<(Image, Image)> {
-        let current = Arc::downgrade(&vision.light);
-        if self.0.ptr_eq(&current) {
+        let terrain = vision
+            .custom
+            .as_ref()
+            .and_then(|(ground, _)| ground.0.as_ref())
+            .map(Arc::downgrade);
+        let reset = self.light.is_none()
+            || match (&terrain, &self.terrain) {
+                (Some(a), Some(b)) => !a.ptr_eq(b),
+                (None, None) => false,
+                _ => true,
+            };
+        if !reset
+            && self
+                .light
+                .as_ref()
+                .is_some_and(|v| Arc::ptr_eq(v, &vision.light))
+        {
             return None;
         }
-        self.0 = current;
-        Some(vision.textures())
+        let projection = vision.cartography();
+        if reset {
+            self.terrain = terrain;
+            self.source_rows = projection
+                .fog_index
+                .chunks_exact(W)
+                .map(|row| {
+                    let (lo, hi) = row
+                        .iter()
+                        .fold((SIZE, 0), |(lo, hi), &j| (lo.min(j), hi.max(j)));
+                    lo / W..=hi / W
+                })
+                .collect();
+            self.map.resize(SIZE * 4, 255);
+            self.fog.resize(SIZE * 4, 0);
+            self.alpha.resize(SIZE, 0);
+            self.sums.resize(SIZE, 0);
+            for (pixel, &(_, shade)) in self.fog.chunks_exact_mut(4).zip(&projection.terrain) {
+                pixel[..3].copy_from_slice(&[shade, shade + 4, shade + 9]);
+            }
+        }
+        let mut changed = [false; H];
+        for (y, flag) in changed.iter_mut().enumerate() {
+            let row = y * W..(y + 1) * W;
+            if !reset
+                && self
+                    .light
+                    .as_ref()
+                    .is_some_and(|old| old[row.clone()] == vision.light[row.clone()])
+                && self.charted[row.clone()] == vision.charted[row.clone()]
+            {
+                continue;
+            }
+            *flag = true;
+            for i in row {
+                let shade = if vision.charted[i] {
+                    0.53 + f64::from(vision.light[i]) * 0.0018
+                } else {
+                    0.26
+                };
+                let rgb = projection.terrain[i]
+                    .0
+                    .map(|c| (f64::from(c) * shade) as u8);
+                self.map[i * 4..i * 4 + 3].copy_from_slice(&rgb);
+            }
+        }
+        let mut filter = [false; H];
+        for (y, src) in self.source_rows.iter().enumerate() {
+            if !changed[src.clone()].contains(&true) {
+                continue;
+            }
+            let start = y * W;
+            let end = start + W;
+            for i in start..end {
+                let j = projection.fog_index[i];
+                let level = vision.light[j];
+                let value = if vision.charted[j] || level >= 96 {
+                    (255 - level) as u16 * 132 / 255
+                } else {
+                    211 - u16::from(level) * 128 / 96
+                } as u8;
+                self.alpha[i] = value;
+                self.fog[4 * i + 3] = value;
+            }
+            for (sum, window) in self.sums[start + 2..end - 2]
+                .iter_mut()
+                .zip(self.alpha[start..end].windows(5))
+            {
+                *sum = window.iter().map(|&v| u16::from(v)).sum();
+            }
+            filter[y.saturating_sub(2)..=(y + 2).min(H - 1)].fill(true);
+        }
+        for y in 2..H - 2 {
+            if filter[y] {
+                for i in y * W + 2..(y + 1) * W - 2 {
+                    self.fog[i * 4 + 3] = ((self.sums[i - 2 * W]
+                        + self.sums[i - W]
+                        + self.sums[i]
+                        + self.sums[i + W]
+                        + self.sums[i + 2 * W])
+                        / 25) as u8;
+                }
+            }
+        }
+        self.light = Some(vision.light.clone());
+        self.charted.clone_from(&vision.charted);
+        Some((image(self.fog.clone()), image(self.map.clone())))
     }
 }
 
+#[cfg(test)]
 impl Vision {
-    fn textures(&self) -> (Image, Image) {
+    fn reference_pixels(&self) -> (Vec<u8>, Vec<u8>) {
         let map_data = self.cartography();
         let mut fog = Vec::with_capacity(SIZE * 4);
         let mut map = Vec::with_capacity(SIZE * 4);
@@ -327,7 +437,7 @@ impl Vision {
                         as u8;
             }
         }
-        (image(fog), image(map))
+        (fog, map)
     }
 }
 
@@ -336,6 +446,25 @@ mod tests {
     use super::*;
     use crate::battle::Battle;
     use crate::terrain::projected_z;
+
+    #[test]
+    fn incremental_fog_matches_full_projection_across_edges_and_terrain_changes() {
+        let mut cache = MapCache::default();
+        let mut v = Vision::default();
+        for i in [0, 1, W - 1, 2 * W + 2, 12345, SIZE - W - 3, SIZE - 1, 12345] {
+            Arc::make_mut(&mut v.light)[i] ^= 160;
+            v.charted[i] = true;
+            assert!(cache.update(&v).is_some());
+            let (fog, map) = v.reference_pixels();
+            assert!(cache.fog == fog && cache.map == map);
+        }
+        let ground = crate::terrain::Ground(Some(Arc::new(crate::terrain::initial().unwrap())));
+        v.use_ground(&ground);
+        assert!(cache.update(&v).is_some());
+        let (fog, map) = v.reference_pixels();
+        assert!(cache.fog == fog && cache.map == map);
+        assert!(cache.update(&v).is_none());
+    }
 
     #[test]
     fn map_projection_is_cached_until_visibility_changes_or_the_match_restarts() {

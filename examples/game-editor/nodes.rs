@@ -145,27 +145,27 @@ pub(super) fn locked(name: &str, path: &str) -> bool {
 }
 fn caption(kind: &NodeKind) -> String {
     match kind {
-        NodeKind::Select => "优先选择".into(),
-        NodeKind::Sequence => "顺序执行".into(),
+        NodeKind::Select => "Selector".into(),
+        NodeKind::Sequence => "Sequential".into(),
         NodeKind::Check(c) => super::panels::condition(*c),
         NodeKind::Act(t) => super::panels::task(*t).into(),
         NodeKind::Color([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
         NodeKind::Texture { image, .. } | NodeKind::NormalMap { image, .. } => image
             .key()
-            .unwrap_or("未选择")
+            .unwrap_or("None selected")
             .trim_end_matches(".xrtex")
             .chars()
             .take(12)
             .collect(),
         NodeKind::Mix(w) => format!("{w} / 255"),
-        NodeKind::Multiply => "相乘".into(),
-        NodeKind::Add => "相加".into(),
+        NodeKind::Multiply => "Multiply".into(),
+        NodeKind::Add => "Add".into(),
         NodeKind::PackedOrm => "R / G / B".into(),
-        NodeKind::Emission => "发光颜色".into(),
-        NodeKind::Fresnel => "视角边缘".into(),
+        NodeKind::Emission => "Emission color".into(),
+        NodeKind::Fresnel => "View edge".into(),
         NodeKind::Invert => "1 − RGB".into(),
-        NodeKind::Checker(k) | NodeKind::Stripes(k) => format!("密度  {k}"),
-        NodeKind::Finish { roughness, .. } => format!("粗糙度 {roughness}"),
+        NodeKind::Checker(k) | NodeKind::Stripes(k) => format!("Density  {k}"),
+        NodeKind::Finish { roughness, .. } => format!("Roughness {roughness}"),
         NodeKind::State { clip, .. } => clip.chars().take(12).collect(),
     }
 }
@@ -178,15 +178,17 @@ const POSES: [Pose; 5] = [
 ];
 fn input_number(v: f64, max: u32) -> io::Result<u32> {
     if !v.is_finite() || v.fract() != 0. || !(0.0..=f64::from(max)).contains(&v) {
-        return Err(invalid("数值超出范围，请检查帧数与条件"));
+        return Err(invalid(
+            "Value out of range. Check frame count and condition",
+        ));
     }
     Ok(v as u32)
 }
 fn guard_text(w: &Wire) -> String {
     match w.guard {
-        Guard::Match => "匹配目标".into(),
+        Guard::Match => "Match target".into(),
         Guard::On(p) => format!("{p:?}"),
-        Guard::After(t) => format!("{t} 帧后"),
+        Guard::After(t) => format!("{t} frames later"),
     }
 }
 pub(super) fn draw(
@@ -231,7 +233,7 @@ pub(super) fn draw(
         let edge = selection.wire.and_then(|i| g.wires.get(i));
         ui.set_edge_selected(edge.is_some());
         ui.set_edge_name(edge.map_or_else(
-            || "点击连线编号或「切换连线」".to_owned(),
+            || "Select a link number or click Toggle link".to_owned(),
             |w| format!("#{} → #{}   ·   {}", w.from, w.to, guard_text(w)),
         ));
         ui.set_edge_blend(edge.map_or(0, |w| i64::from(w.blend)));
@@ -253,12 +255,12 @@ pub(super) fn draw(
                 predicted = Some(w.to);
                 let count = matches.count();
                 let extra = if count > 0 {
-                    format!("    ·    另有 {count} 条满足条件，优先级较低")
+                    format!("    ·    Lower-priority matches: {count}")
                 } else {
                     String::new()
                 };
                 format!(
-                    "试算  {pose:?}  /  {ticks} 帧   ·   #{} → #{}    {}    混合 {} 帧{extra}",
+                    "Simulate  {pose:?}  /  {ticks} Frame   ·   #{} → #{}    {}    Blend {} Frame {extra}",
                     w.from,
                     w.to,
                     guard_text(w),
@@ -266,7 +268,7 @@ pub(super) fn draw(
                 )
             } else {
                 format!(
-                    "试算  {pose:?}  /  {ticks} 帧   ·   没有匹配，保持在 #{}",
+                    "Test {pose:?} at frame {ticks}   ·   No match. Stay at #{}",
                     selection.node
                 )
             }
@@ -293,12 +295,13 @@ pub(super) fn draw(
         && let Some(node) = g.node(selection.node)
     {
         let mut fields = Vec::new();
-        let mut add = |label: &str, value: u8| {
-            fields.push(super::Entry {
+        let mut add = |label: &str, value: u8, minimum: i64, maximum: i64| {
+            fields.push(studio_ui::MaterialField {
                 slot: fields.len() as i64,
                 key: value.into(),
                 label: label.into(),
-                chosen: false,
+                minimum,
+                maximum,
             });
         };
         ui.set_material_node(node.id.into());
@@ -310,65 +313,65 @@ pub(super) fn draw(
         ui.set_texture_label(caption(&node.kind));
         let title = match node.kind {
             NodeKind::Texture { u, v, turn, .. } => {
-                add("U 平铺", u);
-                add("V 平铺", v);
-                add("旋转 × 90°", turn);
-                "纹理采样"
+                add("U tiling", u, 1, 32);
+                add("V tiling", v, 1, 32);
+                add("Rotation × 90°", turn, 0, 3);
+                "Texture sample"
             }
             NodeKind::NormalMap { strength, .. } => {
-                add("法线强度", strength);
-                "法线贴图"
+                add("Normal strength", strength, 0, 255);
+                "Normal map"
             }
             NodeKind::Finish {
                 roughness,
                 metal,
                 glow,
             } => {
-                add("粗糙度", roughness);
-                add("金属度", metal);
-                add("自发光", glow);
-                "表面输出"
+                add("Roughness", roughness, 0, 255);
+                add("Metallic", metal, 0, 255);
+                add("Emission", glow, 0, 255);
+                "Surface output"
             }
             NodeKind::Color([r, g, b]) => {
-                add("红", r);
-                add("绿", g);
-                add("蓝", b);
+                add("Red", r, 0, 255);
+                add("Green", g, 0, 255);
+                add("Blue", b, 0, 255);
                 ui.set_node_rgb(xrack_runtime::Color(u32::from_be_bytes([r, g, b, 255])));
-                "常量颜色"
+                "Constant color"
             }
             NodeKind::Mix(w) => {
-                add("混合权重", w);
-                "混合"
+                add("Blend weight", w, 0, 255);
+                "Blend"
             }
             NodeKind::Checker(k) => {
-                add("密度", k);
-                "棋盘"
+                add("Density", k, 1, 255);
+                "Checkerboard"
             }
             NodeKind::Stripes(k) => {
-                add("密度", k);
-                "条纹"
+                add("Density", k, 1, 255);
+                "Stripes"
             }
-            NodeKind::Multiply => "相乘",
-            NodeKind::Add => "相加",
+            NodeKind::Multiply => "Multiply",
+            NodeKind::Add => "Add",
             NodeKind::PackedOrm => "ORM",
-            NodeKind::Emission => "自发光",
-            NodeKind::Fresnel => "菲涅尔",
-            NodeKind::Invert => "反相",
-            _ => "未知",
+            NodeKind::Emission => "Emission",
+            NodeKind::Fresnel => "Fresnel",
+            NodeKind::Invert => "Invert",
+            _ => "Unknown",
         };
         ui.set_node_caption(format!("{title}   #{}", node.id));
         ui.set_material_fields(fields);
         let connected = g.wires.iter().filter(|w| w.from == node.id).count();
         let capacity = node.kind.material_inputs().unwrap_or_default();
         ui.set_material_inputs(format!(
-            "{}  ·  输入 {connected} / {capacity}",
+            "{}  ·  Input {connected} / {capacity}",
             if node.id == g.entry {
-                "最终输出"
+                "Final output"
             } else {
                 match node.kind {
-                    NodeKind::PackedOrm => "遮罩 / 粗糙 / 金属",
-                    NodeKind::Emission => "独立自发光",
-                    _ => "颜色节点",
+                    NodeKind::PackedOrm => "Mask / Roughness / Metallic",
+                    NodeKind::Emission => "Independent emission",
+                    _ => "Color node",
                 }
             }
         ));
@@ -394,28 +397,28 @@ pub(super) fn draw(
                     if n.id == g.entry {
                         "★ "
                     } else if live.as_ref().is_some_and(|ids| !ids.contains(&n.id)) {
-                        "闲置 "
+                        "Unused "
                     } else {
                         ""
                     },
                     n.id,
                     match n.kind {
-                        NodeKind::Color(_) => "颜色",
-                        NodeKind::Texture { .. } => "纹理",
-                        NodeKind::NormalMap { .. } => "法线",
-                        NodeKind::Mix(_) => "混合",
-                        NodeKind::Add | NodeKind::Multiply => "颜色运算",
-                        NodeKind::Checker(_) => "棋盘",
-                        NodeKind::Stripes(_) => "条纹",
+                        NodeKind::Color(_) => "Color",
+                        NodeKind::Texture { .. } => "Textures",
+                        NodeKind::NormalMap { .. } => "Normal",
+                        NodeKind::Mix(_) => "Blend",
+                        NodeKind::Add | NodeKind::Multiply => "Color math",
+                        NodeKind::Checker(_) => "Checkerboard",
+                        NodeKind::Stripes(_) => "Stripes",
                         NodeKind::PackedOrm => "ORM",
-                        NodeKind::Emission => "自发光",
-                        NodeKind::Fresnel => "菲涅尔",
-                        NodeKind::Invert => "反相",
-                        NodeKind::Finish { .. } => "表面输出",
-                        NodeKind::Select | NodeKind::Sequence => "组合",
-                        NodeKind::Check(_) => "条件",
-                        NodeKind::Act(_) => "行动",
-                        NodeKind::State { .. } => "状态",
+                        NodeKind::Emission => "Emission",
+                        NodeKind::Fresnel => "Fresnel",
+                        NodeKind::Invert => "Invert",
+                        NodeKind::Finish { .. } => "Surface output",
+                        NodeKind::Select | NodeKind::Sequence => "Group",
+                        NodeKind::Check(_) => "Condition",
+                        NodeKind::Act(_) => "Action",
+                        NodeKind::State { .. } => "State",
                     }
                 ),
                 swatch: if let NodeKind::Color([r, g, b]) = n.kind {
@@ -528,23 +531,23 @@ pub(super) fn draw(
     ui.set_active_lines(active);
     ui.set_graph_edges(paths);
     ui.set_graph_info(if let Some(from) = selection.source {
-        format!("从 #{from} 连线 · 点击终点节点，重复点击输出口取消")
+        format!("Link from #{from} · Select a destination or click the output again to cancel.")
     } else if let Some(w) = selection.wire.and_then(|i| g.wires.get(i)) {
         format!(
             "{} → {}     {}",
             w.from,
             w.to,
             if mode == 6 {
-                format!("{} · 混合 {} 帧", guard_text(w), w.blend)
+                format!("{} · Blend {} Frame", guard_text(w), w.blend)
             } else {
-                "按输出顺序求值".into()
+                "Evaluate in output order".into()
             }
         )
     } else if !attached {
-        "这是现有配置的预览 · 启用后由节点图控制".into()
+        "Preview of current settings · Enable for graph control".into()
     } else {
         format!(
-            "#{}   ·   {} 个节点   ·   {} 条输出",
+            "#{}   ·   {} nodes   ·   {} outputs",
             selection.node,
             g.nodes.len(),
             rank
@@ -558,7 +561,7 @@ impl Editor {
         a: [f64; 2],
         b: [f64; 2],
     ) -> io::Result<&'static str> {
-        let id = self.selected.ok_or_else(|| invalid("请选择对象"))?;
+        let id = self.selected.ok_or_else(|| invalid("Select an object"))?;
         if action == "graph-material" {
             self.panels.mode = 9;
             self.panels.graph = Default::default();
@@ -569,7 +572,7 @@ impl Editor {
         }
         let mode = self.panels.mode;
         if !matches!(mode, 5 | 6 | 9) {
-            return Err(invalid("请打开节点图"));
+            return Err(invalid("Open the graph"));
         }
         let instance = (mode == 9)
             .then(|| super::materials::instance(self.doc.current(), id))
@@ -603,7 +606,7 @@ impl Editor {
             let (_, source) = self
                 .copied_parent
                 .filter(|(scene, k)| *scene == self.levels.index && *k != id)
-                .ok_or_else(|| invalid("请先在本场景复制父材质"))?;
+                .ok_or_else(|| invalid("Copy the parent material in this scene"))?;
             let value = xrack_game::graph::MaterialInstance {
                 source: xrack_ecs::EntityRef::new(source),
                 ..Default::default()
@@ -622,24 +625,24 @@ impl Editor {
             })?;
             self.inspector.select_component("MaterialInstance")?;
             *selection = Default::default();
-            return Ok("已创建材质实例，参数随父材质更新");
+            return Ok("Material instance created, Parameters follow parent");
         }
         if let Some(mut value) = instance {
             match action {
                 "graph-material" => {
                     *selection = Default::default();
-                    return Ok("正在编辑材质实例");
+                    return Ok("Editing material instance");
                 }
                 "graph-reset-instance" | "graph-value" if !readonly => {
                     if action == "graph-value" {
                         if key != g.entry || !(0.0..=255.).contains(&b[0]) {
-                            return Err(invalid("请编辑实例的表面参数"));
+                            return Err(invalid("Edit surface parameters on the instance"));
                         }
                         let target = match a[1] as usize {
                             0 => &mut value.roughness,
                             1 => &mut value.metal,
                             2 => &mut value.glow,
-                            _ => return Err(invalid("无效实例参数")),
+                            _ => return Err(invalid("Invalid instance settings")),
                         };
                         *target = b[0].round() as i32;
                     } else {
@@ -657,7 +660,7 @@ impl Editor {
                         map.set_components(id, entries)?;
                         super::materials::validate(map)
                     })?;
-                    return Ok("已更新实例，父材质保持不变");
+                    return Ok("Instance updated, Parent unchanged");
                 }
                 "graph-unique" if !readonly => {
                     let reg = self.inspector.registry();
@@ -671,9 +674,13 @@ impl Editor {
                     })?;
                     self.inspector.select_component("MaterialGraph")?;
                     *selection = Default::default();
-                    return Ok("已转为独立材质图");
+                    return Ok("Independent material graph created");
                 }
-                _ => return Err(invalid("请在父材质上编辑节点，或先转为独立材质")),
+                _ => {
+                    return Err(invalid(
+                        "Edit nodes on the parent material, or detach material first",
+                    ));
+                }
             }
         }
         match action {
@@ -689,7 +696,7 @@ impl Editor {
                     .find(|node| node.id == start)
                     .map(|n| &mut n.kind)
                 else {
-                    return Err(invalid("请先选择状态"));
+                    return Err(invalid("Select a state first"));
                 };
                 match action {
                     "graph-pose" => {
@@ -714,10 +721,10 @@ impl Editor {
                                     .map(|v| v.kind.as_str())
                             })
                             .and_then(|k| self.assets.get(k))
-                            .ok_or_else(|| invalid("请先绑定带有动画的模型"))?;
+                            .ok_or_else(|| invalid("Bind an animated model"))?;
                         let names = model.animation_clip_selectors().snapshot();
                         if names.is_empty() {
-                            return Err(invalid("当前模型没有动画片段"));
+                            return Err(invalid("Model has no animation clips"));
                         }
                         let next = names
                             .iter()
@@ -744,7 +751,7 @@ impl Editor {
                 let w = wire
                     .and_then(|i| g.wires.get_mut(i))
                     .filter(|w| w.from == start)
-                    .ok_or_else(|| invalid("请先选择转场连线"))?;
+                    .ok_or_else(|| invalid("Select a transition first"))?;
                 match action {
                     "graph-blend" => w.blend = input_number(a[0], 500)?,
                     "graph-after" => w.guard = Guard::After(input_number(a[0], 60000)?),
@@ -765,12 +772,12 @@ impl Editor {
                 link = None;
             }
             "graph-preview-node" if mode == 9 && attached => {
-                return Ok("预览使用独立输出，场景材质保持不变");
+                return Ok("Preview uses a separate output, Scene materials unchanged");
             }
             "graph-prune" if mode == 9 && attached && !readonly => {
                 let used = g.dependencies(g.entry);
                 if used.len() == g.nodes.len() {
-                    return Ok("没有闲置节点");
+                    return Ok("No unused nodes");
                 }
                 g.nodes.retain(|n| used.contains(&n.id));
                 g.wires.retain(|w| used.contains(&w.from));
@@ -792,7 +799,7 @@ impl Editor {
                             | NodeKind::Multiply
                     )
                 ) {
-                    return Err(invalid("请选择有两个颜色输入的节点"));
+                    return Err(invalid("Select a node with two color inputs"));
                 }
                 let inputs = g
                     .wires
@@ -801,7 +808,7 @@ impl Editor {
                     .filter_map(|(i, w)| (w.from == start).then_some(i))
                     .collect::<Vec<_>>();
                 let [a, b] = inputs.as_slice() else {
-                    return Err(invalid("请先连接 A 和 B 两个输入"));
+                    return Err(invalid("Connect first A and B Two inputs"));
                 };
                 g.wires.swap(*a, *b);
                 changed = true;
@@ -814,13 +821,15 @@ impl Editor {
                     .filter(|node| matches!(node.kind, NodeKind::Finish { .. }))
                     .map(|_| (self.levels.index, id));
                 self.copied_material = Some(g);
-                return Ok("已复制材质图，可在此工程的其他对象或场景中粘贴");
+                return Ok(
+                    "Material graph copied, Paste into other objects or scenes in this project",
+                );
             }
             "graph-paste" if mode == 9 && !readonly => {
                 g = self
                     .copied_material
                     .clone()
-                    .ok_or_else(|| invalid("请先复制材质图"))?;
+                    .ok_or_else(|| invalid("Copy a material graph first"))?;
                 selected = g.entry;
                 wire = None;
                 link = None;
@@ -831,14 +840,14 @@ impl Editor {
                     .nodes
                     .iter_mut()
                     .find(|n| n.id == start)
-                    .ok_or_else(|| invalid("无效节点"))?;
+                    .ok_or_else(|| invalid("Invalid node"))?;
                 let (NodeKind::Texture { image, .. } | NodeKind::NormalMap { image, .. }) =
                     &mut node.kind
                 else {
-                    return Err(invalid("请先选中纹理或法线节点"));
+                    return Err(invalid("Select a texture or normal node"));
                 };
                 if self.images.is_empty() {
-                    return Err(invalid("请先导入 PNG 纹理"));
+                    return Err(invalid("Import first PNG Textures"));
                 }
                 let next = image
                     .key()
@@ -868,7 +877,7 @@ impl Editor {
                     .images
                     .keys()
                     .find(|name| !is_normal(name))
-                    .ok_or_else(|| invalid("请先导入一张颜色纹理"))?;
+                    .ok_or_else(|| invalid("Import a color texture"))?;
                 let asset = |name: &str| xrack_ecs::AssetRef::new(name).map_err(io::Error::other);
                 g = Graph::default();
                 let finish = g
@@ -979,17 +988,19 @@ impl Editor {
                     .nodes
                     .iter_mut()
                     .find(|n| n.id == key)
-                    .ok_or_else(|| invalid("该节点已移除"))?;
+                    .ok_or_else(|| invalid("Node removed"))?;
                 let byte = |n: f64| -> io::Result<u8> {
                     if (0.0..=255.).contains(&n) {
                         Ok(n.round() as u8)
                     } else {
-                        Err(invalid("材质参数应在 0 到 255 之间"))
+                        Err(invalid(
+                            "Material parameter must be within 0 to 255 between",
+                        ))
                     }
                 };
                 if action == "graph-rgb" {
                     let NodeKind::Color(rgb) = &mut node.kind else {
-                        return Err(invalid("请先选择颜色节点"));
+                        return Err(invalid("Select a color node first"));
                     };
                     *rgb = [byte(a[1])?, byte(b[0])?, byte(b[1])?];
                 } else {
@@ -1006,10 +1017,10 @@ impl Editor {
                         (NodeKind::NormalMap { strength, .. }, 0) => strength,
                         (NodeKind::Mix(w), 0) => w,
                         (NodeKind::Checker(k) | NodeKind::Stripes(k), 0) if value > 0 => k,
-                        _ => return Err(invalid("无效的材质参数")),
+                        _ => return Err(invalid("Invalid material parameter")),
                     };
                     if *field == value {
-                        return Ok("参数未更改");
+                        return Ok("No changes");
                     }
                     *field = value;
                 }
@@ -1036,7 +1047,7 @@ impl Editor {
             }
             "graph-output" if !readonly && attached => {
                 if g.node(key).is_none() {
-                    return Err(invalid("起点无效"));
+                    return Err(invalid("Invalid start"));
                 }
                 link = if link == Some(key) { None } else { Some(key) };
                 selected = key;
@@ -1044,7 +1055,7 @@ impl Editor {
             }
             "graph-node" => {
                 if g.node(key).is_none() {
-                    return Err(invalid("节点无效"));
+                    return Err(invalid("Invalid node"));
                 }
                 selected = key;
                 wire = None;
@@ -1067,7 +1078,7 @@ impl Editor {
                         .nodes
                         .iter_mut()
                         .find(|n| n.id == key)
-                        .ok_or_else(|| invalid("节点无效"))?;
+                        .ok_or_else(|| invalid("Invalid node"))?;
                     n.x = (f64::from(n.x) + b[0]).round().clamp(0., 3980.) as u32;
                     n.y = (f64::from(n.y) + b[1]).round().clamp(0., 4040.) as u32;
                     changed = true;
@@ -1081,7 +1092,7 @@ impl Editor {
                     .filter_map(|(i, w)| (w.from == start).then_some(i))
                     .collect();
                 if ids.is_empty() {
-                    return Err(invalid("当前节点没有输出连线"));
+                    return Err(invalid("No outgoing links"));
                 }
                 wire = Some(
                     ids[wire
@@ -1095,7 +1106,7 @@ impl Editor {
                 selected = g
                     .wires
                     .get(index)
-                    .ok_or_else(|| invalid("连线不存在"))?
+                    .ok_or_else(|| invalid("Link not found"))?
                     .from;
                 wire = Some(index);
                 link = None;
@@ -1142,7 +1153,7 @@ impl Editor {
                         10 => NodeKind::Emission,
                         11 => NodeKind::Fresnel,
                         12 => NodeKind::Invert,
-                        _ => return Err(invalid("无效的材质节点")),
+                        _ => return Err(invalid("Invalid material node")),
                     }
                 } else if mode == 6 {
                     NodeKind::State {
@@ -1160,7 +1171,7 @@ impl Editor {
                 };
                 let kind = if action == "graph-clone" {
                     g.node(start)
-                        .ok_or_else(|| invalid("没有选中的节点"))?
+                        .ok_or_else(|| invalid("No selected node"))?
                         .kind
                         .clone()
                 } else {
@@ -1174,7 +1185,7 @@ impl Editor {
                             .iter()
                             .any(|n| n.x.abs_diff(x) < 115 && n.y.abs_diff(y) < 52)
                     })
-                    .ok_or_else(|| invalid("请先整理节点"))?;
+                    .ok_or_else(|| invalid("Arrange nodes first"))?;
                 selected = g.add(kind, x, y).map_err(invalid)?;
                 wire = None;
                 link = None;
@@ -1195,7 +1206,7 @@ impl Editor {
             "graph-unlink" | "graph-promote" | "graph-demote" if !readonly && attached => {
                 let i = wire
                     .filter(|i| g.wires.get(*i).is_some_and(|w| w.from == start))
-                    .ok_or_else(|| invalid("先点击切换连线"))?;
+                    .ok_or_else(|| invalid("Click Toggle link first"))?;
                 if action == "graph-unlink" {
                     g.wires.remove(i);
                     wire = None;
@@ -1203,12 +1214,12 @@ impl Editor {
                     let j = if action == "graph-demote" {
                         (i + 1..g.wires.len())
                             .find(|&j| g.wires[j].from == start)
-                            .ok_or_else(|| invalid("已是最后一条连线"))?
+                            .ok_or_else(|| invalid("Already the last link"))?
                     } else {
                         (0..i)
                             .rev()
                             .find(|&j| g.wires[j].from == start)
-                            .ok_or_else(|| invalid("已是首条连线"))?
+                            .ok_or_else(|| invalid("Already first link"))?
                     };
                     g.wires.swap(i, j);
                     wire = Some(j);
@@ -1216,7 +1227,7 @@ impl Editor {
                 changed = true;
                 link = None;
             }
-            _ => return Err(invalid("请先启用节点图，停止试玩后编辑")),
+            _ => return Err(invalid("Enable graph first. Stop play to edit")),
         }
         let data = inspect(&g, mode);
         let prefix = if let Some(i) = wire {
@@ -1226,7 +1237,7 @@ impl Editor {
                 .nodes
                 .iter()
                 .position(|n| n.id == selected)
-                .ok_or_else(|| invalid("节点无效"))?;
+                .ok_or_else(|| invalid("Invalid node"))?;
             format!("graph.nodes[{i}].kind")
         };
         let field_index = if wire.is_none() {
@@ -1265,6 +1276,6 @@ impl Editor {
             probe,
         };
         self.inspector.select_page(field_index / 3);
-        Ok("已更新节点图")
+        Ok("Graph updated")
     }
 }

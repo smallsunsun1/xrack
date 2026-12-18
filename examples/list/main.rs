@@ -9,7 +9,7 @@ use list_ui::{
 fn records() -> Vec<DirectoryItem> {
     (0..50_000)
         .map(|index| DirectoryItem {
-            label: format!("条目 {index:05}"),
+            label: format!("Entry {index:05}"),
             rank: index,
         })
         .collect()
@@ -54,12 +54,12 @@ fn main() -> std::process::ExitCode {
             let mut ui = NestedListsDemo::new();
             ui.set_albums(
                 (0..10_000)
-                    .map(|index| format!("分组 {index:05}"))
+                    .map(|index| format!("Group {index:05}"))
                     .collect(),
             );
             ui.set_tracks(
                 (0..50_000)
-                    .map(|index| format!("条目 {index:05}"))
+                    .map(|index| format!("Entry {index:05}"))
                     .collect(),
             );
             xrack_platform_winit::run(ui)
@@ -76,7 +76,7 @@ fn main() -> std::process::ExitCode {
                 prepend.insert(
                     0,
                     DirectoryItem {
-                        label: format!("新增 {}", -rank),
+                        label: format!("Add {}", -rank),
                         rank,
                     },
                 );

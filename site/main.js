@@ -13,7 +13,6 @@ let chinese = query.get('lang') === 'zh';
 
 function applyLanguage() {
   document.documentElement.lang = chinese ? 'zh-Hans' : 'en';
-  document.title = chinese ? 'XRack · 原生界面与交互式 3D' : 'XRack · Native UI and interactive 3D';
   for (const { node, english } of translations) {
     if (chinese) node.textContent = node.dataset.zh;
     else node.innerHTML = english;
@@ -23,8 +22,6 @@ function applyLanguage() {
   }
   for (const status of document.querySelectorAll('.copy-status')) status.textContent = '';
   languageButton.lang = chinese ? 'en' : 'zh-Hans';
-  languageButton.textContent = chinese ? 'English' : '中文';
-  languageButton.setAttribute('aria-label', chinese ? 'Switch to English' : '切换到中文');
 }
 
 languageButton.addEventListener('click', () => {
@@ -101,9 +98,9 @@ for (const button of document.querySelectorAll('[data-copy]')) {
   button.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(command.textContent);
-      status.textContent = chinese ? '命令已复制' : 'Command copied.';
+      status.textContent = chinese ? document.documentElement.dataset.copiedZh : 'Command copied.';
     } catch {
-      status.textContent = chinese ? '请选中命令并手动复制。' : 'Select the command to copy it manually.';
+      status.textContent = chinese ? document.documentElement.dataset.copyFailedZh : 'Select the command to copy it manually.';
     }
   });
 }

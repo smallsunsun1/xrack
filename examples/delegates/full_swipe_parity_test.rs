@@ -149,7 +149,7 @@ fn exercise<C: Component>(
             .unwrap()
             .text("text")
             .unwrap()
-            .contains("已归档")
+            .contains("Archived")
     );
 }
 

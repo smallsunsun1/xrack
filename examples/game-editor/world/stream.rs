@@ -45,7 +45,7 @@ impl Source {
                 path,
                 &snapshot,
                 map.extent()
-                    .ok_or_else(|| io::Error::other("地图尺寸无效"))?,
+                    .ok_or_else(|| io::Error::other("Invalid dimensions"))?,
             )?;
             stream = Some((file, TerrainStream::with_workers(512 * 1024, 3)));
             clusters = pages.iter().map(|p| (p.cell, p.proxies.clone())).collect();
@@ -221,7 +221,7 @@ impl Forest {
                     },
                     move |key, token| {
                         if !token.is_alive() {
-                            return Err("分区载入已取消".to_string());
+                            return Err("Cell load canceled".to_string());
                         }
                         Ok(file.read([key.x, key.z]).map_err(|e| e.to_string()))
                     },
@@ -240,7 +240,7 @@ impl Forest {
                         active.insert([p.x, p.z], rows.as_slice());
                     }
                     Err(reason) => ui.set_world_error(format!(
-                        "植被分区 {},{} 已保留远景代理 · {reason}",
+                        "Foliage cells {},{} Distant proxies retained · {reason}",
                         p.x, p.z
                     )),
                 }
@@ -254,7 +254,7 @@ impl Forest {
         let ground = Ground {
             extent: map
                 .extent()
-                .ok_or_else(|| io::Error::other("无效地图尺寸"))?,
+                .ok_or_else(|| io::Error::other("Invalid map dimensions"))?,
             terrain: map.scene.terrain.as_ref(),
         };
         let scale = dimensions(map).2;
@@ -307,7 +307,7 @@ impl Forest {
                 // Rotate the offset by each placement's basis before translation.
                 let bounds = custom.bounds();
                 if !bounds.valid() {
-                    return Err(io::Error::other("植被模型没有可见几何体"));
+                    return Err(io::Error::other("Foliage model has no visible geometry"));
                 }
                 let size = bounds.size();
                 let unit = (size.x.max(size.y).max(size.z) as f32).max(1e-4);
@@ -331,7 +331,7 @@ impl Forest {
             };
             for part in instances.chunks(MAX_MESH_INSTANCES) {
                 let table = InstanceTable3D::from_rows(part.iter().copied())
-                    .ok_or_else(|| io::Error::other("实例变换超出范围"))?;
+                    .ok_or_else(|| io::Error::other("Instance transform out of range"))?;
                 forest.push(studio_ui::Grove {
                     model: model.clone(),
                     table,

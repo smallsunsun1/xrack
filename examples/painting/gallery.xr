@@ -3,20 +3,20 @@ export component Gallery inherits Window {
     property <brush> spectrum <- @linear-gradient(90deg, #5665ff 0%, #52c9f1, root.accent 100%);
     property <brush> glow <- @radial-gradient(circle, #fff5cd, #f9829b 43%, #49286e);
 
-    title <- "XRack 绘制样例";
+    title <- "XRack Painting";
     width <- 600px;
     height <- 358px;
     background <- #101521;
 
     Text {
         x <- 32px; y <- 22px;
-        text <- "XRack 绘制样例";
+        text <- "XRack Painting";
         font-size <- 26px;
         color <- #f2f5fa;
     }
     Text {
         x <- 32px; y <- 60px;
-        text <- "类型化画刷 · 多色标 · 独立圆角";
+        text <- "Typed brush · Multi-stop · Per-corner radius";
         font-size <- 15px;
         color <- #a9b5cd;
     }
@@ -36,13 +36,13 @@ export component Gallery inherits Window {
 
     Text {
         x <- 32px; y <- 265px;
-        text <- "线性渐变";
+        text <- "Linear gradient";
         font-size <- 15px;
         color <- #a9b5cd;
     }
     Text {
         x <- 308px; y <- 265px;
-        text <- "径向渐变";
+        text <- "Radial gradient";
         font-size <- 15px;
         color <- #a9b5cd;
     }
@@ -55,7 +55,7 @@ export component Gallery inherits Window {
         border-color <- root.spectrum;
         color <- #f2f5fa;
         font-size <- 16px;
-        text <- "切换线性渐变端点";
+        text <- "Swap gradient endpoints";
         clicked() => { root.accent = root.accent == #ff5d8f ? #ffb859 : #ff5d8f; }
     }
 }

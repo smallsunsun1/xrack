@@ -35,14 +35,22 @@ pub(crate) struct Pacer {
     pub(crate) gate: Gate,
     #[cfg(target_os = "macos")]
     pub(crate) overlap: Overlap,
+    #[cfg(target_os = "macos")]
+    margin: Option<WakeMargin>,
 }
 impl Pacer {
     pub(crate) fn new(options: GameWindowOptions) -> Self {
         #[cfg(target_os = "macos")]
         let auto = options.max_frames_in_flight == 2
             && options.frame_rate_limit == 0
-            && std::env::var("XRACK_GAME_PIPELINE").as_deref() == Ok("auto");
+            && matches!(
+                std::env::var("XRACK_GAME_PIPELINE").as_deref(),
+                Ok("auto" | "deadline")
+            );
         Self {
+            #[cfg(target_os = "macos")]
+            margin: (auto && std::env::var("XRACK_GAME_PIPELINE").as_deref() == Ok("deadline"))
+                .then(WakeMargin::default),
             #[cfg(target_os = "macos")]
             overlap: Overlap {
                 auto,
@@ -66,8 +74,16 @@ impl Pacer {
         let Some(period) = self.period else {
             #[cfg(target_os = "macos")]
             {
-                self.next = self.gate.interval(now).map(|period| {
-                    if self.gate.phase {
+                let period = self.gate.interval(now);
+                if period.is_none()
+                    && let Some(margin) = &mut self.margin
+                {
+                    margin.reset();
+                }
+                self.next = period.map(|period| {
+                    if let Some(margin) = &mut self.margin {
+                        margin.sample(self.next, now, period)
+                    } else if self.gate.phase {
                         phase_deadline(self.next, now, period)
                     } else {
                         now + period
@@ -85,7 +101,10 @@ impl Pacer {
         );
     }
     pub(crate) fn deadline(&self, now: Instant) -> Option<Instant> {
-        self.next.filter(|t| *t > now)
+        let at = self.next?;
+        #[cfg(target_os = "macos")]
+        let at = self.margin.as_ref().map_or(at, |m| m.wake(at));
+        (at > now).then_some(at)
     }
 }
 
@@ -316,6 +335,48 @@ impl Cadence {
     }
 }
 
+// The nominal deadline stays locked to the display period. Only the wake
+// request is advanced, by the measured overshoot of recent timed wakes.
+// Do not accumulate a fixed margin once per frame.
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Default)]
+struct WakeMargin {
+    requested: std::cell::Cell<Option<Instant>>,
+    lead: Duration,
+}
+#[cfg(any(test, target_os = "macos"))]
+impl WakeMargin {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+    fn wake(&self, nominal: Instant) -> Instant {
+        let at = nominal.checked_sub(self.lead).unwrap_or(nominal);
+        self.requested.set(Some(at));
+        at
+    }
+    fn sample(&mut self, prior: Option<Instant>, now: Instant, period: Duration) -> Instant {
+        let Some(previous) = prior.filter(|at| {
+            now.saturating_duration_since(*at)
+                .max(at.saturating_duration_since(now))
+                < period / 4
+        }) else {
+            self.reset();
+            return now + period;
+        };
+        if let Some(wake) = self.requested.take()
+            && let Some(late) = now.checked_duration_since(wake)
+            && late < period / 4
+        {
+            let estimate = late.min(period / 8).min(Duration::from_micros(900));
+            self.lead = (self.lead * 3 + estimate) / 4;
+            previous + period
+        } else {
+            // Input or a GPU completion, not an observed timed wake.
+            phase_deadline(prior, now, period)
+        }
+    }
+}
+
 // Keep scheduler jitter from accumulating across many consecutive wakeups.
 // Never catch up after a large stall or defer an early input redraw twice.
 #[cfg(any(target_os = "macos", test))]
@@ -365,6 +426,25 @@ impl Overlap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deadline_margin_learns_actual_overshoot_without_phase_drift() {
+        let period = Duration::from_micros(8333);
+        let start = Instant::now();
+        let mut predictor = WakeMargin::default();
+        let mut prior = start;
+        for i in 1..=80 {
+            let wake = predictor.wake(prior);
+            let actual = wake + Duration::from_micros(450);
+            prior = predictor.sample(Some(prior), actual, period);
+            assert_eq!(prior, start + period * i);
+            assert!(predictor.lead <= period / 8);
+        }
+        assert!(predictor.lead >= Duration::from_micros(440));
+        let after = prior + period * 4;
+        assert_eq!(predictor.sample(Some(prior), after, period), after + period);
+        assert_eq!(predictor.lead, Duration::ZERO);
+    }
+
     #[test]
     fn overlap_hysteresis_and_deadlines_do_not_drift() {
         let mut overlap = Overlap {

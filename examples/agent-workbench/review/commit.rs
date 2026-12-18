@@ -34,9 +34,9 @@ impl StagedIndex {
         let root = git_root(workspace)?;
         let (directory, truncated) =
             git(&root, &["rev-parse", "--absolute-git-dir"], STATUS_LIMIT)?;
-        let directory = std::str::from_utf8(&directory).map_err(|_| "Git 路径必须是 UTF-8")?;
+        let directory = std::str::from_utf8(&directory).map_err(|_| "Git Path must be UTF-8")?;
         if truncated {
-            return Err("Git 目录路径过长".into());
+            return Err("Git Directory path too long".into());
         }
         let directory = Path::new(
             directory
@@ -55,7 +55,7 @@ impl StagedIndex {
         .iter()
         .any(|operation| directory.join(operation).exists())
         {
-            return Err("请先完成当前的合并、变基或其他 Git 操作".into());
+            return Err("Finish the current merge, rebase or other Git operation.".into());
         }
         let branch = git(
             &root,
@@ -68,7 +68,7 @@ impl StagedIndex {
         .map(|branch| branch.trim_end_matches(['\r', '\n']).to_owned());
         let head = revision(&root);
         if branch.is_none() && head.is_none() {
-            return Err("无法读取当前 Git 分支或提交".into());
+            return Err("Cannot read the current Git branch or commit".into());
         }
         let (fingerprint, truncated) = git(
             &root,
@@ -86,7 +86,7 @@ impl StagedIndex {
             STATUS_LIMIT,
         )?;
         if truncated {
-            return Err("暂存列表超出读取上限".into());
+            return Err("Staged file list exceeds read limit".into());
         }
         let files = staged_paths(&fingerprint)?;
         Ok(Self {
@@ -100,10 +100,10 @@ impl StagedIndex {
 
     fn commit(self, workspace: &Path, message: &str) -> Result<String, String> {
         if message.trim().is_empty() || message.contains('\0') {
-            return Err("请输入有效的提交说明".into());
+            return Err("Enter a valid commit message".into());
         }
         if self.files.is_empty() || Self::read(workspace)? != self {
-            return Err("分支或暂存区已变化，请重新读取暂存内容".into());
+            return Err("Branch or index changed. Reload staged changes".into());
         }
         let mut input = tempfile::tempfile().map_err(|error| error.to_string())?;
         input
@@ -145,14 +145,14 @@ fn staged_paths(raw: &[u8]) -> Result<Vec<String>, String> {
             .copied()
             .filter(|_| header.starts_with(b":"))
             .filter(|status| matches!(status, b'A' | b'D' | b'M' | b'T' | b'U' | b'X'))
-            .ok_or("Git 返回了无效的暂存记录")?;
+            .ok_or("Git Invalid index entry returned")?;
         if status == b'U' {
-            return Err("请先解决暂存区中的合并冲突".into());
+            return Err("Resolve merge conflicts in the index".into());
         }
         let path = records
             .next()
             .filter(|path| !path.is_empty())
-            .ok_or("暂存路径缺失")?;
+            .ok_or("Staging path missing")?;
         let path = String::from_utf8_lossy(path)
             .replace('\r', "\\r")
             .replace('\n', "\\n")
@@ -267,7 +267,9 @@ pub(super) fn attach(ui: &mut AgentWorkbench, snapshots: watch::Receiver<Snapsho
         });
         if running {
             proposal.replace(Some((scope, index)));
-            ui.set_git_commit_error("此工作树有活动会话，请等待当前轮次结束".into());
+            ui.set_git_commit_error(
+                "Worktree has active conversations. Wait for the current turn to finish".into(),
+            );
             return;
         }
         ui.set_git_commit_pending(true);

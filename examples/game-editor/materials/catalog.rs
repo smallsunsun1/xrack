@@ -33,7 +33,9 @@ struct File {
 fn read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() && meta.len() <= limit => fs::read(path).map(Some),
-        Ok(_) => Err(invalid("材质函数库必须是大小受限的普通文件")),
+        Ok(_) => Err(invalid(
+            "Material library must be a regular file within the size limit",
+        )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -44,7 +46,7 @@ impl Library {
         if let Some(bytes) = read(&root.join(FILE), LIMIT)? {
             let file: File = serde_json::from_slice(&bytes)?;
             if file.version != 1 {
-                return Err(invalid("不支持的材质函数库版本"));
+                return Err(invalid("Unsupported material library version"));
             }
             let mut result = file.library;
             result.validate()?;
@@ -74,7 +76,7 @@ impl Library {
             .keys()
             .any(|k| !self.material_functions.contains_key(k))
         {
-            return Err(invalid("存在没有函数定义的历史版本"));
+            return Err(invalid("A historical version has no function definition"));
         }
         for (name, body) in &self.material_functions {
             if name.trim() != name
@@ -82,7 +84,7 @@ impl Library {
                 || name.chars().count() > 36
                 || name.chars().any(char::is_control)
             {
-                return Err(invalid("材质函数名无效"));
+                return Err(invalid("Invalid material function name"));
             }
             for fields in
                 std::iter::once(body).chain(self.function_versions.get(name).into_iter().flatten())
@@ -90,7 +92,7 @@ impl Library {
                 let graph = MaterialGraph::from_fields(fields).map_err(io::Error::other)?;
                 let reachable = graph.function(graph.graph.entry).map_err(invalid)?;
                 if reachable != graph {
-                    return Err(invalid("材质函数含有无法到达的节点"));
+                    return Err(invalid("Material function contains unreachable nodes"));
                 }
             }
         }
@@ -103,7 +105,7 @@ impl Library {
             library: self.clone(),
         })?;
         if bytes.len() as u64 > LIMIT {
-            return Err(invalid("材质函数库超过 8 MiB"));
+            return Err(invalid("Material library exceeds 8 MiB"));
         }
         Ok(bytes)
     }
@@ -123,7 +125,9 @@ impl Library {
         let path = root.join(FILE);
         let bytes = self.bytes()?;
         if read(&path, LIMIT)? != self.original {
-            return Err(invalid("材质函数库已被其他窗口修改，请重新打开项目"));
+            return Err(invalid(
+                "Material library changed in another window. Reopen the project",
+            ));
         }
         if self.original.as_deref() == Some(bytes.as_slice()) {
             return Ok(());
@@ -133,7 +137,7 @@ impl Library {
         tmp.as_file().sync_all()?;
         if self.original.is_some() {
             if read(&path, LIMIT)? != self.original {
-                return Err(invalid("保存期间材质函数库发生变化"));
+                return Err(invalid("Library changed while saving"));
             }
             tmp.persist(&path).map_err(|e| e.error)?;
         } else {
@@ -173,7 +177,7 @@ impl Editor {
     ) -> io::Result<&'static str> {
         let path = std::path::PathBuf::from(ui.get_function_path());
         if path.extension().and_then(|x| x.to_str()) != Some("json") {
-            return Err(invalid("请选择 JSON 材质函数文件"));
+            return Err(invalid("Select JSON Material function file"));
         }
         if export {
             let name = ui.get_function_name();
@@ -181,7 +185,7 @@ impl Editor {
             let current = lib
                 .material_functions
                 .get(&name)
-                .ok_or_else(|| invalid("请先选择函数"))?;
+                .ok_or_else(|| invalid("Select a function first"))?;
             let mut out = Library::default();
             out.material_functions.insert(name.clone(), current.clone());
             if let Some(history) = lib.function_versions.get(&name) {
@@ -196,19 +200,22 @@ impl Editor {
             tmp.write_all(&bytes)?;
             tmp.as_file().sync_all()?;
             tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-            return Ok("已导出选中的函数及其版本，关联贴图需单独导入");
+            return Ok("Function and versions exported, Import linked textures separately");
         }
-        let file: File =
-            serde_json::from_slice(&read(&path, LIMIT)?.ok_or_else(|| invalid("函数文件不存在"))?)?;
+        let file: File = serde_json::from_slice(
+            &read(&path, LIMIT)?.ok_or_else(|| invalid("Function file not found"))?,
+        )?;
         if file.version != 1 || file.library.material_functions.is_empty() {
-            return Err(invalid("函数库为空或版本不兼容"));
+            return Err(invalid("Empty or incompatible function library"));
         }
         file.library.validate()?;
         let mut next = self.levels.materials.clone();
         let mut first = None;
         for (name, body) in &file.library.material_functions {
             if next.material_functions.contains_key(name) {
-                return Err(invalid(&format!("已存在函数 {name}，本次未导入任何函数")));
+                return Err(invalid(&format!(
+                    "Function exists {name}. No functions imported"
+                )));
             }
             for fields in std::iter::once(body).chain(
                 file.library
@@ -226,7 +233,9 @@ impl Editor {
                     .iter()
                     .find(|k| !self.images.contains_key(k.as_str()))
                 {
-                    return Err(invalid(&format!("请先导入函数依赖的贴图 {missing}")));
+                    return Err(invalid(&format!(
+                        "Import function textures first {missing}"
+                    )));
                 }
             }
             first.get_or_insert_with(|| name.clone());
@@ -240,6 +249,6 @@ impl Editor {
         ui.set_function_a(0);
         ui.set_function_b(0);
         ui.set_function_revision(0);
-        Ok("函数与历史版本已导入项目")
+        Ok("Functions and history imported")
     }
 }

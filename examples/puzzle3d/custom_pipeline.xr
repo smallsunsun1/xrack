@@ -12,7 +12,7 @@ struct PassInput { capture: string, attachment: string }
 struct PassEffect { strength: float, shader: string, buffers: [PassInput] }
 
 export component CustomPipelineDemo inherits Window {
-    title <- "XRack · 自定义视口管线";
+    title <- "XRack · Viewport pipeline";
     width <- 282px; height <- 138px; background <- #000;
     in-out property <bool> custom: true;
     in-out property <bool> output: true;
@@ -60,14 +60,14 @@ export component CustomPipelineDemo inherits Window {
     }
     mode-toggle := Button {
         x <- 8px; y <- 99px; width <- 84px; height <- 30px;
-        text <- root.custom ? "自定义" : "默认"; clicked => { root.custom = !root.custom; }
+        text <- root.custom ? "Custom" : "Default"; clicked => { root.custom = !root.custom; }
     }
     output-toggle := CheckBox {
         x <- 103px; y <- 99px; width <- 88px; height <- 30px;
-        text <- "捕获"; checked <-> root.output;
+        text <- "Capture"; checked <-> root.output;
     }
     effect-toggle := CheckBox {
         x <- 195px; y <- 99px; width <- 82px; height <- 30px;
-        text <- "效果"; checked <-> root.effect;
+        text <- "Effect"; checked <-> root.effect;
     }
 }

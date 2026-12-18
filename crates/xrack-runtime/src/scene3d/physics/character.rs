@@ -982,45 +982,83 @@ impl Character {
         let mut carried = Vector3D::default();
         let mut next = {
             let queries = queries.as_ref();
-            // KCC uses its dt for last-step platform velocity. Carry is computed
-            // below from the actual upcoming kinematic transform instead.
-            let moved = controller.move_shape(0.0, &queries, shape, &pose, desired, |hit| {
-                self.hits.push(hit);
-            });
-            let tangent = Vector::new(desired.x, 0.0, desired.z);
-            let horizontal = Vector::new(moved.translation.x, 0.0, moved.translation.z);
-            let floor = self.controller.max_slope_climb_angle.cos();
-            let moved = if was_grounded
-                && desired.y <= 0.0
-                && tangent.length_squared() > 1.0e-10
-                && horizontal.length_squared() <= 1.0e-10
-                && !self.hits.is_empty()
-                && self
-                    .hits
-                    .iter()
-                    .all(|contact| contact.hit.normal1.y >= floor)
-            {
-                // A capsule resting just inside the skin distance can repeat a
-                // zero-time floor hit. Retry the tangent sweep with a smaller
-                // positive gap while keeping every collider in the query.
-                self.hits.clear();
-                KinematicCharacterController {
-                    offset: CharacterLength::Absolute(self.skin * 0.5),
-                    snap_to_ground: None,
-                    ..controller
-                }
-                .move_shape(0.0, &queries, shape, &pose, tangent, |hit| {
-                    self.hits.push(hit);
-                })
+            // Long horizontal sweeps on a triangulated grade can redirect an
+            // entire stride along a single edge normal. Bound the distance over
+            // which any one contact can lift the capsule, with a fixed work cap.
+            let count = if was_grounded && !self.climbing && desired.y <= 0.0 {
+                ((desired.x.hypot(desired.z) / self.size.radius).ceil() as usize).clamp(1, 16)
             } else {
-                moved
+                1
             };
-            let mut next = pose.append_translation(moved.translation);
+            let mut next = pose;
+            for _ in 0..count {
+                let pose = next;
+                let start = self.hits.len();
+                let desired = desired / count as f32;
+                // KCC uses its dt for last-step platform velocity. Carry is computed
+                // below from the actual upcoming kinematic transform instead.
+                let moved = controller.move_shape(0.0, &queries, shape, &pose, desired, |hit| {
+                    self.hits.push(hit);
+                });
+                let tangent = Vector::new(desired.x, 0.0, desired.z);
+                let horizontal = Vector::new(moved.translation.x, 0.0, moved.translation.z);
+                let floor = self.controller.max_slope_climb_angle.cos();
+                let moved = if was_grounded
+                    && desired.y <= 0.0
+                    && tangent.length_squared() > 1.0e-10
+                    && horizontal.length_squared() <= 1.0e-10
+                    && self.hits.len() > start
+                    && self.hits[start..]
+                        .iter()
+                        .all(|contact| contact.hit.normal1.y >= floor)
+                {
+                    // A capsule resting just inside the skin distance can repeat a
+                    // zero-time floor hit. Retry the tangent sweep with a smaller
+                    // positive gap while keeping every collider in the query.
+                    self.hits.truncate(start);
+                    KinematicCharacterController {
+                        offset: CharacterLength::Absolute(self.skin * 0.5),
+                        snap_to_ground: None,
+                        ..controller
+                    }
+                    .move_shape(0.0, &queries, shape, &pose, tangent, |hit| {
+                        self.hits.push(hit);
+                    })
+                } else {
+                    moved
+                };
+                // Rapier slides even pure gravity along a supporting plane.
+                // At rest keep the contact point, but still run support queries
+                // and apply moving-platform carry below.
+                if was_grounded
+                    && !self.climbing
+                    && tangent == Vector::ZERO
+                    && self.airborne_movement == Vector::ZERO
+                    && desired.y < 0.0
+                    && self.hits.len() > start
+                    && self.hits[start..].iter().all(|h| h.hit.normal1.y >= floor)
+                {
+                    // Preserve settling and positive skin clearance. Discard only
+                    // the slide after the first contact with the support.
+                    let hit_y = self.hits[start].translation_applied.y;
+                    next = pose.append_translation(Vector::Y * moved.translation.y.max(hit_y));
+                    break;
+                }
+                next = pose.append_translation(moved.translation);
+                if moved.translation.length_squared() < 1.0e-10 {
+                    break;
+                }
+            }
             if !self.climbing
                 && was_grounded
                 && desired.y <= 0.0
-                && let Some((stepped, landing)) =
-                    self.try_stair(&queries, shape, pose, desired, moved.translation)
+                && let Some((stepped, landing)) = self.try_stair(
+                    &queries,
+                    shape,
+                    pose,
+                    desired,
+                    next.translation - pose.translation,
+                )
             {
                 next = stepped;
                 self.hits.clear();
@@ -1108,8 +1146,15 @@ impl Character {
             self.air.used = 0;
             self.departure_velocity = Vector::ZERO;
             self.steps_since_ground = Some(0);
-            if self.gravity_velocity.y < 0.0 {
-                self.gravity_velocity.y = 0.0;
+            if self.gravity_velocity.y <= 0.0 {
+                // Resolve the support reaction before the next tick. Otherwise
+                // projecting vertical gravity along a ramp or into a wall leaves
+                // a persistent lateral velocity, even after input stops.
+                if self.gravity.x == 0.0 && self.gravity.z == 0.0 {
+                    self.gravity_velocity = Vector::ZERO;
+                } else {
+                    self.gravity_velocity.y = 0.0;
+                }
             }
         } else if was_grounded {
             self.inherit_departure(previous_platform_velocity);
@@ -1350,6 +1395,57 @@ fn shape_hit_report(body: i64, hit: ShapeCastHit, impulse: Vector) -> Option<Phy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capsule_holds_a_grade_and_sweeps_both_directions_at_speed() {
+        use crate::{PhysicsCollider3D, PhysicsShape3D};
+        let world = PhysicsWorld3D::new(Vector3D::new(0., -9.81, 0.), 0.02);
+        let samples = (0..37 * 21)
+            .map(|i| ((i % 37 - 18) * 12) as f32 / 100.)
+            .collect::<Vec<_>>();
+        let ground = PhysicsShape3D::height_grid([37, 21], &samples, 36., 22.5).unwrap();
+        let floor = world.add_body(
+            Point3D::default(),
+            Vector3D::default(),
+            PhysicsCollider3D::from_shapes(vec![ground]),
+            0.,
+            0.5,
+            0.,
+        );
+        assert_ne!(floor, 0);
+        let x = -8.75390625;
+        let z = 0.4921875;
+        let wall = -6.46875;
+        assert_ne!(
+            world.add_box(
+                Point3D::new(wall, 0.6 + wall * 0.12, z),
+                Vector3D::new(1.2, 1.2, 1.2),
+                0.,
+                0.5,
+                0.
+            ),
+            0
+        );
+        let actor = world.add_character(Point3D::new(x, 0.4 + x * 0.12, z), 0.25, 0.3);
+        let walk = |dx: f64, steps| {
+            assert!(world.set_character_movement(actor, Vector3D::new(dx / 0.02, 0., 0.)));
+            for _ in 0..steps {
+                assert!(world.step());
+                let p = world.position(actor);
+                let gap = p.y - 0.4 - p.x * 0.12;
+                assert!(gap.abs() < 0.025, "gap {gap} at {p:?}");
+                assert_eq!(world.character_support(actor), floor);
+            }
+            world.position(actor).x
+        };
+        assert!((walk(0., 17) - x).abs() < 0.005);
+        walk(0.21, 1);
+        let stopped = walk(1.49, 3);
+        assert!((wall - 0.9..wall - 0.84).contains(&stopped), "{stopped}");
+        let back = walk(-1.49, 4);
+        assert!((stopped - back - 5.96).abs() < 0.05);
+        assert!((walk(0., 300) - back).abs() < 0.005);
+    }
 
     #[test]
     fn character_lookup_excludes_platforms_and_removed_handles() {

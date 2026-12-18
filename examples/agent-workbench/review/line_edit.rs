@@ -41,21 +41,21 @@ impl LineDraft {
     fn open(target: Target) -> Result<Self, String> {
         let (original, permissions) = read_text(&target.workspace, &target.path)?;
         if permissions.readonly() {
-            return Err("此文件为只读".into());
+            return Err("Read-only file".into());
         }
         Self::at_line(target, original)
     }
 
     fn at_line(target: Target, original: String) -> Result<Self, String> {
         let mut lines = original.split_inclusive('\n');
-        let row = target.line.checked_sub(1).ok_or("无效行号")?;
+        let row = target.line.checked_sub(1).ok_or("Invalid line number")?;
         let start = lines.by_ref().take(row).map(str::len).sum::<usize>();
-        let raw = lines.next().ok_or("该行已变化，请刷新差异")?;
+        let raw = lines.next().ok_or("Line changed, Refresh diff")?;
         let text = raw
             .strip_suffix('\n')
             .map_or(raw, |line| line.strip_suffix('\r').unwrap_or(line));
         if text != target.expected {
-            return Err("该行已变化，请刷新差异".into());
+            return Err("Line changed, Refresh diff".into());
         }
         let ending = if raw.ends_with("\r\n") || !raw.ends_with('\n') && original.contains("\r\n") {
             "\r\n"
@@ -99,7 +99,9 @@ fn target(ui: &AgentWorkbench, id: i64) -> Option<Target> {
     }
     let index = usize::try_from(id).ok()?;
     let row = ui.model_review_lines().row(index)?;
-    if row.id != id || row.new_line <= 0 || !matches!(row.section.as_str(), "未暂存" | "未跟踪文件")
+    if row.id != id
+        || row.new_line <= 0
+        || !matches!(row.section.as_str(), "Unstaged" | "Untracked files")
     {
         return None;
     }
@@ -174,7 +176,10 @@ pub(super) fn attach(ui: &mut AgentWorkbench) {
             state.draft = None;
             state.serial
         };
-        ui.set_review_line_edit_location(format!("{} · 新行 {}", target.selection, target.line));
+        ui.set_review_line_edit_location(format!(
+            "{} · New line {}",
+            target.selection, target.line
+        ));
         ui.set_review_line_edit_text(String::new());
         ui.set_review_line_edit_original(String::new());
         ui.set_review_line_edit_error(String::new());
@@ -193,7 +198,7 @@ pub(super) fn attach(ui: &mut AgentWorkbench) {
             }
             ui.set_review_line_edit_busy(false);
             if !requested.current(&ui) {
-                ui.set_review_line_edit_error("差异已切换，请重新打开编辑器".into());
+                ui.set_review_line_edit_error("Diff switched. Reopen the editor".into());
                 return;
             }
             match result {
@@ -224,7 +229,7 @@ pub(super) fn attach(ui: &mut AgentWorkbench) {
         };
         let Some(draft) = draft else { return };
         if !draft.target.current(&ui) {
-            ui.set_review_line_edit_error("差异已切换，请重新打开编辑器".into());
+            ui.set_review_line_edit_error("Diff switched. Reopen the editor".into());
             return;
         }
         let text = ui.get_review_line_edit_text();
@@ -267,7 +272,7 @@ mod tests {
         fs::write(&file, "head\r\n\tworking\r\ntail\r\n").unwrap();
         let patch = |root: &Path| {
             let (bytes, _) = git(root, &["diff", "--", "source.rs"], 8192).unwrap();
-            format!("未暂存\n{}", String::from_utf8(bytes).unwrap())
+            format!("Unstaged\n{}", String::from_utf8(bytes).unwrap())
         };
         let mut ui = AgentWorkbench::new();
         ui.set_workspace(root.to_string_lossy().into_owned());
@@ -317,9 +322,9 @@ mod tests {
         ui.set_workspace(root.to_string_lossy().into_owned());
         ui.set_review_open(true);
         ui.set_review_selection("source.rs".into());
-        set_patch(&mut ui, "已暂存\n@@ -2 +2 @@\n-old\n+working\n".into());
+        set_patch(&mut ui, "Staged\n@@ -2 +2 @@\n-old\n+working\n".into());
         assert!(target(&ui, 3).is_none());
-        set_patch(&mut ui, "未暂存\n@@ -2 +2 @@\n-old\n+working\n".into());
+        set_patch(&mut ui, "Unstaged\n@@ -2 +2 @@\n-old\n+working\n".into());
         let target = target(&ui, 3).unwrap();
         let draft = LineDraft::open(target.clone()).unwrap();
         let mut state = EditState {
@@ -339,12 +344,12 @@ mod tests {
         assert!(ui.get_review_line_edit_open());
         assert!(!ui.get_review_line_edit_busy());
         assert_eq!(ui.get_review_line_edit_text(), "preserved draft");
-        assert!(ui.get_review_line_edit_error().contains("草稿仍保留"));
+        assert!(ui.get_review_line_edit_error().contains("Draft kept"));
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             "head changed externally\nworking\n"
         );
         fs::write(&file, "working\nunrelated\n").unwrap();
-        assert!(matches!(LineDraft::open(target), Err(error) if error.contains("该行已变化")));
+        assert!(matches!(LineDraft::open(target), Err(error) if error.contains("Line changed")));
     }
 }

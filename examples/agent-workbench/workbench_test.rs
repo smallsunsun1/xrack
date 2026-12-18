@@ -940,7 +940,7 @@ fn composer_history_arrows_preserve_focus_and_stop_browsing_after_editing()
         view.model_attachment_rows().push(AttachmentRow {
             path: "/workspace/readme.md".into(),
             name: "readme.md".into(),
-            kind: "文本".into(),
+            kind: "Text".into(),
             preview: Image::Empty,
             has_preview: false,
         });
@@ -982,7 +982,7 @@ fn composer_history_arrows_preserve_focus_and_stop_browsing_after_editing()
             [
                 ("path".into(), "/workspace/readme.md".to_owned().into()),
                 ("name".into(), "readme.md".to_owned().into()),
-                ("kind".into(), "文本".to_owned().into()),
+                ("kind".into(), "Text".to_owned().into()),
                 ("preview".into(), Value::Image(Image::Empty)),
                 ("has-preview".into(), false.into()),
             ]
@@ -3079,7 +3079,7 @@ fn git_comparison_switches_branch_commit_and_historical_source_in_both_backends(
 -> Result<(), Box<dyn std::error::Error>> {
     let calls = Rc::new(RefCell::new(Vec::new()));
     const TREE: &str = "0123456789012345678901234567890123456789";
-    let branches = [("", "选择分支"), ("main", "main")];
+    let branches = [("", "Select branch"), ("main", "main")];
     let mut window = AgentWorkbench::new();
     window.set_workspace("/workspace".into());
     window.set_review_open(true);
@@ -4297,7 +4297,7 @@ fn exercise_turn_activity<C: Component>(component: C, calls: &RefCell<Vec<i64>>)
 fn completed_activity_can_be_expanded_with_the_answer_visible_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     let entries = [
-        ("user", "你", "请检查构建"),
+        ("user", "You", "请检查构建"),
         ("command", "local-check", "命令输出"),
         ("assistant", "Codex", "检查已完成"),
     ];
@@ -4314,7 +4314,7 @@ fn completed_activity_can_be_expanded_with_the_answer_visible_in_both_backends()
         window.model_entries().push(TranscriptEntry {
             kind: kind.into(),
             heading: heading.into(),
-            status: "已完成".into(),
+            status: "Completed".into(),
             status_tone: String::new(),
             body: StyledText::from_plain_text(body),
         });
@@ -4353,7 +4353,7 @@ fn completed_activity_can_be_expanded_with_the_answer_visible_in_both_backends()
                         [
                             ("kind".into(), kind.to_owned().into()),
                             ("heading".into(), heading.to_owned().into()),
-                            ("status".into(), "已完成".to_owned().into()),
+                            ("status".into(), "Completed".to_owned().into()),
                             ("status-tone".into(), String::new().into()),
                             (
                                 "body".into(),
@@ -4457,7 +4457,7 @@ fn fenced_code_buttons_copy_exact_text_and_keep_prose_links_in_both_backends()
     window.model_entries().push(TranscriptEntry {
         kind: "assistant".into(),
         heading: "Codex".into(),
-        status: "已完成".into(),
+        status: "Completed".into(),
         status_tone: String::new(),
         body: body.clone(),
     });
@@ -4489,7 +4489,7 @@ fn fenced_code_buttons_copy_exact_text_and_keep_prose_links_in_both_backends()
         [
             ("kind".into(), "assistant".to_owned().into()),
             ("heading".into(), "Codex".to_owned().into()),
-            ("status".into(), "已完成".to_owned().into()),
+            ("status".into(), "Completed".to_owned().into()),
             ("status-tone".into(), String::new().into()),
             ("body".into(), Value::StyledText(body)),
         ]
@@ -5641,8 +5641,14 @@ fn exercise_command_group<C: Component>(
 fn adjacent_commands_fold_and_search_reveals_the_match_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     let entries = [
-        ("command", "bazel build", "已完成", "done", "构建通过"),
-        ("command", "bazel test", "进行中", "running", "详细日志"),
+        ("command", "bazel build", "Completed", "done", "构建通过"),
+        (
+            "command",
+            "bazel test",
+            "In progress",
+            "running",
+            "详细日志",
+        ),
         ("assistant", "Codex", "", "", "接着说明测试结果"),
     ];
     let group = CommandGroup {
@@ -5751,7 +5757,7 @@ fn exercise_activity<C: Component>(component: C, finish_command: impl FnOnce(&mu
             .unwrap()
             .text("accessible-name")
             .unwrap()
-            .contains("进行中")
+            .contains("In progress")
     );
     assert!(!has_visible_output(ui.scene(), "initial"));
     ui.click_at_path(&button);
@@ -5765,13 +5771,13 @@ fn exercise_activity<C: Component>(component: C, finish_command: impl FnOnce(&mu
             .unwrap()
             .text("accessible-name")
             .unwrap()
-            .contains("已完成")
+            .contains("Completed")
     );
     assert!(ui.activate(ActivationKey::Space));
     assert!(!has_visible_output(ui.scene(), "final output"));
 
     let changes = visible_path(ui.scene(), &|node| {
-        node.kind == ItemKind::Button && node.text("text") == Some("本轮改动")
+        node.kind == ItemKind::Button && node.text("text") == Some("Turn changes")
     })
     .expect("turn review button");
     ui.click_at_path(&changes);
@@ -5801,19 +5807,19 @@ fn activity_details_keep_focus_and_expansion_during_streaming()
     window.on_load_earlier_turns(move || *calls.borrow_mut() += 1);
     let changes = || TranscriptEntry {
         kind: "changes".into(),
-        heading: "本轮改动".into(),
+        heading: "Turn changes".into(),
         status: "2 个文件 · +5 −1".into(),
         status_tone: String::new(),
         body: StyledText::from_plain_text(""),
     };
     window
         .model_entries()
-        .push(row("进行中", "running", "initial"));
+        .push(row("In progress", "running", "initial"));
     window.model_entries().push(changes());
     exercise_activity(window, |ui| {
         assert!(
             ui.model_entries()
-                .set_row(0, row("已完成", "done", "final output"))
+                .set_row(0, row("Completed", "done", "final output"))
         );
     });
     assert_eq!(*earlier.borrow(), 1);
@@ -5844,7 +5850,7 @@ fn activity_details_keep_focus_and_expansion_during_streaming()
     let model = RecordList::new(
         "TranscriptEntry",
         vec![
-            record(row("进行中", "running", "initial")),
+            record(row("In progress", "running", "initial")),
             record(changes()),
         ],
     );
@@ -5853,7 +5859,7 @@ fn activity_details_keep_focus_and_expansion_during_streaming()
         assert!(
             model
                 .model()
-                .set_row(0, record(row("已完成", "done", "final output")))
+                .set_row(0, record(row("Completed", "done", "final output")))
         );
     });
     assert_eq!(*earlier.borrow(), 1);
@@ -5973,7 +5979,7 @@ fn parallel_review_uses_the_correct_side_and_original_hunk_in_both_backends()
         id: 0,
         kind: "hunk".into(),
         content: "@@ -5 +8 @@".into(),
-        section: "未暂存".into(),
+        section: "Unstaged".into(),
         ..ReviewLine::default()
     };
     let line = ReviewLine {
@@ -5982,7 +5988,7 @@ fn parallel_review_uses_the_correct_side_and_original_hunk_in_both_backends()
         new_line: 8,
         kind: "context".into(),
         content: "仅换行位置".into(),
-        section: "未暂存".into(),
+        section: "Unstaged".into(),
     };
     let pairs = [
         ReviewPair {
@@ -6294,7 +6300,7 @@ fn exercise_hunk_actions<C: Component>(component: C, hits: &RefCell<Vec<i64>>) {
 fn hunk_headers_route_only_the_clicked_side_and_row_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     let hits = Rc::new(RefCell::new(Vec::new()));
-    let rows = [(11i64, "未暂存"), (22i64, "已暂存")];
+    let rows = [(11i64, "Unstaged"), (22i64, "Staged")];
     let mut window = AgentWorkbench::new();
     window.set_workspace("/workspace".into());
     window.set_review_open(true);
@@ -6849,7 +6855,7 @@ fn exercise_generation_choices<C: Component>(
     assert!(
         ui.node("generation-picker-trigger")
             .text("accessible-name")
-            .is_some_and(|label| label.ends_with("Sample Model · 高"))
+            .is_some_and(|label| label.ends_with("Sample Model · High"))
     );
     ui.escape();
     assert!(!ui.node("generation-picker").boolean("open", false));
@@ -6874,8 +6880,8 @@ fn exercise_generation_choices<C: Component>(
 #[test]
 fn generation_selectors_send_model_and_effort_through_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
-    let models = [("", "会话默认"), ("sample", "Sample Model")];
-    let efforts = [("medium", "中"), ("high", "高")];
+    let models = [("", "Conversation default"), ("sample", "Sample Model")];
+    let efforts = [("medium", "Medium"), ("high", "High")];
     let calls = Rc::new(RefCell::new(Vec::<String>::new()));
     let mut window = AgentWorkbench::new();
     window.set_workspace("/workspace".into());
@@ -7003,8 +7009,8 @@ fn plan_mode_proposal_and_question_actions_match_in_both_backends()
     window.set_plan_available(true);
     window.model_entries().push(TranscriptEntry {
         kind: "proposal".into(),
-        heading: "建议方案".into(),
-        status: "已完成".into(),
+        heading: "Proposal".into(),
+        status: "Completed".into(),
         status_tone: String::new(),
         body: StyledText::from_plain_text("核对计数器示例。"),
     });
@@ -7033,7 +7039,7 @@ fn plan_mode_proposal_and_question_actions_match_in_both_backends()
         window.set_question_index(1);
         window.set_question_heading("范围 · 2 / 2".into());
         window.set_question_text("选哪个示例？".into());
-        for (key, label) in [("", "请选择"), ("counter", "计数器")] {
+        for (key, label) in [("", "Select"), ("counter", "计数器")] {
             window.model_question_options().push(GenerationChoice {
                 key: key.into(),
                 label: label.into(),
@@ -7054,8 +7060,8 @@ fn plan_mode_proposal_and_question_actions_match_in_both_backends()
                 "TranscriptEntry",
                 [
                     ("kind".into(), "proposal".to_owned().into()),
-                    ("heading".into(), "建议方案".to_owned().into()),
-                    ("status".into(), "已完成".to_owned().into()),
+                    ("heading".into(), "Proposal".to_owned().into()),
+                    ("status".into(), "Completed".to_owned().into()),
                     ("status-tone".into(), String::new().into()),
                     (
                         "body".into(),
@@ -7123,7 +7129,7 @@ fn plan_mode_proposal_and_question_actions_match_in_both_backends()
                 "question-options",
                 Value::RecordList(RecordList::new(
                     "GenerationChoice",
-                    [("", "请选择"), ("counter", "计数器")]
+                    [("", "Select"), ("counter", "计数器")]
                         .into_iter()
                         .map(|(key, label)| {
                             RecordValue::new(
@@ -7492,7 +7498,7 @@ fn attachments_can_be_selected_previewed_and_sent_in_both_backends()
             .push(AttachmentRow {
                 path: paths[0].clone(),
                 name: "screenshot.png".into(),
-                kind: "图片".into(),
+                kind: "Image".into(),
                 preview: Image::Empty,
                 has_preview: true,
             });
@@ -7533,7 +7539,7 @@ fn attachments_can_be_selected_previewed_and_sent_in_both_backends()
                 [
                     ("path".into(), paths[0].clone().into()),
                     ("name".into(), "screenshot.png".to_owned().into()),
-                    ("kind".into(), "图片".to_owned().into()),
+                    ("kind".into(), "Image".to_owned().into()),
                     ("preview".into(), Value::Image(Image::Empty)),
                     ("has-preview".into(), true.into()),
                 ]
@@ -7793,8 +7799,8 @@ fn editing_a_historical_prompt_keeps_the_current_draft_and_routes_a_cutoff_fork_
     let body = StyledText::from_plain_text("原始历史提示\n附件 · sample.png");
     window.model_entries().push(TranscriptEntry {
         kind: "user".into(),
-        heading: "你".into(),
-        status: "可编辑".into(),
+        heading: "You".into(),
+        status: "Editable".into(),
         status_tone: String::new(),
         body: body.clone(),
     });
@@ -7826,8 +7832,8 @@ fn editing_a_historical_prompt_keeps_the_current_draft_and_routes_a_cutoff_fork_
         "TranscriptEntry",
         [
             ("kind".into(), "user".to_owned().into()),
-            ("heading".into(), "你".to_owned().into()),
-            ("status".into(), "可编辑".to_owned().into()),
+            ("heading".into(), "You".to_owned().into()),
+            ("status".into(), "Editable".to_owned().into()),
             ("status-tone".into(), String::new().into()),
             ("body".into(), Value::StyledText(body)),
         ]
@@ -7926,13 +7932,13 @@ fn completed_message_actions_target_their_own_response_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     let replies = [
         ("流式回复", ""),
-        ("第一份回复", "已完成"),
-        ("第二份回复", "已完成"),
+        ("第一份回复", "Completed"),
+        ("第二份回复", "Completed"),
     ];
     let cutoffs = vec![String::new(), "first".into(), "last".into()];
     let choices = [
-        ("", "完整会话"),
-        ("last", "最近一轮"),
+        ("", "Full conversation"),
+        ("last", "Latest turn"),
         ("first", "较早一轮"),
     ];
 
@@ -8109,7 +8115,7 @@ fn exercise_review_scope<C: Component>(component: C, calls: &RefCell<Vec<String>
 #[test]
 fn native_review_scope_and_source_navigation_match_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
-    let choices = [("", "选择分支"), ("main", "main")];
+    let choices = [("", "Select branch"), ("main", "main")];
     let label = "src.rs:2-2";
     let document = StyledText::from_parts(
         label,
@@ -8127,7 +8133,7 @@ fn native_review_scope_and_source_navigation_match_in_both_backends()
     window.set_review_report_document(document.clone());
     window.model_entries().push(TranscriptEntry {
         kind: "code-review".into(),
-        heading: "代码审阅".into(),
+        heading: "Code review".into(),
         status: "1 处可定位意见".into(),
         status_tone: String::new(),
         body: StyledText::from_plain_text("恢复时同步计数器标签。"),
@@ -8177,7 +8183,7 @@ fn native_review_scope_and_source_navigation_match_in_both_backends()
                 "TranscriptEntry",
                 [
                     ("kind".into(), "code-review".to_owned().into()),
-                    ("heading".into(), "代码审阅".to_owned().into()),
+                    ("heading".into(), "Code review".to_owned().into()),
                     ("status".into(), "1 处可定位意见".to_owned().into()),
                     ("status-tone".into(), String::new().into()),
                     (
@@ -8267,7 +8273,7 @@ fn native_review_scope_and_source_navigation_match_in_both_backends()
 fn fork_dialog_submits_the_selected_turn_in_both_backends() -> Result<(), Box<dyn std::error::Error>>
 {
     let choices = [
-        ("", "完整会话"),
+        ("", "Full conversation"),
         ("last", "最近一轮 · 运行示例"),
         ("first", "向前 1 轮 · 核对焦点"),
     ];

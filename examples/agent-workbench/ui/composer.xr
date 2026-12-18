@@ -54,10 +54,10 @@ export component AttachmentTile inherits Rectangle {
             height <- 30px;
             source <- root.preview;
             image-fit <- contain;
-            visible <- root.has-preview && root.kind == "图片";
+            visible <- root.has-preview && root.kind == "Image";
         }
         Label {
-            text <- root.kind == "skill" ? @tr("skill-attachment-kind") : root.kind;
+            text <- root.kind == "skill" ? @tr("skill-attachment-kind") : root.kind == "Image" ? @tr("image-label") : root.kind;
             font-size <- 11px;
             color <- Palette.accent;
         }

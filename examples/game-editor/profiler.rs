@@ -33,14 +33,14 @@ fn ms(t: Duration) -> f64 {
 }
 fn summary(mut data: Vec<f64>, limit: f64) -> String {
     if data.is_empty() {
-        return "暂无有效采样".into();
+        return "No valid samples".into();
     }
     data.sort_by(f64::total_cmp);
     let n = data.len();
     let pct = |p: usize| data[(p * n).div_ceil(100) - 1];
     let late = data.iter().filter(|v| **v > limit).count();
     format!(
-        "{n} 样本    P50 {:.2}    P95 {:.2}    P99 {:.2}    峰值 {:.2} ms    超预算 {late}",
+        "{n} Samples    P50 {:.2}    P95 {:.2}    P99 {:.2}    Peak {:.2} ms    Over budget {late}",
         pct(50),
         pct(95),
         pct(99),
@@ -132,7 +132,7 @@ impl Capture {
             for t in timings.into_iter().take(7) {
                 let _ = writeln!(
                     detail,
-                    "{:<25} {:>8.1} µs  {:>5} 行",
+                    "{:<25} {:>8.1} µs  {:>5} rows",
                     t.name,
                     1000. * ms(t.elapsed),
                     t.rows
@@ -157,12 +157,15 @@ impl Capture {
         ui.set_profile_cpu(summary(values, limit));
         ui.set_profile_gpu(summary(gpu, limit));
         ui.set_profile_present(summary(presented, limit));
-        ui.set_profile_scale(format!("纵轴 {:.2} ms  ·  预算 {:.2} ms", ceiling, limit));
+        ui.set_profile_scale(format!(
+            "Y axis {:.2} ms  ·  Budget {:.2} ms",
+            ceiling, limit
+        ));
         ui.set_profile_focus(selected.map_or_else(
-            || "进入试玩后采集固定步进数据".into(),
+            || "Play to capture fixed-step data".into(),
             |s| {
                 format!(
-                    "F{}  ·  模拟 {:.3} ms     提取 {:.3} ms     实体 {}     收发 {} / {} B",
+                    "F{}  ·  Simulation {:.3} ms     Extract {:.3} ms     Entities {}     Traffic {} / {} B",
                     s.frame,
                     ms(s.simulation),
                     ms(s.extraction),
@@ -173,10 +176,10 @@ impl Capture {
             },
         ));
         ui.set_profile_view(self.view.back().map_or_else(
-            || "等待 3D 视口反馈".into(),
+            || "Wait 3D Viewport feedback".into(),
             |v| {
                 format!(
-                    "{}    视口 F{}    {} × {}    绘制 {}    粒子 {}    缓存 {:.1} MiB",
+                    "{}    Viewport F{}    {} × {}    Paint {}    Particles {}    Cache {:.1} MiB",
                     v.graphics_backend,
                     v.frame,
                     v.raster_width,
@@ -195,11 +198,14 @@ impl Capture {
     }
     fn save(&self, file: &Path) -> io::Result<String> {
         if self.cpu.is_empty() && self.view.is_empty() {
-            return Err(invalid("请先采集至少一帧"));
+            return Err(invalid("Capture a frame first"));
         }
         let dir = tempfile::Builder::new()
             .prefix("xrack-profile-")
-            .tempdir_in(file.parent().ok_or_else(|| invalid("无法定位项目目录"))?)?;
+            .tempdir_in(
+                file.parent()
+                    .ok_or_else(|| invalid("Cannot find project folder"))?,
+            )?;
         let mut frames = fs::File::create_new(dir.path().join("frames.csv"))?;
         let mut systems = fs::File::create_new(dir.path().join("systems.csv"))?;
         let mut viewport = fs::File::create_new(dir.path().join("viewport.csv"))?;
@@ -292,10 +298,10 @@ impl Editor {
             }
             "profile-export" => {
                 trace.export = trace.save(self.file.path())?;
-                return Ok("已导出 CPU、系统与视口采样表");
+                return Ok("Exported CPU, System and viewport samples");
             }
-            _ => return Err(invalid("无效的性能分析操作")),
+            _ => return Err(invalid("Invalid profiler action")),
         }
-        Ok("已更新性能分析视图")
+        Ok("Profiler updated")
     }
 }

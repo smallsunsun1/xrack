@@ -32,7 +32,7 @@ fn sections(source: &str, document: &StyledText) -> Option<Vec<Section>> {
                 if depth == 0
                     && let Tag::CodeBlock(CodeBlockKind::Fenced(info)) = tag
                 {
-                    let language = info.split_whitespace().next().unwrap_or("代码").to_owned();
+                    let language = info.split_whitespace().next().unwrap_or("Code").to_owned();
                     fence = Some((range.start, language, String::new()));
                 }
                 depth += 1;
@@ -294,7 +294,7 @@ mod tests {
             [
                 ("", "参见 file，并运行 echo hi。"),
                 ("sh", "echo hi\n\n\t# π\n"),
-                ("代码", "echo hi\n"),
+                ("Code", "echo hi\n"),
                 ("", "完成"),
             ]
         );

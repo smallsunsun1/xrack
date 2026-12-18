@@ -21,7 +21,7 @@ export struct SceneLight3D {
 }
 
 export component Puzzle3D inherits Window {
-    title <- "XRack · 3D 解谜";
+    title <- "XRack · 3D Puzzle";
     width <- root.window-width; height <- root.window-height;
     resizable <- false;
     background <- #141d29;
@@ -43,7 +43,7 @@ export component Puzzle3D inherits Window {
     out property <[hit3d]> hit-list: [];
     property <int> hit-index: 0;
     property <hit3d> no-hit;
-    in-out property <string> status: "拖动绕视，点击物体以选中";
+    in-out property <string> status: "Drag to orbit, click to select";
     out property <bool> gate-open <- root.amber-on && root.blue-on;
     out property <float> gate-angle <- root.gate-open ? -90 : 0;
 
@@ -245,35 +245,35 @@ export component Puzzle3D inherits Window {
                     height <- 19px;
                     background <- #19283de8;
                     border-radius <- 5px;
-                    Text { x <- 10px; y <- 1px; text <- "出口"; color <- #eef5ff; font-size <- 13px; }
+                    Text { x <- 10px; y <- 1px; text <- "Exit"; color <- #eef5ff; font-size <- 13px; }
                 }
             }
             VerticalLayout {
                 width <- root.panel-width;
                 spacing <- 8px;
                 alignment <- start;
-                Text { text <- root.playing ? "机关房间" : "机关房间 · 场景预览"; color <- #f2f5fb; font-size <- 18px; }
+                Text { text <- root.playing ? "Puzzle room" : "Puzzle room · Scene preview"; color <- #f2f5fb; font-size <- 18px; }
                 Text {
-                    text <- root.selected != "" ? "选中 · " + root.selected
-                        : root.last-hit.valid ? "选中 · 场景行 " + root.last-hit.row-index : "未选中物体";
+                    text <- root.selected != "" ? "Selected · " + root.selected
+                        : root.last-hit.valid ? "Selected · Scene row " + root.last-hit.row-index : "No selection";
                     color <- #acc8ed;
                 }
                 if root.last-hit.valid: Text {
                     color <- #acc8ed;
-                    text <- "命中距离 · " + (Math.round(root.last-hit.distance * 10) / 10.0);
+                    text <- "Hit distance · " + (Math.round(root.last-hit.distance * 10) / 10.0);
                 }
-                Text { text <- root.gate-open ? "门已开启" : "门尚未开启"; }
+                Text { text <- root.gate-open ? "Door open" : "Door closed"; }
                 Text { text <- root.status; wrap <- word-wrap; }
                 toggle-view := Button {
-                    text <- root.map-view ? "返回透视视角" : "俯视地图";
+                    text <- root.map-view ? "Perspective" : "Top view";
                     clicked => { root.map-view = !root.map-view; }
                 }
                 through-toggle := CheckBox {
-                    text <- "穿透选择";
+                    text <- "Pick through";
                     checked <-> root.through-selection;
                 }
                 if root.through-selection: next-hit := Button {
-                    text <- "下一个命中 (" + Model.count(root.hit-list) + ")";
+                    text <- "Next hit (" + Model.count(root.hit-list) + ")";
                     enabled <- Model.count(root.hit-list) > 1;
                     clicked => {
                         root.hit-index = (root.hit-index + 1) % Model.count(root.hit-list);
@@ -282,7 +282,7 @@ export component Puzzle3D inherits Window {
                     }
                 }
                 reset-view := Button {
-                    text <- "重置视角";
+                    text <- "Reset camera";
                     clicked => { root.map-view = false; root.yaw = 24; root.pitch = 24; root.distance = 11; }
                 }
                 HorizontalLayout {
@@ -292,9 +292,9 @@ export component Puzzle3D inherits Window {
                     west := Button { text <- "←"; enabled <- root.playing; clicked => { root.move-player("west"); } }
                     east := Button { text <- "→"; enabled <- root.playing; clicked => { root.move-player("east"); } }
                 }
-                amber-action := Button { text <- "激活琥珀机关"; enabled <- root.playing; clicked => { root.activate-object("amber"); } }
-                blue-action := Button { text <- "激活蓝色机关"; enabled <- root.playing; clicked => { root.activate-object("blue"); } }
-                Text { text <- "依次靠近并点亮琥珀、蓝色机关，再穿过门走到出口。"; wrap <- word-wrap; }
+                amber-action := Button { text <- "Activate amber"; enabled <- root.playing; clicked => { root.activate-object("amber"); } }
+                blue-action := Button { text <- "Activate blue"; enabled <- root.playing; clicked => { root.activate-object("blue"); } }
+                Text { text <- "Activate the amber switch, then the blue switch. Walk through the door to the exit."; wrap <- word-wrap; }
             }
         }
     }

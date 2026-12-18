@@ -5,7 +5,7 @@ struct ClockActor {
 }
 
 export component PhysicsClockDemo inherits Window {
-    title <- "XRack · 物理时钟与插值";
+    title <- "XRack · Physics interpolation";
     width <- 736px; height <- 462px; resizable <- false; background <- #172735;
 
     property <vector3d> zero <- Vector3D.new(0, 0, 0);
@@ -111,24 +111,24 @@ export component PhysicsClockDemo inherits Window {
     }
     clock-status := Text {
         x <- 18px; y <- 14px; color <- #f1ebdd;
-        text <- "子步 " + root.steps + "   ·   模拟 " + root.rounded(root.simulated)
-            + " s   ·   丢弃 " + root.rounded(root.dropped) + " s   ·   插值 " + root.rounded(root.alpha);
+        text <- "Substep " + root.steps + "   ·   Simulation " + root.rounded(root.simulated)
+            + " s   ·   Discard " + root.rounded(root.dropped) + " s   ·   Interpolation " + root.rounded(root.alpha);
     }
     pose-status := Text {
         x <- 18px; y <- 42px; color <- #cfeced;
-        text <- "X 蓝 " + root.rounded(root.actual.x) + "   ·   黄 " + root.rounded(root.drawn.x)
-            + "   ·   进入 " + root.entered + "   ·   离开 " + root.exited;
+        text <- "X Blue " + root.rounded(root.actual.x) + "   ·   Yellow " + root.rounded(root.drawn.x)
+            + "   ·   Enter " + root.entered + "   ·   Leave " + root.exited;
     }
     HorizontalLayout {
         x <- 16px; y <- 397px; width <- 704px; height <- 44px; spacing <- 9px;
-        play := Button { text <- "实时播放"; clicked => { root.start-realtime(); } }
-        pause := Button { text <- root.world-running ? "暂停" : "继续"; clicked => { root.pause(!root.world-running); } }
-        burst := Button { text <- "卡顿帧"; clicked => { root.reset(); root.frame(1.37, 8); } }
-        step := Button { text <- "单步"; clicked => { root.manual(); } }
+        play := Button { text <- "Live playback"; clicked => { root.start-realtime(); } }
+        pause := Button { text <- root.world-running ? "Pause" : "Resume"; clicked => { root.pause(!root.world-running); } }
+        burst := Button { text <- "Slow frame"; clicked => { root.reset(); root.frame(1.37, 8); } }
+        step := Button { text <- "Step"; clicked => { root.manual(); } }
         smooth := Button {
-            text <- root.interpolate ? "插值开启" : "插值关闭";
+            text <- root.interpolate ? "Interpolation on" : "Interpolation off";
             clicked => { root.toggle-interpolation(); }
         }
-        scale-button := Button { text <- root.scale == 1 ? "正常速度" : "半速"; clicked => { root.slow(root.scale == 1 ? 0.5 : 1); } }
+        scale-button := Button { text <- root.scale == 1 ? "Normal speed" : "Half speed"; clicked => { root.slow(root.scale == 1 ? 0.5 : 1); } }
     }
 }

@@ -11,6 +11,8 @@ use xrack_runtime::{
 use super::{append_floats, buffer, shadow::MAX_SHADOW_MAPS};
 
 const MAX_CACHED_LIGHT_SETS: usize = 8;
+mod bins;
+use bins::{Grid, Policy};
 
 // World-space Forward+ clusters are reusable across cameras and shadow passes.
 // Four mask words per cell keep the entire uniform below WebGPU's 16 KiB minimum.
@@ -46,26 +48,50 @@ fn influence(source: SceneLightSource) -> Option<([f32; 3], f32)> {
 const PAIR_GRID: [usize; 3] = [16, 3, 10];
 const _: () = assert!(PAIR_GRID[0] * PAIR_GRID[1] * PAIR_GRID[2] == 2 * CELLS);
 
-fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
+fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight], gpu: bool) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let compact =
         *ENABLED.get_or_init(|| std::env::var_os("XRACK_LOCAL_CLUSTERS").is_none_or(|v| v != "0"));
     static TIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let tight =
         *TIGHT.get_or_init(|| std::env::var_os("XRACK_TIGHT_LIGHTS").is_none_or(|v| v != "0"));
-    encode_grid(bytes, lights, compact, tight)
+    encode_grid_with(bytes, lights, compact, tight, Policy::selected(), gpu)
 }
 
+#[cfg(test)]
 fn encode_grid(bytes: &mut Vec<u8>, lights: &[SceneLight], compact: bool, tight: bool) {
+    encode_grid_with(bytes, lights, compact, tight, Policy::Legacy, false);
+}
+fn encode_grid_with(
+    bytes: &mut Vec<u8>,
+    lights: &[SceneLight],
+    compact: bool,
+    tight: bool,
+    policy: Policy,
+    gpu: bool,
+) {
     if lights.len() <= 16 {
         bytes.resize(UNIFORM_BYTES, 0);
         return;
     }
-    let (grid, words) = match lights.len() {
-        ..=32 => (DENSE_GRID, 1),
-        ..=64 if compact => (PAIR_GRID, 2),
-        _ => (GRID, 4),
+    // A directional emitter is always present in the spatial mask, even
+    // when its scope later excludes a receiver. Borrow its bit for light 32.
+    // The decoder restores both original indices before shading.
+    let implicit = if lights.len() == 33 && compact && !gpu && policy == Policy::Dense {
+        lights[..32]
+            .iter()
+            .position(|l| matches!(l.source, SceneLightSource::Directional { .. }))
+    } else {
+        None
     };
+    let packed = matches!(policy, Policy::Packed | Policy::Gpu);
+    let layout = Grid::for_count(
+        lights.len() - usize::from(implicit.is_some()),
+        compact,
+        packed,
+    );
+    let grid = layout.dims;
+    let words = layout.words;
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *TRACE.get_or_init(|| std::env::var("XRACK_VIEWPORT_TRACE").as_deref() == Ok("1")) {
         eprintln!("lighting lights={} mask_words={words}", lights.len());
@@ -91,12 +117,23 @@ fn encode_grid(bytes: &mut Vec<u8>, lights: &[SceneLight], compact: bool, tight:
         bytes,
         lower
             .into_iter()
-            .chain([words as f32])
+            .chain([layout.tag()])
             .chain(scale)
-            .chain([0.0]),
+            // A signed power of two represents every possible bit exactly.
+            .chain([implicit.map_or(layout.spill as f32, |bit| -((1u32 << bit) as f32))]),
     );
+    if gpu {
+        // The live compute path fills the tail immediately before the
+        // first reader. Keep all lighting consumers on the original ABI.
+        bytes.resize(UNIFORM_BYTES, 0);
+        return;
+    }
     let mut cells = [0u32; CELLS * 4];
     for (i, light) in lights.iter().enumerate() {
+        if implicit == Some(i) {
+            continue;
+        }
+        let slot = if i == 32 { implicit.unwrap_or(i) } else { i };
         let mut lo = [0; 3];
         let mut hi = grid.map(|n| n - 1);
         let mut distance = [[0.0_f32; DENSE_GRID[0]]; 3];
@@ -126,15 +163,20 @@ fn encode_grid(bytes: &mut Vec<u8>, lights: &[SceneLight], compact: bool, tight:
                         continue;
                     }
                     let index = x + grid[0] * (y + grid[1] * z);
-                    cells[index * words + i / 32] |= 1 << (i % 32);
+                    let (word, bit) = layout.bit(index, slot);
+                    cells[word] |= 1 << bit;
                 }
             }
         }
     }
     if TRACE.get().copied().unwrap_or(false) {
         let active = grid.into_iter().product::<usize>();
-        let total = cells.iter().map(|word| word.count_ones()).sum::<u32>();
-        eprintln!("clusters cells={active} assignments={total}");
+        let total = cells.iter().map(|word| word.count_ones()).sum::<u32>()
+            + if implicit.is_some() { active as u32 } else { 0 };
+        eprintln!(
+            "clusters cells={active} assignments={total} spill={} implicit={implicit:?}",
+            layout.spill
+        );
     }
     for word in cells {
         bytes.extend_from_slice(&word.to_ne_bytes());
@@ -256,7 +298,7 @@ impl LightSet {
         &lights[..lights.len().min(MAX_SCENE_LIGHTS)]
     }
 
-    fn encode(&self) -> Vec<u8> {
+    fn encode(&self, gpu: bool) -> Vec<u8> {
         let lights = self.lights();
         // This stride matches Light in light_eval.wgsl.
         const LIGHT_STRIDE: usize = 5 * 16;
@@ -354,7 +396,7 @@ impl LightSet {
             append_floats(&mut bytes, fill);
             bytes.extend_from_slice(&scope.to_ne_bytes());
         }
-        encode_clusters(&mut bytes, lights);
+        encode_clusters(&mut bytes, lights, gpu);
         debug_assert_eq!(bytes.len(), UNIFORM_BYTES);
         bytes
     }
@@ -367,6 +409,8 @@ pub(super) struct LightBuffers {
     encoded: Option<(LightSet, Vec<u8>)>,
     entries: VecDeque<(LightSet, wgpu::Buffer)>,
     pub uploads: u64,
+    bins: Option<bins::Builder>,
+    pub dispatches: u64,
 }
 
 impl LightBuffers {
@@ -385,18 +429,32 @@ impl LightBuffers {
         slots: [u8; MAX_SCENE_LIGHTS],
     ) -> wgpu::Buffer {
         state.shadow_slots = slots;
+        let count = state.lights().len();
+        let gpu = Policy::selected() == Policy::Gpu
+            && count > 16
+            && device.limits().max_storage_buffers_per_shader_stage >= 1
+            && device.limits().max_compute_invocations_per_workgroup >= 64
+            && device.limits().max_compute_workgroup_size_x >= 64
+            && device.limits().max_storage_buffer_binding_size >= (CELLS * 16) as u64
+            && std::env::var_os("XRACK_TIGHT_LIGHTS").is_none_or(|v| v != "0");
         let current = self
             .encoded
             .take()
             .filter(|(old, _)| *old == state)
             .unwrap_or_else(|| {
-                let bytes = state.encode();
+                let bytes = state.encode(gpu);
                 (state, bytes)
             });
         let (buffer, changed) =
             self.resident
                 .upload(device, encoder, uploads, "XRack live lights", &current.1);
         self.uploads += u64::from(changed);
+        if gpu && changed {
+            self.bins
+                .get_or_insert_with(|| bins::Builder::new(device))
+                .record(device, encoder, &buffer);
+            self.dispatches += 1;
+        }
         self.encoded = Some(current);
         buffer
     }
@@ -418,7 +476,7 @@ impl LightBuffers {
         let buffer = buffer(
             device,
             "XRack 3D lights",
-            &state.encode(),
+            &state.encode(false),
             wgpu::BufferUsages::UNIFORM,
         );
         if self.entries.len() == MAX_CACHED_LIGHT_SETS {
@@ -432,6 +490,51 @@ impl LightBuffers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dense_masks_preserve_light_order_at_every_borrowed_bit() {
+        let sun = LightSet::from_node(&Node::new("SceneView3D", None), None, None, u64::MAX)
+            .fallback
+            .unwrap();
+        let encode = |lights: &[SceneLight], compact: bool| {
+            let mut b = Vec::new();
+            encode_grid_with(&mut b, lights, compact, true, Policy::Dense, false);
+            b.chunks_exact(4)
+                .map(|v| u32::from_ne_bytes(v.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let lamps: Vec<_> = (0..33)
+            .map(|i| {
+                let mut point = sun;
+                point.source = SceneLightSource::Point {
+                    position: [(i % 7) as f32, 1., (i / 7) as f32],
+                    inverse_range_squared: 4.,
+                };
+                point
+            })
+            .collect();
+        assert_eq!(f32::from_bits(encode(&lamps, true)[3]), 2.);
+        for slot in 0..32 {
+            let mut lights = lamps.clone();
+            lights[slot] = sun;
+            let packed = encode(&lights, true);
+            assert_eq!(packed.len(), 8 + 960);
+            let mask = (-f32::from_bits(packed[7])) as u32;
+            assert_eq!(mask, 1 << slot);
+            // Replacing the uniform light by the last lamp leaves the same
+            // world-space bounds. Compare with a conventional 32-lamp grid.
+            let mut reference = lights[..32].to_vec();
+            reference[slot] = lights[32];
+            let base = encode(&reference, true);
+            assert_eq!(packed[..7], base[..7]);
+            assert_eq!(packed[8..], base[8..]);
+            assert!(packed[8..].iter().any(|&v| v & mask != 0));
+            assert!(packed[8..].iter().any(|&v| v & mask == 0));
+            assert_eq!(f32::from_bits(encode(&lights, false)[3]), 4.);
+            lights.push(sun);
+            assert_eq!(f32::from_bits(encode(&lights, true)[3]), 2.);
+        }
+    }
+
     #[test]
     fn spherical_culling_preserves_receivers_on_anisotropic_cluster_boundaries() {
         let sun = LightSet::from_node(&Node::new("SceneView3D", None), None, None, u64::MAX)

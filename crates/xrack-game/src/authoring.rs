@@ -23,6 +23,17 @@ mod variant;
 pub use overrides::{OverrideKey, PrefabOverride};
 const KEY: &str = "xrack.scene.v1";
 
+/// A per-model vertex reservation. Textures and shared voxel volumes have
+/// separate device limits. Unsupported assets retain their native rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeometryBudget {
+    pub kib: u32,
+    pub voxel: bool,
+}
+impl GeometryBudget {
+    pub const PRESETS: [u32; 4] = [16, 128, 1024, 8192];
+}
 /// Screen-space lighting is optional and belongs to the scene, so editor,
 /// player and exported builds use the same sampling policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +101,8 @@ impl StreamQuality {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gpu_models: BTreeMap<String, GeometryBudget>,
     #[serde(default, skip_serializing_if = "IndirectLighting::is_off")]
     pub indirect_light: IndirectLighting,
     #[serde(default, skip_serializing_if = "DetailBudget::is_default")]
@@ -271,6 +284,21 @@ impl Scene {
     pub fn components(&self, id: u32) -> Option<&ComponentData> {
         self.components.get(&id)
     }
+    pub(crate) fn without_actors(&self) -> Self {
+        let mut scene = self.clone();
+        scene.components.clear();
+        scene.parents.clear();
+        scene
+    }
+    // Used only while assembling a candidate. Validate the entire parent
+    // graph at publication, after all concurrently added actors exist.
+    pub(crate) fn stage_parent(&mut self, id: u32, parent: Option<u32>) {
+        if let Some(parent) = parent {
+            self.parents.insert(id, parent);
+        } else {
+            self.parents.remove(&id);
+        }
+    }
     pub(crate) fn assign(&mut self, id: u32, data: ComponentData) {
         if !data.contains_key("MaterialGraph") {
             self.material_calls.remove(&id);
@@ -315,6 +343,15 @@ impl Scene {
         old != self.instances.len()
     }
     pub(crate) fn validate(&self, map: &WorldMap) -> io::Result<()> {
+        if self.gpu_models.len() > 128
+            || self.gpu_models.iter().any(|(key, b)| {
+                key.trim().is_empty()
+                    || key.len() > 256
+                    || !GeometryBudget::PRESETS.contains(&b.kib)
+            })
+        {
+            return Err(invalid("invalid GPU model budget"));
+        }
         self.validate_layers(map)?;
         for (&id, calls) in &self.material_calls {
             if calls.len() > 64
@@ -329,7 +366,7 @@ impl Scene {
                         || c.version == 0
                 })
             {
-                return Err(invalid("无效的材质函数引用"));
+                return Err(invalid("Invalid material function reference"));
             }
         }
         if let Some(film) = &self.cinematic {
@@ -470,20 +507,9 @@ impl Scene {
         if let Some(properties) = doc.get_mut("properties").and_then(|a| a.as_array_mut()) {
             properties.retain(|p| p["name"] != KEY);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let has_pages = self.scenery.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let has_pages = false;
-        if self.terrain.is_none()
-            && !has_pages
-            && self.foliage.is_empty()
-            && self.foliage_meshes.is_empty()
-            && self.components.is_empty()
-            && self.prefabs.is_empty()
-            && self.parents.is_empty()
-            && self.abilities.is_empty()
-            && self.missions.is_empty()
-        {
+        // Settings can be authored before the first actor is placed. Keep
+        // this check in sync with all present and future serialized fields.
+        if self == &Self::default() {
             return Ok(());
         }
         if doc.get("properties").is_none() {
@@ -535,6 +561,11 @@ impl WorldMap {
         registry: &xrack_ecs::Registry,
         mut exists: impl FnMut(&str) -> bool,
     ) -> io::Result<()> {
+        for name in self.scene.gpu_models.keys() {
+            if !exists(name) {
+                return Err(invalid(&format!("missing GPU model {name}")));
+            }
+        }
         for (kind, key) in &self.scene.foliage_meshes {
             if !exists(key) {
                 return Err(invalid(&format!("foliage {kind:?} · missing asset {key}")));
@@ -1058,6 +1089,34 @@ impl Translation {
 #[cfg(test)]
 mod links {
     use crate::map::WorldMap;
+    #[test]
+    fn standalone_scene_settings_survive_tiled_round_trips() -> std::io::Result<()> {
+        use super::{DetailBudget, GeometryBudget, IndirectLighting, StreamQuality};
+        let blank = WorldMap::new([32, 20], [32, 32])?;
+        let bytes = blank.to_tiled()?;
+        let json: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert!(json.get("properties").is_none());
+        for i in 0..4 {
+            let mut map = blank.clone();
+            match i {
+                0 => {
+                    map.scene.gpu_models.insert(
+                        "tile.obj".into(),
+                        GeometryBudget {
+                            kib: 128,
+                            voxel: true,
+                        },
+                    );
+                }
+                1 => map.scene.indirect_light = IndirectLighting::High,
+                2 => map.scene.detail_budget = DetailBudget::Small,
+                _ => map.scene.stream_quality = StreamQuality::Economy,
+            }
+            assert_eq!(WorldMap::from_tiled(&map.to_tiled()?)?, map);
+        }
+        Ok(())
+    }
+
     #[test]
     fn nested_subtrees_are_atomic_and_orphans_become_roots() -> std::io::Result<()> {
         let mut map = WorldMap::new([20, 20], [10, 10])?;

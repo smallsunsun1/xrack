@@ -23,7 +23,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(path) = initial_file {
             match path.into_string() {
                 Ok(path) => notes.invoke_open_document(path),
-                Err(_) => notes.set_status("文件操作失败：需要 UTF-8 文件路径".into()),
+                Err(_) => {
+                    notes.set_status("File operation failed: Requires UTF-8 File path".into())
+                }
             }
         }
         desktop.open(notes)?;

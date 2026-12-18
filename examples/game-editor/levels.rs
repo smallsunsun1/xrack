@@ -44,7 +44,7 @@ pub(super) struct Levels {
 fn scene_path(root: &Path, catalog: &SceneCatalog, i: usize) -> io::Result<PathBuf> {
     let file = root.join(catalog.file(i)?);
     if file.canonicalize()? != file || !file.is_file() {
-        return Err(invalid("场景文件必须位于项目内"));
+        return Err(invalid("Scene files must be inside project"));
     }
     Ok(file)
 }
@@ -61,7 +61,7 @@ impl Editor {
                 || !manifest.is_file()
                 || manifest.metadata()?.len() > 16384
             {
-                return Err(invalid("无效场景目录"));
+                return Err(invalid("Invalid scene directory"));
             }
             Some(fs::read(&manifest)?)
         } else {
@@ -137,7 +137,7 @@ impl Editor {
             .levels
             .parked
             .get(&index)
-            .ok_or_else(|| invalid("场景不存在"))?;
+            .ok_or_else(|| invalid("Scene not found"))?;
         let map = target.doc.current();
         super::terrain_mesh(map)?;
         let next = if let Some(old) = &self.session {
@@ -161,7 +161,7 @@ impl Editor {
             .levels
             .parked
             .remove(&index)
-            .ok_or_else(|| invalid("场景不存在"))?;
+            .ok_or_else(|| invalid("Scene not found"))?;
         std::mem::swap(&mut self.file, &mut slot.file);
         std::mem::swap(&mut self.doc, &mut slot.doc);
         std::mem::swap(&mut self.selected, &mut slot.selected);
@@ -238,7 +238,7 @@ impl Editor {
                         .any(|s| s.eq_ignore_ascii_case(&stem)))
                 .then_some((stem, path))
             })
-            .ok_or_else(|| invalid("没有可用的场景文件名"))?;
+            .ok_or_else(|| invalid("No available scene filename"))?;
         let selected = map.objects.first().map(|o| o.id);
         let index = self.levels.catalog.add(&stem)?;
         self.levels.pending.insert(index);
@@ -266,7 +266,9 @@ impl Editor {
             Err(e) => return Err(e),
         };
         if disk != self.levels.original {
-            return Err(invalid("场景目录已被外部修改，保留本地草稿"));
+            return Err(invalid(
+                "Scene directory changed externally. Keep local draft",
+            ));
         }
         self.levels.materials.migrate(root)?;
         if self.levels.imported {

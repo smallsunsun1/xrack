@@ -187,7 +187,7 @@ export component PdfViewerDemo inherits Window {
         }
     }
     picker := FileDialog {
-        title: "打开 PDF";
+        title: "Open PDF";
         mode: open-file;
         name-filters: ["PDF (*.pdf)"];
         accepted(paths) => { root.begin-open(self.selected-file); }
@@ -199,44 +199,44 @@ export component PdfViewerDemo inherits Window {
         spacing: 8px;
         HorizontalLayout {
             height: 40px; spacing: 8px;
-            open-button := Button { text: "打开"; clicked => { picker.open(); } }
-            previous-button := Button { text: "上一页"; enabled <- root.current-page > 0; clicked => { root.go-previous(); } }
-            next-button := Button { text: "下一页"; enabled <- root.current-page + 1 < root.page-count; clicked => { root.go-next(); } }
+            open-button := Button { text: "Open"; clicked => { picker.open(); } }
+            previous-button := Button { text: "Previous"; enabled <- root.current-page > 0; clicked => { root.go-previous(); } }
+            next-button := Button { text: "Next"; enabled <- root.current-page + 1 < root.page-count; clicked => { root.go-next(); } }
             Text { text <- (root.current-page + 1) + " / " + root.page-count; width: 66px; }
             jump-input := LineEdit {
                 width: 62px;
-                placeholder-text: "页码";
+                placeholder-text: "Page number";
                 text <-> root.page-value;
-                accessible-name: "跳转到页码";
+                accessible-name: "Go to page";
                 accepted => { root.go-to(Strings.to-int(root.page-value, root.current-page + 1) - 1); }
             }
-            jump-button := Button { text: "跳转"; clicked => { root.go-to(Strings.to-int(root.page-value, root.current-page + 1) - 1); } }
+            jump-button := Button { text: "Go to"; clicked => { root.go-to(Strings.to-int(root.page-value, root.current-page + 1) - 1); } }
             zoom-out := Button { text: "−"; enabled <- root.current-zoom > 0.25; clicked => { root.set-zoom(root.current-zoom / 1.25); } }
             Text { text <- Math.round(root.current-zoom * 100) + "%"; width: 60px; }
             zoom-in := Button { text: "+"; enabled <- root.current-zoom < 4; clicked => { root.set-zoom(root.current-zoom * 1.25); } }
-            fit-width := Button { text: "适合宽度"; enabled <- root.current-page >= 0; clicked => { root.zoom-to-fit(false); } }
-            fit-page := Button { text: "适合整页"; enabled <- root.current-page >= 0; clicked => { root.zoom-to-fit(true); } }
+            fit-width := Button { text: "Fit width"; enabled <- root.current-page >= 0; clicked => { root.zoom-to-fit(false); } }
+            fit-page := Button { text: "Fit page"; enabled <- root.current-page >= 0; clicked => { root.zoom-to-fit(true); } }
         }
         Text {
-            text <- root.opening ? "正在打开 PDF…" : root.document-error != "" ? root.document-error
+            text <- root.opening ? "Opening PDF…" : root.document-error != "" ? root.document-error
                 : root.render-error != "" ? root.render-error
                 : root.interaction-error != "" ? root.interaction-error
-                : root.rendering ? "正在渲染页面…" : "";
+                : root.rendering ? "Rendering page…" : "";
             height: 24px;
         }
         navigation-bar := HorizontalLayout {
             visible <- root.continuous && root.page-count > 0;
             height: 32px; spacing: 8px;
             outline-toggle := Button {
-                text: "目录"; enabled <- Model.count(root.outline-items) > 0;
+                text: "Folder"; enabled <- Model.count(root.outline-items) > 0;
                 clicked => { root.show-outline = !root.show-outline; }
             }
             back := Button {
-                text: "返回"; enabled <- root.can-go-back;
+                text: "Back"; enabled <- root.can-go-back;
                 clicked => { root.go-back(); }
             }
             copy-button := Button {
-                text: "复制所选文字"; enabled <- root.has-selection;
+                text: "Copy selection"; enabled <- root.has-selection;
                 clicked => { root.copy-selection(); }
             }
         }
@@ -245,14 +245,14 @@ export component PdfViewerDemo inherits Window {
             height: 32px; spacing: 8px;
             search-input := LineEdit {
                 text <-> root.search-value;
-                placeholder-text: "查找 PDF 文字";
-                accessible-name: "查找 PDF 文字";
+                placeholder-text: "Find PDF Text";
+                accessible-name: "Find PDF Text";
                 accepted => { root.search-document(root.document-id, root.search-value); }
             }
-            find-button := Button { text: "查找"; clicked => { root.search-document(root.document-id, root.search-value); } }
-            previous-match := Button { text: "上一个"; enabled <- root.match-count > 0; clicked => { root.search-step(-1); } }
-            next-match := Button { text: "下一个"; enabled <- root.match-count > 0; clicked => { root.search-step(1); } }
-            Text { text <- (root.match-index + 1) + " / " + root.match-count + (root.searching ? " 搜索中" : ""); width: 112px; }
+            find-button := Button { text: "Find"; clicked => { root.search-document(root.document-id, root.search-value); } }
+            previous-match := Button { text: "Previous"; enabled <- root.match-count > 0; clicked => { root.search-step(-1); } }
+            next-match := Button { text: "Next"; enabled <- root.match-count > 0; clicked => { root.search-step(1); } }
+            Text { text <- (root.match-index + 1) + " / " + root.match-count + (root.searching ? " Searching" : ""); width: 112px; }
         }
         password-bar := HorizontalLayout {
             visible <- root.password-required;
@@ -260,10 +260,10 @@ export component PdfViewerDemo inherits Window {
             password-input := LineEdit {
                 input-type: password;
                 text <-> root.password-value;
-                placeholder-text: "请输入 PDF 密码";
+                placeholder-text: "Enter PDF Password";
                 accepted => { root.retry-password(root.password-value); }
             }
-            unlock := Button { text: "打开文档"; clicked => { root.retry-password(root.password-value); } }
+            unlock := Button { text: "Open document"; clicked => { root.retry-password(root.password-value); } }
         }
         HorizontalLayout {
             spacing: 6px;

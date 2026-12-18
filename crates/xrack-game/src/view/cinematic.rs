@@ -178,7 +178,9 @@ impl Cinematic {
                     || t.cues.keys().any(|&n| !check(n))
             })
         {
-            return Err(io::Error::other("无效的场景过场轨道、时间范围或对象引用"));
+            return Err(io::Error::other(
+                "Invalid cinematic track, time range or object reference",
+            ));
         }
         Ok(())
     }
@@ -209,7 +211,7 @@ impl Cinematic {
         let last = frame(now);
         let period = u128::from(self.end) + 1;
         if previous.is_some_and(|t| t > now) || last.saturating_sub(first) > period * 32 {
-            return Err(io::Error::other("无效的过场事件时间段"));
+            return Err(io::Error::other("Invalid cinematic event range"));
         }
         if first > last {
             return Ok(vec![]);
@@ -323,7 +325,7 @@ impl Cinematic {
     ) -> io::Result<usize> {
         let [first, last] = range;
         if first > last || last > self.end || lanes.is_empty() {
-            return Err(io::Error::other("请选择有效帧区间和轨道"));
+            return Err(io::Error::other("Select a valid frame range and track"));
         }
         let target = |at: u32| -> io::Result<Option<u32>> {
             let new = match edit {
@@ -342,7 +344,7 @@ impl Cinematic {
             };
             new.filter(|n| *n <= self.end)
                 .map(Some)
-                .ok_or_else(|| io::Error::other("关键帧目标超出时间轴"))
+                .ok_or_else(|| io::Error::other("Target keyframe is outside the timeline"))
         };
         fn retime<T: Clone>(
             track: &mut BTreeMap<u32, T>,
@@ -364,7 +366,9 @@ impl Cinematic {
                 if let Some(dest) = target(key)?
                     && track.insert(dest, v).is_some()
                 {
-                    return Err(io::Error::other("目标位置存在关键帧，未修改任何轨道"));
+                    return Err(io::Error::other(
+                        "Target keyframe already exists, no tracks changed",
+                    ));
                 }
             }
             Ok(count)
@@ -376,7 +380,7 @@ impl Cinematic {
             fn actor(film: &mut Cinematic, key: u32) -> io::Result<&mut ActorTrack> {
                 film.actors
                     .get_mut(&key)
-                    .ok_or_else(|| io::Error::other("轨道已移除"))
+                    .ok_or_else(|| io::Error::other("Track removed"))
             }
             n += match *lane {
                 Lane::Camera => retime(&mut next.camera, range, copy, target)?,
@@ -390,7 +394,7 @@ impl Cinematic {
             };
         }
         if n == 0 {
-            return Err(io::Error::other("所选范围内没有关键帧"));
+            return Err(io::Error::other("No keyframes in selection"));
         }
         next.validate(|_| true)?;
         *self = next;

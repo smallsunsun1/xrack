@@ -101,17 +101,17 @@ export component CaptureModelOutlineDemo inherits Window {
     }
     select-left := Button {
         x: 6px; y: 106px; width: 51px; height: 28px;
-        text: "选左";
+        text: "Select left";
         clicked => { root.selected = "left-group"; }
     }
     toggle-recursive := Button {
         x: 62px; y: 106px; width: 56px; height: 28px;
-        text <- root.recursive-selection ? "子树" : "单点";
+        text <- root.recursive-selection ? "Subtree" : "Point";
         clicked => { root.recursive-selection = !root.recursive-selection; }
     }
     select-right := Button {
         x: 123px; y: 106px; width: 51px; height: 28px;
-        text: "选右";
+        text: "Select right";
         clicked => { root.selected = "right-group"; }
     }
 }
@@ -166,12 +166,12 @@ export component ViewportModelRoutingDemo inherits Window {
     }
     toggle-routing := Button {
         x: 6px; y: 106px; width: 80px; height: 28px;
-        text <- root.show-replacement ? "恢复主通道" : "接管模型";
+        text <- root.show-replacement ? "Restore main pass" : "Control model";
         clicked => { root.route = !root.route; root.show-replacement = root.route; }
     }
     toggle-depth := Button {
         x: 93px; y: 106px; width: 80px; height: 28px;
-        text <- root.share-depth ? "共享深度" : "仅合成颜色";
+        text <- root.share-depth ? "Shared depth" : "Color only";
         clicked => { root.share-depth = !root.share-depth; }
     }
 }

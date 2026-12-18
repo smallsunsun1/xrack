@@ -41,7 +41,7 @@ pub(super) enum Command {
 impl Command {
     pub fn decode(name: &str, a: [f64; 2], b: [f64; 2]) -> io::Result<Option<Self>> {
         if a.into_iter().chain(b).any(|v| !v.is_finite()) {
-            return Err(invalid("无效的命令参数"));
+            return Err(invalid("Invalid command argument"));
         }
         Ok(Some(match name {
             "plugin" | "plugin-run" => Self::Plugin {
@@ -107,7 +107,7 @@ impl Editor {
         let path = self.draft_path();
         let meta = path.symlink_metadata()?;
         if !meta.is_file() || meta.len() > 280 * 1024 * 1024 {
-            return Err(invalid("恢复文件大小或类型无效"));
+            return Err(invalid("Invalid recovery file size or type"));
         }
         let mut v = Vec::new();
         fs::File::open(path)?.take(meta.len()).read_to_end(&mut v)?;
@@ -116,7 +116,7 @@ impl Editor {
     pub(super) fn clear_owned(&mut self) -> io::Result<()> {
         if let Some(bytes) = &self.work.owned {
             if self.read_draft()? != *bytes {
-                return Err(invalid("恢复文件已变更，已保留"));
+                return Err(invalid("Recovery file changed, Kept"));
             }
             fs::remove_file(self.draft_path())?;
             self.work.owned = None;
@@ -149,13 +149,15 @@ impl Editor {
             return Ok(());
         }
         let path = self.draft_path();
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| invalid("无恢复目录"))?)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(
+            path.parent()
+                .ok_or_else(|| invalid("No recovery directory"))?,
+        )?;
         tmp.write_all(&bytes)?;
         tmp.as_file().sync_all()?;
         if let Some(old) = &self.work.owned {
             if *old != self.read_draft()? {
-                return Err(invalid("恢复文件已由另一窗口修改"));
+                return Err(invalid("Recovery file changed in another window"));
             }
             tmp.persist(path).map_err(|e| e.error)?;
         } else {
@@ -169,7 +171,7 @@ impl Editor {
             || self.levels.imported
             || self.work.catalog != self.levels.catalog
         {
-            return Err(invalid("没有可恢复的版本或项目已有修改"));
+            return Err(invalid("No restorable version or modified project"));
         }
         let raw = self.read_draft()?;
         let d: Draft = serde_json::from_slice(&raw).map_err(io::Error::other)?;
@@ -181,7 +183,7 @@ impl Editor {
             || d.scenes.len() != catalog.names().len()
             || (self.levels.directory.is_none() && catalog != self.levels.catalog)
         {
-            return Err(invalid("恢复文件与当前项目版本不匹配"));
+            return Err(invalid("Recovery file belongs to another revision"));
         }
         let mut docs = Vec::new();
         for (i, (base, bytes)) in d.scenes.into_iter().enumerate() {
@@ -199,7 +201,7 @@ impl Editor {
                     || doc.can_undo()
                     || doc.can_redo()
                 {
-                    return Err(invalid("磁盘或本地草稿已修改，保留恢复文件"));
+                    return Err(invalid("File or local draft changed. Keep recovery file"));
                 }
                 file.check_revision()?;
                 docs.push((map, None));
@@ -208,10 +210,10 @@ impl Editor {
                     .levels
                     .directory
                     .as_ref()
-                    .ok_or_else(|| invalid("缺少项目目录"))?
+                    .ok_or_else(|| invalid("Missing project directory"))?
                     .join(catalog.file(i)?);
                 if base.is_some() || path.try_exists()? {
-                    return Err(invalid("恢复的新场景有重名文件"));
+                    return Err(invalid("Restored scene filename conflict"));
                 }
                 docs.push((map, Some(MapFile::new(path))));
             }
@@ -238,7 +240,7 @@ impl Editor {
                         .levels
                         .parked
                         .get_mut(&i)
-                        .ok_or_else(|| invalid("场景已关闭"))?;
+                        .ok_or_else(|| invalid("Scene closed"))?;
                     slot.selected = selected;
                     &mut slot.doc
                 };
@@ -287,26 +289,26 @@ impl Editor {
     pub(super) fn execute(&mut self, command: Command) -> io::Result<&'static str> {
         use Command::*;
         if self.session.is_some() && !matches!(command, Discard) {
-            return Err(invalid("停止试玩后可以编辑草稿"));
+            return Err(invalid("Stop play to edit draft"));
         }
         match command {
             Save { .. } if self.peer.is_some() => {
                 self.file.save(self.doc.current())?;
-                Ok("已保存本地副本，共享地图由服务端自动保存")
+                Ok("Local copy saved, The server saves shared maps automatically")
             }
             Undo => {
                 self.doc.undo();
                 if self.pending_changes() == 0 {
                     self.clear_owned()?;
                 }
-                Ok("已撤销")
+                Ok("Undone")
             }
             Redo => {
                 self.doc.redo();
                 if self.pending_changes() == 0 {
                     self.clear_owned()?;
                 }
-                Ok("已重做")
+                Ok("Redone")
             }
             Plugin { execute, delta } => self.plugin_action(execute, delta),
             Reparent { child, parent } => {
@@ -314,27 +316,27 @@ impl Editor {
                 self.selected = Some(child);
                 self.selected_set.clear();
                 self.multiple = false;
-                Ok("层级已更新")
+                Ok("Hierarchy updated")
             }
             Snap => {
                 self.work.snap = !self.work.snap;
-                Ok("移动和旋转吸附已切换")
+                Ok("Translation and rotation snapping toggled")
             }
             Align(axis) => {
                 self.camera.align(axis);
                 self.preview = true;
-                Ok("已对齐视图")
+                Ok("View aligned")
             }
             ShowAll => {
                 self.work.hidden.clear();
-                Ok("已显示全部对象")
+                Ok("All objects visible")
             }
             Visibility(id) => {
                 let target = id
                     .or(self.selected)
-                    .ok_or_else(|| invalid("请先选择对象"))?;
+                    .ok_or_else(|| invalid("Select an object first"))?;
                 if !self.doc.current().objects.iter().any(|p| p.id == target) {
-                    return Err(invalid("对象已移除"));
+                    return Err(invalid("Object removed"));
                 }
                 let show = self.work.hidden.contains(&target);
                 let keys = if id.is_some() {
@@ -350,17 +352,17 @@ impl Editor {
                     }
                 }
                 Ok(if show {
-                    "对象已显示"
+                    "Object visible"
                 } else {
-                    "仅在编辑视口隐藏，试玩和导出保持可见"
+                    "Hidden in editor only, Visible in play and export"
                 })
             }
             Isolate => {
                 if !self.work.isolate && self.selected.is_none() {
-                    return Err(invalid("请先选择对象"));
+                    return Err(invalid("Select an object first"));
                 }
                 self.work.isolate = !self.work.isolate;
-                Ok("已切换邻近分区预览")
+                Ok("Neighbor preview toggled")
             }
             Marquee { from, to } => {
                 let map = self.doc.current();
@@ -381,34 +383,36 @@ impl Editor {
                     .collect();
                 self.multiple = true;
                 self.selected = self.selected_set.first().copied();
-                Ok("框选完成，可批量移动或编辑组件")
+                Ok("Selection complete. Move or edit components in bulk")
             }
             Move(delta) => {
-                let id = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
+                let id = self
+                    .selected
+                    .ok_or_else(|| invalid("Select an object first"))?;
                 let targets = self.targets(id);
                 self.doc.translate(&targets, delta)?;
-                Ok("已移动选中子树")
+                Ok("Selected subtree moved")
             }
-            _ if self.peer.is_some() => Err(invalid("协作中仅编辑当前共享地图")),
+            _ if self.peer.is_some() => Err(invalid("Only the shared map is editable")),
             Save { all } => {
                 self.save_documents(all)?;
                 Ok(if all {
-                    "已保存全部场景和项目设置"
+                    "All scenes and project settings saved"
                 } else {
-                    "已保存 Tiled 地图"
+                    "Saved Tiled Map"
                 })
             }
             SetEntry => {
                 self.levels.catalog.set_entry(self.levels.index)?;
-                Ok("已设置启动场景，保存或导出项目后生效")
+                Ok("Startup scene set. Save or export the project to apply")
             }
             Checkpoint => {
                 self.checkpoint()?;
-                Ok("已写入本地恢复点")
+                Ok("Local recovery point saved")
             }
             Recover => {
                 self.recover()?;
-                Ok("已恢复草稿，保存前不会改写原件")
+                Ok("Draft restored, Original untouched until save")
             }
             Discard => {
                 if self.work.recoverable {
@@ -418,7 +422,7 @@ impl Editor {
                 } else {
                     self.clear_owned()?
                 }
-                Ok("已放弃恢复点")
+                Ok("Recovery point discarded")
             }
         }
     }

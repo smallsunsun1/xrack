@@ -7,7 +7,7 @@ struct MarqueeActor {
 }
 
 export component MarqueeDemo inherits Window {
-    title <- "XRack · 3D 框选";
+    title <- "XRack · 3D Box select";
     width <- 634px; height <- 420px;
     resizable <- false;
     background <- #162333;
@@ -76,7 +76,7 @@ export component MarqueeDemo inherits Window {
     }
     public pure function model-label(index: int) -> string {
         let actor = Model.at(root.world, index, root.base);
-        actor.id == "" ? "行 " + index : actor.id
+        actor.id == "" ? "rows " + index : actor.id
     }
 
     select-area := TouchArea {
@@ -120,13 +120,13 @@ export component MarqueeDemo inherits Window {
     }
     Label {
         x <- 14px; y <- 364px; width <- 146px; height <- 38px;
-        text <- "选中 " + Model.count(root.selected) + " 个模型";
+        text <- "Selected " + Model.count(root.selected) + " models";
     }
-    named-toggle := CheckBox { x <- 163px; y <- 364px; width <- 119px; height <- 38px; text <- "正交相机"; checked <-> root.named-camera; }
+    named-toggle := CheckBox { x <- 163px; y <- 364px; width <- 119px; height <- 38px; text <- "Ortho camera"; checked <-> root.named-camera; }
     layer-toggle := CheckBox {
-        x <- 288px; y <- 364px; width <- 127px; height <- 38px; text <- "包含橙色层"; checked <- root.mask == 3;
+        x <- 288px; y <- 364px; width <- 127px; height <- 38px; text <- "Include orange"; checked <- root.mask == 3;
         toggled => { root.mask = root.mask == 3 ? 1 : 3; }
     }
-    Label { x <- 432px; y <- 364px; width <- 77px; height <- 38px; text <- "动画时间"; }
+    Label { x <- 432px; y <- 364px; width <- 77px; height <- 38px; text <- "Animation time"; }
     time-slider := Slider { x <- 505px; y <- 364px; width <- 115px; height <- 38px; minimum <- 0; maximum <- 1; value <-> root.time; }
 }

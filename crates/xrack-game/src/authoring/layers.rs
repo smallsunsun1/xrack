@@ -45,16 +45,16 @@ impl Scene {
         let ids = map.objects.iter().map(|o| o.id).collect::<BTreeSet<_>>();
         let mut sourced = BTreeSet::new();
         if self.layers.len() > 64 {
-            return Err(invalid("最多 64 个数据层"));
+            return Err(invalid("Up to 64 data layers"));
         }
         for (name, l) in &self.layers {
             if !valid_name(name) || !l.members.is_subset(&ids) {
-                return Err(invalid("数据层名称或对象无效"));
+                return Err(invalid("Invalid data layer name or object"));
             }
             if !l.origins.keys().all(|i| l.members.contains(i))
                 || (l.source.is_empty() && !l.origins.is_empty())
             {
-                return Err(invalid("无效的子关卡位置基准"));
+                return Err(invalid("Invalid sublevel origin"));
             }
             if !l.source.is_empty() {
                 if !valid_name(&l.source)
@@ -62,10 +62,10 @@ impl Scene {
                     || l.mapping.values().copied().collect::<BTreeSet<_>>() != l.members
                     || l.members.iter().any(|v| !sourced.insert(*v))
                 {
-                    return Err(invalid("子关卡映射不完整或重复"));
+                    return Err(invalid("Incomplete or duplicate sublevel mapping"));
                 }
             } else if !l.mapping.is_empty() {
-                return Err(invalid("独立数据层不能携带子关卡引用"));
+                return Err(invalid("Standalone data layers cannot reference sublevels"));
             }
         }
         Ok(())
@@ -86,14 +86,18 @@ impl WorldMap {
         other.validate()?;
         other.validate_references(reg)?;
         if !valid_name(layer) || !valid_name(source) || other.objects.is_empty() {
-            return Err(invalid("请输入有效层名并选择非空源关卡"));
+            return Err(invalid(
+                "Enter a valid layer name and select a nonempty source level",
+            ));
         }
         let mut next = self.clone();
         let old = next.scene.layers.remove(layer).unwrap_or_default();
         if (!old.members.is_empty() || self.scene.layers.contains_key(layer))
             && old.source != source
         {
-            return Err(invalid("同名层已存在，请另选名称"));
+            return Err(invalid(
+                "A layer with this name already exists, choose another name",
+            ));
         }
         let mut link = DataLayer {
             source: source.into(),
@@ -107,7 +111,7 @@ impl WorldMap {
             let id = if let Some(&id) = old.mapping.get(&p.id) {
                 let existing = next
                     .get_mut(id)
-                    .ok_or_else(|| invalid("子关卡对象已移除"))?;
+                    .ok_or_else(|| invalid("Sublevel object removed"))?;
                 existing.at = if let Some(base) = old.origins.get(&id) {
                     absolute(
                         at,
@@ -148,7 +152,7 @@ impl WorldMap {
                 let new = link
                     .mapping
                     .get(&parent)
-                    .ok_or_else(|| invalid("缺少子关卡父对象"))?;
+                    .ok_or_else(|| invalid("Missing sublevel parent"))?;
                 next.scene.parents.insert(id, *new);
             }
         }
@@ -210,7 +214,7 @@ impl DataLayer {
     pub fn reset_positions(&self, map: &mut WorldMap) -> io::Result<()> {
         for (&id, &at) in &self.origins {
             map.get_mut(id)
-                .ok_or_else(|| invalid("子关卡对象已删除"))?
+                .ok_or_else(|| invalid("Sublevel object deleted"))?
                 .at = at;
         }
         Ok(())
@@ -233,13 +237,14 @@ impl WorldMap {
             if ready.contains_key(&key) {
                 continue;
             }
-            let map = lookup(&key).ok_or_else(|| invalid(&format!("子关卡来源不存在 · {key}")))?;
+            let map = lookup(&key)
+                .ok_or_else(|| invalid(&format!("Sublevel source not found · {key}")))?;
             if !leaving {
                 if !active.insert(key.clone()) {
-                    return Err(invalid(&format!("子关卡循环引用 · {key}")));
+                    return Err(invalid(&format!("Cyclic sublevel reference · {key}")));
                 }
                 if ready.len() + active.len() > crate::scenes::MAX_SCENES {
-                    return Err(invalid("子关卡依赖超出场景上限"));
+                    return Err(invalid("Sublevel dependencies exceed the scene limit"));
                 }
                 stack.push((key, true));
                 for l in map.scene.layers.values().filter(|l| !l.source.is_empty()) {
@@ -255,7 +260,7 @@ impl WorldMap {
                 {
                     let idx = ready
                         .get(&l.source)
-                        .ok_or_else(|| invalid("缺少已解析的子关卡"))?;
+                        .ok_or_else(|| invalid("Missing resolved sublevel"))?;
                     draft.compose_sublevel(name, &l.source, &result[*idx].1, l.offset, reg)?;
                 }
                 active.remove(&key);

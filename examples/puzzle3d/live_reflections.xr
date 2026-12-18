@@ -14,7 +14,7 @@ struct CaptureProbe {
 }
 
 export component LiveReflectionsDemo inherits Window {
-    title <- "XRack · 实时场景反射";
+    title <- "XRack · Scene reflections";
     width <- 532px;
     height <- 382px;
     resizable <- false;
@@ -82,25 +82,25 @@ export component LiveReflectionsDemo inherits Window {
     }
     HorizontalLayout {
         x <- 12px; y <- 279px; width <- 508px; height <- 45px; spacing <- 8px;
-        card := Button { width <- 116px; text <- "切换反射颜色"; clicked => { root.warm = !root.warm; } }
+        card := Button { width <- 116px; text <- "Reflection color"; clicked => { root.warm = !root.warm; } }
         mode := Button {
-            width <- 99px; text <- root.refresh == "on-change" ? "按变化" : root.refresh == "first-frame" ? "固定首帧" : "逐帧";
+            width <- 99px; text <- root.refresh == "on-change" ? "On change" : root.refresh == "first-frame" ? "Hold first frame" : "Frame by frame";
             clicked => { root.refresh = root.refresh == "on-change" ? "first-frame" : root.refresh == "first-frame" ? "every-frame" : "on-change"; }
         }
-        capture := Button { width <- 94px; text <- "刷新探针"; clicked => { root.revision += 1; } }
+        capture := Button { width <- 94px; text <- "Refresh probe"; clicked => { root.revision += 1; } }
         slicing-mode := Button {
             width <- 129px;
-            text <- root.slicing == "none" ? "同帧更新" : root.slicing == "individual-faces" ? "逐面更新" : "分级预滤波";
+            text <- root.slicing == "none" ? "Same-frame update" : root.slicing == "individual-faces" ? "Per-face update" : "Mip prefilter";
             clicked => { root.slicing = root.slicing == "none" ? "individual-faces"
                 : root.slicing == "individual-faces" ? "all-faces-at-once" : "none"; }
         }
     }
     HorizontalLayout {
         x <- 12px; y <- 329px; width <- 508px; height <- 40px; spacing <- 10px;
-        Text { text <- "观察角度"; color <- #e2eaf4; }
+        Text { text <- "View angle"; color <- #e2eaf4; }
         angle := Slider { minimum <- -22; maximum <- 22; value <-> root.orbit; }
         guides := Button {
-            width <- 108px; text <- root.debug-view ? "隐藏范围" : "探针范围";
+            width <- 108px; text <- root.debug-view ? "Hide range" : "Probe extent";
             clicked => { root.debug-view = !root.debug-view; }
         }
     }

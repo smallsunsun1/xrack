@@ -100,7 +100,7 @@ impl Session {
                 .last()
                 .map_or_else(String::new, |entry| {
                     format!(
-                        "最近修改 INSP-{:05} · {}",
+                        "Last edit INSP-{:05} · {}",
                         entry.record,
                         entry.current.label()
                     )
@@ -153,7 +153,7 @@ impl Session {
             .get(&id)
             .zip(Status::from_index(ui.get_state_draft()))
         else {
-            ui.set_message("记录或处理状态无效".into());
+            ui.set_message("Invalid record or status".into());
             return;
         };
         let current = &mut self.project.records[index];
@@ -180,7 +180,7 @@ impl Session {
         ui.set_unsaved(true);
         self.show_record(ui, id);
         self.publish_summary(ui);
-        ui.set_message(format!("已应用 INSP-{id:05} 的修改"));
+        ui.set_message(format!("Applied INSP-{id:05} changes"));
     }
 }
 
@@ -252,9 +252,9 @@ impl Controller {
         ui.set_loading(loading);
         ui.set_message(
             if loading {
-                "正在读取并校验项目…"
+                "Loading and validating project…"
             } else {
-                "正在后台写入项目…"
+                "Saving project in background…"
             }
             .into(),
         );
@@ -274,7 +274,7 @@ impl Controller {
                     *session = Session::new(project, Some(path));
                     session.publish(ui);
                     ui.set_query(String::new());
-                    ui.set_message(format!("已打开项目 · {} 条记录", ui.get_total()));
+                    ui.set_message(format!("Project opened · {} records", ui.get_total()));
                 }
                 Ok(FileResult::Saved(path, revision)) => {
                     session.path = Some(path);
@@ -283,14 +283,14 @@ impl Controller {
                     ui.set_unsaved(unsaved);
                     ui.set_message(
                         if unsaved {
-                            "已保存快照，还有较新的修改"
+                            "Snapshot saved, Newer changes exist"
                         } else {
-                            "项目已保存"
+                            "Project saved"
                         }
                         .into(),
                     );
                 }
-                Err(error) => ui.set_message(format!("项目操作失败：{error}")),
+                Err(error) => ui.set_message(format!("Project action failed: {error}")),
             }
         });
     }

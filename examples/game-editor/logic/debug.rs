@@ -37,6 +37,7 @@ fn index(history: &VecDeque<Rc<Sample>>, review: Option<&Review>) -> (usize, usi
 impl Canvas {
     pub(crate) fn clear_trace(&mut self) {
         self.review = None;
+        self.baseline = None;
         self.trace = None;
         self.cursor = None;
     }
@@ -68,10 +69,36 @@ impl Canvas {
             .monitor
             .history(id)
             .filter(|h| !h.is_empty())
-            .ok_or_else(|| invalid("尚无执行记录，请推进一帧"))?;
+            .ok_or_else(|| invalid("No execution history, Advance one frame"))?;
         let (mut i, mut step) = index(history, self.review.as_ref());
         let mut pick = false;
         match action {
+            "xr-pin-sample" => {
+                if self.baseline.take().is_some() {
+                    return Ok("Baseline cleared");
+                }
+                self.baseline = Some((history[i].clone(), step));
+            }
+            "xr-previous-hit" | "xr-next-hit" => {
+                let after = action == "xr-next-hit";
+                let mut hits = history
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(row, s)| {
+                        s.keys
+                            .iter()
+                            .enumerate()
+                            .map(move |(at, k)| ((row, at), *k))
+                    })
+                    .filter(|(_, node)| *node == self.selected);
+                (i, step) = if after {
+                    hits.find(|(pos, _)| *pos > (i, step))
+                } else {
+                    hits.rfind(|(pos, _)| *pos < (i, step))
+                }
+                .map(|(pos, _)| pos)
+                .ok_or_else(|| invalid("No execution of this node in that direction"))?;
+            }
             "xr-older" => {
                 i = i.saturating_sub(1);
                 pick = true
@@ -92,10 +119,10 @@ impl Canvas {
                 let value = history[i]
                     .watches
                     .get(key)
-                    .ok_or_else(|| invalid("请选择有效的监视字段"))?;
+                    .ok_or_else(|| invalid("Select a valid watch"))?;
                 let (label, _) = value
                     .split_once("  ")
-                    .ok_or_else(|| invalid("监视字段不可用"))?;
+                    .ok_or_else(|| invalid("Watch unavailable"))?;
                 i = (0..i)
                     .rev()
                     .find(|&j| {
@@ -104,7 +131,7 @@ impl Canvas {
                                 .is_some_and(|(k, _)| k == label && old != value)
                         })
                     })
-                    .ok_or_else(|| invalid("更早记录中没有不同的监视值"))?;
+                    .ok_or_else(|| invalid("No earlier record has another watch value"))?;
                 pick = true;
             }
             "xr-over" | "xr-out" => {
@@ -118,25 +145,28 @@ impl Canvas {
                             steps[s].frames.len() < depth
                         }
                     })
-                    .ok_or_else(|| invalid("本次调用中没有可跳转的后续语句"))?;
+                    .ok_or_else(|| invalid("No later statement to jump to in this call"))?;
             }
             "xr-goto" => step = key,
             "xr-step" => step = (step + 1) % history[i].keys.len(),
             "xr-prev" => step = step.checked_sub(1).unwrap_or(history[i].keys.len() - 1),
-            _ => return Err(invalid("未知调试操作")),
+            _ => return Err(invalid("Unknown debug action")),
         }
-        let sample = history.get(i).ok_or_else(|| invalid("记录已过期"))?.clone();
+        let sample = history
+            .get(i)
+            .ok_or_else(|| invalid("Record expired"))?
+            .clone();
         if pick {
             step = sample.hit.unwrap_or_else(|| sample.keys.len() - 1);
         }
         let node = *sample
             .keys
             .get(step)
-            .ok_or_else(|| invalid("此语句不存在"))?;
+            .ok_or_else(|| invalid("Statement not found"))?;
         s.runtime.app.pause(true);
         self.choose(ui, node);
         self.review = Some((sample, step));
-        Ok("正在回看真实执行记录，游戏世界停留在最新模拟帧")
+        Ok("Reviewing recorded calls. The simulation remains paused.")
     }
 
     pub(super) fn draw_debug<'a>(
@@ -154,9 +184,10 @@ impl Canvas {
         let rule = marks.and_then(|m| m.rules.get(&doc.anchors[self.selected]));
         ui.set_xr_rule_summary(rule.map_or_else(String::new, |r| {
             let hits = session.map_or(0, |s| s.actors.monitor.matched(id, self.selected));
-            format!("{}   ·   已匹配 {hits}", r.label())
+            format!("{}   ·   Matches {hits}", r.label())
         }));
         ui.set_xr_hit(false);
+        ui.set_xr_baseline(self.baseline.is_some());
         ui.set_xr_watch_count(0);
         if !ui.get_xr_debug() {
             if !ui.get_xr_history().is_empty() {
@@ -173,9 +204,9 @@ impl Canvas {
         let Some(history) = history else {
             ui.set_xr_history(vec![]);
             ui.set_xr_watches(vec![]);
-            ui.set_xr_sample_name("等待执行".into());
+            ui.set_xr_sample_name("Pending".into());
             ui.set_xr_arguments(String::new());
-            ui.set_xr_history_label("等待执行记录".into());
+            ui.set_xr_history_label("Waiting for execution".into());
             ui.set_xr_stack_offset(0);
             ui.set_xr_stack_height(if session.is_some() {
                 0
@@ -196,7 +227,7 @@ impl Canvas {
                     })
                     .collect()
             });
-            ui.set_xr_inspection("断点会在命中语句所在的模拟帧结束时暂停。\n\n开启调试后可回看最近 120 次调用。局部变量取自语句执行前，调用结果取自本次执行。".into());
+            ui.set_xr_inspection("Breakpoints pause at the end of the simulation tick.\n\nReview the last 120 calls, the locals before each statement and the results of each call.".into());
             ui.set_xr_inspection_height(164);
             return None;
         };
@@ -204,7 +235,11 @@ impl Canvas {
         let sample = &history[i];
         let trace = &sample.trace;
         ui.set_xr_watch_count(sample.watches.len() as i64);
-        let previous = i.checked_sub(1).and_then(|i| history.get(i));
+        let previous = self
+            .baseline
+            .as_ref()
+            .map(|(s, _)| s)
+            .or_else(|| i.checked_sub(1).and_then(|i| history.get(i)));
         ui.set_xr_watches(
             sample
                 .watches
@@ -227,7 +262,7 @@ impl Canvas {
         ui.set_xr_hit(sample.hit.is_some());
         let name = trace.entry.as_deref().unwrap_or("tick");
         ui.set_xr_history_label(format!(
-            "第 {} 帧    /    {name}    ·    {} / {}",
+            "Frame {}    /    {name}    ·    {} / {}",
             sample.tick,
             i + 1,
             history.len()
@@ -264,21 +299,66 @@ impl Canvas {
                             trace.steps[idx]
                                 .frames
                                 .first()
-                                .map_or("函数", String::as_str)
+                                .map_or("Function", String::as_str)
                         )
                     },
                     chosen: step == idx,
                 })
                 .collect(),
         );
-        ui.set_xr_sample_name(format!("第 {} 帧   /   {name}", sample.tick));
+        ui.set_xr_sample_name(format!("Frame {}   /   {name}", sample.tick));
         ui.set_xr_arguments(if sample.args.is_empty() {
-            "无参数".into()
+            "No arguments".into()
         } else {
             sample.args.clone()
         });
         let stop = &trace.steps[step];
-        let mut lines = vec![format!("L{}:{}   ·   语句执行前", stop.line, stop.column)];
+        let mut lines = vec![format!(
+            "L{}:{}   ·   Before statement",
+            stop.line, stop.column
+        )];
+        let hits = history
+            .iter()
+            .flat_map(|sample| &sample.keys)
+            .filter(|&&k| k == self.selected)
+            .count();
+        lines.push(format!("Last {} calls  ·  Node hits {hits}", history.len()));
+        if let Some((base, idx)) = &self.baseline {
+            let old = &base.trace.steps[*idx];
+            lines.push(format!("Baseline: frame {}  ·  L{}", base.tick, old.line));
+            let values = |s: &Sample, at: usize| {
+                let mut fields = std::collections::BTreeMap::new();
+                for row in &s.watches {
+                    if let Some((k, v)) = row.split_once("  ") {
+                        fields.insert(k.to_owned(), v.to_owned());
+                    }
+                }
+                for (k, v) in &s.trace.steps[at].locals {
+                    fields.insert(format!("Local {k}"), v.clone());
+                }
+                fields
+            };
+            let a = values(base, *idx);
+            let b = values(sample, step);
+            let before = lines.len();
+            for name in a
+                .keys()
+                .chain(b.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                if a.get(name) != b.get(name) {
+                    lines.push(format!(
+                        "{}  {} → {}",
+                        name,
+                        a.get(name).map_or("—", String::as_str),
+                        b.get(name).map_or("—", String::as_str)
+                    ));
+                }
+            }
+            if lines.len() == before {
+                lines.push("Watches and locals unchanged".into());
+            }
+        }
         let node = &doc.nodes[sample.keys[step]];
         if !stop.matches(node) {
             if let Some(line) = doc.text.lines().nth(stop.line.saturating_sub(1)) {
@@ -295,14 +375,14 @@ impl Canvas {
             lines.push(format!("{key} = {value}"))
         }
         if stop.locals.is_empty() {
-            lines.push("暂无局部变量".into());
+            lines.push("No locals".into());
         }
-        lines.push(format!("调用栈  ·  {} 层", stop.frames.len()));
+        lines.push(format!("Call stack  ·  {} Layer", stop.frames.len()));
         for (depth, frame) in stop.frames.iter().enumerate() {
             lines.push(format!("  #{depth}   {frame}"));
         }
         if !trace.fields.is_empty() {
-            lines.push("本次调用".into());
+            lines.push("Current call".into());
             lines.extend(trace.fields.iter().cloned());
         }
         if let Some((yaw, scale)) = trace.output.pose {

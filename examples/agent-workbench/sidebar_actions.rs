@@ -96,7 +96,7 @@ pub(super) fn attach(ui: &mut AgentWorkbench, client: &Client, output: watch::Re
                     },
                 );
             }
-            _ => ui.set_sidebar_action_status("当前无法操作该会话".into()),
+            _ => ui.set_sidebar_action_status("Conversation unavailable".into()),
         }
     });
     let commands = client.commands();
@@ -113,7 +113,7 @@ pub(super) fn attach(ui: &mut AgentWorkbench, client: &Client, output: watch::Re
             .get(&id)
             .is_some_and(|tools| tools.rename)
         {
-            ui.set_sidebar_rename_error("当前无法重命名，可稍后重试".into());
+            ui.set_sidebar_rename_error("Cannot rename now. Retry later".into());
             return;
         }
         if crate::dispatch(

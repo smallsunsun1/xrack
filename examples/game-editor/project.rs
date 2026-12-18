@@ -16,18 +16,18 @@ pub(super) fn image(path: &Path) -> io::Result<xrack_runtime::TextureData2D> {
     let mut raw = Vec::new();
     let f = fs::File::open(path)?;
     if !f.metadata()?.is_file() {
-        return Err(invalid("请选择 PNG 文件"));
+        return Err(invalid("Select PNG File"));
     }
     f.take(xrack_assets::MAX_ASSET_BYTES + 1)
         .read_to_end(&mut raw)?;
     if raw.len() as u64 > xrack_assets::MAX_ASSET_BYTES {
-        return Err(invalid("纹理超过大小上限"));
+        return Err(invalid("Texture exceeds size limit"));
     }
     let raster = xrack_assets::decode_png(&raw).map_err(io::Error::other)?;
     let [w, h] = raster.size;
     let data = xrack_runtime::TextureData2D::from_rgba8(w.into(), h.into(), raster.rgba);
     if !data.is_valid() {
-        return Err(invalid("纹理尺寸无效"));
+        return Err(invalid("Invalid texture size"));
     }
     Ok(data)
 }
@@ -36,7 +36,7 @@ pub(super) fn images(db: &AssetDatabase) -> io::Result<Images> {
         .filter(|(key, _)| image_key(key))
         .map(|(key, s)| {
             if s.inputs.len() != 1 || !s.inputs.contains(&s.file) {
-                return Err(invalid("纹理文件不在清单中"));
+                return Err(invalid("Texture missing from manifest"));
             }
             Ok((key.to_owned(), image(&s.file)?))
         })
@@ -58,12 +58,12 @@ pub(super) fn import_images(
         progress(i)?;
         let path = file.canonicalize()?;
         if !seen.insert(path.clone()) {
-            return Err(invalid("纹理已导入"));
+            return Err(invalid("Texture imported"));
         }
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| invalid("无效纹理名"))?;
+            .ok_or_else(|| invalid("Invalid texture name"))?;
         let key = (1..=65536)
             .map(|n| {
                 if n == 1 {
@@ -73,9 +73,9 @@ pub(super) fn import_images(
                 }
             })
             .find(|key| existing.source(key).is_none() && !textures.contains_key(key))
-            .ok_or_else(|| invalid("纹理名称冲突"))?;
+            .ok_or_else(|| invalid("Texture name conflict"))?;
         if key.len() > 96 || xrack_ecs::AssetRef::new(&key).is_err() {
-            return Err(invalid("纹理名称过长或包含非法字符"));
+            return Err(invalid("Texture name too long or invalid"));
         }
         let data = image(&path)?;
         db.register(&key, path.clone(), [path].into_iter().collect())?;
@@ -100,12 +100,12 @@ pub(super) fn decode(
         progress(done)?;
         let canonical = path.canonicalize()?;
         if !seen.insert(canonical.clone()) {
-            return Err(invalid("该模型已导入"));
+            return Err(invalid("Model already imported"));
         }
         let key = path
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| invalid("无效资源名"))?;
+            .ok_or_else(|| invalid("Invalid asset name"))?;
         // A persisted manifest key survives moves, reimports and packaging.
         let key = (1..=65536)
             .map(|i| {
@@ -116,9 +116,9 @@ pub(super) fn decode(
                 }
             })
             .find(|k| !models.contains_key(k) && existing.source(k).is_none())
-            .ok_or_else(|| invalid("没有可用的资源键"))?;
+            .ok_or_else(|| invalid("No available asset key"))?;
         if key.len() > 96 {
-            return Err(invalid("模型文件名过长"));
+            return Err(invalid("Model filename too long"));
         }
         let loaded = xrack_scene_import::load_mesh_file(path, Default::default())
             .map_err(|e| io::Error::other(format!("{} · {e}", path.display())))?;
@@ -153,7 +153,7 @@ pub(super) fn read_assets(
         || !manifest.is_file()
         || manifest.metadata()?.len() > 16 * 1024 * 1024
     {
-        return Err(invalid("无效资源清单"));
+        return Err(invalid("Invalid asset manifest"));
     }
     let db = AssetDatabase::from_manifest(&fs::read(manifest)?)?.resolve(dir)?;
     let assets = models(&db)?;
@@ -233,11 +233,33 @@ pub(super) fn stream_map(
         },
         super::texture_patch,
     )?;
+    if let Some(directory) = &mut packed.scene.scenery {
+        let names = map
+            .objects
+            .iter()
+            .map(|p| (p.id, p.kind.as_str()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        directory.bake_models(|id| {
+            let kind = *names.get(&id)?;
+            let visual = super::play::visual(map, id);
+            let key = visual
+                .as_ref()
+                .and_then(|v| v.model.key())
+                .or_else(|| kind.contains('.').then_some(kind))?;
+            let look = super::play::appearance(map, id);
+            Some(xrack_game::partition::scenery::FarModel {
+                key: key.into(),
+                euler: [look.pitch as i16, look.yaw as i16, look.roll as i16],
+                tint: visual.map_or([255; 3], |v| v.tint),
+            })
+        });
+        packed.validate()?;
+    }
     if !map.scene.foliage.is_empty() {
-        let (directory, data) = map
-            .scene
-            .foliage
-            .pack(map.extent().ok_or_else(|| invalid("无效地图尺寸"))?)?;
+        let (directory, data) = map.scene.foliage.pack(
+            map.extent()
+                .ok_or_else(|| invalid("Invalid map dimensions"))?,
+        )?;
         packed.scene.foliage = directory;
         fs::write(target.with_extension("xrf"), data)?;
     }
@@ -259,7 +281,7 @@ pub(super) fn bundle(editor: &Editor, dir: &Path) -> io::Result<()> {
 pub(super) fn destination(path: &Path, extension: &str) -> io::Result<PathBuf> {
     let stem = path
         .file_stem()
-        .ok_or_else(|| invalid("无效项目路径"))?
+        .ok_or_else(|| invalid("Invalid project path"))?
         .to_string_lossy();
     for i in 0..1000 {
         let suffix = if i == 0 {
@@ -272,7 +294,7 @@ pub(super) fn destination(path: &Path, extension: &str) -> io::Result<PathBuf> {
             return Ok(output);
         }
     }
-    Err(invalid("请选择新的输出目录"))
+    Err(invalid("Select a new output folder"))
 }
 
 /// Create a self-contained project. Assets are embedded into the editor
@@ -280,7 +302,7 @@ pub(super) fn destination(path: &Path, extension: &str) -> io::Result<PathBuf> {
 pub fn create(output: &Path, template: &str) -> io::Result<()> {
     use xrack_game::{map::WorldMap, scenes::SceneCatalog};
     if !matches!(template, "empty" | "patrol" | "arena") {
-        return Err(invalid("未知项目模板"));
+        return Err(invalid("Unknown project template"));
     }
     fs::create_dir(output)?;
     let result = (|| -> io::Result<()> {
@@ -342,7 +364,10 @@ fn plan<'a>(
 ) -> io::Result<BTreeMap<PathBuf, &'a PathBuf>> {
     let mut copies = BTreeMap::new();
     for (i, (key, src)) in sources.iter().enumerate() {
-        let base = src.file.parent().ok_or_else(|| invalid("无效资源路径"))?;
+        let base = src
+            .file
+            .parent()
+            .ok_or_else(|| invalid("Invalid asset path"))?;
         if db.source(key).is_some() && !remapped.contains(key) {
             continue;
         }
@@ -351,14 +376,18 @@ fn plan<'a>(
         for input in &src.inputs {
             let rel = input
                 .strip_prefix(base)
-                .map_err(|_| invalid("模型依赖必须位于该模型的目录或其子目录内"))?;
+                .map_err(|_| invalid("Model dependencies must stay inside the model directory"))?;
             let target = prefix.join(rel);
             inputs.insert(target.clone());
             copies.insert(target, input);
         }
         db.register(
             key,
-            prefix.join(src.file.file_name().ok_or_else(|| invalid("无效文件名"))?),
+            prefix.join(
+                src.file
+                    .file_name()
+                    .ok_or_else(|| invalid("Invalid filename"))?,
+            ),
             inputs,
         )?;
     }
@@ -404,7 +433,7 @@ pub(super) fn save_imports(
         file.sync_all()?;
         drop(file);
         if fs::read(&path)? != *original {
-            return Err(invalid("资源清单已由其他进程修改"));
+            return Err(invalid("Another process changed the asset manifest"));
         }
         fs::rename(tmp, &path)?;
         *original = bytes;
@@ -424,7 +453,7 @@ pub fn cook(root: &Path, profile: &str, previous: Option<&Path>, out: &Path) -> 
     let mut add = |file: &str| -> io::Result<()> {
         let key = format!("document/{file}");
         if db.source(&key).is_some() {
-            return Err(invalid("项目文件与资源同名"));
+            return Err(invalid("Project and asset files share a name"));
         }
         db.register(&key, file.into(), Default::default())
     };
@@ -469,7 +498,7 @@ pub(super) fn load_replacement(
     file: &Path,
 ) -> io::Result<MeshAsset3D> {
     if image_key(key) {
-        return Err(invalid("请选择网格资源"));
+        return Err(invalid("Select a mesh"));
     }
     let canonical = file.canonicalize()?;
     let loaded = xrack_scene_import::load_mesh_file(&canonical, Default::default())
@@ -479,7 +508,9 @@ pub(super) fn load_replacement(
         .iter()
         .any(|p| !p.starts_with(canonical.parent().unwrap_or(&canonical)))
     {
-        return Err(invalid("模型依赖必须与源文件同目录或位于其子目录"));
+        return Err(invalid(
+            "Keep model dependencies in the source folder or its subfolders",
+        ));
     }
     db.register(key, canonical, loaded.inputs)?;
     Ok(loaded.asset)
@@ -491,7 +522,7 @@ pub fn repair_model(root: &Path, key: &str, file: &Path) -> io::Result<()> {
     let mut manifest = fs::read(root.join("assets.json"))?;
     let db = AssetDatabase::from_manifest(&manifest)?;
     if db.source(key).is_none() {
-        return Err(invalid("项目中不存在此资源键"));
+        return Err(invalid("Asset key not found in project"));
     }
     let mut updates = AssetDatabase::default();
     load_replacement(&mut updates, key, file)?;

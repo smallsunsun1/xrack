@@ -23,7 +23,9 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle) {
         let timer = timer_runtime.spawn(async { sleep(Duration::from_millis(500)).await });
         if let Err(error) = spawn_local(async move {
             if let Some(mut ui) = weak.upgrade() {
-                ui.set_local_status("UI Future 已挂起，界面仍可操作".into());
+                ui.set_local_status(
+                    "UI future suspended. You can still interact with the app.".into(),
+                );
             }
             let result = timer.await;
             assert_eq!(thread::current().id(), ui_thread);
@@ -32,10 +34,13 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle) {
             {
                 match result {
                     Ok(()) => {
-                        ui.set_local_status("Tokio 计时结束，UI Future 已在主线程恢复".into());
+                        ui.set_local_status(
+                            "Tokio timer finished. The UI future resumed on the main thread."
+                                .into(),
+                        );
                         println!("Tokio timer completed, local future resumed on the UI thread");
                     }
-                    Err(error) => ui.set_local_status(format!("Tokio 计时任务结束：{error}")),
+                    Err(error) => ui.set_local_status(format!("Tokio Timer finished: {error}")),
                 }
             }
         }) {
@@ -60,7 +65,7 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle) {
         let job = runtime.spawn(async move {
             sleep(Duration::from_millis(350)).await;
             (1..=12)
-                .map(|index| format!("{search_query} · 结果 {index}"))
+                .map(|index| format!("{search_query} · Result {index}"))
                 .collect::<Vec<_>>()
         });
 
@@ -92,7 +97,7 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle) {
 
             let detail = background.spawn(async move {
                 sleep(Duration::from_millis(700)).await;
-                format!("{query} · 结果 2 已更新")
+                format!("{query} · Result 2 Updated")
             });
             let Ok(text) = detail.await else {
                 return;

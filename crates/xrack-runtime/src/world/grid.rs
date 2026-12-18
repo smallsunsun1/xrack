@@ -128,14 +128,47 @@ impl Grid {
         open: impl Fn(usize) -> bool,
         cross: impl Fn(usize, usize) -> bool,
     ) -> Option<Vec<usize>> {
+        if self.columns == 0 || start >= self.count || goal >= self.count {
+            return None;
+        }
+        let floor = if start == goal || open(goal) {
+            0
+        } else {
+            self.blocked_goal_floor(goal, &open)
+        };
         self.search(
-            start,
-            goal,
+            (start, goal),
+            floor,
             true,
             |[x, y]| open(y * self.columns + x),
             cross,
             (&[], 1),
         )
+    }
+
+    // An occupied destination can otherwise exhaust the entire component.
+    // Outside this bounded square every octile distance is >= (R+1) sides.
+    // Inside, ignoring edge constraints only *underestimates* the distance.
+    // A blocked start is already the initial closest candidate.
+    fn blocked_goal_floor(self, goal: usize, open: &impl Fn(usize) -> bool) -> u128 {
+        const R: usize = 4;
+        let (gx, gy) = (goal % self.columns, goal / self.columns);
+        let mut best = (R + 1) as u128 * SIDE_COST;
+        for y in gy.saturating_sub(R)..=gy.saturating_add(R).min((self.count - 1) / self.columns) {
+            let row = y * self.columns;
+            let width = self.columns.min(self.count - row);
+            for x in gx.saturating_sub(R)..=gx.saturating_add(R).min(width - 1) {
+                let (dx, dy) = (x.abs_diff(gx), y.abs_diff(gy));
+                let h = dx.abs_diff(dy) as u128 * SIDE_COST + dx.min(dy) as u128 * DIAGONAL_COST;
+                if h > 0 && h < best && open(row + x) {
+                    best = h;
+                    if h == SIDE_COST {
+                        return best;
+                    }
+                }
+            }
+        }
+        best
     }
 
     // Tile maps require an exact goal and positive, validated cell weights.
@@ -156,14 +189,14 @@ impl Grid {
         {
             return None;
         }
-        self.search(start, goal, diagonal, open, |_, _| true, weights)
+        self.search((start, goal), 0, diagonal, open, |_, _| true, weights)
             .filter(|p| p.last() == Some(&goal))
     }
 
     fn search(
         self,
-        start: usize,
-        goal: usize,
+        (start, goal): (usize, usize),
+        floor: u128,
         diagonal: bool,
         walkable: impl Fn([usize; 2]) -> bool,
         cross: impl Fn(usize, usize) -> bool,
@@ -194,8 +227,9 @@ impl Grid {
             if heuristic < estimate(coords(closest)) {
                 closest = current;
             }
-            if current == goal {
-                closest = goal;
+            // Keep the first settled candidate on ties, exactly as the
+            // full search does. A zero floor leaves exact searches unchanged.
+            if current == goal || (floor > 0 && heuristic <= floor) {
                 break;
             }
             for (next, step) in self.neighbors(current, diagonal, &walkable) {
@@ -297,6 +331,45 @@ mod tests {
             Grid::new(0, 3).path_toward(0, 1, |_| true, |_, _| true),
             None
         );
+    }
+    #[test]
+    fn blocked_goal_keeps_the_same_path_and_stops_locally() {
+        let g = Grid::new(128, 128 * 128);
+        let checks = std::cell::Cell::new(0);
+        let target = 64 * 128 + 45;
+        let path = g
+            .path_toward(
+                target - 20,
+                target,
+                |i| i != target,
+                |_, _| {
+                    checks.set(checks.get() + 1);
+                    true
+                },
+            )
+            .unwrap();
+        assert_eq!(path.last(), Some(&(target - 1)));
+        assert!(checks.get() < 200);
+        // Compare every waypoint with unbounded A*, including a ragged last
+        // row, blocked starts, unreachable neighbours and directed edges.
+        let g = Grid::new(5, 23);
+        for seed in 0..19 {
+            for start in [0, 7, 19, 22] {
+                for goal in 0..23 {
+                    let open = |i: usize| i != goal && (i * 11 + seed * 7) % 17 > 3;
+                    let cross = |a: usize, b: usize| (a + 3 * b + seed) % 7 != 1;
+                    let full = g.search(
+                        (start, goal),
+                        0,
+                        true,
+                        |[x, y]| open(y * 5 + x),
+                        cross,
+                        (&[], 1),
+                    );
+                    assert_eq!(g.path_toward(start, goal, open, cross), full);
+                }
+            }
+        }
     }
     #[test]
     fn elevation_interpolation_and_endpoint_margins() {

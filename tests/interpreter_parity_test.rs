@@ -4212,8 +4212,8 @@ fn combo_acceptance_resolves_inserted_rows_after_the_callback_in_both_backends()
         ("新标签", false, false, false, -1, 2, "新标签"),
         ("新标签", false, false, true, -1, 1, "新标签"),
         ("新标签", true, false, false, -1, 0, "新标签"),
-        ("新标签", false, true, false, -1, -1, "待确认"),
-        ("优先", false, false, false, 1, 1, "优先"),
+        ("新标签", false, true, false, -1, -1, "Pending"),
+        ("Priority", false, false, false, 1, 1, "Priority"),
     ] {
         let mut actual = program.create("ComboAppendDemo").unwrap();
         let mut aot = ComboAppendDemo::new();
@@ -4242,7 +4242,7 @@ fn combo_acceptance_resolves_inserted_rows_after_the_callback_in_both_backends()
     }
 
     for (enabled, expected_key, expected_index, label) in
-        [(true, 91_i64, 3, "新设备"), (false, 1_i64, 0, "设备 A")]
+        [(true, 91_i64, 3, "新设备"), (false, 1_i64, 0, "Device A")]
     {
         let mut actual = program.create("ComboAppendDemo").unwrap();
         let mut aot = ComboAppendDemo::new();
@@ -4316,7 +4316,7 @@ fn editable_record_combo_finishes_after_its_commit_callbacks_in_both_backends() 
         focus(ui, &mut input, &mut observers, &other);
         assert_eq!(
             ui.render_shared().find("totals").unwrap().text("text"),
-            Some("结束编辑 1 次")
+            Some("Finish editing 1 times")
         );
 
         focus(ui, &mut input, &mut observers, &device);
@@ -4325,7 +4325,7 @@ fn editable_record_combo_finishes_after_its_commit_callbacks_in_both_backends() 
         focus(ui, &mut input, &mut observers, &other);
         assert_eq!(
             ui.render_shared().find("result").unwrap().text("text"),
-            Some("待补全 E")
+            Some("Incomplete E")
         );
 
         focus(ui, &mut input, &mut observers, &device);
@@ -4334,7 +4334,7 @@ fn editable_record_combo_finishes_after_its_commit_callbacks_in_both_backends() 
         focus(ui, &mut input, &mut observers, &other);
         assert_eq!(
             ui.render_shared().find("result").unwrap().text("text"),
-            Some("待补全 库存归档")
+            Some("Incomplete Stock archive")
         );
 
         focus(ui, &mut input, &mut observers, &device);
@@ -4345,7 +4345,7 @@ fn editable_record_combo_finishes_after_its_commit_callbacks_in_both_backends() 
         focus(ui, &mut input, &mut observers, &other);
         assert_eq!(
             ui.render_shared().find("totals").unwrap().text("text"),
-            Some("结束编辑 3 次")
+            Some("Finish editing 3 times")
         );
     }
 
@@ -4362,7 +4362,7 @@ fn editable_record_combo_finishes_after_its_commit_callbacks_in_both_backends() 
     let mut aot = ComboLifecycleDemo::new();
     drive(&mut actual);
     drive(&mut aot);
-    let trace = "value 22;accept CD-456;finish CD-456 valid;finish E draft;selected 库存归档;value 33;finish 库存归档 draft;";
+    let trace = "value 22;accept CD-456;finish CD-456 valid;finish E draft;selected Stock archive;value 33;finish Stock archive draft;";
     assert_eq!(aot.get_trace(), trace);
     assert_eq!(actual.get("trace"), Ok(trace.to_owned().into()));
     assert_eq!(aot.get_selection(), 33);
@@ -4712,21 +4712,21 @@ fn programmatic_combo_popup_and_highlight_share_the_live_keyboard_state() {
                 .unwrap()
                 .to_owned()
         };
-        assert_eq!(label(&ui, "popup-state"), "弹层关闭");
+        assert_eq!(label(&ui, "popup-state"), "Popup closed");
         assert!(ui.dispatch("open-choice", "clicked"));
         let (scene, layout) = prepare(&ui, &mut input);
-        assert_eq!(label(&ui, "popup-state"), "高亮 0");
+        assert_eq!(label(&ui, "popup-state"), "Highlight 0");
         assert_eq!(input.focused.as_ref().unwrap().path, [0]);
         input.choice_key(&scene, &layout, ChoiceKey::Down);
-        assert_eq!(label(&ui, "popup-state"), "高亮 1");
+        assert_eq!(label(&ui, "popup-state"), "Highlight 1");
         assert_eq!(label(&ui, "committed-choice"), "Alpha");
         assert!(ui.dispatch("open-choice", "clicked"));
         prepare(&ui, &mut input);
-        assert_eq!(label(&ui, "popup-state"), "高亮 1");
+        assert_eq!(label(&ui, "popup-state"), "Highlight 1");
         assert!(ui.dispatch("close-choice", "clicked"));
         prepare(&ui, &mut input);
         assert!(!input.choice_open());
-        assert_eq!(label(&ui, "popup-state"), "弹层关闭");
+        assert_eq!(label(&ui, "popup-state"), "Popup closed");
 
         assert!(ui.dispatch("open-choice", "clicked"));
         let (scene, layout) = prepare(&ui, &mut input);
@@ -4735,13 +4735,13 @@ fn programmatic_combo_popup_and_highlight_share_the_live_keyboard_state() {
             .choice_key(&scene, &layout, ChoiceKey::Accept)
             .unwrap();
         assert!(ui.control_at(&scene, &action.path, action.action));
-        assert_eq!(label(&ui, "popup-state"), "弹层关闭");
+        assert_eq!(label(&ui, "popup-state"), "Popup closed");
         assert_eq!(label(&ui, "committed-choice"), "Gamma");
         assert!(ui.dispatch("open-choice", "clicked"));
         prepare(&ui, &mut input);
         assert!(ui.dispatch("disable-choice", "clicked"));
         prepare(&ui, &mut input);
-        assert_eq!(label(&ui, "popup-state"), "弹层关闭");
+        assert_eq!(label(&ui, "popup-state"), "Popup closed");
         assert!(ui.dispatch("open-choice", "clicked"));
         prepare(&ui, &mut input);
         assert!(!input.choice_open());
@@ -5086,7 +5086,7 @@ fn combo_state_reads_follow_the_model_before_rendering() {
         assert_eq!(generated.get_actual_label(), text);
     };
 
-    check(&actual, &generated, 6, 0, 200, "共享工作区");
+    check(&actual, &generated, 6, 0, 200, "Shared workspace");
     let actual_model = actual.record_model("options").unwrap();
     let code = |row: &xrack_runtime::RecordValue| match row.field("code") {
         Some(Value::Int(code)) => *code,
@@ -5098,7 +5098,7 @@ fn combo_state_reads_follow_the_model_before_rendering() {
             .model_options()
             .sort_by(|a, b| a.code.cmp(&b.code))
     );
-    check(&actual, &generated, 6, 1, 200, "共享工作区");
+    check(&actual, &generated, 6, 1, 200, "Shared workspace");
 
     actual.set("code", Value::Int(400)).unwrap();
     generated.set_code(400);
@@ -5125,18 +5125,18 @@ fn combo_edit_state_distinguishes_empty_draft_and_selected_text() {
 
     assert_eq!(
         actual.get("automatic-draft"),
-        Ok(Value::String("总部".into()))
+        Ok(Value::String("HQ".into()))
     );
-    assert_eq!(generated.get_automatic_draft(), "总部");
+    assert_eq!(generated.get_automatic_draft(), "HQ");
     actual.set("active", Value::Int(1)).unwrap();
     generated.set_active(1);
     actual.set("draft", Value::String(String::new())).unwrap();
     generated.set_draft(String::new());
     for (property, received, expected) in [
-        ("actual-label", generated.get_actual_label(), "设计"),
-        ("actual-value", generated.get_actual_value(), "设计"),
+        ("actual-label", generated.get_actual_label(), "Design"),
+        ("actual-value", generated.get_actual_value(), "Design"),
         ("actual-draft", generated.get_actual_draft(), ""),
-        ("automatic-draft", generated.get_automatic_draft(), "总部"),
+        ("automatic-draft", generated.get_automatic_draft(), "HQ"),
     ] {
         assert_eq!(actual.get(property), Ok(Value::String(expected.into())));
         assert_eq!(received, expected);
@@ -5149,8 +5149,8 @@ fn combo_edit_state_distinguishes_empty_draft_and_selected_text() {
         Ok(Value::String("研".into()))
     );
     assert_eq!(generated.get_automatic_draft(), "研");
-    assert_eq!(actual.get("active-value"), Ok(Value::String("总部".into())));
-    assert_eq!(generated.get_active_value(), "总部");
+    assert_eq!(actual.get("active-value"), Ok(Value::String("HQ".into())));
+    assert_eq!(generated.get_active_value(), "HQ");
     assert_eq!(actual.take_error(), None);
 }
 
@@ -5209,10 +5209,10 @@ fn record_choice_matches_compiler_for_value_roles_and_disabled_rows() {
     }
     assert_eq!(generated.get_code(), 100);
     assert_eq!(interpreted.get("code"), Ok(100_i64.into()));
-    assert_eq!(generated.get_accepted_text(), "共享工作区");
+    assert_eq!(generated.get_accepted_text(), "Shared workspace");
     assert_eq!(
         interpreted.get("accepted-text"),
-        Ok(Value::String("共享工作区".into()))
+        Ok(Value::String("Shared workspace".into()))
     );
 
     let scene = interpreted.try_render().unwrap();
@@ -7393,7 +7393,7 @@ fn list_typeahead_searches_filtered_rows_and_selects_the_same_keys_in_both_backe
             ("o", 200, 1),
             ("a", 1200, 6),
             ("a", 1250, 0),
-            ("文档", 2200, 3),
+            ("Documents", 2200, 3),
         ] {
             assert!(
                 text(&mut ui, &mut input, fragment, ms, &[2]),
@@ -7408,12 +7408,12 @@ fn list_typeahead_searches_filtered_rows_and_selects_the_same_keys_in_both_backe
         assert_eq!(indices(&ui)[1], 10);
         assert!(text(&mut ui, &mut input, "archive", 2300, &[3]));
         assert_eq!(indices(&ui)[1], 80);
-        assert!(!text(&mut ui, &mut input, "部署", 2400, &[3]));
-        assert!(text(&mut ui, &mut input, "发布", 2500, &[3]));
+        assert!(!text(&mut ui, &mut input, "Deploy", 2400, &[3]));
+        assert!(text(&mut ui, &mut input, "Publish", 2500, &[3]));
         assert_eq!(indices(&ui)[1], 60);
 
         focus(&ui, &mut input, &[4]);
-        assert!(text(&mut ui, &mut input, "预览", 2550, &[4]));
+        assert!(text(&mut ui, &mut input, "Preview", 2550, &[4]));
         assert_eq!(indices(&ui), [3, 60, 4]);
         disable(&mut ui);
         focus(&ui, &mut input, &[2]);
@@ -7460,7 +7460,7 @@ fn sectioned_lists_push_headers_without_changing_row_indices_in_both_backends() 
             let view = frame.at_path(&path).unwrap();
             let headers = view.list_section_headers();
             assert_eq!(headers.len(), 1);
-            assert_eq!(headers[0].label.as_ref(), "待办");
+            assert_eq!(headers[0].label.as_ref(), "To do");
             assert_eq!(headers[0].bounds.y, view.bounds.y);
             assert_eq!(view.children[0].bounds.y, view.bounds.y + 26.0);
             assert_eq!(view.scroll.unwrap().max_offset, 208.0);
@@ -7473,19 +7473,22 @@ fn sectioned_lists_push_headers_without_changing_row_indices_in_both_backends() 
         for (_, path) in views {
             let view = frame.at_path(&path).unwrap();
             let headers = view.list_section_headers();
-            assert_eq!(headers[0].label.as_ref(), "待办");
+            assert_eq!(headers[0].label.as_ref(), "To do");
             assert!(headers[0].pinned);
-            assert_eq!(headers[1].label.as_ref(), "进行中");
+            assert_eq!(headers[1].label.as_ref(), "In progress");
             assert_eq!(headers[1].first_row, 3);
             if path == [3] {
                 let first = headers[0].content().unwrap().0;
                 let second = headers[1].content().unwrap().0;
-                assert_eq!(first.text("accessible-name"), Some("待办，3 项"));
+                assert_eq!(first.text("accessible-name"), Some("To do, 3 items"));
                 assert_eq!(
                     first.color("background"),
                     Some(xrack_runtime::Color(0x815329ff))
                 );
-                assert_eq!(second.children[0].text("text"), Some("进行中 · 3 项"));
+                assert_eq!(
+                    second.children[0].text("text"),
+                    Some("In progress · 3 items")
+                );
                 assert_eq!(
                     second.color("background"),
                     Some(xrack_runtime::Color(0x304565ff))
@@ -7506,7 +7509,7 @@ fn sectioned_lists_push_headers_without_changing_row_indices_in_both_backends() 
         for (_, path) in views {
             let view = frame.at_path(&path).unwrap();
             assert_eq!(view.scroll.unwrap().offset, 116.0);
-            assert_eq!(view.list_section_headers()[0].label.as_ref(), "进行中");
+            assert_eq!(view.list_section_headers()[0].label.as_ref(), "In progress");
             assert_eq!(scene.at_path(&path).unwrap().list.unwrap().first_row, 3);
             assert_eq!(view.children[0].bounds.y, view.bounds.y + 26.0);
         }
@@ -7521,7 +7524,7 @@ fn sectioned_lists_push_headers_without_changing_row_indices_in_both_backends() 
             assert!(
                 headers
                     .iter()
-                    .all(|header| !header.pinned && header.label.as_ref() != "进行中")
+                    .all(|header| !header.pinned && header.label.as_ref() != "In progress")
             );
         }
 
@@ -7542,7 +7545,7 @@ fn sectioned_lists_push_headers_without_changing_row_indices_in_both_backends() 
                     .content()
                     .unwrap()
                     .0;
-                assert_eq!(first.text("accessible-name"), Some("待办，2 项"));
+                assert_eq!(first.text("accessible-name"), Some("To do, 2 items"));
             }
             let sections = list.list_sections.as_ref().unwrap();
             assert_eq!(sections.last().unwrap().label.as_ref(), "");
@@ -8510,7 +8513,7 @@ fn filtered_list_delegates_keep_source_index_height_and_state() {
     let (expected, _) = prepare_list(&generated, &input, size);
     assert_eq!(
         actual.at_path(&tile).unwrap().text("text"),
-        Some("图片 · 1")
+        Some("Image · 1")
     );
     assert_eq!(
         actual.at_path(&tile).unwrap().text("text"),
@@ -8905,7 +8908,7 @@ fn nested_virtual_list_callbacks_reach_the_correct_outer_delegate() {
     let input = Interaction::default();
     let (actual, _) = prepare_list(&interpreted, &input, size);
     let (expected, _) = prepare_list(&generated, &input, size);
-    for (outer, album) in [(0, "文档"), (1, "图片")] {
+    for (outer, album) in [(0, "Documents"), (1, "Image")] {
         let path = [1, outer, 0, 1, 0, 0];
         assert!(interpreted.dispatch_at(&actual, &path, "clicked"));
         assert!(generated.dispatch_at(&expected, &path, "clicked"));
@@ -8915,7 +8918,7 @@ fn nested_virtual_list_callbacks_reach_the_correct_outer_delegate() {
         );
         assert_eq!(
             interpreted.get("last-played"),
-            Ok(format!("{album} · 条目 0").into())
+            Ok(format!("{album} · Entry 0").into())
         );
     }
 }
@@ -9004,7 +9007,7 @@ fn keyed_tables_restore_rows_and_navigate_across_sorted_and_filtered_projections
         |ui| [ui.get_source_keys(), ui.get_target_keys()],
         |ui| (ui.get_found_row(), ui.get_current(), ui.get_target_count()),
         KeyedTableDemo::get_target_offset,
-        |ui| ui.set_query("实现".into()),
+        |ui| ui.set_query("Implementation".into()),
         |ui, mode| ui.set_mode(mode),
         |ui| ui.set_multiple(false),
     );
@@ -9040,7 +9043,10 @@ fn keyed_tables_restore_rows_and_navigate_across_sorted_and_filtered_projections
             Value::Length(length) => length,
             other => panic!("expected a length, got {other:?}"),
         },
-        |ui| ui.set("query", Value::String("实现".into())).unwrap(),
+        |ui| {
+            ui.set("query", Value::String("Implementation".into()))
+                .unwrap()
+        },
         |ui, mode| ui.set("mode", Value::SelectionTarget(mode)).unwrap(),
         |ui| ui.set("multiple", Value::Bool(false)).unwrap(),
     );
@@ -9416,9 +9422,9 @@ fn tables_project_sort_filter_selection_and_live_record_edits() {
     );
 
     let cell = [1, 1, 0, 0];
-    assert!(interpreted.commit_table_cell(&actual, &cell, "工作站", "新工作站".into()));
-    assert!(generated.commit_table_cell(&expected, &cell, "工作站", "新工作站".into()));
-    assert!(!interpreted.commit_table_cell(&actual, &cell, "工作站", "过期修改".into()));
+    assert!(interpreted.commit_table_cell(&actual, &cell, "Workstation", "新工作站".into()));
+    assert!(generated.commit_table_cell(&expected, &cell, "Workstation", "新工作站".into()));
+    assert!(!interpreted.commit_table_cell(&actual, &cell, "Workstation", "过期修改".into()));
     assert_eq!(
         records.model().row(1).unwrap().field("name"),
         Some(&Value::String(expected_model.row(1).unwrap().name))
@@ -9987,8 +9993,8 @@ fn custom_table_typed_paste_matches_compiled_validation_and_replay() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(utilization(&interpreted), "利用率 25%");
-    assert_eq!(utilization(&generated), "利用率 25%");
+    assert_eq!(utilization(&interpreted), "Utilization 25%");
+    assert_eq!(utilization(&generated), "Utilization 25%");
     let paste = |ui: &dyn Component| {
         ui.prepare_table_paste(&ui.render_shared(), &path, 0, vec![0, 1, 2, 3, 4])
             .unwrap()
@@ -10012,8 +10018,8 @@ fn custom_table_typed_paste_matches_compiled_validation_and_replay() {
         }
     };
     compare();
-    assert_eq!(utilization(&interpreted), "利用率 75%");
-    assert_eq!(utilization(&generated), "利用率 75%");
+    assert_eq!(utilization(&interpreted), "Utilization 75%");
+    assert_eq!(utilization(&generated), "Utilization 75%");
     assert_eq!(
         actual.model().row(1).unwrap().field("units"),
         Some(&Value::Int(14))
@@ -12488,7 +12494,10 @@ fn control_aliases_share_defaults_reset_and_callback_storage() {
         );
     };
     compare(&actual, &expected);
-    assert_eq!(actual.get("document"), Ok("编辑器默认值".to_owned().into()));
+    assert_eq!(
+        actual.get("document"),
+        Ok("Editor defaults".to_owned().into())
+    );
     actual
         .set("document", "Host write".to_owned().into())
         .unwrap();
@@ -12498,9 +12507,9 @@ fn control_aliases_share_defaults_reset_and_callback_storage() {
     assert!(expected.edit_at(&expected.render_shared(), &path, "Control write".into()));
     compare(&actual, &expected);
     actual
-        .set("document", "编辑器默认值".to_owned().into())
+        .set("document", "Editor defaults".to_owned().into())
         .unwrap();
-    expected.set_document("编辑器默认值".into());
+    expected.set_document("Editor defaults".into());
     compare(&actual, &expected);
     assert!(actual.dispatch_at(&actual.render_shared(), &path, "accepted"));
     assert!(expected.dispatch_at(&expected.render_shared(), &path, "accepted"));
@@ -13764,7 +13773,7 @@ fn linked_wrappers_and_string_delegates_keep_one_model_and_route_writes() {
     for path in [&first, &second] {
         assert_eq!(
             actual.render_shared().at_path(path).unwrap().text("text"),
-            Some("共享草稿")
+            Some("Shared draft")
         );
     }
     assert!(actual.edit_at(&actual.render_shared(), &first, "Linked write".into()));
@@ -13884,7 +13893,7 @@ fn delegated_table_controls_and_clipboard_parsers_share_live_row_links() {
                 let [Value::String(text), Value::Int(_), Value::Int(index)] = args else {
                     unreachable!()
                 };
-                let parsed = text.trim_end_matches('件').parse::<i64>().ok();
+                let parsed = text.trim_end_matches(" units").parse::<i64>().ok();
                 Ok(Some(Value::Record(RecordValue::new(
                     "QuantityPaste",
                     [
@@ -13897,7 +13906,7 @@ fn delegated_table_controls_and_clipboard_parsers_share_live_row_links() {
         )
         .unwrap();
     expected.on_decode_quantity(|text, _, index| {
-        let parsed = text.trim_end_matches('件').parse::<i64>().ok();
+        let parsed = text.trim_end_matches(" units").parse::<i64>().ok();
         QuantityPaste {
             accepted: parsed.is_some(),
             value: parsed.unwrap_or(0) + index,
@@ -13912,18 +13921,18 @@ fn delegated_table_controls_and_clipboard_parsers_share_live_row_links() {
     let expected_stale = paste(&expected);
     actual.set("show-quantity", false.into()).unwrap();
     expected.set_show_quantity(false);
-    assert!(!stale("Hidden\t5件"));
-    assert!(!expected_stale("Hidden\t5件"));
+    assert!(!stale("Hidden\t5 units"));
+    assert!(!expected_stale("Hidden\t5 units"));
     actual.set("show-quantity", true.into()).unwrap();
     expected.set_show_quantity(true);
     assert!(!paste(&actual)("Reject\tinvalid"));
     assert!(!paste(&expected)("Reject\tinvalid"));
     assert!(
-        paste(&actual)("Router\t24件\nSwitch\t30件"),
+        paste(&actual)("Router\t24 units\nSwitch\t30 units"),
         "{:?}",
         actual.take_error()
     );
-    assert!(paste(&expected)("Router\t24件\nSwitch\t30件"));
+    assert!(paste(&expected)("Router\t24 units\nSwitch\t30 units"));
     let Value::RecordList(actual_model) = actual.get("records").unwrap() else {
         panic!("expected record model")
     };
@@ -14008,7 +14017,7 @@ fn nested_clipboard_paste_from_mlir_matches_generated_field_history() {
     let mut generated_row = generated_rows.row(0).unwrap();
     generated_row.reserve.available = false;
     assert!(generated_rows.set_row(0, generated_row));
-    for (redo, notes) in [(false, ["备用", "备用"]), (true, ["first", "second"])] {
+    for (redo, notes) in [(false, ["Spare", "Spare"]), (true, ["first", "second"])] {
         for ui in [&interpreted as &dyn Component, &generated] {
             assert!(ui.replay_table_edit_at(&ui.render_shared(), &table, redo));
         }
@@ -14028,9 +14037,9 @@ fn nested_tree_roles_from_text_mlir_route_edits_to_the_source_record() {
             xrack_layout::Size::new(840.0, 580.0),
         );
         assert_eq!(tree_keys(&scene, tree), [1, 2]);
-        assert_eq!(scene.at_path(cell).unwrap().text("text"), Some("货位 B"));
-        assert!(ui.commit_table_cell(&scene, cell, "货位 B", "改名".into()));
-        assert!(!ui.commit_table_cell(&scene, cell, "货位 B", "旧草稿".into()));
+        assert_eq!(scene.at_path(cell).unwrap().text("text"), Some("Bin B"));
+        assert!(ui.commit_table_cell(&scene, cell, "Bin B", "改名".into()));
+        assert!(!ui.commit_table_cell(&scene, cell, "Bin B", "旧草稿".into()));
     }
 
     let file = "examples/table/records.xr";
@@ -14060,7 +14069,7 @@ fn nested_tree_roles_from_text_mlir_route_edits_to_the_source_record() {
     let rows = interpreted.record_model("records").unwrap();
     let title = ["location".into(), "title".into()];
     let generated_rows = generated.get_records();
-    for (index, expected) in ["仓库 A", "改名"].into_iter().enumerate() {
+    for (index, expected) in ["Repository A", "改名"].into_iter().enumerate() {
         assert_eq!(
             rows.model().row(index).unwrap().field_path(&title),
             Some(&Value::String(expected.into()))
@@ -14972,7 +14981,7 @@ fn tree_batch_selection_round_trips_live_integer_keys_in_both_backends() {
         assert_eq!(saved(&ui), [1, 3]);
         reorder(&mut ui);
         assert_eq!(selected(&ui), [1, 3]);
-        tune(&mut ui, 8, 8, "构建", true);
+        tune(&mut ui, 8, 8, "Build", true);
         replace(&mut ui, Vec::new());
         assert!(selected(&ui).is_empty());
         assert_eq!(metrics(&ui), (8, -1, 2, 0));
@@ -15286,12 +15295,12 @@ fn custom_tree_disclosure_follows_the_live_branch_through_input_and_filtering() 
         assert!(input.edit_text(
             &mut ui,
             &scene,
-            EditAction::Insert("Source"),
+            EditAction::Insert("Edited source"),
             EditSource::Atomic,
             std::time::Instant::now()
         ));
         assert!(input.commit_table_edit(&mut ui, &scene));
-        assert_eq!(label(&ui), "Source");
+        assert_eq!(label(&ui), "Edited source");
 
         set_query(&mut ui, "main.rs");
         let (scene, frame) = prepare_list(&ui, &input, size);
@@ -15365,8 +15374,10 @@ fn tree_row_requests_clip_the_end_to_the_visible_rows() {
         assert_same_scene(actual, generated);
     }
 
-    actual.set("query", "发布说明".to_owned().into()).unwrap();
-    generated.set_query("发布说明".into());
+    actual
+        .set("query", "Release notes".to_owned().into())
+        .unwrap();
+    generated.set_query("Release notes".into());
     let visible = actual.list_rows(&path, 0..usize::MAX);
     assert!(!visible.is_empty() && visible.len() < count);
     let from_old_scene = scene.list_rows_at(&path, 0..usize::MAX);
@@ -15422,11 +15433,11 @@ fn tree_filter_and_branch_changes_preserve_identity_and_reject_hidden_edits() {
     };
     set_shown(false);
     let leaf_path = [1, 2, 0, 0];
-    assert!(!actual.commit_table_cell(&before, &leaf_path, "计划文档", "Stale edit".into()));
+    assert!(!actual.commit_table_cell(&before, &leaf_path, "Plan document", "Stale edit".into()));
     assert!(!expected.commit_table_cell(
         &expected_before,
         &leaf_path,
-        "计划文档",
+        "Plan document",
         "Stale edit".into()
     ));
     let (hidden, _) = prepare_list(&actual, &input, size);
@@ -15440,8 +15451,8 @@ fn tree_filter_and_branch_changes_preserve_identity_and_reject_hidden_edits() {
     set_shown(true);
     actual.set("branch-root", Value::Int(1)).unwrap();
     expected.set_branch_root(1);
-    actual.set("query", "计划".to_owned().into()).unwrap();
-    expected.set_query("计划".into());
+    actual.set("query", "Plan".to_owned().into()).unwrap();
+    expected.set_query("Plan".into());
     let (filtered, _) = prepare_list(&actual, &input, size);
     let (expected_filtered, _) = prepare_list(&expected, &input, size);
     assert_eq!(tree_keys(&filtered, &path), [2, 3]);
@@ -15549,11 +15560,16 @@ fn invalid_live_rows_report_event_errors_and_repaired_rows_keep_their_routes() {
     let (expected, _) = prepare_list(&compiled_tree, &input, size);
     let cell = [1, 2, 0, 0];
     assert!(rows.set_row(2, valid.with_field(&["label".into()], true.into()).unwrap()));
-    assert!(!tree.commit_table_cell(&scene, &cell, "计划文档", "Repair check".into()));
+    assert!(!tree.commit_table_cell(&scene, &cell, "Plan document", "Repair check".into()));
     require_error(&tree, "model VisibilityBranch[2].label");
     assert!(rows.set_row(2, valid));
-    assert!(tree.commit_table_cell(&scene, &cell, "计划文档", "Repair check".into()));
-    assert!(compiled_tree.commit_table_cell(&expected, &cell, "计划文档", "Repair check".into()));
+    assert!(tree.commit_table_cell(&scene, &cell, "Plan document", "Repair check".into()));
+    assert!(compiled_tree.commit_table_cell(
+        &expected,
+        &cell,
+        "Plan document",
+        "Repair check".into()
+    ));
     assert_eq!(
         rows.row(2).unwrap().field("label"),
         Some(&Value::String(compiled_tree.get_records()[2].label.clone()))
@@ -15662,7 +15678,7 @@ fn tree_delegate_edit_and_callback_use_the_source_row() {
     let editor = [0, 1, 0, 0, 0, 0];
     assert_eq!(
         expanded.at_path(&editor).unwrap().text("text"),
-        Some("子记录")
+        Some("Child record")
     );
     assert!(actual.edit_at(&expanded, &editor, "Edited".into()));
     assert!(expected.edit_at(&expected_expanded, &editor, "Edited".into()));
@@ -17227,9 +17243,9 @@ fn programmatic_toggle_updates_owning_storage_without_user_events_in_both_backen
             assert_eq!(
                 scene.find("mirror-label").unwrap().text("text"),
                 Some(if expected {
-                    "共享已选"
+                    "Shared selection"
                 } else {
-                    "共享未选"
+                    "Not shared"
                 }),
             );
             for id in [
@@ -17652,7 +17668,7 @@ fn checkable_buttons_commit_before_callbacks_and_keep_state_by_row_key() {
         assert!(changed.at_path(&first).unwrap().boolean("checked", false));
         assert!(!changed.at_path(&second).unwrap().boolean("checked", true));
         assert_eq!(read(&ui).2, 1);
-        assert_eq!(filter_events(&ui), "文档 on click-on ");
+        assert_eq!(filter_events(&ui), "Documents on click-on ");
         let marker = |scene: &xrack_runtime::Node, row: [usize; 4]| {
             scene
                 .at_path(&[row.as_slice(), &[0, 0, 0]].concat())
@@ -17666,7 +17682,7 @@ fn checkable_buttons_commit_before_callbacks_and_keep_state_by_row_key() {
         let reordered = ui.render_shared();
         assert_eq!(
             reordered.at_path(&second).unwrap().text("text"),
-            Some("文档 ✓")
+            Some("Documents ✓")
         );
         assert!(
             reordered
@@ -17682,11 +17698,14 @@ fn checkable_buttons_commit_before_callbacks_and_keep_state_by_row_key() {
         let initialized = ui.render_shared();
         assert_eq!(
             initialized.at_path(&first).unwrap().text("text"),
-            Some("视频 ✓")
+            Some("Video ✓")
         );
         assert_eq!(marker(&initialized, first).as_deref(), Some("●"));
         assert!(ui.dispatch_at(&initialized, &second, "clicked"));
-        assert_eq!(filter_events(&ui), "文档 on click-on 文档 off click-off ");
+        assert_eq!(
+            filter_events(&ui),
+            "Documents on click-on Documents off click-off "
+        );
     }
 
     exercise(
@@ -17765,7 +17784,7 @@ fn programmatic_row_toggles_keep_local_and_linked_state_consistent() {
             }
         }
         assert!(ui.dispatch_at(&scene, &path(0, 0), "clicked"));
-        assert_eq!(read(&ui), ("文档 on ".into(), 0, false));
+        assert_eq!(read(&ui), ("Documents on ".into(), 0, false));
         let changed = ui.render_shared();
         assert!(checked(&changed, 0, 0));
         assert!(!checked(&changed, 1, 0));
@@ -17775,22 +17794,22 @@ fn programmatic_row_toggles_keep_local_and_linked_state_consistent() {
         let reordered = ui.render_shared();
         assert_eq!(
             reordered.at_path(&path(1, 0)).unwrap().text("text"),
-            Some("文档 ✓")
+            Some("Documents ✓")
         );
         assert!(!checked(&reordered, 0, 0));
         assert!(ui.dispatch_at(&reordered, &path(1, 0), "clicked"));
-        assert_eq!(read(&ui), ("文档 on 文档 off ".into(), 0, false));
+        assert_eq!(read(&ui), ("Documents on Documents off ".into(), 0, false));
 
         let scene = ui.render_shared();
         assert!(ui.dispatch_at(&scene, &path(2, 1), "clicked"));
-        assert_eq!(read(&ui), ("文档 on 文档 off ".into(), 0, true));
+        assert_eq!(read(&ui), ("Documents on Documents off ".into(), 0, true));
         let shared = ui.render_shared();
         for row in 0..3 {
             assert!(checked(&shared, row, 1));
             assert!(!checked(&shared, row, 0));
         }
         assert!(ui.dispatch_at(&shared, &path(0, 1), "clicked"));
-        assert_eq!(read(&ui), ("文档 on 文档 off ".into(), 0, false));
+        assert_eq!(read(&ui), ("Documents on Documents off ".into(), 0, false));
     }
 
     exercise(
@@ -18216,7 +18235,7 @@ fn focus_scope_requests_publish_state_and_dispatch_shortcuts_in_both_modes() {
 
     let (focused, cleared, name) = exercise(&mut actual);
     let (expected_focused, expected_cleared, expected_name) = exercise(&mut expected);
-    assert_eq!(name, "右侧 查询");
+    assert_eq!(name, "Right Query");
     assert_eq!(name, expected_name);
     assert_same_scene(&focused, &expected_focused);
     assert_same_scene(&cleared, &expected_cleared);
@@ -19061,7 +19080,7 @@ fn interpreted_text_commands_use_the_same_selection_and_undo_history() {
         let (scene, layout) = prepare_list(ui, &input, size);
         assert_eq!(
             scene.at_path(&target.path).unwrap().text("text").unwrap(),
-            "新：在这里编辑文本"
+            "新：✎ Edit text here"
         );
         observations.sync(&input, &scene, &layout, true);
         assert_eq!(buttons(ui), [true, false, false, false]);
@@ -20775,7 +20794,7 @@ fn native_file_dialog_snapshots_options_and_commits_results_before_callbacks() {
     );
     assert_eq!(
         actual.get("status").unwrap(),
-        Value::String("已选择".into())
+        Value::String("Selected".into())
     );
     assert_eq!(
         actual.get("paths").unwrap(),
@@ -21127,14 +21146,17 @@ fn secondary_window_mount_visibility_and_close_guard_match_compiled_mode() {
         assert_eq!(first.len(), 1);
         let id = first[0].id();
         let mut child = first[0].mount().unwrap();
-        assert_eq!(child.render().text("title"), Some("XRack · 辅助窗口"));
+        assert_eq!(
+            child.render().text("title"),
+            Some("XRack · Secondary window")
+        );
         assert!(ui.dispatch_at(&ui.render(), &add, "clicked"));
         assert!(Rc::ptr_eq(&first, &ui.secondary_windows().unwrap()));
         assert_eq!(
             child.render().at_path(&[0, 0]).unwrap().text("text"),
-            Some("共享计数 · 1")
+            Some("Shared count · 1")
         );
-        assert!(child.edit_at(&child.render(), &note, "保留草稿".into()));
+        assert!(child.edit_at(&child.render(), &note, "Keep draft".into()));
         assert!(child.dispatch_at(&child.render(), &allow, "clicked"));
         assert!(ui.dispatch_at(&ui.render(), &close, "clicked"));
         assert!(child.take_window_close_request());
@@ -21152,10 +21174,13 @@ fn secondary_window_mount_visibility_and_close_guard_match_compiled_mode() {
         assert_eq!(visible[0].id(), id);
         let mut child = visible[0].mount().unwrap();
         let scene = child.render();
-        assert_eq!(scene.at_path(&note).unwrap().text("text"), Some("保留草稿"));
+        assert_eq!(
+            scene.at_path(&note).unwrap().text("text"),
+            Some("Keep draft")
+        );
         assert_eq!(
             scene.at_path(&[0, 3]).unwrap().text("text"),
-            Some("关闭请求 · 1")
+            Some("Close request · 1")
         );
 
         assert!(child.dispatch_at(&scene, &allow, "clicked"));
@@ -23137,7 +23162,7 @@ fn month_grid_retains_visible_adjacent_dates_and_renders_day_cell_bindings() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(review_description(&actual), "评审");
+    assert_eq!(review_description(&actual), "Review");
     actual
         .set("review-label", Value::String("更新的评审".into()))
         .unwrap();
@@ -23381,19 +23406,19 @@ fn model_tabs_keep_editor_state_and_track_headers_selection_and_count() {
     }
 
     fn edit_switch_and_resume(ui: &mut impl Component) {
-        let scene = editor(ui, 1, "草稿 · 编辑 0 次");
+        let scene = editor(ui, 1, "Draft · Edit 0 times");
         assert_eq!(
             scene.at_path(&[0, 2]).unwrap().text("accessible-name"),
-            Some("文档 笔记")
+            Some("Documents Notes")
         );
         assert!(ui.dispatch_at(&scene, &[0, 1, 0, 1], "clicked"));
-        let stale = editor(ui, 1, "草稿 · 编辑 1 次");
+        let stale = editor(ui, 1, "Draft · Edit 1 times");
         assert!(ui.control_at(&stale, &[0], ControlAction::Select(2)));
-        editor(ui, 2, "笔记 · 编辑 0 次");
+        editor(ui, 2, "Notes · Edit 0 times");
         assert!(!ui.dispatch_at(&stale, &[0, 1, 0, 1], "clicked"));
         let scene = ui.render();
         assert!(ui.control_at(&scene, &[0], ControlAction::Select(1)));
-        editor(ui, 1, "草稿 · 编辑 1 次");
+        editor(ui, 1, "Draft · Edit 1 times");
     }
 
     edit_switch_and_resume(&mut actual);
@@ -23419,7 +23444,7 @@ fn model_tabs_keep_editor_state_and_track_headers_selection_and_count() {
             .unwrap();
         assert_eq!(next.action, ControlAction::Select(0));
         assert!(ui.control_at(&scene, &next.path, next.action));
-        editor(ui, 0, "概览 · 编辑 0 次");
+        editor(ui, 0, "Overview · Edit 0 times");
         assert!(ui.control_at(&ui.render(), &[0], ControlAction::Select(1)));
     }
     rtl_keyboard(&mut actual, size);
@@ -23453,8 +23478,8 @@ fn model_tabs_keep_editor_state_and_track_headers_selection_and_count() {
     };
     assert!(rows.model().remove(0).is_some());
     assert!(generated.model_documents().remove(0).is_some());
-    editor(&actual, 0, "草稿 · 编辑 1 次");
-    editor(&generated, 0, "草稿 · 编辑 1 次");
+    editor(&actual, 0, "Draft · Edit 1 times");
+    editor(&generated, 0, "Draft · Edit 1 times");
     assert_eq!(actual.get("page-count"), Ok(2_i64.into()));
     assert_eq!(generated.get_page_count(), 2);
     assert_eq!(actual.take_error(), None);
@@ -23497,7 +23522,7 @@ fn tab_close_requests_preserve_background_focus_and_reject_stale_input() {
         assert!(input.is_focused(&[0, 1, 0, 1]));
         assert_eq!(
             after.find("editor-title").unwrap().text("text"),
-            Some("草稿 · 编辑 1 次")
+            Some("Draft · Edit 1 times")
         );
     }
 
@@ -23540,7 +23565,7 @@ fn stack_layout_regular_items_keep_state_and_route_only_the_current_page() {
         );
         assert_eq!(
             scene.at_path(&[2, 0, 0]).unwrap().text("text"),
-            Some("常规设置 · 编辑 1 次")
+            Some("General · Edit 1 times")
         );
     }
     actual.set("page", 9_i64.into()).unwrap();
@@ -23948,7 +23973,7 @@ fn keyed_stack_layout_mounts_one_page_and_preserves_its_row_on_reorder() {
         assert!(input.is_focused(&[1, 0, 0, 2]));
         assert_eq!(
             scene.find("editor-title").unwrap().text("text"),
-            Some("草稿 · 编辑 1 次")
+            Some("Draft · Edit 1 times")
         );
     }
     exercise(&mut actual);
@@ -24058,7 +24083,7 @@ fn tab_widget_drag_and_keyboard_reorder_preserve_the_page_and_focus() {
         assert_eq!(group_index(&scene.children[0]), Some(2));
         assert_eq!(
             scene.find("editor-title").unwrap().text("text"),
-            Some("草稿 · 编辑 1 次")
+            Some("Draft · Edit 1 times")
         );
 
         let tab = input
@@ -24077,7 +24102,7 @@ fn tab_widget_drag_and_keyboard_reorder_preserve_the_page_and_focus() {
         assert_eq!(scene.row_key_at(&[0, 1]), Some(key));
         assert_eq!(
             scene.find("editor-title").unwrap().text("text"),
-            Some("草稿 · 编辑 1 次")
+            Some("Draft · Edit 1 times")
         );
     }
 
@@ -24142,30 +24167,43 @@ fn repeated_swipe_pages_mount_lazily_and_keep_state_by_model_row() {
         );
         scene
     };
-    check(&actual, 1, "草稿 · 编辑 0 次");
-    check(&generated, 1, "草稿 · 编辑 0 次");
+    check(&actual, 1, "Draft · Edit 0 times");
+    check(&generated, 1, "Draft · Edit 0 times");
     assert!(
         !actual_reads.borrow().is_empty()
-            && actual_reads.borrow().iter().all(|title| title == "草稿")
+            && actual_reads.borrow().iter().all(|title| title == "Draft")
     );
     assert!(
         !generated_reads.borrow().is_empty()
-            && generated_reads.borrow().iter().all(|title| title == "草稿")
+            && generated_reads
+                .borrow()
+                .iter()
+                .all(|title| title == "Draft")
     );
 
     for ui in [&mut actual as &mut dyn Component, &mut generated] {
         let first = ui.render();
         assert!(ui.dispatch_at(&first, &[1, 1, 0, 1], "clicked"));
-        check(ui, 1, "草稿 · 编辑 1 次");
+        check(ui, 1, "Draft · Edit 1 times");
 
         assert!(ui.control_at(&ui.render(), &[1], ControlAction::Select(2)));
-        check(ui, 2, "笔记 · 编辑 0 次");
+        check(ui, 2, "Notes · Edit 0 times");
         assert!(!ui.dispatch_at(&first, &[1, 1, 0, 1], "clicked"));
         assert!(ui.control_at(&ui.render(), &[0], ControlAction::Select(1)));
-        check(ui, 1, "草稿 · 编辑 1 次");
+        check(ui, 1, "Draft · Edit 1 times");
     }
-    assert!(!actual_reads.borrow().iter().any(|title| title == "概览"));
-    assert!(!generated_reads.borrow().iter().any(|title| title == "概览"));
+    assert!(
+        !actual_reads
+            .borrow()
+            .iter()
+            .any(|title| title == "Overview")
+    );
+    assert!(
+        !generated_reads
+            .borrow()
+            .iter()
+            .any(|title| title == "Overview")
+    );
 
     let Value::RecordList(rows) = actual.get("documents").unwrap() else {
         panic!("expected documents");
@@ -24176,8 +24214,8 @@ fn repeated_swipe_pages_mount_lazily_and_keep_state_by_model_row() {
     let old_generated = generated.render();
     assert!(actual_model.remove(0).is_some());
     assert!(model.remove(0).is_some());
-    check(&actual, 0, "草稿 · 编辑 1 次");
-    check(&generated, 0, "草稿 · 编辑 1 次");
+    check(&actual, 0, "Draft · Edit 1 times");
+    check(&generated, 0, "Draft · Edit 1 times");
     assert!(!actual.dispatch_at(&old_actual, &[1, 1, 0, 1], "clicked"));
     assert!(!generated.dispatch_at(&old_generated, &[1, 1, 0, 1], "clicked"));
 
@@ -24190,11 +24228,11 @@ fn repeated_swipe_pages_mount_lazily_and_keep_state_by_model_row() {
 
     actual_model.push(draft);
     model.push(WorkspaceTab {
-        title: "草稿".into(),
+        title: "Draft".into(),
         id: "draft".into(),
     });
-    check(&actual, 1, "草稿 · 编辑 0 次");
-    check(&generated, 1, "草稿 · 编辑 0 次");
+    check(&actual, 1, "Draft · Edit 0 times");
+    check(&generated, 1, "Draft · Edit 0 times");
     assert_eq!(actual.get("page-changes"), Ok(1_i64.into()));
     assert_eq!(generated.get_page_changes(), 1);
     assert_eq!(actual.take_error(), None);
@@ -24272,7 +24310,7 @@ fn opening_and_closing_model_documents_keeps_surviving_editor_state() {
         assert_eq!(restored.row_key_at(&[0, 1]), Some(key));
         assert_eq!(
             restored.find("editor-title").unwrap().text("text"),
-            Some("草稿 · 编辑 1 次")
+            Some("Draft · Edit 1 times")
         );
         assert!(!ui.dispatch_at(&new_scene, &[0, 3, 0, 1], "clicked"));
     }
@@ -24305,7 +24343,7 @@ fn navigation_move_item_is_immediate_and_preserves_shared_page_instances() {
         assert_eq!(group_index(&scene.children[1]), Some(index));
         assert_eq!(
             scene.find("editor-title").unwrap().text("text").unwrap(),
-            format!("草稿 · 编辑 {edits} 次")
+            format!("Draft · Edit {edits} times")
         );
         scene
     };
@@ -24366,7 +24404,7 @@ fn moving_tab_widget_items_remaps_a_bound_numeric_selection_before_the_event() {
             assert_eq!(group_index(&scene.children[0]), Some(current as usize));
             assert_eq!(
                 scene.find("editor-title").unwrap().text("text"),
-                Some("B · 编辑 1 次")
+                Some("B · Edit 1 times")
             );
         }
     }
@@ -24435,7 +24473,7 @@ fn tab_drag_and_keyboard_move_the_same_model_row_in_both_engines() {
         assert_eq!(group_index(&scene.children[1]), Some(2));
         assert_eq!(
             scene.find("editor-title").unwrap().text("text"),
-            Some("草稿 · 编辑 1 次")
+            Some("Draft · Edit 1 times")
         );
         assert!(matches!(
             input.tab_move_key(&scene, &layout, NavigationKey::Right),
@@ -24451,7 +24489,7 @@ fn tab_drag_and_keyboard_move_the_same_model_row_in_both_engines() {
         assert_eq!(group_index(&scene.children[1]), Some(1));
         assert_eq!(
             scene.find("editor-title").unwrap().text("text"),
-            Some("草稿 · 编辑 1 次")
+            Some("Draft · Edit 1 times")
         );
 
         // A model replacement between press and release invalidates the pending move.
@@ -24641,7 +24679,7 @@ fn path_view_shares_curve_geometry_and_record_selection_across_backends() {
     assert_eq!(expected.len(), 5);
     let selected = expected.iter().find(|row| row.0 == 2).unwrap();
     let next = expected.iter().find(|row| row.0 == 3).unwrap();
-    assert_eq!(selected.2, "地图");
+    assert_eq!(selected.2, "Map");
     assert!((selected.1.x + selected.1.width * 0.5 - 320.0).abs() < 0.3);
     assert!(selected.1.y < next.1.y);
     assert!(selected.3 > next.3);
@@ -24937,7 +24975,7 @@ fn record_tumbler_keeps_business_value_across_model_edits() {
         assert_eq!(wheel_state(generated), state);
     };
 
-    check(&actual, &generated, 3, 2, "上海", 480);
+    check(&actual, &generated, 3, 2, "Shanghai", 480);
     let stale = actual.render();
     let generated_stale = generated.render();
     let target = |scene: &Node, index| {
@@ -24960,7 +24998,7 @@ fn record_tumbler_keeps_business_value_across_model_edits() {
     assert!(generated_model.sort_by(|left, right| right.offset.cmp(&left.offset)));
     assert!(!actual.control_at(&stale, &path, stale_action));
     assert!(!generated.control_at(&generated_stale, &path, generated_stale_action));
-    check(&actual, &generated, 3, 0, "上海", 480);
+    check(&actual, &generated, 3, 0, "Shanghai", 480);
 
     let renamed = model
         .row(0)
@@ -24979,7 +25017,7 @@ fn record_tumbler_keeps_business_value_across_model_edits() {
         let scene = ui.render();
         assert!(ui.control_at(&scene, &path, target(&scene, 1)));
     }
-    check(&actual, &generated, 3, 1, "协调世界时", 0);
+    check(&actual, &generated, 3, 1, "UTC", 0);
     for (name, expected) in [
         ("commits", generated.get_commits()),
         ("reported-offset", generated.get_reported_offset()),
@@ -25693,7 +25731,7 @@ fn navigation_pages_are_lazy_and_preserve_nested_component_state() {
         let scene = ui.render();
         assert_eq!(
             scene.at_path(&[3, 0, 0, 0, 0]).unwrap().text("text"),
-            Some("此页计数：1")
+            Some("Page count:1")
         );
         assert!(ui.control_at(&scene, &swipe, ControlAction::Select(1)));
         assert!(ui.render().at_path(&[7, 0, 0]).unwrap().children.is_empty());
@@ -25986,7 +26024,7 @@ fn repeated_navigation_groups_reject_stale_option_models() {
     let compiled_radio_scene = compiled_radio.render();
     let rows = radio.string_model("profiles").unwrap();
     let compiled_rows = compiled_radio.model_profiles();
-    let label = "已更新";
+    let label = "Updated";
     for model in [&rows, &compiled_rows] {
         let key = model.row_key(1).unwrap();
         assert!(model.set_row(1, label.into()));
@@ -26014,8 +26052,11 @@ fn repeated_navigation_groups_reject_stale_option_models() {
     );
     assert_eq!(radio.get("profile"), Ok(0_i64.into()));
     assert_eq!(compiled_radio.get_profile(), 0);
-    assert_eq!(radio.get("profile-label"), Ok(Value::String("均衡".into())));
-    assert_eq!(compiled_radio.get_profile_label(), "均衡");
+    assert_eq!(
+        radio.get("profile-label"),
+        Ok(Value::String("Balanced".into()))
+    );
+    assert_eq!(compiled_radio.get_profile_label(), "Balanced");
     assert_eq!(tabs.get("filter"), Ok(0_i64.into()));
     assert_eq!(compiled_tabs.get_filter(), 0);
 
@@ -26712,8 +26753,8 @@ fn item_delegates_share_selection_and_preserve_record_fields() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(radio_label(&scene, 0), "详细 ✓");
-    assert_eq!(radio_label(&scene, 1), "紧凑");
+    assert_eq!(radio_label(&scene, 0), "Detailed ✓");
+    assert_eq!(radio_label(&scene, 1), "Compact");
     for (ui, scene) in [
         (&mut actual as &mut dyn Component, scene),
         (&mut expected, expected_scene),
@@ -26738,7 +26779,7 @@ fn item_delegates_share_selection_and_preserve_record_fields() {
     assert_eq!(actual.get("edits").unwrap(), Value::Int(1));
     assert_eq!(
         radio_label(&prepare_list(&actual, &input, size).0, 1),
-        "紧凑 ✓"
+        "Compact ✓"
     );
     assert_same_scene(
         &prepare_list(&actual, &input, size).0,
@@ -26751,7 +26792,11 @@ fn item_delegates_share_selection_and_preserve_record_fields() {
         assert_same_scene(&scene, &prepare_list(&expected, &input, size).0);
         assert_eq!(
             radio_label(&scene, 1),
-            if shown { "紧凑 ✓" } else { "仅文件名" }
+            if shown {
+                "Compact ✓"
+            } else {
+                "Filename only"
+            }
         );
         assert_eq!(actual.get("current-mode").unwrap(), Value::Int(1));
     }
@@ -26831,7 +26876,7 @@ fn stack_commands_keep_page_state_and_reject_stale_back_requests() {
             .at_path(&[0, 2, 1, 0, 0, 0])
             .unwrap()
             .text("text"),
-        Some("此页计数：1")
+        Some("Page count:1")
     );
     compare(&actual, &expected);
 
@@ -26944,7 +26989,7 @@ fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
         reads.borrow_mut().push(tag);
         match tag {
             1 => vec!["detail".to_owned(), "review".to_owned()],
-            3 => vec!["订单 57".to_owned(), "未审核".to_owned()],
+            3 => vec!["Order 57".to_owned(), "未审核".to_owned()],
             _ => vec!["home".to_owned()],
         }
     };
@@ -27011,8 +27056,8 @@ fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
     assert_eq!(compiled_reads.take(), [1, 3]);
     actual.invoke("capture-and-trim", &[]).unwrap();
     compiled.invoke_capture_and_trim();
-    assert_eq!(compiled.get_arguments(), ["", "订单 57", "未审核"]);
-    assert_eq!(compiled.get_copied_values(), ["订单 57", "未审核"]);
+    assert_eq!(compiled.get_arguments(), ["", "Order 57", "未审核"]);
+    assert_eq!(compiled.get_copied_values(), ["Order 57", "未审核"]);
     assert_eq!(
         actual.get("arguments").unwrap(),
         Value::StringList(compiled.get_arguments())
@@ -27021,7 +27066,7 @@ fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
         actual.get("copied-values").unwrap(),
         Value::StringList(compiled.get_copied_values())
     );
-    assert_eq!(compiled.get_covered(), "订单 57");
+    assert_eq!(compiled.get_covered(), "Order 57");
     assert_eq!(
         actual.get("covered").unwrap(),
         Value::String(compiled.get_covered())
@@ -27038,7 +27083,7 @@ fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
         actual.get("selected").unwrap(),
         Value::String(compiled.get_selected())
     );
-    assert_eq!(compiled.get_copied_values(), ["订单 57", "未审核"]);
+    assert_eq!(compiled.get_copied_values(), ["Order 57", "未审核"]);
     let expected =
         format!("{events}-home;+review;review:3;-review;remove-review;+review;review:3;");
     assert_eq!(compiled.get_events(), expected);
@@ -27140,8 +27185,8 @@ fn stack_guards_share_alias_callbacks_and_lifecycle_order() {
     );
     assert!(expected.navigate_stack("navigation", StackNavigation::Push("editor")));
     let editor = [2, 1, 0, 1];
-    assert!(actual.edit_at(&actual.render(), &editor, "未保存".into()));
-    assert!(expected.edit_at(&expected.render(), &editor, "未保存".into()));
+    assert!(actual.edit_at(&actual.render(), &editor, "Unsaved".into()));
+    assert!(expected.edit_at(&expected.render(), &editor, "Unsaved".into()));
     assert!(
         !actual
             .navigate_stack("navigation", StackNavigation::Pop)
@@ -27160,7 +27205,10 @@ fn stack_guards_share_alias_callbacks_and_lifecycle_order() {
     let cancel = ControlAction::Dialog(DialogRole::Reject);
     assert!(actual.control_at(&actual.render(), &dialog, cancel));
     assert!(expected.control_at(&expected.render(), &dialog, cancel));
-    assert_eq!(actual.get("draft").unwrap(), Value::String("未保存".into()));
+    assert_eq!(
+        actual.get("draft").unwrap(),
+        Value::String("Unsaved".into())
+    );
 
     assert!(
         actual
@@ -29555,7 +29603,7 @@ fn configurable_table_selection_publishes_active_drag_and_commit_state() {
         } else {
             ScrollGestureKind::Touch
         };
-        assert_eq!(text(ui), "尚未框选");
+        assert_eq!(text(ui), "No box selection");
         assert!(input.begin_scroll_gesture(&scene, &layout, start, now, kind));
         if gesture == SelectionGesture::PressAndHold {
             assert_eq!(input.table_touch_hold_deadline(), Some(at(360)));
@@ -29564,31 +29612,31 @@ fn configurable_table_selection_publishes_active_drag_and_commit_state() {
             assert!(tap.tap && tap.control.is_none());
             assert!(input.begin_scroll_gesture(&scene, &layout, start, now, kind));
             assert!(input.advance_table_touch_hold(&scene, &layout, at(360)));
-            assert_eq!(text(ui), "正在框选");
+            assert_eq!(text(ui), "Selecting");
         } else {
             assert!(input.table_touch_hold_deadline().is_none());
         }
         assert!(input.move_scroll_gesture(&scene, &layout, end, at(380)));
         assert!(input.scroll_table_drag_claimed());
-        assert_eq!(text(ui), "正在框选");
+        assert_eq!(text(ui), "Selecting");
 
         if gesture == SelectionGesture::Drag {
             assert!(input.cancel_scroll_table_drag());
-            assert_eq!(text(ui), "尚未框选");
+            assert_eq!(text(ui), "No box selection");
         } else {
             let finish = input.end_scroll_gesture(&scene, &layout, end, at(395));
             let action = finish.control.unwrap();
             assert!(!finish.tap);
-            assert_eq!(text(ui), "尚未框选");
+            assert_eq!(text(ui), "No box selection");
             assert!(ui.control_at(&scene, &action.path, action.action));
-            assert_eq!(text(ui), "选区已提交");
+            assert_eq!(text(ui), "Selection committed");
             let fresh = ui.render();
             assert!(ui.control_at(
                 &fresh,
                 &path,
                 ControlAction::TableSelection(TableSelectionAction::Clear)
             ));
-            assert_eq!(text(ui), "尚未框选");
+            assert_eq!(text(ui), "No box selection");
         }
     }
 
@@ -32791,7 +32839,7 @@ fn editing_finished_reports_a_live_draft_once_per_effective_edit_in_both_backend
         assert!(ui.dispatch_at(&ui.render_shared(), &code, "accepted"));
         assert_eq!(
             ui.render_shared().find("result").unwrap().text("text"),
-            Some("已保存 123-456")
+            Some("Saved 123-456")
         );
         focus(ui, &mut input, &mut observers, &button);
         assert!(
@@ -32800,7 +32848,7 @@ fn editing_finished_reports_a_live_draft_once_per_effective_edit_in_both_backend
                 .unwrap()
                 .text("text")
                 .unwrap()
-                .contains("结束编辑 1 次")
+                .contains("Finish editing 1 times")
         );
 
         focus(ui, &mut input, &mut observers, &code);
@@ -32809,13 +32857,13 @@ fn editing_finished_reports_a_live_draft_once_per_effective_edit_in_both_backend
         focus(ui, &mut input, &mut observers, &note);
         assert_eq!(
             ui.render_shared().find("result").unwrap().text("text"),
-            Some("待补全 12")
+            Some("Incomplete 12")
         );
         assert!(change(ui, &mut input, "a\nbc"));
         focus(ui, &mut input, &mut observers, &code);
         assert_eq!(
             ui.render_shared().find("result").unwrap().text("text"),
-            Some("已保存 a\nbc")
+            Some("Saved a\nbc")
         );
 
         assert!(change(ui, &mut input, "321"));
@@ -32828,7 +32876,7 @@ fn editing_finished_reports_a_live_draft_once_per_effective_edit_in_both_backend
                 .unwrap()
                 .text("text")
                 .unwrap()
-                .contains("结束编辑 3 次")
+                .contains("Finish editing 3 times")
         );
 
         focus(ui, &mut input, &mut observers, &code);
@@ -32928,7 +32976,7 @@ fn text_selection_bindings_follow_the_active_editor_in_both_backends() {
         select(ui);
         input.apply_focus_requests(&scene, &layout, queue.drain());
         observations.sync(&input, &scene, &layout, true);
-        assert_eq!(read(ui), (0, 0, 9, "任务：".into()));
+        assert_eq!(read(ui), (0, 0, 9, "Task log:".into()));
 
         assert!(!input.edit_text(
             ui,
@@ -33021,20 +33069,20 @@ fn row_counts_reuse_live_projections_and_distinguish_empty_models_in_both_backen
     assert_eq!(
         counts(&compiled),
         [
-            "列表 2 / 3",
-            "网格 2 / 3",
-            "标准列表 2 / 3",
-            "表格 2 / 3",
-            "搜索表格 3 / 3",
-            "目录 2 / 3",
+            "List 2 / 3",
+            "Grid 2 / 3",
+            "Standard list 2 / 3",
+            "Table 2 / 3",
+            "Search table 3 / 3",
+            "Folder 2 / 3",
         ]
     );
     assert_eq!(counts(&interpreter), counts(&compiled));
 
     for (command, empty) in [
         ("expand", ""),
-        ("hide", "没有符合条件的记录"),
-        ("clear", "暂无记录"),
+        ("hide", "No matching records"),
+        ("clear", "No records"),
         ("restore", ""),
     ] {
         for ui in [&mut interpreter as &mut dyn Component, &mut compiled] {
@@ -33049,7 +33097,7 @@ fn row_counts_reuse_live_projections_and_distinguish_empty_models_in_both_backen
         let values = counts(&compiled);
         assert_eq!(counts(&interpreter), values);
         match command {
-            "expand" => assert_eq!(values[5], "目录 3 / 3"),
+            "expand" => assert_eq!(values[5], "Folder 3 / 3"),
             "hide" => assert!(values.iter().all(|label| label.ends_with("0 / 1"))),
             "clear" => assert!(values.iter().all(|label| label.ends_with("0 / 0"))),
             "restore" => assert!(values.iter().all(|label| label.ends_with("/ 3"))),
@@ -34369,9 +34417,9 @@ fn menu_bar_and_cascades_follow_the_layout_direction_in_both_backends() {
         }
         driver.menu_key(back);
         assert_eq!(driver.menus().len(), 1);
-        driver.click_menu_row("导出为");
-        assert!(driver.click_menu_row("图像"));
-        assert_eq!(driver.node("status").text("text"), Some("已导出图像"));
+        driver.click_menu_row("Export as");
+        assert!(driver.click_menu_row("Image"));
+        assert_eq!(driver.node("status").text("text"), Some("Image exported"));
         assert!(driver.menus().is_empty());
 
         let (_, frame) = prepare_list(driver.component(), driver.input(), size);
@@ -34402,8 +34450,11 @@ fn menu_bar_and_cascades_follow_the_layout_direction_in_both_backends() {
             },
             point
         );
-        assert!(driver.click_menu_row("刷新"));
-        assert_eq!(driver.node("status").text("text"), Some("已刷新工作区"));
+        assert!(driver.click_menu_row("Refresh"));
+        assert_eq!(
+            driver.node("status").text("text"),
+            Some("Workspace refreshed")
+        );
     }
 
     for rtl in [false, true] {
@@ -34480,7 +34531,7 @@ fn rtl_calendars_share_geometry_and_date_actions_in_both_backends() {
             .unwrap();
         let dates = calendar(&scene, &frame, &grid);
         let first = dates.days().next().unwrap();
-        assert_eq!(name, "日");
+        assert_eq!(name, "Sun");
         assert_eq!(sunday.x, first.bounds.x);
         assert_eq!(
             first.bounds.x > grid_item.bounds.x + grid_item.bounds.width * 0.5,

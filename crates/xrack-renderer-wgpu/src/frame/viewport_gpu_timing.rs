@@ -39,6 +39,7 @@ struct FrameTrace {
 struct Feedback {
     tx: mpsc::SyncSender<Option<u64>>,
     single_view: bool,
+    include_ui: bool,
 }
 /// Span of actual viewport work. Raster and compute can overlap, and the
 /// last recorded pass need not be the last one to retire.
@@ -210,6 +211,7 @@ impl ViewportGpuTimer {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn measure_budget(&mut self, tx: mpsc::SyncSender<Option<u64>>) {
         self.feedback.get_or_insert(Feedback {
+            include_ui: false,
             tx,
             single_view: false,
         });
@@ -221,13 +223,16 @@ impl ViewportGpuTimer {
         self.frame_feedback = Some(tx);
     }
     fn include_ui(&self) -> bool {
-        self.capture.is_some() || self.frame_feedback.is_some()
+        self.capture.is_some()
+            || self.frame_feedback.is_some()
+            || self.feedback.as_ref().is_some_and(|f| f.include_ui)
     }
     pub(crate) fn measure_geometry(&mut self, tx: mpsc::SyncSender<Option<u64>>) {
         if self.feedback.is_none() {
             self.feedback = Some(Feedback {
                 tx,
                 single_view: true,
+                include_ui: false,
             });
         }
     }
@@ -235,6 +240,7 @@ impl ViewportGpuTimer {
     pub(crate) fn measure(&mut self, tx: mpsc::SyncSender<Option<u64>>) {
         self.feedback = Some(Feedback {
             tx,
+            include_ui: true,
             single_view: false,
         });
     }
@@ -487,11 +493,18 @@ impl ViewportGpuTimer {
                     } else {
                         gpu_span(&mapped, period)
                     };
-                    if let Some(Feedback { tx, single_view }) = pending.feedback {
+                    if let Some(Feedback {
+                        tx,
+                        single_view,
+                        include_ui,
+                    }) = pending.feedback
+                    {
                         let ns = if pending.passes.truncated
                             || single_view && pending.passes.viewports.len() != 1
                         {
                             None
+                        } else if include_ui {
+                            gpu_span(&mapped, period)
                         } else {
                             span
                         };

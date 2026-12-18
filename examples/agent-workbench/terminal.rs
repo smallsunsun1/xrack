@@ -258,10 +258,10 @@ fn output_excerpt(
     let range = if selection.is_empty() {
         0..screen.len()
     } else {
-        let start = usize::try_from(start).map_err(|_| "终端选区无效")?;
-        let end = usize::try_from(end).map_err(|_| "终端选区无效")?;
+        let start = usize::try_from(start).map_err(|_| "Invalid terminal selection")?;
+        let end = usize::try_from(end).map_err(|_| "Invalid terminal selection")?;
         if screen.get(start..end) != Some(selection) {
-            return Err("终端输出已更新，请重新选取");
+            return Err("Terminal output updated. Select again");
         }
         start..end
     };
@@ -275,7 +275,7 @@ fn output_excerpt(
     }
     let text = text.trim_matches('\n');
     if text.trim().is_empty() {
-        return Err("当前没有可引用的终端输出");
+        return Err("No terminal output to quote");
     }
     let truncated = text.len() > TEXT_FILE_LIMIT;
     let from = text.ceil_char_boundary(text.len().saturating_sub(TEXT_FILE_LIMIT));
@@ -472,7 +472,7 @@ pub(super) fn attach(ui: &mut AgentWorkbench, attachments: &Attachments) {
             return;
         }
         if text.len() > PASTE_LIMIT {
-            ui.set_terminal_status("单次终端粘贴最多 16 KiB".into());
+            ui.set_terminal_status("Terminal paste limit 16 KiB".into());
             return;
         }
         let paste = if frame.keyboard.bracketed_paste && text.chars().count() > 1 {
@@ -552,7 +552,10 @@ mod tests {
         ui.set_terminal_history(true);
         attach_output(&mut ui, &sessions, &attachments, 0, 19, "check failed 中文");
         assert_eq!(ui.model_attachment_rows().row(0).unwrap().name, "Shell 2");
-        assert_eq!(ui.model_attachment_rows().row(0).unwrap().kind, "终端选段");
+        assert_eq!(
+            ui.model_attachment_rows().row(0).unwrap().kind,
+            "Terminal selection"
+        );
         assert!(ui.model_attachment_rows().row(0).unwrap().has_preview);
         ui.set_terminal_screen(StyledText::from_plain_text("a new run"));
         ui.invoke_save_composer_draft();

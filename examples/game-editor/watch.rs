@@ -43,7 +43,7 @@ impl Editor {
         selected: impl Iterator<Item = &'a str>,
     ) -> io::Result<()> {
         if self.peer.is_some() || self.levels.directory.is_none() || self.pending_import.is_some() {
-            return Err(super::invalid("请在本地项目中完成其他导入"));
+            return Err(super::invalid("Finish other imports locally"));
         }
         let mut inputs = std::collections::BTreeSet::new();
         let mut selected_keys = std::collections::BTreeSet::new();
@@ -51,7 +51,7 @@ impl Editor {
             let s = self
                 .sources
                 .source(name)
-                .ok_or_else(|| super::invalid("找不到模型输入"))?;
+                .ok_or_else(|| super::invalid("Model input not found"))?;
             inputs.extend(s.inputs.iter().cloned());
             selected_keys.insert(name.to_owned());
         }
@@ -81,7 +81,7 @@ impl Editor {
         }
         let missing = seen.values().filter(|v| v.is_none()).count();
         let summary = format!(
-            "重导入影响    {} 个模型  ·  {} 个文件  ·  {} 个对象引用  ·  {} 个缺失\n{}",
+            "Reimport impact    {} models  ·  {} files  ·  {} object references  ·  {} missing\n{}",
             models.len(),
             seen.len(),
             actors,
@@ -226,16 +226,18 @@ impl Editor {
             self.forest = Default::default();
             self.surfaces = Default::default();
             if !map_changed {
-                return Ok(Some("模型与材质已更新"));
+                return Ok(Some("Models and materials updated"));
             }
         }
         if !map_changed {
             return Ok(None);
         }
         if self.doc.dirty() {
-            return Ok(Some("磁盘地图已变化，保留未保存的草稿。需要时可重新加载"));
+            return Ok(Some(
+                "Map changed on disk. Unsaved edits are kept in the draft. Reload if needed.",
+            ));
         }
         self.handle("load", [0.; 2], [0.; 2])?;
-        Ok(Some("已载入外部地图修改"))
+        Ok(Some("External map edits loaded"))
     }
 }

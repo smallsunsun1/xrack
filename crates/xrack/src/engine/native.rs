@@ -111,6 +111,9 @@ fn defaults() -> (Volume, VirtualTexture) {
 impl RenderAsset {
     /// Convert supported opaque or constant-opacity triangle meshes.
     pub fn mesh(mesh: Mesh3D) -> Result<Self, String> {
+        Self::convert(&mesh, false)
+    }
+    fn convert(mesh: &Mesh3D, split_textures: bool) -> Result<Self, String> {
         if mesh.model_blend().is_some()
             || mesh.morph_geometry().is_some()
             || mesh.influences().is_some()
@@ -143,7 +146,7 @@ impl RenderAsset {
                     MeshAlphaMode::Opaque | MeshAlphaMode::Default | MeshAlphaMode::Blend
                 )
                 || m.shader.is_some()
-                || m.base_texture.is_some()
+                || (!split_textures && m.base_texture.is_some())
                 || m.base_item.is_some()
                 || m.opacity_texture.is_some()
                 || m.vertex_colors

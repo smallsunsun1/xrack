@@ -447,7 +447,7 @@ impl<T: Clone + PartialEq> History<T> {
             saved: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
-            points: VecDeque::from([HistoryPoint::new("初始状态")]),
+            points: VecDeque::from([HistoryPoint::new("Initial state")]),
             saved_id: None,
             limit,
         }
@@ -469,7 +469,7 @@ impl<T: Clone + PartialEq> History<T> {
         !self.redo.is_empty()
     }
     pub fn edit<E>(&mut self, change: impl FnOnce(&mut T) -> Result<(), E>) -> Result<bool, E> {
-        self.transaction("编辑场景", change)
+        self.transaction("Edit scene", change)
     }
     /// Apply related mutations to one unpublished draft. Errors and no-ops
     /// leave both the document and the redo branch untouched.
@@ -582,7 +582,7 @@ impl History<WorldMap> {
         }
         self.record(
             Revision::Delta(Box::new(move |map| change.swap(map))),
-            "移动对象",
+            "Move object",
         );
         Ok(true)
     }
@@ -764,8 +764,61 @@ pub enum EditChoice {
     Remote,
 }
 
-/// Three-way merge for independently edited points and components on a
-/// shared layout. Structural changes must be reconciled by the author.
+pub(crate) fn reconcile<T: Clone + PartialEq + std::fmt::Debug>(
+    path: &str,
+    base: &T,
+    local: &T,
+    remote: &T,
+    choose: &mut impl FnMut(EditConflict) -> io::Result<EditChoice>,
+) -> io::Result<T> {
+    if base == local {
+        return Ok(remote.clone());
+    }
+    if base == remote || local == remote {
+        return Ok(local.clone());
+    }
+    let text = |v: &T| format!("{v:?}").chars().take(512).collect();
+    let conflict = EditConflict {
+        actor: 0,
+        path: path.to_owned(),
+        base: text(base),
+        local: text(local),
+        remote: text(remote),
+    };
+    Ok(match choose(conflict)? {
+        EditChoice::Remote => remote,
+        EditChoice::Local => local,
+    }
+    .clone())
+}
+
+fn reconcile_map<K: Ord + Clone + std::fmt::Display, V: Clone + PartialEq + std::fmt::Debug>(
+    label: &str,
+    [base, local, remote]: [BTreeMap<K, V>; 3],
+    choose: &mut impl FnMut(EditConflict) -> io::Result<EditChoice>,
+) -> io::Result<BTreeMap<K, V>> {
+    let mut result = BTreeMap::new();
+    let keys = base
+        .keys()
+        .chain(local.keys())
+        .chain(remote.keys())
+        .collect::<BTreeSet<_>>();
+    for k in keys {
+        if let Some(value) = reconcile(
+            &format!("{label} · {k}"),
+            &base.get(k),
+            &local.get(k),
+            &remote.get(k),
+            choose,
+        )? {
+            result.insert(k.clone(), value.clone());
+        }
+    }
+    Ok(result)
+}
+
+/// Three-way merge keyed by persistent object IDs. Replacement of a shared
+/// ID never renumbers incoming references or silently drops a local edit.
 impl WorldMap {
     pub fn merge_edits(
         &self,
@@ -781,7 +834,7 @@ impl WorldMap {
         })
     }
     /// The baseline and both inputs remain untouched, even if a choice
-    /// produces an invalid reference. Topology changes are never guessed.
+    /// produces an invalid reference, parent cycle or broken prefab.
     pub fn merge_resolving(
         &self,
         local: &Self,
@@ -789,26 +842,197 @@ impl WorldMap {
         registry: &xrack_ecs::Registry,
         mut choose: impl FnMut(EditConflict) -> io::Result<EditChoice>,
     ) -> io::Result<Self> {
-        fn layout(map: &WorldMap) -> io::Result<WorldMap> {
+        for map in [self, local, other] {
             map.validate()?;
-            let mut stripped = map.clone();
-            stripped.labels.clear();
-            for (i, obj) in map.objects.iter().enumerate() {
-                stripped.objects[i].at = [0; 2];
-                stripped.set_components(obj.id, Default::default())?;
+            if map.tiles != self.tiles || map.tile_size != self.tile_size {
+                return Err(invalid(
+                    "changed map dimensions require manual reconciliation",
+                ));
             }
-            Ok(stripped)
         }
-        let baseline = layout(self)?;
-        if layout(local)? != baseline || layout(other)? != baseline {
+        let [mut base_meta, mut local_meta, mut remote_meta] =
+            [self, local, other].map(|m| m.scene.without_actors());
+        // Extract independently authored settings before testing the remaining
+        // prefab, cinematic and world metadata for incompatible changes.
+        macro_rules! take {
+            ($field:ident) => {
+                [
+                    std::mem::take(&mut base_meta.$field),
+                    std::mem::take(&mut local_meta.$field),
+                    std::mem::take(&mut remote_meta.$field),
+                ]
+            };
+        }
+        let gpu_models = reconcile_map("Geometry budget", take!(gpu_models), &mut choose)?;
+        let layers = reconcile_map("Data layer", take!(layers), &mut choose)?;
+        let material_calls = reconcile_map("Material call", take!(material_calls), &mut choose)?;
+        let [a, b, c] = take!(indirect_light);
+        let light = reconcile("Indirect light", &a, &b, &c, &mut choose)?;
+        let [a, b, c] = take!(detail_budget);
+        let budget = reconcile("Detail budget", &a, &b, &c, &mut choose)?;
+        let [a, b, c] = take!(stream_quality);
+        let quality = reconcile("Streaming quality", &a, &b, &c, &mut choose)?;
+        let [a, b, c] = take!(terrain);
+        let terrain = if b == a {
+            c
+        } else if c == a || b == c {
+            b
+        } else if let (Some(a), Some(b), Some(c)) = (a, b, c) {
+            Some(a.reconcile(b, c, &mut choose)?)
+        } else {
             return Err(invalid(
-                "changed scene layout or topology needs manual reconciliation",
+                "Conflicting terrain addition or deletion, reconcile the terrain versions first",
             ));
-        }
-        let mut merged = local.clone();
+        };
+        let mut scene = if local_meta == base_meta {
+            remote_meta
+        } else if remote_meta == base_meta || remote_meta == local_meta {
+            local_meta
+        } else {
+            return Err(invalid(
+                "both editors changed scene-wide data, reconcile those changes first",
+            ));
+        };
+        scene.gpu_models = gpu_models;
+        scene.layers = layers;
+        scene.material_calls = material_calls;
+        scene.indirect_light = light;
+        scene.detail_budget = budget;
+        scene.stream_quality = quality;
+        scene.terrain = terrain;
+        let mut merged = WorldMap {
+            tiles: self.tiles,
+            tile_size: self.tile_size,
+            objects: vec![],
+            scene,
+            labels: Default::default(),
+            next_id: local.next_id.max(other.next_id).max(self.next_id),
+        };
         let empty = BTreeMap::new();
-        for (i, obj) in self.objects.iter().enumerate() {
-            let id = obj.id;
+        fn rows(map: &WorldMap) -> BTreeMap<u32, &Placement> {
+            map.objects.iter().map(|p| (p.id, p)).collect()
+        }
+        let base = rows(self);
+        let left = rows(local);
+        let right = rows(other);
+        let mut visited = BTreeSet::new();
+        for id in self
+            .objects
+            .iter()
+            .chain(&local.objects)
+            .chain(&other.objects)
+            .map(|o| o.id)
+        {
+            if !visited.insert(id) {
+                continue;
+            }
+            let row = |m: &WorldMap, obj: Option<&&Placement>| -> String {
+                let Some(obj) = obj else {
+                    return "—".into();
+                };
+                let mut text = format!(
+                    "{}  {:?}\n{}  ·  parent {:?}\n",
+                    obj.kind,
+                    obj.at,
+                    m.label(id).unwrap_or(""),
+                    m.scene.parent_id(id)
+                );
+                for (name, fields) in m.scene.components(id).into_iter().flatten() {
+                    for (key, value) in fields {
+                        if text.len() > 16384 {
+                            text.push('…');
+                            return text;
+                        }
+                        text.push_str(&format!("{name}.{key} = {value}\n"));
+                    }
+                }
+                text
+            };
+            let (Some(&obj), Some(&ours), Some(&theirs)) =
+                (base.get(&id), left.get(&id), right.get(&id))
+            else {
+                let same =
+                    |a: &WorldMap, x: Option<&&Placement>, b: &WorldMap, y: Option<&&Placement>| {
+                        x == y
+                            && a.label(id) == b.label(id)
+                            && a.scene.parent_id(id) == b.scene.parent_id(id)
+                            && a.scene.components(id) == b.scene.components(id)
+                    };
+                let prefer_remote = if same(local, left.get(&id), other, right.get(&id)) {
+                    false
+                } else if same(self, base.get(&id), local, left.get(&id)) {
+                    true
+                } else if same(self, base.get(&id), other, right.get(&id)) {
+                    false
+                } else {
+                    choose(EditConflict {
+                        actor: id,
+                        path: if base.contains_key(&id) {
+                            "Delete vs edit".into()
+                        } else {
+                            "New object ID conflict".into()
+                        },
+                        base: row(self, base.get(&id)),
+                        local: row(local, left.get(&id)),
+                        remote: row(other, right.get(&id)),
+                    })? == EditChoice::Remote
+                };
+                let (source, object) = if prefer_remote {
+                    (other, right.get(&id))
+                } else {
+                    (local, left.get(&id))
+                };
+                if let Some(&point) = object {
+                    merged.objects.push(point.clone());
+                    if let Some(name) = source.label(id) {
+                        merged.labels.insert(id, name.to_owned());
+                    }
+                    merged.scene.stage_parent(id, source.scene.parent_id(id));
+                    merged
+                        .scene
+                        .assign(id, source.scene.components(id).cloned().unwrap_or_default());
+                }
+                continue;
+            };
+            let i = merged.objects.len();
+            merged.objects.push(ours.clone());
+            if let Some(label) = local.label(id) {
+                merged.labels.insert(id, label.to_owned());
+            }
+            if theirs.kind != obj.kind
+                && ours.kind != theirs.kind
+                && (ours.kind == obj.kind
+                    || choose(EditConflict {
+                        actor: id,
+                        path: "class".into(),
+                        base: obj.kind.clone(),
+                        local: ours.kind.clone(),
+                        remote: theirs.kind.clone(),
+                    })? == EditChoice::Remote)
+            {
+                merged.objects[i].kind.clone_from(&theirs.kind);
+            }
+            let [original_parent, local_parent, remote_parent] =
+                [self, local, other].map(|m| m.scene.parent_id(id));
+            let describe =
+                |parent: Option<u32>| parent.map_or_else(|| "Root".into(), |k| format!("#{k}"));
+            let parent = if original_parent == local_parent {
+                remote_parent
+            } else if original_parent == remote_parent || local_parent == remote_parent {
+                local_parent
+            } else if choose(EditConflict {
+                actor: id,
+                path: "parent".into(),
+                base: describe(original_parent),
+                local: describe(local_parent),
+                remote: describe(remote_parent),
+            })? == EditChoice::Remote
+            {
+                remote_parent
+            } else {
+                local_parent
+            };
+            merged.scene.stage_parent(id, parent);
             if other.label(id) != self.label(id) && local.label(id) != other.label(id) {
                 let label = |m: &Self| m.label(id).unwrap_or("—").to_owned();
                 if local.label(id) == self.label(id)
@@ -827,8 +1051,8 @@ impl WorldMap {
                     }
                 }
             }
-            let incoming = other.objects[i].at;
-            let current = local.objects[i].at;
+            let incoming = theirs.at;
+            let current = ours.at;
             if incoming != obj.at
                 && current != incoming
                 && (current == obj.at
@@ -884,7 +1108,7 @@ impl WorldMap {
                     }
                     let view = |value: Option<&xrack_ecs::Fields>| {
                         value.map_or_else(
-                            || "已移除".to_owned(),
+                            || "Removed".to_owned(),
                             |fields| {
                                 fields
                                     .iter()
@@ -896,7 +1120,7 @@ impl WorldMap {
                     };
                     if choose(EditConflict {
                         actor: id,
-                        path: format!("{k} (整个组件)"),
+                        path: format!("{k} (whole component)"),
                         base: view(original.get(k)),
                         local: view(data.get(k)),
                         remote: view(incoming.get(k)),
@@ -911,7 +1135,7 @@ impl WorldMap {
                     data.remove(k);
                 }
             }
-            merged.set_components(id, data)?;
+            merged.scene.assign(id, data);
         }
         merged.validate()?;
         merged.instantiate_world(registry)?;
@@ -967,5 +1191,45 @@ fn independent_edits_merge_and_conflicts_keep_inputs() -> io::Result<()> {
     theirs.get_mut(a).unwrap().at = [9, 6];
     assert!(base.merge_edits(&ours, &theirs, &reg).is_err());
     assert_eq!(ours.objects[0].at, [7, 5]);
+    Ok(())
+}
+
+#[test]
+fn topology_merges_by_identity_and_rejects_cycles() -> io::Result<()> {
+    let mut base = WorldMap::new([8, 8], [16; 2])?;
+    let x = base.place("tree", [8, 8])?;
+    let y = base.place("rock", [30, 15])?;
+    let z = base.place("arch", [18, 41])?;
+    let reg = xrack_ecs::Registry::default();
+    let mut left = base.clone();
+    let mut right = base.clone();
+    left.reparent(y, Some(x))?;
+    right.remove(z);
+    let id = right.place("gate", [80, 80])?;
+    right.set_label(x, "grove")?;
+    let next = base.merge_edits(&left, &right, &reg)?;
+    assert_eq!(next.scene.parent_id(y), Some(x));
+    assert_eq!(next.label(x), Some("grove"));
+    assert!(next.objects.iter().any(|p| p.id == id));
+    assert!(!next.objects.iter().any(|p| p.id == z));
+    left.set_label(z, "local")?;
+    assert!(base.merge_edits(&left, &right, &reg).is_err());
+    let result = base.merge_resolving(&left, &right, &reg, |row| {
+        assert_eq!(row.actor, z);
+        Ok(EditChoice::Local)
+    })?;
+    assert_eq!(result.label(z), Some("local"));
+    let mut a = base.clone();
+    let mut b = base.clone();
+    a.reparent(x, Some(y))?;
+    b.reparent(y, Some(x))?;
+    assert!(base.merge_edits(&a, &b, &reg).is_err());
+    let mut a = base.clone();
+    let mut b = base.clone();
+    a.place("torch", [1, 1])?;
+    b.place("gate", [4, 5])?;
+    assert!(base.merge_edits(&a, &b, &reg).is_err());
+    let next = base.merge_resolving(&a, &b, &reg, |_| Ok(EditChoice::Remote))?;
+    assert_eq!(next.objects.last().unwrap().kind, "gate");
     Ok(())
 }

@@ -49,7 +49,7 @@ impl Editor {
             ui.set_axes_input(Vec::new());
             ui.set_attached_items(Vec::new());
             ui.set_actor_label(String::new());
-            ui.set_object_title("未选择对象".into());
+            ui.set_object_title("No object selected".into());
             return;
         };
         let list = self.inspector.attached(map, p.id);
@@ -79,7 +79,7 @@ impl Editor {
             mixed[6] |= pose.scale != other.scale;
         }
         ui.set_object_title(if targets.len() > 1 {
-            format!("{} 个对象  ·  主对象 #{}", targets.len(), p.id)
+            format!("{} objects  ·  Primary object #{}", targets.len(), p.id)
         } else {
             format!("{}   #{}", p.kind, p.id)
         });
@@ -111,9 +111,9 @@ impl Editor {
         let id = self
             .selected
             .filter(|key| i64::from(*key) == object)
-            .ok_or_else(|| invalid("选择已改变，请重新输入"))?;
+            .ok_or_else(|| invalid("Selection changed. Enter again"))?;
         if self.session.is_some() {
-            return Err(invalid("请先停止试玩"));
+            return Err(invalid("Stop play first"));
         }
         if field == "label" {
             self.doc.edit(|map| map.set_label(id, input))?;
@@ -122,29 +122,29 @@ impl Editor {
         let axis = Axis::ALL
             .into_iter()
             .find(|v| v.field() == field)
-            .ok_or_else(|| invalid("未知变换字段"))?;
+            .ok_or_else(|| invalid("Unknown transform field"))?;
         let value = input
             .trim()
             .parse::<i64>()
-            .map_err(|_| invalid("请输入整数"))?;
+            .map_err(|_| invalid("Enter an integer"))?;
         let roots = self.targets(id);
         let map = self.doc.current();
         let point = map
             .objects
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| invalid("对象已移除"))?;
+            .ok_or_else(|| invalid("Object removed"))?;
         match axis {
             Axis::X | Axis::Z => {
                 let i = usize::from(matches!(axis, Axis::Z));
                 let mut delta = [0; 2];
-                let pos = u32::try_from(value).map_err(|_| invalid("位置超出地图"))?;
+                let pos = u32::try_from(value).map_err(|_| invalid("Outside map"))?;
                 delta[i] = i64::from(pos) - i64::from(point.at[i]);
                 self.doc.translate(&roots, delta)?;
             }
             Axis::Y => {
                 if !(0..=10).contains(&value) {
-                    return Err(invalid("高度范围为 0 至 10"));
+                    return Err(invalid("Height range 0 to 10"));
                 }
                 let shift = value as i32 - play::height(map, id);
                 if shift == 0 {

@@ -80,14 +80,14 @@ component VisibilityTile inherits Button {
 }
 
 export component ListVisibilityDemo inherits Window {
-    title <- "XRack · 列表与网格的记录可见性";
+    title <- "XRack · List and grid visibility";
     width <- 660px; height <- 320px;
     background <- #182331;
     in-out property <[ListVisibilityRecord]> records: [
-        ListVisibilityRecord { label: "文档", height: 30px, flags: ListVisibilityFlags { shown: true } },
-        ListVisibilityRecord { label: "临时项", height: 30px, flags: ListVisibilityFlags { shown: false } },
-        ListVisibilityRecord { label: "图片", height: 52px, flags: ListVisibilityFlags { shown: true } },
-        ListVisibilityRecord { label: "音频", height: 30px, flags: ListVisibilityFlags { shown: true } },
+        ListVisibilityRecord { label: "Documents", height: 30px, flags: ListVisibilityFlags { shown: true } },
+        ListVisibilityRecord { label: "Temporary item", height: 30px, flags: ListVisibilityFlags { shown: false } },
+        ListVisibilityRecord { label: "Image", height: 52px, flags: ListVisibilityFlags { shown: true } },
+        ListVisibilityRecord { label: "Audio", height: 30px, flags: ListVisibilityFlags { shown: true } },
     ];
     in-out property <int> standard-index: 0;
     in property <int> inspected-source: 2;
@@ -111,8 +111,8 @@ export component ListVisibilityDemo inherits Window {
     HorizontalLayout {
         x <- 12px; y <- 8px; width <- 636px; height <- 32px;
         spacing <- 8px;
-        reveal := Button { text <- "显示全部记录"; clicked => { root.reveal-all(); } }
-        Text { text <- "取消左侧勾选会隐藏记录 · 网格点击次数随记录保留"; }
+        reveal := Button { text <- "Show all"; clicked => { root.reveal-all(); } }
+        Text { text <- "Uncheck on left to hide · Clicks follow grid records"; }
     }
     entries := ListView {
         x <- 12px; y <- 48px; width <- 200px; height <- 254px;
@@ -173,12 +173,12 @@ component NestedAlbum inherits Rectangle {
 }
 
 export component NestedListsDemo inherits Window {
-    title <- "XRack · 嵌套虚拟列表";
+    title <- "XRack · Nested virtual lists";
     width <- 580px; height <- 330px;
     background <- #182331;
-    in property <[string]> albums: ["文档", "图片", "音频", "视频"];
-    in property <[string]> tracks: ["条目 0", "条目 1", "条目 2", "条目 3", "条目 4", "条目 5"];
-    out property <string> last-played: "请选择一项";
+    in property <[string]> albums: ["Documents", "Image", "Audio", "Video"];
+    in property <[string]> tracks: ["Entry 0", "Entry 1", "Entry 2", "Entry 3", "Entry 4", "Entry 5"];
+    out property <string> last-played: "Select one";
     Text { x <- 14px; y <- 9px; text <- root.last-played; }
     albums-view := ListView {
         x <- 10px; y <- 38px;
@@ -208,7 +208,7 @@ component WorkspaceRow inherits Rectangle {
     Text { x <- 10px; y <- 5px; text <- root.label; }
     entries := StandardTableView {
         x <- 10px; y <- 30px; width <- 52%; height <- 120px;
-        accessible-name <- "工作表";
+        accessible-name <- "Worksheet";
         row-height <- 24px; header-height <- 24px;
         row-header-width <- 30px;
         current-row <- 0;
@@ -220,13 +220,13 @@ component WorkspaceRow inherits Rectangle {
         movable-rows <- true;
         frozen-columns <- 1;
         model <- root.records;
-        TableColumn { title <- "名称"; field <- "title"; width <- 150px; editable <- true; }
-        TableColumn { title <- "数量"; field <- "quantity"; width <- 110px; editable <- true; }
-        TableColumn { title <- "备注"; field <- "note"; width <- 230px; editable <- true; }
+        TableColumn { title <- "Name"; field <- "title"; width <- 150px; editable <- true; }
+        TableColumn { title <- "Quantity"; field <- "quantity"; width <- 110px; editable <- true; }
+        TableColumn { title <- "Note"; field <- "note"; width <- 230px; editable <- true; }
     }
     folders := TreeView {
         x <- 390px; y <- 30px; width <- 41%; height <- 120px;
-        accessible-name <- "目录";
+        accessible-name <- "Folder";
         row-height <- 24px;
         root-key <- root.branch;
         for record in root.records : TreeRow {
@@ -238,20 +238,20 @@ component WorkspaceRow inherits Rectangle {
 }
 
 export component NestedDataDemo inherits Window {
-    title <- "XRack · 嵌套表格和树";
+    title <- "XRack · Nested tables and trees";
     width <- 720px; height <- 364px;
     background <- #182331;
-    in property <[string]> groups: ["项目 A", "项目 B", "项目 C"];
+    in property <[string]> groups: ["Project A", "Project B", "Project C"];
     in-out property <[WorkspaceRecord]> records: [
-        WorkspaceRecord { key: 1, parent: -1, title: "资料", quantity: 1, note: "目录" },
-        WorkspaceRecord { key: 2, parent: 1, title: "需求", quantity: 2, note: "文档" },
-        WorkspaceRecord { key: 3, parent: 1, title: "设计", quantity: 3, note: "文档" },
-        WorkspaceRecord { key: 4, parent: -1, title: "测试", quantity: 4, note: "目录" },
-        WorkspaceRecord { key: 5, parent: 4, title: "报告", quantity: 5, note: "文档" },
-        WorkspaceRecord { key: 6, parent: -1, title: "归档", quantity: 6, note: "目录" },
+        WorkspaceRecord { key: 1, parent: -1, title: "Resources", quantity: 1, note: "Folder" },
+        WorkspaceRecord { key: 2, parent: 1, title: "Requirements", quantity: 2, note: "Documents" },
+        WorkspaceRecord { key: 3, parent: 1, title: "Design", quantity: 3, note: "Documents" },
+        WorkspaceRecord { key: 4, parent: -1, title: "Test", quantity: 4, note: "Folder" },
+        WorkspaceRecord { key: 5, parent: 4, title: "Report", quantity: 5, note: "Documents" },
+        WorkspaceRecord { key: 6, parent: -1, title: "Archive", quantity: 6, note: "Folder" },
     ];
     in property <int> branch: -1;
-    Text { x <- 14px; y <- 8px; text <- "工作表和目录共用记录 · 双击名称编辑"; }
+    Text { x <- 14px; y <- 8px; text <- "Sheet and tree share records · Double-click to rename"; }
     projects := ListView {
         x <- 10px; y <- 34px; width <- 97%; height <- 320px;
         row-height <- 160px;
@@ -270,7 +270,7 @@ struct DelegateMode {
 }
 
 export component ItemDelegatesDemo inherits Window {
-    title <- "XRack · 列表委托";
+    title <- "XRack · List delegates";
     width <- 644px;
     height <- 398px;
     background <- #182331;
@@ -279,11 +279,11 @@ export component ItemDelegatesDemo inherits Window {
     in-out property <int> current-mode: 0;
     in property <bool> show-compact-mode: true;
     in-out property <[DelegateSetting]> settings: [
-        DelegateSetting { label: "文档", selected: CheckState.unchecked, enabled: true },
-        DelegateSetting { label: "图片", selected: CheckState.partially-checked, enabled: false },
-        DelegateSetting { label: "音频", selected: CheckState.checked, enabled: true },
+        DelegateSetting { label: "Documents", selected: CheckState.unchecked, enabled: true },
+        DelegateSetting { label: "Image", selected: CheckState.partially-checked, enabled: false },
+        DelegateSetting { label: "Audio", selected: CheckState.checked, enabled: true },
     ];
-    out property <string> last-action: "打开工作区";
+    out property <string> last-action: "Open workspace";
     out property <int> edits: 0;
 
     VerticalLayout {
@@ -293,11 +293,11 @@ export component ItemDelegatesDemo inherits Window {
             spacing <- 12px;
             VerticalLayout {
                 spacing <- 6px;
-                Text { text <- "常用操作"; }
+                Text { text <- "Quick actions"; }
                 actions := ListView {
                     row-height <- 36px;
                     current-index <-> root.current-action;
-                    for label[index] in ["打开工作区", "显示最近文件", "查看归档"] : ItemDelegate {
+                    for label[index] in ["Open workspace", "Recent files", "View archive"] : ItemDelegate {
                         text <- label;
                         clicked => { root.last-action = label + " · " + (index + 1); }
                     }
@@ -305,17 +305,17 @@ export component ItemDelegatesDemo inherits Window {
             }
             VerticalLayout {
                 spacing <- 6px;
-                Text { text <- "显示模式"; }
+                Text { text <- "Display mode"; }
                 modes := ListView {
                     row-height <- 36px;
                     row-visible-field <- "shown";
                     row-key-field <- "key";
                     current-key <-> root.current-mode;
                     for mode in [
-                        DelegateMode { key: 99, label: "旧模式", shown: false },
-                        DelegateMode { key: 0, label: "详细", shown: true },
-                        DelegateMode { key: 1, label: "紧凑", shown: root.show-compact-mode },
-                        DelegateMode { key: 2, label: "仅文件名", shown: true },
+                        DelegateMode { key: 99, label: "Legacy", shown: false },
+                        DelegateMode { key: 0, label: "Detailed", shown: true },
+                        DelegateMode { key: 1, label: "Compact", shown: root.show-compact-mode },
+                        DelegateMode { key: 2, label: "Filename only", shown: true },
                     ] : RadioDelegate {
                         text <- self.checked ? mode.label + " ✓" : mode.label;
                         accessible-name <- mode.label;
@@ -327,7 +327,7 @@ export component ItemDelegatesDemo inherits Window {
             spacing <- 12px;
             VerticalLayout {
                 spacing <- 6px;
-                Text { text <- "同步范围"; }
+                Text { text <- "Sync range"; }
                 checks := ListView {
                     row-height <- 36px;
                     for setting in root.settings : CheckDelegate {
@@ -340,7 +340,7 @@ export component ItemDelegatesDemo inherits Window {
             }
             VerticalLayout {
                 spacing <- 6px;
-                Text { text <- "离线可用"; }
+                Text { text <- "Offline ready"; }
                 switches := ListView {
                     row-height <- 36px;
                     for setting in root.settings : SwitchDelegate {
@@ -370,13 +370,13 @@ export component ListDemo inherits Window {
     in-out property <int> current: -1;
     out property <int> selections: 0;
     pure callback row-caption(int) -> string;
-    row-caption(row) => { "记录 " + (row + 1) }
+    row-caption(row) => { "History " + (row + 1) }
 
     VerticalLayout {
         padding <- 16px;
         spacing <- 8px;
-        Text { text <- "虚拟列表 · " + root.count + " 条记录"; font-size <- 20px; }
-        Text { text <- "滚轮浏览，点击选择，Home / End 跳到首尾"; color <- #acc0db; }
+        Text { text <- "Virtual list · " + root.count + " records"; font-size <- 20px; }
+        Text { text <- "Scroll to browse, click to select, Home / End to jump"; color <- #acc0db; }
         records := ListView {
             row-height <- 32px;
             background <- #223249;
@@ -388,12 +388,12 @@ export component ListDemo inherits Window {
                 Text { x <- 12px; y <- 6px; text <- root.row-caption(item); }
             }
         }
-        Text { text <- root.current < 0 ? "尚未选择" : "已选择第 " + (root.current + 1) + " 条记录"; color <- #b8caff; }
+        Text { text <- root.current < 0 ? "No selection" : "Selected " + (root.current + 1) + " records"; color <- #b8caff; }
     }
 }
 
 export component DirectionalScrollDemo inherits Window {
-    title <- "XRack · 双向滚动画布和网格";
+    title <- "XRack · Scroll both ways";
     width <- 510px; height <- 238px;
     background <- #182331;
     in-out property <bool> rtl: true;
@@ -408,7 +408,7 @@ export component DirectionalScrollDemo inherits Window {
     }
     jump := Button {
         x <- 158px; y <- 12px; width <- 134px; height <- 32px;
-        text <- "定位到阅读末端";
+        text <- "Go to end";
         clicked => { canvas.scroll-to(280px, 0px); }
     }
     canvas := ScrollView {
@@ -420,11 +420,11 @@ export component DirectionalScrollDemo inherits Window {
         }
         left-edge := Rectangle {
             width <- 140px; height <- 94px; background <- #386697;
-            Text { x <- 16px; y <- 20px; text <- "画布左端"; color <- #f0f3fa; }
+            Text { x <- 16px; y <- 20px; text <- "Canvas left"; color <- #f0f3fa; }
         }
         right-edge := Rectangle {
             x <- 420px; width <- 140px; height <- 94px; background <- #815329;
-            Text { x <- 16px; y <- 20px; text <- "画布右端"; color <- #f0f3fa; }
+            Text { x <- 16px; y <- 20px; text <- "Canvas right"; color <- #f0f3fa; }
         }
     }
     band := ScrollBar {
@@ -432,21 +432,21 @@ export component DirectionalScrollDemo inherits Window {
         target <- canvas;
         orientation <- Orientation.horizontal;
         step-size <- 0.125;
-        accessible-name <- "画布横向滚动";
+        accessible-name <- "Horizontal scroll";
     }
     tiles := GridView {
         x <- 308px; y <- 58px; width <- 190px; height <- 116px;
         cell-width <- 78px; cell-height <- 42px; spacing <- 8px;
         current-index <-> root.current;
-        accessible-name <- "示例网格";
+        accessible-name <- "Grid demo";
         for index in 24 : Rectangle {
             width <- 100%; height <- 100%;
-            Text { x <- 12px; y <- 9px; text <- "卡片 " + index; }
+            Text { x <- 12px; y <- 9px; text <- "Card " + index; }
         }
     }
     status := Text {
         x <- 12px; y <- 207px;
-        text <- "横向偏移 " + (canvas.content-x / 1px) + " · 网格 " + root.current;
+        text <- "X offset " + (canvas.content-x / 1px) + " · Grid " + root.current;
         color <- #b8caff;
     }
 }
@@ -458,31 +458,31 @@ export struct SectionRecord {
 }
 
 export component SectionedListDemo inherits Window {
-    title <- "XRack · 分段列表";
+    title <- "XRack · Sections";
     width <- 530px; height <- 246px;
     background <- #182331;
     in-out property <bool> sticky: true;
     in property <color> section-accent: #815329;
     in-out property <[SectionRecord]> records: [
-        SectionRecord { title: "准备交接", group: "待办", shown: true },
-        SectionRecord { title: "草拟公告", group: "待办", shown: true },
-        SectionRecord { title: "核对清单", group: "待办", shown: true },
-        SectionRecord { title: "发布预览", group: "进行中", shown: true },
-        SectionRecord { title: "审查反馈", group: "进行中", shown: true },
-        SectionRecord { title: "验证安装", group: "进行中", shown: true },
-        SectionRecord { title: "存档", group: "已完成", shown: true },
-        SectionRecord { title: "附注", group: "", shown: true },
+        SectionRecord { title: "Ready for handoff", group: "To do", shown: true },
+        SectionRecord { title: "Draft notice", group: "To do", shown: true },
+        SectionRecord { title: "Checklist", group: "To do", shown: true },
+        SectionRecord { title: "Publish preview", group: "In progress", shown: true },
+        SectionRecord { title: "Review feedback", group: "In progress", shown: true },
+        SectionRecord { title: "Check setup", group: "In progress", shown: true },
+        SectionRecord { title: "Save", group: "Completed", shown: true },
+        SectionRecord { title: "Notes", group: "", shown: true },
     ];
     out property <int> visible-rows <- agenda.row-count;
 
     pin := Button {
         x <- 12px; y <- 10px; width <- 156px; height <- 30px;
-        text <- root.sticky ? "关闭标题固定" : "固定当前段标题";
+        text <- root.sticky ? "Unpin header" : "Pin section header";
         clicked => { root.sticky = !root.sticky; }
     }
     jump := Button {
         x <- 188px; y <- 10px; width <- 156px; height <- 30px;
-        text <- "定位到进行中";
+        text <- "Go to active";
         clicked => {
             agenda.position-view-at-index(3, beginning);
             custom.position-view-at-index(3, beginning);
@@ -490,7 +490,7 @@ export component SectionedListDemo inherits Window {
     }
     agenda := StandardListView {
         x <- 12px; y <- 62px; width <- 244px; height <- 110px;
-        accessible-name <- "标准分段列表";
+        accessible-name <- "Section list";
         model <- root.records;
         text-role <- "title";
         row-visible-field <- "shown";
@@ -501,18 +501,18 @@ export component SectionedListDemo inherits Window {
     }
     custom := ListView {
         x <- 274px; y <- 62px; width <- 244px; height <- 110px;
-        accessible-name <- "自定义分段列表";
+        accessible-name <- "Custom sections";
         row-visible-field <- "shown";
         row-height <- 30px;
         section-field <- "group";
         section-height <- 26px;
         sticky-section-headers <- root.sticky;
         SectionHeader {
-            accessible-name <- section-label + "，" + section-count + " 项";
+            accessible-name <- section-label + ", " + section-count + " items";
             background <- section-pinned ? root.section-accent : #304565;
             Text {
                 x <- 10px; y <- 3px;
-                text <- section-label + " · " + section-count + " 项";
+                text <- section-label + " · " + section-count + " items";
                 color <- #f0f3fa;
             }
         }
@@ -522,8 +522,8 @@ export component SectionedListDemo inherits Window {
             Text { x <- 10px; y <- 5px; text <- entry.title; }
         }
     }
-    Text { x <- 12px; y <- 188px; text <- "标准列表"; }
-    Text { x <- 274px; y <- 188px; text <- "自定义行"; }
+    Text { x <- 12px; y <- 188px; text <- "Standard list"; }
+    Text { x <- 274px; y <- 188px; text <- "Custom row"; }
 }
 
 export struct LookupRecord {
@@ -534,7 +534,7 @@ export struct LookupRecord {
 }
 
 export component TypeaheadDemo inherits Window {
-    title <- "XRack · 列表键入定位";
+    title <- "XRack · Type to find";
     width <- 660px; height <- 252px;
     background <- #182331;
     in-out property <bool> search-enabled: true;
@@ -549,21 +549,21 @@ export component TypeaheadDemo inherits Window {
         LookupRecord { id: 20, label: "Aardvark", alias: "archive hidden", shown: false },
         LookupRecord { id: 30, label: "Atom", alias: "audio", shown: true },
         LookupRecord { id: 40, label: "Beacon", alias: "build", shown: true },
-        LookupRecord { id: 50, label: "文档", alias: "手册", shown: true },
-        LookupRecord { id: 60, label: "部署", alias: "发布日志", shown: true },
+        LookupRecord { id: 50, label: "Documents", alias: "Manual", shown: true },
+        LookupRecord { id: 60, label: "Deploy", alias: "Publish log", shown: true },
         LookupRecord { id: 70, label: "Äther", alias: "network", shown: true },
         LookupRecord { id: 80, label: "Archive", alias: "archive mirror", shown: true },
     ];
 
-    Text { x <- 12px; y <- 10px; text <- "聚焦视图后键入 Atlas、build 或「文档」"; }
+    Text { x <- 12px; y <- 10px; text <- "Focus and type Atlas, build or Documents"; }
     CheckBox {
         x <- 12px; y <- 41px; width <- 156px; height <- 28px;
-        text <- "标准列表启用查找";
+        text <- "Enable typeahead";
         checked <-> root.search-enabled;
     }
     standard := StandardListView {
         x <- 12px; y <- 78px; width <- 174px; height <- 118px;
-        accessible-name <- "按名称搜索";
+        accessible-name <- "Find by name";
         model <- root.records;
         text-role <- "label";
         row-visible-field <- "shown";
@@ -573,7 +573,7 @@ export component TypeaheadDemo inherits Window {
     }
     tiles := GridView {
         x <- 206px; y <- 78px; width <- 262px; height <- 118px;
-        accessible-name <- "按别名搜索";
+        accessible-name <- "Search aliases";
         cell-width <- 118px; cell-height <- 44px; spacing <- 6px;
         row-visible-field <- "shown";
         row-key-field <- "id";
@@ -586,21 +586,21 @@ export component TypeaheadDemo inherits Window {
     }
     strings := ListView {
         x <- 486px; y <- 78px; width <- 160px; height <- 118px;
-        accessible-name <- "字符串列表";
+        accessible-name <- "String list";
         row-height <- 30px;
         typeahead-enabled <- true;
         current-index <-> root.selected-string;
-        for item in ["Alpha", "Beta", "Almanac", "报告", "预览"] : Text { text <- item; }
+        for item in ["Alpha", "Beta", "Almanac", "Report", "Preview"] : Text { text <- item; }
     }
     status := Text {
         x <- 12px; y <- 219px;
-        text <- "显示行 " + root.selected-row + " · 网格键 " + root.selected-key
-            + " · 字符串行 " + root.selected-string;
+        text <- "Visible rows " + root.selected-row + " · Grid key " + root.selected-key
+            + " · String row " + root.selected-string;
     }
 }
 
 export component MultiSelectDemo inherits Window {
-    title <- "XRack · 列表和网格多选";
+    title <- "XRack · Multi-select list and grid";
     width <- 560px; height <- 254px;
     background <- #182331;
     in-out property <bool> multiple: true;
@@ -628,24 +628,24 @@ export component MultiSelectDemo inherits Window {
     callback clear-selections();
     clear-selections => { entries.clear-selection(); tiles.clear-selection(); }
     in-out property <[LookupRecord]> records: [
-        LookupRecord { id: 10, label: "规划", alias: "准备", shown: true },
-        LookupRecord { id: 20, label: "隐藏草稿", alias: "准备", shown: false },
-        LookupRecord { id: 30, label: "实现", alias: "准备", shown: true },
-        LookupRecord { id: 40, label: "测试", alias: "检查", shown: true },
-        LookupRecord { id: 50, label: "审阅", alias: "检查", shown: true },
-        LookupRecord { id: 60, label: "发布", alias: "完成", shown: true },
-        LookupRecord { id: 70, label: "存档", alias: "完成", shown: true },
+        LookupRecord { id: 10, label: "Planning", alias: "Ready", shown: true },
+        LookupRecord { id: 20, label: "Hide draft", alias: "Ready", shown: false },
+        LookupRecord { id: 30, label: "Implementation", alias: "Ready", shown: true },
+        LookupRecord { id: 40, label: "Test", alias: "Check", shown: true },
+        LookupRecord { id: 50, label: "Review", alias: "Check", shown: true },
+        LookupRecord { id: 60, label: "Publish", alias: "Done", shown: true },
+        LookupRecord { id: 70, label: "Save", alias: "Done", shown: true },
     ];
 
-    Text { x <- 12px; y <- 10px; text <- "Ctrl / Command 增减，Shift 选取范围"; }
+    Text { x <- 12px; y <- 10px; text <- "Ctrl / Command Adjust, Shift Range"; }
     CheckBox {
         x <- 12px; y <- 38px; width <- 150px; height <- 28px;
-        text <- "启用多选";
+        text <- "Multi-select";
         checked <-> root.multiple;
     }
     entries := StandardListView {
         x <- 12px; y <- 74px; width <- 174px; height <- 130px;
-        accessible-name <- "任务列表";
+        accessible-name <- "Task list";
         model <- root.records;
         text-role <- "label";
         row-visible-field <- "shown";
@@ -656,7 +656,7 @@ export component MultiSelectDemo inherits Window {
     }
     tiles := GridView {
         x <- 208px; y <- 74px; width <- 340px; height <- 130px;
-        accessible-name <- "任务网格";
+        accessible-name <- "Task grid";
         cell-width <- 156px; cell-height <- 40px; spacing <- 6px;
         row-visible-field <- "shown";
         row-key-field <- "id";
@@ -673,33 +673,33 @@ export component MultiSelectDemo inherits Window {
     }
     status := Text {
         x <- 12px; y <- 222px;
-        text <- "列表 " + root.current + "/" + root.list-selection
-            + " · 网格 " + root.tile-key + "/" + root.grid-selection
-            + " · 打开 " + root.opened;
+        text <- "List " + root.current + "/" + root.list-selection
+            + " · Grid " + root.tile-key + "/" + root.grid-selection
+            + " · Open " + root.opened;
         color <- #b8caff;
     }
     select-all := Button {
         x <- 208px; y <- 38px; width <- 120px; height <- 28px;
-        text <- "全选";
+        text <- "Select all";
         enabled <- root.multiple;
         clicked => { root.select-all-records(); }
     }
     clear := Button {
         x <- 342px; y <- 38px; width <- 120px; height <- 28px;
-        text <- "清空选区";
+        text <- "Clear selection";
         enabled <- root.multiple && (entries.has-selection || tiles.has-selection);
         clicked => { root.clear-selections(); }
     }
 }
 
 export component ListSelectionTransferDemo inherits Window {
-    title <- "XRack · 跨视图选区";
+    title <- "XRack · Shared selection";
     width <- 720px; height <- 340px;
     in-out property <[LookupRecord]> records: [
-        LookupRecord { id: 10, label: "规划", alias: "", shown: true },
-        LookupRecord { id: 20, label: "草稿", alias: "", shown: false },
-        LookupRecord { id: 30, label: "实现", alias: "", shown: true },
-        LookupRecord { id: 40, label: "审阅", alias: "", shown: true },
+        LookupRecord { id: 10, label: "Planning", alias: "", shown: true },
+        LookupRecord { id: 20, label: "Draft", alias: "", shown: false },
+        LookupRecord { id: 30, label: "Implementation", alias: "", shown: true },
+        LookupRecord { id: 40, label: "Review", alias: "", shown: true },
     ];
     in-out property <int> source-current: -1;
     out property <[int]> source-keys <- source-view.selected-keys;
@@ -733,23 +733,23 @@ export component ListSelectionTransferDemo inherits Window {
         HorizontalLayout {
             spacing <- 8px;
             choose-batch := Button {
-                text <- "选中规划和草稿"; clicked => { root.choose([10, 20]); }
+                text <- "Select plan and draft"; clicked => { root.choose([10, 20]); }
             }
             transfer-batch := Button {
-                text <- "同步到其他视图"; clicked => { root.transfer(); }
+                text <- "Sync other views"; clicked => { root.transfer(); }
             }
             clear-batch := Button {
-                text <- "清空选区"; clicked => { root.clear(); }
+                text <- "Clear selection"; clicked => { root.clear(); }
             }
             restore-batch := Button {
-                text <- "恢复已保存选区"; enabled <- !Model.is-empty(root.saved);
+                text <- "Restore selection"; enabled <- !Model.is-empty(root.saved);
                 clicked => { root.restore(); }
             }
         }
         HorizontalLayout {
             spacing <- 12px;
             VerticalLayout {
-                Label { text <- "标准列表 · 隐藏草稿"; }
+                Label { text <- "Standard list · Hide draft"; }
                 source-view := StandardListView {
                     model <- root.records; text-role <- "label"; row-key-field <- "id";
                     row-visible-field <- "shown"; row-height <- 36px; multi-select <- true;
@@ -758,14 +758,14 @@ export component ListSelectionTransferDemo inherits Window {
                 }
             }
             VerticalLayout {
-                Label { text <- "自定义列表"; }
+                Label { text <- "Custom list"; }
                 list-view := ListView {
                     row-key-field <- "id"; row-height <- 36px; multi-select <- true;
                     for row in root.records : ItemDelegate { text <- row.label; }
                 }
             }
             VerticalLayout {
-                Label { text <- "网格"; }
+                Label { text <- "Grid"; }
                 grid-view := GridView {
                     row-key-field <- "id"; cell-width <- 98px; cell-height <- 36px;
                     spacing <- 4px; multi-select <- true;
@@ -774,9 +774,9 @@ export component ListSelectionTransferDemo inherits Window {
             }
         }
         batch-status := Label {
-            text <- "选区 · 标准列表 " + Model.count(root.source-keys)
-                + " · 自定义列表 " + Model.count(root.list-keys)
-                + " · 网格 " + Model.count(root.grid-keys);
+            text <- "Selection · Standard list " + Model.count(root.source-keys)
+                + " · Custom list " + Model.count(root.list-keys)
+                + " · Grid " + Model.count(root.grid-keys);
         }
     }
 }
@@ -1147,7 +1147,7 @@ export component ScrollVisualMetricsDemo inherits Window {
 }
 
 export component ScrollPositionDemo inherits Window {
-    title <- "XRack · 滚动定位";
+    title <- "XRack · Scroll to";
     width <- 540px; height <- 300px;
     background <- #182331;
     in-out property <int> count: 10000;
@@ -1175,7 +1175,7 @@ export component ScrollPositionDemo inherits Window {
         records.position-view-at-index(row, end);
     }
 
-    Text { x <- 16px; y <- 12px; text <- "滚动定位 · 虚拟列表"; font-size <- 20px; }
+    Text { x <- 16px; y <- 12px; text <- "Scroll to · Virtual list"; font-size <- 20px; }
     preview := ScrollView {
         x <- 16px; y <- 50px; width <- 160px; height <- 120px;
         content-width <- 320px; content-height <- 240px;
@@ -1191,10 +1191,10 @@ export component ScrollPositionDemo inherits Window {
             x <- 96px; y <- 60px; width <- 88px; height <- 80px;
             background <- root.preview-scrolls > 0 ? #49b989 : #4687da;
         }
-        Text { x <- 104px; y <- 66px; text <- "目标区"; }
+        Text { x <- 104px; y <- 66px; text <- "Target area"; }
         canvas-button := Button {
             x <- 10px; y <- 8px; width <- 82px; height <- 28px;
-            text <- "点或拖";
+            text <- "Click or drag";
             clicked() => { root.preview-clicks += 1; }
         }
     }
@@ -1206,20 +1206,20 @@ export component ScrollPositionDemo inherits Window {
         scrolled() => { root.records-scrolls += 1; }
         for item in root.count : Rectangle {
             background <- item % 2 == 0 ? #263750 : #304565;
-            Text { x <- 12px; y <- 2px; text <- "记录 " + item; }
+            Text { x <- 12px; y <- 2px; text <- "History " + item; }
         }
     }
     preview-offset := Text {
         x <- 16px; y <- 184px;
-        text <- "画布 " + (root.preview-x / 1px) + ", " + (root.preview-y / 1px);
+        text <- "Canvas " + (root.preview-x / 1px) + ", " + (root.preview-y / 1px);
     }
     list-offset := Text {
         x <- 190px; y <- 184px;
-        text <- "列表 Y " + (root.records-y / 1px);
+        text <- "List Y " + (root.records-y / 1px);
     }
     jump := Button {
         x <- 16px; y <- 226px; width <- 202px; height <- 40px;
-        text <- "定位到第 9000 行";
+        text <- "Go to 9000 rows";
         clicked() => {
             root.scroll-preview(96px, 60px);
             root.position(9000, ScrollAlignment.center);
@@ -1227,17 +1227,17 @@ export component ScrollPositionDemo inherits Window {
     }
     reset := Button {
         x <- 228px; y <- 226px; width <- 136px; height <- 40px;
-        text <- "回到起点";
+        text <- "Back to start";
         clicked() => { root.scroll-preview(0px, 0px); root.position(0, beginning); }
     }
     scroll-status := Text {
         x <- 16px; y <- 274px; color <- #acc0db;
-        text <- "用户滚动  画布 " + root.preview-scrolls + " · 列表 " + root.records-scrolls + " · 点击 " + root.preview-clicks;
+        text <- "User scroll  Canvas " + root.preview-scrolls + " · List " + root.records-scrolls + " · Click " + root.preview-clicks;
     }
 }
 
 export component LinkedScrollDemo inherits Window {
-    title <- "XRack · 双向滚动绑定";
+    title <- "XRack · Two-way scrolling";
     width <- 540px; height <- 270px;
     background <- #182331;
     in-out property <length> vertical: -36px;
@@ -1250,10 +1250,10 @@ export component LinkedScrollDemo inherits Window {
     out property <int> small-scrolls: 0;
     out property <length> large-writeback: 0px;
 
-    Text { x <- 16px; y <- 12px; text <- "目标 Y " + (root.vertical / 1px); font-size <- 20px; }
-    Text { x <- 16px; y <- 45px; text <- "共享位置 · 大画布"; }
-    Text { x <- 190px; y <- 45px; text <- "共享位置 · 小画布"; }
-    Text { x <- 364px; y <- 45px; text <- "单向跟随"; }
+    Text { x <- 16px; y <- 12px; text <- "Target Y " + (root.vertical / 1px); font-size <- 20px; }
+    Text { x <- 16px; y <- 45px; text <- "Share position · Large canvas"; }
+    Text { x <- 190px; y <- 45px; text <- "Share position · Small canvas"; }
+    Text { x <- 364px; y <- 45px; text <- "One-way link"; }
 
     large := ScrollView {
         x <- 16px; y <- 75px; width <- 160px; height <- 120px;
@@ -1284,12 +1284,12 @@ export component LinkedScrollDemo inherits Window {
     }
     move-small := Button {
         x <- 16px; y <- 216px; width <- 158px; height <- 36px;
-        text <- "小画布定位到 40";
+        text <- "Pan small canvas to 40";
         clicked() => { small.scroll-to(0px, 40px); }
     }
     set-deep := Button {
         x <- 190px; y <- 216px; width <- 160px; height <- 36px;
-        text <- "共享目标设为 -170";
+        text <- "Set shared target to -170";
         clicked() => { root.vertical = -170px; }
     }
 }
@@ -1300,7 +1300,7 @@ export struct DirectoryItem {
 }
 
 export component AnchoredListDemo inherits Window {
-    title <- "XRack · 保留虚拟列表阅读位置";
+    title <- "XRack · Keep reading position";
     width <- 560px; height <- 274px;
     background <- #182331;
     in-out property <[DirectoryItem]> records: [];
@@ -1317,8 +1317,8 @@ export component AnchoredListDemo inherits Window {
         plain.position-view-at-index(index, beginning);
     }
 
-    Text { x <- 16px; y <- 12px; text <- "保留可见记录"; font-size <- 18px; }
-    Text { x <- 288px; y <- 12px; text <- "保留像素偏移"; font-size <- 18px; }
+    Text { x <- 16px; y <- 12px; text <- "Keep visible records"; font-size <- 18px; }
+    Text { x <- 288px; y <- 12px; text <- "Keep pixel offset"; font-size <- 18px; }
     anchored := ListView {
         x <- 16px; y <- 48px; width <- 256px; height <- 160px; row-height <- root.anchor-row-height;
         preserve-scroll-anchor <- true;
@@ -1335,49 +1335,49 @@ export component AnchoredListDemo inherits Window {
     }
     jump := Button {
         x <- 16px; y <- 224px; width <- 162px; height <- 34px;
-        text <- "定位到记录 12000";
+        text <- "Go to record 12000";
         clicked() => { root.position(12000); }
     }
     prepend := Button {
         x <- 190px; y <- 224px; width <- 156px; height <- 34px;
-        text <- "在开头插入";
+        text <- "Insert at start";
         clicked() => { root.prepend(); }
     }
     reverse := Button {
         x <- 358px; y <- 224px; width <- 156px; height <- 34px;
-        text <- "反转排序";
+        text <- "Reverse sort";
         clicked() => { root.reverse-order(); }
     }
 }
 
 export component StandardListDemo inherits Window {
-    title <- "XRack · 默认行列表";
+    title <- "XRack · Default list";
     width <- 584px;
     height <- 355px;
     background <- #182331;
 
-    in-out property <[string]> categories: ["全部", "最近", "收藏"];
+    in-out property <[string]> categories: ["All", "Recent", "Favorites"];
     in-out property <[DirectoryItem]> records: [
-        DirectoryItem { label: "接口文档", rank: 0 },
-        DirectoryItem { label: "布局示例", rank: 1 },
-        DirectoryItem { label: "键盘导航", rank: 2 },
+        DirectoryItem { label: "API docs", rank: 0 },
+        DirectoryItem { label: "Layouts", rank: 1 },
+        DirectoryItem { label: "Keyboard navigation", rank: 2 },
     ];
     in-out property <int> category: 0;
     in-out property <int> current: -1;
     in-out property <int> jump-index: 2;
     out property <int> selections: 0;
 
-    Text { x <- 20px; y <- 16px; text <- "默认行 · 字符串与记录模型"; font-size <- 22px; }
+    Text { x <- 20px; y <- 16px; text <- "Default row · String and record models"; font-size <- 22px; }
     categories-view := StandardListView {
         x <- 20px; y <- 58px; width <- 146px; height <- 222px;
-        accessible-name <- "分类";
+        accessible-name <- "Category";
         model <- root.categories;
         current-index <-> root.category;
         row-height <- 34px;
     }
     records-view := StandardListView {
         x <- 180px; y <- 58px; width <- 384px; height <- 222px;
-        accessible-name <- "目录";
+        accessible-name <- "Folder";
         model <- root.records;
         text-role <- "label";
         current-index <-> root.current;
@@ -1386,10 +1386,10 @@ export component StandardListDemo inherits Window {
     }
     jump := Button {
         x <- 20px; y <- 294px; width <- 146px; height <- 40px;
-        text <- "跳到目标行";
+        text <- "Jump to row";
         clicked() => { root.current = root.jump-index; }
     }
-    Text { x <- 180px; y <- 305px; text <- "当前索引 " + root.current + " · 用户选择 " + root.selections + " 次"; color <- #acc0db; }
+    Text { x <- 180px; y <- 305px; text <- "Current index " + root.current + " · User choice " + root.selections + " times"; color <- #acc0db; }
 }
 component GridCard inherits Rectangle {
     in property <string> label;
@@ -1399,17 +1399,17 @@ component GridCard inherits Rectangle {
     accessible-name <- root.label;
     background <- root.rank % 2 == 0 ? #263750 : #304565;
     Text { x <- 10px; y <- 8px; text <- root.label; color <- #edf3ff; }
-    pin := CheckBox { x <- 10px; y <- 42px; text <- "收藏"; checked <-> root.pinned; }
+    pin := CheckBox { x <- 10px; y <- 42px; text <- "Favorites"; checked <-> root.pinned; }
 }
 
 export component GridDemo inherits Window {
-    title <- "XRack · 虚拟网格";
+    title <- "XRack · Virtual grid";
     width <- 620px; height <- 420px;
     background <- #182331;
 
     in-out property <[DirectoryItem]> records: [
-        DirectoryItem { label: "条目 00000", rank: 0 },
-        DirectoryItem { label: "条目 00001", rank: 1 },
+        DirectoryItem { label: "Entry 00000", rank: 0 },
+        DirectoryItem { label: "Entry 00001", rank: 1 },
     ];
     in-out property <int> current: -1;
     in property <int> jump-index: 1;
@@ -1418,10 +1418,10 @@ export component GridDemo inherits Window {
 
     VerticalLayout {
         padding <- 16px; spacing <- 8px;
-        Text { text <- "虚拟网格 · 调整窗口宽度重新排列"; font-size <- 20px; }
+        Text { text <- "Grid · Resize to reflow"; font-size <- 20px; }
         tiles := GridView {
             preserve-scroll-anchor <- root.preserve-viewport;
-            accessible-name <- "资源网格";
+            accessible-name <- "Asset grid";
             cell-width <- 128px; cell-height <- 84px; spacing <- 8px;
             current-index <-> root.current;
             changed(index) => { root.selections += 1; }
@@ -1430,8 +1430,8 @@ export component GridDemo inherits Window {
         HorizontalLayout {
             spacing <- 12px;
             cross-axis-alignment <- center;
-            jump-grid := Button { text <- "跳到目标"; clicked() => { root.current = root.jump-index; } }
-            Text { text <- "索引 " + root.current + " · 用户选择 " + root.selections + " 次"; color <- #acc0db; }
+            jump-grid := Button { text <- "Jump"; clicked() => { root.current = root.jump-index; } }
+            Text { text <- "Index " + root.current + " · Picks " + root.selections; color <- #acc0db; }
         }
     }
 }
@@ -1445,22 +1445,22 @@ export struct ViewCountRow {
 
 component EmptyTableContent inherits Rectangle {
     callback recovered();
-    Text { x <- 12px; y <- 12px; text <- "没有匹配的表格记录"; }
+    Text { x <- 12px; y <- 12px; text <- "No matching rows"; }
     retry-table := Button {
-        x <- 12px; y <- 45px; width <- 136px; text <- "清除筛选";
+        x <- 12px; y <- 45px; width <- 136px; text <- "Clear filter";
         clicked => { root.recovered(); }
     }
 }
 
 export component ViewCountsDemo inherits Window {
-    title <- "XRack · 数据视图行数";
+    title <- "XRack · Visible row count";
     width <- 780px; height <- 422px;
     background <- #182331;
 
     in property <[ViewCountRow]> sample: [
-        ViewCountRow { key: 1, parent: -1, title: "文档", shown: true },
-        ViewCountRow { key: 2, parent: 1, title: "计划", shown: false },
-        ViewCountRow { key: 3, parent: -1, title: "图片", shown: true },
+        ViewCountRow { key: 1, parent: -1, title: "Documents", shown: true },
+        ViewCountRow { key: 2, parent: 1, title: "Plan", shown: false },
+        ViewCountRow { key: 3, parent: -1, title: "Image", shown: true },
     ];
     in-out property <[ViewCountRow]> records: root.sample;
     in-out property <string> query: "";
@@ -1478,26 +1478,26 @@ export component ViewCountsDemo inherits Window {
     HorizontalLayout {
         x <- 12px; y <- 8px; width <- 756px; height <- 34px; spacing <- 8px;
         hide := Button {
-            text <- "筛选无结果";
+            text <- "No matches";
             clicked => {
-                root.records = [ViewCountRow { key: 1, parent: -1, title: "文档", shown: false }];
+                root.records = [ViewCountRow { key: 1, parent: -1, title: "Documents", shown: false }];
                 root.query = "missing";
             }
         }
-        clear := Button { text <- "清空模型"; clicked => { root.records = []; } }
-        restore := Button { text <- "恢复"; clicked => { root.records = root.sample; root.query = ""; } }
-        expand := Button { text <- "展开文档"; clicked => { folders.expand(1); } }
+        clear := Button { text <- "Clear model"; clicked => { root.records = []; } }
+        restore := Button { text <- "Restore"; clicked => { root.records = root.sample; root.query = ""; } }
+        expand := Button { text <- "Expand document"; clicked => { folders.expand(1); } }
         reorder := Button {
-            text <- "交换记录";
+            text <- "Swap records";
             clicked => {
                 root.records = [
-                    ViewCountRow { key: 3, parent: -1, title: "图片", shown: true },
-                    ViewCountRow { key: 2, parent: 1, title: "计划", shown: false },
-                    ViewCountRow { key: 1, parent: -1, title: "文档", shown: true },
+                    ViewCountRow { key: 3, parent: -1, title: "Image", shown: true },
+                    ViewCountRow { key: 2, parent: 1, title: "Plan", shown: false },
+                    ViewCountRow { key: 1, parent: -1, title: "Documents", shown: true },
                 ];
             }
         }
-        selection-label := Label { text <- "选中键 " + root.selected-key; }
+        selection-label := Label { text <- "Selected key " + root.selected-key; }
     }
 
     entries := ListView {
@@ -1513,18 +1513,18 @@ export component ViewCountsDemo inherits Window {
         list-empty := EmptyState {
             retry-list := Button {
                 x <- 12px; y <- 50px; width <- 128px;
-                text <- "恢复记录";
+                text <- "Restore record";
                 clicked => { root.records = root.sample; root.query = ""; root.retry-count += 1; }
             }
             empty-note := Text {
                 x <- 12px; y <- 12px;
-                text <- entries.source-row-count == 0 ? "暂无记录" : "没有符合条件的记录";
+                text <- entries.source-row-count == 0 ? "No records" : "No matching records";
             }
         }
     }
     list-count := Text {
         x <- 12px; y <- 49px;
-        text <- "列表 " + entries.row-count + " / " + entries.source-row-count;
+        text <- "List " + entries.row-count + " / " + entries.source-row-count;
     }
     tiles := GridView {
         row-key-field <- "key";
@@ -1534,12 +1534,12 @@ export component ViewCountsDemo inherits Window {
         cell-width <- 108px; cell-height <- 32px; row-visible-field <- "shown";
         for row in root.records : Text { text <- row.title; }
         grid-empty := EmptyState {
-            Text { x <- 12px; y <- 12px; text <- "网格无结果"; }
+            Text { x <- 12px; y <- 12px; text <- "No results"; }
         }
     }
     grid-count := Text {
         x <- 268px; y <- 49px;
-        text <- "网格 " + tiles.row-count + " / " + tiles.source-row-count;
+        text <- "Grid " + tiles.row-count + " / " + tiles.source-row-count;
     }
     summary := StandardListView {
         row-key-field <- "key";
@@ -1548,31 +1548,31 @@ export component ViewCountsDemo inherits Window {
         x <- 524px; y <- 72px; width <- 242px; height <- 132px;
         model <- root.records; text-role <- "title"; row-visible-field <- "shown";
         standard-empty := EmptyState {
-            Text { x <- 12px; y <- 12px; text <- "标准列表无结果"; }
+            Text { x <- 12px; y <- 12px; text <- "No matching rows"; }
         }
     }
     standard-count := Text {
         x <- 524px; y <- 49px;
-        text <- "标准列表 " + summary.row-count + " / " + summary.source-row-count;
+        text <- "Standard list " + summary.row-count + " / " + summary.source-row-count;
     }
 
     table := TableView {
         x <- 12px; y <- 246px; width <- 242px; height <- 158px;
         row-height <- 28px; row-visible-field <- "shown";
-        TableColumn { title <- "名称"; width <- 220px; }
+        TableColumn { title <- "Name"; width <- 220px; }
         for row in root.records : TableRow { Text { text <- row.title; } }
         table-empty := EmptyState {
-            Text { x <- 12px; y <- 12px; text <- "表格无结果"; }
+            Text { x <- 12px; y <- 12px; text <- "No matches"; }
         }
     }
     table-count := Text {
         x <- 12px; y <- 223px;
-        text <- "表格 " + table.row-count + " / " + table.source-row-count;
+        text <- "Table " + table.row-count + " / " + table.source-row-count;
     }
     search := StandardTableView {
         x <- 268px; y <- 246px; width <- 242px; height <- 158px;
         model <- root.records; filter-field <- "title"; filter-text <- root.table-query();
-        TableColumn { title <- "名称"; field <- "title"; width <- 220px; }
+        TableColumn { title <- "Name"; field <- "title"; width <- 220px; }
         search-empty := EmptyState {
             recover-table := EmptyTableContent {
                 width <- 100%; height <- 100%;
@@ -1582,7 +1582,7 @@ export component ViewCountsDemo inherits Window {
     }
     search-count := Text {
         x <- 268px; y <- 223px;
-        text <- "搜索表格 " + search.row-count + " / " + search.source-row-count;
+        text <- "Search table " + search.row-count + " / " + search.source-row-count;
     }
     folders := TreeView {
         x <- 524px; y <- 246px; width <- 242px; height <- 158px;
@@ -1593,33 +1593,33 @@ export component ViewCountsDemo inherits Window {
             Text { text <- row.title; }
         }
         tree-empty := EmptyState {
-            Text { x <- 12px; y <- 12px; text <- "目录无结果"; }
+            Text { x <- 12px; y <- 12px; text <- "No folder matches"; }
         }
     }
     tree-count := Text {
         x <- 524px; y <- 223px;
-        text <- "目录 " + folders.row-count + " / " + folders.source-row-count;
+        text <- "Folder " + folders.row-count + " / " + folders.source-row-count;
     }
 }
 
 
 export component KeyNavigationDemo inherits Window {
-    title <- "XRack · 按键定位记录";
+    title <- "XRack · Locate by key";
     width <- 480px; height <- 260px;
     background <- #182331;
     in-out property <[ViewCountRow]> records: [
-        ViewCountRow { key: 10, parent: -1, title: "启动界面", shown: true },
-        ViewCountRow { key: 20, parent: -1, title: "载入配置", shown: true },
-        ViewCountRow { key: 30, parent: -1, title: "打开工作区", shown: true },
-        ViewCountRow { key: 40, parent: -1, title: "读取记录", shown: true },
-        ViewCountRow { key: 50, parent: -1, title: "更新索引", shown: true },
-        ViewCountRow { key: 60, parent: -1, title: "请求数据", shown: true },
-        ViewCountRow { key: 70, parent: -1, title: "读取缓存", shown: true },
-        ViewCountRow { key: 80, parent: -1, title: "检查条目", shown: true },
-        ViewCountRow { key: 90, parent: -1, title: "提交更改", shown: true },
-        ViewCountRow { key: 100, parent: -1, title: "保存状态", shown: true },
-        ViewCountRow { key: 110, parent: -1, title: "同步界面", shown: true },
-        ViewCountRow { key: 120, parent: -1, title: "准备就绪", shown: true },
+        ViewCountRow { key: 10, parent: -1, title: "Launch UI", shown: true },
+        ViewCountRow { key: 20, parent: -1, title: "Load settings", shown: true },
+        ViewCountRow { key: 30, parent: -1, title: "Open workspace", shown: true },
+        ViewCountRow { key: 40, parent: -1, title: "Read record", shown: true },
+        ViewCountRow { key: 50, parent: -1, title: "Update index", shown: true },
+        ViewCountRow { key: 60, parent: -1, title: "Request data", shown: true },
+        ViewCountRow { key: 70, parent: -1, title: "Read cache", shown: true },
+        ViewCountRow { key: 80, parent: -1, title: "Check entry", shown: true },
+        ViewCountRow { key: 90, parent: -1, title: "Submit", shown: true },
+        ViewCountRow { key: 100, parent: -1, title: "Save state", shown: true },
+        ViewCountRow { key: 110, parent: -1, title: "Sync UI", shown: true },
+        ViewCountRow { key: 120, parent: -1, title: "Ready", shown: true },
     ];
     in-out property <int> selected-key: -1;
     out property <int> selection-position <- entries.selected-view-index;
@@ -1632,12 +1632,12 @@ export component KeyNavigationDemo inherits Window {
 
     HorizontalLayout {
         x <- 12px; y <- 12px; width <- 456px; height <- 34px; spacing <- 10px;
-        select-button := Button { text <- "选中记录 80"; clicked => { root.select-target(80); } }
-        reveal-button := Button { text <- "滚动到记录 80"; clicked => { root.reveal-target(80); } }
+        select-button := Button { text <- "Selected record 80"; clicked => { root.select-target(80); } }
+        reveal-button := Button { text <- "Go to record 80"; clicked => { root.reveal-target(80); } }
     }
     status := Label {
         x <- 12px; y <- 56px;
-        text <- "选中键 " + root.selected-key + " · 显示索引 " + root.selection-position;
+        text <- "Selected key " + root.selected-key + " · Show index " + root.selection-position;
     }
     entries := ListView {
         x <- 12px; y <- 90px; width <- 456px; height <- 154px; row-height <- 28px;

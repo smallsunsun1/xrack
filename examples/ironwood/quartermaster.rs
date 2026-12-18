@@ -40,12 +40,12 @@ impl Battle {
             return;
         }
         if !self.market_open() {
-            self.hint = "英雄需靠近主堡或已控制的矿场前哨".into();
+            self.hint = "Approach your keep or a controlled mine outpost".into();
             return;
         }
         self.training.selling = action == "sell";
         match action {
-            "sell" => self.hint = "左键选择一件物品出售  ·  再点出售可取消".into(),
+            "sell" => self.hint = "Click an item to sell  ·  Click Sell again to cancel".into(),
             "hire" if self.expedition && self.focused() == Some(self.active_kind()) => {
                 if let Some(reason) = self.hire_block() {
                     self.hint = reason.into();
@@ -71,16 +71,16 @@ impl Battle {
             .iter_mut()
             .find(|v| v.is_none())
         else {
-            self.hint = "背包已满".into();
+            self.hint = "Inventory full".into();
             return;
         };
         if self.blue.gold < cost {
-            self.hint = "赤金不足".into();
+            self.hint = "Not enough gold".into();
             return;
         }
         self.blue.gold -= cost;
         *slot = Some(Item { relic, tier: 0 });
-        self.hint = format!("购得{}  ·  {}", relic.name(), relic.effect());
+        self.hint = format!("Purchased {}  ·  {}", relic.name(), relic.effect());
     }
     // UI slots carry only a local index and the expected item type. Check
     // both again at the tick boundary before changing either inventory.
@@ -105,14 +105,14 @@ impl Battle {
                 .is_some_and(|s| s.recall.is_none() && s.stun == 0)
         };
         if !available(hero.id) {
-            self.hint = "眩晕或归城期间无法整理物品".into();
+            self.hint = "Cannot move items during stun or recall".into();
             return;
         }
         if !give {
             let bag = &mut self.blue.heroes[self.active].bag;
             if to < bag.len() && to != from {
                 bag.swap(from, to);
-                self.hint = format!("{}已移到第 {} 格", item.relic.name(), to + 1);
+                self.hint = format!("{} Moved to {} cells", item.relic.name(), to + 1);
             }
             return;
         }
@@ -123,24 +123,24 @@ impl Battle {
             return;
         }
         let Some(ally) = self.bodies().into_iter().find(|u| u.kind == role) else {
-            self.hint = "接收英雄尚未到场".into();
+            self.hint = "Receiving hero out of range".into();
             return;
         };
         if hero.pos.dist(ally.pos) > 2.8 || !self.surface.cross(hero.pos, ally.pos, 0.1) {
-            self.hint = "两位英雄需在同一侧，且相距不超过 2.8 格".into();
+            self.hint = "Heroes must be on the same side, within 2.8 cells".into();
             return;
         }
         if !available(ally.id) || self.item_cooling(item.relic) {
-            self.hint = "英雄或装备暂时无法交接".into();
+            self.hint = "Cannot transfer this item now".into();
             return;
         }
         let Some(slot) = self.blue.heroes[to].bag.iter_mut().find(|v| v.is_none()) else {
-            self.hint = "对方背包已满".into();
+            self.hint = "Their inventory is full".into();
             return;
         };
         *slot = Some(item);
         self.blue.heroes[self.active].bag[from] = None;
-        self.hint = format!("将{}交给{}", item.relic.name(), role.name());
+        self.hint = format!("General {} Give to {}", item.relic.name(), role.name());
     }
 
     pub fn item_cooling(&self, relic: Relic) -> bool {
@@ -154,7 +154,7 @@ impl Battle {
     pub fn sell_slot(&mut self, index: usize) {
         self.training.selling = false;
         if !self.market_open() {
-            self.hint = "英雄已离开商店".into();
+            self.hint = "Hero left the shop".into();
             return;
         }
         if let Some(item) = self.blue.heroes[self.active].bag[index].take() {
@@ -169,7 +169,7 @@ impl Battle {
                 _ => 35,
             };
             self.blue.gold += price;
-            self.hint = format!("出售{}  ·  赤金 +{price}", item.relic.name());
+            self.hint = format!("Sell {}  ·  Gold +{price}", item.relic.name());
         }
     }
     fn combine(&mut self) {
@@ -180,11 +180,11 @@ impl Battle {
                 .position(|v| v.is_some_and(|i| i.relic == r))
         };
         let (Some(a), Some(b)) = (slot(Fang), slot(Lens)) else {
-            self.hint = "合成烬火印需要月牙坠和鹰眼石".into();
+            self.hint = "Ember Seal requires Moon Charm and Hawkstone".into();
             return;
         };
         if self.blue.gold < 30 {
-            self.hint = "还需 30 赤金支付合成费用".into();
+            self.hint = "Still needed 30 gold to craft".into();
             return;
         }
         self.blue.gold -= 30;
@@ -193,7 +193,7 @@ impl Battle {
             relic: Ember,
             tier: 2,
         });
-        self.hint = "合成烬火印  ·  攻击 +10，Q 伤害 +20".into();
+        self.hint = "Craft Ember Seal  ·  Attack +10, Q Damage +20".into();
     }
 }
 

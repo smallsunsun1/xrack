@@ -13,6 +13,7 @@ use xrack_runtime::{Value, ViewportRenderWork, scene_effect::SceneScissor, scene
 
 pub(crate) enum SceneOutput<'a> {
     Paint,
+    Underlay(&'a wgpu::Texture),
     Export {
         color: bool,
         reads: &'a BTreeSet<xrack_runtime::scene_effect::CaptureRead>,
@@ -1001,6 +1002,32 @@ impl Renderer {
                 let window_pixels = u64::from(target.width()) * u64::from(target.height());
                 viewport_pixels >= 256 * 1024 && viewport_pixels >= window_pixels.div_ceil(4)
             });
+        let underlay = self
+            .queue_underlay
+            .as_ref()
+            .filter(|texture| {
+                let transform = canvas_transform(&self.canvas);
+                self.inline_target.as_ref() == Some(*texture)
+                    && !self.using_capture_canvas()
+                    && frame.damage.is_none()
+                    && self.allow_offscreen_alias
+                    && camera.is_some()
+                    && self.scene_item_textures.is_idle()
+                    && !self.viewport_submitted_early
+                    && self.custom_encoder.is_none()
+                    && format == crate::scene3d::COLOR_FORMAT
+                    && texture_size == [texture.width(), texture.height()]
+                    && viewport_pixels >= 1024 * 1024
+                    && content == bounds
+                    && node.opacity() == 1.
+                    && transform
+                        .axis_scales()
+                        .is_some_and(|[x, y]| x > 0. && y > 0.)
+                    && transform.map_rect(content)
+                        == Rect::new(0., 0., texture.width() as f32, texture.height() as f32)
+                    && crate::scene3d::is_opaque_viewport(node)
+            })
+            .cloned();
         if let Some(output) = self.render_scene_output(
             node,
             context,
@@ -1009,7 +1036,9 @@ impl Renderer {
             size,
             pixel_scale,
             (item, frame),
-            SceneOutput::Paint,
+            underlay
+                .as_ref()
+                .map_or(SceneOutput::Paint, SceneOutput::Underlay),
         )? {
             self.scene_texture_sizes.record(
                 node,
@@ -1017,6 +1046,7 @@ impl Renderer {
                 false,
             );
             if submit_early && let Some(encoder) = self.custom_encoder.take() {
+                let _queue = crate::encoding::span(crate::encoding::Phase::SceneSubmit);
                 self.scene3d.finish_uploads(&encoder);
                 xrack_runtime::update_profile::submit_gpu();
                 crate::render_graph::Submission::one(
@@ -1026,6 +1056,11 @@ impl Renderer {
                 );
                 self.viewport_submitted_early = true;
                 self.viewport_gpu_timing.submitted_scene();
+            }
+            if underlay.as_ref() == Some(&output.texture) {
+                self.queue_underlay = None;
+                self.scene3d.stats.direct_underlays += 1;
+                return Ok(());
             }
             let retain_image = output.revision != 0 && !self.using_capture_canvas();
             let texture = self.viewport_display_texture(output.texture);
@@ -1047,6 +1082,7 @@ impl Renderer {
         output_mode: SceneOutput<'_>,
     ) -> Result<Option<crate::scene3d::retained_view::ViewOutput>, String> {
         use crate::scene3d::retained_view::{Sampling, ViewInputs, ViewOutput, ViewTexture};
+        let _scene = crate::encoding::span(crate::encoding::Phase::Scene);
 
         let [width, height] = size.pixels;
         crate::validate_extent(
@@ -1104,7 +1140,7 @@ impl Renderer {
                 context,
                 (
                     match &output_mode {
-                        SceneOutput::Paint => &no_reads,
+                        SceneOutput::Paint | SceneOutput::Underlay(_) => &no_reads,
                         SceneOutput::Export { reads, .. } => reads,
                     },
                     &panels,
@@ -1114,8 +1150,13 @@ impl Renderer {
             crate::scene3d::ReflectionFrame::default()
         };
         self.needs_redraw |= reflections.needs_redraw;
+        let mut underlay = None;
         let export = match output_mode {
             SceneOutput::Paint => false,
+            SceneOutput::Underlay(texture) => {
+                underlay = Some(texture);
+                false
+            }
             SceneOutput::Export {
                 color,
                 reads,
@@ -1272,6 +1313,20 @@ impl Renderer {
                 (output, sample)
             }
             None if export => return Ok(None),
+            // Keep retained outputs and histories immutable. Only an ordinary
+            // unshared one-to-one draw may replace the screen clear.
+            None if underlay.is_some()
+                && !sampling.is_active()
+                && panels.is_empty()
+                && !node.boolean("cache-rendering", false)
+                && !crate::scene3d::has_scene_reflections(node)
+                && self.canvas.take_opaque_background(size.pixels) =>
+            {
+                let Some(target) = underlay else {
+                    return Err("missing viewport underlay".into());
+                };
+                (ViewOutput::transient(target.clone()), None)
+            }
             None => {
                 let (texture, _) = self.scene3d.transient_textures.acquire_render_view(
                     &self.device,

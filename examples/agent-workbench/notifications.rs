@@ -23,7 +23,7 @@ impl CompletionMode {
             "always" => Ok(Self::Always),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "无效的完成通知设置",
+                "Invalid completion notification settings",
             )),
         }
     }
@@ -152,7 +152,9 @@ pub(super) fn attach(ui: &mut AgentWorkbench, directory: Option<&Path>) -> Notif
                 ui.set_question_notices(questions);
             }
             Ok(None) => {}
-            Err(error) => ui.set_notification_settings_error(format!("无法读取设置（{error}）")),
+            Err(error) => {
+                ui.set_notification_settings_error(format!("Cannot read settings ({error})"))
+            }
         }
     }
     let weak = ui.as_weak();
@@ -174,11 +176,9 @@ pub(super) fn attach(ui: &mut AgentWorkbench, directory: Option<&Path>) -> Notif
                     &format!("{} {question}\n", completion.key()),
                 )
             });
-        ui.set_notification_settings_error(
-            result
-                .err()
-                .map_or_else(String::new, |error| format!("无法保存设置（{error}）")),
-        );
+        ui.set_notification_settings_error(result.err().map_or_else(String::new, |error| {
+            format!("Cannot save settings ({error})")
+        }));
     });
     let weak = ui.as_weak();
     ui.on_request_notification_access(move || {
@@ -210,7 +210,9 @@ pub(super) fn attach(ui: &mut AgentWorkbench, directory: Option<&Path>) -> Notif
                 activation.open_pending(&mut ui);
             }
             NativeEvent::DeliveryFailed => {
-                ui.set_notification_settings_error("无法使用系统通知，请检查系统通知设置".into());
+                ui.set_notification_settings_error(
+                    "System notifications unavailable. Check system notification settings".into(),
+                );
                 native::start();
             }
         }
@@ -228,7 +230,10 @@ fn load(directory: &Path) -> io::Result<Option<(CompletionMode, bool)>> {
             CompletionMode::parse(mode)?,
             question == "questions",
         ))),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "无效的通知设置")),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid notification settings",
+        )),
     }
 }
 
@@ -294,9 +299,9 @@ mod native {
     pub fn post(id: i64, notice: Notice, detail: &str) {
         let question = notice == Notice::Question;
         let title = if question {
-            c"需要确认"
+            c"Needs confirmation"
         } else {
-            c"任务已结束"
+            c"Task finished"
         };
         let detail: String = detail
             .chars()
@@ -372,7 +377,7 @@ mod tests {
         let mut ui = AgentWorkbench::new();
         ui.model_conversations().push(ConversationRow {
             id: 8,
-            title: "需要继续处理的会话".into(),
+            title: "Conversation to resume".into(),
             folder: String::new(),
             activity: String::new(),
             shown: true,

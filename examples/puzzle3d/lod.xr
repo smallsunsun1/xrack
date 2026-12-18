@@ -13,7 +13,7 @@ struct LodActor {
 }
 
 export component LodDemo inherits Window {
-    title <- "XRack · 网格细节";
+    title <- "XRack · Mesh detail";
     width <- 480px;
     height <- 330px;
     resizable <- false;
@@ -103,7 +103,7 @@ export component LodDemo inherits Window {
 
     property <point3d> probe-origin <- Point3D.new(0, 0, 10);
     property <vector3d> probe-direction <- Vector3D.new(0, 0, -2);
-    property <string> probe-result: "检测射线";
+    property <string> probe-result: "Test ray";
     out property <hit3d> view-ray <- viewport-view.ray-hit(root.probe-origin, root.probe-direction, root.probe-max);
     out property <[hit3d]> view-rays <- viewport-view.ray-hit-all(root.probe-origin, root.probe-direction, root.probe-max);
     out property <hit3d> view-ray-row <- viewport-view.ray-hit-row(root.probe-origin, root.probe-direction, root.probe-max, 1);
@@ -131,7 +131,7 @@ export component LodDemo inherits Window {
         VerticalLayout {
             width <- 150px;
             spacing <- 6px;
-            Text { text <- "相机距离"; color <- #edf4ff; }
+            Text { text <- "Camera distance"; color <- #edf4ff; }
             distance-slider := Slider {
                 width <- 142px;
                 height <- 30px;
@@ -140,11 +140,11 @@ export component LodDemo inherits Window {
                 step <- 1;
                 value <-> root.distance;
             }
-            ortho-toggle := CheckBox { text <- "正交相机"; checked <-> root.orthographic; }
-            detail-toggle := CheckBox { text <- "始终用主网格"; checked <-> root.full-detail; }
-            auto-toggle := CheckBox { text <- "自动减面"; checked <-> root.automatic; }
-            instance-toggle := CheckBox { text <- "从原型实例化"; checked <-> root.instanced; }
-            Text { text <- "细节因子（−1 自动）"; color <- #edf4ff; }
+            ortho-toggle := CheckBox { text <- "Ortho camera"; checked <-> root.orthographic; }
+            detail-toggle := CheckBox { text <- "Always use primary"; checked <-> root.full-detail; }
+            auto-toggle := CheckBox { text <- "Auto simplify"; checked <-> root.automatic; }
+            instance-toggle := CheckBox { text <- "Instantiate prefab"; checked <-> root.instanced; }
+            Text { text <- "Detail factor (−1 Auto)"; color <- #edf4ff; }
             factor-slider := Slider {
                 width <- 142px; height <- 28px; minimum <- -1; maximum <- 1; step <- 0.1;
                 value <-> root.lod-factor;
@@ -154,11 +154,11 @@ export component LodDemo inherits Window {
                 text <- root.probe-result;
                 clicked => {
                     let hit = viewport-view.ray-hit(root.probe-origin, root.probe-direction, root.probe-max);
-                    root.probe-result = hit.valid ? "射线 Z = " + Math.round(hit.position.z * 1000) / 1000.0 : "射线未命中";
+                    root.probe-result = hit.valid ? "Ray Z = " + Math.round(hit.position.z * 1000) / 1000.0 : "Ray missed";
                 }
             }
             if root.automatic: deform-toggle := CheckBox {
-                text <- "蒙皮与形变";
+                text <- "Skin and morph";
                 checked <-> root.deformation;
             }
             if root.automatic && root.deformation: pose-slider := Slider {

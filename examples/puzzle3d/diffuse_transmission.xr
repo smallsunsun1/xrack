@@ -19,7 +19,7 @@ struct PaperMaterial {
 
 export component DiffuseTransmissionDemo inherits Window {
     width: 480px; height: 278px; resizable: false;
-    title: "XRack · 薄片漫透射";
+    title: "XRack · Thin diffuse";
     background: #172133;
     in-out property <bool> backlit: true;
     in-out property <bool> enabled: true;
@@ -68,15 +68,15 @@ export component DiffuseTransmissionDemo inherits Window {
     }
     lamp := Button {
         x: 12px; y: 233px; width: 137px; height: 32px;
-        text <- root.backlit ? "切换到正面光" : "切换到背光";
+        text <- root.backlit ? "Front light" : "Backlight";
         clicked => { root.backlit = !root.backlit; }
     }
     toggle := CheckBox {
         x: 162px; y: 233px; width: 130px; height: 32px;
-        text: ".xr 漫透射"; checked <-> root.enabled;
+        text: ".xr Diffuse transmission"; checked <-> root.enabled;
     }
     mask := CheckBox {
         x: 315px; y: 233px; width: 145px; height: 32px;
-        text: "使用 R 通道遮罩"; checked <-> root.red-mask;
+        text: "Use R Channel mask"; checked <-> root.red-mask;
     }
 }

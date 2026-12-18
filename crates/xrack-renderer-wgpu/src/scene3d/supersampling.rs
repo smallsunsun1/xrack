@@ -61,6 +61,7 @@ pub(super) fn extent(device: &wgpu::Device, size: [u32; 2], requested: f32) -> [
 #[derive(Clone, Copy)]
 enum Filter {
     Area,
+    AreaDisplay,
     DecodeItem,
     ViewportDisplay,
     CaptureDepth,
@@ -90,7 +91,7 @@ pub(super) fn mip_views(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
 
 pub(super) struct Supersampling {
     shader: wgpu::ShaderModule,
-    pipelines: [Option<wgpu::RenderPipeline>; 7],
+    pipelines: [Option<wgpu::RenderPipeline>; 8],
     capture_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
 }
 
@@ -115,6 +116,40 @@ impl Supersampling {
         size: [u32; 2],
         format: wgpu::TextureFormat,
     ) {
+        self.area(
+            device,
+            encoder,
+            (source, target),
+            size,
+            format,
+            Filter::Area,
+        );
+    }
+    pub(super) fn resolve_display(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        views: (&wgpu::TextureView, &wgpu::TextureView),
+        size: [u32; 2],
+    ) {
+        self.area(
+            device,
+            encoder,
+            views,
+            size,
+            COLOR_FORMAT,
+            Filter::AreaDisplay,
+        );
+    }
+    fn area(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        (source, target): (&wgpu::TextureView, &wgpu::TextureView),
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        filter: Filter,
+    ) {
         let mut bytes = [0; 8];
         bytes[..4].copy_from_slice(&size[0].to_ne_bytes());
         bytes[4..].copy_from_slice(&size[1].to_ne_bytes());
@@ -124,7 +159,7 @@ impl Supersampling {
             &bytes,
             wgpu::BufferUsages::UNIFORM,
         );
-        let pipeline = self.pipeline(device, format, Filter::Area);
+        let pipeline = self.pipeline(device, format, filter);
         Self::draw(
             device,
             encoder,
@@ -223,6 +258,7 @@ impl Supersampling {
                     module: &self.shader,
                     entry_point: Some(match filter {
                         Filter::Area => "fragment",
+                        Filter::AreaDisplay => "area_display",
                         Filter::DecodeItem => "decode_item",
                         Filter::ViewportDisplay => "viewport_display",
                         Filter::CaptureDepth => "capture_depth",
@@ -244,6 +280,7 @@ impl Supersampling {
             })
         };
         let index = match (filter, format) {
+            (Filter::AreaDisplay, _) => 7,
             (Filter::Area, COLOR_FORMAT) => 0,
             (Filter::Area, HDR_FORMAT) => 1,
             (Filter::DecodeItem, _) => 2,

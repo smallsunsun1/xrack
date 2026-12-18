@@ -99,43 +99,43 @@ pub(crate) enum Kind {
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
-            Kite => "天翼巡卫",
-            EastKite => "敌方巡卫",
-            Altar => "星火祭坛",
-            EastAltar => "东堡祭坛",
-            Ranger => "星羽 · 巡林使",
-            Huntress => "东堡巡林使",
-            Archer => "逐风弓手",
-            Bowman => "东堡弓手",
-            Rider => "熔火骑士",
-            Reaver => "东堡骑士",
-            Mender => "林歌医师",
-            RedMender => "暮风医师",
-            Oracle => "霁雪 · 霜语者",
-            Breaker => "破阵者",
-            Crusher => "灰烬巨像",
-            EastHall => "东堡兵营",
-            EastCabin => "东堡民居",
-            Marshal => "东堡守望者",
-            Seer => "东堡霜语者",
-            Guard => "铁卫",
-            Worker => "工匠",
-            Forager => "灰烬采集者",
-            Mystic => "星术师",
-            Raider => "灰烬卫士",
-            Wraith => "暮影术士",
-            Keep => "铁木主堡",
-            Citadel => "灰烬堡垒",
-            Hall => "兵营",
-            Tower => "哨塔",
-            Spire => "哨戒尖塔",
-            Wood => "铁木林",
-            Champion => "岚庭 · 守望者",
-            Mine => "赤金矿场",
-            Cabin => "民居",
-            Wisp => "碎岩灵",
-            Golem => "岩卫",
-            Titan => "岩王",
+            Kite => "Sky sentinel",
+            EastKite => "Enemy sentinel",
+            Altar => "Star altar",
+            EastAltar => "East altar",
+            Ranger => "Starfeather · Ranger",
+            Huntress => "East Ranger",
+            Archer => "Wind archer",
+            Bowman => "East archer",
+            Rider => "Molten knight",
+            Reaver => "East knight",
+            Mender => "Grove healer",
+            RedMender => "Dusk healer",
+            Oracle => "Snowlight · Frostcaller",
+            Breaker => "Linebreaker",
+            Crusher => "Ash Colossus",
+            EastHall => "East barracks",
+            EastCabin => "East house",
+            Marshal => "East Warden",
+            Seer => "East Frostcaller",
+            Guard => "Iron Guard",
+            Worker => "Worker",
+            Forager => "Ash gatherer",
+            Mystic => "Astromancer",
+            Raider => "Ash Guard",
+            Wraith => "Dusk mage",
+            Keep => "Ironwood keep",
+            Citadel => "Ash Fortress",
+            Hall => "Barracks",
+            Tower => "Tower",
+            Spire => "Watch spire",
+            Wood => "Ironwood Forest",
+            Champion => "Gale Court · Warden",
+            Mine => "Gold mine",
+            Cabin => "House",
+            Wisp => "Rock spirit",
+            Golem => "Stone Guard",
+            Titan => "Stone King",
         }
     }
     pub fn mobile(self) -> bool {
@@ -969,7 +969,8 @@ impl Battle {
             picked: vec![],
             tick: 0,
             result: "",
-            hint: "按 K 学习首个技能  ·  右键移动  ·  按 2 选工匠采矿".into(),
+            hint: "K Learn first skill  ·  Right-click to move  ·  2 Select a worker to mine"
+                .into(),
             paused: false,
             debug: false,
             pan: Pos(-12.65, 1.88),
@@ -1111,7 +1112,10 @@ impl Battle {
     }
     pub fn train(&mut self, kind: Kind) {
         self.hint = match self.train_for(Side::West, kind) {
-            Ok(()) => format!("正在训练{}，右键建筑可设置集结点", kind.name()),
+            Ok(()) => format!(
+                "Training {}, Right-click a building to set rally",
+                kind.name()
+            ),
             Err(reason) => format!("{} · {reason}", kind.name()),
         };
     }
@@ -1136,9 +1140,9 @@ impl Battle {
                 )
             })
             .map(|(id, _)| id)
-            .ok_or("缺少生产建筑")?;
+            .ok_or("Production building missing")?;
         if !self.faction_mut(side).pay(kind) {
-            return Err("资源不足");
+            return Err("Not enough resources");
         }
         let ticks = self.training_ticks_for(side, kind);
         if let Some(u) = self.edit(site) {
@@ -1170,9 +1174,14 @@ impl Battle {
             let (w, g) = k.cost();
             self.blue.stock += w;
             self.blue.gold += g;
-            self.hint = format!("已取消{}训练，返还 {} 木材、{} 赤金", k.name(), w, g);
+            self.hint = format!(
+                "Cancel training {}  ·  Refund {} wood and {} gold",
+                k.name(),
+                w,
+                g
+            );
         } else {
-            self.hint = "先选中正在训练单位的建筑".into();
+            self.hint = "Select a training building first".into();
         }
     }
     pub fn clear_site(&self, side: Side, kind: Kind, pos: Pos) -> bool {
@@ -1202,15 +1211,15 @@ impl Battle {
     }
     pub fn build_error(&self, kind: Kind, pos: Pos) -> Option<&'static str> {
         if !self.blue.vision.sees(pos) {
-            Some("需要己方视野")
+            Some("Needs allied vision")
         } else if !self.surface.flat(pos, kind.radius()) {
-            Some("坡度过大")
+            Some("Too steep")
         } else if !self.clear_site(Side::West, kind, pos) {
-            Some("避开河道、营地、资源和单位")
+            Some("Avoid river, Camp, Resources and units")
         } else if !self.afford(kind) {
-            Some("资源不足")
+            Some("Not enough resources")
         } else if !self.units().any(|(_, n)| n.kind == Worker) {
-            Some("需要工匠")
+            Some("Requires worker")
         } else {
             None
         }
@@ -1232,12 +1241,15 @@ impl Battle {
                 )
             })
         else {
-            self.hint = "选中主堡后按 W 招募工匠".into();
+            self.hint = "Select keep then press W Recruit worker".into();
             return;
         };
         if self.construct(Side::West, worker.id, kind, pos) {
             self.pending = None;
-            self.hint = format!("正在修建{}，选工匠右键工地可协助建造", kind.name());
+            self.hint = format!(
+                "Building {}, Right-click a site with a worker to help build",
+                kind.name()
+            );
         }
     }
 
@@ -1360,7 +1372,7 @@ impl Battle {
                             if !self.classic && state.missions.deliveries.credit(1) {
                                 state.gold += 30;
                                 if side == Side::West {
-                                    self.hint = "补给线完成 · 赤金 +30".into();
+                                    self.hint = "Supply line ready · Gold +30".into();
                                 }
                             }
                         } else {
@@ -1402,7 +1414,7 @@ impl Battle {
                                 if faction.stock == 0 {
                                     u.order = Order::Idle;
                                     if side == Side::West {
-                                        self.hint = "木材不足，停止维修".into();
+                                        self.hint = "Not enough wood. Stop repairs".into();
                                     }
                                 } else {
                                     faction.stock -= 1;
@@ -1424,7 +1436,7 @@ impl Battle {
                         if site.remaining == 0 {
                             u.order = Order::Idle;
                             if side == Side::West {
-                                self.hint = "建筑已完工".into();
+                                self.hint = "Building complete".into();
                             }
                         }
                     }
@@ -1440,12 +1452,12 @@ impl Battle {
 
     pub fn spell_error(&self, at: Pos) -> Option<&'static str> {
         let Some(hero) = self.hero() else {
-            return Some("英雄正在复苏");
+            return Some("Hero reviving");
         };
         if at.dist(hero.pos) > 6. {
-            Some("超出 6 格射程")
+            Some("Exceeds 6 tiles of range")
         } else if !self.blue.vision.sees(at) || !self.blue.vision.line(hero.pos, at, false) {
-            Some("视线受阻")
+            Some("Sight blocked")
         } else {
             None
         }
@@ -1534,7 +1546,7 @@ impl Battle {
     }
     pub fn cast(&mut self, at: Pos, heal: bool) {
         let Some(hero) = self.hero() else {
-            self.hint = "英雄正在复苏".into();
+            self.hint = "Hero reviving".into();
             self.blast = false;
             return;
         };
@@ -1563,7 +1575,7 @@ impl Battle {
         let local = side == Side::West;
         if h.rank(slot) == 0 {
             if local {
-                self.hint = "按 K 学习英雄技能".into();
+                self.hint = "Press K Learn hero skills".into();
             }
             return;
         }
@@ -1572,7 +1584,7 @@ impl Battle {
             .is_err()
         {
             if local {
-                self.hint = "请检查暂停状态、法力和技能冷却".into();
+                self.hint = "Check pause state, Mana and cooldown".into();
                 self.blast = false;
             }
             return;
@@ -1584,7 +1596,7 @@ impl Battle {
                 || !state.vision.line(hero.pos, at, false))
         {
             if local {
-                self.hint = format!("{} · 超出射程或视线受阻", self.spell_name(false));
+                self.hint = format!("{} · Out of range or sight blocked", self.spell_name(false));
             }
             return;
         }
@@ -1676,16 +1688,16 @@ impl Battle {
         if local {
             self.hint = if index == 2 {
                 if heal {
-                    "顺风 · 附近友军加速"
+                    "Tailwind · Nearby allies move faster"
                 } else {
-                    "藤缚 · 敌人暂时无法移动"
+                    "Entangle · Enemies briefly rooted"
                 }
             } else {
                 match (frost, heal) {
-                    (false, true) => "春潮 · 附近部队恢复生命",
-                    (false, false) => "星落 · 区域受击，敌军短暂眩晕",
-                    (true, true) => "星幕 · 附近友军获得 6 秒护盾",
-                    (true, false) => "霜环 · 区域伤害，移动减速 4 秒",
+                    (false, true) => "Spring Tide · Heal nearby units",
+                    (false, false) => "Starfall · Hit an area and stun briefly",
+                    (true, true) => "Star Veil · Shield nearby allies for 6 s",
+                    (true, false) => "Frost Ring · Area damage, Slow 4 s",
                 }
             }
             .into();
@@ -1780,8 +1792,8 @@ impl Battle {
                 group.retain(|key| *key != b.id);
             }
             match b.kind {
-                Citadel => self.result = "暮岭大捷",
-                Keep => self.result = "主堡陷落",
+                Citadel => self.result = "Duskridge victory",
+                Keep => self.result = "Keep fallen",
                 kind if kind.hero_index().is_some() => {
                     if let (Some(i), Some(side)) = (kind.hero_index(), kind.side()) {
                         self.faction_mut(side).heroes[i].revival = 400;
@@ -1790,7 +1802,7 @@ impl Battle {
                                 self.blast = false;
                                 self.training.selling = false;
                             }
-                            self.hint = format!("{}将在 20 秒后复苏", kind.name());
+                            self.hint = format!("{} will 20 s to revive", kind.name());
                         }
                     }
                 }
@@ -1901,7 +1913,8 @@ impl Battle {
                         };
                         self.spawn(side.unit(kind), pos);
                         if side == Side::West {
-                            self.hint = format!("{}已复苏 · 按 F{} 定位", kind.name(), i + 1);
+                            self.hint =
+                                format!("{} Revived · Press F{} Locate", kind.name(), i + 1);
                         }
                     }
                 }
@@ -2114,16 +2127,16 @@ impl Battle {
                     u.queue.push_front((kind, 1));
                 }
                 if kind.friendly() {
-                    self.hint = "出口受阻 · 等待单位让路".into();
+                    self.hint = "Exit blocked · Waiting for units to move".into();
                 }
                 continue;
             };
             let id = self.spawn(kind, pos);
             if kind == Ranger {
-                self.hint = "巡林使加入战团 · 按 F3 选中".into();
+                self.hint = "Ranger joined · Press F3 Selected".into();
             }
             if kind == Oracle {
-                self.hint = "霜语者加入战团 · 按 F2 选中".into();
+                self.hint = "Frostcaller joined · Press F2 Selected".into();
             }
             if let Some(order) = rally
                 && let Some(u) = self.edit(id)
@@ -2401,7 +2414,7 @@ mod tests {
             }
             tick(&mut b, 20);
         }
-        assert_eq!(b.result, "暮岭大捷");
+        assert_eq!(b.result, "Duskridge victory");
         let t = b.tick;
         b.step();
         assert_eq!(t, b.tick);
@@ -2678,7 +2691,7 @@ mod tests {
     fn waves_can_end_an_undefended_match() {
         let mut b = Battle::new();
         tick(&mut b, 6000);
-        assert_eq!(b.result, "主堡陷落");
+        assert_eq!(b.result, "Keep fallen");
     }
 }
 

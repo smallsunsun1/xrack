@@ -23,7 +23,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(path) = initial_file {
             match path.into_string() {
                 Ok(path) => ui.invoke_read_file(path),
-                Err(_) => ui.set_message("项目路径需要使用 UTF-8".into()),
+                Err(_) => ui.set_message("Project path must use UTF-8".into()),
             }
         }
         desktop.open(ui)?;

@@ -940,6 +940,10 @@ rust_test(
     name = "scene3d_test",
     srcs = ["scene3d_test.rs"],
     compile_data = ["scene3d_model.xr"],
+    # Authored mesh upload checks share a bounded, process-wide mesh cache.
+    # Keep unrelated GPU fixtures from evicting each other's warm geometry
+    # between frames. An explicit --test-threads argument can override this.
+    env = {"RUST_TEST_THREADS": "2"},
     data = [
         "//examples/puzzle3d:models/amber.glb",
         "//examples/puzzle3d:models/exit.bin",

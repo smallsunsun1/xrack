@@ -51,7 +51,7 @@ impl Drop for Session {
 impl Session {
     pub(super) fn start(command: CommandBuilder, size: PtySize) -> Result<Self, String> {
         let (commands, inbox) = mpsc::sync_channel(64);
-        let (send, output) = watch::channel(Frame::status("正在启动终端…"));
+        let (send, output) = watch::channel(Frame::status("Starting terminal…"));
         let cancelled = Arc::new(AtomicBool::new(false));
         let killer = Arc::new(Killer::default());
         let worker_killer = killer.clone();
@@ -62,7 +62,7 @@ impl Session {
             .spawn(move || {
                 if let Err(error) = run(command, size, reader, inbox, &stop, &worker_killer, &send)
                 {
-                    send.send_modify(|frame| frame.finish(format!("终端错误（{error}）")));
+                    send.send_modify(|frame| frame.finish(format!("Terminal error ({error})")));
                 }
             })
             .map_err(|error| error.to_string())?;
@@ -78,8 +78,8 @@ impl Session {
         self.commands
             .try_send(Message::Input(input))
             .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => "终端暂忙，请重试".into(),
-                mpsc::TrySendError::Disconnected(_) => "终端已退出".into(),
+                mpsc::TrySendError::Full(_) => "Terminal busy, Retry".into(),
+                mpsc::TrySendError::Disconnected(_) => "Terminal exited".into(),
             })
     }
 }
@@ -218,7 +218,7 @@ fn run(
         }
         if eof && let Some(status) = child.status().map_err(|error| error.to_string())? {
             let mut frame = Frame::read(parser.screen());
-            frame.finish(format!("终端已退出（{status}）"));
+            frame.finish(format!("Terminal exited ({status})"));
             output.send_replace(frame);
             return Ok(());
         }
@@ -404,7 +404,7 @@ mod tests {
         session.send(Input::Text(b"printf '%s%s\\n' SIGNAL -OK\r".to_vec()))?;
         wait_for(&|frame| frame.screen.text().contains("SIGNAL-OK"));
         session.send(Input::Text(b"exit 0\r".to_vec()))?;
-        wait_for(&|frame| !frame.running && frame.status.contains("终端已"));
+        wait_for(&|frame| !frame.running && frame.status.contains("Terminal exited"));
         Ok(())
     }
 }

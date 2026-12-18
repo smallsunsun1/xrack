@@ -66,14 +66,14 @@ fn title(map: &WorldMap, id: u32) -> String {
                 .find(|p| p.id == id)
                 .map(|p| p.kind.as_str())
         })
-        .unwrap_or("对象");
+        .unwrap_or("Object");
     format!("#{id}   {label}")
 }
 fn members(map: &WorldMap, id: u32) -> io::Result<BTreeSet<u32>> {
     let instance = map
         .scene
         .parent(id)
-        .ok_or_else(|| invalid("选择预制体成员，或先创建预制体"))?;
+        .ok_or_else(|| invalid("Select a prefab member, or create a prefab first"))?;
     let mut ids: BTreeSet<_> = instance.members().iter().copied().collect();
     for (key, _) in map.hierarchy() {
         if map
@@ -127,7 +127,7 @@ impl Editor {
             .objects
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| invalid("对象不存在"))?;
+            .ok_or_else(|| invalid("Object not found"))?;
         self.bench.solo = Some(Isolation {
             root: id,
             members: ids,
@@ -150,7 +150,7 @@ impl Editor {
             .objects
             .iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| invalid("对象已移动或删除"))?;
+            .ok_or_else(|| invalid("Object moved or deleted"))?;
         let center = play::position(map, point);
         if !self.in_scope(id) {
             self.leave_prefab();
@@ -169,22 +169,22 @@ impl Editor {
     }
     pub(super) fn batch_reimport(&mut self, ui: &mut Studio) -> io::Result<&'static str> {
         let selected = self.marked_assets.clone();
-        let key = selected.first().ok_or_else(|| invalid("请选择模型"))?;
+        let key = selected.first().ok_or_else(|| invalid("Select a model"))?;
         self.review_models(key, selected.iter().map(String::as_str))?;
         self.open_page(ui, 3, Some(key.clone()))?;
         self.publish_work(ui)?;
         ui.set_drawer(false);
-        Ok("已汇总所选模型及共享输入 · 确认后点击后台重导入")
+        Ok("Selected models and shared inputs collected · Confirm and reimport in background")
     }
     fn bench_tab(&mut self, ui: &mut Studio, mode: i64) -> io::Result<()> {
         self.open_page(ui, mode, None)
     }
     fn open_page(&mut self, ui: &mut Studio, mode: i64, model: Option<String>) -> io::Result<()> {
         if !(1..=10).contains(&mode) {
-            return Err(invalid("未知工作台页面"));
+            return Err(invalid("Unknown workbench page"));
         }
         if self.selected.is_none() && !matches!(mode, 1 | 3) {
-            return Err(invalid("请先选择对象"));
+            return Err(invalid("Select an object first"));
         }
         let id = self.selected.unwrap_or_default();
         let map = self.doc.current();
@@ -280,7 +280,7 @@ impl Editor {
         let axis = usize::from(tool - 5);
         let mut map = self.doc.current().clone();
         let mut link = play::read::<play::JointLink>(&map, id, "JointLink")
-            .ok_or_else(|| invalid("关节已移除"))?;
+            .ok_or_else(|| invalid("Joint removed"))?;
         let amount = self.camera.along_axis_at(at, axis, delta) * 100.;
         let step = if self.work.snap { 10. } else { 1. };
         let field = match axis {
@@ -291,7 +291,7 @@ impl Editor {
         let value =
             (f64::from(*field) + (amount / step).round() * step).clamp(-10000., 10000.) as i32;
         if *field == value {
-            return Ok(Some("锚点未变化"));
+            return Ok(Some("Anchor unchanged"));
         }
         *field = value;
         let mut components = map.scene.components(id).cloned().unwrap_or_default();
@@ -299,13 +299,15 @@ impl Editor {
         map.set_components(id, components)?;
         if action == "drag" {
             self.drag = Some((id, map));
-            Ok(Some("拖动关节锚点，松开应用，移出视图取消"))
+            Ok(Some(
+                "Drag joint anchor, Release to apply, Leave viewport to cancel",
+            ))
         } else {
             self.doc.edit(|m| {
                 *m = map;
                 Ok::<_, io::Error>(())
             })?;
-            Ok(Some("已移动关节锚点"))
+            Ok(Some("Joint anchor moved"))
         }
     }
 
@@ -360,20 +362,20 @@ impl Editor {
     }
     fn bench_relink(&mut self, ui: &Studio) -> io::Result<()> {
         if self.pending_import.is_some() || self.peer.is_some() || self.levels.directory.is_none() {
-            return Err(invalid("请在本地项目中完成其他导入后再重新关联"));
+            return Err(invalid("Finish other local imports before relinking"));
         }
         let key = self
             .bench
             .model
             .as_ref()
-            .ok_or_else(|| invalid("请选择已有模型"))?;
+            .ok_or_else(|| invalid("Select an existing model"))?;
         if !self.assets.contains_key(key) {
-            return Err(invalid("模型已变化"));
+            return Err(invalid("Model changed"));
         }
         let mut db = self.sources.clone();
         let file = ui.get_work_text();
         if file.trim().is_empty() {
-            return Err(invalid("请选择替代文件"));
+            return Err(invalid("Select a replacement file"));
         }
         let asset = project::load_replacement(&mut db, key, Path::new(file.trim()))?;
         let mut assets = self.assets.clone();
@@ -438,10 +440,10 @@ impl Editor {
             ("fallen", Pose::Fallen),
         ]
         .get(index as usize)
-        .ok_or_else(|| invalid("未知动画状态"))?;
+        .ok_or_else(|| invalid("Unknown animation state"))?;
         let clip = clip.to_owned();
         if clip.is_empty() {
-            return Err(invalid("模型没有可用的动画片段"));
+            return Err(invalid("Model has no usable clips"));
         }
         self.doc.edit(|map| {
             self.inspector
@@ -459,11 +461,13 @@ impl Editor {
                         } if *current == pose => Some(clip),
                         _ => None,
                     });
-                let target = matching
-                    .next()
-                    .ok_or_else(|| invalid("状态图中没有对应姿态，请在动画节点中配置"))?;
+                let target = matching.next().ok_or_else(|| {
+                    invalid("Pose not found in state graph, Configure in the animation node")
+                })?;
                 if matching.next().is_some() {
-                    return Err(invalid("同一姿态存在多个节点，请在动画节点中分别配置"));
+                    return Err(invalid(
+                        "Multiple nodes for one pose, Configure each animation node",
+                    ));
                 }
                 target.clone_from(&clip);
                 graph.graph.validate(Domain::Motion).map_err(invalid)?;
@@ -487,7 +491,7 @@ impl Editor {
             return self.pin_action(ui, action, index, pointer[0] as i64);
         }
         if self.session.is_some() || ui.get_player() {
-            return Err(invalid("请先停止试玩"));
+            return Err(invalid("Stop play first"));
         }
         if matches!(
             action,
@@ -503,31 +507,31 @@ impl Editor {
             self.save_pins()?;
             self.bench.mode = 0;
             ui.set_work_mode(0);
-            return Ok("已关闭工作台");
+            return Ok("Workbench closed");
         }
         if action == "wb-exit" {
             self.leave_prefab();
             self.bench.mode = 0;
             ui.set_work_mode(0);
-            return Ok("已恢复场景视图");
+            return Ok("Scene view restored");
         }
         let id = self.selected.unwrap_or_default();
         let mode = self.bench.mode;
         if !matches!(action, "wb-tab" | "wb-open" | "wb-state-open")
             && (mode == 0 || self.selected != self.bench.actor)
         {
-            return Err(invalid("目标已改变，请重新打开工作台"));
+            return Err(invalid("Target changed. Reopen workbench"));
         }
         // Keep the repeated hit area alive for the entire pointer capture.
         // Replacing the bone list on press invalidates the grabbed row.
         if mode == 5 && action == "wb-rig-start" {
             if !ui.get_work_bones().iter().any(|m| m.node == index) {
-                return Err(invalid("关节已变化"));
+                return Err(invalid("Joint changed"));
             }
             self.bench.rig.node = Some(index as usize);
-            return Ok("正在操纵关节 · 拖出预览区取消");
+            return Ok("Adjusting joint · Drag outside to cancel");
         }
-        let mut message = "已更新工作台";
+        let mut message = "Workbench updated";
         if mode == 5 && matches!(action, "wb-rig-preview" | "wb-rig-bake") {
             let result = self.pose_drag(ui, id, pointer, action == "wb-rig-bake");
             if result.is_err() {
@@ -544,7 +548,7 @@ impl Editor {
             }
             (_, "wb-open") => {
                 self.bench_tab(ui, 1)?;
-                message = "搜索工具或场景对象，按 Esc 返回场景";
+                message = "Find tools or objects. Press Esc Scene";
             }
             (_, "wb-state-open") => {
                 let node = self.panels.graph.node;
@@ -553,7 +557,7 @@ impl Editor {
                     id,
                     "MotionGraph",
                 )
-                .ok_or_else(|| invalid("请先启用动画图"))?;
+                .ok_or_else(|| invalid("Enable animation graph first"))?;
                 let node =
                     if graph.graph.node(node).is_some() && self.panels.graph.object == Some(id) {
                         node
@@ -605,7 +609,7 @@ impl Editor {
                 let rows = ui.get_work_rows();
                 let item = rows
                     .get(index as usize)
-                    .ok_or_else(|| invalid("选项已改变"))?;
+                    .ok_or_else(|| invalid("Options changed"))?;
                 match mode {
                     1 if item.key <= -100 => return self.visit_match(ui, item),
                     1 if item.key < 0 => self.bench_tab(ui, -item.key)?,
@@ -614,7 +618,7 @@ impl Editor {
                         self.panels.mode = 0;
                         ui.set_work_mode(0);
                         self.bench.mode = 0;
-                        return Ok("已定位场景对象");
+                        return Ok("Scene object located");
                     }
                     2 | 4 => {
                         self.pick_actor(item.key as u32)?;
@@ -625,9 +629,9 @@ impl Editor {
                             .assets
                             .keys()
                             .nth(item.key as usize)
-                            .ok_or_else(|| invalid("资源清单已变化"))?;
+                            .ok_or_else(|| invalid("Asset list changed"))?;
                         if item.label != *name {
-                            return Err(invalid("模型已更新，请重新选择"));
+                            return Err(invalid("Model updated. Select again"));
                         }
                         self.open_page(ui, 3, Some(name.clone()))?;
                     }
@@ -640,7 +644,7 @@ impl Editor {
                         self.bench.axis = None;
                     }
                     6 => self.bench.joint.target = EntityRef::new(item.key as u32),
-                    _ => return Err(invalid("无效工作台操作")),
+                    _ => return Err(invalid("Invalid workbench action")),
                 }
             }
             (2, "wb-isolate") => {
@@ -648,7 +652,7 @@ impl Editor {
                 self.bench.mode = 0;
                 ui.set_work_mode(0);
                 ui.set_object_query(String::new());
-                return Ok("正在隔离编辑预制体，保存仍作用于完整场景");
+                return Ok("Editing prefab in isolation. Save still includes the entire scene");
             }
             (2, "wb-variant") => {
                 let name = ui.get_work_text();
@@ -656,7 +660,7 @@ impl Editor {
                 self.doc
                     .edit(|map| map.create_prefab_variant(id, &name, reg).map(drop))?;
                 ui.set_work_text(String::new());
-                message = "已从当前实例创建变体。原模板和其他实例保持不变。";
+                message = "Variant created from instance. Template and other instances unchanged.";
             }
             (2, "wb-reset") => {
                 let group = self
@@ -664,7 +668,7 @@ impl Editor {
                     .current()
                     .scene
                     .parent(id)
-                    .ok_or_else(|| invalid("请选择变体实例"))?
+                    .ok_or_else(|| invalid("Select a variant"))?
                     .prefab();
                 let reg = self.inspector.registry();
                 self.doc.edit(|map| {
@@ -672,7 +676,7 @@ impl Editor {
                     map.validate_references(reg)?;
                     self.inspector.validate(map)
                 })?;
-                message = "已恢复基础模板的默认值，保留实例覆盖";
+                message = "Base template defaults restored. Keep instance overrides";
             }
             (1, "wb-blueprint") => {
                 let result = self.xr_action(ui, "xr-open", [0.; 2], [0.; 2])?;
@@ -692,39 +696,41 @@ impl Editor {
                 ui.set_work_mode(0);
                 return Ok(result);
             }
-            (3, verb) if verb.starts_with("wb-geometry") => return self.geometry_action(ui, verb),
+            (3, verb) if verb.starts_with("wb-geometry") => {
+                return self.geometry_action(ui, verb, index);
+            }
             (3, "wb-impact") => {
                 let key = self
                     .bench
                     .model
                     .clone()
-                    .ok_or_else(|| invalid("请选择模型"))?;
+                    .ok_or_else(|| invalid("Select a model"))?;
                 self.review_import(&key)?;
-                message = "已分析共享依赖，重导入会保留模型键";
+                message = "Shared dependencies analyzed, Reimport keeps the model key";
             }
             (3, "wb-reimport") => {
                 let key = self
                     .bench
                     .model
                     .as_deref()
-                    .ok_or_else(|| invalid("请选择模型"))?;
+                    .ok_or_else(|| invalid("Select a model"))?;
                 if self.impact.as_ref().is_none_or(|p| p.key != key) {
-                    return Err(invalid("请先检查当前模型的依赖"));
+                    return Err(invalid("Inspect model dependencies"));
                 }
                 let path = self
                     .sources
                     .source(key)
-                    .ok_or_else(|| invalid("模型已经移除"))?
+                    .ok_or_else(|| invalid("Model removed"))?
                     .file
                     .clone();
                 self.start_import(vec![path], super::imports::Kind::Reimport)?;
                 ui.set_import_busy(true);
-                ui.set_import_status("正在重导入共享依赖".into());
-                message = "正在后台重导入，全部校验通过后生效";
+                ui.set_import_status("Reimporting shared dependencies".into());
+                message = "Reimporting in background, Takes effect after validation";
             }
             (3, "wb-relink") => {
                 self.bench_relink(ui)?;
-                message = "已更新模型。保存时将复制依赖并更新项目清单。";
+                message = "Model updated. Saving copies dependencies and updates the manifest.";
             }
             (3, "wb-references") => {
                 let key = self
@@ -732,7 +738,7 @@ impl Editor {
                     .model
                     .as_ref()
                     .and_then(|name| self.palette.iter().position(|item| item == name))
-                    .ok_or_else(|| invalid("请选择模型"))?;
+                    .ok_or_else(|| invalid("Select a model"))?;
                 ui.set_content_search(String::new());
                 ui.set_content_filter(1);
                 ui.set_content_key(key as i64);
@@ -753,13 +759,13 @@ impl Editor {
             (5, "wb-rig-axis") if (0..3).contains(&index) => self.bench.rig.axis = index as usize,
             (5, "wb-rig-pole") => self.bench.rig.flip = !self.bench.rig.flip,
             (5, "wb-rig-length") => self.bench.rig.links = index.clamp(2, 8) as usize,
-            (5, "wb-rig-cancel") => message = "已取消姿态草稿",
+            (5, "wb-rig-cancel") => message = "Pose draft canceled",
             (5, "wb-bone") => {
                 let bones = ui.get_work_bones();
                 let bone = bones
                     .iter()
                     .find(|m| m.node == index)
-                    .ok_or_else(|| invalid("骨骼已变化"))?;
+                    .ok_or_else(|| invalid("Bone changed"))?;
                 self.bench.rig.node = Some(index as usize);
                 if bone.track >= 0 {
                     self.bench.channel = bone.track as usize;
@@ -769,7 +775,7 @@ impl Editor {
             }
             (5, "wb-channel") => {
                 if !ui.get_work_lines().iter().any(|line| line.key == index) {
-                    return Err(invalid("轨道已变化"));
+                    return Err(invalid("Track changed"));
                 }
                 ui.set_work_text(String::new());
                 self.bench.channel = index as usize;
@@ -782,14 +788,14 @@ impl Editor {
             }
             (5, "wb-key-set" | "wb-key-delete" | "wb-key-reset") => {
                 self.edit_key(ui, id, action)?;
-                message = "已更新当前对象的动画覆盖，可撤销。";
+                message = "Animation overrides updated, Undoable.";
             }
             (5, "wb-key-step") => {
                 let data = ui.get_work_data();
                 let track = motion::rig(&data.model)
                     .and_then(|rig| rig.clips().get(self.bench.clip))
                     .and_then(|c| c.tracks.get(self.bench.channel))
-                    .ok_or_else(|| invalid("请选择变换轨道"))?;
+                    .ok_or_else(|| invalid("Select a transform track"))?;
                 let time = ui.get_work_seconds() as f32;
                 let next = if index < 0 {
                     track
@@ -817,7 +823,7 @@ impl Editor {
             }
             (5, "wb-bind") => {
                 self.bind_clip(id, &ui.get_work_data().clip, index)?;
-                message = "已绑定 Animator 动画片段";
+                message = "Bound Animator Animation clip";
             }
             (6, "wb-radius") => self.bench.shape.radius = index.clamp(10, 400) as i32,
             (6, "wb-bounce") => self.bench.shape.bounce = index.clamp(0, 100) as i32,
@@ -836,9 +842,9 @@ impl Editor {
             }
             (6, "wb-apply") => {
                 self.bench_physics(id)?;
-                message = "碰撞体、重力和关节已作为一次编辑提交，可撤销。";
+                message = "Collider, Gravity and joints committed together, Undoable.";
             }
-            _ => return Err(invalid("无效工作台操作")),
+            _ => return Err(invalid("Invalid workbench action")),
         }
         self.bench.sync_draft(matches!(
             action,

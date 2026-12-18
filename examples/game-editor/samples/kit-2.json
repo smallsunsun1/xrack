@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "id": "xrack.terrain-kit",
+  "title": "Scene tools",
+  "version": [
+    1,
+    2,
+    0
+  ],
+  "entries": [
+    {
+      "type": "tool",
+      "title": "Shift X by 24 px",
+      "host": "xrack.align",
+      "command": "shift",
+      "values": {
+        "value": 24
+      }
+    },
+    {
+      "type": "blueprint",
+      "title": "Actor heading",
+      "source": "export component ActorLogic inherits Object {\n    signal pose(yaw: int, scale: int);\n    signal tilt(pitch: int, roll: int);\n    signal drive(vx: int, vz: int);\n\n    public function tick(frame: int, hp: int) {\n        let angle = root.angle-for(frame);\n        if hp < 50 {\n            root.pose.emit(angle, 125);\n        } else {\n            root.pose.emit(angle, 100);\n        }\n    }\n\n    private pure function angle-for(frame: int) -> int {\n        frame * 2 % 360\n    }\n}\n"
+    },
+    {
+      "type": "tool",
+      "title": "Arrange diagonally",
+      "host": "xrack.align",
+      "command": "offset",
+      "values": {
+        "x": 16,
+        "z": 24
+      }
+    }
+  ]
+}

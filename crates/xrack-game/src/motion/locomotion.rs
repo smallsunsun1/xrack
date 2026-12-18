@@ -26,14 +26,14 @@ impl RootMotion {
             || !(2..=64).contains(&self.samples.len())
             || self.samples.first() != Some(&RootPoint::default())
         {
-            return Err("无效的水平根运动采样");
+            return Err("Invalid horizontal root motion samples");
         }
         let step = self.duration_ms as f64 / (self.samples.len() - 1) as f64;
         if self.samples.windows(2).any(|p| {
             f64::from(p[1].x.abs_diff(p[0].x)).hypot(f64::from(p[1].z.abs_diff(p[0].z)))
                 > step * 100.
         }) {
-            return Err("根运动速度超过 100 m/s");
+            return Err("Root motion speed exceeds 100 m/s");
         }
         Ok(())
     }
@@ -74,16 +74,43 @@ pub struct Gait {
     /// Nominal m/s in centimeters per second for in-place motion.
     pub speed_cm: u32,
     pub trajectory: Vec<RootPoint>,
+    /// Per-effector support intervals. Bit i describes trajectory sample i.
+    pub support: [u32; 2],
 }
 #[derive(Component, Clone, Default, Reflect, Debug, PartialEq, Eq)]
 pub struct MotionMatching {
+    pub feet: Vec<u32>,
     pub clips: Vec<Gait>,
 }
+impl Gait {
+    pub fn contacts(&self, at: usize) -> u8 {
+        self.support.iter().enumerate().fold(0, |mask, (i, track)| {
+            mask | (((track >> (at % 32)) & 1) as u8) << i
+        })
+    }
+    pub fn contacts_at(&self, seconds: f64) -> u8 {
+        if self.duration_ms == 0 || !seconds.is_finite() {
+            return 0;
+        }
+        let n = self.trajectory.len().saturating_sub(1);
+        let phase = (seconds * 1000. / f64::from(self.duration_ms)).rem_euclid(1.);
+        self.contacts((phase * n as f64).floor() as usize)
+    }
+}
 impl MotionMatching {
+    pub fn support_at(&self, name: &str, seconds: f64) -> u8 {
+        self.clips
+            .iter()
+            .find(|g| g.clip == name)
+            .map_or(0, |g| g.contacts_at(seconds))
+    }
     /// Match current and future local velocity, preserving phase across loops.
     pub fn database(&self) -> Result<PoseDatabase<6>, &'static str> {
+        if self.feet.len() > 2 || (self.feet.len() == 2 && self.feet[0] == self.feet[1]) {
+            return Err("Duplicate or excess support joints");
+        }
         if self.clips.is_empty() || self.clips.len() > 12 {
-            return Err("动作库需要 1 到 12 个片段");
+            return Err("The motion library requires 1 to 12 clips");
         }
         let mut rows = vec![];
         let mut names = std::collections::BTreeSet::new();
@@ -95,7 +122,7 @@ impl MotionMatching {
                 || gait.duration_ms == 0
                 || gait.speed_cm > 10000
             {
-                return Err("动作片段重复或采样无效");
+                return Err("Duplicate motion clip or invalid sample");
             }
             let velocity = |i: usize| {
                 let a = gait.trajectory[i % n];
@@ -123,7 +150,7 @@ impl MotionMatching {
                 };
                 rows.push(MotionSample {
                     features,
-                    contacts: 0,
+                    contacts: gait.contacts(i),
                     play: MeshPlayback {
                         clip: gait.clip.clone(),
                         time: phase * f64::from(gait.duration_ms) * 0.001,
@@ -149,6 +176,7 @@ fn root_steps_accumulate_across_loops_and_gait_search_selects_speed() {
     assert_eq!(path.cursor_ms, 200);
     assert!((path.advance(10, 90., 1.)[1] + 2.).abs() < 1e-9);
     let db = MotionMatching {
+        feet: vec![],
         clips: [("idle", 0), ("walk", 200)]
             .into_iter()
             .map(|(name, speed_cm)| Gait {
@@ -156,6 +184,7 @@ fn root_steps_accumulate_across_loops_and_gait_search_selects_speed() {
                 speed_cm,
                 duration_ms: 500,
                 trajectory: vec![RootPoint::default(); 9],
+                support: [0; 2],
             })
             .collect(),
     }
@@ -168,4 +197,26 @@ fn root_steps_accumulate_across_loops_and_gait_search_selects_speed() {
             .clip,
         "walk"
     );
+}
+
+#[test]
+fn support_windows_constrain_transitions_and_wrap() {
+    let gait = |name: &str, mask| Gait {
+        clip: name.into(),
+        duration_ms: 1000,
+        speed_cm: 0,
+        trajectory: vec![RootPoint::default(); 5],
+        support: mask,
+    };
+    let library = MotionMatching {
+        feet: vec![11, 23],
+        clips: vec![gait("stand", [3, 12]), gait("step", [0, 15])],
+    };
+    assert_eq!(library.support_at("stand", 0.24), 1);
+    assert_eq!(library.support_at("stand", 0.5), 2);
+    assert_eq!(library.support_at("stand", 1.1), 1);
+    let db = library.database().unwrap();
+    let (selected, _) = db.find([0.; 6], [1.; 6], 1, "step", 10.).unwrap();
+    assert_eq!(selected.clip, "stand");
+    assert!(db.find([0.; 6], [1.; 6], 3, "", 0.).is_none());
 }

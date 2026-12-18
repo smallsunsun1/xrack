@@ -12,7 +12,7 @@ struct BlendActor {
 }
 
 export component ModelBlendDemo inherits Window {
-    title <- "XRack · 模型三角面粒子";
+    title <- "XRack · Mesh triangle particles";
     width <- 640px; height <- 457px;
     background <- #182333;
 
@@ -110,7 +110,7 @@ export component ModelBlendDemo inherits Window {
     }
     mode-button := Button {
         x <- 18px; y <- 363px; width <- 130px; height <- 36px;
-        text <- root.mode == "explode" ? "散开" : root.mode == "construct" ? "聚合" : "转移";
+        text <- root.mode == "explode" ? "Scatter" : root.mode == "construct" ? "Aggregate" : "Transfer";
         clicked => {
             root.running = false;
             root.mode = root.mode == "explode" ? "construct" : root.mode == "construct" ? "transfer" : "explode";
@@ -118,21 +118,21 @@ export component ModelBlendDemo inherits Window {
     }
     order-button := Button {
         x <- 160px; y <- 363px; width <- 130px; height <- 36px;
-        text <- root.order == "sequential" ? "按网格顺序" : root.order == "random" ? "随机发射" : "平面扫过";
+        text <- root.order == "sequential" ? "Mesh order" : root.order == "random" ? "Random emission" : "Plane sweep";
         clicked => {
             root.order = root.order == "sequential" ? "random" : root.order == "random" ? "activation" : "sequential";
         }
     }
     play-toggle := Button {
-        x <- 302px; y <- 363px; width <- 116px; height <- 36px; text <- root.running ? "暂停" : "播放";
+        x <- 302px; y <- 363px; width <- 116px; height <- 36px; text <- root.running ? "Pause" : "Play";
         clicked => {
             if !root.running && root.time >= 2 { root.time = 0; }
             root.running = !root.running;
         }
     }
-    CheckBox { x <- 430px; y <- 363px; width <- 89px; height <- 36px; text <- "变换终点"; checked <-> root.transformed; }
+    CheckBox { x <- 430px; y <- 363px; width <- 89px; height <- 36px; text <- "End transform"; checked <-> root.transformed; }
     CheckBox { x <- 527px; y <- 363px; width <- 96px; height <- 36px; text <- "glTF"; checked <-> root.imported; }
-    Label { x <- 18px; y <- 414px; width <- 46px; height <- 32px; text <- "时间"; }
-    CheckBox { x <- 509px; y <- 411px; width <- 118px; height <- 36px; text <- "场景锚点"; checked <-> root.named-nodes; }
+    Label { x <- 18px; y <- 414px; width <- 46px; height <- 32px; text <- "Time"; }
+    CheckBox { x <- 509px; y <- 411px; width <- 118px; height <- 36px; text <- "Scene anchor"; checked <-> root.named-nodes; }
     time-slider := Slider { x <- 68px; y <- 411px; width <- 425px; height <- 36px; minimum <- 0; maximum <- 2; value <-> root.time; }
 }

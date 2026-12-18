@@ -21,15 +21,15 @@ pub(crate) fn validate(map: &WorldMap) -> io::Result<()> {
         {
             continue;
         }
-        let effect =
-            play::read::<ParticleEffect>(map, p.id, NAME).ok_or_else(|| invalid("无效粒子组件"))?;
+        let effect = play::read::<ParticleEffect>(map, p.id, NAME)
+            .ok_or_else(|| invalid("Invalid particle component"))?;
         effect.validate().map_err(invalid)?;
         let (layers, particles) = effect.budget();
         total.0 += layers;
         total.1 += particles;
     }
     if total.0 > MAX_PARTICLE_EMITTERS || total.1 > MAX_PARTICLES as usize {
-        return Err(invalid("场景超过 16 个发射层或 8192 粒子的上限"));
+        return Err(invalid("Scene exceeds 16 emitters or 8192 particle limit"));
     }
     Ok(())
 }
@@ -74,25 +74,25 @@ pub(crate) fn append(out: &mut Vec<FxLayer>, effect: &ParticleEffect, origin: [f
 
 struct Setting(&'static str, &'static str, i64, i64, i64);
 const FIELDS: &[Setting] = &[
-    Setting("rate", "速率 / 秒", 0, 500, 5),
-    Setting("burst", "首次爆发", 0, 512, 10),
-    Setting("lifetime", "寿命 ms", 50, 8000, 50),
-    Setting("delay", "启动延时 ms", 0, 10000, 50),
-    Setting("lift", "上升 cm/s", -2000, 2000, 10),
-    Setting("gravity", "重力 cm/s²", -3000, 3000, 25),
-    Setting("spread", "扩散 cm/s", 0, 1500, 10),
-    Setting("size", "初始尺寸 cm", 1, 300, 1),
-    Setting("end_size", "结束尺寸 cm", 0, 300, 1),
-    Setting("intensity", "强度 %", 0, 800, 10),
-    Setting("trail", "拖尾段数", 0, 24, 1),
-    Setting("seed", "随机种子", 1, 65535, 1),
-    Setting("rgba[0]", "红", 0, 255, 5),
-    Setting("rgba[1]", "绿", 0, 255, 5),
-    Setting("rgba[2]", "蓝", 0, 255, 5),
-    Setting("rgba[3]", "透明度", 0, 255, 5),
-    Setting("offset[0]", "X 偏移 cm", -500, 500, 5),
-    Setting("offset[1]", "Y 偏移 cm", -500, 500, 5),
-    Setting("offset[2]", "Z 偏移 cm", -500, 500, 5),
+    Setting("rate", "Rate / s", 0, 500, 5),
+    Setting("burst", "Initial burst", 0, 512, 10),
+    Setting("lifetime", "Lifetime ms", 50, 8000, 50),
+    Setting("delay", "Start delay ms", 0, 10000, 50),
+    Setting("lift", "Raise cm/s", -2000, 2000, 10),
+    Setting("gravity", "Gravity cm/s²", -3000, 3000, 25),
+    Setting("spread", "Spread cm/s", 0, 1500, 10),
+    Setting("size", "Initial size cm", 1, 300, 1),
+    Setting("end_size", "End size cm", 0, 300, 1),
+    Setting("intensity", "Intensity %", 0, 800, 10),
+    Setting("trail", "Trail segments", 0, 24, 1),
+    Setting("seed", "Random seed", 1, 65535, 1),
+    Setting("rgba[0]", "Red", 0, 255, 5),
+    Setting("rgba[1]", "Green", 0, 255, 5),
+    Setting("rgba[2]", "Blue", 0, 255, 5),
+    Setting("rgba[3]", "Opacity", 0, 255, 5),
+    Setting("offset[0]", "X Offset cm", -500, 500, 5),
+    Setting("offset[1]", "Y Offset cm", -500, 500, 5),
+    Setting("offset[2]", "Z Offset cm", -500, 500, 5),
 ];
 #[derive(Default, Clone)]
 pub(super) struct Draft {
@@ -131,19 +131,19 @@ impl Draft {
             .fold(4., f64::max);
         let (enabled, total) = self.effect.budget();
         data.stats = format!(
-            "{enabled} 个活动层   ·   容量 {total}   ·   {:.2} s",
+            "{enabled} active layers   ·   Capacity {total}   ·   {:.2} s",
             data.duration
         );
         for (i, layer) in self.effect.layers.iter().enumerate() {
             let l = layer.resolved();
             let kind = if l.trail > 0 {
-                "拖尾"
+                "Trail"
             } else if l.burst > 0 {
-                "爆发"
+                "Burst"
             } else if l.end_size > l.size {
-                "雾团"
+                "Fog"
             } else {
-                "火花"
+                "Sparks"
             };
             row(
                 rows,
@@ -158,12 +158,12 @@ impl Draft {
             );
         }
         let Some(layer) = self.effect.layers.get(self.active) else {
-            data.info = "添加一个发射层开始预览".into();
+            data.info = "Add an emitter to preview".into();
             return;
         };
         let result = layer.resolved();
         data.fx_output = format!(
-            "输出    {} / 秒   ·   {} 爆发   ·   {} cm",
+            "Output    {} / s   ·   {} Burst   ·   {} cm",
             result.rate, result.burst, result.size
         );
         data.fx_nodes = layer
@@ -224,14 +224,14 @@ impl Editor {
                 let nodes = &mut draft
                     .layers
                     .get_mut(d.active)
-                    .ok_or_else(|| invalid("请先添加发射层"))?
+                    .ok_or_else(|| invalid("Add an emitter first"))?
                     .modules;
                 let mut slot = d.module;
                 match v {
                     "wb-fx-node-add" => {
                         let op = *EmitterOp::ALL
                             .get(index as usize)
-                            .ok_or_else(|| invalid("无效模块"))?;
+                            .ok_or_else(|| invalid("Invalid module"))?;
                         nodes.push(EmitterModule {
                             enabled: true,
                             op,
@@ -244,7 +244,7 @@ impl Editor {
                         let dest = slot
                             .checked_add_signed(index.signum() as isize)
                             .filter(|&to| to < nodes.len() && slot < nodes.len())
-                            .ok_or_else(|| invalid("已到模块边界"))?;
+                            .ok_or_else(|| invalid("Module boundary reached"))?;
                         nodes.swap(slot, dest);
                         slot = dest;
                     }
@@ -267,31 +267,31 @@ impl Editor {
                         n.amount = (n.amount + module_info(n.op).2 * index.signum() as i32)
                             .clamp(min, if n.op == EmitterOp::Trail { 24 } else { 1000 });
                     }
-                    _ => return Err(invalid("请先选择模块")),
+                    _ => return Err(invalid("Select a module first")),
                 }
                 draft.validate().map_err(invalid)?;
                 d.module = slot;
                 d.effect = draft;
-                return Ok("从上到下执行模块，应用后写入场景");
+                return Ok("Modules run top to bottom, Applied changes update the scene");
             }
             "wb-pick" => {
                 d.module = 0;
                 let rows = ui.get_work_rows();
                 d.active = rows
                     .get(index as usize)
-                    .ok_or_else(|| invalid("发射层已变化"))?
+                    .ok_or_else(|| invalid("Emitter changed"))?
                     .key as usize;
             }
             "wb-fx-add" => {
                 if d.effect.layers.len() >= 8 {
-                    return Err(invalid("最多八个发射层"));
+                    return Err(invalid("Up to eight emitters"));
                 }
                 let layer = match index {
                     0 => Emitter::default(),
                     1 => Emitter::mist(),
                     2 => Emitter::comet(),
                     3 => Emitter::pulse(),
-                    _ => return Err(invalid("未知预设")),
+                    _ => return Err(invalid("Unknown preset")),
                 };
                 d.module = 0;
                 d.active = d.effect.layers.len();
@@ -317,14 +317,14 @@ impl Editor {
                     map.set_components(id, components)?;
                     self.inspector.validate(map)
                 })?;
-                return Ok("粒子组件已写入场景，可撤销");
+                return Ok("Particle component saved, Undoable");
             }
             _ => {
                 let layer = d
                     .effect
                     .layers
                     .get_mut(d.active)
-                    .ok_or_else(|| invalid("请添加发射层"))?;
+                    .ok_or_else(|| invalid("Add an emitter"))?;
                 match verb {
                     "wb-fx-toggle" => layer.enabled = !layer.enabled,
                     "wb-fx-delete" => {
@@ -337,32 +337,32 @@ impl Editor {
                         let value = layer
                             .read_field(field.0)
                             .and_then(|s| s.parse::<i64>().ok())
-                            .ok_or_else(|| invalid("无效发射参数"))?;
+                            .ok_or_else(|| invalid("Invalid emitter settings"))?;
                         let value = (value + index.signum() * field.4).clamp(field.2, field.3);
                         layer
                             .write_field(field.0, &value.to_string())
                             .map_err(io::Error::other)?;
                     }
-                    _ => return Err(invalid("未知粒子操作")),
+                    _ => return Err(invalid("Unknown particle action")),
                 }
             }
         }
-        Ok("粒子预览 · 应用后写入场景")
+        Ok("Particle preview · Applied changes update the scene")
     }
 }
 
 fn module_info(op: EmitterOp) -> (&'static str, i32, i32, &'static str) {
     use EmitterOp::*;
     match op {
-        Rate => ("发射增量", 25, 5, "/s"),
-        RateScale => ("发射倍率", 150, 10, "%"),
-        Burst => ("首次爆发", 50, 10, ""),
-        Lift => ("升力", 100, 25, "cm/s"),
-        Wind => ("扩散", 100, 20, "cm/s"),
-        Size => ("尺寸", 150, 10, "%"),
-        Glow => ("亮度", 150, 10, "%"),
-        Gravity => ("重力", -150, 25, "cm/s²"),
-        Trail => ("拖尾", 8, 1, "段"),
-        Delay => ("延迟", 300, 50, "ms"),
+        Rate => ("Emission delta", 25, 5, "/s"),
+        RateScale => ("Emission scale", 150, 10, "%"),
+        Burst => ("Initial burst", 50, 10, ""),
+        Lift => ("Lift", 100, 25, "cm/s"),
+        Wind => ("Spread", 100, 20, "cm/s"),
+        Size => ("Size", 150, 10, "%"),
+        Glow => ("Brightness", 150, 10, "%"),
+        Gravity => ("Gravity", -150, 25, "cm/s²"),
+        Trail => ("Trail", 8, 1, "segments"),
+        Delay => ("Delay", 300, 50, "ms"),
     }
 }

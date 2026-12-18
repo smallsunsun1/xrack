@@ -93,16 +93,16 @@ export component InstanceRepeaterDemo inherits Window {
         model <- root.show-gpu ? root.hardware : root.stations;
     }
     move-base := Button {
-        x: 12px; y: 204px; width: 94px; text: "移动第一行";
+        x: 12px; y: 204px; width: 94px; text: "Move first row";
         clicked => { root.shift = root.shift == 0 ? 0.6 : 0; }
     }
     table-switch := Button {
-        x: 116px; y: 204px; width: 94px; text: "切换实例表";
+        x: 116px; y: 204px; width: 94px; text: "Switch instances";
         clicked => { root.enabled-table = !root.enabled-table; }
     }
     show-hardware := Button {
         x: 220px; y: 204px; width: 108px;
-        text <- root.show-gpu ? "显示委托" : "显示 GPU 实例";
+        text <- root.show-gpu ? "Show delegate" : "Show GPU Instances";
         clicked => { root.show-gpu = !root.show-gpu; }
     }
 }

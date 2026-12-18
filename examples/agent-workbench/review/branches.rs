@@ -27,7 +27,7 @@ impl Checkout {
         let branch = current_branch(&root);
         let head = revision(&root);
         if branch.is_none() && head.is_none() {
-            return Err("无法读取当前 Git 工作树".into());
+            return Err("Cannot read the current Git worktree".into());
         }
         Ok(Self { root, branch, head })
     }
@@ -75,25 +75,25 @@ fn local_branches(root: &Path) -> Result<Vec<Branch>, String> {
         STATUS_LIMIT,
     )?;
     if truncated {
-        return Err("本地分支列表超出读取上限".into());
+        return Err("Local branch list exceeds read limit".into());
     }
     std::str::from_utf8(&bytes)
-        .map_err(|_| "分支名必须使用 UTF-8")?
+        .map_err(|_| "Branch names must use UTF-8")?
         .lines()
         .map(|line| {
             let mut values = line.split('\0');
             let name = values
                 .next()
                 .filter(|name| !name.is_empty())
-                .ok_or("无效的 Git 分支名")?;
+                .ok_or("Invalid Git branch name")?;
             let commit = values
                 .next()
                 .filter(|commit| !commit.is_empty())
-                .ok_or("缺少分支提交 ID")?;
+                .ok_or("Missing branch commit ID")?;
             let checked_out = match values.next() {
                 Some("1") => true,
                 Some("0") => false,
-                _ => return Err("无法读取分支的工作树占用状态".into()),
+                _ => return Err("Cannot check which worktree owns branch".into()),
             };
             Ok(Branch {
                 name: name.into(),
@@ -136,46 +136,48 @@ impl Plan {
         running: &[PathBuf],
     ) -> Result<Completed, String> {
         if name.is_empty() || name.starts_with('-') || name.chars().any(char::is_control) {
-            return Err("请输入有效的 Git 分支名".into());
+            return Err("Enter a valid Git branch name".into());
         }
         let current = Checkout::read(workspace)?;
         if current != self.checkout {
-            return Err("当前分支或提交已变化，请重新读取分支列表".into());
+            return Err("Current branch or commit changed. Reload the branch list".into());
         }
         if running
             .iter()
             .any(|workspace| git_root(workspace).as_ref() == Ok(&current.root))
         {
-            return Err("此工作树有活动会话，请等待当前轮次结束".into());
+            return Err(
+                "Worktree has active conversations. Wait for the current turn to finish".into(),
+            );
         }
         let target = local_branches(&current.root)?;
         if create {
             let (checked, truncated) =
                 git(&current.root, &["check-ref-format", "--branch", name], 4096)
-                    .map_err(|_| "请输入有效的 Git 分支名")?;
+                    .map_err(|_| "Enter a valid Git branch name")?;
             if truncated || std::str::from_utf8(&checked).map(str::trim_end) != Ok(name) {
-                return Err("请输入明确的分支名".into());
+                return Err("Enter an explicit branch name".into());
             }
             if current.branch.as_deref() == Some(name)
                 || target.iter().any(|branch| branch.name == name)
             {
-                return Err("该本地分支已存在".into());
+                return Err("Local branch already exists".into());
             }
         } else {
             let selected = self
                 .branches
                 .iter()
                 .find(|branch| branch.name == name)
-                .ok_or("请从列表选择本地分支")?;
+                .ok_or("Select a local branch")?;
             let latest = target
                 .iter()
                 .find(|branch| branch.name == name)
-                .ok_or("目标分支已被删除")?;
+                .ok_or("Target branch deleted")?;
             if latest.checked_out {
-                return Err("这个分支已在工作树中检出".into());
+                return Err("Already checked out in a worktree".into());
             }
             if latest != selected {
-                return Err("目标分支的提交已变化，请重新读取分支列表".into());
+                return Err("Target branch commit changed. Reload the branch list".into());
             }
         }
         let mut command = git_command(&current.root);
@@ -201,7 +203,7 @@ impl Plan {
             .stdout(stdout)
             .stderr(stderr)
             .status()
-            .map_err(|error| format!("无法运行 Git：{error}"))?;
+            .map_err(|error| format!("Cannot run Git: {error}"))?;
         let checkout = Checkout::read(workspace)?;
         let detail = || {
             output
@@ -222,7 +224,7 @@ impl Plan {
         }
         let error = detail();
         Err(if error.is_empty() {
-            format!("Git 未切换到所选分支（{status}）")
+            format!("Git Selected branch not checked out ({status})")
         } else {
             error
         })
@@ -410,7 +412,9 @@ pub(super) fn attach(ui: &mut AgentWorkbench, snapshots: watch::Receiver<Snapsho
         let create = ui.get_git_branch_mode() == "create";
         if !create && !ui.invoke_can_switch_workspace_checkout() {
             pending.replace(Some((scope, plan)));
-            ui.set_git_branch_error("请先保存或关闭此工作目录中有未保存改动的编辑器".into());
+            ui.set_git_branch_error(
+                "Save or close editors with unsaved changes in this directory".into(),
+            );
             return;
         }
         let name = if create {
@@ -584,7 +588,7 @@ mod tests {
                 .change(root, "feature/ui", false, &[])
                 .err()
                 .unwrap()
-                .contains("目标分支的提交已变化")
+                .contains("Target branch commit changed")
         );
         let sibling = tempfile::tempdir()?;
         let worktree = sibling.path().join("other");
@@ -606,7 +610,7 @@ mod tests {
                 .change(root, "feature/ui", false, &[])
                 .err()
                 .unwrap()
-                .contains("已在工作树中检出")
+                .contains("checked out in a worktree")
         );
         assert_eq!(current_branch(root).as_deref(), Some("main"));
         assert_eq!(current_branch(&worktree).as_deref(), Some("feature/ui"));

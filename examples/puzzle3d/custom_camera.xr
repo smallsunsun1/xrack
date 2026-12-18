@@ -15,7 +15,7 @@ struct CameraActor {
 }
 
 export component CustomCameraDemo inherits Window {
-    title <- "XRack · 自定义投影";
+    title <- "XRack · Custom projection";
     width <- 432px; height <- 330px; resizable <- false;
     background <- #152131;
     in-out property <float> skew: 0.35;
@@ -104,14 +104,14 @@ export component CustomCameraDemo inherits Window {
     HorizontalLayout {
         x <- 12px; y <- 282px; width <- 408px; height <- 34px; spacing <- 8px;
         projection-switch := Button {
-            text <- root.parallel ? "平行剪切" : "非对称透视";
+            text <- root.parallel ? "Parallel shear" : "Asymmetric frustum";
             clicked => { root.parallel = !root.parallel; }
         }
         skew-switch := Button {
-            text <- "切换斜切";
+            text <- "Toggle shear";
             clicked => { root.skew = root.skew > 0 ? -0.35 : 0.35; }
         }
-        mirror-switch := CheckBox { text <- "镜像"; checked <-> root.mirrored; }
-        effects-switch := CheckBox { text <- "特效"; checked <-> root.effects; }
+        mirror-switch := CheckBox { text <- "Mirror"; checked <-> root.mirrored; }
+        effects-switch := CheckBox { text <- "FX"; checked <-> root.effects; }
     }
 }

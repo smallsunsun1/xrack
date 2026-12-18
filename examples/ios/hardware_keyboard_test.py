@@ -1586,10 +1586,10 @@ def exercise_choice_dynamic_type(ui: Simulator) -> None:
 
 
 def exercise_split_demo(ui: Simulator) -> None:
-    ui.launch("保存布局")
+    ui.launch("Save layout")
 
     def is_divider(row: dict[str, Any]) -> bool:
-        return row.get("AXLabel") == "导航" and row.get("AXValue") is not None
+        return row.get("AXLabel") == "Navigation" and row.get("AXValue") is not None
 
     def divider() -> dict[str, Any]:
         rows: list[dict[str, Any]] = ui.wait(
@@ -1633,15 +1633,15 @@ def exercise_split_demo(ui: Simulator) -> None:
     expect_value(initial + 48)
     ui.key(79)  # Right
     expect_value(initial + 56)
-    ui.tap("保存布局")
+    ui.tap("Save layout")
     before_mirror: dict[str, float] = divider()["frame"]
-    ui.tap("LTR · 切换方向")
-    ui.label("RTL · 切换方向")
+    ui.tap("LTR")
+    ui.label("RTL")
     assert divider()["frame"]["x"] > before_mirror["x"]
     expect_value(initial + 56)
     drag(-32)
     expect_value(initial + 88)
-    ui.tap("恢复布局")
+    ui.tap("Restore layout")
     expect_value(initial + 56)
     print(
         "PASS: UIKit exposes an adjustable divider, and touch, keyboard, RTL and restore update the same value"
@@ -2489,7 +2489,7 @@ def main() -> None:
             if args.edit_menu_escape
             else "Inspection options"
             if args.group_title_dynamic_type
-            else "保存布局"
+            else "Save layout"
             if args.split_demo
             else "Check pump pressure"
         )

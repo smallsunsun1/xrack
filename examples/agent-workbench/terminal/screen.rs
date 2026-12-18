@@ -111,9 +111,9 @@ impl Frame {
                 rows: rows.get(),
             },
             status: if history {
-                "历史输出"
+                "Previous output"
             } else {
-                "本机终端"
+                "Local terminal"
             }
             .into(),
             running: true,

@@ -43,7 +43,7 @@ pub(super) fn publish(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Op
             counts[index] += 1;
             let project = folder_name(row.project());
             let location = if row.project_workspace.is_some() {
-                format!("{project} · 工作树")
+                format!("{project} · Worktree")
             } else {
                 project
             };
@@ -116,19 +116,19 @@ mod tests {
         snapshot.conversations.extend([
             row(
                 1,
-                "构建工具",
+                "Build tools",
                 "/workspace/tools",
                 ConversationActivity::Running,
             ),
             row(
                 2,
-                "校对示例",
+                "Review example",
                 "/workspace/examples",
                 ConversationActivity::NeedsInput,
             ),
             row(
                 3,
-                "验证组件",
+                "Verify component",
                 "/workspace/components",
                 ConversationActivity::Updated,
             ),

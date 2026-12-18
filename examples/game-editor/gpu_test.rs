@@ -523,18 +523,18 @@ fn arena_renders_graph_clips_and_profile_from_the_running_world()
         "{}",
         app.get_event_log()
     );
-    assert!(app.get_graphics_info().contains("绘制"));
-    assert!(app.get_frame_info().contains("模拟"));
-    assert!(app.get_frame_info().contains("网络收发"));
+    assert!(app.get_graphics_info().contains("Paint"));
+    assert!(app.get_frame_info().contains("Simulation"));
+    assert!(app.get_frame_info().contains("Network I/O"));
     record("systems")?;
     app.invoke_action("render-graph".into());
     app.invoke_send("render-node".into(), 7., 0., 0., 0.);
     assert_eq!(app.get_panel(), 7, "{}", app.get_notice());
-    assert!(app.get_graph_info().contains("覆盖率遮罩"));
+    assert!(app.get_graph_info().contains("Coverage mask"));
     assert!(
         app.get_graph_nodes()
             .iter()
-            .any(|v| v.title == "画布与文字" && !v.tag.ends_with(" 0 次"))
+            .any(|v| v.title == "Canvas and text" && !v.tag.ends_with(" 0 times"))
     );
     record("render-graph")?;
     app.invoke_action("close-panel".into());
@@ -829,7 +829,7 @@ fn png_material_survives_paging_and_relocation() -> Result<(), Box<dyn std::erro
     let texture = editor
         .get_work_lines()
         .iter()
-        .find(|r| r.label.contains("纹理"))
+        .find(|r| r.label.contains("Textures"))
         .ok_or("no texture parameter")?
         .key;
     editor.invoke_send("wb-mi-field".into(), texture as f64, 0., 0., 0.);
@@ -1005,6 +1005,19 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-workbench-render-{}", std::process::id()));
     studio::create_project(&dir, "arena")?;
+    let arena = dir.join("arena.tmj");
+    let mut terrain = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&arena)?)?;
+    let mut fields = terrain.scene.components(1).cloned().unwrap_or_default();
+    fields.insert(
+        "SceneLight".into(),
+        [
+            ("energy".into(), "380".into()),
+            ("radius_cm".into(), "900".into()),
+        ]
+        .into(),
+    );
+    terrain.set_components(1, fields)?;
+    std::fs::write(arena, terrain.to_tiled()?)?;
     let source = std::fs::read_to_string(dir.join("assets/prism.gltf"))?
         .replace("[-0.22,0.65,0]", "[-0.44,0.58,0]")
         .replace("[0.22,0.65,0]", "[0.44,0.58,0]");
@@ -1057,6 +1070,12 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
                 "{}",
                 view.get_notice()
             );
+            view.invoke_send("wb-geometry-apply".into(), 0., 0., 0., 0.);
+            assert!(view.get_failed() && view.get_work_data().gpu_kib == 0);
+            view.invoke_send("wb-geometry-apply".into(), 1., 0., 0., 0.);
+            assert_eq!(view.get_work_data().gpu_kib, 128, "{}", view.get_notice());
+            view.invoke_action("wb-geometry-light".into());
+            assert!(view.get_work_data().voxel, "{}", view.get_notice());
             frames.push(("geometry", scene.render(&mut renderer)?.to_vec()));
             view.invoke_action("wb-geometry-close".into());
         }
@@ -1155,6 +1174,11 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     view.invoke_action("wb-control-preview".into());
     assert!(!view.get_failed(), "{}", view.get_notice());
     view.set_work_rig_open(true);
+    view.invoke_send("wb-control-match".into(), 0., 0., 0., 0.);
+    view.invoke_action("wb-control-contacts".into());
+    assert_eq!(view.get_work_data().foot_count, 2, "{}", view.get_notice());
+    view.invoke_action("wb-control-balance".into());
+    assert_eq!(view.get_work_data().balance_cm, 10);
     frames.push(("contacts", scene.render(&mut renderer)?.to_vec()));
     view.set_work_rig_open(false);
     view.invoke_action("wb-pin".into());
@@ -1241,7 +1265,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     view.invoke_send("wb-map-weight".into(), 80., 0., 0., 0.);
     view.invoke_action("wb-map-root".into());
     assert!(view.get_work_data().transfer_root, "{}", view.get_notice());
-    assert!(view.get_work_data().info.contains("根位移"));
+    assert!(view.get_work_data().info.contains("root translation"));
     view.set_work_seconds(0.4);
     assert!(
         !view.get_work_data().warning,
@@ -1327,7 +1351,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     view.invoke_send("graph-node".into(), 2., 0., 0., 0.);
     view.invoke_send("graph-value".into(), 2., 0., 5., 0.);
     view.set_function_open(true);
-    view.set_function_name("图案 · 双层网格".into());
+    view.set_function_name("Pattern · Dual grid".into());
     view.invoke_action("mf-store".into());
     assert!(!view.get_failed(), "{}", view.get_notice());
     for n in [10., 15., 5.] {
@@ -1358,7 +1382,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     frames.push(("inlined", nested));
     view.set_function_open(true);
     view.invoke_action("mf-open".into());
-    assert!(view.get_function_version().contains("1 处引用"));
+    assert!(view.get_function_version().contains("1 references"));
     frames.push(("function-reference", scene.render(&mut renderer)?.to_vec()));
     view.invoke_action("close-panel".into());
     view.invoke_action("plugin".into());
@@ -1373,6 +1397,33 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     assert!(view.get_plugin_staged(), "{}", view.get_notice());
     frames.push(("plugin-tools", scene.render(&mut renderer)?.to_vec()));
     view.invoke_action("plugin-cancel".into());
+    view.invoke_action("package-open".into());
+    let tools = dir.join("terrain-kit.json");
+    view.set_package_path(tools.to_string_lossy().into_owned());
+    for (version, text) in [
+        (1, include_str!("samples/kit-1.json")),
+        (2, include_str!("samples/kit-2.json")),
+    ] {
+        std::fs::write(&tools, text)?;
+        view.invoke_action("package-check".into());
+        assert!(view.get_package_pending(), "{}", view.get_notice());
+        view.invoke_action("package-install".into());
+        assert!(!view.get_failed(), "{}", view.get_notice());
+        if let Ok(output) = std::env::var("IRONWOOD_CAPTURE") {
+            std::fs::write(format!("{output}/kit-{version}.json"), text)?;
+        }
+    }
+    std::fs::write(&tools, include_str!("samples/kit-traversal.json"))?;
+    view.invoke_action("package-check".into());
+    assert!(view.get_package_pending(), "{}", view.get_notice());
+    view.invoke_action("package-install".into());
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    assert!(
+        view.get_package_dependencies()
+            .contains("xrack.terrain-kit")
+    );
+    frames.push(("packages", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("package-close".into());
     view.invoke_action("close-panel".into());
     view.invoke_action("animation-view".into());
     view.invoke_action("graph-open".into());
@@ -1404,7 +1455,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     let index = view
         .get_work_lines()
         .iter()
-        .position(|v| v.label.contains("红"))
+        .position(|v| v.label.contains("Red"))
         .ok_or("no instance color")?;
     view.invoke_send("wb-mi-field".into(), index as f64, 0., 0., 0.);
     view.invoke_send("wb-mi-set".into(), 214., 0., 0., 0.);
@@ -1472,7 +1523,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     view.set_ground_mode(2);
     view.invoke_action("world-all".into());
     let tiles = view.get_region_tiles();
-    for (i, j, name) in [(0, 18, "西侧入口"), (13, tiles.len() - 1, "东侧树林")] {
+    for (i, j, name) in [(0, 18, "West gate"), (13, tiles.len() - 1, "East grove")] {
         let a = &tiles[i];
         let b = &tiles[j];
         view.invoke_send(
@@ -1528,6 +1579,30 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     view.invoke_dock(1, 2, 1.);
     view.invoke_dock(3, 3, 1.);
     view.set_right_ratio(0.45);
+    for _ in 0..300 {
+        view.invoke_action("world-poll".into());
+        if !view.get_mesh_pending() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(6));
+    }
+    assert!(
+        view.get_mesh_instances() > 0,
+        "active meshes {} / {}",
+        view.get_mesh_status(),
+        view.get_notice()
+    );
+    for _ in 0..3 {
+        scene.render(&mut renderer)?;
+        view.invoke_action("world-poll".into());
+    }
+    assert!(
+        view.get_mesh_draws() > 0,
+        "missing GPU draw: {}",
+        view.get_mesh_status()
+    );
+    assert!(view.get_voxel_updates() > 0, "no voxel updates");
+    assert_eq!(view.get_scene_lamps().len(), 1);
     frames.push(("workspace", scene.render(&mut renderer)?.to_vec()));
     view.invoke_dock(3, 4, 1.);
     view.invoke_dock(1, 4, 1.);
@@ -1535,6 +1610,14 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     view.set_float_width(338.);
     assert_eq!(view.get_float_active(), 1);
     frames.push(("float", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_dock(0, 4, 1.);
+    view.invoke_dock(0, -2, 0.);
+    view.invoke_dock(3, -1, 0.);
+    view.invoke_dock(3, -3, 0.);
+    assert!(view.get_tiled_float(), "{}", view.get_notice());
+    frames.push(("tiled", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_dock(3, -4, 0.);
+    view.invoke_dock(0, 0, 0.);
     view.invoke_dock(1, 2, 1.);
     view.invoke_dock(3, 3, 1.);
     view.invoke_preferences("tabs".into(), 0);
@@ -1559,7 +1642,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         windows[0].closed();
         view.set_tools_open(false);
         view.invoke_action("layer-open".into());
-        for (id, name) in [(2., "守卫与巡逻"), (3., "防御设施"), (1., "主角与特效")] {
+        for (id, name) in [(2., "Watch patrol"), (3., "Defense"), (1., "Hero FX")] {
             view.invoke_send("select".into(), id, 0., 0., 0.);
             view.set_layer_name(name.into());
             view.invoke_action("layer-new".into());
@@ -1568,7 +1651,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         let w = view.secondary_windows().ok_or("missing layer window")?;
         let mut layers = PreviewScene::new(w[0].mount().ok_or("no layer mount")?);
         frames.push(("data-layers", layers.render(&mut renderer)?.to_vec()));
-        view.set_layer_name("前哨分区".into());
+        view.set_layer_name("Outpost".into());
         view.invoke_send("layer-choose".into(), 0., 0., 0., 0.);
         view.invoke_action("layer-compose".into());
         assert!(!view.get_failed(), "{}", view.get_notice());
@@ -1589,7 +1672,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         if let Some(row) = view
             .get_details_rows()
             .iter()
-            .find(|row| row.label.contains("偏航"))
+            .find(|row| row.label.contains("Yaw"))
         {
             view.invoke_send("details-select".into(), row.key as f64, 0., 0., 0.);
         }
@@ -1653,7 +1736,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         let mut trace = PreviewScene::new(windows[0].mount().ok_or("no profiler")?);
         frames.push(("profile", trace.render(&mut renderer)?.to_vec()));
         assert!(
-            view.get_profile_view().contains("绘制"),
+            view.get_profile_view().contains("Paint"),
             "{}",
             view.get_profile_view()
         );
@@ -1774,6 +1857,10 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         view.get_xr_rule_summary()
     );
     frames.push(("break-hit", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_action("xr-pin-sample".into());
+    view.invoke_action("xr-older".into());
+    assert!(view.get_xr_baseline(), "{}", view.get_notice());
+    frames.push(("compare-trace", scene.render(&mut renderer)?.to_vec()));
     view.invoke_action("stop".into());
 
     // Keep material diagnostics independent of the shared function fixture.
@@ -1883,10 +1970,18 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
             tokio::time::sleep(std::time::Duration::from_millis(23)).await;
             client.invoke_action("tick".into());
         }
+        client.invoke_action("remote-rollback".into());
+        for _ in 0..65 {
+            tokio::time::sleep(std::time::Duration::from_millis(18)).await;
+            client.invoke_action("tick".into());
+            if client.get_verified_rollbacks() + client.get_replay_fallbacks() > 0 {
+                break;
+            }
+        }
         assert!(client.get_player() && client.get_playing());
         assert!(!client.get_failed(), "{}", client.get_notice());
         assert!(
-            client.get_remote_info().contains("2 人"),
+            client.get_remote_info().contains("2 players"),
             "{}",
             client.get_remote_info()
         );
@@ -1957,5 +2052,403 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         }
     }
     std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn tile_obj() -> Result<String, std::fmt::Error> {
+    use std::fmt::Write;
+    // Continuous, untextured rigid surface with enough triangles to force
+    // the native importer to choose a streamed budget.
+    let mut grid = String::new();
+    const SIDE: usize = 20;
+    for z in 0..=SIDE {
+        for x in 0..=SIDE {
+            writeln!(grid, "v {x} 0 {z}")?;
+        }
+    }
+    for z in 0..SIDE {
+        for x in 0..SIDE {
+            let k = z * (SIDE + 1) + x + 1;
+            writeln!(grid, "f {k} {} {}", k + SIDE + 1, k + 1)?;
+            writeln!(grid, "f {} {} {}", k + 1, k + SIDE + 1, k + SIDE + 2)?;
+        }
+    }
+    Ok(grid)
+}
+
+#[test]
+fn paged_model_mounts_on_gpu_and_falls_back_without_double_drawing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let project = std::env::temp_dir().join(format!("studio-streamed-{}", std::process::id()));
+    studio::create_project(&project, "arena")?;
+    std::fs::write(project.join("assets/beacon.obj"), tile_obj()?)?;
+    let (mut view, _scope) = studio::open_project(&project, false)?;
+    view.invoke_action("model".into());
+    view.invoke_send("select".into(), 4., 0., 0., 0.);
+    view.invoke_action("camera-focus".into());
+    view.invoke_open_workbench();
+    view.invoke_send("wb-tab".into(), 3., 0., 0., 0.);
+    view.invoke_send("wb-pick".into(), 0., 0., 0., 0.);
+    view.invoke_action("wb-geometry".into());
+    for _ in 0..1000 {
+        if !view.get_work_data().study_pending {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        view.invoke_action("wb-geometry-poll".into());
+    }
+    let rows = view.get_work_data().study_rows.snapshot();
+    let slot = rows
+        .iter()
+        .position(|r| r.chosen && r.label.contains("streaming"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected streamable grid: {:?}",
+                rows.iter().map(|r| &r.label).collect::<Vec<_>>()
+            )
+        });
+    view.invoke_send("wb-geometry-apply".into(), slot as f64, 0., 0., 0.);
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    view.invoke_action("wb-close".into());
+    for _ in 0..800 {
+        if !view.get_mesh_pending() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(6));
+        view.invoke_action("world-poll".into());
+    }
+    assert!(
+        view.get_paged_instances() > 0,
+        "{} {}",
+        view.get_mesh_status(),
+        view.get_notice()
+    );
+    assert_eq!(
+        view.get_paged_instances(),
+        view.get_points().iter().filter(|p| p.gpu_active).count() as i64
+    );
+    let weak = view.as_weak();
+    let mut surface = PreviewScene::new(Box::new(view));
+    let mut view = weak.upgrade().ok_or("scene unavailable")?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for _ in 0..8 {
+        surface.render(&mut renderer)?;
+        view.invoke_action("world-poll".into());
+    }
+    assert!(view.get_mesh_draws() > 0, "{}", view.get_mesh_status());
+    assert!(view.get_mesh_status().is_empty());
+    if let Ok(folder) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::write(
+            format!("{folder}/streaming.png"),
+            surface.render(&mut renderer)?,
+        )?;
+        std::fs::write(
+            format!("{folder}/mesh.csv"),
+            format!(
+                "draws,instances,uploads\n{},{},{}\n",
+                view.get_mesh_draws(),
+                view.get_paged_instances(),
+                view.get_mesh_uploads()
+            ),
+        )?;
+    }
+    view.invoke_action("undo".into());
+    assert!(view.get_world_extensions().is_empty());
+    assert!(!view.get_points().iter().any(|p| p.gpu_active));
+    surface.render(&mut renderer)?;
+    std::fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+// Exercise a real multi-model scene switch even when a separate installed
+// project is unavailable. Reuse the same assertions for distribution checks.
+fn create_stream_test(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+    use xrack_game::{
+        authoring::GeometryBudget,
+        map::WorldMap,
+        scenes::SceneCatalog,
+        terrain::{Surface, Terrain},
+    };
+    studio::create_project(root, "arena")?;
+    let assets = root.join("assets.json");
+    let mut db = xrack_assets::AssetDatabase::from_manifest(&fs::read(&assets)?)?;
+    // Two connected material regions, each with an independent texture and
+    // page table. Keep one small, fully resident band next to a streamed
+    // region and continuous UVs at their material seam.
+    let mut mesh = String::from("mtllib tile.mtl\n");
+    for z in 0..=20 {
+        for x in 0..=20 {
+            mesh.push_str(&format!(
+                "v {x} 0 {z}\nvt {} {}\n",
+                x as f32 / 20.,
+                z as f32 / 20.
+            ));
+        }
+    }
+    for z in 0..20 {
+        if z == 0 {
+            mesh.push_str("usemtl slate\n");
+        }
+        if z == 2 {
+            mesh.push_str("usemtl stone\n");
+        }
+        for x in 0..20 {
+            let k = z * 21 + x + 1;
+            for [a, b, c] in [[k, k + 21, k + 1], [k + 1, k + 21, k + 22]] {
+                mesh.push_str(&format!("f {a}/{a} {b}/{b} {c}/{c}\n"));
+            }
+        }
+    }
+    fs::write(root.join("assets/tile.obj"), mesh)?;
+    fs::write(
+        root.join("assets/tile.mtl"),
+        "newmtl slate\nKd 1 1 1\nmap_Kd slate.png\nnewmtl stone\nKd 1 1 1\nmap_Kd stone.png\n",
+    )?;
+    for (name, color) in [("slate", [92u8, 154, 170]), ("stone", [179u8, 161, 111])] {
+        let mut pixels = Vec::new();
+        for y in 0..256 {
+            for x in 0..256 {
+                let line = (x + 32 * ((y / 32) % 2)) % 64 < 3 || y % 32 < 3;
+                let grain = ((x * 17 + y * 7 + x * y) % 18) as u8;
+                pixels.extend(color.map(|v| if line { v / 2 } else { v + grain }));
+                pixels.push(255);
+            }
+        }
+        xrack_assets::write_rgba_png(
+            fs::File::create(root.join(format!("assets/{name}.png")))?,
+            [256, 256],
+            &pixels,
+        )?;
+    }
+    db.register(
+        "tile.obj",
+        "assets/tile.obj".into(),
+        [
+            "assets/tile.mtl".into(),
+            "assets/slate.png".into(),
+            "assets/stone.png".into(),
+        ]
+        .into(),
+    )?;
+    fs::write(assets, db.manifest()?)?;
+    let scenes = root.join("scenes.json");
+    let mut catalog = SceneCatalog::decode(&fs::read(&scenes)?)?;
+    catalog.add("motion")?;
+    catalog.add("stream")?;
+    fs::write(scenes, catalog.encode()?)?;
+
+    let mut stream = WorldMap::new([32, 20], [32, 32])?;
+    stream.place("spawn", [489, 330])?;
+    for z in 0..7 {
+        for x in 0..11 {
+            let at = [201 + 59 * x, 138 + 59 * z];
+            stream.place("tile.obj", at)?;
+            if x % 2 == 0 && z % 2 == 0 {
+                stream.place("beacon.obj", at)?;
+            }
+        }
+    }
+    for model in ["tile.obj", "beacon.obj"] {
+        stream.scene.gpu_models.insert(
+            model.into(),
+            GeometryBudget {
+                kib: 128,
+                voxel: true,
+            },
+        );
+    }
+    fs::write(root.join("stream.tmj"), stream.to_tiled()?)?;
+
+    let mut motion = WorldMap::new([32, 20], [32, 32])?;
+    let actor = motion.place("spawn", [210, 320])?;
+    motion.set_components(
+        actor,
+        [
+            ("Animator".into(), Default::default()),
+            (
+                "Visual".into(),
+                [("model".into(), "prism.gltf".into())].into(),
+            ),
+            (
+                "Appearance".into(),
+                [("yaw".into(), "0".into()), ("scale".into(), "170".into())].into(),
+            ),
+            (
+                "RootMotion".into(),
+                [
+                    ("clip".into(), "Travel".into()),
+                    ("duration_ms".into(), "480".into()),
+                    ("samples.len".into(), "2".into()),
+                    ("samples[0].x".into(), "0".into()),
+                    ("samples[0].z".into(), "0".into()),
+                    ("samples[1].x".into(), "840".into()),
+                    ("samples[1].z".into(), "0".into()),
+                ]
+                .into(),
+            ),
+            (
+                "CharacterMotor".into(),
+                [
+                    ("radius".into(), "0.25".into()),
+                    ("segment".into(), "0.3".into()),
+                ]
+                .into(),
+            ),
+        ]
+        .into(),
+    )?;
+    let wall = motion.place("gate", [408, 320])?;
+    motion.set_components(
+        wall,
+        [(
+            "Collider".into(),
+            [
+                ("shape".into(), "box".into()),
+                ("radius".into(), "85".into()),
+                ("bounce".into(), "0".into()),
+            ]
+            .into(),
+        )]
+        .into(),
+    )?;
+    motion.scene.terrain = Some(Terrain::sample(
+        [36, 20],
+        100,
+        |[x, _]| ((x + 10.) * 11.).clamp(-60., 90.).round() as i16,
+        |_| Surface::Grass,
+    )?);
+    fs::write(root.join("motion.tmj"), motion.to_tiled()?)?;
+    Ok(())
+}
+
+#[test]
+fn generated_package_preserves_viewport_registrations_and_physics()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::scenes::SceneCatalog;
+    let fixture = std::env::var_os("XRACK_CAPTURE_STUDIO");
+    let mut folder = std::env::temp_dir().join(format!("studio-mixed-{}", std::process::id()));
+    if let Some(root) = &fixture {
+        folder = root.into()
+    } else {
+        create_stream_test(&folder)?;
+    }
+    let catalog = SceneCatalog::decode(&std::fs::read(folder.join("scenes.json"))?)?;
+    let slot = |name: &str| {
+        catalog
+            .names()
+            .iter()
+            .position(|s| s == name)
+            .map(|i| i as f64)
+            .ok_or("missing test scene")
+    };
+    let output = std::env::var_os("IRONWOOD_CAPTURE").map(std::path::PathBuf::from);
+    let (mut app, _scope) = studio::open_project(&folder, false)?;
+    app.invoke_send("open-scene".into(), slot("stream")?, 0., 0., 0.);
+    app.invoke_action("model".into());
+    assert!(
+        app.get_scene_label().starts_with("stream"),
+        "{}",
+        app.get_notice()
+    );
+    let weak = app.as_weak();
+    let mut scene = PreviewScene::new(Box::new(app));
+    let mut view = weak.upgrade().ok_or("missing level")?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for _ in 0..500 {
+        if view.get_mesh_instances() >= 101 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        view.invoke_action("world-poll".into());
+    }
+    assert_eq!(
+        view.get_mesh_instances(),
+        101,
+        "{} {}",
+        view.get_mesh_status(),
+        view.get_notice()
+    );
+    assert_eq!(view.get_paged_instances(), 77);
+    assert_eq!(view.get_gpu_surfaces(), 3);
+    assert_eq!(view.get_gpu_textures(), 2);
+    assert_eq!(
+        view.get_light_cascades(),
+        if fixture.is_none() { 3 } else { 2 }
+    );
+    if fixture.is_none()
+        && let Some(dir) = &output
+    {
+        for f in ["tile.obj", "tile.mtl", "slate.png", "stone.png"] {
+            std::fs::copy(folder.join("assets").join(f), dir.join(f))?;
+        }
+    }
+    let mut csv = "frame,instances,paged,draws,uploads,volume_updates,material_batches,virtual_albedos,tile_uploads,cascades\n".to_string();
+    use std::fmt::Write;
+    for i in 0..18 {
+        scene.render(&mut renderer)?;
+        view.invoke_action("world-poll".into());
+        writeln!(
+            csv,
+            "{i},{},{},{},{},{},{},{},{},{}",
+            view.get_mesh_instances(),
+            view.get_paged_instances(),
+            view.get_mesh_draws(),
+            view.get_mesh_uploads(),
+            view.get_voxel_updates(),
+            view.get_gpu_surfaces(),
+            view.get_gpu_textures(),
+            view.get_texture_uploads(),
+            view.get_light_cascades()
+        )?;
+    }
+    assert!(
+        view.get_voxel_updates() > 0 && view.get_mesh_draws() > 0,
+        "{} {csv}",
+        view.get_mesh_status()
+    );
+    assert!(
+        view.get_texture_uploads() > 0 && view.get_mesh_uploads() > 0,
+        "{csv}"
+    );
+    if let Some(output) = &output {
+        std::fs::write(output.join("live-geometry.csv"), csv)?;
+        std::fs::write(
+            output.join("live-geometry.png"),
+            scene.render(&mut renderer)?,
+        )?;
+    }
+    view.invoke_send("open-scene".into(), slot("motion")?, 0., 0., 0.);
+    assert!(view.get_scene_label().starts_with("motion"));
+    assert!(view.get_world_extensions().is_empty());
+    assert_eq!(view.get_gpu_textures(), 0);
+    assert_eq!(view.get_light_cascades(), 0);
+    view.invoke_action("model".into());
+    view.invoke_action("play".into());
+    let first = view.get_points()[0].clone();
+    for _ in 0..93 {
+        view.invoke_action("tick".into());
+    }
+    assert!(!view.get_failed(), "{}", view.get_notice());
+    let end = view.get_points()[0].clone();
+    assert!(
+        end.x > first.x + 1. && end.base_y > first.base_y + 0.09,
+        "{:?} -> {:?}",
+        (first.x, first.base_y),
+        (end.x, end.base_y)
+    );
+    let image = scene.render(&mut renderer)?;
+    if let Some(output) = output {
+        std::fs::write(output.join("grade.png"), image)?;
+    }
+    if fixture.is_none() {
+        std::fs::remove_dir_all(folder)?;
+    }
     Ok(())
 }

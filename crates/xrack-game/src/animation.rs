@@ -20,21 +20,21 @@ pub enum Pose {
 }
 #[derive(Component, Clone, Reflect)]
 pub struct Animator {
-    #[inspect(label = "待机")]
+    #[inspect(label = "Idle")]
     pub idle: String,
-    #[inspect(label = "移动")]
+    #[inspect(label = "Move")]
     pub travel: String,
-    #[inspect(label = "施放")]
+    #[inspect(label = "Cast")]
     pub cast: String,
-    #[inspect(label = "受击")]
+    #[inspect(label = "Hit")]
     pub hurt: String,
-    #[inspect(label = "倒地")]
+    #[inspect(label = "Downed")]
     pub fallen: String,
-    #[inspect(label = "过渡帧", max = 500)]
+    #[inspect(label = "Transition frames", max = 500)]
     pub blend_ticks: u32,
-    #[inspect(label = "步伐间隔", max = 500)]
+    #[inspect(label = "Step interval", max = 500)]
     pub stride_ticks: u32,
-    #[inspect(label = "动作标记", max = 500)]
+    #[inspect(label = "Action marker", max = 500)]
     pub cue_tick: u32,
 }
 impl Default for Animator {

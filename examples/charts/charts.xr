@@ -14,24 +14,24 @@ component ChartCard inherits VerticalLayout {
 }
 
 export component ChartsDemo inherits Window {
-    title: "XRack · 图表与 Canvas";
+    title: "XRack · Charts and Canvas";
     width: 980px;
     height: 740px;
     color-scheme: light;
     background: #f5f8fb;
     in-out property <float> latest: 75;
     private property <[ChartSeries]> measurements <- [
-        ChartSeries { name: "请求数", color: #2563eb, points: [
-            ChartPoint { x: 0.35, y: 31, label: "星期一" },
-            ChartPoint { x: 1.35, y: 48, label: "星期二" },
-            ChartPoint { x: 2.35, y: 43, label: "星期三" },
-            ChartPoint { x: 3.35, y: root.latest, label: "星期四" },
+        ChartSeries { name: "Requests", color: #2563eb, points: [
+            ChartPoint { x: 0.35, y: 31, label: "Monday" },
+            ChartPoint { x: 1.35, y: 48, label: "Tuesday" },
+            ChartPoint { x: 2.35, y: 43, label: "Wednesday" },
+            ChartPoint { x: 3.35, y: root.latest, label: "Thursday" },
         ] },
-        ChartSeries { name: "完成数", color: #0d9488, points: [
-            ChartPoint { x: 0.35, y: 25, label: "星期一" },
-            ChartPoint { x: 1.35, y: 40, label: "星期二" },
-            ChartPoint { x: 2.35, y: 39, label: "星期三" },
-            ChartPoint { x: 3.35, y: 64, label: "星期四" },
+        ChartSeries { name: "Completed", color: #0d9488, points: [
+            ChartPoint { x: 0.35, y: 25, label: "Monday" },
+            ChartPoint { x: 1.35, y: 40, label: "Tuesday" },
+            ChartPoint { x: 2.35, y: 39, label: "Wednesday" },
+            ChartPoint { x: 3.35, y: 64, label: "Thursday" },
         ] },
     ];
 
@@ -41,48 +41,48 @@ export component ChartsDemo inherits Window {
         for index in 3 {
             drawing.draw(Canvas2D.ellipse(24px + index * 32px, 20px, 22px, 22px, #4338ca));
         }
-        drawing.draw(Canvas2D.text(148px, 24px, "从 .xr 回调绘制", #334155, 16px));
+        drawing.draw(Canvas2D.text(148px, 24px, "From .xr Callback paint", #334155, 16px));
     }
 
     VerticalLayout {
         padding: 16px; spacing: 12px;
         HorizontalLayout {
             spacing: 12px;
-            Label { text: "统计图表"; font-size: 24px; font-weight: 700; }
+            Label { text: "Charts"; font-size: 24px; font-weight: 700; }
             Slider { minimum: 0; maximum: 100; value <-> root.latest; width: 180px; }
-            draw-button := Button { text: "重画 Canvas"; clicked => { root.redraw(); } }
+            draw-button := Button { text: "Redraw Canvas"; clicked => { root.redraw(); } }
         }
         HorizontalLayout {
             spacing: 12px;
-            ChartCard { title: "折线图"; line := LineChart { chart-width: 300px; chart-height: 175px; series <- root.measurements; } }
-            ChartCard { title: "柱状图"; bars := BarChart { chart-width: 300px; chart-height: 175px; series <- root.measurements; } }
-            ChartCard { title: "面积图"; area := AreaChart { chart-width: 300px; chart-height: 175px; series <- root.measurements; } }
+            ChartCard { title: "Line chart"; line := LineChart { chart-width: 300px; chart-height: 175px; series <- root.measurements; } }
+            ChartCard { title: "Bar chart"; bars := BarChart { chart-width: 300px; chart-height: 175px; series <- root.measurements; } }
+            ChartCard { title: "Area chart"; area := AreaChart { chart-width: 300px; chart-height: 175px; series <- root.measurements; } }
         }
         HorizontalLayout {
             spacing: 12px;
-            ChartCard { title: "散点图"; scatter := ScatterChart { chart-width: 300px; chart-height: 175px; series <- root.measurements; } }
+            ChartCard { title: "Scatter plot"; scatter := ScatterChart { chart-width: 300px; chart-height: 175px; series <- root.measurements; } }
             ChartCard {
-                title: "饼图";
+                title: "Pie chart";
                 pie := PieChart {
                     chart-width: 300px; chart-height: 175px;
                     slices: [
-                        PieSlice { name: "完成", start: 0.0, end: 0.55, color: #0d9488 },
-                        PieSlice { name: "进行中", start: 0.55, end: 0.8, color: #2563eb },
-                        PieSlice { name: "等待", start: 0.8, end: 1.0, color: #c084fc },
+                        PieSlice { name: "Done", start: 0.0, end: 0.55, color: #0d9488 },
+                        PieSlice { name: "In progress", start: 0.55, end: 0.8, color: #2563eb },
+                        PieSlice { name: "Wait", start: 0.8, end: 1.0, color: #c084fc },
                     ];
                 }
             }
             ChartCard {
-                title: "热力图";
+                title: "Heatmap";
                 heat := HeatmapChart {
                     chart-width: 300px; chart-height: 175px; rows: 2; columns: 3;
                     cells: [
-                        HeatmapCell { row: 0, column: 0, value: 25, label: "早班 A" },
-                        HeatmapCell { row: 0, column: 1, value: 70, label: "早班 B" },
-                        HeatmapCell { row: 0, column: 2, value: 90, label: "早班 C" },
-                        HeatmapCell { row: 1, column: 0, value: 52, label: "晚班 A" },
-                        HeatmapCell { row: 1, column: 1, value: 34, label: "晚班 B" },
-                        HeatmapCell { row: 1, column: 2, value: 81, label: "晚班 C" },
+                        HeatmapCell { row: 0, column: 0, value: 25, label: "Early shift A" },
+                        HeatmapCell { row: 0, column: 1, value: 70, label: "Early shift B" },
+                        HeatmapCell { row: 0, column: 2, value: 90, label: "Early shift C" },
+                        HeatmapCell { row: 1, column: 0, value: 52, label: "Late shift A" },
+                        HeatmapCell { row: 1, column: 1, value: 34, label: "Late shift B" },
+                        HeatmapCell { row: 1, column: 2, value: 81, label: "Late shift C" },
                     ];
                 }
             }
@@ -95,14 +95,14 @@ export component ChartsDemo inherits Window {
                 Canvas2D.ellipse(40px, 16px, 52px, 30px, #2563eb),
                 Canvas2D.line(120px, 42px, 172px, 12px, #0d9488, 4px),
                 Canvas2D.path("M 182 42 Q 205 5 230 42 Z", #c084fc, #7e22ce, 1px),
-                Canvas2D.text(248px, 24px, "局部逻辑像素", #334155, 16px),
+                Canvas2D.text(248px, 24px, "Local pixels", #334155, 16px),
             ];
         }
     }
 }
 
 export component ExpandedChartsDemo inherits Window {
-    title: "XRack · 统计图表";
+    title: "XRack · Charts";
     width: 1140px;
     height: 895px;
     color-scheme: light;
@@ -111,35 +111,35 @@ export component ExpandedChartsDemo inherits Window {
     private property <length> panel-width: 358px;
     private property <length> panel-height: 164px;
     private property <[BarValue]> assortment <- [
-        BarValue { name: "线上", value: root.amount, color: #2563eb },
-        BarValue { name: "门店", value: 20, color: #0d9488 },
-        BarValue { name: "退款", value: -15, color: #e11d48 },
+        BarValue { name: "Online", value: root.amount, color: #2563eb },
+        BarValue { name: "Store", value: 20, color: #0d9488 },
+        BarValue { name: "Refund", value: -15, color: #e11d48 },
     ];
     private property <[BarGroup]> categories <- [
-        BarGroup { name: "一月", values: root.assortment },
-        BarGroup { name: "二月", values: [
-            BarValue { name: "线上", value: 31, color: #2563eb },
-            BarValue { name: "门店", value: 40, color: #0d9488 },
-            BarValue { name: "退款", value: -24, color: #e11d48 },
+        BarGroup { name: "January", values: root.assortment },
+        BarGroup { name: "February", values: [
+            BarValue { name: "Online", value: 31, color: #2563eb },
+            BarValue { name: "Store", value: 40, color: #0d9488 },
+            BarValue { name: "Refund", value: -24, color: #e11d48 },
         ] },
-        BarGroup { name: "三月", values: [
-            BarValue { name: "线上", value: 48, color: #2563eb },
-            BarValue { name: "门店", value: 35, color: #0d9488 },
-            BarValue { name: "退款", value: -12, color: #e11d48 },
+        BarGroup { name: "March", values: [
+            BarValue { name: "Online", value: 48, color: #2563eb },
+            BarValue { name: "Store", value: 35, color: #0d9488 },
+            BarValue { name: "Refund", value: -12, color: #e11d48 },
         ] },
     ];
     private property <[ChartSeries]> trend <- [
-        ChartSeries { name: "当月", color: #2563eb, points: [
-            ChartPoint { x: 0.4, y: 20, label: "一月" },
-            ChartPoint { x: 1.4, y: root.amount, label: "二月" },
-            ChartPoint { x: 2.4, y: 35, label: "三月" },
-            ChartPoint { x: 3.4, y: 70, label: "四月" },
+        ChartSeries { name: "This month", color: #2563eb, points: [
+            ChartPoint { x: 0.4, y: 20, label: "January" },
+            ChartPoint { x: 1.4, y: root.amount, label: "February" },
+            ChartPoint { x: 2.4, y: 35, label: "March" },
+            ChartPoint { x: 3.4, y: 70, label: "April" },
         ] },
-        ChartSeries { name: "上月", color: #0d9488, points: [
-            ChartPoint { x: 0.4, y: 14, label: "一月" },
-            ChartPoint { x: 1.4, y: 26, label: "二月" },
-            ChartPoint { x: 2.4, y: 38, label: "三月" },
-            ChartPoint { x: 3.4, y: 46, label: "四月" },
+        ChartSeries { name: "Last month", color: #0d9488, points: [
+            ChartPoint { x: 0.4, y: 14, label: "January" },
+            ChartPoint { x: 1.4, y: 26, label: "February" },
+            ChartPoint { x: 2.4, y: 38, label: "March" },
+            ChartPoint { x: 3.4, y: 46, label: "April" },
         ] },
     ];
 
@@ -147,14 +147,14 @@ export component ExpandedChartsDemo inherits Window {
         padding: 16px; spacing: 12px;
         HorizontalLayout {
             spacing: 16px;
-            Label { text: "统计图表"; font-size: 28px; font-weight: 700; }
-            Label { text <- Strings.format("线上订单 {:.0}", root.amount); color: #475569; }
+            Label { text: "Charts"; font-size: 28px; font-weight: 700; }
+            Label { text <- Strings.format("Online orders {:.0}", root.amount); color: #475569; }
             Slider { minimum: 20; maximum: 70; value <-> root.amount; width: 180px; }
         }
         HorizontalLayout {
             spacing: 14px;
             ChartCard {
-                title: "样条曲线";
+                title: "Spline";
                 spline := SplineChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     series <- root.trend; smoothness: 0.85; line-width: 3px;
@@ -163,7 +163,7 @@ export component ExpandedChartsDemo inherits Window {
                 }
             }
             ChartCard {
-                title: "叠加柱状图";
+                title: "Stacked bars";
                 stacked := StackedBarChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     groups <- root.categories; value-min: -40; value-max: 120;
@@ -171,7 +171,7 @@ export component ExpandedChartsDemo inherits Window {
                 }
             }
             ChartCard {
-                title: "百分比柱状图";
+                title: "Percent bars";
                 percent := PercentBarChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     groups <- root.categories; value-min: -100; value-max: 100;
@@ -182,7 +182,7 @@ export component ExpandedChartsDemo inherits Window {
         HorizontalLayout {
             spacing: 14px;
             ChartCard {
-                title: "横向分组柱状图";
+                title: "Grouped bars";
                 horizontal := HorizontalBarChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     groups <- root.categories; value-min: -30; value-max: 90;
@@ -190,7 +190,7 @@ export component ExpandedChartsDemo inherits Window {
                 }
             }
             ChartCard {
-                title: "横向叠加柱状图";
+                title: "Stacked bars";
                 horizontal-stacked := HorizontalStackedBarChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     groups <- root.categories; value-min: -40; value-max: 120;
@@ -198,7 +198,7 @@ export component ExpandedChartsDemo inherits Window {
                 }
             }
             ChartCard {
-                title: "横向百分比柱状图";
+                title: "Horizontal percent bars";
                 horizontal-percent := HorizontalPercentBarChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     groups <- root.categories; value-min: -100; value-max: 100;
@@ -209,40 +209,40 @@ export component ExpandedChartsDemo inherits Window {
         HorizontalLayout {
             spacing: 14px;
             ChartCard {
-                title: "箱线图";
+                title: "Box plot";
                 box := BoxPlotChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     x-min: 0; x-max: 4; y-max: 80; tick-count: 5;
                     label-precision: 0; box-width: 34px; whisker-width: 24px; stroke-width: 2px;
                     plot-background: #ffffff;
                     points: [
-                        BoxPlotPoint { x: 1, minimum: 10, lower-quartile: 22, median: 32, upper-quartile: 44, maximum: 64, label: "A 组" },
-                        BoxPlotPoint { x: 2, minimum: 20, lower-quartile: 27, median: 48, upper-quartile: 53, maximum: 69, label: "B 组" },
-                        BoxPlotPoint { x: 3, minimum: 13, lower-quartile: 21, median: 36, upper-quartile: 51, maximum: 62, label: "C 组" },
+                        BoxPlotPoint { x: 1, minimum: 10, lower-quartile: 22, median: 32, upper-quartile: 44, maximum: 64, label: "A group" },
+                        BoxPlotPoint { x: 2, minimum: 20, lower-quartile: 27, median: 48, upper-quartile: 53, maximum: 69, label: "B group" },
+                        BoxPlotPoint { x: 3, minimum: 13, lower-quartile: 21, median: 36, upper-quartile: 51, maximum: 62, label: "C group" },
                     ];
                 }
             }
             ChartCard {
-                title: "K 线图";
+                title: "K Line chart";
                 candles := CandlestickChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     x-min: 0; x-max: 5; y-min: 15; y-max: 65; tick-count: 6;
                     label-precision: 0; candle-width: 21px; wick-width: 2px;
                     plot-background: #ffffff;
                     points: [
-                        CandlePoint { x: 1, open: 28, close: 37, low: 25, high: 40, label: "星期一" },
-                        CandlePoint { x: 2, open: 36, close: 50, low: 31, high: 54, label: "星期二" },
-                        CandlePoint { x: 3, open: 49, close: 37, low: 31, high: 53, label: "星期三" },
-                        CandlePoint { x: 4, open: 38, close: 49, low: 33, high: 56, label: "星期四" },
+                        CandlePoint { x: 1, open: 28, close: 37, low: 25, high: 40, label: "Monday" },
+                        CandlePoint { x: 2, open: 36, close: 50, low: 31, high: 54, label: "Tuesday" },
+                        CandlePoint { x: 3, open: 49, close: 37, low: 31, high: 53, label: "Wednesday" },
+                        CandlePoint { x: 4, open: 38, close: 49, low: 33, high: 56, label: "Thursday" },
                     ];
                 }
             }
             ChartCard {
-                title: "极坐标图";
+                title: "Polar plot";
                 polar := PolarChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     radius-max: 80; spoke-count: 6; ring-count: 4; closed: true; start-angle: 30;
-                    series: [ChartSeries { name: "负载", color: #7c3aed, points: [
+                    series: [ChartSeries { name: "Load", color: #7c3aed, points: [
                         ChartPoint { x: 0, y: 53, label: "0°" },
                         ChartPoint { x: 60, y: 67, label: "60°" },
                         ChartPoint { x: 120, y: 30, label: "120°" },
@@ -256,40 +256,40 @@ export component ExpandedChartsDemo inherits Window {
         HorizontalLayout {
             spacing: 14px;
             ChartCard {
-                title: "环形图";
+                title: "Donut chart";
                 donut := DonutChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     hole-ratio: 0.58; start-angle: 25; slice-border-color: #f5f8fb; slice-border-width: 2px;
                     weights <- [
-                        PieValue { name: "线上", value: root.amount, color: #2563eb },
-                        PieValue { name: "门店", value: 20, color: #0d9488 },
-                        PieValue { name: "合作方", value: 10, color: #a855f7 },
+                        PieValue { name: "Online", value: root.amount, color: #2563eb },
+                        PieValue { name: "Store", value: 20, color: #0d9488 },
+                        PieValue { name: "Partner", value: 10, color: #a855f7 },
                     ];
                 }
             }
             ChartCard {
-                title: "热力图";
+                title: "Heatmap";
                 HeatmapChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     rows: 2; columns: 3; cell-gap: 5px; cell-radius: 6px; show-values: true;
                     low-color: #f1e7ff; high-color: #a78bfa;
                     cells: [
-                        HeatmapCell { row: 0, column: 0, value: 32, label: "早班 A" },
-                        HeatmapCell { row: 0, column: 1, value: 46, label: "早班 B" },
-                        HeatmapCell { row: 0, column: 2, value: 71, label: "早班 C" },
-                        HeatmapCell { row: 1, column: 0, value: 59, label: "晚班 A" },
-                        HeatmapCell { row: 1, column: 1, value: 76, label: "晚班 B" },
-                        HeatmapCell { row: 1, column: 2, value: 92, label: "晚班 C" },
+                        HeatmapCell { row: 0, column: 0, value: 32, label: "Early shift A" },
+                        HeatmapCell { row: 0, column: 1, value: 46, label: "Early shift B" },
+                        HeatmapCell { row: 0, column: 2, value: 71, label: "Early shift C" },
+                        HeatmapCell { row: 1, column: 0, value: 59, label: "Late shift A" },
+                        HeatmapCell { row: 1, column: 1, value: 76, label: "Late shift B" },
+                        HeatmapCell { row: 1, column: 2, value: 92, label: "Late shift C" },
                     ];
                 }
             }
             ChartCard {
-                title: "自定义面积图";
+                title: "Custom area chart";
                 AreaChart {
                     chart-width <- root.panel-width; chart-height <- root.panel-height;
                     series <- root.trend; area-opacity: 0.32; line-width: 2px;
                     show-markers: false; legend-at-bottom: true;
-                    x-unit: " 月"; y-unit: " 单"; show-vertical-grid: true;
+                    x-unit: " month"; y-unit: " order"; show-vertical-grid: true;
                     plot-background: #ffffff; label-precision: 0;
                 }
             }

@@ -56,7 +56,7 @@ impl Group {
             rows.objects.push(item.point.clone());
             rows.set_components(item.point.id, item.components.clone())?;
             if !eligible(&rows, &item.point) {
-                return Err(invalid("分区包含需要常驻的对象"));
+                return Err(invalid("Cell contains persistent objects"));
             }
         }
         let mut entities = Vec::with_capacity(rows.objects.len());
@@ -109,16 +109,40 @@ fn distance(a: Cell, b: Cell) -> u64 {
     a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1]))
 }
 
-fn proxies(scene: &WorldMap, stream: &Stream) -> io::Result<Vec<studio_ui::DistantBatch>> {
+// Group by the complete source mesh, never by just its first material.
+// Large assets need an authored LOD to qualify for the distant pass.
+fn distant_model(asset: &MeshAsset3D) -> Option<MeshAsset3D> {
+    use xrack_runtime::scene3d::MeshAsset;
+    let mesh = match asset.asset()? {
+        MeshAsset::Static(mesh) => mesh,
+        MeshAsset::Lods(lods) => match lods.levels().first()?.meshes.as_ref() {
+            [mesh] => mesh,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if mesh.vertices().len() > 2048 * 3 {
+        return None;
+    }
+    Some(MeshAsset3D::new(MeshAsset::Static(mesh.clone())))
+}
+fn proxies(
+    scene: &WorldMap,
+    stream: &Stream,
+    assets: &BTreeMap<String, MeshAsset3D>,
+) -> io::Result<Vec<studio_ui::DistantBatch>> {
     use xrack_game::{foliage::Ground, partition::scenery::Hint};
     use xrack_runtime::{InstanceTable3D, scene3d::MAX_MESH_INSTANCES};
     let ground = Ground {
-        extent: scene.extent().ok_or_else(|| invalid("地图尺寸无效"))?,
+        extent: scene
+            .extent()
+            .ok_or_else(|| invalid("Invalid dimensions"))?,
         terrain: scene.scene.terrain.as_ref(),
     };
     let (w, h, unit) = super::dimensions(scene);
     let mut batches = BTreeMap::<u8, Vec<[[f32; 4]; 5]>>::new();
     let mut result = Vec::new();
+    let mut models = BTreeMap::<String, (MeshAsset3D, Vec<[[f32; 4]; 5]>)>::new();
     let radius = u64::from(scene.scene.stream_quality.radius());
     for page in stream.directory.pages() {
         if stream.groups.contains_key(&page.cell) {
@@ -130,9 +154,60 @@ fn proxies(scene: &WorldMap, stream: &Stream) -> io::Result<Vec<studio_ui::Dista
             .center
             .is_some_and(|c| distance(c, page.cell) > radius + 1);
         let mut represented = BTreeSet::new();
+        for &Hint(id, at, _, scale) in &page.actors {
+            let Some(binding) = page.models.get(&id) else {
+                continue;
+            };
+            let Some(source) = assets.get(&binding.key) else {
+                continue;
+            };
+            let bounds = source.bounds();
+            if !bounds.valid() {
+                continue;
+            }
+            use std::collections::btree_map::Entry;
+            let (_, rows) = match models.entry(binding.key.clone()) {
+                Entry::Occupied(slot) => slot.into_mut(),
+                Entry::Vacant(slot) => {
+                    let Some(mesh) = distant_model(source) else {
+                        continue;
+                    };
+                    slot.insert((mesh, Vec::new()))
+                }
+            };
+            use xrack_runtime::{Quaternion3D, Vector3D};
+            let size = bounds.size();
+            let k = 1.5 * f64::from(scale) * 0.01 / size.x.max(size.y).max(size.z).max(0.001);
+            let [pitch, yaw, roll] = binding.euler.map(f64::from);
+            let rotation = Quaternion3D::from_euler(Vector3D::new(pitch, yaw, roll));
+            let offset = rotation.rotate(Vector3D::new(
+                -bounds.center().x * k,
+                0.,
+                -bounds.center().z * k,
+            ));
+            let px = (f64::from(at[0]) - w * 0.5) / unit + offset.x;
+            let pz = (f64::from(at[1]) - h * 0.5) / unit + offset.z;
+            let py = ground.height(at) + offset.y - bounds.min().y * k;
+            let x = rotation.rotate(Vector3D::new(k, 0., 0.));
+            let y = rotation.rotate(Vector3D::new(0., k, 0.));
+            let z = rotation.rotate(Vector3D::new(0., 0., k));
+            let [r, g, b] = binding.tint.map(|v| f32::from(v) / 255.);
+            rows.push([
+                [x.x, y.x, z.x, px].map(|v| v as f32),
+                [x.y, y.y, z.y, py].map(|v| v as f32),
+                [x.z, y.z, z.z, pz].map(|v| v as f32),
+                [r, g, b, 1.],
+                [0.; 4],
+            ]);
+            represented.insert(id);
+        }
         if merge && let Some(batches) = stream.hulls.get(&page.cell) {
-            result.extend(batches.iter().cloned());
-            represented.extend(page.hulls.iter().flat_map(|h| h.members()).copied());
+            for (hull, batch) in page.hulls.iter().zip(batches) {
+                if !hull.members().iter().any(|id| represented.contains(id)) {
+                    result.push(batch.clone());
+                    represented.extend(hull.members().iter().copied());
+                }
+            }
         }
         let bucket = if radius == 1 { 64 } else { 32 };
         let mut clusters = BTreeMap::<(u8, u32, u32), ([f32; 3], [f32; 3])>::new();
@@ -179,10 +254,22 @@ fn proxies(scene: &WorldMap, stream: &Stream) -> io::Result<Vec<studio_ui::Dista
             batches.entry(kind).or_default().push(rows);
         }
     }
+    for (_, (model, rows)) in models {
+        for group in rows.chunks(MAX_MESH_INSTANCES) {
+            let table = InstanceTable3D::from_rows(group.iter().copied())
+                .ok_or_else(|| invalid("Invalid distant model transform"))?;
+            result.push(studio_ui::DistantBatch {
+                kind: 3,
+                table,
+                model: model.clone(),
+                cooked: true,
+            });
+        }
+    }
     for (kind, rows) in batches {
         for group in rows.chunks(MAX_MESH_INSTANCES) {
             let table = InstanceTable3D::from_rows(group.iter().copied())
-                .ok_or_else(|| invalid("无效的远景位置"))?;
+                .ok_or_else(|| invalid("Invalid proxy position"))?;
             result.push(studio_ui::DistantBatch {
                 kind: kind.into(),
                 model: Default::default(),
@@ -193,6 +280,13 @@ fn proxies(scene: &WorldMap, stream: &Stream) -> io::Result<Vec<studio_ui::Dista
     }
     Ok(result)
 }
+pub(crate) struct ScenerySource<'a> {
+    pub scene: &'a WorldMap,
+    pub registry: &'a Registry,
+    pub assets: &'a BTreeMap<String, MeshAsset3D>,
+    pub path: &'a Path,
+}
+
 impl Resident {
     pub fn items(&self) -> impl Iterator<Item = (&WorldMap, &Placement, Entity)> {
         self.0.iter().flat_map(|s| s.groups.values()).flat_map(|g| {
@@ -206,12 +300,16 @@ impl Resident {
     pub fn update(
         &mut self,
         ui: &mut Studio,
-        scene: &WorldMap,
+        level: ScenerySource<'_>,
         runtime: &mut xrack::engine::GameRuntime<xrack_game::physics::PhysicsBridge>,
-        registry: &Registry,
         source: Cell,
-        path: &Path,
     ) -> io::Result<()> {
+        let ScenerySource {
+            scene,
+            registry,
+            assets,
+            path,
+        } = level;
         let Some(dir) = &scene.scene.scenery else {
             return Ok(());
         };
@@ -238,7 +336,7 @@ impl Resident {
                 [1.; 4],
                 [0.; 4],
             ]))
-            .ok_or_else(|| invalid("无效的远景矩阵"))?;
+            .ok_or_else(|| invalid("Invalid proxy matrix"))?;
             let mut hulls = BTreeMap::new();
             for page in dir.pages().iter().filter(|p| !p.hulls.is_empty()) {
                 let mut meshes = vec![];
@@ -306,7 +404,7 @@ impl Resident {
         let index = stream.directory.clone();
         let heights = stream.terrain.clone();
         let cache = cache_for(path);
-        let extent = scene.extent().ok_or_else(|| invalid("无效地图"))?;
+        let extent = scene.extent().ok_or_else(|| invalid("Invalid map"))?;
         let changed = stream
             .cache
             .update_async(
@@ -322,7 +420,7 @@ impl Resident {
                     let read = || -> io::Result<Chunk> {
                         let page = index
                             .page([key.x, key.z])
-                            .ok_or_else(|| invalid("分区不存在"))?;
+                            .ok_or_else(|| invalid("Cell not found"))?;
                         let data = page.load(&cache, extent)?;
                         if !token.is_alive() {
                             return Err(io::ErrorKind::Interrupted.into());
@@ -381,7 +479,9 @@ impl Resident {
                 Ok(group) => {
                     stream.groups.insert(cell, group);
                 }
-                Err(e) => ui.set_scenery_error(format!("分区 {},{} 无法载入 · {e}", key.x, key.z)),
+                Err(e) => {
+                    ui.set_scenery_error(format!("Cells {},{} Cannot load · {e}", key.x, key.z))
+                }
             }
         }
         runtime.app.propagate();
@@ -435,7 +535,13 @@ impl Resident {
                 .collect(),
         );
         ui.set_high_tiles(count);
-        let far = proxies(scene, stream)?;
+        let far = proxies(scene, stream, assets)?;
+        ui.set_material_proxies(
+            far.iter()
+                .filter(|p| p.kind == 3)
+                .map(|p| p.table.count())
+                .sum(),
+        );
         let originals = stream
             .directory
             .pages()

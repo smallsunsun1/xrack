@@ -9,7 +9,7 @@ struct MeshColliderVisual {
 }
 
 export component MeshCollidersDemo inherits Window {
-    title <- "XRack · 模型与地形碰撞";
+    title <- "XRack · Terrain collisions";
     width <- 714px; height <- 474px;
     resizable <- false; background <- #18283a;
 
@@ -95,26 +95,26 @@ export component MeshCollidersDemo inherits Window {
     }
     mesh-status := Text {
         x <- 18px; y <- 15px; color <- #e1edf4;
-        text <- (root.mode == 0 ? "高度场落地" : root.mode == 1 ? "穿过网格间隙" : "撞向镜像网格")
+        text <- (root.mode == 0 ? "Heightfield landing" : root.mode == 1 ? "Pass mesh gap" : "Hit mirror mesh")
             + "   ·   Z " + Math.round(root.position.z * 100) / 100.0
-            + "   ·   离地 " + Math.round((root.position.y - root.surface.position.y) * 100) / 100.0
-            + "   ·   步数 " + root.ticks;
+            + "   ·   Airborne " + Math.round((root.position.y - root.surface.position.y) * 100) / 100.0
+            + "   ·   Steps " + root.ticks;
     }
     HorizontalLayout {
         x <- 14px; y <- 412px; width <- 686px; height <- 44px; spacing <- 11px;
         drop-button := Button {
-            width <- 122px; text <- "落到地形";
+            width <- 122px; text <- "Drop to terrain";
             clicked => { root.launch(0); root.running = true; }
         }
         gap-button := Button {
-            width <- 122px; text <- "穿过间隙";
+            width <- 122px; text <- "Pass gap";
             clicked => { root.launch(1); root.running = true; }
         }
         hit-button := Button {
-            width <- 122px; text <- "撞向网格";
+            width <- 122px; text <- "Hit mesh";
             clicked => { root.launch(2); root.running = true; }
         }
-        step-button := Button { width <- 108px; text <- "单步"; clicked => { root.advance(); } }
-        reset-button := Button { width <- 105px; text <- "重置"; clicked => { root.launch(0); } }
+        step-button := Button { width <- 108px; text <- "Step"; clicked => { root.advance(); } }
+        reset-button := Button { width <- 105px; text <- "Reset"; clicked => { root.launch(0); } }
     }
 }

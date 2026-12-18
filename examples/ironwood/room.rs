@@ -41,11 +41,11 @@ pub enum Station {
 impl Station {
     pub fn name(self) -> &'static str {
         match self {
-            Self::West => "西堡主将",
-            Self::East => "东堡主将",
-            Self::WestSupport => "西堡副将",
-            Self::EastSupport => "东堡副将",
-            Self::Watch => "观战",
+            Self::West => "West commander",
+            Self::East => "East commander",
+            Self::WestSupport => "West deputy",
+            Self::EastSupport => "East deputy",
+            Self::Watch => "Spectate",
         }
     }
 }
@@ -71,7 +71,7 @@ fn setup(s: &TcpStream) -> io::Result<()> {
 fn inputs(r: &mut impl Read) -> io::Result<Vec<Event>> {
     let n = read::<1>(r)?[0] as usize;
     if n > LIMIT {
-        return Err(invalid("房间指令过多"));
+        return Err(invalid("Too many room commands"));
     }
     (0..n)
         .map(|_| {
@@ -79,7 +79,7 @@ fn inputs(r: &mut impl Read) -> io::Result<Vec<Event>> {
                 if e.duel_input() {
                     Ok(e)
                 } else {
-                    Err(invalid("非法房间指令"))
+                    Err(invalid("Invalid room command"))
                 }
             })
         })
@@ -100,10 +100,10 @@ impl Rules {
     fn decode(r: &mut impl Read) -> io::Result<Self> {
         let seed = u64::from_le_bytes(read(r)?);
         let [a, w, e] = read(r)?;
-        let house = |n| House::from_index(f64::from(n)).ok_or_else(|| invalid("无效阵营"));
+        let house = |n| House::from_index(f64::from(n)).ok_or_else(|| invalid("Invalid faction"));
         let arena = *Arena::ALL
             .get(usize::from(a))
-            .ok_or_else(|| invalid("无效地图"))?;
+            .ok_or_else(|| invalid("Invalid map"))?;
         Ok(Self {
             seed,
             arena,
@@ -233,13 +233,13 @@ impl Stream {
             .seats
             .get_mut(seat)
             .filter(|p| p.token == key)
-            .ok_or_else(|| invalid("席位不可用"))?;
+            .ok_or_else(|| invalid("Seat unavailable"))?;
         p.seen = Some(Instant::now());
         if seq == p.sequence {
             return Ok(());
         }
         if seq != p.sequence + 1 || self.pending[seat].len() + events.len() > LIMIT {
-            return Err(invalid("指令序号或数量错误"));
+            return Err(invalid("Invalid order sequence or count"));
         }
         self.pending[seat].extend(events);
         p.sequence = seq;
@@ -260,13 +260,13 @@ impl Hub {
     fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, Stream>> {
         self.stream
             .lock()
-            .map_err(|_| io::Error::other("房间不可用"))
+            .map_err(|_| io::Error::other("Room unavailable"))
     }
     fn serve(&self, mut socket: TcpStream) -> io::Result<()> {
         setup(&socket)?;
         let version = read::<4>(&mut socket)?;
         if &version != PROTOCOL && &version != LEGACY {
-            return Err(invalid("房间版本不同"));
+            return Err(invalid("Room version mismatch"));
         }
         let seat = read::<1>(&mut socket)?[0] as usize;
         let key = u64::from_le_bytes(read(&mut socket)?);
@@ -285,7 +285,7 @@ impl Hub {
             let (mask, end, rows, scheduled) = {
                 let mut state = self.lock()?;
                 if offset > state.history.len() {
-                    return Err(invalid("无效进度"));
+                    return Err(invalid("Invalid progress"));
                 }
                 state.push(seat, key, seq, events)?;
                 let part = &state.history[offset..];
@@ -360,7 +360,7 @@ impl Drop for Host {
 impl Host {
     fn start(addr: SocketAddr, rules: Rules) -> io::Result<(Self, SocketAddr)> {
         if rules.arena == Arena::Workshop {
-            return Err(invalid("房间仅支持内置地图"));
+            return Err(invalid("Rooms require a built-in map"));
         }
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
@@ -384,7 +384,7 @@ impl Host {
             .name("room-authority".into())
             .spawn(move || {
                 if let Err(e) = task.run(listener) {
-                    eprintln!("房间停止 · {e}");
+                    eprintln!("Room stopped · {e}");
                 }
             })?;
         Ok((Self(hub), bound))
@@ -424,7 +424,7 @@ impl Connection {
         hello.extend(self.id.to_le_bytes());
         s.write_all(&hello)?;
         if read::<1>(&mut s)? != [1] {
-            return Err(invalid("房间已更换或席位已占用"));
+            return Err(invalid("Room changed or seat taken"));
         }
         self.id = u64::from_le_bytes(read(&mut s)?);
         let rules = Rules::decode(&mut s)?;
@@ -453,10 +453,10 @@ impl Update {
         for (expected, commands) in self.rows.drain(..count) {
             verified
                 .confirm(game, expected, commands, Game::step)
-                .map_err(|_| invalid("房间回滚后仍不同步，已停止"))?;
+                .map_err(|_| invalid("Room desynced after rollback, Stopped"))?;
         }
         if self.rows.is_empty() && self.ended && game.duel.game.result.is_empty() {
-            return Err(invalid("房间历史记录已满"));
+            return Err(invalid("Room history full"));
         }
         Ok(count > 0)
     }
@@ -485,12 +485,12 @@ fn exchange_version(
     } else {
         let tick = u32::from_le_bytes(read(s)?);
         if tick == 0 && !pending.is_empty() {
-            return Err(invalid("主机未确认指令"));
+            return Err(invalid("Host has not acknowledged order"));
         }
         (!pending.is_empty()).then_some((pending.len(), tick))
     };
     if n > 64 {
-        return Err(invalid("房间更新过长"));
+        return Err(invalid("Room update too long"));
     }
     let mut rows = Vec::new();
     for _ in 0..n {
@@ -672,22 +672,29 @@ impl Room {
     pub fn label(&self) -> String {
         if self.verified.repairs() > 0 {
             return format!(
-                "{} · 已纠偏 {} 次",
+                "{} · Corrected {} times",
                 self.station.name(),
                 self.verified.repairs()
             );
         }
         if self.station == Station::Watch {
-            format!("观战 · {}  F6", ["西主", "东主", "西副", "东副"][self.view])
+            format!(
+                "Spectate · {}  F6",
+                ["West leader", "East leader", "West deputy", "East deputy"][self.view]
+            )
         } else {
-            format!("{} · {}人", self.station.name(), self.mask.count_ones())
+            format!(
+                "{} · {} players",
+                self.station.name(),
+                self.mask.count_ones()
+            )
         }
     }
     pub fn notice(&self) -> Option<&'static str> {
         if self.retry.load(Ordering::Relaxed) {
-            Some("连接中断，正在重连…")
+            Some("Connection lost, Reconnecting…")
         } else if self.mask & 5 == 0 || self.mask & 10 == 0 {
-            Some("等待双方指挥官加入 · 每方可以有一位副将")
+            Some("Waiting for both commanders · One deputy per side")
         } else {
             None
         }
@@ -713,7 +720,9 @@ impl Room {
             if let Some((count, tick)) = update.accepted.take() {
                 let mut waiting = self.pending.iter_mut().filter(|(_, at)| at.is_none());
                 for _ in 0..count {
-                    let (_, at) = waiting.next().ok_or_else(|| invalid("指令确认数量不符"))?;
+                    let (_, at) = waiting
+                        .next()
+                        .ok_or_else(|| invalid("Command acknowledgment count mismatch"))?;
                     *at = Some(tick);
                 }
             }

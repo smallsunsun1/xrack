@@ -7,7 +7,7 @@ fn main() -> std::process::ExitCode {
         ui.set_full_swipe_enabled(mode.as_deref() == Some("--full-swipe"));
         ui.set_messages(
             (0..50_000)
-                .map(|index| format!("邮件 {index:05}"))
+                .map(|index| format!("Email {index:05}"))
                 .collect(),
         );
         xrack_platform_winit::run(ui)
@@ -25,11 +25,11 @@ fn main() -> std::process::ExitCode {
 
 fn run_delegates() -> Result<(), String> {
     let mut ui = DelegatesDemo::new();
-    ui.set_records((1..=1000).map(|index| format!("记录 {index}")).collect());
+    ui.set_records((1..=1000).map(|index| format!("History {index}")).collect());
     let records = ui.model_records();
     let insert = records.clone();
     ui.on_insert_first(move || {
-        insert.insert(0, "新记录".into());
+        insert.insert(0, "New record".into());
     });
     ui.on_remove_first(move || {
         records.remove(0);

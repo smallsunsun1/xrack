@@ -75,7 +75,7 @@ export global BakeRoom {
 }
 
 export component LightmapBakeSource inherits Window {
-    title <- "XRack · 光照烘焙源场景";
+    title <- "XRack · Light bake source";
     width <- 600px; height <- 394px;
     source := SceneView3D {
         width <- 600px; height <- 340px;

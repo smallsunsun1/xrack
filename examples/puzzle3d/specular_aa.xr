@@ -14,7 +14,7 @@ struct ReflectionLight {
 }
 
 export component SpecularDemo inherits Window {
-    title <- "XRack · 镜面高光抗锯齿";
+    title <- "XRack · Specular AA";
     width <- 400px;
     height <- 252px;
     background <- #141d29;
@@ -64,8 +64,8 @@ export component SpecularDemo inherits Window {
         height <- 52px;
         padding <- 12px;
         spacing <- 10px;
-        aa-toggle := CheckBox { width <- 118px; text <- "高光抗锯齿"; checked <-> root.filtered; }
-        studio-toggle := CheckBox { width <- 112px; text <- "环境反射"; checked <-> root.studio; }
+        aa-toggle := CheckBox { width <- 118px; text <- "Specular AA"; checked <-> root.filtered; }
+        studio-toggle := CheckBox { width <- 112px; text <- "Environment reflections"; checked <-> root.studio; }
         orbit := Slider { width <- 112px; minimum <- -28; maximum <- 28; value <-> root.yaw; }
     }
 }

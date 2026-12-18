@@ -10,7 +10,7 @@ struct AnimatedPart {
 }
 
 export component GlTfAnimationDemo inherits Window {
-    title <- "XRack · glTF 形变与骨骼动画";
+    title <- "XRack · glTF Morph and skin";
     width <- 520px;
     height <- 390px;
     resizable <- false;
@@ -69,20 +69,20 @@ export component GlTfAnimationDemo inherits Window {
         HorizontalLayout {
             spacing <- 8px;
             play-toggle := Button {
-                text <- root.playing ? "暂停" : "继续";
+                text <- root.playing ? "Pause" : "Resume";
                 clicked => { root.playing = !root.playing; }
             }
             clip-toggle := Button {
-                text <- root.clip == "Morph" ? "切换骨骼片段"
-                    : root.clip == "Bend" ? "切换平移片段"
-                    : root.clip == "Slide" ? "切换旋转片段" : "切换形变片段";
+                text <- root.clip == "Morph" ? "Skeletal clip"
+                    : root.clip == "Bend" ? "Translation clip"
+                    : root.clip == "Slide" ? "Rotation clip" : "Morph clip";
                 clicked => {
                     root.clip = root.clip == "Morph" ? "Bend"
                         : root.clip == "Bend" ? "Slide" : root.clip == "Slide" ? "Turn" : "Morph";
                     root.time = 0;
                 }
             }
-            Text { text <- "形变"; color <- #edf3ff; }
+            Text { text <- "Morph"; color <- #edf3ff; }
             extend-slider := Slider {
                 width <- 145px;
                 height <- 29px;

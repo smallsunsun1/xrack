@@ -2,7 +2,7 @@
 export component Counter inherits Window {
     in-out property <int> count: 0;
     out property <int> doubled <- count * 2;
-    in property <string> caption: "XRack 计数器";
+    in property <string> caption: "XRack Counter";
     property <length> panel-width: 320px;
 
     callback increment(step: int);
@@ -19,17 +19,17 @@ export component Counter inherits Window {
         spacing <- 12px;
         padding <- 16px;
         label := Text {
-            text <- "计数：" + root.count;
+            text <- "Count: " + root.count;
             font-size <- 20px;
             color <- #ffffff;
         }
         status := Text {
-            text <- "加倍：" + root.doubled;
+            text <- "Double: " + root.doubled;
             font-size <- 14px;
             color <- #a8b7ca;
         }
         add := Button {
-            text <- "加一";
+            text <- "Add one";
             background <- #536dfe;
             border-radius <- 8px;
             enabled <- true;
@@ -64,38 +64,38 @@ export component DesktopCounter inherits Window {
             font-size <- 21px;
         }
         Text {
-            text <- "窗口计数 · " + root.count;
+            text <- "Window count · " + root.count;
         }
         for message in root.activity: Text {
             text <- message;
         }
         entry := LineEdit {
-            placeholder-text <- "每个窗口各自保存输入内容";
+            placeholder-text <- "Each window keeps its input";
             text <-> root.note;
         }
         HorizontalLayout {
             spacing <- 8px;
             add := Button {
-                text <- "加一";
+                text <- "Add one";
                 clicked => {
                     root.count += 1;
                     root.publish();
                 }
             }
             async-add := Button {
-                text <- "异步加十";
+                text <- "Async +10";
                 clicked => {
                     root.add-later();
                 }
             }
             launch := Button {
-                text <- "新窗口";
+                text <- "New window";
                 clicked => {
                     root.open-window();
                 }
             }
             close := Button {
-                text <- "关闭窗口";
+                text <- "Close window";
                 clicked => {
                     root.close-window();
                 }
@@ -110,7 +110,7 @@ component InspectorWindow inherits Window {
     in-out property <bool> allow-close: true;
     out property <int> close-requests: 0;
 
-    title <- "XRack · 辅助窗口";
+    title <- "XRack · Secondary window";
     width <- 380px;
     height <- 212px;
     color-scheme <- system;
@@ -125,19 +125,19 @@ component InspectorWindow inherits Window {
         spacing <- 10px;
         alignment <- start;
         shared := Text {
-            text <- "共享计数 · " + root.shared-count;
+            text <- "Shared count · " + root.shared-count;
             font-size <- 20px;
         }
         note := LineEdit {
-            accessible-name <- "辅助窗口草稿";
+            accessible-name <- "Window draft";
             text <-> root.note;
         }
         allow := CheckBox {
-            text <- "允许关闭";
+            text <- "Allow closing";
             checked <-> root.allow-close;
         }
         Text {
-            text <- "关闭请求 · " + root.close-requests;
+            text <- "Close request · " + root.close-requests;
         }
     }
 }
@@ -146,7 +146,7 @@ export component SecondaryWindowDemo inherits Window {
     in-out property <bool> inspecting: false;
     in-out property <int> count: 0;
 
-    title <- "XRack · 声明式多窗口";
+    title <- "XRack · Multiple windows";
     width <- 500px;
     height <- 238px;
     color-scheme <- system;
@@ -163,14 +163,14 @@ export component SecondaryWindowDemo inherits Window {
         spacing <- 10px;
         alignment <- start;
         Text {
-            text <- "声明式多窗口";
+            text <- "Multiple windows";
             font-size <- 22px;
         }
         Text {
-            text <- root.inspecting ? "辅助窗口已显示" : "辅助窗口已隐藏";
+            text <- root.inspecting ? "Window shown" : "Window hidden";
         }
         add := Button {
-            text <- "增加共享计数";
+            text <- "Increment shared count";
             clicked => {
                 root.count += 1;
             }
@@ -178,19 +178,19 @@ export component SecondaryWindowDemo inherits Window {
         HorizontalLayout {
             spacing <- 8px;
             show-inspector := Button {
-                text <- "打开辅助窗口";
+                text <- "Open window";
                 clicked => {
                     inspector.show();
                 }
             }
             hide-inspector := Button {
-                text <- "隐藏辅助窗口";
+                text <- "Hide window";
                 clicked => {
                     inspector.hide();
                 }
             }
             close-inspector := Button {
-                text <- "请求关闭辅助窗口";
+                text <- "Request window close";
                 clicked => {
                     inspector.close();
                 }

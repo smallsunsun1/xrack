@@ -18,7 +18,10 @@ pub(super) fn read_text(directory: &Path, name: &str, limit: u64) -> io::Result<
     let mut value = String::new();
     file.take(limit + 1).read_to_string(&mut value)?;
     if value.len() as u64 > limit {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "设置文件过大"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Settings file too large",
+        ));
     }
     Ok(Some(value))
 }
@@ -87,7 +90,7 @@ impl ComposerSettings {
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "无效的发送键设置",
+                    "Invalid send key",
                 ));
             }
         };
@@ -101,12 +104,20 @@ impl ComposerSettings {
         let mut fields = value.split_whitespace();
         let (Some(enter), Some(followup), None) = (fields.next(), fields.next(), fields.next())
         else {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "无效的发送设置"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid sending preferences",
+            ));
         };
         let steer = match followup {
             "queue" => false,
             "steer" => true,
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "无效的追加设置")),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid follow-up settings",
+                ));
+            }
         };
         Self::from_values(enter, steer)
     }
@@ -128,7 +139,8 @@ pub(super) fn attach_composer(ui: &mut AgentWorkbench, directory: Option<&Path>)
                 ui.set_composer_enter_mode(settings.enter.into());
                 ui.set_composer_steers(settings.steer);
             }
-            Err(error) => ui.set_composer_settings_status(format!("无法读取发送设置（{error}）")),
+            Err(error) => ui
+                .set_composer_settings_status(format!("Cannot read sending preferences ({error})")),
         }
     }
     let weak = ui.as_weak();
@@ -140,11 +152,9 @@ pub(super) fn attach_composer(ui: &mut AgentWorkbench, directory: Option<&Path>)
         let result =
             ComposerSettings::from_values(&ui.get_composer_enter_mode(), ui.get_composer_steers())
                 .and_then(|settings| settings.save(directory));
-        ui.set_composer_settings_status(
-            result
-                .err()
-                .map_or_else(String::new, |error| format!("无法保存发送设置（{error}）")),
-        );
+        ui.set_composer_settings_status(result.err().map_or_else(String::new, |error| {
+            format!("Cannot save sending preferences ({error})")
+        }));
     });
 }
 

@@ -130,21 +130,21 @@ export component RepeaterScene inherits Window {
             },
         }];
     }
-    reorder := Button { x: 12px; y: 226px; width: 118px; text: "重排"; clicked => { root.move-first(); } }
+    reorder := Button { x: 12px; y: 226px; width: 118px; text: "Reorder"; clicked => { root.move-first(); } }
     edit-row := Button {
         x: 253px; y: 226px; width: 96px; height: 30px;
-        text: "缩放首项";
+        text: "Scale first";
         clicked => { root.track-first(); root.edit-tracked(); }
     }
-    remove-row := Button { x: 142px; y: 226px; width: 118px; text: "删除末行"; clicked => { root.remove-last(); } }
+    remove-row := Button { x: 142px; y: 226px; width: 118px; text: "Delete last row"; clicked => { root.remove-last(); } }
     mode-switch := Button {
         x: 166px; y: 259px; width: 90px; height: 25px;
-        text <- root.model-writable ? "模型可写" : "模型只读";
+        text <- root.model-writable ? "Writable model" : "Read-only model";
         clicked => { root.model-writable = !root.model-writable; }
     }
     selection-switch := Button {
         x: 264px; y: 259px; width: 86px; height: 25px;
-        text <- root.capture-selection ? "显示全部" : "查看选中";
+        text <- root.capture-selection ? "Show all" : "Show selection";
         clicked => {
             if !root.capture-selection { root.tracked-node = root.first-node; }
             root.capture-selection = !root.capture-selection;
@@ -152,6 +152,6 @@ export component RepeaterScene inherits Window {
     }
     event-status := Label {
         x: 12px; y: 263px;
-        text <- "新增 " + root.added-count + "  移除 " + root.removed-count;
+        text <- "Add " + root.added-count + "  Remove " + root.removed-count;
     }
 }

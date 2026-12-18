@@ -1,10 +1,10 @@
 export component LabelCard inherits Rectangle {
-    in property <string> caption: "字段";
+    in property <string> caption: "Field";
     out property <int> activations: 0;
     callback record;
     record => { root.activations += 1; }
     pure callback preview-text(string) -> string;
-    preview-text(value) => { "预览：" + value }
+    preview-text(value) => { "Preview:" + value }
     background <- #273855;
     border-radius <- 9px;
     Text {
@@ -17,7 +17,7 @@ export component LabelCard inherits Rectangle {
 
 export component DateField inherits Rectangle {
     height <- 40px;
-    in property <string> caption: "日期";
+    in property <string> caption: "Date";
     in property <Date> initial-date: Date { year: 1970, month: 1, day: 1 };
     in property <Date> minimum-date: Date { year: 1, month: 1, day: 1 };
     in property <Date> maximum-date: Date { year: 9999, month: 12, day: 31 };
@@ -59,8 +59,8 @@ export component DateField inherits Rectangle {
         }
         date-picker-button := Button {
             width <- 100px;
-            text <- "日历";
-            accessible-name <- "选择" + root.caption;
+            text <- "Calendar";
+            accessible-name <- "Select " + root.caption;
             clicked => { root.picker-open = true; }
         }
     }
@@ -71,9 +71,9 @@ export component DateField inherits Rectangle {
     }
     date-picker := DatePickerPopup {
         open <-> root.picker-open;
-        title <- "选择" + root.caption;
-        accept-text <- "应用";
-        cancel-text <- "取消";
+        title <- "Select " + root.caption;
+        accept-text <- "Apply";
+        cancel-text <- "Cancel";
         date <-> root.date;
         minimum-date <- root.minimum-date;
         maximum-date <- root.maximum-date;
@@ -88,7 +88,7 @@ export component DateField inherits Rectangle {
 
 export component TimeField inherits Rectangle {
     height <- 40px;
-    in property <string> caption: "时间";
+    in property <string> caption: "Time";
     in property <Time> initial-time: Time { hour: 0, minute: 0, second: 0 };
     in property <Time> minimum-time: Time { hour: 0, minute: 0, second: 0 };
     in property <Time> maximum-time: Time { hour: 23, minute: 59, second: 59 };
@@ -151,8 +151,8 @@ export component TimeField inherits Rectangle {
         }
         time-picker-button := Button {
             width <- 100px;
-            text <- "时钟";
-            accessible-name <- "选择" + root.caption;
+            text <- "Clock";
+            accessible-name <- "Select " + root.caption;
             clicked => { root.picker-open = true; }
         }
     }
@@ -163,9 +163,9 @@ export component TimeField inherits Rectangle {
     }
     time-picker := TimePickerPopup {
         open <-> root.picker-open;
-        title <- "选择" + root.caption;
-        accept-text <- "应用时间";
-        cancel-text <- "取消";
+        title <- "Select " + root.caption;
+        accept-text <- "Apply time";
+        cancel-text <- "Cancel";
         time <-> root.time;
         minimum-time <- root.minimum-time;
         maximum-time <- root.maximum-time;

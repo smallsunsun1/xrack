@@ -5,7 +5,9 @@ mod district;
 mod documents;
 mod online;
 mod play_lab;
-pub use play_lab::remote::{PlayServer, check_play, join_play};
+pub use play_lab::remote::{
+    PlayServer, check_play, check_play_recording, join_play, record_replay, verify_replay,
+};
 mod property_tools;
 mod tool_windows;
 pub use property_tools::{PropertyControl, PropertyEditor};
@@ -22,6 +24,10 @@ mod nodes;
 mod panels;
 mod play;
 mod plugins;
+pub use plugins::packages::{
+    Contribution, EXTENSION_API, Package as ExtensionPackage, Requirement as ExtensionRequirement,
+    extension_catalog, inspect_extension,
+};
 pub use plugins::{
     EditorPlugin, PanelItem, PluginCommand, PluginEvent, PluginInput, PluginPanel, PluginParameter,
     open_project_with_plugins,
@@ -86,7 +92,9 @@ struct Editor {
     film: sequencer::Preview,
     motion_monitor: motion_debug::Monitor,
     edited_models: workbench::motion::Cache,
+    resident_view: world::resident::Viewport,
     mix_grids: workbench::blend::Grids,
+    foot_locks: BTreeMap<u32, workbench::motion::controls::FootLocks>,
     empty_mix: studio_ui::SpaceMix,
     empty_joints: xrack_runtime::VecModel<studio_ui::JointEdit>,
     surfaces: materials::Surfaces,
@@ -98,6 +106,7 @@ struct Editor {
     prefs: preferences::Preferences,
     nav: documents::Navigation,
     work: workspace::Workspace,
+    packages: plugins::packages::Manager,
     plugins: Vec<Box<dyn EditorPlugin>>,
     plugin: usize,
     tools: plugins::Tools,
@@ -176,7 +185,7 @@ fn project(map: &WorldMap, [x, y]: [f64; 2]) -> io::Result<[u32; 2]> {
     let px = ((x - 360.) / 20. * scale + w / 2.).round();
     let py = ((y - 240.) / 20. * scale + h / 2.).round();
     if !(0.0..w).contains(&px) || !(0.0..h).contains(&py) {
-        return Err(invalid("位置超出地图"));
+        return Err(invalid("Outside map"));
     }
     Ok([px as u32, py as u32])
 }
@@ -363,7 +372,7 @@ fn drag_object(
             .objects
             .iter()
             .find(|p| p.id == target)
-            .ok_or_else(|| invalid("找不到对象"))?;
+            .ok_or_else(|| invalid("Object not found"))?;
         let n = camera.along_axis_at(play::position(map, point), 1, [dx, dy]);
         return lift_subtrees(inspector, map, group, n.round() as i32);
     }
@@ -386,7 +395,7 @@ fn plane_translation(
             .objects
             .iter()
             .find(|p| p.id == target)
-            .ok_or_else(|| invalid("找不到对象"))?;
+            .ok_or_else(|| invalid("Object not found"))?;
         let position = play::position(map, point);
         let ground = if let Some(axis @ 5..=7) = tool {
             let which = usize::from(axis - 5);
@@ -406,7 +415,7 @@ fn plane_translation(
             let at = |p| {
                 camera
                     .intersect_plane(p, position[1])
-                    .ok_or_else(|| invalid("视线与拖动平面不相交"))
+                    .ok_or_else(|| invalid("View ray misses drag plane"))
             };
             let start = at(a)?;
             let end = at(b)?;
@@ -428,7 +437,7 @@ fn plane_translation(
             .objects
             .iter()
             .find(|o| o.id == target)
-            .ok_or_else(|| invalid("找不到对象"))?
+            .ok_or_else(|| invalid("Object not found"))?
             .at;
         std::array::from_fn(|i| {
             if delta[i] == 0 {
@@ -471,7 +480,7 @@ impl Editor {
         let route = play::patrol(map, id);
         let index = if self.placing {
             if action == "drag" {
-                return Ok(Some("点击地面添加路径点"));
+                return Ok(Some("Click ground to add waypoint"));
             }
             route.as_ref().map_or(0, |r| r.points.len())
         } else {
@@ -490,7 +499,7 @@ impl Editor {
                 if action == "canvas" {
                     self.inspector.select_page(i + 1);
                 }
-                return Ok(Some("已选择路径点"));
+                return Ok(Some("Waypoint selected"));
             }
             i
         };
@@ -500,7 +509,7 @@ impl Editor {
             let [tx, tz] = self
                 .camera
                 .intersect_plane(end, y)
-                .ok_or_else(|| invalid("当前视角无法放置路径点"))?;
+                .ok_or_else(|| invalid("Cannot place waypoint from this view"))?;
             [tx - x, tz - z]
         } else {
             delta.map(|v| v / 20.)
@@ -508,7 +517,7 @@ impl Editor {
         .map(f64::round);
         let (w, h, scale) = dimensions(map);
         if (x + dx).abs() > w / (2. * scale) || (z + dz).abs() > h / (2. * scale) {
-            return Err(invalid("路径点超出地图"));
+            return Err(invalid("Waypoint outside map"));
         }
         let keys = [format!("points[{index}].x"), format!("points[{index}].z")];
         let values = [dx.to_string(), dz.to_string()];
@@ -527,14 +536,14 @@ impl Editor {
             let mut draft = map.clone();
             apply(&mut draft)?;
             self.drag = Some((id, draft));
-            return Ok(Some("松开鼠标应用路径点，拖出视图取消"));
+            return Ok(Some("Release to apply waypoint. Drag outside to cancel"));
         }
         self.doc.edit(apply)?;
         self.inspector.select_page(index + 1);
         Ok(Some(if self.placing {
-            "已添加路径点，可继续点击添加，Esc 结束"
+            "Waypoint added. Click to add another or press Esc to finish."
         } else {
-            "已移动路径点"
+            "Waypoint moved"
         }))
     }
 
@@ -622,6 +631,7 @@ impl Editor {
             prefs: Default::default(),
             nav: Default::default(),
             work: Default::default(),
+            packages: Default::default(),
             plugins: vec![Box::new(plugins::Align)],
             plugin: 0,
             tools: Default::default(),
@@ -632,7 +642,9 @@ impl Editor {
             film: Default::default(),
             motion_monitor: Default::default(),
             edited_models: Default::default(),
+            resident_view: Default::default(),
             mix_grids: Default::default(),
+            foot_locks: Default::default(),
             empty_mix: Default::default(),
             empty_joints: Default::default(),
             file,
@@ -739,7 +751,7 @@ impl Editor {
         if self.pending_import.is_some()
             && matches!(action, "save" | "save-all" | "play" | "bundle" | "export")
         {
-            return Err(invalid("请等待资源导入完成或取消当前批次"));
+            return Err(invalid("Wait for import or cancel the batch"));
         }
         let command = workspace::Command::decode(action, a, b)?;
         if self.bench.solo.is_some()
@@ -762,15 +774,15 @@ impl Editor {
                     .assets
                     .keys()
                     .nth(self.panels.asset)
-                    .ok_or_else(|| invalid("请选择资源"))?;
+                    .ok_or_else(|| invalid("Select an asset"))?;
                 let record = self
                     .sources
                     .source(key)
-                    .ok_or_else(|| invalid("模型未导入"))?;
+                    .ok_or_else(|| invalid("Model not imported"))?;
                 let root = self
                     .asset_cache
                     .as_ref()
-                    .ok_or_else(|| invalid("仅适用于共享工程"))?
+                    .ok_or_else(|| invalid("Shared projects only"))?
                     .path()
                     .canonicalize()?;
                 let name = record
@@ -778,10 +790,10 @@ impl Editor {
                     .strip_prefix(root)
                     .ok()
                     .and_then(|s| s.to_str())
-                    .ok_or_else(|| invalid("资源不在项目中"))?
+                    .ok_or_else(|| invalid("Asset outside project"))?
                     .replace('\\', "/");
                 peer.reserve_asset(&name, action == "lease")?;
-                return Ok("正在等待服务器确认资源锁");
+                return Ok("Waiting for server asset lock");
             }
             if matches!(
                 action,
@@ -794,7 +806,7 @@ impl Editor {
                     | "restore-game"
                     | "save-game"
             ) {
-                return Err(invalid("协作中仅编辑当前共享地图"));
+                return Err(invalid("Only the shared map is editable"));
             }
         }
         self.drag = None;
@@ -823,7 +835,7 @@ impl Editor {
             } else {
                 self.camera = camera;
             }
-            return Ok("视角已更新");
+            return Ok("Camera updated");
         }
         if !matches!(action, "canvas" | "drag" | "waypoint" | "cancel-drag") {
             self.placing = false;
@@ -847,7 +859,7 @@ impl Editor {
             return Ok(message);
         }
         if action == "drag" && self.brush.is_some() {
-            return Ok("松开放置资源");
+            return Ok("Release to place asset");
         }
         if action == "drag" && self.preview && self.session.is_none() && !self.linking {
             let (id, tool) = match self.pick_handle(a) {
@@ -878,10 +890,10 @@ impl Editor {
                 },
             )?;
             self.drag = Some((id, draft));
-            return Ok("松开鼠标应用变换，拖出视图取消");
+            return Ok("Release to apply transform. Drag outside to cancel");
         }
         if matches!(action, "drag" | "cancel-drag") {
-            return Ok("草稿未变更");
+            return Ok("Draft unchanged");
         }
         let confirm = std::mem::take(&mut self.confirm);
         if let Some(command) = command {
@@ -911,45 +923,45 @@ impl Editor {
                 self.panels.rule = ((self.panels.rule / 4) as i64 + a[0] as i64)
                     .rem_euclid(pages as i64) as usize
                     * 4;
-                return Ok("已切换规则页");
+                return Ok("Rule page switched");
             }
             "scene-change" => {
                 let index = self.levels.catalog.next(self.levels.index, a[0] as i32);
                 self.switch_level(index)?;
-                return Ok("已切换场景，试玩从新场景的第一帧开始");
+                return Ok("Scene switched, Play starts at the first frame of the new scene");
             }
             "new-scene" | "duplicate-scene" if self.session.is_none() => {
                 self.add_level(action == "duplicate-scene")?;
-                return Ok("已新建场景，保存后写入项目或用导出项目保存全部场景");
+                return Ok("Scene created. Save to update project or export all scenes");
             }
             "bundle" if self.session.is_none() => {
                 let dest = project::destination(self.file.path(), "desktop")?;
                 project::bundle(self, &dest)?;
-                return Ok("已在地图旁构建独立桌面播放器");
+                return Ok("Desktop player built beside map");
             }
             "catalog" => {
                 self.properties = true;
                 self.catalog = !self.catalog;
                 self.result_page = 0;
-                return Ok("按组件名或属性名搜索，◆ 表示已挂载");
+                return Ok("Find component or property, ◆ indicates attached");
             }
             "search" => {
                 self.result_page = 0;
-                return Ok("已筛选组件");
+                return Ok("Components filtered");
             }
             "results-prev" => {
                 self.result_page = self.result_page.saturating_sub(1);
-                return Ok("上一页");
+                return Ok("Previous");
             }
             "results-next" => {
                 self.result_page += 1;
-                return Ok("下一页");
+                return Ok("Next");
             }
             "pick-component" => {
                 self.inspector.choose(key as usize)?;
                 self.catalog = false;
                 self.properties = true;
-                return Ok("已选择组件");
+                return Ok("Component selected");
             }
             "restore-game" => {
                 let preview = self.session.as_ref().and_then(|s| s.preview_dir.clone());
@@ -974,7 +986,7 @@ impl Editor {
                 self.selected_set.clear();
                 self.brush = None;
                 self.linking = false;
-                return Ok("已恢复存档，暂停中");
+                return Ok("Save restored, Paused");
             }
             _ => {}
         }
@@ -990,7 +1002,7 @@ impl Editor {
                                 .world
                                 .get::<xrack_game::map::Placement>(e)
                         })
-                        .ok_or_else(|| invalid("缺少玩家角色"))?
+                        .ok_or_else(|| invalid("Missing player"))?
                         .id;
                     if session
                         .runtime
@@ -1001,30 +1013,32 @@ impl Editor {
                         .count()
                         >= 63
                     {
-                        return Err(invalid("编队已满"));
+                        return Err(invalid("Formation full"));
                     }
                     let id = session.spawn(self.inspector.registry(), key)?;
                     self.selected = Some(id);
-                    return Ok("已生成玩家副本，点击地面下达编队移动指令");
+                    return Ok("Player copy created. Click ground to move formation");
                 }
                 "spawn" => {
-                    let source = self.selected.ok_or_else(|| invalid("请选择原型对象"))?;
+                    let source = self.selected.ok_or_else(|| invalid("Select a prototype"))?;
                     let key = session.spawn(self.inspector.registry(), source)?;
                     self.selected = Some(key);
-                    return Ok("已生成新实例，回收后不再参与模拟");
+                    return Ok("Instance created, Recycled objects leave simulation");
                 }
                 "retire" => {
-                    let key = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
+                    let key = self
+                        .selected
+                        .ok_or_else(|| invalid("Select an object first"))?;
                     self.selected = Some(session.retire(self.inspector.registry(), key)?);
-                    return Ok("实例已回收");
+                    return Ok("Instance recycled");
                 }
                 "cast" => {
                     session.cast()?;
-                    return Ok("技能将在下一模拟步执行");
+                    return Ok("Ability queued for next tick");
                 }
                 "reload-logic" => {
                     if self.doc.dirty() {
-                        return Err(invalid("请先保存或撤销草稿修改"));
+                        return Err(invalid("Save or undo draft edits first"));
                     }
                     let (file, doc) =
                         Self::document(self.file.path(), false, self.inspector.registry())?;
@@ -1039,18 +1053,18 @@ impl Editor {
                     if let Some(watch) = &mut self.watch {
                         watch.saved(self.file.path());
                     }
-                    return Ok("已刷新逻辑，保留当前进度和运行实体");
+                    return Ok("Logic refreshed. Keep progress and active entities");
                 }
                 "save-game" => {
                     if let Some(d) = &session.preview_dir {
                         session.save(self.doc.current(), &d.path().join("preview.xrsave"))?;
-                        return Ok("已保存本次分区试玩的临时进度");
+                        return Ok("Cell preview progress saved temporarily");
                     }
                     session.save(
                         self.doc.current(),
                         &self.file.path().with_extension("xrsave"),
                     )?;
-                    return Ok("已在地图旁保存 .xrsave 进度");
+                    return Ok("Saved beside map .xrsave Progress");
                 }
                 "live" => {
                     session.live = !session.live;
@@ -1059,20 +1073,22 @@ impl Editor {
                         session.runtime.app.pause(true);
                     }
                     return Ok(if session.live {
-                        "正在调试运行世界，改动不会写回草稿"
+                        "Debugging live world, Draft stays unchanged"
                     } else {
-                        "已退出实时调试"
+                        "Live debug ended"
                     });
                 }
                 "adjust" if session.live => {
-                    let id = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
+                    let id = self
+                        .selected
+                        .ok_or_else(|| invalid("Select an object first"))?;
                     let path = self.inspector.field(key as usize)?;
                     session.edit(
                         &self.inspector,
                         id,
                         FieldEdit::Adjust(&path, if a[1] < 0. { -1 } else { 1 }),
                     )?;
-                    return Ok("已更新运行世界");
+                    return Ok("Live world updated");
                 }
                 "cancel" | "stop" => {
                     self.session = None;
@@ -1082,11 +1098,11 @@ impl Editor {
                     {
                         self.selected = self.doc.current().objects.first().map(|p| p.id);
                     }
-                    return Ok("试玩已停止，草稿保持不变");
+                    return Ok("Play stopped, Draft unchanged");
                 }
                 "canvas" => {
                     session.direct(self.doc.current(), self.preview.then_some(self.camera), b)?;
-                    return Ok("已设置移动目标");
+                    return Ok("Move target set");
                 }
                 "restart" => {
                     let plan = session.actors.monitor.plan.clone();
@@ -1101,7 +1117,7 @@ impl Editor {
                         next.preview_dir = Some(d);
                         self.session = Some(next);
                         self.panels.mode = 0;
-                        return Ok("已重新开始分区试玩");
+                        return Ok("Cell preview restarted");
                     }
                     self.session = Some(play::Session::start_watching(
                         self.doc.current(),
@@ -1109,7 +1125,7 @@ impl Editor {
                         plan,
                     )?);
                     self.panels.mode = 0;
-                    return Ok("已重新试玩");
+                    return Ok("Restarted play");
                 }
                 "pause" => {
                     session.runtime.app.pause(!session.runtime.app.paused());
@@ -1117,16 +1133,16 @@ impl Editor {
                         session.live = false;
                     }
                     return Ok(if session.runtime.app.paused() {
-                        "已暂停，可以逐帧检查"
+                        "Paused, Inspect frame by frame"
                     } else {
-                        "继续运行"
+                        "Resume"
                     });
                 }
                 "tick" | "step" => {
                     if action == "step" {
                         session.runtime.app.pause(true);
                     } else if session.runtime.app.paused() {
-                        return Ok("已暂停");
+                        return Ok("Paused");
                     }
                     if let Err(e) = session.step() {
                         session.runtime.app.pause(true);
@@ -1142,13 +1158,15 @@ impl Editor {
                             node,
                             ..Default::default()
                         };
-                        return Ok("动画状态断点已命中，当前帧已完成");
+                        return Ok("Animation breakpoint hit, Frame complete");
                     }
-                    return Ok("点击地面移动 spawn  ·  P 暂停  ·  R 重新试玩  ·  Esc 返回草稿");
+                    return Ok(
+                        "Click ground to move spawn  ·  P Pause  ·  R Restart  ·  Esc Back to draft",
+                    );
                 }
                 "model" | "flat" | "select" | "properties" | "next" | "prev" | "component"
                 | "field-page" | "colliders" => {}
-                _ => return Err(invalid("停止试玩后可以编辑草稿")),
+                _ => return Err(invalid("Stop play to edit draft")),
             }
         }
         match action {
@@ -1160,7 +1178,9 @@ impl Editor {
                 {
                     self.selected_set.insert(id);
                 }
-                return Ok("多选后可批量编辑属性，使用「排列」预览对齐、分布或层级操作");
+                return Ok(
+                    "Select several objects to edit them together. Open Arrange to preview alignment, spacing and parenting.",
+                );
             }
             "watch" => {
                 self.watch = if self.watch.is_some() {
@@ -1169,9 +1189,9 @@ impl Editor {
                     Some(watch::Watch::new(self.file.path(), &self.sources))
                 };
                 return Ok(if self.watch.is_some() {
-                    "热重载已开启，地图有未保存修改时将保留草稿"
+                    "Hot reload on, Unsaved map edits are kept as drafts"
                 } else {
-                    "热重载已关闭"
+                    "Hot reload off"
                 });
             }
             "refresh-assets" => {
@@ -1185,7 +1205,7 @@ impl Editor {
                 self.forest = Default::default();
                 self.edited_models = Default::default();
                 self.surfaces = Default::default();
-                return Ok("已重新导入模型和材质，草稿保持不变");
+                return Ok("Model and materials reimported, Draft unchanged");
             }
             "play" => {
                 self.multiple = false;
@@ -1204,7 +1224,9 @@ impl Editor {
                 }
                 self.brush = None;
                 self.linking = false;
-                return Ok("点击地面移动 spawn  ·  P 暂停  ·  R 重新试玩  ·  Esc 返回草稿");
+                return Ok(
+                    "Click ground to move spawn  ·  P Pause  ·  R Restart  ·  Esc Back to draft",
+                );
             }
             "component" => self.inspector.turn(a[0] as i32),
             "field-page" => self.inspector.turn_page(a[0] as i32),
@@ -1228,7 +1250,7 @@ impl Editor {
                     .objects
                     .iter()
                     .find(|o| Some(o.id) == self.selected)
-                    .ok_or_else(|| invalid("请先选择对象"))?;
+                    .ok_or_else(|| invalid("Select an object first"))?;
                 self.work.hidden.remove(&p.id);
                 let at = play::position(map, p);
                 self.camera.focus(at);
@@ -1240,15 +1262,15 @@ impl Editor {
                 self.linking = false;
                 self.brush = None;
                 return Ok(match self.tool {
-                    1 => "水平拖动改变朝向，垂直拖动改变俯仰角",
-                    3 => "拖动画布环绕目标",
-                    4 => "拖动画布平移相机",
-                    5..=7 => "在模型上沿所选世界轴拖动",
-                    2 => "在模型上水平拖动以缩放，每 2 像素为 1%",
-                    _ => "拖动模型以平移子树",
+                    1 => "Drag horizontally to rotate. Drag vertically to pitch",
+                    3 => "Drag canvas to orbit",
+                    4 => "Drag canvas to pan",
+                    5..=7 => "Drag on the model along the selected world axis",
+                    2 => "Drag horizontally on model to scale, per 2 pixels 1%",
+                    _ => "Drag model to move subtree",
                 });
             }
-            "filter-assets" | "filter-fields" => return Ok("已筛选"),
+            "filter-assets" | "filter-fields" => return Ok("Filtered"),
             "properties" => {
                 self.properties = !self.properties;
                 self.catalog = false;
@@ -1257,16 +1279,16 @@ impl Editor {
                 let output = self.file.path().with_extension("xrgame");
                 if output.exists() {
                     return Err(invalid(
-                        "导出目录已存在，请移走原包或用 --export 指定新目录",
+                        "Export directory already exists. Move the package or choose a new folder with --export.",
                     ));
                 }
                 self.export(&output)?;
-                return Ok("已在地图旁生成同名 .xrgame 项目目录，可用 --project 打开");
+                return Ok("Created a .xrgame project beside the map. Open it with --project.");
             }
             "load" => {
                 if self.doc.dirty() && !confirm {
                     self.confirm = true;
-                    return Ok("再次点击重新加载，放弃未保存的修改");
+                    return Ok("Click again to reload, Discard unsaved changes");
                 }
                 let (file, h) = Self::document(self.file.path(), false, self.inspector.registry())?;
                 self.inspector.validate(h.current())?;
@@ -1286,62 +1308,64 @@ impl Editor {
                 self.districts = !self.districts;
                 self.road_start = None;
                 return Ok(if self.districts {
-                    "显示分区与道路方向"
+                    "Show cells and lane directions"
                 } else {
-                    "隐藏分区与道路"
+                    "Hide cells and roads"
                 });
             }
             "road" => {
                 if self.road_start.take().is_some() {
-                    return Ok("已取消连路");
+                    return Ok("Link canceled");
                 }
-                let id = self.selected.ok_or_else(|| invalid("先选择道路起点"))?;
+                let id = self
+                    .selected
+                    .ok_or_else(|| invalid("Select a road start first"))?;
                 self.road_start = Some(id);
                 self.linking = false;
                 self.brush = None;
                 self.multiple = false;
                 self.districts = true;
-                return Ok("选择终点创建单向车道，Esc 取消");
+                return Ok("Select the end to create a one-way lane, Esc Cancel");
             }
             "flat" | "model" => {
                 self.road_start = None;
                 self.preview = action == "model";
             }
             "cancel" => {}
-            "content-search" => return Ok("选择资源后可放置到视口中"),
+            "content-search" => return Ok("Choose an asset to place in the viewport"),
             "content-users" => {
                 self.locate_users(key as usize)?;
-                return Ok("已选中场景内使用此资源的对象");
+                return Ok("Objects using this asset selected");
             }
             "content-bind" => {
                 let name = self
                     .palette
                     .get(key as usize)
-                    .ok_or_else(|| invalid("请选择模型"))?;
+                    .ok_or_else(|| invalid("Select a model"))?;
                 self.panels.asset = self
                     .assets
                     .keys()
                     .position(|k| k == name)
-                    .ok_or_else(|| invalid("只能应用模型资源"))?;
+                    .ok_or_else(|| invalid("Only model assets can be applied"))?;
                 return self.panel_action("bind-asset", a);
             }
             "asset" => {
                 if a[0] < 0.
                     || key as usize >= self.palette.len() + self.doc.current().scene.prefabs().len()
                 {
-                    return Err(invalid("资源已移除"));
+                    return Err(invalid("Asset removed"));
                 }
                 self.brush = Some(key as usize);
                 self.tool = 0;
                 self.panels.mode = 0;
                 self.linking = false;
-                return Ok("点击画布放置，Esc 取消");
+                return Ok("Click canvas to place, Esc Cancel");
             }
             "drop" | "canvas" if action == "drop" || self.brush.is_some() => {
                 let index = if action == "drop" {
                     key as usize
                 } else {
-                    self.brush.ok_or_else(|| invalid("请选择资源"))?
+                    self.brush.ok_or_else(|| invalid("Select an asset"))?
                 };
                 let at = self.ground_at(b)?;
                 let mut id = None;
@@ -1391,13 +1415,13 @@ impl Editor {
                                 && dist(o) < scale * 0.75
                         })
                         .min_by(|a, b| dist(a).total_cmp(&dist(b)))
-                        .ok_or_else(|| invalid("请点选标记中心"))?
+                        .ok_or_else(|| invalid("Select the marker center"))?
                         .id
                 };
                 if let Some(start) = self.road_start.take() {
                     self.doc.edit(|map| district::link(map, start, target))?;
                     self.selected = Some(target);
-                    return Ok("已添加单向车道，可在 Junction 属性中编辑");
+                    return Ok("One-way lane added, available in Junction Edit in properties");
                 }
                 if self.multiple && action == "select" {
                     if !self.selected_set.insert(target) {
@@ -1406,10 +1430,10 @@ impl Editor {
                     } else {
                         self.selected = Some(target);
                     }
-                    return Ok("已更新多选，可批量编辑组件");
+                    return Ok("Selection updated. Edit components in bulk");
                 }
                 if self.linking {
-                    let id = self.selected.ok_or_else(|| invalid("未选择对象"))?;
+                    let id = self.selected.ok_or_else(|| invalid("No object selected"))?;
                     self.doc.edit(|map| map.reparent(id, Some(target)))?;
                 } else {
                     if action == "canvas" && (a[0] - b[0]).hypot(a[1] - b[1]) >= 3. {
@@ -1451,7 +1475,9 @@ impl Editor {
                 }
             }
             _ => {
-                let id = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
+                let id = self
+                    .selected
+                    .ok_or_else(|| invalid("Select an object first"))?;
                 match action {
                     "reset-field" => {
                         let path = self.inspector.field(key as usize)?;
@@ -1462,9 +1488,9 @@ impl Editor {
                         self.brush = None;
                         self.linking = false;
                         return Ok(if self.placing {
-                            "点击地面添加路径点，Esc 结束"
+                            "Click ground to add waypoint, Esc End"
                         } else {
-                            "路径编辑结束"
+                            "Path editing finished"
                         });
                     }
                     "drop-point" | "earlier" | "later"
@@ -1474,12 +1500,12 @@ impl Editor {
                             .inspector
                             .page()
                             .checked_sub(1)
-                            .ok_or_else(|| invalid("请切换到路径点页"))?;
+                            .ok_or_else(|| invalid("Open Waypoints"))?;
                         let (edit, next) = match action {
                             "drop-point" => (ListEdit::Remove(i), i),
                             "earlier" if i > 0 => (ListEdit::Move { from: i, to: i - 1 }, i - 1),
                             "later" => (ListEdit::Move { from: i, to: i + 1 }, i + 1),
-                            _ => return Err(invalid("已经是第一个点")),
+                            _ => return Err(invalid("Already first point")),
                         };
                         self.doc.edit(|map| {
                             self.inspector.update(
@@ -1529,15 +1555,15 @@ impl Editor {
                             .scene
                             .components(id)
                             .and_then(|d| d.get(name))
-                            .ok_or_else(|| invalid("没有可复制的组件"))?;
+                            .ok_or_else(|| invalid("No component to copy"))?;
                         self.clipboard = Some((name.into(), data.clone()));
-                        return Ok("组件已复制，选择目标后粘贴");
+                        return Ok("Component copied. Select target to paste");
                     }
                     "paste-component" => {
                         let (name, data) = self
                             .clipboard
                             .as_ref()
-                            .ok_or_else(|| invalid("请先复制组件"))?;
+                            .ok_or_else(|| invalid("Copy a component first"))?;
                         let ids = self.targets(id);
                         let registry = self.inspector.registry();
                         self.doc.edit(|map| {
@@ -1556,7 +1582,7 @@ impl Editor {
                     "attach" => {
                         self.linking = true;
                         self.brush = None;
-                        return Ok("请点选新的父对象。保留原来的世界坐标。");
+                        return Ok("Select a new parent. Keep world coordinates.");
                     }
                     "detach" => {
                         self.doc.edit(|map| map.reparent(id, None))?;
@@ -1572,7 +1598,7 @@ impl Editor {
                     "prefab" => {
                         self.doc.edit(|map| {
                             map.capture_hierarchy(
-                                format!("预制体 {:02}", map.scene.prefabs().len() + 1),
+                                format!("Prefab {:02}", map.scene.prefabs().len() + 1),
                                 id,
                                 self.inspector.registry(),
                             )?;
@@ -1589,7 +1615,7 @@ impl Editor {
                     "unlink" => {
                         self.doc.edit(|m| {
                             if !m.scene.detach(id) {
-                                return Err(invalid("当前对象没有关联预制体"));
+                                return Err(invalid("No prefab linked to this object"));
                             }
                             m.validate()
                         })?;
@@ -1599,7 +1625,7 @@ impl Editor {
                         self.doc.edit(|map| {
                             let src = map
                                 .get_mut(id)
-                                .ok_or_else(|| invalid("找不到对象"))?
+                                .ok_or_else(|| invalid("Object not found"))?
                                 .clone();
                             let delta = map.tile_size[0];
                             let x = if src.at[0] >= delta {
@@ -1617,12 +1643,12 @@ impl Editor {
                         })?;
                         self.selected = created;
                     }
-                    _ => return Err(invalid("未知操作")),
+                    _ => return Err(invalid("Unknown action")),
                 }
             }
         }
         self.reconcile_selection();
-        Ok("操作完成")
+        Ok("Done")
     }
     fn reconcile_selection(&mut self) {
         self.brush = None;
@@ -1655,11 +1681,14 @@ impl Editor {
         {
             if let Err(e) = session.scenery.update(
                 ui,
-                &session.scene,
+                world::ScenerySource {
+                    scene: &session.scene,
+                    registry: self.inspector.registry(),
+                    assets: &self.assets,
+                    path: map_path,
+                },
                 &mut session.runtime,
-                self.inspector.registry(),
                 source,
-                map_path,
             ) {
                 ui.set_scenery_error(e.to_string());
             }
@@ -1682,6 +1711,7 @@ impl Editor {
             ui.set_resident_kib(0);
             ui.set_deferred_cells(0);
             ui.set_cooked_proxies(0);
+            ui.set_material_proxies(0);
         }
         self.sync_isolation(ui);
         self.draw_layers(ui);
@@ -1692,6 +1722,7 @@ impl Editor {
             ui.invoke_show_xr_hit();
         }
         self.plugin_panel(ui);
+        self.show_packages(ui);
         let film_time = self.film_time();
         let mut camera = self.camera_drag.unwrap_or(self.camera);
         if let Some(s) = self.session.as_ref()
@@ -1897,6 +1928,10 @@ impl Editor {
             xrack_game::authoring::IndirectLighting::Balanced => 1,
             xrack_game::authoring::IndirectLighting::High => 2,
         });
+        if self.session.is_none() {
+            self.foot_locks.clear();
+            self.mix_grids = Default::default();
+        }
         ui.set_playing(self.session.is_some());
         ui.set_paused(
             self.session
@@ -1905,18 +1940,18 @@ impl Editor {
         );
         if let Some(session) = &self.session {
             ui.set_status(format!(
-                "{}   /   第 {} 帧   /   50 Hz   /   {} 个刚体",
+                "{}   /   Frame {}   /   50 Hz   /   {} rigid bodies",
                 if session.runtime.app.paused() {
-                    "已暂停"
+                    "Paused"
                 } else {
-                    "试玩中"
+                    "Playing"
                 },
                 session.runtime.app.time().tick,
                 session.runtime.app.host.body_count()
             ));
         } else {
             ui.set_status(format!(
-                "{}×{}  ·  对象 {}  ·  模型 {}",
+                "{}×{}  ·  Object {}  ·  Model {}",
                 w,
                 h,
                 map.objects.len(),
@@ -1942,17 +1977,17 @@ impl Editor {
                             );
                         }
                         format!(
-                            "#{}   {}\nX {}    Z {}\n父级  {}",
+                            "#{}   {}\nX {}    Z {}\nParent  {}",
                             p.id,
                             p.kind,
                             p.at[0],
                             p.at[1],
                             map.scene
                                 .parent_id(p.id)
-                                .map_or("根".into(), |v| format!("#{v}"))
+                                .map_or("Root".into(), |v| format!("#{v}"))
                         )
                     })
-                    .unwrap_or_else(|| "未选择对象".into()),
+                    .unwrap_or_else(|| "No object selected".into()),
             );
         }
         if !simulation_only || self.session.is_none() {
@@ -2088,7 +2123,7 @@ impl Editor {
             let name = xrack_game::foliage::Species::ALL
                 .get(ui.get_species() as usize)
                 .and_then(|s| map.scene.foliage_meshes.get(s));
-            ui.set_foliage_model(name.cloned().unwrap_or_else(|| "内置模型".into()));
+            ui.set_foliage_model(name.cloned().unwrap_or_else(|| "Built-in model".into()));
         }
         if ui.get_landscape() && ui.get_ground_mode() == 2 {
             self.world_view.overview(ui, map, source, region);
@@ -2121,12 +2156,16 @@ impl Editor {
         }
         ui.set_texture_count(self.images.len() as i64);
         let mut effects = Vec::new();
+        let mut lamps = vec![];
         let effect_time = self.session.as_ref().map_or(0.85, |s| {
             let clock = s.runtime.app.time();
             clock.tick as f64 * clock.delta.as_secs_f64()
         });
         ui.set_effect_time(film_time.map_or(effect_time, |f| f / 30.));
-        ui.set_points(
+        let mut markers: Vec<Marker> = {
+            // Streamed rows have their own lightweight map. Budgets belong
+            // to the enclosing level, even while a cell is mounted.
+            let gpu_models = &map.scene.gpu_models;
             map.objects
                 .iter()
                 .filter(|p| self.session.is_some() || !self.layer_tools.hidden.contains(&p.id))
@@ -2196,6 +2235,21 @@ impl Editor {
                         .session
                         .as_ref()
                         .and_then(|s| Some((&s.runtime.app.world, s.entity(p.id)?)));
+                    if let Some(lamp) = actor
+                        .and_then(|(world, e)| world.get::<play::SceneLight>(e).copied())
+                        .or_else(|| play::read::<play::SceneLight>(map, p.id, "SceneLight"))
+                        .filter(|l| l.enabled && l.energy > 0)
+                    {
+                        let [r, g, b] = lamp.rgb;
+                        lamps.push(studio_ui::SceneLamp {
+                            x,
+                            y: alt + f64::from(lamp.height_cm) * 0.01,
+                            z,
+                            rgb: Color(u32::from_be_bytes([r, g, b, 255])),
+                            power: f64::from(lamp.energy) * 0.01,
+                            radius: f64::from(lamp.radius_cm) * 0.01,
+                        });
+                    }
                     let appearance = actor
                         .and_then(|(world, e)| world.get::<play::Appearance>(e).copied())
                         .unwrap_or_else(|| play::appearance(map, p.id));
@@ -2316,7 +2370,7 @@ impl Editor {
                         0.,
                         -bounds.center().z * factor,
                     ));
-                    let overrides = actor
+                    let (overrides, body_lift) = actor
                         .and_then(|(world, e)| {
                             let controls = world
                                 .get::<xrack_game::motion::ControlRig>(e)
@@ -2331,17 +2385,41 @@ impl Editor {
                                 rotation,
                                 scale: factor,
                             };
+                            let contact = world
+                                .get::<xrack_game::motion::MotionMatching>(e)
+                                .filter(|lib| !lib.feet.is_empty())
+                                .map(|lib| {
+                                    (
+                                        self.foot_locks.entry(p.id).or_default(),
+                                        lib,
+                                        self.session
+                                            .as_ref()
+                                            .map_or(0, |s| s.runtime.app.time().tick),
+                                    )
+                                });
                             workbench::motion::controls::live(
                                 controls,
                                 &model,
                                 sample.as_ref()?,
                                 mix.as_ref(),
                                 space,
+                                contact,
                             )
                             .ok()
                         })
                         .unwrap_or_default();
                     Marker {
+                        actor_key: p.id.into(),
+                        gpu_asset: if surface.is_none()
+                            && model.is_loaded()
+                            && gpu_models.contains_key(model_key)
+                            && self.assets.get(model_key) == Some(&model)
+                        {
+                            model_key.to_owned()
+                        } else {
+                            String::new()
+                        },
+                        gpu_active: false,
                         // VecModel equality tracks identity. Keep unrigged
                         // instances stable across non-destructive previews.
                         overrides: if overrides.is_empty() {
@@ -2424,6 +2502,7 @@ impl Editor {
                         ox: offset.x,
                         oz: offset.z,
                         oy: alt
+                            + body_lift
                             + offset.y
                             + if bounds.valid() {
                                 -bounds.min().y * factor
@@ -2433,8 +2512,29 @@ impl Editor {
                         model,
                     }
                 })
-                .collect(),
+                .collect()
+        };
+        let time = self.session.as_ref().map_or(
+            xrack_game::FixedTime {
+                tick: 0,
+                delta: std::time::Duration::from_millis(20),
+            },
+            |session| session.runtime.app.time(),
         );
+        if lamps.len() > 127 {
+            let eye = camera.center();
+            let near = |l: &studio_ui::SceneLamp| {
+                (l.x - eye[0]).powi(2) + (l.y - eye[1]).powi(2) + (l.z - eye[2]).powi(2)
+            };
+            lamps.sort_by(|a, b| near(a).total_cmp(&near(b)));
+            lamps.truncate(127);
+        }
+        self.resident_view
+            .sync(ui, map, &mut markers, time, &lamps, camera.center());
+        if ui.get_scene_lamps() != lamps {
+            ui.set_scene_lamps(lamps);
+        }
+        ui.set_points(markers);
         if !effects.is_empty() || !ui.get_effects().is_empty() {
             ui.set_effects(effects);
         }
@@ -2536,9 +2636,9 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     });
     ui.set_notice(
         if play {
-            "点击地面移动 spawn  ·  P 暂停  ·  R 重新试玩  ·  Esc 返回草稿"
+            "Click ground to move spawn  ·  P Pause  ·  R Restart  ·  Esc Back to draft"
         } else {
-            "选择资源放置，或在 3D 视图拖动模型。在组件面板中调整运动、外观和碰撞体。"
+            "Select an asset to place, or drag a model into the 3D view. Edit motion, appearance and colliders in Components."
         }
         .into(),
     );
@@ -2628,12 +2728,12 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
             let result = state.set_transform(*id, field, value);
             state
                 .doc
-                .label_last_edit(previous, format!("变换 #{} · {}", id, field));
+                .label_last_edit(previous, format!("Transform #{} · {}", id, field));
             state.draw(ui, false);
             ui.set_failed(result.is_err());
             ui.set_notice(
                 result
-                    .map(|_| "变换已更新".to_string())
+                    .map(|_| "Transform updated".to_string())
                     .unwrap_or_else(|e| e.to_string()),
             );
         },
@@ -2648,7 +2748,7 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                 }
                 let result = source
                     .parse::<u32>()
-                    .map_err(|_| invalid("资源标识无效"))
+                    .map_err(|_| invalid("Invalid asset ID"))
                     .and_then(|key| state.handle("drop", [f64::from(key), 0.], [*x, *y]));
                 state.draw(ui, false);
                 ui.set_failed(result.is_err());
@@ -2699,10 +2799,10 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                 let result = (|| {
                     let child = source
                         .parse::<u32>()
-                        .map_err(|_| invalid("无效的对象编号"))?;
-                    let parent = u32::try_from(*target).map_err(|_| invalid("无效的父级"))?;
+                        .map_err(|_| invalid("Invalid object ID"))?;
+                    let parent = u32::try_from(*target).map_err(|_| invalid("Invalid parent"))?;
                     if !state.doc.current().objects.iter().any(|o| o.id == child) {
-                        return Err(invalid("对象已移除"));
+                        return Err(invalid("Object removed"));
                     }
                     state.execute(workspace::Command::Reparent { child, parent })
                 })();
@@ -2728,12 +2828,12 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
             let result = state.edit_field(id, FieldEdit::Set(key, text));
             state
                 .doc
-                .label_last_edit(previous, format!("修改属性 · {key}"));
+                .label_last_edit(previous, format!("Edit property · {key}"));
             state.draw(ui, false);
             ui.set_failed(result.is_err());
             ui.set_notice(
                 result
-                    .map(|_| "属性已更新".to_string())
+                    .map(|_| "Property updated".to_string())
                     .unwrap_or_else(|e| e.to_string()),
             );
         },
@@ -2747,7 +2847,9 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                         "tick"
                             | "world-poll"
                             | "remote-export"
+                            | "remote-tape"
                             | "remote-sync"
+                            | "remote-rollback"
                             | "remote-predict"
                             | "pause"
                             | "restart"
@@ -2770,7 +2872,13 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                         ui.set_notice(error.to_string());
                     } else if matches!(
                         action.as_str(),
-                        "canvas" | "cast" | "remote-export" | "remote-sync" | "remote-predict"
+                        "canvas"
+                            | "cast"
+                            | "remote-export"
+                            | "remote-tape"
+                            | "remote-sync"
+                            | "remote-rollback"
+                            | "remote-predict"
                     ) {
                         ui.set_failed(false);
                     }
@@ -2857,7 +2965,7 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                         }
                         Err(e) => {
                             ui.set_failed(true);
-                            ui.set_notice(format!("热重载失败 · {e}"));
+                            ui.set_notice(format!("Hot reload failed · {e}"));
                         }
                     }
                     return;
@@ -2865,7 +2973,7 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                 if action == "picker" {
                     let result = editor
                         .selected
-                        .ok_or_else(|| invalid("未选中对象"))
+                        .ok_or_else(|| invalid("No object selected"))
                         .and_then(|id| {
                             let map = editor
                                 .session
@@ -2899,7 +3007,11 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     return;
                 }
                 if action == "world-poll" {
-                    if ui.get_world_pending() > 0 || ui.get_scenery_pending() > 0 {
+                    if ui.get_world_pending() > 0
+                        || ui.get_scenery_pending() > 0
+                        || ui.get_mesh_pending()
+                        || ui.get_mesh_instances() > 0
+                    {
                         editor.draw(ui, true);
                     }
                     return;
@@ -3001,11 +3113,16 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     | "close-panel"
                         if pending_xr =>
                     {
-                        Err(invalid("请先应用或还原 .xr 文本，再离开、保存或试玩"))
+                        Err(invalid(
+                            "Apply or revert the .xr draft before leaving, saving or playing.",
+                        ))
+                    }
+                    name if name.starts_with("package-") => {
+                        editor.package_action(ui, name, *a as usize)
                     }
                     name if name.starts_with("wb-") => {
                         if pending_xr {
-                            Err(invalid("请先应用或还原蓝图源码"))
+                            Err(invalid("Apply or revert blueprint source"))
                         } else {
                             editor.work_action(ui, name, *a as i64, [*b, *c])
                         }
@@ -3019,7 +3136,9 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                     "source-dependents" => editor.source_dependents(ui, *a as usize),
                     "open-dependent" => editor.open_dependent(ui, *a as usize),
                     verb if verb.starts_with("batch-") => editor.batch_content(ui, verb, *a as i64),
-                    "material-log" => Ok("点击 WGSL 顶部的节点编号可定位表达式"),
+                    "material-log" => {
+                        Ok("Click WGSL Use the node number above to find the expression")
+                    }
                     "references" => editor.show_references(ui),
                     "jump-reference" if a.is_finite() && *a >= 0. && a.fract() == 0. => {
                         editor.jump_reference(ui, *a as usize)
@@ -3118,7 +3237,7 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
                         && editor.panels.mode == 10
                     {
                         ui.set_notice(format!(
-                            "已在模拟帧结束时暂停    ·    {}    ·    {}",
+                            "Paused at end of simulation step    ·    {}    ·    {}",
                             ui.get_xr_sample_name(),
                             ui.get_xr_selection()
                         ));

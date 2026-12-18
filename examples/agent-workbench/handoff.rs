@@ -55,9 +55,9 @@ impl Checkout {
 fn git_value(root: &Path, args: &[&str]) -> Result<String, String> {
     let (value, truncated) = git(root, args, 1024 * 1024)?;
     if truncated {
-        return Err("Git 返回的工作树路径过长".into());
+        return Err("Git Worktree path too long".into());
     }
-    let value = String::from_utf8(value).map_err(|_| "Git 路径必须使用 UTF-8")?;
+    let value = String::from_utf8(value).map_err(|_| "Git Path must use UTF-8")?;
     Ok(value
         .strip_suffix("\r\n")
         .or_else(|| value.strip_suffix('\n'))
@@ -92,7 +92,10 @@ impl Plan {
         let destination = if to_local {
             let checkout = Checkout::read(Path::new(&project))?;
             if checkout.common != original.common || checkout.root == original.root {
-                return Err("本地项目目录与当前会话不属于同一仓库的两个工作树".into());
+                return Err(
+                    "Project directory and conversation must use worktrees of the same repository"
+                        .into(),
+                );
             }
             Destination::Existing {
                 path: project,
@@ -107,7 +110,7 @@ impl Plan {
             match existing {
                 Some(destination) => destination,
                 None => Destination::New {
-                    base: base.ok_or("工作树存储目录不可用")?,
+                    base: base.ok_or("Worktree storage directory unavailable")?,
                 },
             }
         };
@@ -138,18 +141,18 @@ impl Plan {
     fn run(&self, copy: bool, running: &[PathBuf]) -> Result<String, String> {
         let source = Path::new(&self.scope.workspace);
         if Checkout::read(source)? != self.original {
-            return Err("源工作树或提交已变化，请重新读取".into());
+            return Err("Source worktree or commit changed, Read again".into());
         }
         let destination = match self.target() {
             Some(path) => {
                 let current = Checkout::read(Path::new(path))?;
                 if current.common != self.original.common || current.root == self.original.root {
-                    return Err("目标目录已变化，请重新读取".into());
+                    return Err("Target directory changed, Read again".into());
                 }
                 if let Destination::Existing { checkout, .. } = &self.destination
                     && current != *checkout
                 {
-                    return Err("目标工作树或提交已变化，请重新读取".into());
+                    return Err("Target worktree or commit changed, Read again".into());
                 }
                 Some(current)
             }
@@ -163,12 +166,15 @@ impl Plan {
                         .is_some_and(|target| root == target.root)
             })
         }) {
-            return Err("源或目标工作树中有活跃会话，请待其空闲后交接".into());
+            return Err(
+                "Active conversations in source or target worktree, wait until idle before handoff"
+                    .into(),
+            );
         }
         let patch = if copy {
             let expected = self.patch.as_ref().map_err(Clone::clone)?;
             if tracked_patch(&self.original.root, &self.original.head)? != *expected {
-                return Err("源改动已更新，请重新读取后再复制".into());
+                return Err("Source changes updated. Reload before copying".into());
             }
             expected.as_slice()
         } else {
@@ -523,14 +529,18 @@ mod tests {
             None,
             None,
         )?;
-        assert!(plan.run(true, &[]).unwrap_err().contains("冲突"));
+        assert!(plan.run(true, &[]).unwrap_err().contains("conflict"));
         assert!(
             plan.run(false, &[PathBuf::from(&local)])
                 .unwrap_err()
-                .contains("活跃会话")
+                .contains("Active conversations")
         );
         fs::write(&source, "new isolated edit\n")?;
-        assert!(plan.run(true, &[]).unwrap_err().contains("源改动已更新"));
+        assert!(
+            plan.run(true, &[])
+                .unwrap_err()
+                .contains("Source changes updated")
+        );
         assert_eq!(fs::read_to_string(target)?, "local edit\n");
         assert_eq!(plan.run(false, &[])?, local);
         Ok(())

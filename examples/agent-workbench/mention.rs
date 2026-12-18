@@ -290,7 +290,7 @@ pub(super) fn attach(
             }
             return;
         }
-        ui.set_file_mention_status("正在搜索工作区文件…".into());
+        ui.set_file_mention_status("Searching workspace files…".into());
         ui.model_file_mention_items().clear();
 
         {
@@ -315,7 +315,7 @@ pub(super) fn attach(
                 match result {
                     Ok(paths) => {
                         ui.set_file_mention_status(if paths.is_empty() {
-                            "没有匹配的工作区文件".into()
+                            "No matching workspace files".into()
                         } else {
                             String::new()
                         });
@@ -326,7 +326,9 @@ pub(super) fn attach(
                             items.push(file_item(path));
                         }
                     }
-                    Err(error) => ui.set_file_mention_status(format!("文件搜索失败（{error}）")),
+                    Err(error) => {
+                        ui.set_file_mention_status(format!("File search failed ({error})"))
+                    }
                 }
             }
             search_task.borrow_mut().working = false;

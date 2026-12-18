@@ -25,7 +25,7 @@ struct Actor {
 }
 
 export component ProgramSkyDemo inherits Window {
-    title <- "XRack · 可编程天空"; width <- 480px; height <- 328px;
+    title <- "XRack · Custom sky"; width <- 480px; height <- 328px;
     background <- #18263d; resizable <- false;
 
     in-out property <bool> light-sky: true;
@@ -112,39 +112,39 @@ export component ProgramSkyDemo inherits Window {
 
     sky-toggle := CheckBox {
         x <- 12px; y <- 239px; width <- 100px; height <- 28px;
-        text <- "天空背景"; checked <-> root.show-sky;
+        text <- "Sky background"; checked <-> root.show-sky;
     }
     lighting-toggle := CheckBox {
         x <- 121px; y <- 239px; width <- 100px; height <- 28px;
-        text <- "环境光"; checked <-> root.light-sky;
+        text <- "Ambient"; checked <-> root.light-sky;
     }
     palette-toggle := CheckBox {
         x <- 230px; y <- 239px; width <- 110px; height <- 28px;
-        text <- "冷色天空"; checked <-> root.cool;
+        text <- "Cool sky"; checked <-> root.cool;
     }
     split-lighting := CheckBox {
         x <- 351px; y <- 239px; width <- 117px; height <- 28px;
-        text <- "分帧构建";
+        text <- "Build over frames";
         checked <- root.ibl-frames > 0;
         toggled => { root.ibl-frames = root.ibl-frames > 0 ? 0 : 4; }
     }
-    Label { x <- 12px; y <- 273px; width <- 76px; height <- 28px; text <- "太阳方位"; }
+    Label { x <- 12px; y <- 273px; width <- 76px; height <- 28px; text <- "Sun azimuth"; }
     sun-slider := Slider {
         x <- 90px; y <- 273px; width <- 151px; height <- 28px;
         minimum <- -3.14; maximum <- 3.14; step <- 0.05; value <-> root.sun-angle;
     }
-    Label { x <- 258px; y <- 273px; width <- 68px; height <- 28px; text <- "相机偏航"; }
+    Label { x <- 258px; y <- 273px; width <- 68px; height <- 28px; text <- "Camera yaw"; }
     camera-slider := Slider {
         x <- 331px; y <- 273px; width <- 137px; height <- 28px;
         minimum <- -20; maximum <- 20; step <- 1; value <-> root.view-yaw;
     }
-    Label { x <- 12px; y <- 302px; width <- 80px; height <- 25px; text <- "背景模式"; }
+    Label { x <- 12px; y <- 302px; width <- 80px; height <- 25px; text <- "Background"; }
     ComboBox {
         x <- 92px; y <- 302px; width <- 222px; height <- 25px;
         model <- root.sky-modes; current-index <-> root.sky-mode;
     }
     sky-texture-toggle := CheckBox {
-        x <- 330px; y <- 301px; width <- 138px; height <- 28px; text <- "纹理天空";
+        x <- 330px; y <- 301px; width <- 138px; height <- 28px; text <- "Sky texture";
         checked <- root.texture-set > 0;
         toggled => { root.texture-set = root.texture-set > 0 ? 0 : 4; }
     }

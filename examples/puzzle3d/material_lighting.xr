@@ -17,7 +17,7 @@ struct Lamp {
 }
 
 export component MaterialLightingDemo inherits Window {
-    title <- "XRack · 材质光照函数";
+    title <- "XRack · Lighting function";
     width <- 520px; height <- 362px; resizable <- false;
     background <- #172437;
     in-out property <int> light-kind: 0;
@@ -77,26 +77,26 @@ export component MaterialLightingDemo inherits Window {
         ];
     }
 
-    Label { x <- 91px; y <- 274px; width <- 155px; height <- 23px; text <- "可编程光照"; }
-    Label { x <- 316px; y <- 274px; width <- 135px; height <- 23px; text <- "内建 PBR"; }
+    Label { x <- 91px; y <- 274px; width <- 155px; height <- 23px; text <- "Custom lighting"; }
+    Label { x <- 316px; y <- 274px; width <- 135px; height <- 23px; text <- "Built-in PBR"; }
     directional := Button {
         x <- 11px; y <- 310px; width <- 88px; height <- 32px;
-        text <- "方向光"; clicked => { root.light-kind = 0; }
+        text <- "Directional"; clicked => { root.light-kind = 0; }
     }
     point := Button {
         x <- 111px; y <- 310px; width <- 82px; height <- 32px;
-        text <- "点光"; clicked => { root.light-kind = 1; }
+        text <- "Point light"; clicked => { root.light-kind = 1; }
     }
     spot := Button {
         x <- 205px; y <- 310px; width <- 87px; height <- 32px;
-        text <- "聚光"; clicked => { root.light-kind = 2; }
+        text <- "Spot"; clicked => { root.light-kind = 2; }
     }
     ambient := Button {
         x <- 304px; y <- 310px; width <- 85px; height <- 32px;
-        text <- "环境光"; clicked => { root.light-kind = 3; }
+        text <- "Ambient"; clicked => { root.light-kind = 3; }
     }
     CheckBox {
         x <- 407px; y <- 310px; width <- 103px; height <- 32px;
-        checked <-> root.shadows; text <- "投影";
+        checked <-> root.shadows; text <- "Projection";
     }
 }

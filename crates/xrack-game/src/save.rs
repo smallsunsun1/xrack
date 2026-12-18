@@ -180,14 +180,21 @@ impl SceneSave {
     }
     /// Rebuild in private. Only publish the result once the game's own
     /// checks and host reconstruction have also succeeded.
+    /// Runtime placements with their original authoring defaults. Loading
+    /// component rows into a World must not change a later layout checkpoint.
+    pub fn captured_layout(&self) -> io::Result<Option<WorldMap>> {
+        self.layout
+            .as_ref()
+            .map(|layout| WorldMap::from_tiled(&serde_json::to_vec(layout)?))
+            .transpose()
+    }
     pub fn restore(&self, expected: &WorldMap, registry: &Registry) -> io::Result<RestoredScene> {
         let mut authored = WorldMap::from_tiled(&serde_json::to_vec(&self.source)?)?;
         authored.upgrade_components(registry)?;
         if authored != *expected {
             return Err(invalid("checkpoint belongs to a different scene revision"));
         }
-        let mut map = if let Some(layout) = &self.layout {
-            let map = WorldMap::from_tiled(&serde_json::to_vec(layout)?)?;
+        let mut map = if let Some(map) = self.captured_layout()? {
             if map.tiles != expected.tiles || map.tile_size != expected.tile_size {
                 return Err(invalid("invalid runtime layout dimensions"));
             }
@@ -236,6 +243,13 @@ impl SceneSave {
             time,
             resources: self.resources.clone(),
         })
+    }
+    /// Digest of every serialized component, roster, registered resource and
+    /// simulation clock. This is diagnostic equality, not peer authentication.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn state_digest(&self) -> io::Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        Ok(Sha256::digest(self.encode()?).into())
     }
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         let bytes = serde_json::to_vec(self)?;

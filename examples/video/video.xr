@@ -105,17 +105,17 @@ export component VideoDemo inherits Window {
             visible <- root.network-controls;
             spacing <- 12px;
             weak-network-button := Button {
-                text <- "模拟弱网";
+                text <- "Slow network";
                 enabled <- player.ready && player.live && !root.weak-network;
                 clicked => { root.weak-network = true; }
             }
             restore-network-button := Button {
-                text <- "恢复正常";
+                text <- "Reset";
                 enabled <- root.weak-network;
                 clicked => { root.weak-network = false; }
             }
             Label {
-                text <- root.weak-network ? "已限制到 180 kbps" : "网络不限速";
+                text <- root.weak-network ? "Limited to 180 kbps" : "No speed limit";
             }
         }
         Label { text <- player.subtitle; visible <- player.subtitle != ""; }

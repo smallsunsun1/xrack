@@ -68,7 +68,7 @@ fn imports_and_subtree_moves_survive_save() -> Result<(), Box<dyn std::error::Er
         ui.component()
             .get_library()
             .iter()
-            .any(|row| row.label.contains("预制体"))
+            .any(|row| row.label.contains("Prefab"))
     );
     drag(&mut ui, [1030., 335.], [632., 345.])?;
     assert_eq!(ui.component().get_points().len(), 14);
@@ -104,19 +104,31 @@ fn imports_and_subtree_moves_survive_save() -> Result<(), Box<dyn std::error::Er
 
 #[test]
 fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::error::Error>> {
-    let preview = xrack_compiler::prepare_preview(
+    let mut preview = xrack_compiler::prepare_preview(
         include_str!("studio.xr"),
         "examples/game-editor/studio.xr",
         Default::default(),
     )?;
+    let catalog = preview.take_translation_catalog();
     let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
         &preview.module,
         "examples/game-editor/studio.xr",
-        None,
+        catalog,
     )?;
-    let live = program.create("Studio")?;
-    let mut a = UiDriver::headless(Studio::new(), Size::new(1200., 740.));
+    let locale = xrack_runtime::LocaleContext::default();
+    let live = program.create_with_locale("Studio", locale.clone())?;
+    let mut a = UiDriver::headless(
+        Studio::new_with_locale(locale.clone()),
+        Size::new(1200., 740.),
+    );
     let mut b = UiDriver::headless(live.clone(), Size::new(1200., 740.));
+    for (tag, expected) in [("en-US", "Undo"), ("zh-CN", "撤销"), ("fr-FR", "Undo")] {
+        locale.set_locale(tag)?;
+        a.update(|_| {});
+        b.update(|_| {});
+        assert_eq!(a.node("undo").text("text"), Some(expected));
+        assert_eq!(b.node("undo").text("text"), Some(expected));
+    }
     for (id, cmd) in [
         ("districts-tool", "districts"),
         ("road-tool", "road"),
@@ -214,7 +226,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     let tab = studio_ui::Entry {
         key: 7,
         slot: 0,
-        label: "动画 · Left".into(),
+        label: "Animation · Left".into(),
         chosen: true,
     };
     a.update(|ui| {
@@ -232,7 +244,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
                     [
                         ("key".into(), Value::Int(7)),
                         ("slot".into(), Value::Int(0)),
-                        ("label".into(), Value::String("动画 · Left".into())),
+                        ("label".into(), Value::String("Animation · Left".into())),
                         ("chosen".into(), Value::Bool(true)),
                     ]
                     .into_iter()
@@ -292,10 +304,12 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     a.update(|u| u.set_work_rig_open(true));
     b.update(|u| u.set("work-rig-open", Value::Bool(true)).unwrap());
     for (id, verb) in [
+        ("foot-scan", "wb-control-contacts"),
         ("drive-root", "wb-control-drive"),
         ("gait-match", "wb-control-match"),
         ("rig-sequence", "wb-control-sequence"),
         ("rig-root", "wb-control-root"),
+        ("rig-balance", "wb-control-balance"),
     ] {
         a.click(id);
         b.click(id);
@@ -654,6 +668,18 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     b.click("plugin-save");
     assert_eq!(a.component().get_command(), "plugin-save");
     assert_eq!(live.get("command")?, Value::String("plugin-save".into()));
+    a.click("packages-launch");
+    b.click("packages-launch");
+    assert_eq!(a.component().get_command(), "package-open");
+    assert_eq!(live.get("command")?, Value::String("package-open".into()));
+    a.update(|u| u.set_packages_open(true));
+    b.update(|u| u.set("packages-open", Value::Bool(true)).unwrap());
+    a.click("package-return");
+    b.click("package-return");
+    assert_eq!(a.component().get_command(), "package-close");
+    assert_eq!(live.get("command")?, Value::String("package-close".into()));
+    a.update(|u| u.set_packages_open(false));
+    b.update(|u| u.set("packages-open", Value::Bool(false)).unwrap());
     a.click("plugin-preview");
     b.click("plugin-preview");
     assert_eq!(a.component().get_command(), "plugin-preview");
@@ -709,6 +735,14 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         assert_eq!(a.component().get_command(), command);
         assert_eq!(live.get("command")?, Value::String(command.into()));
     }
+    a.update(|u| u.set_xr_statement(true));
+    b.update(|u| u.set("xr-statement", Value::Bool(true)).unwrap());
+    for name in ["xr-duplicate", "xr-guard", "xr-delete"] {
+        a.click(name);
+        b.click(name);
+        assert_eq!(a.component().get_command(), name);
+        assert_eq!(live.get("command")?, Value::String(name.into()));
+    }
     a.update(|ui| {
         ui.set_xr_attached(true);
         ui.set_xr_field_count(1);
@@ -717,7 +751,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
             owner: "Appearance".into(),
             path: "yaw".into(),
             kind: "int".into(),
-            caption: "旋转".into(),
+            caption: "Rotation".into(),
             value: "10".into(),
             watching: false,
             writable: true,
@@ -737,7 +771,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
                         ("owner", Value::String("Appearance".into())),
                         ("path", Value::String("yaw".into())),
                         ("kind", Value::String("int".into())),
-                        ("caption", Value::String("旋转".into())),
+                        ("caption", Value::String("Rotation".into())),
                         ("value", Value::String("10".into())),
                         ("watching", Value::Bool(false)),
                         ("writable", Value::Bool(true)),
@@ -801,6 +835,22 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         assert_eq!(a.component().get_command(), verb);
         assert_eq!(live.get("command")?, Value::String(verb.into()));
     }
+    a.update(|ui| {
+        ui.set_playing(true);
+        ui.set_xr_editing_rule(-1);
+    });
+    b.update(|ui| {
+        ui.set("playing", Value::Bool(true)).unwrap();
+        ui.set("xr-editing-rule", Value::Int(-1)).unwrap();
+    });
+    for id in ["xr-pin-sample", "xr-previous-hit", "xr-next-hit"] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_command(), id);
+        assert_eq!(live.get("command")?, Value::String(id.into()));
+    }
+    a.update(|ui| ui.set_playing(false));
+    b.update(|ui| ui.set("playing", Value::Bool(false)).unwrap());
     a.update(|ui| ui.set_xr_debug(false));
     b.update(|ui| ui.set("xr-debug", Value::Bool(false)).unwrap());
     let source = include_str!("samples/events.xr");
@@ -1122,7 +1172,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     generated.set_many_scenes(true);
     generated.set_has_skill(true);
     generated.set_fields(vec![InspectorField {
-        label: "速度".into(),
+        label: "Speed".into(),
         object: 1,
         component_name: "Motion".into(),
         key: "speed".into(),
@@ -1138,7 +1188,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
             vec![xrack_runtime::RecordValue::new(
                 "InspectorField",
                 [
-                    ("label", Value::String("速度".into())),
+                    ("label", Value::String("Speed".into())),
                     ("choice", Value::String(String::new())),
                     ("modified", Value::Bool(false)),
                     ("key", Value::String("speed".into())),
@@ -1396,7 +1446,7 @@ fn component_controls_and_visual_tools_round_trip() -> Result<(), Box<dyn std::e
     ui.click("play");
     ui.click("step-one");
     assert!(
-        ui.component().get_status().contains("2 个刚体"),
+        ui.component().get_status().contains("2 rigid bodies"),
         "{}",
         ui.component().get_notice()
     );
@@ -1709,7 +1759,7 @@ fn live_inspector_saves_restores_and_never_changes_the_draft()
         ui.component().get_notice()
     );
     assert_eq!(ui.component().get_points()[0].x, saved);
-    assert!(ui.component().get_status().contains("20 帧"));
+    assert!(ui.component().get_status().contains("Frame 20"));
     for _ in 0..30 {
         ui.click("step-one");
     }
@@ -1719,7 +1769,7 @@ fn live_inspector_saves_restores_and_never_changes_the_draft()
     ui.click("restore-game");
     assert!(ui.component().get_failed());
     assert_eq!(ui.component().get_points()[0].z, actual.z);
-    assert!(ui.component().get_status().contains("50 帧"));
+    assert!(ui.component().get_status().contains("Frame 50"));
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -1734,7 +1784,7 @@ fn catalog_custom_components_dependencies_and_batch_history()
     }
     #[derive(Component, Reflect, Default, Clone)]
     struct Stats {
-        #[inspect(label = "奔跑值", max = 2)]
+        #[inspect(label = "Run speed", max = 2)]
         speed: i32,
     }
     let file = std::env::temp_dir().join(format!("registered-{}.tmj", std::process::id()));
@@ -1865,7 +1915,7 @@ fn watch_applies_complete_imports_and_keeps_dirty_maps() -> Result<(), Box<dyn s
     assert!(ui.component().get_dirty());
     map.place("oak", [150, 180])?;
     std::fs::write(&file, map.to_tiled()?)?;
-    wait(&mut ui, &|c| c.get_notice().contains("保留"));
+    wait(&mut ui, &|c| c.get_notice().contains("Unsaved edits"));
     assert_eq!(ui.component().get_points().len(), 2);
     ui.click("save");
     assert!(ui.component().get_failed());
@@ -1968,9 +2018,9 @@ fn edit_rules_cast_checkpoint_and_profile_with_actual_controls()
     ui.click("logic-tab");
     assert_eq!(ui.component().get_rules().len(), 3);
     field(&mut ui, 0, "rule-task");
-    assert_ne!(ui.component().get_rules()[0].task, "施放技能");
+    assert_ne!(ui.component().get_rules()[0].task, "Cast ability");
     ui.click("undo");
-    assert_eq!(ui.component().get_rules()[0].task, "施放技能");
+    assert_eq!(ui.component().get_rules()[0].task, "Cast ability");
     ui.click("add-rule");
     assert_eq!(ui.component().get_rules().len(), 4);
     ui.click("raise-rule");
@@ -2022,7 +2072,7 @@ fn edit_rules_cast_checkpoint_and_profile_with_actual_controls()
     assert_eq!(ui.component().get_graph_edges().len(), 10);
     assert!(!ui.component().get_graph_attached());
     ui.update(|component| component.invoke_send("render-node".into(), 7., 0., 0., 0.));
-    assert!(ui.component().get_graph_info().contains("覆盖率遮罩"));
+    assert!(ui.component().get_graph_info().contains("Coverage mask"));
     ui.click("render-graph");
     assert_eq!(ui.component().get_panel(), 3);
     ui.dispatch_focus_key(
@@ -2033,7 +2083,7 @@ fn edit_rules_cast_checkpoint_and_profile_with_actual_controls()
         true,
     );
     assert!(!ui.component().get_has_skill());
-    assert!(ui.component().get_status().contains("0 帧"));
+    assert!(ui.component().get_status().contains("Frame 0"));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -2142,7 +2192,7 @@ fn arena_win_restart_and_inactive_scene_conflict() -> Result<(), Box<dyn std::er
             app.invoke_action("tick".into());
         }
     }
-    assert_eq!(app.get_result(), "试炼完成");
+    assert_eq!(app.get_result(), "Trial complete");
     assert_eq!(app.get_points()[1].health, 0.);
     assert_eq!(app.get_points()[1].clip, "Fallen");
     app.invoke_action("restart".into());
@@ -2216,7 +2266,7 @@ fn graph_canvas_links_moves_rejects_cycles_and_reopens() -> Result<(), Box<dyn s
         restored
             .get_graph_nodes()
             .iter()
-            .any(|r| r.running && r.title == "接近目标")
+            .any(|r| r.running && r.title == "Approach target")
     );
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -2309,7 +2359,7 @@ fn spawned_actor_survives_a_checkpoint_and_can_be_recycled()
     ui.update(|c| c.invoke_send("select".into(), 13., 0., 0., 0.));
     ui.click("retire-instance");
     ui.click("spawn-instance");
-    assert!(ui.component().get_pool_info().contains("复用 1"));
+    assert!(ui.component().get_pool_info().contains("Reuse 1"));
     ui.click("stop");
     assert_eq!(ui.component().get_points().len(), count);
     assert!(!ui.component().get_dirty());
@@ -2351,7 +2401,7 @@ fn reloading_logic_rejects_incomplete_batches_and_preserves_runtime_state()
     assert_eq!(ui.get_fields()[2].value, "48");
     assert_eq!(ui.get_points()[1].x, position);
     assert_eq!(ui.get_points()[1].health, first);
-    assert!(ui.get_status().contains("1 帧"));
+    assert!(ui.get_status().contains("Frame 1"));
     ui.invoke_action("cast".into());
     assert!(ui.get_failed(), "cooldown must survive the reload");
     for _ in 0..35 {
@@ -2636,14 +2686,14 @@ fn live_asset_revision_survives_bad_source_then_replaces_models()
         std::fs::write(&path, &original)?;
         for _ in 0..500 {
             ui.invoke_action("sync-tick".into());
-            if ui.get_notice().contains("资源版本 2") {
+            if ui.get_notice().contains("Asset revision 2") {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(
             ui.get_notice()
-                .contains(&format!("{} 字节", original.len())),
+                .contains(&format!("{} bytes", original.len())),
             "{}",
             ui.get_notice()
         );
@@ -2744,10 +2794,10 @@ fn plugin_validation_is_atomic_and_success_is_undoable() -> Result<(), Box<dyn s
     struct Tool(bool);
     impl studio::EditorPlugin for Tool {
         fn title(&self) -> &str {
-            if self.0 { "有效" } else { "无效" }
+            if self.0 { "Valid" } else { "Invalid" }
         }
         fn describe(&self, _: &WorldMap, ids: &[u32]) -> String {
-            format!("选中 {}", ids.len())
+            format!("Selected {}", ids.len())
         }
         fn apply(&self, map: &mut WorldMap, ids: &[u32]) -> std::io::Result<()> {
             map.get_mut(ids[0]).unwrap().at = if self.0 { [11, 12] } else { [u32::MAX, 0] };
@@ -2761,7 +2811,7 @@ fn plugin_validation_is_atomic_and_success_is_undoable() -> Result<(), Box<dyn s
         vec![Box::new(Tool(false)), Box::new(Tool(true))],
     )?;
     ui.invoke_action("plugin".into());
-    assert_eq!(ui.get_plugin_info(), "选中 1");
+    assert_eq!(ui.get_plugin_info(), "Selected 1");
     let x = ui.get_points()[0].x;
     ui.invoke_action("plugin-run".into());
     assert!(ui.get_failed());
@@ -3117,14 +3167,14 @@ fn actor_labels_roundtrip_without_changing_gameplay_class() -> Result<(), Box<dy
     studio::create_project(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
-    app.invoke_edit_transform(1, "label".into(), "主角起点".into());
-    assert!(app.get_tree()[0].label.contains("主角起点"));
+    app.invoke_edit_transform(1, "label".into(), "Player spawn".into());
+    assert!(app.get_tree()[0].label.contains("Player spawn"));
     app.invoke_action("undo".into());
     assert!(!app.get_dirty());
     app.invoke_action("redo".into());
     app.invoke_action("save".into());
     let doc = xrack_game::map::WorldMap::from_tiled(&std::fs::read(root.join("arena.tmj"))?)?;
-    assert_eq!(doc.label(1), Some("主角起点"));
+    assert_eq!(doc.label(1), Some("Player spawn"));
     assert_eq!(doc.objects[0].kind, "spawn");
     studio::check_project(&root, 4)?;
     std::fs::remove_dir_all(root)?;
@@ -3170,9 +3220,9 @@ fn viewport_shortcuts_and_details_commit_through_controls() -> Result<(), Box<dy
     key(&mut ui, "h");
     assert_eq!(ui.component().get_tool(), 0);
     assert_eq!(ui.component().get_hidden_count(), 0);
-    ui.fill_focused("起点一");
+    ui.fill_focused("Spawn A");
     field(&mut ui, 0, "scalar");
-    assert!(ui.component().get_tree()[0].label.contains("起点一"));
+    assert!(ui.component().get_tree()[0].label.contains("Spawn A"));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -3514,7 +3564,7 @@ fn timeline_scrubs_and_plays_in_editor_without_ticking_gameplay()
     ui.click("record-key");
     assert_eq!(ui.component().get_track_keys(), vec![0]);
     ui.click("change-curve");
-    assert_eq!(ui.component().get_curve_name(), "线性");
+    assert_eq!(ui.component().get_curve_name(), "Linear");
     // Timeline starts at x=270, at 2.2 logical pixels per frame.
     drag(&mut ui, [270., 575.], [402., 575.])?;
     assert_eq!(ui.component().get_track_frame(), 60);
@@ -4323,7 +4373,7 @@ fn actor_graph_is_source_backed_transactional_and_playable()
     assert!(app.get_xr_source().contains("tilt.emit"));
     app.invoke_action("undo".into());
     let edited = template
-        .replace("let angle", "// 场景注释 { ; }\n        let angle")
+        .replace("let angle", "// Scene comment { ; }\n        let angle")
         .replace("100);", "110);");
     app.set_xr_buffer(edited.clone());
     app.invoke_action("xr-apply".into());
@@ -4606,12 +4656,12 @@ fn reflected_actor_sample_compiles_in_aot_and_runs_on_actual_ecs()
     assert!(app.get_xr_attached(), "{}", app.get_notice());
     app.invoke_action("xr-preview".into());
     assert!(
-        app.get_xr_result().contains("读  Appearance.yaw = 10"),
+        app.get_xr_result().contains("Read  Appearance.yaw = 10"),
         "{} / {}",
         app.get_notice(),
         app.get_xr_result()
     );
-    assert!(app.get_xr_result().contains("写  Appearance.yaw ← 12"));
+    assert!(app.get_xr_result().contains("Write  Appearance.yaw ← 12"));
     for expected in [1, 2, 3, 1] {
         app.invoke_action("xr-step".into());
         assert_eq!(
@@ -4656,7 +4706,7 @@ fn reflected_actor_palette_uses_plugin_metadata_and_readonly_rules()
     use xrack_ecs::{Component, Reflect};
     #[derive(Clone, Default, Component, Reflect)]
     struct Supplies {
-        #[inspect(label = "弹药", min = 0, max = 8)]
+        #[inspect(label = "Ammo", min = 0, max = 8)]
         rounds: i32,
         active: bool,
         factor: f32,
@@ -4677,7 +4727,7 @@ fn reflected_actor_palette_uses_plugin_metadata_and_readonly_rules()
     let list = ui.component().get_xr_fields();
     assert_eq!(list.len(), 4, "{}", ui.component().get_notice());
     assert_eq!(list[0].kind, "int");
-    assert!(list[0].caption.contains("弹药"));
+    assert!(list[0].caption.contains("Ammo"));
     assert_eq!(list[1].kind, "bool");
     assert_eq!(list[2].kind, "float");
     assert!(!list[3].writable);
@@ -4685,7 +4735,7 @@ fn reflected_actor_palette_uses_plugin_metadata_and_readonly_rules()
     ui.update(|app| app.invoke_send("xr-write".into(), 3., 0., 0., 0.));
     assert!(ui.component().get_failed());
     ui.click("xr-search");
-    ui.fill_focused("弹药");
+    ui.fill_focused("Ammo");
     assert_eq!(ui.component().get_xr_field_count(), 1);
     field(&mut ui, 0, "xr-read-field");
     assert!(
@@ -4768,8 +4818,8 @@ fn reflected_actor_palette_uses_plugin_metadata_and_readonly_rules()
     ui.click("xr-run");
     let trace = ui.component().get_xr_result();
     assert!(
-        trace.contains("读  Supplies.active = true")
-            && trace.contains("读  Supplies.factor = 1.5")
+        trace.contains("Read  Supplies.active = true")
+            && trace.contains("Read  Supplies.factor = 1.5")
             && trace.contains("Supplies.rounds ← 3"),
         "{trace} {}",
         ui.component().get_notice()
@@ -5067,8 +5117,8 @@ fn reflected_event_and_method_changes_share_the_field_transaction_and_reload_bou
     let log = app.get_xr_result();
     assert!(
         log.contains("turn-by(2) = 12")
-            && log.contains("读  Appearance.yaw = 12")
-            && log.contains("写  Appearance.yaw ← 13"),
+            && log.contains("Read  Appearance.yaw = 12")
+            && log.contains("Write  Appearance.yaw ← 13"),
         "{log}"
     );
     app.invoke_action("save".into());
@@ -5155,7 +5205,7 @@ fn blueprint_history_persists_marks_and_pauses_after_one_real_event()
     let node = app.get_xr_cards()[3].clone();
     assert!(node.current && node.marked);
     assert_eq!((node.x, node.y), (old.x + 52, old.y + 17));
-    assert_eq!(app.get_xr_sample_name(), "第 50 帧   /   second");
+    assert_eq!(app.get_xr_sample_name(), "Frame 50   /   second");
     assert_eq!(app.get_xr_arguments(), "seconds = 1");
     assert!(
         app.get_xr_inspection().contains("resize(125)"),
@@ -5194,6 +5244,33 @@ fn blueprint_history_persists_marks_and_pauses_after_one_real_event()
         app.get_xr_inspection()
     );
     assert_eq!(app.get_points()[0].yaw, 61.);
+    app.invoke_action("xr-pin-sample".into());
+    assert!(app.get_xr_baseline(), "{}", app.get_notice());
+    let pinned = app.get_xr_key();
+    app.invoke_action("xr-next-hit".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert_eq!(app.get_xr_key(), pinned);
+    assert!(
+        app.get_xr_inspection().contains("Appearance.yaw  11 → 12"),
+        "{}",
+        app.get_xr_inspection()
+    );
+    app.invoke_action("xr-previous-hit".into());
+    assert_eq!(app.get_xr_watches()[0].label, "Appearance.yaw  11");
+    // A source node may execute repeatedly within a single call. Start
+    // at its first statement before checking the history boundary.
+    app.invoke_send("xr-history".into(), 0., 0., 0., 0.);
+    app.invoke_send("xr-goto".into(), 0., 0., 0., 0.);
+    app.invoke_action("xr-previous-hit".into());
+    assert!(
+        app.get_failed(),
+        "{} {}",
+        app.get_notice(),
+        app.get_xr_history_label()
+    );
+    assert_eq!(app.get_points()[0].yaw, 61.);
+    app.invoke_action("xr-pin-sample".into());
+    assert!(!app.get_xr_baseline());
     app.invoke_action("xr-latest".into());
     app.invoke_action("xr-clear-breaks".into());
     app.invoke_action("pause".into());
@@ -5305,15 +5382,15 @@ fn blueprint_debug_controls_attach_during_play_and_preserve_other_windows()
     ui.click("step-one");
     assert_eq!(ui.component().get_xr_history().len(), 2);
     field(&mut ui, 0, "xr-bar-hit");
-    assert_eq!(ui.component().get_xr_sample_name(), "第 1 帧   /   tick");
+    assert_eq!(ui.component().get_xr_sample_name(), "Frame 1   /   tick");
     field(&mut ui, 0, "xr-stop-hit");
     assert_eq!(ui.component().get_xr_key(), 0);
     ui.click("xr-latest");
-    assert_eq!(ui.component().get_xr_sample_name(), "第 2 帧   /   tick");
+    assert_eq!(ui.component().get_xr_sample_name(), "Frame 2   /   tick");
     stale.invoke_action("xr-open".into());
     stale.invoke_send("xr-select".into(), 1., 0., 30., 0.);
     assert!(
-        stale.get_failed() && stale.get_notice().contains("另一窗口"),
+        stale.get_failed() && stale.get_notice().contains("another window"),
         "{}",
         stale.get_notice()
     );
@@ -5329,7 +5406,7 @@ fn blueprint_source_navigation_uses_utf8_offsets_and_the_innermost_statement()
     let (mut app, _scope) = studio::open(&file, &[])?;
     app.invoke_action("xr-open".into());
     let text =
-        include_str!("samples/actor.xr").replace("if hp", "// 示例：分支选择\n        if hp");
+        include_str!("samples/actor.xr").replace("if hp", "// 示例: 分支选择\n        if hp");
     app.set_xr_buffer(text.clone());
     app.invoke_action("xr-apply".into());
     let byte = text.find("125").unwrap();
@@ -5600,7 +5677,7 @@ fn authoring_blueprint_extracts_typed_functions_and_finds_nested_nodes()
     );
     ui.click("xr-run");
     assert!(
-        ui.component().get_xr_result().contains("旋转 48°"),
+        ui.component().get_xr_result().contains("Rotation 48°"),
         "{}",
         ui.component().get_xr_result()
     );
@@ -5636,7 +5713,7 @@ fn authoring_blueprint_extracts_typed_functions_and_finds_nested_nodes()
     field(&mut ui, 0, "xr-find-node");
     assert_eq!(ui.component().get_xr_key(), 4);
     ui.click("xr-run");
-    assert!(ui.component().get_xr_result().contains("旋转 72°"));
+    assert!(ui.component().get_xr_result().contains("Rotation 72°"));
     ui.click("undo");
     assert_eq!(ui.component().get_xr_source(), two);
     std::fs::remove_dir_all(file.parent().unwrap())?;
@@ -5691,7 +5768,7 @@ fn authoring_uses_nested_instances_from_the_scene_hierarchy()
         assert!(!app.get_failed(), "{}", app.get_notice());
     }
     app.invoke_action("review-prefab".into());
-    assert!(app.get_review_summary().contains("嵌套 1"));
+    assert!(app.get_review_summary().contains("Nested 1"));
     app.invoke_action("review-close".into());
     app.invoke_action("save".into());
     let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&file)?)?;
@@ -5863,7 +5940,7 @@ fn workbench_curve_scrubbing_and_animator_assignments_are_undoable()
         ui.component()
             .get_work_data()
             .binding
-            .contains("待机  Travel")
+            .contains("Idle  Travel")
     );
     ui.click("work-close");
     ui.click("undo");
@@ -5873,7 +5950,7 @@ fn workbench_curve_scrubbing_and_animator_assignments_are_undoable()
         ui.component()
             .get_work_data()
             .binding
-            .contains("待机  Idle")
+            .contains("Idle  Idle")
     );
     std::fs::remove_dir_all(dir)?;
     Ok(())
@@ -6072,7 +6149,7 @@ fn workbench_edits_bone_pose_and_keeps_independent_document_cursors()
     ui.click("work-launch");
     ui.click("work-clips");
     let before = ui.component().get_work_data();
-    assert!(before.rig.contains("关节"), "{}", before.rig);
+    assert!(before.rig.contains("Joint"), "{}", before.rig);
     assert_eq!(ui.component().get_work_bones().len(), 6);
     let [left, right] = ["Left", "Right"].map(|name| {
         ui.component()
@@ -6698,7 +6775,7 @@ fn production_two_pinned_windows_and_vertical_split_restore()
         ui.component()
             .get_work_data()
             .binding
-            .contains("待机  Travel")
+            .contains("Idle  Travel")
     );
     assert_eq!(ui.component().secondary_windows().unwrap().len(), 1);
     ui.update(|a| a.set_work_fraction(0.61));
@@ -7008,7 +7085,7 @@ fn production_animation_graph_breaks_after_actual_guard_and_browses_without_repl
     let before = app.get_points();
     app.invoke_action("motion-older".into());
     assert!(app.get_motion_history());
-    assert!(app.get_motion_trace().contains("入口"));
+    assert!(app.get_motion_trace().contains("Entry"));
     assert_eq!(app.get_points(), before);
     app.invoke_action("motion-follow".into());
     assert!(!app.get_motion_history());
@@ -7266,9 +7343,9 @@ fn forge_material_channels_preview_and_independent_reset() -> Result<(), Box<dyn
     ui.click("mi-clear");
     assert!(!ui.component().get_work_data().changed);
     for (key, n) in [
-        (slot(&ui, "粗糙度"), 222),
-        (slot(&ui, "红"), 197),
-        (slot(&ui, "密度"), 11),
+        (slot(&ui, "Roughness"), 222),
+        (slot(&ui, "Red"), 197),
+        (slot(&ui, "Density"), 11),
     ] {
         ui.update(|a| {
             a.invoke_send("wb-mi-field".into(), key as f64, 0., 0., 0.);
@@ -7393,7 +7470,7 @@ fn forge_profiler_freezes_independently_and_exports_capture()
     assert!(
         ui.component()
             .get_profile_present()
-            .contains("暂无有效采样")
+            .contains("No valid samples")
     );
     child.update(|_| {});
     child.click("freeze-profile");
@@ -7563,11 +7640,11 @@ fn conditional_breakpoints_match_committed_frames_and_real_locals()
         app.get_notice(),
         app.get_xr_rule_summary()
     );
-    assert!(app.get_xr_rule_summary().contains("已匹配 2"));
+    assert!(app.get_xr_rule_summary().contains("Matches 2"));
     assert_eq!(app.get_points()[0].yaw, 14.);
     app.invoke_action("xr-rule-edit".into());
     assert_eq!(app.get_xr_rule_source(), "Appearance.yaw");
-    assert!(app.get_xr_inspection().contains("调用栈"));
+    assert!(app.get_xr_inspection().contains("Call stack"));
     assert!(app.get_xr_watches()[0].chosen);
     app.invoke_send("xr-watch-back".into(), 0., 0., 0., 0.);
     assert_eq!(app.get_xr_watches()[0].label, "Appearance.yaw  13");
@@ -7589,7 +7666,7 @@ fn conditional_breakpoints_match_committed_frames_and_real_locals()
     assert!(!app.get_paused());
     app.invoke_action("tick".into());
     assert!(
-        app.get_paused() && app.get_xr_rule_summary().contains("增大"),
+        app.get_paused() && app.get_xr_rule_summary().contains("Increased"),
         "{}",
         app.get_xr_rule_summary()
     );
@@ -7632,7 +7709,7 @@ fn named_regions_compose_and_reopen_without_modifying_authored_scene()
     ui.click("terrain-mode");
     ui.click("cells-mode");
     let cells = ui.component().get_region_tiles();
-    for (i, name) in [(0, "城北"), (cells.len() - 1, "山谷")] {
+    for (i, name) in [(0, "North"), (cells.len() - 1, "Valley")] {
         let cell = &cells[i];
         let p = [
             240. + (cell.x + cell.side / 2.) as f32,
@@ -7746,7 +7823,11 @@ fn transition_probe_matches_runtime_priority_and_is_read_only()
     assert_eq!(ui.component().get_edge_after(), 15);
     ui.click("probe-pose");
     ui.click("probe-test");
-    assert!(ui.component().get_probe_info().contains("另有 1 条"));
+    assert!(
+        ui.component()
+            .get_probe_info()
+            .contains("Lower-priority matches: 1")
+    );
     ui.click("edge-lower");
     assert!(ui.component().get_probe_info().contains("#1 → #3"));
     ui.click("save");
@@ -7782,7 +7863,7 @@ fn extension_presets_recall_both_offsets_and_preview_is_atomic()
     let (mut app, scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("plugin".into());
-    app.set_plugin_query("offset".into());
+    app.set_plugin_query("Plane offset".into());
     app.invoke_action("plugin-filter".into());
     let tools = app.get_plugin_commands();
     assert_eq!(tools.len(), 1);
@@ -7840,7 +7921,7 @@ fn material_cleanup_rejects_removing_an_inherited_override_target()
     let key = app
         .get_work_lines()
         .iter()
-        .find(|line| line.label.contains("红"))
+        .find(|line| line.label.contains("Red"))
         .unwrap()
         .key;
     app.invoke_send("wb-mi-field".into(), key as f64, 0., 0., 0.);
@@ -7908,8 +7989,8 @@ fn named_plugin_schema_and_cross_plugin_search_respect_stable_ids()
     let (mut app, _scope) = studio::open_project_with_plugins(
         &dir,
         vec![
-            Box::new(Tool("north", "左", false)),
-            Box::new(Tool("south", "右", false)),
+            Box::new(Tool("north", "Left", false)),
+            Box::new(Tool("south", "Right", false)),
         ],
     )?;
     app.invoke_action("plugin".into());
@@ -7950,7 +8031,7 @@ fn transaction_window_groups_reversible_changes_and_rejects_stale_targets()
     let end = ui.component().get_history_cursor();
     assert_eq!(ui.component().get_history_rows().len(), 3);
     ui.update(|a| {
-        a.set_history_group("摆放角色".into());
+        a.set_history_group("Place actors".into());
         a.invoke_send("history-group".into(), start as f64, 0., 0., 0.);
     });
     assert_eq!(
@@ -7962,7 +8043,7 @@ fn transaction_window_groups_reversible_changes_and_rejects_stale_targets()
     assert!(
         ui.component().get_history_rows()[0]
             .label
-            .contains("摆放角色")
+            .contains("Place actors")
     );
     tools.update(|_| {});
     tools.click("history-back");
@@ -8090,7 +8171,7 @@ fn functions_expand_as_typed_nodes_and_survive_without_the_library()
     app.invoke_action("save".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     ui.click("function-library");
-    ui.update(|a| a.set_function_name("双色棋盘".into()));
+    ui.update(|a| a.set_function_name("Two-tone checks".into()));
     ui.click("fn-store");
     assert!(!ui.component().get_dirty());
     assert_eq!(
@@ -8106,7 +8187,7 @@ fn functions_expand_as_typed_nodes_and_survive_without_the_library()
     app.invoke_send("graph-node".into(), 3., 0., 0., 0.);
     app.set_function_open(true);
     app.invoke_send("mf-select".into(), 0., 0., 0., 0.);
-    assert_eq!(app.get_function_name(), "双色棋盘");
+    assert_eq!(app.get_function_name(), "Two-tone checks");
     let before = app.get_program_text();
     app.invoke_action("mf-wrap".into());
     assert!(!app.get_failed(), "{}", app.get_notice());
@@ -8145,7 +8226,7 @@ fn shared_reimport_rejects_stale_reviews_and_publishes_complete_batch()
     ui.click("impact-view");
     let review = ui.component().get_work_data();
     assert!(
-        review.review_import && review.info.contains("2 个模型"),
+        review.review_import && review.info.contains("2 models"),
         "{} {}",
         review.info,
         ui.component().get_notice()
@@ -8934,7 +9015,7 @@ fn nested_layer_plan_rejects_cycles_stale_review_and_preserves_offsets()
     switch(&mut app, 2.);
     add(&mut app, "Cycle", 0.);
     assert!(
-        app.get_failed() && app.get_notice().contains("循环"),
+        app.get_failed() && app.get_notice().contains("sublevel cycle"),
         "{}",
         app.get_notice()
     );
@@ -8942,7 +9023,7 @@ fn nested_layer_plan_rejects_cycles_stale_review_and_preserves_offsets()
     switch(&mut app, 0.);
     app.invoke_action("layer-preview".into());
     assert!(
-        app.get_layer_review().contains("2 处更新"),
+        app.get_layer_review().contains("2 updates"),
         "{} {}",
         app.get_layer_review(),
         app.get_notice()
@@ -9076,7 +9157,7 @@ fn play_lab_retries_delayed_inputs_and_rejoins_after_history_eviction()
     for _ in 0..75 {
         step(&mut a);
     }
-    assert!(a.get_lab_instances()[1].label.contains("断开"));
+    assert!(a.get_lab_instances()[1].label.contains("Disconnect"));
     a.invoke_action("lab-connect".into());
     assert!(a.get_lab_connected(), "{}", a.get_lab_message());
     assert_eq!(a.get_lab_rejoins(), 1);
@@ -9253,7 +9334,7 @@ fn painted_masks_and_model_batch_keep_separate_undo_history()
     a.invoke_send("paint-ground".into(), 123., 160., 185., 143.);
     assert!(!a.get_failed(), "{}", a.get_notice());
     let painted = a.get_paint_rows()[0].label.clone();
-    assert!(!painted.contains("  0格"), "{painted}");
+    assert!(!painted.contains("  0 cells"), "{painted}");
     a.invoke_action("paint-layer-lock".into());
     a.invoke_send("paint-ground".into(), 123., 160., 185., 143.);
     assert!(a.get_failed() && a.get_paint_locked());
@@ -9335,7 +9416,7 @@ fn authoritative_preview_assigns_seats_replays_input_and_checks_sources()
         assert!(b.get_remote_info().contains("#2"));
         assert!(studio::join_play(&other, addr, None, None).await.is_err());
         let (mut spectator, _watch) = studio::join_play(&p, addr, None, None).await?;
-        assert!(spectator.get_remote_info().contains("观战"));
+        assert!(spectator.get_remote_info().contains("Spectate"));
         spectator.invoke_send("canvas".into(), 0., 0., 440., 240.);
         assert!(spectator.get_failed());
         let initial = a.get_points()[0].x;
@@ -9366,11 +9447,11 @@ fn authoritative_preview_assigns_seats_replays_input_and_checks_sources()
             "a peer must not replay another seat's inputs"
         );
         assert_eq!(spectator.get_prediction_steps(), 0);
-        assert!(b.get_remote_info().contains("校正 0"));
+        assert!(b.get_remote_info().contains("Corrections 0"));
         b.set_remote_panel(true);
         b.invoke_action("tick".into());
         assert!(
-            b.get_remote_stats().contains("P95") && !b.get_remote_stats().contains("采样中"),
+            b.get_remote_stats().contains("P95") && !b.get_remote_stats().contains("Sampling"),
             "{}",
             b.get_remote_stats()
         );
@@ -9382,15 +9463,47 @@ fn authoritative_preview_assigns_seats_replays_input_and_checks_sources()
         for _ in 0..40 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             b.invoke_action("tick".into());
-            if b.get_remote_info().contains("校正 1") {
+            if b.get_remote_info().contains("Corrections 1") {
                 break;
             }
         }
-        assert!(b.get_remote_info().contains("校正 1"), "{}", b.get_notice());
+        assert!(
+            b.get_remote_info().contains("Corrections 1"),
+            "{}",
+            b.get_notice()
+        );
+        b.invoke_send("canvas".into(), 0., 0., 414., 250.);
+        b.invoke_action("remote-rollback".into());
+        for _ in 0..75 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            b.invoke_action("tick".into());
+            if b.get_verified_rollbacks() != 0 || b.get_replay_fallbacks() != 0 {
+                break;
+            }
+        }
+        assert_eq!(
+            b.get_verified_rollbacks(),
+            1,
+            "{} {}",
+            b.get_notice(),
+            b.get_remote_stats()
+        );
+        assert!((1..=32).contains(&b.get_replayed_frames()));
+        assert_eq!(b.get_input_pending(), 0);
+        assert_eq!(b.get_replay_fallbacks(), 0);
+        b.invoke_action("remote-tape".into());
+        let path = std::path::PathBuf::from(b.get_remote_report());
+        assert!(path.is_file(), "{}", b.get_notice());
+        assert!(studio::verify_replay(&p, &path)? > 0);
+        assert!(studio::verify_replay(&other, &path).is_err());
         service.abort();
         let _ = service.await;
-        for _ in 0..5 {
+        for _ in 0..50 {
             a.invoke_action("tick".into());
+            if a.get_failed() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(a.get_failed());
         Ok::<_, Box<dyn std::error::Error>>(())
@@ -9437,9 +9550,9 @@ fn tool_bindings_search_across_levels_and_reopen_with_dock_position()
         a.get_notice()
     );
     for (query, needle) in [
-        ("@prism", "模型"),
+        ("@prism", "Model"),
         (".Animator", "Animator"),
-        ("/scene", "场景"),
+        ("/scene", "Scene"),
         ("#scene 1", "scene"),
     ] {
         a.set_work_query(query.into());
@@ -9554,7 +9667,7 @@ fn pbr_inputs_compile_independent_of_order_and_diagnose_unused_nodes()
     assert!(
         issues
             .iter()
-            .any(|e| e.key == 8 && e.label.contains("未参与"))
+            .any(|e| e.key == 8 && e.label.contains("Unused"))
     );
     assert!(issues.iter().any(|e| e.key == 7 && e.label.contains("L")));
     a.invoke_action("save".into());
@@ -9766,6 +9879,24 @@ fn root_motor_uses_collision_and_matching_uses_actual_displacement()
     a.invoke_send("wb-pick".into(), 1., 0., 0., 0.);
     a.invoke_send("wb-control-match".into(), 600., 0., 0., 0.);
     assert_eq!(a.get_work_data().gait_count, 2, "{}", a.get_notice());
+    a.invoke_action("wb-control-contacts".into());
+    assert!(a.get_failed());
+    for label in ["Left tip", "Right tip"] {
+        let n = a
+            .get_work_bones()
+            .iter()
+            .find(|b| b.label == label)
+            .unwrap()
+            .node;
+        a.invoke_send("wb-bone".into(), n as f64, 0., 0., 0.);
+        a.invoke_action("wb-control-foot".into());
+        assert!(!a.get_failed(), "{}", a.get_notice());
+    }
+    a.invoke_action("wb-control-contacts".into());
+    assert_eq!(a.get_work_data().foot_count, 2, "{}", a.get_notice());
+    assert!(a.get_work_data().live_rig);
+    a.invoke_action("wb-control-balance".into());
+    assert_eq!(a.get_work_data().balance_cm, 10, "{}", a.get_notice());
     a.invoke_action("wb-close".into());
     a.invoke_action("play".into());
     a.invoke_action("tick".into());
@@ -9806,6 +9937,45 @@ fn root_motor_uses_collision_and_matching_uses_actual_displacement()
         "expected the capsule to stop before the wall, travelled {}",
         far - start
     );
+    let path = root.join("arena.tmj");
+    let mut slope = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&path)?)?;
+    slope.scene.terrain = Some(xrack_game::terrain::Terrain::sample(
+        [36, 20],
+        100,
+        |[x, _]| (x * 12.).round() as i16,
+        |_| xrack_game::terrain::Surface::Grass,
+    )?);
+    std::fs::write(&path, slope.to_tiled()?)?;
+    let (mut uphill, _s) = studio::open_project(&root, true)?;
+    let initial = uphill.get_points()[0].base_y;
+    let mut peak = initial;
+    for _ in 0..35 {
+        uphill.invoke_action("tick".into());
+        assert!(!uphill.get_failed(), "{}", uphill.get_notice());
+        let points = uphill.get_points();
+        let row = &points[0];
+        let ground = slope
+            .scene
+            .terrain
+            .as_ref()
+            .unwrap()
+            .elevation([row.x, row.z * 20. / 22.5]);
+        assert!(
+            (row.base_y - ground).abs() < 0.025,
+            "x={} y={} surface={ground}",
+            row.x,
+            row.base_y
+        );
+        peak = peak.max(row.base_y);
+    }
+    assert!(
+        initial < -0.5 && peak > initial + 0.05 && peak < initial + 0.5,
+        "{initial} -> {peak}"
+    );
+    let saved = xrack_game::map::WorldMap::from_tiled(&std::fs::read(path)?)?;
+    let library = &saved.scene.components(1).unwrap()["MotionMatching"];
+    assert_eq!(library["feet.len"], "2");
+    assert_ne!(library["clips[0].support[0]"], "0");
     Ok(())
 }
 
@@ -9847,7 +10017,7 @@ fn catalog_counts_unplaced_assets_and_reviews_unrelated_sources()
     ui.click("batch-review");
     let review = ui.component().get_work_data();
     assert!(
-        review.review_import && review.info.contains("3 个模型"),
+        review.review_import && review.info.contains("3 models"),
         "{} {}",
         review.info,
         ui.component().get_notice()
@@ -9931,8 +10101,12 @@ fn geometry_preflight_uses_real_static_pages_without_replacing_the_source()
     }
     let rows = a.get_work_data().study_rows.snapshot();
     assert_eq!(rows.len(), 4, "{}", a.get_notice());
-    assert!(rows[3].label.contains("原始常驻"), "{}", rows[3].label);
-    assert!(!rows[0].label.contains("原始常驻"), "{}", rows[0].label);
+    assert!(rows[3].label.contains("Full resident"), "{}", rows[3].label);
+    assert!(
+        !rows[0].label.contains("Full resident"),
+        "{}",
+        rows[0].label
+    );
     a.invoke_action("wb-geometry-close".into());
     assert!(!a.get_work_data().study_open);
     a.invoke_action("wb-geometry".into());
@@ -9942,5 +10116,367 @@ fn geometry_preflight_uses_real_static_pages_without_replacing_the_source()
     assert!(a.get_failed());
     assert_eq!(std::fs::read_to_string(&file)?, grid);
     assert!(!a.get_dirty());
+    Ok(())
+}
+
+#[test]
+fn nested_float_groups_collapse_and_preserve_single_ownership()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("tiles");
+    studio::create_project(&dir, "arena")?;
+    let (mut app, _scope) = studio::open_project(&dir, false)?;
+    app.invoke_preferences("tabs".into(), 0);
+    for i in [1, 3, 0] {
+        app.invoke_dock(i, 4, 1.);
+    }
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("float-split-x");
+    assert!(
+        ui.component().get_tiled_float(),
+        "{}",
+        ui.component().get_notice()
+    );
+    ui.update(|a| a.invoke_dock(3, -1, 0.));
+    ui.click("float-split-y");
+    assert!(ui.component().get_tile_material().shown);
+    assert!(ui.component().get_tile_content().shown);
+    assert!(ui.component().get_tile_tree().shown);
+    let a = ui.bounds("tree-body");
+    let b = ui.bounds("shelf-body");
+    let c = ui.bounds("swatch-body");
+    assert!(a.x > b.x && c.x == b.x && b.y < c.y);
+    assert!(a.height > b.height && b.width >= 224.);
+    let old = c.height;
+    ui.click("float-grow");
+    assert!(ui.bounds("swatch-body").height > old);
+    let (mut reopened, _s) = studio::open_project(&dir, false)?;
+    assert_eq!(
+        reopened.get_tile_material(),
+        ui.component().get_tile_material()
+    );
+    reopened.invoke_dock(1, 1, 0.);
+    assert!(!reopened.get_tile_content().shown);
+    assert_eq!(reopened.get_right_active(), 1);
+    reopened.invoke_dock(3, -4, 0.);
+    assert!(!reopened.get_tiled_float());
+    assert_eq!(reopened.get_float_tabs().len(), 2);
+    assert!(!reopened.get_dirty());
+    Ok(())
+}
+
+#[test]
+fn package_versions_validate_inertly_and_never_install_native_code()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("packages");
+    let file = temp.path().join("tools.json");
+    studio::create_project(&root, "arena")?;
+    let (mut a, _s) = studio::open_project(&root, false)?;
+    a.invoke_send("select".into(), 1., 0., 0., 0.);
+    a.invoke_action("plugin".into());
+    a.invoke_action("package-open".into());
+    a.set_package_path(file.to_string_lossy().into_owned());
+    let package = |version: i32, value: i32, source: &str| {
+        format!(
+            r#"{{"format":1,"id":"xrack.example","version":[1,{version},0],"title":"Scene tools","entries":[{{"type":"tool","title":"Shift along X","host":"xrack.align","command":"shift","values":{{"value":{value}}}}},{{"type":"blueprint","title":"Actor logic","source":"{source}"}}]}}"#
+        )
+    };
+    let source = include_str!("samples/functions.xr").replace('\n', "\\n");
+    std::fs::write(&file, package(0, 12, "broken"))?;
+    a.invoke_action("package-check".into());
+    assert!(a.get_failed() && !a.get_package_pending());
+    std::fs::write(&file, package(0, 2048, &source))?;
+    a.invoke_action("package-check".into());
+    assert!(a.get_failed());
+    for (n, value) in [(0, 33), (1, 44)] {
+        std::fs::write(&file, package(n, value, &source))?;
+        a.invoke_action("package-check".into());
+        assert!(a.get_package_pending(), "{}", a.get_notice());
+        a.invoke_action("package-install".into());
+        assert!(!a.get_failed() && !a.get_dirty(), "{}", a.get_notice());
+        assert_eq!(a.get_package_entries().len(), 2);
+    }
+    a.invoke_action("package-check".into());
+    assert!(a.get_failed());
+    a.invoke_action("package-toggle".into());
+    a.invoke_send("package-use".into(), 0., 0., 0., 0.);
+    assert!(a.get_failed());
+    let (mut b, _owner) = studio::open_project(&root, false)?;
+    b.invoke_send("select".into(), 1., 0., 0., 0.);
+    b.invoke_action("plugin".into());
+    b.invoke_action("package-open".into());
+    assert!(!b.get_package_enabled() && b.get_package_rollback());
+    b.invoke_action("package-rollback".into());
+    assert!(b.get_package_name().contains("1.0.0"));
+    b.invoke_action("package-toggle".into());
+    b.invoke_send("package-use".into(), 0., 0., 0., 0.);
+    assert!(!b.get_dirty() && !b.get_plugin_staged());
+    assert_eq!(b.get_plugin_value(), 33);
+    b.invoke_action("package-open".into());
+    b.invoke_send("package-use".into(), 1., 0., 0., 0.);
+    assert_eq!(b.get_panel(), 10);
+    assert_eq!(b.get_xr_buffer(), include_str!("samples/functions.xr"));
+    assert!(!b.get_dirty());
+    b.invoke_action("xr-apply".into());
+    assert!(!b.get_failed() && b.get_dirty(), "{}", b.get_notice());
+    Ok(())
+}
+
+#[test]
+fn distant_models_keep_material_identity_until_near_instances_replace_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::map::{MapFile, WorldMap};
+    let tmp = tempfile::tempdir()?;
+    let project = tmp.path().join("materials");
+    studio::create_project(&project, "patrol")?;
+    let path = project.join("scene.tmj");
+    let mut m = WorldMap::new([32, 20], [32, 32])?;
+    m.place("spawn", [512, 320])?;
+    let a = m.place("beacon.obj", [30, 310])?;
+    let b = m.place("beacon.obj", [44, 310])?;
+    m.set_components(
+        b,
+        [(
+            "Appearance".into(),
+            [("yaw".into(), "32".into()), ("scale".into(), "135".into())].into(),
+        )]
+        .into(),
+    )?;
+    std::fs::write(path, m.to_tiled()?)?;
+    let out = tmp.path().join("packed");
+    studio::build_project(&project, &out, true)?;
+    let packed = out.join("content.xrgame");
+    let mut disk = MapFile::new(packed.join("scene.tmj"));
+    let map = disk.load_streaming(|_| Ok(()))?;
+    let page = map
+        .scene
+        .scenery
+        .as_ref()
+        .unwrap()
+        .pages()
+        .iter()
+        .find(|p| p.models.contains_key(&a))
+        .unwrap();
+    assert_eq!(page.models[&b].euler[1], 32);
+    let (mut player, _scope) = studio::open_project(&packed, true)?;
+    drain_cells(&mut player)?;
+    assert_eq!(player.get_material_proxies(), 2);
+    assert!(
+        player
+            .get_distant_batches()
+            .iter()
+            .any(|v| v.kind == 3 && v.table.count() == 2 && v.model.bounds().valid())
+    );
+    player.invoke_send("canvas".into(), 71., 234., 71., 234.);
+    for _ in 0..220 {
+        player.invoke_action("tick".into());
+    }
+    drain_cells(&mut player)?;
+    assert_eq!(player.get_material_proxies(), 0);
+    assert!(
+        player.get_static_ids().contains(&(a as i64))
+            && player.get_static_ids().contains(&(b as i64))
+    );
+    Ok(())
+}
+
+#[test]
+fn workspace_dependencies_guard_install_rollback_and_uninstall()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("extensions");
+    studio::create_project(&root, "empty")?;
+    let file = temp.path().join("ext.json");
+    let package = |id: &str, n: u32, deps: &str| {
+        format!(
+            r#"{{"format":1,"api":1,"id":"{id}","title":"{id}","version":[1,{n},0],"requires":{deps},"entries":[{{"type":"tool","host":"xrack.align","command":"shift","title":"Shift","values":{{"value":1}}}}]}}"#
+        )
+    };
+    let a = package("a", 0, "{}");
+    let b = package("b", 1, r#"{"a":{"min":[1,1,0],"before":[2,0,0]}}"#);
+    std::fs::write(&file, &b)?;
+    assert!(studio::inspect_extension(&root, &file).is_err());
+    assert!(studio::extension_catalog()?.contains("xrack.align"));
+    let (mut ui, _guard) = studio::open_project(&root, false)?;
+    ui.invoke_action("plugin".into());
+    ui.invoke_action("package-open".into());
+    ui.set_package_path(file.to_string_lossy().into_owned());
+    for body in [a, package("a", 1, "{}"), b.clone()] {
+        std::fs::write(&file, &body)?;
+        studio::inspect_extension(&root, &file)?;
+        ui.invoke_action("package-check".into());
+        assert!(ui.get_package_pending(), "{}", ui.get_notice());
+        ui.invoke_action("package-install".into());
+        assert!(!ui.get_failed(), "{}", ui.get_notice());
+    }
+    ui.invoke_send("package-pick".into(), 0., 0., 0., 0.);
+    assert!(ui.get_package_dependencies().contains("by b Use"));
+    for action in [
+        "package-toggle",
+        "package-rollback",
+        "package-remove",
+        "package-remove",
+    ] {
+        ui.invoke_action(action.into());
+        assert!(ui.get_package_enabled());
+        assert!(ui.get_package_name().contains("1.1.0"));
+    }
+    assert!(ui.get_failed());
+    let cyclic = package("a", 2, r#"{"b":{"min":[1,0,0],"before":[2,0,0]}}"#);
+    for body in [
+        cyclic,
+        b.replace(r#""api":1"#, r#""api":9"#),
+        package("a", 2, "{}").replace("[1,2,0]", "[2,0,0]"),
+    ] {
+        std::fs::write(&file, body)?;
+        assert!(studio::inspect_extension(&root, &file).is_err());
+        ui.invoke_action("package-check".into());
+        assert!(ui.get_failed() && !ui.get_package_pending());
+    }
+    assert_eq!(ui.get_packages().len(), 2);
+    assert!(!ui.get_dirty());
+    Ok(())
+}
+#[test]
+fn physical_replay_rebuilds_gravity_and_reports_first_divergence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("physical");
+    let tape = temp.path().join("flight.xrreplay");
+    studio::create_project(&root, "empty")?;
+    let file = root.join("scene.tmj");
+    let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&file)?)?;
+    let id = map.place("box", [200, 200])?;
+    map.set_components(
+        id,
+        [(
+            "Motion".into(),
+            [
+                ("gravity".into(), "true".into()),
+                ("height".into(), "5".into()),
+                ("speed".into(), "0".into()),
+            ]
+            .into(),
+        )]
+        .into(),
+    )?;
+    std::fs::write(file, map.to_tiled()?)?;
+    studio::record_replay(&root, &tape, 110)?;
+    assert!(studio::record_replay(&root, &tape, 8).is_err());
+    assert_eq!(studio::verify_replay(&root, &tape)?, 110);
+    let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&tape)?)?;
+    let byte = data["checks"][0][0].as_u64().unwrap();
+    data["checks"][0][0] = (byte ^ 1).into();
+    let raw = serde_json::to_vec(&data)?;
+    std::fs::write(&tape, raw)?;
+    assert!(
+        studio::verify_replay(&root, &tape)
+            .unwrap_err()
+            .to_string()
+            .contains("frame 1")
+    );
+    Ok(())
+}
+
+#[test]
+fn authoritative_tapes_replay_after_animated_properties_and_falling_bodies()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&runtime, async {
+        for physical in [false, true] {
+            let project = tmp.path().join(format!("world-{physical}"));
+            studio::create_project(&project, "arena")?;
+            let file = project.join("arena.tmj");
+            let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&file)?)?;
+            let mut data = map.scene.components(1).unwrap().clone();
+            data.insert(
+                "XRack".into(),
+                [("source".into(), include_str!("samples/functions.xr").into())].into(),
+            );
+            map.set_components(1, data)?;
+            if physical {
+                let id = map.place("crate", [376, 257])?;
+                map.set_components(
+                    id,
+                    [(
+                        "Motion".into(),
+                        [
+                            ("height".into(), "8".into()),
+                            ("speed".into(), "0".into()),
+                            ("gravity".into(), "true".into()),
+                        ]
+                        .into(),
+                    )]
+                    .into(),
+                )?;
+            }
+            std::fs::write(file, map.to_tiled()?)?;
+            let server = studio::PlayServer::bind(&project, "127.0.0.1:0".parse()?, None).await?;
+            let addr = server.address()?;
+            let server = tokio::task::spawn_local(server.run());
+            let tape = project.join("audit.xrreplay");
+            let report =
+                studio::check_play_recording(&project, addr, None, None, 46, Some(&tape)).await;
+            server.abort();
+            report?;
+            let tick = studio::verify_replay(&project, &tape)?;
+            assert!(tick >= 46);
+            let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&tape)?)?;
+            let base = data["base"]["tick"].as_u64().unwrap();
+            assert_eq!(base == 0, physical);
+            assert_eq!(tick - base, data["checks"].as_array().unwrap().len() as u64);
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+}
+
+#[test]
+fn graph_duplicate_and_guard_are_checked_source_edits() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.tmj");
+    let (mut app, _scope) = studio::open(&path, &[])?;
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    app.invoke_action("xr-open".into());
+    app.invoke_action("xr-create".into());
+    let template = app.get_xr_source();
+    app.invoke_action("xr-duplicate".into());
+    assert!(app.get_failed());
+    app.invoke_send("xr-select".into(), 1., 0., 0., 0.);
+    app.invoke_action("xr-guard".into());
+    assert!(
+        app.get_failed(),
+        "a live local cannot move out of the scope of its users"
+    );
+    assert_eq!(app.get_xr_source(), template);
+    app.invoke_action("xr-duplicate".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert!(
+        app.get_xr_source()
+            .contains("let value1 = frame * 2 % 360;")
+    );
+    assert_eq!(app.get_xr_key(), 2);
+    app.invoke_action("undo".into());
+    assert_eq!(app.get_xr_source(), template);
+    app.invoke_send("xr-select".into(), 2., 0., 0., 0.);
+    app.invoke_action("xr-duplicate".into());
+    assert_eq!(app.get_xr_source().matches("if hp < 50").count(), 2);
+    assert_eq!(app.get_xr_key(), 5);
+    app.invoke_action("undo".into());
+    app.invoke_send("xr-select".into(), 3., 0., 0., 0.);
+    app.invoke_action("xr-guard".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert!(app.get_xr_source().contains("if true {"));
+    app.invoke_action("xr-preview".into());
+    assert!(app.get_xr_result().contains("125%"));
+    app.invoke_action("save".into());
+    let (mut next, _owner) = studio::open(&path, &[])?;
+    next.invoke_send("select".into(), 1., 0., 0., 0.);
+    next.invoke_action("xr-open".into());
+    assert_eq!(next.get_xr_source(), app.get_xr_source());
     Ok(())
 }

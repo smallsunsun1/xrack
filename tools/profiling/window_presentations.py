@@ -11,6 +11,48 @@ from statistics import median
 
 Row = dict[str, int]
 
+STAGES = ("other", "poll", "scene", "scene_submit", "ui", "encode", "submit")
+ENCODING_FIELDS = ["frame", "ui_group_hits", "ui_group_builds"] + [
+    stage + suffix for suffix in ("_ns", "_cpu_ns") for stage in STAGES
+]
+
+
+def encoding_details(row: Row) -> dict[str, object]:
+    """Wall minus thread time can be sleep, a lock or scheduler delay."""
+    wall = {s: row[s + "_ns"] for s in STAGES}
+    cpu = {s: row[s + "_cpu_ns"] for s in STAGES if s + "_cpu_ns" in row}
+    if cpu and len(cpu) != len(STAGES):
+        raise ValueError("incomplete thread time sample")
+    total = sum(wall.values())
+    return dict(
+        frame=row["frame"],
+        wall_ns=total,
+        thread_ns=sum(cpu.values()) if cpu else None,
+        gap_ns=max(0, total - sum(cpu.values())) if cpu else None,
+        longest=max(wall, key=wall.__getitem__),
+        stages=wall,
+        thread_stages=cpu or None,
+        ui_group_hits=row["ui_group_hits"],
+        ui_group_builds=row["ui_group_builds"],
+    )
+
+
+def encoding_summary(rows: list[Row]) -> dict[str, object]:
+    times = [sum(r[s + "_ns"] for s in STAGES) for r in rows]
+    maximum = times.index(max(times))
+    stage_p99 = {}
+    for stage in STAGES:
+        values = sorted(r[stage + "_ns"] for r in rows)
+        stage_p99[stage] = values[math.ceil(0.99 * len(values)) - 1] / 1e6
+    return dict(
+        samples=len(rows),
+        worst=encoding_details(rows[maximum]),
+        p99_ms=sorted(times)[math.ceil(0.99 * len(times)) - 1] / 1e6,
+        stage_p99_ms=stage_p99,
+        ui_group_hits=sum(r["ui_group_hits"] for r in rows),
+        ui_group_builds=sum(r["ui_group_builds"] for r in rows),
+    )
+
 
 def read(directory: Path) -> list[Row]:
     (path,) = directory.glob("window-*.render.csv")
@@ -231,6 +273,18 @@ def report(
             ),
             acquire_p95_ms=percentile([r["acquire_us"] for r in frames], 0.95),
         )
+    measured = [r for r in frames if "scene_submit_ns" in r]
+    if measured:
+        result["encoding"] = encoding_summary(measured)
+    if any("creation_ns" in r for r in frames):
+        result["pipelines"] = {
+            "device_requests": sum(r.get("pipeline_requests", 0) for r in frames),
+            "driver_creations": sum(r.get("pipeline_creations", 0) for r in frames),
+            "creation_ms": sum(r.get("creation_ns", 0) for r in frames) / 1e6,
+            "frames_with_creation": [
+                r["frame"] for r in frames if r.get("pipeline_creations", 0)
+            ],
+        }
     (render,) = directory.glob("window-*.render.csv")
     passes = render.with_name(render.name.removesuffix(".render.csv") + ".passes.csv")
     if passes.exists():

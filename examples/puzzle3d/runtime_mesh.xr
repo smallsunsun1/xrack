@@ -5,7 +5,7 @@ struct RuntimeActor {
 }
 
 export component RuntimeMeshDemo inherits Window {
-    title <- "XRack · 运行时网格";
+    title <- "XRack · Runtime mesh";
     width <- 540px; height <- 387px; background <- #192638;
 
     in property <meshasset3d> loaded;
@@ -32,23 +32,23 @@ export component RuntimeMeshDemo inherits Window {
     }
     chooser := FileDialog {
         mode <- FileDialogMode.open-file;
-        title <- "打开 3D 网格";
-        name-filters <- ["3D 网格 (*.obj *.gltf *.glb *.png)"];
+        title <- "Open 3D Meshes";
+        name-filters <- ["3D Meshes (*.obj *.gltf *.glb *.png)"];
         accepted(selection) => { root.load-mesh(chooser.selected-file); }
     }
     open-model := Button {
         x <- 14px; y <- 280px; width <- 121px; height <- 36px;
-        text <- "打开模型…"; enabled <- !root.loading && !chooser.pending;
+        text <- "Open model…"; enabled <- !root.loading && !chooser.pending;
         clicked => { chooser.open(); }
     }
-    Text { x <- 153px; y <- 291px; text <- "旋转"; color <- #dae6f2; }
+    Text { x <- 153px; y <- 291px; text <- "Rotation"; color <- #dae6f2; }
     Slider {
         x <- 203px; y <- 282px; width <- 319px; height <- 32px;
         minimum <- -180; maximum <- 180; value <-> root.turn;
     }
     Label {
         x <- 14px; y <- 324px; width <- 510px; height <- 46px;
-        text <- root.loading ? "正在准备网格…" : root.load-error != "" ? root.load-error :
-            root.source-name == "" ? "选择文件查看模型" : root.source-name;
+        text <- root.loading ? "Preparing mesh…" : root.load-error != "" ? root.load-error :
+            root.source-name == "" ? "Open model file" : root.source-name;
     }
 }

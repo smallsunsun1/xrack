@@ -3,6 +3,18 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Options {
+    /// Record initial fixed steps or the latest verified window from --join-play.
+    #[arg(long,requires_all=["project","check"],conflicts_with_all=["serve_play","export","play","check_extension","verify_replay","cook","install","join","map"])]
+    record_replay: Option<PathBuf>,
+    /// Replay a recorded scene and report its first failing tick.
+    #[arg(long,requires="project",conflicts_with_all=["check","serve_play","join_play","serve_project","serve_map","join","play","export","check_extension","cook","install","map"])]
+    verify_replay: Option<PathBuf>,
+    /// Print the declared extension API and built-in tool parameters as JSON.
+    #[arg(long, exclusive = true)]
+    extension_sdk: bool,
+    /// Check manifest, dependency order, command values and XRack source without installing.
+    #[arg(long,requires="project", conflicts_with_all=["serve_play","join_play","serve_project","serve_map","join","play","check","export","cook","install","map"])]
+    check_extension: Option<PathBuf>,
     /// Serve an authoritative multiplayer preview of the project's active scene.
     #[arg(long,requires="project",conflicts_with_all=["join_play","serve_project","serve_map","join","accounts","check","play","export","cook","install","bundle","repair_model","map"])]
     serve_play: Option<std::net::SocketAddr>,
@@ -103,11 +115,45 @@ struct Options {
 }
 fn main() -> Result<(), String> {
     let options = Options::parse();
+    if let (Some(root), Some(path), Some(count)) =
+        (&options.project, &options.record_replay, options.check)
+        && options.join_play.is_none()
+    {
+        studio::record_replay(root, path, count).map_err(|e| e.to_string())?;
+        println!("recorded {count} steps");
+        return Ok(());
+    }
+    if let (Some(root), Some(path)) = (&options.project, &options.verify_replay) {
+        let tick = studio::verify_replay(root, path).map_err(|e| e.to_string())?;
+        println!("verified through tick {tick}");
+        return Ok(());
+    }
+    if options.extension_sdk {
+        println!(
+            "{}",
+            studio::extension_catalog().map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if let Some(path) = options.check_extension.as_deref() {
+        let root = options
+            .project
+            .as_deref()
+            .ok_or("Extension check needs a project folder")?;
+        println!(
+            "{}",
+            studio::inspect_extension(root, path).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
     if options.server_name.is_some() && options.join.is_none() && options.join_play.is_none() {
-        return Err("--server-name 需要 --join 或 --join-play".into());
+        return Err("--server-name Requires --join or --join-play".into());
     }
     if let Some(addr) = options.serve_play.or(options.join_play) {
-        let root = options.project.as_deref().ok_or("联调需要 --project")?;
+        let root = options
+            .project
+            .as_deref()
+            .ok_or("Multiplayer requires --project")?;
         let tls = options.tls_dir.as_deref();
         let name = options.server_name.as_deref();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -132,7 +178,14 @@ fn main() -> Result<(), String> {
             println!(
                 "{}",
                 runtime
-                    .block_on(studio::check_play(root, addr, tls, name, count))
+                    .block_on(studio::check_play_recording(
+                        root,
+                        addr,
+                        tls,
+                        name,
+                        count,
+                        options.record_replay.as_deref()
+                    ))
                     .map_err(|e| e.to_string())?
             );
             return Ok(());
@@ -156,7 +209,7 @@ fn main() -> Result<(), String> {
             .or(options.join)
             .is_none()
     {
-        return Err("--tls-dir 需要配合 --serve-map、--serve-project 或 --join 使用".into());
+        return Err("--tls-dir Requires --serve-map, --serve-project or --join Use".into());
     }
     if let Some(addr) = options.serve_map.or(options.serve_project).or(options.join) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -169,8 +222,11 @@ fn main() -> Result<(), String> {
                 let mut server = if let Some(dir) = options.project {
                     studio::Authority::project(addr, &dir).await
                 } else {
-                    studio::Authority::open(addr, &options.map.ok_or("请用 --map 指定现有地图")?)
-                        .await
+                    studio::Authority::open(
+                        addr,
+                        &options.map.ok_or("Use --map Specify an existing map")?,
+                    )
+                    .await
                 }
                 .map_err(|e| e.to_string())?;
                 if let Some(dir) = options.tls_dir.as_deref() {
@@ -199,11 +255,11 @@ fn main() -> Result<(), String> {
                 .fetch_asset
                 .as_deref()
                 .or(options.push_asset.as_deref())
-                .ok_or("--asset-file 需要配合 --fetch-asset 或 --push-asset")?;
+                .ok_or("--asset-file Requires --fetch-asset or --push-asset")?;
             let result = runtime
                 .block_on(studio::transfer_asset(
                     addr,
-                    options.tls_dir.as_deref().ok_or("需要 --tls-dir")?,
+                    options.tls_dir.as_deref().ok_or("Requires --tls-dir")?,
                     options.server_name.as_deref(),
                     name,
                     file,
@@ -236,10 +292,10 @@ fn main() -> Result<(), String> {
     }
     if let Some(other) = &options.merge {
         return studio::merge(
-            options.ancestor.as_deref().ok_or("需要共同基线")?,
-            options.map.as_deref().ok_or("需要本地地图")?,
+            options.ancestor.as_deref().ok_or("Common base required")?,
+            options.map.as_deref().ok_or("Local map required")?,
             other,
-            options.export.as_deref().ok_or("需要输出路径")?,
+            options.export.as_deref().ok_or("Output path required")?,
         )
         .map_err(|e| e.to_string());
     }
@@ -255,7 +311,7 @@ fn main() -> Result<(), String> {
         options.project
     };
     if let Some(out) = options.cook {
-        let dir = project.ok_or("请用 --project 指定项目")?;
+        let dir = project.ok_or("Use --project Specify project")?;
         let n = studio::cook(
             &dir,
             options.profile.as_deref().unwrap_or("portable-1"),
@@ -267,14 +323,14 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
     if let Some(input) = options.install {
-        let out = options.export.ok_or("请用 --export 指定新目录")?;
+        let out = options.export.ok_or("Use --export Specify a new folder")?;
         let n =
             studio::install(&input, options.base.as_deref(), &out).map_err(|e| e.to_string())?;
         println!("installed {n} files");
         return Ok(());
     }
     if let Some(ticks) = options.check {
-        let root = project.ok_or("请用 --project 指定项目")?;
+        let root = project.ok_or("Use --project Specify project")?;
         let completed = studio::check_project(&root, ticks).map_err(|e| e.to_string())?;
         println!("simulated {completed} ticks");
         return Ok(());
@@ -295,7 +351,7 @@ fn main() -> Result<(), String> {
         && let Some(path) = &options.map
         && !path.is_file()
     {
-        return Err("找不到需要导出的地图".into());
+        return Err("Map to export not found".into());
     }
     let default_start = options.map.is_none() && options.assets.is_empty();
     let path = options.map.unwrap_or_else(|| {

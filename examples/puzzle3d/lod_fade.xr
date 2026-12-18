@@ -11,7 +11,7 @@ struct FadeActor {
 }
 
 export component LodFadeDemo inherits Window {
-    title <- "XRack · LOD 平滑过渡";
+    title <- "XRack · LOD Smooth transition";
     width <- 320px; height <- 304px; background <- #182535;
     in-out property <float> span: 2.4;
     in-out property <bool> fade: true;
@@ -61,7 +61,7 @@ export component LodFadeDemo inherits Window {
     }
     fade-toggle := CheckBox {
         x <- 10px; y <- 274px; width <- 140px; height <- 24px;
-        text <- "平滑切换"; checked <-> root.fade;
+        text <- "Smooth switch"; checked <-> root.fade;
     }
     samples-toggle := CheckBox {
         x <- 160px; y <- 274px; width <- 140px; height <- 24px;
@@ -72,7 +72,7 @@ export component LodFadeDemo inherits Window {
 struct DistanceCapture { name: string, camera: string, background: color }
 
 export component DistanceLodDemo inherits Window {
-    title: "XRack · 距离 LOD";
+    title: "XRack · Distance LOD";
     width: 320px; height: 307px; background: #182535;
     in-out property <float> distance: 5;
     in-out property <float> span: 2.4;
@@ -134,10 +134,10 @@ export component DistanceLodDemo inherits Window {
     }
     fade-toggle := CheckBox {
         x: 12px; y: 275px; width: 140px; height: 24px;
-        text: "距离淡变"; checked <-> root.fade;
+        text: "Distance fade"; checked <-> root.fade;
     }
     capture-toggle := CheckBox {
         x: 160px; y: 275px; width: 144px; height: 24px;
-        text: "具名捕获"; checked <-> root.capture;
+        text: "Named capture"; checked <-> root.capture;
     }
 }

@@ -6,7 +6,7 @@ struct FillLight {
 }
 
 export component LightAmbientDemo inherits Window {
-    title: "XRack · 逐灯环境补光";
+    title: "XRack · Per-light ambient";
     width: 476px; height: 256px; resizable: false;
     background: #172234;
     in-out property <bool> blue-fill: true;
@@ -62,8 +62,8 @@ export component LightAmbientDemo inherits Window {
         }
     }
 
-    CheckBox { x: 12px; y: 218px; width: 104px; height: 29px; text: "蓝色补光"; checked <-> root.blue-fill; }
-    CheckBox { x: 120px; y: 218px; width: 104px; height: 29px; text: "红灯图层"; checked <-> root.red-layer; }
-    CheckBox { x: 232px; y: 218px; width: 110px; height: 29px; text: "红灯照左"; checked <-> root.swap-scope; }
-    CheckBox { x: 344px; y: 218px; width: 120px; height: 29px; text: "全场补光"; checked <-> root.whole-scene; }
+    CheckBox { x: 12px; y: 218px; width: 104px; height: 29px; text: "Blue fill"; checked <-> root.blue-fill; }
+    CheckBox { x: 120px; y: 218px; width: 104px; height: 29px; text: "Red light layer"; checked <-> root.red-layer; }
+    CheckBox { x: 232px; y: 218px; width: 110px; height: 29px; text: "Light left"; checked <-> root.swap-scope; }
+    CheckBox { x: 344px; y: 218px; width: 120px; height: 29px; text: "Fill light"; checked <-> root.whole-scene; }
 }

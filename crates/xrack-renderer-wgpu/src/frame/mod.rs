@@ -1,9 +1,12 @@
 pub(crate) mod display_list;
+pub(crate) mod encoding;
 pub(crate) mod layer_compositor;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod offscreen;
 pub(crate) mod retained_geometry;
 pub(crate) mod retained_layers;
+#[cfg(xrg_experiment)]
+pub(crate) mod submission;
 pub(crate) mod transform;
 pub(crate) mod transient_textures;
 pub(crate) mod viewport_commands;

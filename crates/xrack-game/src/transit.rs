@@ -16,10 +16,10 @@ pub enum Mode {
 }
 #[derive(Clone, Reflect, Debug)]
 pub struct Lane {
-    #[inspect(label = "至路口")]
+    #[inspect(label = "To junction")]
     pub to: EntityRef,
     pub mode: Mode,
-    #[inspect(label = "限速 m/s", min = 1, max = 100)]
+    #[inspect(label = "Speed limit m/s", min = 1, max = 100)]
     pub speed: u32,
     pub closed: bool,
     /// Nonzero conflict groups admit a single traversal at a time.
@@ -43,9 +43,9 @@ impl Default for Lane {
 }
 #[derive(Clone, Component, Default, Reflect)]
 pub struct Junction {
-    #[inspect(label = "车道和步道")]
+    #[inspect(label = "Lanes and paths")]
     pub lanes: Vec<Lane>,
-    #[inspect(label = "停车位")]
+    #[inspect(label = "Parking spot")]
     pub spaces: u32,
 }
 #[derive(Clone, Default, Reflect)]
@@ -55,9 +55,9 @@ pub struct Visit {
 }
 #[derive(Component, Clone, Reflect)]
 pub struct Traveler {
-    #[inspect(label = "起点")]
+    #[inspect(label = "Start")]
     pub from: EntityRef,
-    #[inspect(label = "目的地")]
+    #[inspect(label = "Destination")]
     pub goal: EntityRef,
     pub mode: Mode,
     pub schedule: Vec<Visit>,

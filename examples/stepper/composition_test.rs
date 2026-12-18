@@ -18,15 +18,15 @@ impl TextMeasurer for Measure {
 #[test]
 fn exported_property_alias_writes_to_leaf_control_storage() {
     let mut ui = AliasDefaultsDemo::new();
-    assert_eq!(ui.get_document(), "编辑器默认值");
+    assert_eq!(ui.get_document(), "Editor defaults");
     ui.set_document("外部设置".into());
     let scene = ui.render();
     let path = [0, 1];
     assert_eq!(scene.at_path(&path).unwrap().text("text"), Some("外部设置"));
     assert!(ui.edit_at(&scene, &path, "控件写入".into()));
     assert_eq!(ui.get_document(), "控件写入");
-    ui.set_document("编辑器默认值".into());
-    assert_eq!(ui.get_document(), "编辑器默认值");
+    ui.set_document("Editor defaults".into());
+    assert_eq!(ui.get_document(), "Editor defaults");
     let scene = ui.render();
     assert!(ui.dispatch_at(&scene, &path, "accepted"));
     ui.invoke_confirmed();
@@ -46,7 +46,10 @@ fn component_links_forward_reads_and_writes_through_wrappers_and_siblings() {
     let second = [0, 2, 0, 1];
     let scene = ui.render();
     for path in [&first[..], &second[..]] {
-        assert_eq!(scene.at_path(path).unwrap().text("text"), Some("共享草稿"));
+        assert_eq!(
+            scene.at_path(path).unwrap().text("text"),
+            Some("Shared draft")
+        );
     }
     ui.set_shared("Rust 写入".into());
     let scene = ui.render();
@@ -66,12 +69,12 @@ fn component_links_forward_reads_and_writes_through_wrappers_and_siblings() {
     assert!(ui.dispatch_at(&scene, &first, "accepted"));
     assert_eq!(ui.get_last_submitted(), "编辑嵌套控件");
     ui.invoke_reset_through_second();
-    assert_eq!(ui.get_shared(), "由兄弟组件写回");
+    assert_eq!(ui.get_shared(), "Updated by sibling");
     assert_eq!(
         ui.render().at_path(&first).unwrap().text("text"),
-        Some("由兄弟组件写回")
+        Some("Updated by sibling")
     );
-    assert_eq!(LinkedControlsDemo::new().get_shared(), "共享草稿");
+    assert_eq!(LinkedControlsDemo::new().get_shared(), "Shared draft");
 }
 
 #[test]
@@ -183,7 +186,7 @@ fn clicking_identically_named_buttons_updates_only_the_target_instance() {
     let scene = ui.render();
     assert_eq!(
         scene.find("summary").unwrap().text("text"),
-        Some("父组件读数：左 4，右 2")
+        Some("Parent value: Left 4, Right 2")
     );
     assert_eq!(
         scene
@@ -192,7 +195,7 @@ fn clicking_identically_named_buttons_updates_only_the_target_instance() {
             .find("add")
             .unwrap()
             .text("text"),
-        Some("加 3（点击 2 次）")
+        Some("Add 3 (Click 2 times)")
     );
     assert_eq!(
         scene
@@ -201,7 +204,7 @@ fn clicking_identically_named_buttons_updates_only_the_target_instance() {
             .find("add")
             .unwrap()
             .text("text"),
-        Some("加 2（点击 1 次）")
+        Some("Add 2 (Click 1 times)")
     );
     assert!(ui.dispatch("reset-left", "clicked"));
     assert_eq!((ui.get_left_count(), ui.get_right_count()), (0, 2));

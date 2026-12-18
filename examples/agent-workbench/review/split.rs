@@ -109,7 +109,7 @@ mod tests {
     use super::super::{numbered_lines, set_patch};
     use super::*;
 
-    const PATCH: &str = "未暂存\n@@ -5,3 +8,2 @@\n-old first\n-old second\n+new first\n shared\n@@ -20 +30 @@\n-old third\n+new third\n";
+    const PATCH: &str = "Unstaged\n@@ -5,3 +8,2 @@\n-old first\n-old second\n+new first\n shared\n@@ -20 +30 @@\n-old third\n+new third\n";
 
     #[test]
     fn aligns_changed_runs_and_preserves_unified_hunk_indices() {
@@ -120,7 +120,7 @@ mod tests {
             [0, 1, 2, 3, 5, 6, 7]
         );
         assert!(rows[1].full && rows[5].full);
-        assert_eq!(rows[1].left.section, "未暂存");
+        assert_eq!(rows[1].left.section, "Unstaged");
         assert_eq!(
             (&*rows[2].left.content, rows[2].left.old_line),
             ("old first", 5)

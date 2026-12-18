@@ -7,13 +7,13 @@ component DetailSplit inherits SplitView {
         background <- #26374e;
         min-height <- 70px;
         preferred-height <- 145px;
-        Text { x <- 12px; y <- 12px; text <- "编辑器"; }
+        Text { x <- 12px; y <- 12px; text <- "Editor"; }
     }
     Rectangle {
         background <- #293f58;
         min-height <- 56px;
         preferred-height <- 100px;
-        Text { x <- 12px; y <- 12px; text <- "输出"; }
+        Text { x <- 12px; y <- 12px; text <- "Output"; }
     }
 }
 
@@ -21,7 +21,7 @@ export component SplitDemo inherits Window {
     in-out property <bool> rtl: false;
     layout-direction <- root.rtl ? LayoutDirection.right-to-left : LayoutDirection.left-to-right;
 
-    title <- "XRack · 分栏工作区";
+    title <- "XRack · Split workspace";
     width <- 760px;
     height <- 420px;
     background <- #182331;
@@ -35,19 +35,19 @@ export component SplitDemo inherits Window {
     VerticalLayout {
         padding <- 14px;
         spacing <- 8px;
-        Text { text <- "分栏工作区 · 拖动分隔线或用方向键调整"; font-size <- 20px; }
+        Text { text <- "Split workspace · Drag divider or use arrows"; font-size <- 20px; }
         HorizontalLayout {
             spacing <- 8px;
             preview-toggle := Button {
-                text <- root.show-preview ? "隐藏预览" : "显示预览";
+                text <- root.show-preview ? "Hide preview" : "Show preview";
                 clicked() => { root.show-preview = !root.show-preview; }
             }
             save-layout := Button {
-                text <- "保存布局";
+                text <- "Save layout";
                 clicked => { root.saved-layout = work.save-state(); }
             }
             restore-layout := Button {
-                text <- "恢复布局";
+                text <- "Restore layout";
                 enabled <- root.saved-layout != "";
                 clicked => { work.restore-state(root.saved-layout); }
             }
@@ -61,13 +61,13 @@ export component SplitDemo inherits Window {
                 min-width <- 120px;
                 preferred-width <- 170px;
                 max-width <- 320px;
-                Text { x <- 12px; y <- 12px; text <- "导航"; }
+                Text { x <- 12px; y <- 12px; text <- "Navigation"; }
             }
             if root.show-preview : preview-pane := Rectangle {
                 background <- #304663;
                 min-width <- 140px;
                 preferred-width <- 240px;
-                Text { x <- 12px; y <- 12px; text <- "预览"; }
+                Text { x <- 12px; y <- 12px; text <- "Preview"; }
             }
             detail := DetailSplit {
                 min-width <- 150px;
@@ -81,7 +81,7 @@ export component CustomSplitDemo inherits Window {
     in-out property <bool> rtl: false;
     layout-direction <- root.rtl ? LayoutDirection.right-to-left : LayoutDirection.left-to-right;
 
-    title <- "XRack · 自定义分隔条";
+    title <- "XRack · Custom divider";
     width <- 640px; height <- 240px;
     in property <bool> show-center: true;
     in property <color> grip-color: #ffffff;
@@ -103,18 +103,18 @@ export component CustomSplitDemo inherits Window {
         left := Rectangle {
             min-width <- 80px; preferred-width <- 150px;
             background <- #26374e;
-            Text { x <- 12px; y <- 10px; text <- "导航"; }
+            Text { x <- 12px; y <- 10px; text <- "Navigation"; }
         }
         center := Rectangle {
             visible <- root.show-center;
             min-width <- 80px; preferred-width <- 220px;
             background <- #304663;
-            Text { x <- 12px; y <- 10px; text <- "编辑区"; }
+            Text { x <- 12px; y <- 10px; text <- "Editor area"; }
         }
         right := Rectangle {
             min-width <- 80px; preferred-width <- 150px;
             background <- #24324a;
-            Text { x <- 12px; y <- 10px; text <- "检查器"; }
+            Text { x <- 12px; y <- 10px; text <- "Inspector"; }
         }
     }
 }
@@ -123,7 +123,7 @@ export component FillSplitDemo inherits Window {
     in-out property <bool> rtl: false;
     layout-direction <- root.rtl ? LayoutDirection.right-to-left : LayoutDirection.left-to-right;
 
-    title <- "XRack · 固定侧栏";
+    title <- "XRack · Pin sidebar";
     width <- 680px; height <- 320px;
     background <- #182331;
     in-out property <bool> show-editor: true;
@@ -135,18 +135,18 @@ export component FillSplitDemo inherits Window {
     VerticalLayout {
         padding <- 14px;
         spacing <- 8px;
-        Text { text <- "缩放窗口时由编辑区填充剩余空间"; font-size <- 18px; }
+        Text { text <- "Flexible editor"; font-size <- 18px; }
         HorizontalLayout {
             spacing <- 8px;
-            save := Button { text <- "保存布局"; clicked() => { root.saved-layout = work.save-state(); } }
+            save := Button { text <- "Save layout"; clicked() => { root.saved-layout = work.save-state(); } }
             restore := Button {
-                text <- "恢复布局";
+                text <- "Restore layout";
                 enabled <- root.saved-layout != "";
                 clicked() => { work.restore-state(root.saved-layout); }
             }
-            toggle := CheckBox { text <- "显示编辑区"; checked <-> root.show-editor; }
+            toggle := CheckBox { text <- "Editor"; checked <-> root.show-editor; }
             direction := Button {
-                text <- root.rtl ? "RTL · 切换方向" : "LTR · 切换方向";
+                text <- root.rtl ? "RTL" : "LTR";
                 clicked => { root.rtl = !root.rtl; }
             }
         }
@@ -159,20 +159,20 @@ export component FillSplitDemo inherits Window {
             sidebar := Rectangle {
                 min-width <- 80px; preferred-width <- 120px; max-width <- 240px;
                 background <- #26374e;
-                accessible-name <- "导航";
-                Text { x <- 12px; y <- 12px; text <- "导航"; }
+                accessible-name <- "Navigation";
+                Text { x <- 12px; y <- 12px; text <- "Navigation"; }
             }
             editor := Rectangle {
                 visible <- root.show-editor;
                 min-width <- 130px; preferred-width <- 260px;
                 background <- #304663;
-                accessible-name <- "编辑区";
-                Text { x <- 12px; y <- 12px; text <- "编辑区"; }
+                accessible-name <- "Editor area";
+                Text { x <- 12px; y <- 12px; text <- "Editor area"; }
             }
             inspector := Rectangle {
                 min-width <- 100px; preferred-width <- 160px;
                 background <- #24324a;
-                Text { x <- 12px; y <- 12px; text <- "检查器"; }
+                Text { x <- 12px; y <- 12px; text <- "Inspector"; }
             }
         }
     }

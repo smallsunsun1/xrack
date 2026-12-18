@@ -3,8 +3,12 @@
 pub mod compilation;
 mod frame;
 mod quality;
+use frame::encoding;
+#[doc(hidden)]
+pub use frame::encoding::{EncodingSample, measure_encoding};
 pub use frame::viewport_gpu_timing::GpuPassCapture;
 pub use quality::RenderQuality;
+pub use xrack_painter::renderer::programs::PipelineActivity;
 mod image;
 mod items;
 mod text;
@@ -428,6 +432,8 @@ pub struct Renderer {
     inspect_scene: bool,
     scene_changes: xrack_runtime::SceneChanges,
     scene3d: Box<scene3d::SceneRenderer>,
+    #[cfg(xrg_experiment)]
+    submission_planner: frame::submission::Planner,
     scene_extensions: scene3d::extensions::RegistrySnapshot,
     native_texture_revision: u64,
     viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer,
@@ -440,6 +446,7 @@ pub struct Renderer {
     viewport_blit: window_damage::ViewportBlit,
     allow_offscreen_alias: bool,
     offscreen_alias: Option<OffscreenFrame>,
+    queue_underlay: Option<wgpu::Texture>,
     offscreen_submission: Option<wgpu::SubmissionIndex>,
     geometry_row: Option<xrack_runtime::RowKey>,
     effect_mount: Option<xrack_runtime::RowKey>,
@@ -838,6 +845,8 @@ impl Renderer {
                 std::env::var_os("XRACK_RETAINED_GEOMETRY").is_some_and(|value| value == "1"),
             ),
             scene3d,
+            #[cfg(xrg_experiment)]
+            submission_planner: frame::submission::Planner::configured(),
             scene_extensions: scene3d::extensions::RegistrySnapshot::current(),
             native_texture_revision: scene3d::item_textures::native_texture_revision(),
             viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer::default(),
@@ -854,6 +863,7 @@ impl Renderer {
             viewport_blit: Default::default(),
             allow_offscreen_alias: false,
             offscreen_alias: None,
+            queue_underlay: None,
             offscreen_submission: None,
             geometry_row: None,
             effect_mount: None,
@@ -1708,7 +1718,10 @@ impl Renderer {
         self.scene3d
             .begin_frame(scene, gpu_supported, self.clock.elapsed());
         self.needs_redraw = false;
-        self.poll_viewport_gpu_timing();
+        {
+            let _poll = encoding::span(encoding::Phase::Poll);
+            self.poll_viewport_gpu_timing();
+        }
         self.viewport_gpu_timing
             .start_render(self.scene3d.viewport_collector.gpu_frame());
         if let Some(t) = &mut self.scene3d.triangle_calibration
@@ -1791,6 +1804,7 @@ impl Renderer {
             },
             ..frame
         };
+        let _ui = encoding::span(encoding::Phase::Ui);
         let mut live_paints = Vec::new();
         let fullscreen_viewport = self.cached_layer_compositing
             && self.display_batching
@@ -2090,6 +2104,7 @@ impl Renderer {
         target: impl Into<xrack_painter::renderer::WGPURenderOutput>,
         transfer: Option<wgpu::CommandBuffer>,
     ) {
+        let _timing = encoding::span(encoding::Phase::Encode);
         let encoding = embedded_profile::span(embedded_profile::Phase::Encode);
         if self.rectangle_batches.eager_atlas_submission {
             self.submit_opacity_atlas();
@@ -2107,10 +2122,12 @@ impl Renderer {
         let canvas = self.canvas.flush_to_output(target);
         let timings = self.viewport_gpu_timing.finish_ui(&self.device);
         drop(encoding);
+        drop(_timing);
+        let _queue = encoding::span(encoding::Phase::Submit);
         let _submit = embedded_profile::span(embedded_profile::Phase::Submit);
         use render_graph::{Stage, Submission};
         let [source, mask] = opacity;
-        let submitted = Submission::default()
+        let batch = Submission::default()
             .set(Stage::Rounded, rounded)
             .set(Stage::OpacitySource, source)
             .set(Stage::Opacity, mask)
@@ -2118,8 +2135,26 @@ impl Renderer {
             .set(Stage::Coverage, image_coverage)
             .set(Stage::Canvas, canvas)
             .set(Stage::Transfer, transfer)
-            .set(Stage::Readback, timings)
-            .submit_indexed(&self.queue);
+            .set(Stage::Readback, timings);
+        #[cfg(not(xrg_experiment))]
+        let submitted = batch.submit_indexed(&self.queue);
+        #[cfg(xrg_experiment)]
+        let submitted = {
+            let mask = batch.mask();
+            let joint = self.submission_planner.active();
+            #[cfg(xrg_live)]
+            let joint = self
+                .scene3d
+                .frame_controller
+                .as_mut()
+                .map_or(joint, |c| c.submission(mask, joint));
+            let plan = if joint {
+                self.submission_planner.plan(mask)
+            } else {
+                None
+            };
+            batch.submit_planned(&self.queue, plan)
+        };
         if self.allow_offscreen_alias {
             self.offscreen_submission = Some(submitted);
         }

@@ -10,7 +10,7 @@ struct SpriteEmitter {
 }
 
 export component SpriteParticlesDemo inherits Window {
-    title <- "XRack · 粒子序列帧";
+    title <- "XRack · Particle flipbook";
     width <- 620px;
     height <- 416px;
     background <- #182333;
@@ -63,23 +63,23 @@ export component SpriteParticlesDemo inherits Window {
         cache-rendering <- true;
         order-independent-transparency <- root.weighted;
     }
-    Label { x <- 18px; y <- 327px; width <- 60px; height <- 34px; text <- "时间"; }
+    Label { x <- 18px; y <- 327px; width <- 60px; height <- 34px; text <- "Time"; }
     timeline := Slider { x <- 72px; y <- 328px; width <- 531px; height <- 34px; minimum <- 0; maximum <- 3.6; value <-> root.time; }
-    play := CheckBox { x <- 18px; y <- 369px; width <- 79px; height <- 35px; text <- "播放"; checked <-> root.animating; }
+    play := CheckBox { x <- 18px; y <- 369px; width <- 79px; height <- 35px; text <- "Play"; checked <-> root.animating; }
     restart := Button {
-        x <- 105px; y <- 369px; width <- 75px; height <- 35px; text <- "爆发";
+        x <- 105px; y <- 369px; width <- 75px; height <- 35px; text <- "Burst";
         clicked => { root.epoch = root.time - 0.35; }
     }
     playback-mode := Button {
         x <- 189px; y <- 369px; width <- 98px; height <- 35px;
-        text <- root.playback == "loop" ? "循环" : root.playback == "reverse" ? "倒放" : "往返";
+        text <- root.playback == "loop" ? "Loop" : root.playback == "reverse" ? "Reverse" : "Round trip";
         clicked => {
             root.playback = root.playback == "loop" ? "reverse" : root.playback == "reverse" ? "ping-pong" : "loop";
         }
     }
-    interpolation := CheckBox { x <- 306px; y <- 369px; width <- 86px; height <- 35px; text <- "插值"; checked <-> root.interpolate-frames; }
-    randomness := CheckBox { x <- 410px; y <- 369px; width <- 105px; height <- 35px; text <- "随机起帧"; checked <-> root.random-start; }
-    transparency := CheckBox { x <- 529px; y <- 369px; width <- 82px; height <- 35px; text <- "加权"; checked <-> root.weighted; }
+    interpolation := CheckBox { x <- 306px; y <- 369px; width <- 86px; height <- 35px; text <- "Interpolation"; checked <-> root.interpolate-frames; }
+    randomness := CheckBox { x <- 410px; y <- 369px; width <- 105px; height <- 35px; text <- "Random start"; checked <-> root.random-start; }
+    transparency := CheckBox { x <- 529px; y <- 369px; width <- 82px; height <- 35px; text <- "Weighted"; checked <-> root.weighted; }
 }
 
 struct BirthEmitter {
@@ -101,7 +101,7 @@ struct BirthCamera {
 }
 
 export component ParticleBirthVariationsDemo inherits Window {
-    title <- "XRack · 粒子出生变体";
+    title <- "XRack · Spawn variants";
     width <- 624px; height <- 414px; background <- #182333;
 
     in-out property <float> time: 0.65;
@@ -159,19 +159,19 @@ export component ParticleBirthVariationsDemo inherits Window {
             },
         ];
     }
-    Label { x <- 18px; y <- 18px; width <- 176px; height <- 28px; text <- "固定参数"; color <- #cce2f2; }
-    Label { x <- 329px; y <- 18px; width <- 176px; height <- 28px; text <- "每颗粒子的出生变体"; color <- #cce2f2; }
-    Label { x <- 18px; y <- 310px; width <- 58px; height <- 32px; text <- "时间"; }
+    Label { x <- 18px; y <- 18px; width <- 176px; height <- 28px; text <- "Fixed settings"; color <- #cce2f2; }
+    Label { x <- 329px; y <- 18px; width <- 176px; height <- 28px; text <- "Per-particle variants"; color <- #cce2f2; }
+    Label { x <- 18px; y <- 310px; width <- 58px; height <- 32px; text <- "Time"; }
     timeline := Slider {
         x <- 78px; y <- 310px; width <- 528px; height <- 32px;
         minimum <- 0; maximum <- 2.1; value <-> root.time;
     }
-    variations := CheckBox { x <- 18px; y <- 363px; width <- 103px; text <- "变体"; checked <-> root.variant; }
-    trails := CheckBox { x <- 132px; y <- 363px; width <- 103px; text <- "拖尾"; checked <-> root.trail; }
-    texture := CheckBox { x <- 246px; y <- 363px; width <- 105px; text <- "序列帧"; checked <-> root.textured; }
-    meshes := CheckBox { x <- 362px; y <- 363px; width <- 105px; text <- "模型"; checked <-> root.model-particles; }
+    variations := CheckBox { x <- 18px; y <- 363px; width <- 103px; text <- "Variant"; checked <-> root.variant; }
+    trails := CheckBox { x <- 132px; y <- 363px; width <- 103px; text <- "Trail"; checked <-> root.trail; }
+    texture := CheckBox { x <- 246px; y <- 363px; width <- 105px; text <- "Flipbook"; checked <-> root.textured; }
+    meshes := CheckBox { x <- 362px; y <- 363px; width <- 105px; text <- "Model"; checked <-> root.model-particles; }
     reseed := Button {
-        x <- 476px; y <- 361px; width <- 128px; height <- 34px; text <- "更换种子";
+        x <- 476px; y <- 361px; width <- 128px; height <- 34px; text <- "Change seed";
         clicked => { root.seed += 1; }
     }
 }
@@ -187,7 +187,7 @@ struct FacingEmitter {
 struct FacingAffector { affector-kind: string, direction: vector3d, strength: float, enabled: bool }
 
 export component ParticleOrientationDemo inherits Window {
-    title <- "XRack · 粒子朝向";
+    title <- "XRack · Orientation";
     width <- 624px; height <- 411px; background <- #182333;
 
     in-out property <float> time: 0.25;
@@ -247,24 +247,24 @@ export component ParticleOrientationDemo inherits Window {
             root.emitter,
         ];
     }
-    Label { x <- 18px; y <- 307px; width <- 60px; height <- 33px; text <- "时间"; }
+    Label { x <- 18px; y <- 307px; width <- 60px; height <- 33px; text <- "Time"; }
     timeline := Slider { x <- 80px; y <- 307px; width <- 220px; height <- 33px; minimum <- 0; maximum <- 1.3; value <-> root.time; }
-    Label { x <- 319px; y <- 307px; width <- 64px; height <- 33px; text <- "镜头"; }
+    Label { x <- 319px; y <- 307px; width <- 64px; height <- 33px; text <- "Camera"; }
     orbit := Slider { x <- 384px; y <- 307px; width <- 222px; height <- 33px; minimum <- -90; maximum <- 90; value <-> root.yaw; }
     mode := Button {
         x <- 18px; y <- 359px; width <- 128px; height <- 34px;
-        text <- root.alignment == "none" ? "固定" : root.alignment == "target" ? "朝向目标" :
-            root.alignment == "start-velocity" ? "沿出生速度" : "沿当前速度";
+        text <- root.alignment == "none" ? "Pin" : root.alignment == "target" ? "Face target" :
+            root.alignment == "start-velocity" ? "Spawn velocity" : "Current velocity";
         clicked => {
             root.alignment = root.alignment == "none" ? "target" :
                 root.alignment == "target" ? "start-velocity" :
                 root.alignment == "start-velocity" ? "velocity" : "none";
         }
     }
-    billboard-choice := CheckBox { x <- 155px; y <- 359px; width <- 129px; height <- 34px; text <- "面向相机"; checked <-> root.billboard; }
-    model-choice := CheckBox { x <- 292px; y <- 359px; width <- 109px; height <- 34px; text <- "模型"; checked <-> root.models; }
-    CheckBox { x <- 411px; y <- 359px; width <- 100px; height <- 34px; text <- "目标点"; checked <-> root.show-target; }
-    CheckBox { x <- 515px; y <- 359px; width <- 92px; height <- 34px; text <- "力场"; checked <-> root.force; }
+    billboard-choice := CheckBox { x <- 155px; y <- 359px; width <- 129px; height <- 34px; text <- "Face camera"; checked <-> root.billboard; }
+    model-choice := CheckBox { x <- 292px; y <- 359px; width <- 109px; height <- 34px; text <- "Model"; checked <-> root.models; }
+    CheckBox { x <- 411px; y <- 359px; width <- 100px; height <- 34px; text <- "Target point"; checked <-> root.show-target; }
+    CheckBox { x <- 515px; y <- 359px; width <- 92px; height <- 34px; text <- "Force field"; checked <-> root.force; }
 }
 
 struct SoftEmitter {
@@ -289,7 +289,7 @@ struct SoftObject {
 }
 
 export component SoftParticlesDemo inherits Window {
-    title <- "XRack · 粒子相交淡化";
+    title <- "XRack · Soft particles";
     width <- 624px; height <- 412px; background <- #182333;
 
     in-out property <float> gap: 0.18;
@@ -342,15 +342,15 @@ export component SoftParticlesDemo inherits Window {
             position: Point3D.new(1.6, 0, root.gap), depth-fade-distance: 0, particle-blend-mode: "source-over", ..root.smoke
         }] : [root.smoke];
     }
-    Label { x <- 32px; y <- 318px; width <- 76px; height <- 31px; text <- "表面距离"; }
+    Label { x <- 32px; y <- 318px; width <- 76px; height <- 31px; text <- "Surface distance"; }
     Slider { x <- 115px; y <- 318px; width <- 210px; height <- 31px; minimum <- -0.5; maximum <- 2; value <-> root.gap; }
-    CheckBox { x <- 336px; y <- 318px; width <- 104px; height <- 31px; text <- "表面"; checked <-> root.surface; }
-    CheckBox { x <- 456px; y <- 318px; width <- 112px; height <- 31px; text <- "拖尾"; checked <-> root.ribbons; }
-    Label { x <- 32px; y <- 364px; width <- 76px; height <- 31px; text <- "淡化范围"; }
+    CheckBox { x <- 336px; y <- 318px; width <- 104px; height <- 31px; text <- "Surface"; checked <-> root.surface; }
+    CheckBox { x <- 456px; y <- 318px; width <- 112px; height <- 31px; text <- "Trail"; checked <-> root.ribbons; }
+    Label { x <- 32px; y <- 364px; width <- 76px; height <- 31px; text <- "Fade range"; }
     Slider { x <- 115px; y <- 364px; width <- 210px; height <- 31px; minimum <- 0; maximum <- 1.6; value <-> root.fade-distance; }
     transparency-choice := Button {
         x <- 336px; y <- 364px; width <- 104px; height <- 31px;
-        text <- root.transparency == "sorted" ? "排序" : root.transparency == "weighted" ? "加权" : "逐像素";
+        text <- root.transparency == "sorted" ? "Sort" : root.transparency == "weighted" ? "Weighted" : "Per pixel";
         clicked => { root.transparency = root.transparency == "sorted" ? "weighted" : root.transparency == "weighted" ? "linked-list" : "sorted"; }
     }
     CheckBox { x <- 456px; y <- 364px; width <- 112px; height <- 31px; text <- "MSAA"; checked <-> root.msaa; }
@@ -373,7 +373,7 @@ struct PivotCamera {
 }
 
 export component ParticlePivotDemo inherits Window {
-    title <- "XRack · 精灵偏移与世界拖尾";
+    title <- "XRack · Sprite offset and trails";
     width <- 624px; height <- 416px; background <- #182333;
     in-out property <float> offset-x: 0.5;
     in-out property <float> offset-y: 0;
@@ -419,14 +419,14 @@ export component ParticlePivotDemo inherits Window {
             camera-look-at-point: Point3D.new(0,0,0), camera-up: Vector3D.new(0,root.cosine,-root.sine),
         }];
     }
-    CheckBox { x <- 18px; y <- 310px; width <- 114px; height <- 34px; text <- "面向相机"; checked <-> root.billboard; }
-    CheckBox { x <- 145px; y <- 310px; width <- 86px; height <- 34px; text <- "拖尾"; checked <-> root.ribbons; }
-    CheckBox { x <- 245px; y <- 310px; width <- 114px; height <- 34px; text <- "距离取点"; checked <-> root.resample; }
-    Label { x <- 373px; y <- 310px; width <- 56px; height <- 34px; text <- "相机"; }
+    CheckBox { x <- 18px; y <- 310px; width <- 114px; height <- 34px; text <- "Face camera"; checked <-> root.billboard; }
+    CheckBox { x <- 145px; y <- 310px; width <- 86px; height <- 34px; text <- "Trail"; checked <-> root.ribbons; }
+    CheckBox { x <- 245px; y <- 310px; width <- 114px; height <- 34px; text <- "Point by distance"; checked <-> root.resample; }
+    Label { x <- 373px; y <- 310px; width <- 56px; height <- 34px; text <- "Camera"; }
     Slider { x <- 431px; y <- 310px; width <- 174px; height <- 34px; minimum <- 0; maximum <- 90; value <-> root.camera-angle; }
-    Label { x <- 18px; y <- 365px; width <- 77px; height <- 34px; text <- "横向偏移"; }
+    Label { x <- 18px; y <- 365px; width <- 77px; height <- 34px; text <- "X offset"; }
     Slider { x <- 97px; y <- 365px; width <- 195px; height <- 34px; minimum <- -1; maximum <- 1; value <-> root.offset-x; }
-    Label { x <- 309px; y <- 365px; width <- 65px; height <- 34px; text <- "绕轴旋转"; }
+    Label { x <- 309px; y <- 365px; width <- 65px; height <- 34px; text <- "Rotate axis"; }
     Slider { x <- 382px; y <- 365px; width <- 223px; height <- 34px; minimum <- 0; maximum <- 360; value <-> root.roll; }
 }
 
@@ -446,7 +446,7 @@ struct ReversedField {
 }
 
 export component ParticleReversedLifeDemo inherits Window {
-    title <- "XRack · 粒子寿命倒放";
+    title <- "XRack · Reverse lifetime";
     width <- 640px; height <- 408px; background <- #182333;
     in-out property <float> time: 0.55;
     in-out property <bool> reversed: true;
@@ -503,15 +503,15 @@ export component ParticleReversedLifeDemo inherits Window {
     }
     timeline := Slider { x <- 14px; y <- 326px; width <- 612px; height <- 32px; minimum <- 0; maximum <- 1.95; value <-> root.time; }
     playback := Button {
-        x <- 14px; y <- 364px; width <- 112px; height <- 32px; text <- root.playing ? "暂停" : "从头播放";
+        x <- 14px; y <- 364px; width <- 112px; height <- 32px; text <- root.playing ? "Pause" : "Replay";
         clicked => { if !root.playing { root.time = 0; } root.playing = !root.playing; }
     }
     mode-button := Button {
         x <- 133px; y <- 364px; width <- 126px; height <- 32px;
-        text <- root.mode == 0 ? "精灵" : root.mode == 1 ? "定时拖尾" : root.mode == 2 ? "定长拖尾" : "模型";
+        text <- root.mode == 0 ? "Sprite" : root.mode == 1 ? "Timed trail" : root.mode == 2 ? "Fixed trail" : "Model";
         clicked => { root.mode = (root.mode + 1) % 4; }
     }
-    CheckBox { x <- 271px; y <- 364px; width <- 111px; height <- 32px; text <- "倒放寿命"; checked <-> root.reversed; }
-    CheckBox { x <- 386px; y <- 364px; width <- 103px; height <- 32px; text <- "影响器"; checked <-> root.field; }
-    CheckBox { x <- 489px; y <- 364px; width <- 128px; height <- 32px; text <- "到期火花"; checked <-> root.sparks; }
+    CheckBox { x <- 271px; y <- 364px; width <- 111px; height <- 32px; text <- "Reverse life"; checked <-> root.reversed; }
+    CheckBox { x <- 386px; y <- 364px; width <- 103px; height <- 32px; text <- "Affector"; checked <-> root.field; }
+    CheckBox { x <- 489px; y <- 364px; width <- 128px; height <- 32px; text <- "Death sparks"; checked <-> root.sparks; }
 }

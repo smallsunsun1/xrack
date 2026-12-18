@@ -7,7 +7,7 @@ struct TemporalActor {
 }
 
 export component TemporalAaDemo inherits Window {
-    title <- "XRack · 运动抗锯齿";
+    title <- "XRack · Temporal AA";
     width <- 760px;
     height <- 352px;
     resizable <- false;
@@ -48,10 +48,10 @@ export component TemporalAaDemo inherits Window {
         },
     ];
 
-    Text { x <- 12px; y <- 8px; text <- "单帧"; color <- #e2eaf4; }
+    Text { x <- 12px; y <- 8px; text <- "Frame"; color <- #e2eaf4; }
     Text {
         x <- 386px; y <- 8px;
-        text <- root.motion-vectors ? "运动向量重投影" : "时域 AA";
+        text <- root.motion-vectors ? "Motion reprojection" : "Temporal AA";
         color <- #e2eaf4;
     }
 
@@ -79,13 +79,13 @@ export component TemporalAaDemo inherits Window {
         x <- 12px; y <- 296px; width <- 736px; height <- 44px; spacing <- 12px;
         run-motion := Button {
             width <- 98px;
-            text <- root.playing ? "暂停" : "播放";
+            text <- root.playing ? "Pause" : "Play";
             clicked => { root.playing = !root.playing; }
         }
-        temporal-switch := CheckBox { width <- 108px; text <- "时域 AA"; checked <-> root.temporal; }
-        motion-switch := CheckBox { width <- 122px; text <- "运动向量"; checked <-> root.motion-vectors; }
+        temporal-switch := CheckBox { width <- 108px; text <- "Temporal AA"; checked <-> root.temporal; }
+        motion-switch := CheckBox { width <- 122px; text <- "Motion vectors"; checked <-> root.motion-vectors; }
         progressive-switch := CheckBox {
-            width <- 118px; text <- "停稳累积"; checked <-> root.progressive;
+            width <- 118px; text <- "Static accumulation"; checked <-> root.progressive;
             enabled <- !root.temporal || !root.motion-vectors;
         }
         msaa-switch := CheckBox { width <- 98px; text <- "MSAA"; checked <-> root.msaa; }

@@ -19,7 +19,7 @@ struct PositionFeed { name: string, camera: string, layers: int, scale: float }
 struct PositionEffect { shader: string, buffers: [PositionInput] }
 
 export component CapturePositionsDemo inherits Window {
-    title <- "XRack · 捕获相机反投影";
+    title <- "XRack · Unproject capture";
     width <- 540px; height <- 362px; resizable <- false;
     background <- #172437;
     in-out property <float> west-shift: 0;
@@ -96,14 +96,14 @@ export component CapturePositionsDemo inherits Window {
     }
     move-camera := Button {
         x <- 17px; y <- 306px; width <- 148px; height <- 32px;
-        text <- "移动左捕获相机"; clicked => { root.west-shift = root.west-shift == 0 ? 0.6 : 0; }
+        text <- "Move left camera"; clicked => { root.west-shift = root.west-shift == 0 ? 0.6 : 0; }
     }
     move-plane := Button {
         x <- 182px; y <- 306px; width <- 139px; height <- 32px;
-        text <- "移动左被摄平面"; clicked => { root.west-z = root.west-z == 2 ? 3 : 2; }
+        text <- "Move left plane"; clicked => { root.west-z = root.west-z == 2 ? 3 : 2; }
     }
     CheckBox {
         x <- 343px; y <- 306px; width <- 175px; height <- 32px;
-        text <- "右侧偏轴透视"; checked <-> root.asymmetric;
+        text <- "Off-axis right"; checked <-> root.asymmetric;
     }
 }

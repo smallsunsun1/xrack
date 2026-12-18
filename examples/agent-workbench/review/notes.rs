@@ -43,7 +43,7 @@ pub(super) fn append<'a>(
         if !draft.is_empty() {
             draft.push_str("\n\n");
         }
-        draft.push_str(&format!("审阅批注（{reference}）\n{text}"));
+        draft.push_str(&format!("Review note ({reference})\n{text}"));
     }
     ui.set_draft(draft);
 }
@@ -189,9 +189,9 @@ mod tests {
         ui.set_review_open(true);
         ui.set_draft("先运行现有测试。".into());
         for (reference, text) in [
-            ("src/one.rs · 旧行 11 · 未暂存", "  请保留错误分支  "),
-            ("src/two.rs · 新行 23 · 未暂存", "删除这条"),
-            ("src/three.rs · 新行 42 · 已暂存", "补充边界测试"),
+            ("src/one.rs · Old line 11 · Unstaged", "  请保留错误分支  "),
+            ("src/two.rs · New line 23 · Unstaged", "删除这条"),
+            ("src/three.rs · New line 42 · Staged", "补充边界测试"),
         ] {
             ui.set_review_note_reference(reference.into());
             ui.set_review_note_text(text.into());
@@ -223,7 +223,7 @@ mod tests {
         ui.invoke_apply_staged_review_notes();
         assert_eq!(
             ui.get_draft(),
-            "先运行现有测试。\n\n审阅批注（src/one.rs · 旧行 11 · 未暂存）\n保留错误分支并加一项检查\n\n审阅批注（src/three.rs · 新行 42 · 已暂存）\n补充边界测试",
+            "先运行现有测试。\n\nReview note (src/one.rs · Old line 11 · Unstaged)\n保留错误分支并加一项检查\n\nReview note (src/three.rs · New line 42 · Staged)\n补充边界测试",
         );
         assert!(model.is_empty());
         assert!(!ui.get_review_notes_open());

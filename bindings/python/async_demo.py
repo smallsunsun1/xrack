@@ -11,7 +11,7 @@ def main(path: str, *, live: bool = False, project: str | None = None) -> None:
 
     async def search(query: str) -> tuple[str, list[str]]:
         await asyncio.sleep(0.35)  # Simulate a nonblocking network request.
-        return query, [f"{query} · 结果 {index}" for index in range(1, 13)]
+        return query, [f"{query} · Result {index}" for index in range(1, 13)]
 
     def begin_search(query: str) -> None:
         ui.set("loading", True)
@@ -26,12 +26,14 @@ def main(path: str, *, live: bool = False, project: str | None = None) -> None:
 
     def failed(error: Exception) -> None:
         ui.set("loading", False)
-        ui.set("local-status", f"搜索失败：{error}")
+        ui.set("local-status", f"Search failed: {error}")
 
     async def start_local() -> None:
-        await ui.call_on_ui(ui.set, "local-status", "Python 协程等待中，界面仍可操作")
+        await ui.call_on_ui(
+            ui.set, "local-status", "Python Waiting for coroutine, UI remains responsive"
+        )
         await asyncio.sleep(0.5)
-        await ui.call_on_ui(ui.set, "local-status", "Python 协程已完成")
+        await ui.call_on_ui(ui.set, "local-status", "Python Coroutine finished")
 
     ui.on_request("search", search, publish, on_start=begin_search, on_error=failed)
     ui.on("start-local", start_local)

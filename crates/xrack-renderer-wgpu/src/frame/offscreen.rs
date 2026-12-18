@@ -23,6 +23,7 @@ pub struct OffscreenQueue<T> {
     queue: wgpu::Queue,
     pending: VecDeque<Pending<T>>,
     next: usize,
+    srgb_view: bool,
 }
 impl<T> OffscreenQueue<T> {
     pub fn new(
@@ -34,6 +35,12 @@ impl<T> OffscreenQueue<T> {
         if !(1..=3).contains(&depth) || width == 0 || height == 0 || width > max || height > max {
             return Err("expected a valid offscreen extent and one to three frame slots".into());
         }
+        // Only our own textures are certified for a second view format.
+        // A caller-supplied texture or a surface may not have this usage.
+        static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let srgb_view = renderer.device.adapter_info().backend == wgpu::Backend::Metal
+            && *DIRECT
+                .get_or_init(|| std::env::var_os("XRACK_WINDOW_RESOLVE").is_none_or(|v| v != "0"));
         let targets = (0..depth)
             .map(|_| {
                 renderer.device.create_texture(&wgpu::TextureDescriptor {
@@ -50,7 +57,11 @@ impl<T> OffscreenQueue<T> {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::COPY_SRC
                         | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
+                    view_formats: if srgb_view {
+                        &[wgpu::TextureFormat::Rgba8UnormSrgb]
+                    } else {
+                        &[]
+                    },
                 })
             })
             .collect();
@@ -60,6 +71,7 @@ impl<T> OffscreenQueue<T> {
             queue: renderer.queue.clone(),
             pending: VecDeque::with_capacity(depth),
             next: 0,
+            srgb_view,
         })
     }
     pub fn is_full(&self) -> bool {
@@ -135,7 +147,10 @@ impl<T> OffscreenQueue<T> {
             return Err("different rendering device or queue".into());
         }
         let target = &self.targets[self.next];
-        let frame = draw(renderer, target)?;
+        renderer.queue_underlay = self.srgb_view.then(|| target.clone());
+        let frame = draw(renderer, target);
+        renderer.queue_underlay = None;
+        let frame = frame?;
         // The renderer records the last submission writing the current output.
         // For an elided frame, poll the queue conservatively on retirement.
         let fence = renderer.offscreen_submission.take();
@@ -227,4 +242,135 @@ impl OffscreenPacer {
         };
         self.delay = target.min(limit).min(Duration::from_millis(16));
     }
+}
+
+#[test]
+fn scheduled_layers_keep_screen_order_and_recycled_texture_versions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::transient_textures::create_render_texture;
+    use xrack_painter::{Color, ImageFlags, ImageInfo, Paint, Path, PixelFormat, RenderTarget};
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let texture = |n| {
+        create_render_texture(
+            &renderer.device,
+            [n, n],
+            wgpu::TextureFormat::Rgba8Unorm,
+            "ordered UI layers",
+        )
+    };
+    let output = texture(1024);
+    let source = texture(32);
+    let canvas = &mut renderer.canvas;
+    canvas.set_size(1024, 1024, 1.);
+    let info = ImageInfo::new(ImageFlags::PREMULTIPLIED, 32, 32, PixelFormat::Rgba8);
+    let a = canvas.create_image_from_native_texture(source.clone(), info)?;
+    let alias = canvas.create_image_from_native_texture(source, info)?;
+    let b = canvas.create_image_from_native_texture(texture(32), info)?;
+    let white = Color::rgb(255, 255, 255);
+    canvas.clear_rect(0, 0, 1024, 1024, white);
+    let mut draw = |target, sample, x: f32, tint| {
+        canvas.set_render_target(RenderTarget::Image(target));
+        canvas.clear_rect(0, 0, 32, 32, tint);
+        canvas.set_render_target(RenderTarget::Screen);
+        let mut path = Path::new();
+        path.rect(x, 20., 32., 32.);
+        canvas.fill_path(&path, &Paint::image(sample, x, 20., 32., 32., 0., 1.));
+    };
+    draw(a, alias, 0., Color::rgb(255, 0, 0));
+    draw(b, b, 20., Color::rgb(0, 255, 0));
+    draw(a, a, 40., Color::rgb(0, 0, 255));
+    renderer.queue.submit(canvas.flush_to_output(&output));
+    let pixels = crate::PixelReadback::begin(&renderer.device, &renderer.queue, &output)
+        .wait(&renderer.device)?;
+    for (x, color) in [
+        (12, [255, 0, 0, 255]),
+        (25, [0, 255, 0, 255]),
+        (45, [0, 0, 255, 255]),
+        (84, [255; 4]),
+    ] {
+        let at = (30 * 1024 + x) * 4;
+        assert_eq!(pixels[at..at + 4], color);
+    }
+    Ok(())
+}
+
+#[test]
+fn on_screen_clear_replacement_requires_a_plain_opaque_destination()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let c = &mut renderer.canvas;
+    c.set_size(128, 64, 1.);
+    assert!(!c.take_opaque_background([128, 64]));
+    c.clear_rect(0, 0, 128, 64, xrack_painter::Color::black());
+    c.save();
+    c.scissor(1., 0., 127., 64.);
+    assert!(!c.take_opaque_background([128, 64]));
+    c.restore();
+    c.set_global_alpha(0.9);
+    assert!(!c.take_opaque_background([128, 64]));
+    c.set_global_alpha(1.);
+    assert!(!c.take_opaque_background([120, 64]));
+    assert!(c.take_opaque_background([128, 64]));
+    assert!(!c.take_opaque_background([128, 64]));
+    Ok(())
+}
+
+#[test]
+fn ui_groups_follow_reallocation_and_uniform_buffer_growth()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::transient_textures::create_render_texture;
+    use xrack_painter::{Color, ImageFlags, Paint, Path, PixelFormat, RenderTarget};
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let output = create_render_texture(
+        &renderer.device,
+        [48, 32],
+        wgpu::TextureFormat::Rgba8Unorm,
+        "reused canvas groups",
+    );
+    let canvas = &mut renderer.canvas;
+    let flags = ImageFlags::PREMULTIPLIED;
+    let image = canvas.create_image_empty(32, 32, PixelFormat::Rgba8, flags)?;
+    for (frame, color) in [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 0, 255]]
+        .into_iter()
+        .enumerate()
+    {
+        if frame == 2 {
+            canvas.realloc_image(image, 64, 32, PixelFormat::Rgba8, flags)?;
+        }
+        let size = if frame < 2 { 32 } else { 64 };
+        let initial = crate::PipelineActivity::current();
+        canvas.set_size(48, 32, 1.);
+        canvas.set_render_target(RenderTarget::Image(image));
+        canvas.clear_rect(0, 0, size, 32, Color::rgb(color[0], color[1], color[2]));
+        canvas.set_render_target(RenderTarget::Screen);
+        canvas.clear_rect(0, 0, 48, 32, Color::black());
+        let mut path = Path::new();
+        path.rect(0., 0., 48., 32.);
+        let paint = Paint::image(image, 0., 0., 48., 32., 0., 1.);
+        for _ in 0..if frame == 3 { 1024 } else { 1 } {
+            canvas.fill_path(&path, &paint);
+        }
+        renderer.queue.submit(canvas.flush_to_output(&output));
+        let counts = crate::PipelineActivity::current().since(initial);
+        if frame == 1 && std::env::var_os("XRACK_UI_BIND_CACHE").is_none_or(|v| v != "0") {
+            assert!(counts.ui_group_hits > 0);
+        }
+        if frame == 2 {
+            assert!(counts.ui_group_builds > 0);
+        }
+        let pixels = crate::PixelReadback::begin(&renderer.device, &renderer.queue, &output)
+            .wait(&renderer.device)?;
+        let at = (13 * 48 + 10) * 4;
+        assert_eq!(pixels[at..at + 3], color);
+    }
+    Ok(())
 }

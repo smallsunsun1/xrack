@@ -35,26 +35,26 @@ export component SoundDemo inherits Window {
         padding <- 24px;
         spacing <- 12px;
         confirm := Button {
-            text <- "播放确认音";
+            text <- "Play chime";
             enabled <- root.sound-error == "";
             clicked => { confirmation.play(); }
         }
         cancel := Button {
-            text <- "停止音效（F3）";
+            text <- "Stop sound (F3)";
             clicked => { confirmation.stop(); }
         }
         repeat-choice := CheckBox {
-            text <- "循环播放";
+            text <- "Loop playback";
             checked <-> root.repeat-effect;
         }
         silence := CheckBox {
-            text <- "静音";
+            text <- "Mute";
             checked <-> root.muted;
         }
         Label {
             text <- root.sound-error != "" ? root.sound-error
-                : root.sound-playing ? "正在播放音效"
-                : root.sound-ready ? "点击按钮或按 F2" : "正在加载音效";
+                : root.sound-playing ? "Playing sound"
+                : root.sound-ready ? "Click or press F2" : "Loading sound";
         }
     }
 }

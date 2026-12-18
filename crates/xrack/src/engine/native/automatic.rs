@@ -247,6 +247,7 @@ impl GeometryMotion {
 /// Sendable result of import or pre-cooked asset loading. The renderer
 /// registration and any owner-thread resource callbacks are created later.
 pub struct PreparedMesh {
+    base_image: Option<(std::sync::Arc<[u8]>, u32)>,
     plan: GeometryPlan,
     vertices: Vec<Vertex>,
     stream: Option<GeometryStream>,
@@ -259,6 +260,7 @@ impl PreparedMesh {
     fn unpack(plan: GeometryPlan, asset: RenderAsset) -> Self {
         Self {
             plan,
+            base_image: None,
             vertices: asset.batch.vertices,
             stream: asset.stream,
             palette: asset.palette,
@@ -321,6 +323,122 @@ impl PreparedMesh {
         }
         Ok(prepared)
     }
+    /// Preserve section boundaries when streaming geometry or albedo. Every
+    /// section has its own root and tile table. Share the vertex limit across
+    /// sections, and return nothing if any one of them cannot be represented.
+    pub fn import_surfaces(
+        cache: &Cache,
+        target: &str,
+        mesh: Mesh3D,
+        policy: GeometryPolicy,
+    ) -> Result<Vec<Self>, String> {
+        use crate::game::content::PixelFormat;
+        use crate::runtime::scene3d::{MeshTexture, TextureWrap};
+        let limit = policy.limit()?;
+        let has_texture = mesh
+            .triangle_sections()
+            .any(|(_, m)| m.is_some_and(|m| m.base_texture.is_some()));
+        if !has_texture
+            && (mesh.vertices().len() <= limit || mesh.triangle_sections().take(2).count() < 2)
+        {
+            return Self::import(cache, target, mesh, policy).map(|p| vec![p]);
+        }
+        let input = RenderAsset::convert(&mesh, true)?;
+        let mut groups: Vec<(WorldMaterial, Option<&MeshTexture>, Vec<Source>)> = vec![];
+        let mut consumed = 0;
+        for (i, (range, mat)) in mesh.triangle_sections().enumerate() {
+            if range.start != consumed || range.end > mesh.vertices().len() || range.is_empty() {
+                return Err("expected a complete triangle partition".into());
+            }
+            consumed = range.end;
+            let color = *input.palette.get(i).ok_or("missing surface material")?;
+            let tex = mat.and_then(|m| m.base_texture.as_ref());
+            let group =
+                if let Some(slot) = groups.iter().position(|(c, t, _)| *c == color && *t == tex) {
+                    slot
+                } else {
+                    if groups.len() >= 32 {
+                        return Err("over 32 independent GPU surfaces".into());
+                    }
+                    groups.push((color, tex, Vec::new()));
+                    groups.len() - 1
+                };
+            let output = &mut groups[group].2;
+            for v in &mesh.vertices()[range] {
+                let mut uv = v.uv;
+                if let Some(t) = tex {
+                    uv = t.transform.map(uv);
+                    if t.uv_slot != 0
+                        || uv.iter().enumerate().any(|(axis, x)| {
+                            !x.is_finite()
+                                || (t.sampling.wrap[axis] != TextureWrap::Clamp
+                                    && !(0.0..=1.0).contains(x))
+                        })
+                    {
+                        return Err("virtual albedo needs UV0 without tiling".into());
+                    }
+                }
+                output.push(Source {
+                    position: v.position,
+                    normal: v.normal,
+                    uv,
+                });
+            }
+        }
+        if consumed != mesh.vertices().len() || groups.is_empty() {
+            return Err("incomplete GPU surface list".into());
+        }
+        let mut geometry = vec![];
+        for (_, _, vertices) in &groups {
+            geometry.push(
+                Geometry::compile_streamable(cache, target, vertices)
+                    .map_err(|e| e.to_string())?
+                    .0,
+            );
+        }
+        let shares = policy.distribute(&geometry)?;
+        let mut output = vec![];
+        let mut bytes = 0usize;
+        for ((surface, tex, _), (geo, share)) in groups.into_iter().zip(geometry.iter().zip(shares))
+        {
+            let mut part = Self::load(cache, geo, share)?;
+            part.opacity = input.opacity;
+            part.palette.push(surface);
+            if part.stream.is_none() {
+                part.spans.push(MaterialRange {
+                    mesh: 0,
+                    lod: 0,
+                    triangles: 0..(part.vertices.len() / 3) as u32,
+                    material: 0,
+                });
+            }
+            if let Some(t) = tex {
+                let [w, h] = t.image.size();
+                if w != h || !w.is_power_of_two() || w > 2048 {
+                    return Err("virtual albedo needs square power-of-two RGBA up to 2048".into());
+                }
+                let count = w as usize * h as usize * 4;
+                bytes += count;
+                if bytes > 64 << 20 {
+                    return Err("surface image budget exceeded".into());
+                }
+                let rgba = t.image.rgba().get(..count).ok_or("invalid base image")?;
+                if rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+                    return Err("transparent texels require native materials".into());
+                }
+                let cooked = cache
+                    .texture(target, PixelFormat::Rgba8, [w, h], rgba)
+                    .map_err(|e| e.to_string())?;
+                let data = cache.read(&cooked.blob).map_err(|e| e.to_string())?;
+                part.base_image = Some((data.into(), w));
+            }
+            output.push(part);
+        }
+        Ok(output)
+    }
+    pub fn has_virtual_albedo(&self) -> bool {
+        self.base_image.is_some()
+    }
     pub fn load(cache: &Cache, mesh: &Geometry, policy: GeometryPolicy) -> Result<Self, String> {
         let plan = policy.select(mesh)?;
         let budget = GeometryBudget {
@@ -367,6 +485,12 @@ impl PreparedMesh {
         asset.spans = self.spans;
         asset.opacity = self.opacity;
         asset.radius = self.radius;
+        if let Some((data, width)) = self.base_image {
+            let edge = (width / 16).clamp(1, 64);
+            let side = width / edge;
+            let slots = (side * side + 1).min(64);
+            return asset.cooked_texture(data, edge, slots, (slots - 1).min(4));
+        }
         Ok(asset)
     }
 }

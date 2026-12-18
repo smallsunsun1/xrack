@@ -133,7 +133,7 @@ fn bars_scatter_and_indexed_surface_update_in_both_backends() -> TestResult {
     aot.click("pick-surface");
     interpreter.click("pick-surface");
     let selected = aot.component().get_selection();
-    assert!(selected.starts_with("高度采样"), "{selected}");
+    assert!(selected.starts_with("Height samples"), "{selected}");
     assert_eq!(
         interpreter.component().get("selection").unwrap(),
         Value::String(selected)

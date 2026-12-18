@@ -2,7 +2,7 @@ use records_ui::{DelegateTableDemo, NestedRecordsDemo, QuantityPaste, RecordTabl
 
 fn decode_quantity(text: String) -> QuantityPaste {
     let text = text.trim();
-    let number = text.strip_suffix('件').unwrap_or(text).trim();
+    let number = text.strip_suffix(" units").unwrap_or(text).trim();
     let value = number
         .parse::<i64>()
         .ok()
@@ -19,7 +19,7 @@ fn run_delegates() -> Result<(), String> {
     ui.set_records(
         (0..2_000)
             .map(|index| StockRow {
-                name: format!("设备 {index:04}"),
+                name: format!("Device {index:04}"),
                 units: index % 100,
                 available: index % 3 != 0,
                 ..StockRow::default()

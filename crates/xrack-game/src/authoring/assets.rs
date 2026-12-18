@@ -6,13 +6,17 @@ use xrack_ecs::{ComponentData, FieldEdit, FieldKind, Registry};
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct ModelChanges {
+    pub gpu_budget: bool,
     pub objects: Vec<u32>,
     pub parts: Vec<(usize, usize)>,
     pub layers: Vec<crate::foliage::Species>,
 }
 impl ModelChanges {
     pub fn is_empty(&self) -> bool {
-        self.objects.is_empty() && self.parts.is_empty() && self.layers.is_empty()
+        !self.gpu_budget
+            && self.objects.is_empty()
+            && self.parts.is_empty()
+            && self.layers.is_empty()
     }
 }
 impl WorldMap {
@@ -108,6 +112,16 @@ impl WorldMap {
                 *asset = to.into();
                 changes.layers.push(*species);
             }
+        }
+        changes.gpu_budget = draft.scene.gpu_models.contains_key(from);
+        if let Some(budget) = draft.scene.gpu_models.remove(from)
+            && draft
+                .scene
+                .gpu_models
+                .insert(to.to_owned(), budget)
+                .is_some_and(|old| old != budget)
+        {
+            return Err(invalid("target model already has a different GPU budget"));
         }
         draft.validate()?;
         draft.validate_references(registry)?;

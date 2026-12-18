@@ -30,7 +30,7 @@ export component CanvasPlayground inherits Window {
         drawing.draw(Canvas2D.rounded-rectangle(0px, 0px, 172px, 76px, 12px,
             @linear-gradient(90deg, #f472b6 0%, #7c3aed 100%), #7c3aed, 2px));
         drawing.restore();
-        drawing.draw(Canvas2D.text(348px, 104px, "状态已恢复", #334155, 15px));
+        drawing.draw(Canvas2D.text(348px, 104px, "State restored", #334155, 15px));
     }
 
     callback request() => { drawing.request-paint(); }
@@ -56,7 +56,7 @@ export component CanvasPlayground inherits Window {
                 Canvas2D.image-region(Canvas2D.image(root.atlas, 351px, 140px, 96px, 64px), 4, 0, 4, 4),
                 pixelated), Transform2D.around(Transform2D.rotation(-10), Point2D.new(397px, 172px))),
                 346px, 132px, 105px, 76px),
-            Canvas2D.text(18px, 190px, "渐变、路径与虚线", #334155, 15px),
+            Canvas2D.text(18px, 190px, "Gradient, Paths and dashes", #334155, 15px),
         ];
         paint-region(region, elapsed, delta) => {
             root.paint-x = region.x;
@@ -68,13 +68,13 @@ export component CanvasPlayground inherits Window {
         }
     }
 
-    Text { x: 16px; y: 12px; text: "Canvas 绘图"; color: #1e293b; font-size: 22px; font-weight: 650; }
+    Text { x: 16px; y: 12px; text: "Canvas Drawing"; color: #1e293b; font-size: 22px; font-weight: 650; }
     stamp-button := Button {
-        x: 16px; y: 278px; width: 140px; height: 35px; text: "绘制并恢复状态";
+        x: 16px; y: 278px; width: 140px; height: 35px; text: "Draw and restore";
         clicked => { root.stamp(); }
     }
     paint-button := Button {
-        x: 170px; y: 278px; width: 130px; height: 35px; text: "请求绘制";
+        x: 170px; y: 278px; width: 130px; height: 35px; text: "Request paint";
         clicked => { root.request(); }
     }
 }

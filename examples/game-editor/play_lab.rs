@@ -121,10 +121,10 @@ impl Client {
     }
     fn input(&mut self, input: Input, frame: u64, net: Network) -> io::Result<()> {
         if !self.online {
-            return Err(invalid("客户端已经断开"));
+            return Err(invalid("Client disconnected"));
         }
         if self.pending.is_some() {
-            return Err(invalid("上一条指令正在等待主机确认"));
+            return Err(invalid("Previous command awaits host confirmation"));
         }
         self.serial = self.serial.wrapping_add(1);
         self.pending = Some(Transmission {
@@ -218,7 +218,9 @@ impl Client {
                     continue;
                 }
                 if f.step != self.step + 1 {
-                    return Err(invalid("客户端落后超过 64 步，请重新启动多实例试玩"));
+                    return Err(invalid(
+                        "Client lag exceeds 64 steps, Restart multiplayer preview",
+                    ));
                 }
                 if let Some(cmd) = f.action {
                     cmd.apply(&mut self.session, map)?;
@@ -228,7 +230,7 @@ impl Client {
                 self.drift = match (self.session.position(f.actor), f.pos) {
                     (Some(a), Some(b)) => (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt(),
                     (None, None) => 0.,
-                    _ => return Err(invalid("客户端缺少权威对象")),
+                    _ => return Err(invalid("Authoritative object missing on client")),
                 };
                 count += 1;
             }
@@ -271,7 +273,7 @@ impl Lab {
     fn new(map: &WorldMap, reg: &Registry, num: usize, focus: Option<u32>) -> io::Result<Self> {
         let actor = focus
             .or_else(|| map.objects.first().map(|o| o.id))
-            .ok_or_else(|| invalid("场景为空"))?;
+            .ok_or_else(|| invalid("Empty scene"))?;
         Ok(Self {
             host: Session::start(map, reg)?,
             clients: (0..num)
@@ -294,7 +296,7 @@ impl Lab {
         let c = self
             .clients
             .get_mut(index)
-            .ok_or_else(|| invalid("请选择客户端"))?;
+            .ok_or_else(|| invalid("Select a client"))?;
         let replica = self.host.fork(&self.map, reg)?;
         let mut new = Client::connected(replica, c.seed, self.frame)?;
         new.rejoins = c.rejoins + 1;
@@ -319,7 +321,7 @@ impl Lab {
             };
             if let Some(input) = action {
                 if self.controllers[i] != input.actor {
-                    return Err(invalid("指令与控制对象不匹配"));
+                    return Err(invalid("Command does not match controlled object"));
                 }
                 break;
             }
@@ -341,7 +343,7 @@ impl Lab {
         }
         let payload = serde_json::to_vec(&self.history)?;
         if payload.len() > 16384 {
-            return Err(invalid("同步记录超出 UDP 包上限"));
+            return Err(invalid("Sync record exceeds UDP Package limit"));
         }
         let mut worst = 0;
         let mut lost = false;
@@ -391,9 +393,11 @@ impl Lab {
     fn export(&self, source: &std::path::Path) -> io::Result<String> {
         use std::io::Write;
         if self.samples.is_empty() {
-            return Err(invalid("请先推进模拟步"));
+            return Err(invalid("Advance simulation first"));
         }
-        let parent = source.parent().ok_or_else(|| invalid("无法定位场景目录"))?;
+        let parent = source
+            .parent()
+            .ok_or_else(|| invalid("Cannot find scene folder"))?;
         let mut file = tempfile::Builder::new()
             .prefix("xrack-network-")
             .suffix(".csv")
@@ -438,7 +442,7 @@ impl Lab {
         let mut endpoints = vec![studio_ui::Entry {
             slot: 0,
             key: 0,
-            label: format!("主机    ·    F{}", self.frame),
+            label: format!("Host    ·    F{}", self.frame),
             chosen: self.selected == 0,
         }];
         for (i, c) in self.clients.iter().enumerate() {
@@ -446,10 +450,10 @@ impl Lab {
                 slot: (i + 1) as i64,
                 key: (i + 1) as i64,
                 label: if !c.online {
-                    format!("客户端 {}   ·   已断开", i + 1)
+                    format!("Client {}   ·   Disconnected", i + 1)
                 } else {
                     format!(
-                        "客户端 {}   ·   F{}   −{}",
+                        "Client {}   ·   F{}   −{}",
                         i + 1,
                         c.step,
                         self.frame - c.step
@@ -548,7 +552,7 @@ impl Lab {
         ui.set_lab_up_dropped(sum(|c| c.uplink_lost) as i64);
         ui.set_lab_bytes(sum(|c| c.bytes) as i64);
         ui.set_lab_dropped(sum(|c| c.dropped) as i64);
-        ui.set_lab_network(format!("UDP  127.0.0.1    ·    收包 {}    丢包 {}    补步 {}    流量 {} B    同步位置误差 {:.4}",sum(|c|c.delivered),sum(|c|c.dropped),sum(|c|c.recovered),sum(|c|c.bytes),drift));
+        ui.set_lab_network(format!("UDP  127.0.0.1    ·    Packets in {}    Loss {}    Catch-up {}    Traffic {} B    Position error {:.4}",sum(|c|c.delivered),sum(|c|c.dropped),sum(|c|c.recovered),sum(|c|c.bytes),drift));
     }
 }
 impl Editor {
@@ -569,17 +573,17 @@ impl Editor {
             if verb == "lab-close" {
                 ui.set_lab_open(false);
             }
-            return Ok("测试实例已关闭，未写入关卡");
+            return Ok("Test instance closed, Level not written");
         }
         if self.peer.is_some() || ui.get_player() || self.session.is_some() {
-            return Err(invalid("请停止普通试玩后启动本地实例"));
+            return Err(invalid("Stop play before starting local instances"));
         }
         if verb == "lab-open" {
             ui.set_lab_open(true);
-            return Ok("选择客户端数量并启动多实例试玩");
+            return Ok("Choose the client count and start multiplayer preview");
         }
         if !ui.get_lab_open() {
-            return Err(invalid("多实例窗口已关闭"));
+            return Err(invalid("Multiplayer window closed"));
         }
         let reg = self.inspector.registry();
         let status = match verb {
@@ -597,10 +601,13 @@ impl Editor {
                 ui.set_lab_capture(String::new());
                 ui.set_lab_active(true);
                 ui.set_lab_running(false);
-                "已创建独立世界，按单步或运行"
+                "Independent world created. Press Step or Run"
             }
             _ => {
-                let lab = self.lab.as_mut().ok_or_else(|| invalid("请先启动实例"))?;
+                let lab = self
+                    .lab
+                    .as_mut()
+                    .ok_or_else(|| invalid("Start instances first"))?;
                 match verb {
                     "lab-poll" => {
                         lab.polls = lab.polls.saturating_add(1);
@@ -615,25 +622,25 @@ impl Editor {
                         if let Some(bar) = lab.series.back_mut() {
                             bar.age = worst as i64;
                         }
-                        "已接收网络数据"
+                        "Network data received"
                     }
                     "lab-step" | "lab-clock" => {
                         if verb == "lab-clock" && !ui.get_lab_running() {
-                            return Ok("暂停中");
+                            return Ok("Paused");
                         }
                         if let Err(error) = lab.step(Network::read(ui), reg) {
                             ui.set_lab_running(false);
                             return Err(error);
                         }
-                        "已同步模拟步"
+                        "Simulation step synced"
                     }
                     "lab-instance" if (index as usize) <= lab.clients.len() => {
                         lab.selected = index as usize;
-                        "已切换检查实例"
+                        "Inspection target switched"
                     }
                     "lab-actor" if lab.host.entity(index as u32).is_some() => {
                         lab.actor = index as u32;
-                        "正在读取该实例的 ECS 组件"
+                        "Reading instance ECS Component"
                     }
                     "lab-connect" if lab.selected > 0 => {
                         let i = lab.selected - 1;
@@ -642,10 +649,10 @@ impl Editor {
                             c.online = false;
                             c.pending = None;
                             c.queue.clear();
-                            "已模拟断开，其他实例将继续运行"
+                            "Disconnect simulated, Other instances keep running"
                         } else {
                             lab.reconnect(i, reg)?;
-                            "已从主机检查点重建客户端"
+                            "Client rebuilt from host checkpoint"
                         }
                     }
                     "lab-possess" => {
@@ -653,20 +660,20 @@ impl Editor {
                         if (i == 0 && lab.pending.is_some())
                             || (i != 0 && lab.clients[i - 1].pending.is_some())
                         {
-                            return Err(invalid("请先等待未完成的输入"));
+                            return Err(invalid("Wait for pending input"));
                         }
                         if lab.controllers[i] == Some(lab.actor) {
                             lab.controllers[i] = None;
-                            "已恢复默认控制器"
+                            "Default controller restored"
                         } else {
                             if lab.controllers.contains(&Some(lab.actor)) {
-                                return Err(invalid("对象已分配给其他实例"));
+                                return Err(invalid("Object assigned to another instance"));
                             }
                             if lab.map.scene.parent_id(lab.actor).is_some() {
-                                return Err(invalid("请选择根对象"));
+                                return Err(invalid("Select a root object"));
                             }
                             lab.controllers[i] = Some(lab.actor);
-                            "输入将发给选中的根对象"
+                            "Input goes to the selected root"
                         }
                     }
                     "lab-input" => {
@@ -674,7 +681,7 @@ impl Editor {
                             0 => Request::Move([275, 240]),
                             1 => Request::Move([445, 240]),
                             2 => Request::Cast,
-                            _ => return Err(invalid("未知输入")),
+                            _ => return Err(invalid("Unknown input")),
                         };
                         let cmd = Input {
                             actor: lab.controllers[lab.selected],
@@ -682,7 +689,7 @@ impl Editor {
                         };
                         if lab.selected == 0 {
                             if lab.pending.is_some() {
-                                return Err(invalid("已有待处理的输入"));
+                                return Err(invalid("Input pending"));
                             }
                             lab.pending = Some(cmd);
                         } else {
@@ -692,14 +699,14 @@ impl Editor {
                                 Network::read(ui),
                             )?;
                         }
-                        "输入将在后续模拟步提交"
+                        "Input queued for a later step"
                     }
                     "lab-export" => {
                         ui.set_lab_capture(lab.export(self.file.path())?);
-                        "已导出网络采样"
+                        "Network samples exported"
                     }
-                    "lab-filter" => "已更新过滤",
-                    _ => return Err(invalid("未知实例操作")),
+                    "lab-filter" => "Filter updated",
+                    _ => return Err(invalid("Unknown instance action")),
                 }
             }
         };

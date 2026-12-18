@@ -235,8 +235,13 @@ fn throughput(
         .pass_csv
         .as_ref()
         .map(|_| xrack_renderer_wgpu::GpuPassCapture::default());
+    let mut timings = Vec::new();
+    if args.retire_trace {
+        timings.try_reserve_exact(frames as usize)?;
+    }
     let mut begin = None;
     for tick in 1..=stop {
+        let start = (args.retire_trace && tick > first).then(Instant::now);
         if tick == first + 1 {
             begin = Some(Instant::now());
         }
@@ -253,9 +258,16 @@ fn throughput(
         if tick <= args.skip {
             continue;
         }
+        let updated = start.map(|_| Instant::now());
         if ring.is_full() {
             retire(&mut ring, game, gpu)?;
         }
+        let recording = start.map(|_| {
+            (
+                Instant::now(),
+                xrack_renderer_wgpu::PipelineActivity::current(),
+            )
+        });
         if let Some(passes) = &passes {
             passes.sample(
                 gpu,
@@ -263,14 +275,36 @@ fn throughput(
                 args.pass_interval,
             );
         }
-        ring.submit_with_layout(
-            gpu,
-            game.scene(),
-            game.layout(),
-            scale as f32,
-            game.input(),
-            tick,
-        )?;
+        let mut submit = || {
+            ring.submit_with_layout(
+                gpu,
+                game.scene(),
+                game.layout(),
+                scale as f32,
+                game.input(),
+                tick,
+            )
+        };
+        let stages = if recording.is_some() {
+            let (result, sample) = xrack_renderer_wgpu::measure_encoding(submit);
+            result?;
+            sample
+        } else {
+            submit()?;
+            Default::default()
+        };
+        if let (Some(start), Some(updated), Some((record, initial))) = (start, updated, recording) {
+            let elapsed = record.elapsed();
+            let pso = xrack_renderer_wgpu::PipelineActivity::current().since(initial);
+            timings.push((
+                (updated - start).as_nanos(),
+                (record - updated).as_nanos(),
+                elapsed.as_nanos(),
+                pso,
+                stages,
+                gpu.scene_draw_stats().last_forward_lights,
+            ));
+        }
         if tick == first || tick == stop {
             while !ring.is_empty() {
                 retire(&mut ring, game, gpu)?;
@@ -287,6 +321,35 @@ fn throughput(
     }
     if last != stop {
         return Err("missing frames".into());
+    }
+    // A two-slot retire observation for frame i includes the producer's
+    // work on a later frame. Keep that work on its own original frame ID.
+    if !timings.is_empty() {
+        eprintln!(
+            "encoding_fields,frame,ui_group_hits,ui_group_builds,{}",
+            xrack_renderer_wgpu::EncodingSample::COLUMNS
+        );
+    }
+    for (i, (update, wait, draw, pso, stages, lights)) in timings.iter().enumerate() {
+        eprintln!(
+            "encoding,{},{},{},{}",
+            i + 1,
+            pso.ui_group_hits,
+            pso.ui_group_builds,
+            stages
+        );
+        let j = i as u32;
+        eprintln!("forward_lights,{},{}", j + 1, lights);
+        eprintln!(
+            "producer,{},{},{},{update},{wait},{draw},{},{},{},{}",
+            j + 1,
+            args.skip + args.warmup + j / samples + 1,
+            j % samples,
+            pso.requests,
+            pso.creations,
+            pso.request_ns,
+            pso.creation_ns
+        );
     }
     // No predecessor for the first measured frame. Never mix warmup
     // or readback into the interval distribution.
@@ -590,6 +653,7 @@ fn main() -> Result<()> {
 
 fn geometry_stats(gpu: &Renderer, args: &Args) {
     let stats = gpu.scene_draw_stats();
+    eprintln!("direct_underlays={}", stats.direct_underlays);
     let atlas = gpu.opacity_atlas_stats();
     eprintln!(
         "atlas tiles={} instances={} instance_draws={} submissions={}",
@@ -611,6 +675,10 @@ fn geometry_stats(gpu: &Renderer, args: &Args) {
             stats.scale_feedback_ns,
             stats.scale_presentations,
             stats.scale_switches
+        );
+        eprintln!(
+            "cluster_builds={} light_uploads={}",
+            stats.cluster_build_dispatches, stats.light_buffer_uploads
         );
         eprintln!(
             "resident_batches={} camera_allocations={} camera_updates={}",

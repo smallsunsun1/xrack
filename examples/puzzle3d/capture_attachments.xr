@@ -19,7 +19,7 @@ struct AttachmentFeed { name: string, camera: string, layers: int, scale: float 
 struct AttachmentEffect { shader: string, strength: float, buffers: [CaptureInput] }
 
 export component CaptureAttachmentsDemo inherits Window {
-    title <- "XRack · 命名深度与法线附件";
+    title <- "XRack · Depth and normal targets";
     width <- 520px; height <- 362px; resizable <- false;
     background <- #172437;
     in-out property <float> source-z: 2;
@@ -107,18 +107,18 @@ export component CaptureAttachmentsDemo inherits Window {
 
     slide := Button {
         x <- 14px; y <- 297px; width <- 105px; height <- 31px;
-        text <- "移动源模型"; clicked => { root.source-z = root.source-z == 2 ? 4 : 2; }
+        text <- "Move source"; clicked => { root.source-z = root.source-z == 2 ? 4 : 2; }
     }
     CheckBox {
         x <- 131px; y <- 297px; width <- 122px; height <- 31px;
-        text <- "后处理数据"; checked <-> root.diagnostic-strip;
+        text <- "Post-process data"; checked <-> root.diagnostic-strip;
     }
     CheckBox {
         x <- 266px; y <- 297px; width <- 119px; height <- 31px;
-        text <- "材质法线"; checked <-> root.normals;
+        text <- "Material normals"; checked <-> root.normals;
     }
     CheckBox {
         x <- 393px; y <- 297px; width <- 116px; height <- 31px;
-        text <- "颜色小窗"; checked <-> root.color-inset;
+        text <- "Color inset"; checked <-> root.color-inset;
     }
 }

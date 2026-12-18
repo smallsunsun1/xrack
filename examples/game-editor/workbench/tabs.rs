@@ -217,15 +217,15 @@ impl Editor {
             let kind = [
                 "",
                 "",
-                "预制",
-                "网格",
-                "材质",
-                "动画",
-                "物理",
-                "混合",
-                "重定向",
-                "粒子",
-                "材质实例",
+                "Prefab",
+                "Meshes",
+                "Material",
+                "Animation",
+                "Physics",
+                "Blend",
+                "Retarget",
+                "Particles",
+                "Material instance",
             ][t.key.mode as usize];
             let name = t.key.actor.map_or_else(
                 || t.key.model.clone().unwrap_or_default(),
@@ -258,7 +258,7 @@ impl Editor {
                 .closed
                 .iter()
                 .rposition(|v| v.key.level == level)
-                .ok_or_else(|| invalid("没有最近关闭的文档"))?;
+                .ok_or_else(|| invalid("No recently closed tabs"))?;
             let tab = t.closed.remove(index);
             let slot = t
                 .open
@@ -269,13 +269,13 @@ impl Editor {
                     t.open.len() - 1
                 });
             self.select_asset(ui, slot, false)?;
-            return Ok("已重新打开资产");
+            return Ok("Asset reopened");
         }
         let i = t
             .open
             .iter()
             .position(|tab| Some(&tab.key) == t.active.as_ref() && tab.key.level == level)
-            .ok_or_else(|| invalid("请先选择一个资产文档"))?;
+            .ok_or_else(|| invalid("Select an asset document"))?;
         match verb {
             "wb-doc-pin" => {
                 t.open[i].pinned = !t.open[i].pinned;
@@ -295,7 +295,7 @@ impl Editor {
                         }
                     })
                     .find(|&j| t.open[j].key.level == level)
-                    .ok_or_else(|| invalid("没有文档"))?;
+                    .ok_or_else(|| invalid("No documents"))?;
                 self.select_asset(ui, next, false)?;
             }
             "wb-doc-only" => {
@@ -312,7 +312,7 @@ impl Editor {
                 if t.closed.len() > 16 {
                     t.closed.drain(..t.closed.len() - 16);
                 }
-                return Ok("已关闭其他未固定且没有草稿的文档");
+                return Ok("Other unpinned tabs without drafts closed");
             }
             "wb-doc-discard" => {
                 t.open[i].pending = None;
@@ -320,11 +320,11 @@ impl Editor {
                 t.open[i].redo.clear();
                 t.active = None;
                 self.select_asset(ui, i, false)?;
-                return Ok("已丢弃本页未应用的调整");
+                return Ok("Unapplied changes discarded");
             }
-            _ => return Err(invalid("无效文档操作")),
+            _ => return Err(invalid("Invalid document action")),
         }
-        Ok("已更新资产文档")
+        Ok("Asset document updated")
     }
     pub(super) fn select_asset(
         &mut self,
@@ -338,16 +338,16 @@ impl Editor {
             .open
             .get(index)
             .filter(|tab| tab.key.level == self.levels.index)
-            .ok_or_else(|| invalid("资产标签已关闭"))?
+            .ok_or_else(|| invalid("Asset tab closed"))?
             .key
             .clone();
         if close {
             let tabs = &mut self.bench.tabs;
             if tabs.open[index].pinned {
-                return Err(invalid("请先取消固定文档"));
+                return Err(invalid("Unpin the document first"));
             }
             if tabs.open[index].pending.is_some() {
-                return Err(invalid("请先应用草稿或在文档菜单中丢弃调整"));
+                return Err(invalid("Apply the draft or discard changes in Documents"));
             }
             tabs.closed.push(tabs.open.remove(index));
             if tabs.closed.len() > 16 {
@@ -366,7 +366,7 @@ impl Editor {
             .as_ref()
             .is_some_and(|m| self.assets.contains_key(m))
         {
-            return Err(invalid("资源已移除"));
+            return Err(invalid("Asset removed"));
         }
         self.open_page(ui, key.mode, key.model.filter(|_| key.mode == 3))
     }
@@ -450,7 +450,7 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         if pins.len() > 64 {
-            return Err(invalid("最多固定 64 个资产"));
+            return Err(invalid("Pin up to 64 assets"));
         }
         if self.prefs.asset_pins != pins {
             let mut next = self.prefs.clone();
@@ -495,15 +495,15 @@ impl Editor {
             .open
             .iter_mut()
             .find(|v| Some(&v.key) == t.active.as_ref())
-            .ok_or_else(|| invalid("未选择文档"))?;
+            .ok_or_else(|| invalid("No document selected"))?;
         let (from, to) = if redo {
             (&mut doc.redo, &mut doc.undo)
         } else {
             (&mut doc.undo, &mut doc.redo)
         };
-        let prior = from.pop().ok_or_else(|| invalid("没有更多草稿记录"))?;
+        let prior = from.pop().ok_or_else(|| invalid("No more draft history"))?;
         to.push(current);
         prior.restore(&mut self.bench);
-        Ok("已更新混合草稿，应用后提交到场景")
+        Ok("Blend draft updated. Apply to commit to the scene")
     }
 }

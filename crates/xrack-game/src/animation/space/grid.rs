@@ -25,17 +25,17 @@ impl Triangulation {
     pub fn build(points: &[BlendPoint]) -> Result<Self, &'static str> {
         let n = points.len();
         if n == 0 || n > xrack_ecs::MAX_LIST_ITEMS {
-            return Err("无效的采样点数量");
+            return Err("Invalid sample count");
         }
         let mut coords = Vec::new();
         let mut seen = BTreeSet::new();
         for p in points {
             let xy = p.position();
             if p.clip.is_empty() || xy.iter().any(|v| v.abs() > 100) {
-                return Err("采样点缺少片段或坐标越界");
+                return Err("Missing sample clip or invalid coordinates");
             }
             if !seen.insert(xy) {
-                return Err("该位置已有采样点");
+                return Err("Sample already exists here");
             }
             coords.push(xy);
         }

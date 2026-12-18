@@ -26,6 +26,7 @@ pub(super) struct Node {
     pub label: String,
     pub inputs: Vec<Input>,
     pub outputs: Vec<String>,
+    binding: Option<Range<usize>>,
     pub range: Range<usize>,
     // Closing brace of the function, true block, or false block.
     pub ends: Vec<usize>,
@@ -43,7 +44,7 @@ impl Node {
             (None, 0) => Ok((self.ends[0], 2)),
             (Some(_), 0) => Ok((self.range.end, self.depth)),
             (Some(_), 1 | 2) if self.branch() => Ok((self.ends[pin - 1], self.depth + 1)),
-            _ => Err(invalid("请选择执行输出端口")),
+            _ => Err(invalid("Select an execution output")),
         }
     }
 }
@@ -68,7 +69,7 @@ fn error(d: Vec<ast::Diagnostic>) -> io::Error {
 fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
     let bad = || {
         invalid(
-            "需要独立的 ActorLogic inherits Object，包含 pose、tilt、drive 信号和 tick(frame: int, hp: int)",
+            "Requires a separate ActorLogic inherits Object, includes pose, tilt, drive signals and tick(frame: int, hp: int)",
         )
     };
     let [c] = doc.components.as_slice() else {
@@ -138,16 +139,18 @@ fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
                 return Err(bad());
             };
             if h.name != port.name || h.signal_source.is_some() || !h.statements.is_empty() {
-                return Err(invalid("可视化纯函数只支持单个返回表达式"));
+                return Err(invalid(
+                    "Visual pure functions require a single return expression",
+                ));
             }
             let expr = h
                 .result
                 .as_ref()
-                .ok_or_else(|| invalid("纯函数缺少返回表达式"))?;
+                .ok_or_else(|| invalid("Pure function lacks a return expression"))?;
             references(expr, &Names::new(), &mut vec![])?;
         } else if port.event {
             let Some(Member::Handler(h)) = members.next() else {
-                return Err(invalid("事件声明后需要 on root 处理器"));
+                return Err(invalid("Event declaration requires on root Handler"));
             };
             if handlers.is_empty()
                 || h.signal_source.as_deref() != Some("root")
@@ -155,7 +158,9 @@ fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
                 || h.result.is_some()
                 || h.parameters.len() != port.parameters.len()
             {
-                return Err(invalid("请在 tick 函数之后成对声明信号和 on root 处理器"));
+                return Err(invalid(
+                    "In tick declare matching signals and on root Handler",
+                ));
             }
             handlers.push(h);
         }
@@ -185,7 +190,11 @@ fn references(expr: &Expr, scope: &Names, out: &mut Vec<(usize, usize)>) -> io::
             references(left, scope, out)?;
             references(right, scope, out)?;
         }
-        _ => return Err(invalid("节点仅支持数字、布尔值、变量和一元或二元表达式")),
+        _ => {
+            return Err(invalid(
+                "Use numbers, booleans, variables or unary and binary expressions.",
+            ));
+        }
     }
     Ok(())
 }
@@ -204,13 +213,13 @@ impl Ranges<'_> {
         let (token, rest) = self
             .tokens
             .split_first()
-            .ok_or_else(|| invalid("缺少 XRack 源码位置"))?;
+            .ok_or_else(|| invalid("Missing XRack Source location"))?;
         self.tokens = rest;
         self.last_end = token.offset + token.byte_len;
         let range = token.offset..self.last_end;
         self.source
             .get(range.clone())
-            .ok_or_else(|| invalid("无效的 XRack 源码范围"))?;
+            .ok_or_else(|| invalid("Invalid XRack Source range"))?;
         Ok(range)
     }
     fn until(&mut self, end: &str) -> io::Result<Range<usize>> {
@@ -224,7 +233,9 @@ impl Ranges<'_> {
     fn exact(&mut self, value: &str) -> io::Result<Range<usize>> {
         let r = self.next()?;
         if &self.source[r.clone()] != value {
-            return Err(invalid("节点图需要显式的 if { … } else { … } 结构"));
+            return Err(invalid(
+                "Graph requires an explicit if { … } else { … } Structure",
+            ));
         }
         Ok(r)
     }
@@ -249,7 +260,7 @@ impl Ranges<'_> {
         let mut arg = self.input(expr, scope, ";")?;
         let body = self.source[arg.text.clone()]
             .strip_suffix(')')
-            .ok_or_else(|| invalid("信号调用缺少右括号"))?;
+            .ok_or_else(|| invalid("Signal call missing closing parenthesis"))?;
         arg.text.end = arg.text.start + body.trim_end().len();
         Ok(arg)
     }
@@ -268,14 +279,14 @@ impl Ranges<'_> {
         let name = call
             .callee
             .strip_prefix("root.")
-            .ok_or_else(|| invalid("方法调用必须使用 root"))?;
+            .ok_or_else(|| invalid("Method calls must use root"))?;
         let port = self
             .ports
             .get(name)
             .filter(|p| !p.event)
-            .ok_or_else(|| invalid("未声明的 Rust 方法"))?;
+            .ok_or_else(|| invalid("Undeclared Rust Method"))?;
         if call.arguments.len() != port.parameters.len() || has_result != port.result.is_some() {
-            return Err(invalid("请检查方法参数数量和返回值绑定"));
+            return Err(invalid("Check argument count and return binding"));
         }
         self.until("(")?;
         let mut args = vec![];
@@ -301,12 +312,13 @@ impl Ranges<'_> {
         let first = self.nodes[parent.0].column + 1;
         for (column, stmt) in (first..).zip(statements) {
             if self.nodes.len() >= 40 || depth > 9 {
-                return Err(invalid("节点图最多 40 个节点、8 层语句"));
+                return Err(invalid("Graph limit 40 nodes, 8 nested levels"));
             }
             let key = self.nodes.len();
             let start = self.next()?.start;
             let mut inputs = Vec::new();
             let mut outputs = Vec::new();
+            let mut binding = None;
             let mut access = None;
             let mut port = None;
             let (span, label) = match stmt {
@@ -317,11 +329,12 @@ impl Ranges<'_> {
                     mutable: false,
                     ..
                 } => {
+                    binding = Some(self.until(local)?);
                     self.until("=")?;
                     let label = if let ExprKind::Call(call) = &value.kind {
                         if !self.method_declared(call) {
                             let read = Access::parse(call, false)?;
-                            let label = format!("读取  ·  {}", read.path);
+                            let label = format!("Load  ·  {}", read.path);
                             self.until(";")?;
                             access = Some(read);
                             label
@@ -344,7 +357,7 @@ impl Ranges<'_> {
                     condition, span, ..
                 } => {
                     inputs.push(self.input(condition, &scope, "{")?);
-                    (*span, "条件分支".into())
+                    (*span, "Branch".into())
                 }
                 Statement::Call(call)
                     if matches!(
@@ -358,11 +371,11 @@ impl Ranges<'_> {
                     (
                         call.span,
                         if call.callee == "root.pose.emit" {
-                            "姿态  ·  pose"
+                            "Pose  ·  pose"
                         } else if call.callee == "root.drive.emit" {
-                            "移动  ·  drive"
+                            "Move  ·  drive"
                         } else {
-                            "倾斜  ·  tilt"
+                            "Tilt  ·  tilt"
                         }
                         .into(),
                     )
@@ -381,11 +394,15 @@ impl Ranges<'_> {
                     self.until(",")?;
                     let input = self.last_argument(&call.arguments[2], &scope)?;
                     inputs.push(input);
-                    let label = format!("写入  ·  {}", write.path);
+                    let label = format!("Write  ·  {}", write.path);
                     access = Some(write);
                     (call.span, label)
                 }
-                _ => return Err(invalid("此视图仅编辑 let、if/else 和宿主信号调用")),
+                _ => {
+                    return Err(invalid(
+                        "This view edits only let, if/else and host signal calls",
+                    ));
+                }
             };
             self.nodes.push(Node {
                 span,
@@ -394,6 +411,7 @@ impl Ranges<'_> {
                 port,
                 inputs,
                 outputs,
+                binding,
                 range: start..start,
                 ends: vec![],
                 parent: Some(parent),
@@ -432,7 +450,7 @@ impl Projection {
                 .count()
                 > 160
         {
-            return Err(invalid("逻辑源码超过 8 KiB 或表达式过于复杂"));
+            return Err(invalid("Source exceeds 8 KiB or expression too complex"));
         }
         let doc = xrack_parser::parse(text).map_err(error)?;
         let (handlers, ports) = contract(&doc)?;
@@ -449,7 +467,7 @@ impl Projection {
         for method in handlers {
             let key = view.nodes.len();
             if key >= 40 {
-                return Err(invalid("节点图最多 40 个节点"));
+                return Err(invalid("Graph limit 40 nodes"));
             }
             let event = method.signal_source.is_some();
             let start = if event {
@@ -476,12 +494,13 @@ impl Projection {
                 access: None,
                 port: event.then(|| method.name.clone()),
                 label: if event {
-                    format!("事件  ·  {}", method.name)
+                    format!("Event  ·  {}", method.name)
                 } else {
-                    "每帧  ·  tick".into()
+                    "Each frame  ·  tick".into()
                 },
                 inputs: vec![],
                 outputs: method.parameters.clone(),
+                binding: None,
                 range: start..start,
                 ends: vec![],
                 parent: None,
@@ -504,7 +523,7 @@ impl Projection {
             .iter()
             .rev()
             .find(|t| &text[t.offset..t.offset + t.byte_len] == "}")
-            .ok_or_else(|| invalid("缺少组件右括号"))?
+            .ok_or_else(|| invalid("Missing component closing brace"))?
             .offset;
         let defs = super::functions::discover(text, &tokens)?;
         if defs.len() != ports.values().filter(|p| p.pure).count()
@@ -512,7 +531,7 @@ impl Projection {
                 .keys()
                 .any(|name| !ports.get(name).is_some_and(|p| p.pure))
         {
-            return Err(invalid("纯函数声明与实现不匹配"));
+            return Err(invalid("Pure function signature mismatch"));
         }
         let declarations: Vec<_> = doc.components[0]
             .members
@@ -527,7 +546,7 @@ impl Projection {
             if let Some(access) = &node.access {
                 if !declarations.contains(&access.channel()) {
                     return Err(io::Error::other(format!(
-                        "L{} · 缺少声明 {}",
+                        "L{} · Missing declaration {}",
                         node.span.line,
                         access.declaration()
                     )));
@@ -555,7 +574,7 @@ impl Projection {
         (1..=41)
             .map(|i| format!("value{i}"))
             .find(|name| !self.nodes.iter().any(|n| n.outputs.contains(name)))
-            .ok_or_else(|| invalid("变量过多"))
+            .ok_or_else(|| invalid("Too many variables"))
     }
     pub fn add_field(
         &self,
@@ -573,7 +592,7 @@ impl Projection {
     pub fn node(&self, i: usize) -> io::Result<&Node> {
         self.nodes
             .get(i)
-            .ok_or_else(|| invalid("节点已变化，请重新选择"))
+            .ok_or_else(|| invalid("Node changed, Select again"))
     }
 }
 
@@ -585,14 +604,14 @@ impl Projection {
             let slot = node
                 .inputs
                 .get(index)
-                .ok_or_else(|| invalid("没有此数据输入"))?;
+                .ok_or_else(|| invalid("No such input"))?;
             let value = value.trim();
             if value.is_empty()
                 || value.contains([';', '{', '}', ',', '\n', '\r'])
                 || value.contains("//")
                 || value.contains("/*")
             {
-                return Err(invalid("请输入单个 XRack 表达式"));
+                return Err(invalid("Enter a single XRack Expression"));
             }
             text.replace_range(slot.text.clone(), value);
         }
@@ -636,10 +655,48 @@ impl Projection {
         }
         Ok(text)
     }
+    /// Copy only the selected statement, including its nested blocks. A
+    /// local definition needs a fresh name in its enclosing scope. Never
+    /// replace matching identifiers in the initializer or in comments.
+    pub fn duplicate(&self, key: usize) -> io::Result<(String, usize)> {
+        let n = self.node(key)?;
+        if n.parent.is_none() {
+            return Err(invalid("Cannot duplicate entry nodes"));
+        }
+        let mut body = self.text[n.range.clone()].to_owned();
+        if let Some(name) = &n.binding {
+            body.replace_range(
+                name.start - n.range.start..name.end - n.range.start,
+                &self.local()?,
+            );
+        }
+        let mut text = self.text.clone();
+        text.insert_str(n.range.end, &format!("\n{}{body}", "    ".repeat(n.depth)));
+        let copy = self
+            .nodes
+            .iter()
+            .take_while(|s| s.range.start < n.range.end)
+            .count();
+        Ok((text, copy))
+    }
+    pub fn guard(&self, key: usize) -> io::Result<String> {
+        let n = self.node(key)?;
+        if n.parent.is_none() {
+            return Err(invalid("Entry nodes cannot move inside conditions"));
+        }
+        let mut text = self.text.clone();
+        let body = self.text[n.range.clone()].replace('\n', "\n    ");
+        let indent = "    ".repeat(n.depth);
+        text.replace_range(
+            n.range.clone(),
+            &format!("if true {{\n{indent}    {body}\n{indent}}} else {{\n{indent}}}"),
+        );
+        Ok(text)
+    }
     pub fn remove(&self, key: usize, destination: Option<(usize, usize)>) -> io::Result<String> {
         let n = self.node(key)?;
         if key == 0 || n.parent.is_none() && destination.is_some() {
-            return Err(invalid("不能移动入口或移除 tick 函数"));
+            return Err(invalid("Cannot move or remove entry tick Function"));
         }
         let mut range = n.range.clone();
         let line = self.text[..range.start].rfind('\n').map_or(0, |i| i + 1);
@@ -655,7 +712,7 @@ impl Projection {
                 || n.range.contains(&at)
                 || (k != 0 && n.range.contains(&self.node(k)?.range.start))
             {
-                return Err(invalid("无法把节点接到自己或子分支上"));
+                return Err(invalid("Cannot connect to self or a child branch"));
             }
             let code =
                 self.text[n.range.clone()].replace(&format!("\n{}", "    ".repeat(n.depth)), "\n");

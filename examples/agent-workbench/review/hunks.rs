@@ -32,8 +32,8 @@ pub(super) fn editable(diff: &str) -> bool {
 
 fn section(line: &str) -> Option<IndexAction> {
     match line {
-        "已暂存\n" => Some(IndexAction::Unstage),
-        "未暂存\n" => Some(IndexAction::Stage),
+        "Staged\n" => Some(IndexAction::Unstage),
+        "Unstaged\n" => Some(IndexAction::Stage),
         _ => None,
     }
 }
@@ -84,10 +84,10 @@ pub(super) fn validated_root(
     let file: &Change = current
         .iter()
         .find(|file| file.path == path && action.allowed(file))
-        .ok_or("差异已变化，请重新选择差异块")?;
+        .ok_or("Diff changed, Reselect the hunk")?;
     let (bytes, truncated) = git_patch(&root, file, action.side())?;
     if truncated || bytes != expected.as_bytes() {
-        return Err("差异已变化，请重新选择差异块".into());
+        return Err("Diff changed, Reselect the hunk".into());
     }
     Ok(root)
 }
@@ -111,22 +111,22 @@ pub(super) fn apply(workspace: &Path, path: &str, selected: &Selection) -> Resul
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("无法运行 Git：{error}"))?;
+        .map_err(|error| format!("Cannot run Git: {error}"))?;
     let written = child
         .stdin
         .take()
-        .ok_or("Git 未打开输入管道")
+        .ok_or("Git Input pipe closed")
         .and_then(|mut stdin| {
             stdin
                 .write_all(selected.patch.as_bytes())
-                .map_err(|_| "无法写入 Git 补丁")
+                .map_err(|_| "Cannot write Git patch")
         });
     let status = child
         .wait()
-        .map_err(|error| format!("Git 执行失败：{error}"))?;
+        .map_err(|error| format!("Git Execution failed: {error}"))?;
     written?;
     if !status.success() {
-        return Err("无法将该差异块应用到索引，请刷新后重试".into());
+        return Err("Cannot apply this hunk to the index. Refresh and retry".into());
     }
     Ok(())
 }

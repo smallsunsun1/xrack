@@ -27,9 +27,9 @@ impl Status {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Pending => "待处理",
-            Self::Active => "处理中",
-            Self::Completed => "已完成",
+            Self::Pending => "Pending",
+            Self::Active => "Processing",
+            Self::Completed => "Completed",
         }
     }
 
@@ -58,15 +58,15 @@ impl Record {
     pub(crate) fn validate(&self) -> io::Result<()> {
         if self.id <= 0 || self.asset.trim().is_empty() || self.site.trim().is_empty() {
             return Err(invalid(format!(
-                "记录 {} 缺少有效编号、设备或站点",
+                "History entry {} requires a valid device or site ID",
                 self.id
             )));
         }
         if self.owner.trim().is_empty() {
-            return Err(invalid("请填写负责人"));
+            return Err(invalid("Enter an owner"));
         }
         if self.status == Status::Completed && self.note.trim().is_empty() {
-            return Err(invalid("标记完成前请填写复检备注"));
+            return Err(invalid("Add review notes before finishing"));
         }
         Ok(())
     }
@@ -91,9 +91,20 @@ pub struct Project {
 
 impl Project {
     pub fn sample(count: usize) -> Self {
-        let assets = ["配电柜", "循环泵", "温度探头", "排烟风机", "控制器"];
-        let sites = ["北区机房", "东侧车间", "西区仓库", "中央监控室"];
-        let teams = ["张晨", "李珂", "周予", "陈洁"];
+        let assets = [
+            "Panel",
+            "Pump",
+            "Temperature probe",
+            "Smoke fan",
+            "Controller",
+        ];
+        let sites = [
+            "North server room",
+            "East workshop",
+            "West warehouse",
+            "Control room",
+        ];
+        let teams = ["Chen Zhang", "Ke Li", "Yu Zhou", "Jie Chen"];
         let records = (0..count)
             .map(|index| {
                 let status = match index % 5 {
@@ -112,7 +123,7 @@ impl Project {
                     owner: teams[index % teams.len()].into(),
                     status,
                     note: if status == Status::Completed {
-                        "复检通过".into()
+                        "Recheck passed".into()
                     } else {
                         String::new()
                     },
@@ -121,7 +132,7 @@ impl Project {
             .collect();
         Self {
             schema: 1,
-            name: "北区设施巡检".into(),
+            name: "North inspection".into(),
             records,
             history: Vec::new(),
         }
@@ -151,13 +162,13 @@ impl Project {
 
     fn validate(&self) -> io::Result<()> {
         if self.schema != 1 || self.name.trim().is_empty() {
-            return Err(invalid("项目名称或文件版本无效"));
+            return Err(invalid("Invalid project name or version"));
         }
         let mut keys = HashSet::with_capacity(self.records.len());
         for record in &self.records {
             record.validate()?;
             if !keys.insert(record.id) {
-                return Err(invalid(format!("项目中有重复记录编号 {}", record.id)));
+                return Err(invalid(format!("Duplicate record ID {}", record.id)));
             }
         }
         Ok(())

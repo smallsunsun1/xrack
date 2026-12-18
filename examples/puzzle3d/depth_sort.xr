@@ -2,7 +2,7 @@ struct PanelFinish { unlit: bool, base-color: color, opacity: float, alpha-mode:
 struct ViewSettings { depth-test: bool }
 
 export component DepthSortDemo inherits Window {
-    title: "XRack · 3D 深度与画序";
+    title: "XRack · 3D Depth and order";
     width: 420px;
     height: 254px;
     resizable: false;
@@ -49,12 +49,12 @@ export component DepthSortDemo inherits Window {
 
     CheckBox {
         x: 14px; y: 214px; width: 144px; height: 28px;
-        text: "深度测试";
+        text: "Depth test";
         checked <-> root.test-depth;
     }
     CheckBox {
         x: 166px; y: 214px; width: 134px; height: 28px;
-        text: "应用排序偏移";
+        text: "Sort offset";
         checked <-> root.sort-bias;
     }
 }

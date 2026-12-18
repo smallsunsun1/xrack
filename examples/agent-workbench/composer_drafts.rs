@@ -75,11 +75,11 @@ impl ComposerDrafts {
                             attachments.restore_saved(ui, draft.content.attachments);
                             review::restore_notes(ui, draft.content.review_notes);
                             draft.content = capture(ui, attachments);
-                            status = "已恢复草稿".into();
+                            status = "Draft restored".into();
                         }
                     }
                 }
-                Err(error) => status = format!("读取草稿失败（{error}）"),
+                Err(error) => status = format!("Could not read draft ({error})"),
             }
         }
         self.current = Some(draft);
@@ -112,7 +112,7 @@ impl ComposerDrafts {
                 *current = next;
                 ui.set_draft_storage_status(String::new());
             }
-            Err(error) => ui.set_draft_storage_status(format!("保存草稿失败（{error}）")),
+            Err(error) => ui.set_draft_storage_status(format!("Could not save draft ({error})")),
         }
     }
 }
@@ -142,8 +142,8 @@ mod tests {
         snapshot.view.draft_key = DraftKey::Thread("review-thread".into());
         let note = SavedReviewNote {
             id: 2,
-            reference: "src/lib.rs · 旧行 10 · 未暂存".into(),
-            text: "保留原来的错误路径".into(),
+            reference: "src/lib.rs · Old line 10 · Unstaged".into(),
+            text: "Preserve the original error path".into(),
         };
         let mut ui = AgentWorkbench::new();
         let attachments = crate::attachments::attach(&mut ui);
@@ -164,7 +164,7 @@ mod tests {
             .borrow_mut()
             .show(&mut restarted, &attachments, &snapshot, true);
         assert!(restarted.get_draft().is_empty());
-        assert_eq!(restarted.get_draft_storage_status(), "已恢复草稿");
+        assert_eq!(restarted.get_draft_storage_status(), "Draft restored");
         assert_eq!(review::capture_notes(&restarted), [note]);
         Ok(())
     }
@@ -200,7 +200,7 @@ mod tests {
             .borrow_mut()
             .show(&mut ui, &attachments, &snapshot, true);
         assert_eq!(ui.get_draft(), "finish after restarting");
-        assert_eq!(ui.get_draft_storage_status(), "已恢复草稿");
+        assert_eq!(ui.get_draft_storage_status(), "Draft restored");
         assert_eq!(capture(&ui, &attachments).attachments, [source]);
 
         ui.set_submitted_draft(ui.get_draft());

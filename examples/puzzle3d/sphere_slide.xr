@@ -5,7 +5,7 @@ struct SlideActor {
 }
 
 export component SphereSlideDemo inherits Window {
-    title <- "XRack · 沿墙滑移";
+    title <- "XRack · Wall slide";
     width <- 610px; height <- 426px;
     resizable <- false;
     background <- #172638;
@@ -88,9 +88,9 @@ export component SphereSlideDemo inherits Window {
         }
         HorizontalLayout {
             x <- 15px; y <- 366px; width <- 582px; height <- 43px; spacing <- 9px;
-            advance := Button { width <- 96px; text <- "走一步"; clicked => { root.center = root.endpoint; } }
-            reset := Button { width <- 67px; text <- "复位"; clicked => { root.center = root.spawn; } }
-            corner-toggle := CheckBox { width <- 91px; text <- "拐角墙"; checked <-> root.corner; }
+            advance := Button { width <- 96px; text <- "Step"; clicked => { root.center = root.endpoint; } }
+            reset := Button { width <- 67px; text <- "Reset"; clicked => { root.center = root.spawn; } }
+            corner-toggle := CheckBox { width <- 91px; text <- "Corner wall"; checked <-> root.corner; }
             Text { width <- 20px; height <- 43px; vertical-alignment <- TextVerticalAlignment.center; text <- "X"; color <- #dbe6ef; }
             x-travel := Slider { width <- 117px; minimum <- -4.4; maximum <- 5; value <-> root.drive-x; }
             Text { width <- 20px; height <- 43px; vertical-alignment <- TextVerticalAlignment.center; text <- "Z"; color <- #dbe6ef; }

@@ -147,7 +147,7 @@ impl MaterialGraph {
                 | NodeKind::Checker(_)
                 | NodeKind::Stripes(_)
                 | NodeKind::Finish { .. } => a,
-                _ => return Err("材质节点无效"),
+                _ => return Err("Invalid material node"),
             };
         }
         Ok(values[plan.root])
@@ -261,11 +261,11 @@ impl MaterialGraph {
                 NodeKind::Invert=>format!("vec3<f32>(1.0) - {a}"),
                 NodeKind::Fresnel=>"vec3<f32>(pow(1.0 - clamp(abs(dot(surface.normal, input.view_direction)), 0.0, 1.0), 5.0))".into(),
                 NodeKind::Emission|NodeKind::PackedOrm|NodeKind::Finish { .. } => a,
-                _ => return Err("材质节点无效"),
+                _ => return Err("Invalid material node"),
             };
             node_lines.insert(plan.nodes[i].id, source.lines().count() + 1);
             names[i] = count;
-            writeln!(source, "    let v{count} = {expr};").map_err(|_| "无法生成材质")?;
+            writeln!(source, "    let v{count} = {expr};").map_err(|_| "Cannot build material")?;
             count += 1;
         }
         let (roughness, metal, glow) = match plan.nodes[plan.root].kind {
@@ -277,14 +277,14 @@ impl MaterialGraph {
             _ => (148, 0, 0),
         };
         let out = names[plan.root];
-        writeln!(source,"    let rgb = v{out};\n    result.base_color = select(rgb / 12.92, pow((rgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), rgb > vec3<f32>(0.04045));\n    result.roughness = max(0.04, {roughness}.0 / 255.0);\n    result.metallic = {metal}.0 / 255.0;\n    result.emissive = result.base_color * ({glow}.0 / 255.0);").map_err(|_|"无法生成材质")?;
+        writeln!(source,"    let rgb = v{out};\n    result.base_color = select(rgb / 12.92, pow((rgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), rgb > vec3<f32>(0.04045));\n    result.roughness = max(0.04, {roughness}.0 / 255.0);\n    result.metallic = {metal}.0 / 255.0;\n    result.emissive = result.base_color * ({glow}.0 / 255.0);").map_err(|_|"Cannot build material")?;
         for &i in &plan.next[plan.root] {
             let n = names[i];
             match plan.nodes[i].kind{
                 NodeKind::PackedOrm=>write!(source,"\n    xr_set_graph_occlusion(v{n}.r);\n    result.roughness = clamp(v{n}.g, 0.04, 1.0);\n    result.metallic = clamp(v{n}.b, 0.0, 1.0);"),
                 NodeKind::Emission=>write!(source,"\n    result.emissive = v{n};"),
                 _=>continue,
-            }.map_err(|_|"无法写入表面通道")?;
+            }.map_err(|_|"Cannot write surface channel")?;
         }
         source.push_str("\n    return result;\n}");
         Ok(SurfaceProgram {
@@ -424,7 +424,7 @@ impl MaterialGraph {
     /// colors in stable ID order are optional parameters A and B.
     pub fn function(&self, output: u32) -> Result<Self, &'static str> {
         self.graph.validate(Domain::Material)?;
-        let node = self.graph.node(output).ok_or("找不到函数输出")?;
+        let node = self.graph.node(output).ok_or("Function output not found")?;
         if matches!(
             node.kind,
             NodeKind::NormalMap { .. }
@@ -432,7 +432,7 @@ impl MaterialGraph {
                 | NodeKind::PackedOrm
                 | NodeKind::Emission
         ) {
-            return Err("函数输出需要是颜色表达式");
+            return Err("Function output must be a color expression");
         }
         let used = self.graph.dependencies(output);
         let mut body = self.clone();
@@ -483,13 +483,13 @@ impl MaterialGraph {
         for (i, arg) in arguments.into_iter().enumerate() {
             if let Some(id) = arg {
                 if !color(id) {
-                    return Err("参数必须绑定到现有颜色节点");
+                    return Err("Bind the parameter to an existing color node");
                 }
-                ids.insert(*inputs.get(i).ok_or("函数没有这个参数")?, id);
+                ids.insert(*inputs.get(i).ok_or("Unknown function parameter")?, id);
             }
         }
         if replace.is_some_and(|id| !color(id)) {
-            return Err("请选择要替换的颜色节点");
+            return Err("Select the color node to replace");
         }
         for node in &body.graph.nodes {
             if ids.contains_key(&node.id) {
@@ -502,7 +502,7 @@ impl MaterialGraph {
                         .iter()
                         .all(|n| n.x.abs_diff(x) >= 120 || n.y.abs_diff(y) >= 57)
                 })
-                .ok_or("没有空余节点位置")?;
+                .ok_or("No free node slots")?;
             ids.insert(node.id, g.add(node.kind.clone(), x, y)?);
         }
         let result = ids[&body.graph.entry];
@@ -553,9 +553,16 @@ impl MaterialCall {
             || old.graph.nodes.len() != new.graph.nodes.len()
             || self.nodes.len() != old.graph.nodes.len()
         {
-            return Err("函数签名发生变化，请先分离旧引用或另存函数");
+            return Err(
+                "Function signature changed, detach the old reference or save a new function",
+            );
         }
-        let map = |id: &u32| self.nodes.get(id).copied().ok_or("材质函数映射已过期");
+        let map = |id: &u32| {
+            self.nodes
+                .get(id)
+                .copied()
+                .ok_or("Material function mapping is stale")
+        };
         let inputs = old.parameters();
         let mut owned = BTreeSet::new();
         for node in &old.graph.nodes {
@@ -563,25 +570,25 @@ impl MaterialCall {
             let next = new
                 .graph
                 .node(node.id)
-                .ok_or("函数拓扑改变，请先分离引用")?;
+                .ok_or("Function topology changed, detach the reference first")?;
             if let Some(slot) = inputs.iter().position(|&k| k == node.id)
                 && let Some(bound) = self.arguments[slot]
             {
                 if bound != key || g.node(bound).is_none() {
-                    return Err("参数绑定已改变");
+                    return Err("Parameter binding changed");
                 }
                 continue;
             }
             if !owned.insert(key) || self.arguments.contains(&Some(key)) {
-                return Err("节点映射冲突");
+                return Err("Node mapping conflict");
             }
             let actual = g
                 .nodes
                 .iter_mut()
                 .find(|n| n.id == key)
-                .ok_or("引用的节点已删除，请分离后重试")?;
+                .ok_or("Referenced node was deleted, detach and retry")?;
             if actual.kind != node.kind {
-                return Err("引用节点有本地修改，请先分离或还原");
+                return Err("Referenced node has local changes, detach or revert first");
             }
             let wanted = old
                 .graph
@@ -596,7 +603,7 @@ impl MaterialCall {
                 .map(|w| w.to)
                 .ne(wanted)
             {
-                return Err("引用连线有本地修改");
+                return Err("Referenced link has local changes");
             }
             actual.kind = next.kind.clone();
         }

@@ -5,7 +5,7 @@ export component AsyncDemo inherits Window {
     background <- #182331;
 
     in-out property <string> query: "XRack";
-    in-out property <string> local-status: "等待 UI 任务";
+    in-out property <string> local-status: "Wait UI Task";
     in-out property <[string]> results: [];
     in-out property <[string]> suggestions: [];
     in-out property <string> result-query: "";
@@ -30,20 +30,20 @@ export component AsyncDemo inherits Window {
     VerticalLayout {
         padding <- 16px;
         spacing <- 8px;
-        Text { text <- "异步搜索"; font-size <- 20px; }
+        Text { text <- "Async search"; font-size <- 20px; }
         HorizontalLayout {
             spacing <- 8px;
             query-field := SearchField {
                 text <-> root.query;
-                accessible-name <- "搜索查询";
-                placeholder-text <- "输入关键词，查看异步候选";
+                accessible-name <- "Query";
+                placeholder-text <- "Enter keywords, Async suggestions";
                 live <- true;
                 suggestions <- root.suggestions;
                 suggestions-for <- root.result-query;
                 search-triggered(query) => { root.search(query); }
             }
             submit := Button {
-                text <- "搜索";
+                text <- "Search";
                 clicked() => { root.search(root.query); }
             }
         }
@@ -53,9 +53,9 @@ export component AsyncDemo inherits Window {
                 width <- 18px; height <- 18px;
                 stroke-width <- 2px;
                 running <- root.loading;
-                accessible-name <- "搜索加载中";
+                accessible-name <- "Loading results";
             }
-            Text { text <- root.loading ? "后台正在查找…" : "搜索结果"; color <- #b8caff; }
+            Text { text <- root.loading ? "Searching in background…" : "Results"; color <- #b8caff; }
         }
         results-view := ListView {
             background <- #223249;
@@ -67,7 +67,7 @@ export component AsyncDemo inherits Window {
         }
         Text { text <- root.local-status; }
         local := Button {
-            text <- "启动 UI 线程 Future";
+            text <- "Start a UI thread future";
             clicked() => { root.start-local(); }
         }
     }

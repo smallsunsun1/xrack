@@ -7,7 +7,7 @@ struct QualityActor {
 }
 
 export component QualityDemo inherits Window {
-    title <- "XRack · 视口画质";
+    title <- "XRack · Viewport quality";
     width <- 480px;
     height <- 300px;
     resizable <- false;
@@ -79,12 +79,12 @@ export component QualityDemo inherits Window {
             text <- root.aa-scale > 1 ? "1.5×" : "SSAA";
             clicked => { root.aa-scale = root.aa-scale > 1 ? 1 : 1.5; }
         }
-        fog-toggle := CheckBox { width <- 54px; text <- "雾"; checked <-> root.fog; }
+        fog-toggle := CheckBox { width <- 54px; text <- "Fog"; checked <-> root.fog; }
         hdr-toggle := CheckBox { width <- 68px; text <- "HDR"; checked <-> root.hdr; }
-        glass-toggle := CheckBox { width <- 65px; text <- "玻璃"; checked <-> root.show-glass; }
+        glass-toggle := CheckBox { width <- 65px; text <- "Glass"; checked <-> root.show-glass; }
         progressive-toggle := Button {
             width <- 78px;
-            text <- root.aa-frames == 0 ? "累积" : "累积 " + root.aa-frames;
+            text <- root.aa-frames == 0 ? "Accumulate" : "Accumulate " + root.aa-frames;
             clicked => {
                 root.aa-frames = root.aa-frames == 0 ? 2
                     : root.aa-frames == 2 ? 4

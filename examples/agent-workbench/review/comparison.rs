@@ -25,11 +25,11 @@ impl Scope {
                 let base = resolve_branch(root, branch)?;
                 let head = resolve_commit(root, "HEAD")?;
                 let (bytes, truncated) = git(root, &["merge-base", &base, &head], 128)
-                    .map_err(|_| "当前提交与所选分支没有可用的共同祖先")?;
+                    .map_err(|_| "No common ancestor for this commit and branch")?;
                 let common = object_id(&bytes, truncated)?;
                 Ok(Range {
                     parent: common,
-                    caption: format!("相对 {branch} · {}", &head[..8]),
+                    caption: format!("Relative {branch} · {}", &head[..8]),
                     head,
                     fixed_target: None,
                 })
@@ -46,7 +46,7 @@ impl Scope {
                     .unwrap_or_default();
                 Ok(Range {
                     parent,
-                    caption: format!("提交 {}", &head[..8]),
+                    caption: format!("Commit {}", &head[..8]),
                     fixed_target: Some(head.clone()),
                     head,
                 })
@@ -68,16 +68,16 @@ fn resolve_branch(root: &Path, name: &str) -> Result<String, String> {
                 Err(error)
             }
         })
-        .map_err(|_| format!("找不到分支 {name}"))
+        .map_err(|_| format!("Branch not found {name}"))
 }
 
 fn object_id(bytes: &[u8], truncated: bool) -> Result<String, String> {
     let id = std::str::from_utf8(bytes)
-        .map_err(|_| "Git 对象 ID 无效")?
+        .map_err(|_| "Invalid Git object ID")?
         .trim();
     if truncated || !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
-        return Err("Git 对象 ID 无效".into());
+        return Err("Invalid Git object ID".into());
     }
     Ok(id.into())
 }
@@ -112,7 +112,7 @@ struct File {
 }
 
 fn parse_files(bytes: &[u8]) -> Result<Vec<File>, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "变更路径必须是 UTF-8")?;
+    let text = std::str::from_utf8(bytes).map_err(|_| "Changed path must be UTF-8")?;
     let mut fields = text.split_terminator('\0');
     let mut files = Vec::new();
     while let Some(status) = fields.next() {
@@ -121,16 +121,16 @@ fn parse_files(bytes: &[u8]) -> Result<Vec<File>, String> {
             .first()
             .copied()
             .filter(u8::is_ascii_uppercase)
-            .ok_or("Git 返回了无效的文件状态")?;
+            .ok_or("Git Invalid file status returned")?;
         let path = fields
             .next()
             .filter(|path| !path.is_empty())
-            .ok_or("Git 未返回文件路径")?;
+            .ok_or("Git No file path returned")?;
         let (path, previous) = if matches!(code, b'R' | b'C') {
             let renamed = fields
                 .next()
                 .filter(|path| !path.is_empty())
-                .ok_or("Git 未返回目标路径")?;
+                .ok_or("Git No target path returned")?;
             (renamed, Some(path.into()))
         } else {
             (path, None)
@@ -159,7 +159,7 @@ pub(super) fn load(workspace: &Path, selected: &str, scope: &Scope) -> Result<Re
     args.extend(["--name-status", "-z", "--"]);
     let (bytes, truncated) = git(&root, &args, STATUS_LIMIT)?;
     if truncated {
-        return Err("变更列表过大，无法显示".into());
+        return Err("Change list too large. Cannot display".into());
     }
     let files = parse_files(&bytes)?;
     let count = files.len();
@@ -176,7 +176,7 @@ pub(super) fn load(workspace: &Path, selected: &str, scope: &Scope) -> Result<Re
         let body = git(&root, &args, PATCH_LIMIT).map(|(bytes, truncated)| {
             let mut text = String::from_utf8_lossy(&bytes).into_owned();
             if truncated {
-                text.push_str("\n预览已截断。\n");
+                text.push_str("\nPreview truncated.\n");
             }
             text
         });
@@ -193,7 +193,7 @@ pub(super) fn load(workspace: &Path, selected: &str, scope: &Scope) -> Result<Re
         files: files.into_iter().map(|file| file.row).collect(),
         selected,
         base: root.to_string_lossy().into_owned(),
-        status: format!("{} · {} 个变更文件", range.caption, count),
+        status: format!("{} · {} changed files", range.caption, count),
         body,
         index: IndexSummary::default(),
         comparison: Some(Metadata {
@@ -211,13 +211,13 @@ pub(super) fn source(root: &Path, tree: &str, path: &str) -> Result<String, Stri
         &["cat-file", "blob", &format!("{tree}:{path}")],
         PATCH_LIMIT,
     )
-    .map_err(|_| "这个版本中无法打开该文件的源码")?;
+    .map_err(|_| "Source cannot be opened for this revision")?;
     if bytes.contains(&0) {
-        return Ok("二进制文件".into());
+        return Ok("Binary file".into());
     }
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if truncated {
-        text.push_str("\n预览已截断。\n");
+        text.push_str("\nPreview truncated.\n");
     }
     Ok(text)
 }

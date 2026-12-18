@@ -25,16 +25,16 @@ impl House {
     pub const ALL: [Self; 3] = [Self::Grove, Self::Gale, Self::Ember];
     pub fn name(self) -> &'static str {
         match self {
-            Self::Grove => "铁木盟",
-            Self::Gale => "逐风庭",
-            Self::Ember => "熔火誓",
+            Self::Grove => "Ironwood Pact",
+            Self::Gale => "Wind Court",
+            Self::Ember => "Molten Oath",
         }
     }
     pub fn summary(self) -> &'static str {
         match self {
-            Self::Grove => "铁卫减伤 · 交木 +3 · 青藤翼护盾",
-            Self::Gale => "远程移速 +12% · 疾风翼加速",
-            Self::Ember => "近战攻击 +4 · 赤焰翼攻城",
+            Self::Grove => "Iron Guard defense · Deliver wood +3 · Ivywing shield",
+            Self::Gale => "Ranged speed +12% · Windwing haste",
+            Self::Ember => "Melee attack +4 · Flamewing siege",
         }
     }
     pub fn from_index(n: f64) -> Option<Self> {
@@ -81,9 +81,9 @@ impl Realm {
     }
     pub fn tier_name(&self) -> &'static str {
         match self.tier {
-            1 => "据城",
-            2 => "要塞",
-            _ => "王城",
+            1 => "Citadel",
+            2 => "Fortress",
+            _ => "Capital",
         }
     }
     pub fn attack(&self, k: Kind) -> i32 {
@@ -118,11 +118,11 @@ impl Realm {
 }
 
 pub const OBJECTIVES: [(&str, &str, u32); 5] = [
-    ("mining", "交付金矿", 4),
-    ("army", "集结部队", 8),
-    ("tier", "升级主堡", 2),
-    ("clear", "清剿营地", 1),
-    ("hold", "驻守据点（秒）", 10),
+    ("mining", "Deliver gold", 4),
+    ("army", "Rally troops", 8),
+    ("tier", "Upgrade keep", 2),
+    ("clear", "Clear camp", 1),
+    ("hold", "Hold outpost (s)", 10),
 ];
 pub fn objective_name(key: &str) -> &str {
     OBJECTIVES.iter().find(|e| e.0 == key).map_or(key, |e| e.1)
@@ -154,7 +154,7 @@ pub fn validate(plan: &[Mission]) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "请检查任务类型、阶段目标或奖励，最多六个阶段、八座营地",
+            "Check mission type, target and reward. Limit of six stages and eight camps.",
         ));
     }
     Ok(())
@@ -188,16 +188,16 @@ impl Battle {
                 .units()
                 .any(|(_, u)| u.kind == side.unit(Keep) && u.hp > 0 && u.remaining == 0)
         {
-            return Some("需要主堡");
+            return Some("Requires keep");
         }
         if faction.realm.building != 0 {
-            return Some("升级中");
+            return Some("Upgrading");
         }
         let Some((gold, wood, _)) = faction.realm.upgrade() else {
-            return Some("已满级");
+            return Some("Max level");
         };
         if faction.stock < wood || faction.gold < gold {
-            return Some("资源不足");
+            return Some("Not enough resources");
         }
         None
     }
@@ -213,7 +213,10 @@ impl Battle {
         state.stock -= w;
         state.realm.building = t;
         if side == Side::West {
-            self.hint = format!("主堡升级中 · {} 秒，仍可训练工匠", t / 20);
+            self.hint = format!(
+                "Keep upgrade · {} s remaining. Workers can still train.",
+                t / 20
+            );
         }
         true
     }
@@ -225,7 +228,7 @@ impl Battle {
             self.blue.gold += g;
             self.blue.stock += w;
             self.blue.realm.building = 0;
-            self.hint = "已取消升级，返还全部费用".into();
+            self.hint = "Upgrade canceled, Full refund".into();
         }
     }
     pub fn realm_tick(&mut self, side: Side) {
@@ -238,7 +241,7 @@ impl Battle {
             r.tier += 1;
             let name = r.tier_name();
             if side == Side::West {
-                self.hint = format!("主堡升为{name} · 人口上限 +3，建筑护甲 +2");
+                self.hint = format!("Keep upgraded to {name} · Supply cap +3, Building armor +2");
             }
         }
     }
@@ -254,12 +257,12 @@ impl Battle {
     pub fn chapter(&self) -> String {
         let plan = self.plan();
         let Some(i) = self.blue.realm.campaign.current(plan) else {
-            return "攻破敌堡".into();
+            return "Destroy enemy keep".into();
         };
         let m = &plan[i];
         let n = self.blue.realm.campaign.progress()[i];
         format!(
-            "{}. {}  {n}/{}   +{} 金",
+            "{}. {}  {n}/{}   +{} Gold",
             i + 1,
             objective_name(&m.objective),
             m.target,
@@ -305,14 +308,14 @@ impl Battle {
                 f.gold += gold as i32;
                 won[side as usize] = r.campaign.complete(plan);
                 if side == Side::West {
-                    self.hint = format!("阶段 {} 完成 · 赤金 +{gold}", i + 1);
+                    self.hint = format!("Stage {} Done · Gold +{gold}", i + 1);
                 }
             }
         }
         self.result = match won {
-            [true, false] => "战役达成",
-            [false, true] => "对手完成战役",
-            [true, true] => "双方同时达成",
+            [true, false] => "Mission complete",
+            [false, true] => "Opponent finished the campaign",
+            [true, true] => "Both sides finished",
             _ => "",
         };
     }
@@ -525,7 +528,7 @@ mod tests {
         b.blue.realm.deliveries = 2;
         b.campaign_tick();
         assert_eq!(b.blue.gold, 230);
-        assert!(b.chapter().contains("驻守"));
+        assert!(b.chapter().contains("Hold outpost"));
         b.sites[0].control.owner = Some(Side::West);
         for _ in 0..39 {
             b.campaign_tick();
@@ -538,7 +541,7 @@ mod tests {
             b.campaign_tick();
         }
         assert_eq!(b.blue.gold, 250);
-        assert_eq!(b.result, "战役达成");
+        assert_eq!(b.result, "Mission complete");
         Ok(())
     }
     #[test]

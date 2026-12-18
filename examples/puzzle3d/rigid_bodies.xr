@@ -7,7 +7,7 @@ struct RigidActor {
 }
 
 export component RigidBodiesDemo inherits Window {
-    title <- "XRack · 动态刚体";
+    title <- "XRack · Dynamic body";
     width <- 640px; height <- 470px;
     resizable <- false;
     background <- #182637;
@@ -135,15 +135,15 @@ export component RigidBodiesDemo inherits Window {
         model <- root.bodies; camera-yaw <- -20; camera-pitch <- 38; camera-distance <- 10.5;
         scene-background <- #253d53; ambient-intensity <- 0.4; multisampling <- true;
     }
-    Text { x <- 16px; y <- 14px; color <- #eef3f9; text <- "模拟步数 " + root.ticks; }
+    Text { x <- 16px; y <- 14px; color <- #eef3f9; text <- "Simulation steps " + root.ticks; }
     sensor-status := Text {
         x <- 16px; y <- 41px;
         color <- root.sensor-active ? #82eac9 : #c3d1e5;
-        text <- "感应区 " + root.sensor-count + " · 进入 " + root.sensor-entries + " · 离开 " + root.sensor-exits;
+        text <- "Sensor " + root.sensor-count + " · Enter " + root.sensor-entries + " · Leave " + root.sensor-exits;
     }
     sensor-toggle := CheckBox {
         x <- 508px; y <- 12px; width <- 116px; height <- 33px;
-        text <- "感应启用"; checked <- root.sensor-enabled;
+        text <- "Sensor on"; checked <- root.sensor-enabled;
         toggled => {
             if root.first == 0 { root.reset(); }
             root.enable-sensor(!root.sensor-enabled);
@@ -152,14 +152,14 @@ export component RigidBodiesDemo inherits Window {
     HorizontalLayout {
         x <- 14px; y <- 412px; width <- 612px; height <- 44px; spacing <- 10px;
         run-button := Button {
-            width <- 105px; text <- root.running ? "暂停" : "运行";
+            width <- 105px; text <- root.running ? "Pause" : "Run";
             clicked => { root.running = !root.running; }
         }
-        step-button := Button { width <- 105px; text <- "单步"; clicked => { root.advance(); } }
-        launch-button := Button { width <- 105px; text <- "施加冲量"; clicked => { root.launch(); } }
-        reset-button := Button { width <- 105px; text <- "重置"; clicked => { root.reset(); } }
+        step-button := Button { width <- 105px; text <- "Step"; clicked => { root.advance(); } }
+        launch-button := Button { width <- 105px; text <- "Apply impulse"; clicked => { root.launch(); } }
+        reset-button := Button { width <- 105px; text <- "Reset"; clicked => { root.reset(); } }
         lift-button := Button {
-            width <- 105px; text <- root.lift-raised ? "降下平台" : "升起平台";
+            width <- 105px; text <- root.lift-raised ? "Lower platform" : "Raise platform";
             clicked => {
                 if root.first == 0 { root.reset(); }
                 root.lift-raised = !root.lift-raised;

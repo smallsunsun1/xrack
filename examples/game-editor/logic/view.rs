@@ -66,14 +66,14 @@ impl Canvas {
                             .as_ref()
                             .is_some_and(|d| d.ports.contains_key(&port.name));
                     let kind = if c.port.event {
-                        "事件"
+                        "Event"
                     } else {
                         port.result.map_or("void", super::ports::spelling)
                     };
                     let value = if subscribed {
-                        "已订阅"
+                        "Subscribed"
                     } else if c.port.event {
-                        "未订阅"
+                        "Unsubscribed"
                     } else {
                         "Rust"
                     };
@@ -284,11 +284,11 @@ impl Canvas {
         });
         ui.set_xr_help(
             if n.parent.is_none() {
-                "选择三角端口插入后续节点。用下方参数单独触发此事件。"
+                "Select a triangle pin to append nodes. Trigger this event with the parameters below."
             } else if port.is_some() {
-                "运行预览可在组件副本上验证方法并查看结果。"
+                "Run preview on a copy to inspect method results."
             } else {
-                "将圆形输出连接到表达式或信号输入。运行预览查看本次读取的值。"
+                "Connect a round output to an expression or signal input. Run preview to inspect the value."
             }
             .into(),
         );
@@ -299,7 +299,7 @@ impl Canvas {
                     format!("{} · {}", name, super::ports::spelling(*ty))
                 })
             } else {
-                ["frame  ·  帧", "hp  ·  生命"][i].to_string()
+                ["frame  ·  Frame", "hp  ·  Health"][i].to_string()
             }
         };
         ui.set_xr_arg_a(caption(0));
@@ -309,19 +309,20 @@ impl Canvas {
         ui.set_xr_selected_x(x);
         ui.set_xr_selected_y(y);
         ui.set_xr_key(self.selected as i64);
+        ui.set_xr_statement(n.parent.is_some());
         ui.set_xr_inputs(n.inputs.len() as i64);
         ui.set_xr_selection(format!("{}    /    L{}", title(n, 18), n.span.line));
         let hint = if self.data.is_some() {
-            "点击圆形输入替换表达式，点击节点取消连线".into()
+            "Click a round input to replace expression. Click a node to cancel".into()
         } else if let Some((_, pin)) = self.order {
-            let port = ["之后", "真分支", "假分支"][pin];
+            let port = ["After", "True branch", "False branch"][pin];
             format!(
-                "插入位置    /    {port}     ·    选择上方节点类型，或点另一个节点的执行输入移动它"
+                "Insert at    /    {port}     ·    Choose a node type above, or click another node's input to move it"
             )
         } else if asset.is_none() {
-            "模板预览    /    点击「添加到此对象」或编辑节点，开始为此对象添加逻辑".into()
+            "Template preview    /    Choose Attach or edit a node to add logic.".into()
         } else {
-            "拖动节点调整布局    ·    三角端口改变顺序    ·    圆形端口传值    ·    撤销 / 重做与场景共用".into()
+            "Drag nodes to arrange    ·    Triangle pins change order    ·    Round pins pass values    ·    Undo / Redo shared with scene".into()
         };
         ui.set_xr_info(hint);
         let mut message = String::new();
@@ -341,7 +342,7 @@ impl Canvas {
             } else {
                 let _ = writeln!(
                     message,
-                    "轨迹    {}",
+                    "Trajectory    {}",
                     trace
                         .steps
                         .iter()
@@ -359,23 +360,25 @@ impl Canvas {
         };
         if let Some(out) = result {
             if let Some((yaw, scale)) = out.pose {
-                let _ = writeln!(message, "pose     旋转 {yaw}°    缩放 {scale}%");
+                let _ = writeln!(message, "pose     Rotation {yaw}°    Scale {scale}%");
             }
             if let Some((pitch, roll)) = out.tilt {
-                let _ = writeln!(message, "tilt       俯仰 {pitch}°    翻滚 {roll}°");
+                let _ = writeln!(message, "tilt       Pitch {pitch}°    Roll {roll}°");
             }
             if let Some([vx, vz]) = out.drive {
-                let _ = writeln!(message, "drive    X {vx}   Z {vz}   单位 / 秒");
+                let _ = writeln!(message, "drive    X {vx}   Z {vz}   units / s");
             }
             if out.tilt.is_none()
                 && out.pose.is_none()
                 && out.drive.is_none()
                 && trace.is_none_or(|t| t.fields.is_empty())
             {
-                message.push_str("未发出信号");
+                message.push_str("No signal emitted");
             }
         } else {
-            message.push_str("运行预览可查看执行路径、局部变量和信号结果。预览不会修改场景。");
+            message.push_str(
+                "Preview shows execution, locals and signals without changing the scene.",
+            );
         }
         let lines = message
             .lines()

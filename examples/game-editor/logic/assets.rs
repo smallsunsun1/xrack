@@ -34,7 +34,9 @@ fn bytes(root: &Path) -> io::Result<Option<Vec<u8>>> {
     match file.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
-        Ok(m) if !m.is_file() || m.len() > LIMIT as u64 => Err(invalid("项目蓝图文件无效或过大")),
+        Ok(m) if !m.is_file() || m.len() > LIMIT as u64 => {
+            Err(invalid("Invalid or oversized blueprint file"))
+        }
         Ok(_) => Ok(Some(fs::read(file)?)),
     }
 }
@@ -76,11 +78,11 @@ fn apply(source: &str, params: &Params) -> io::Result<String> {
     let keys = parameters(&doc);
     let mut changes = Vec::new();
     for (key, value) in params {
-        let range = keys
-            .get(key)
-            .ok_or_else(|| io::Error::other(format!("参数 {key} 缺失或不再是字面量")))?;
+        let range = keys.get(key).ok_or_else(|| {
+            io::Error::other(format!("Parameters {key} missing or no longer literal"))
+        })?;
         if kind(value) != kind(source[range.clone()].trim()) {
-            return Err(io::Error::other(format!("参数 {key} 的类型不匹配")));
+            return Err(io::Error::other(format!("Parameters {key} type mismatch")));
         }
         changes.push((range.clone(), value));
     }
@@ -106,7 +108,7 @@ fn check(name: &str) -> io::Result<()> {
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
     {
         return Err(invalid(
-            "请输入 1 至 40 个字母、数字、下划线或短横线作为名称",
+            "Enter 1–40 letters, digits, underscores or hyphens.",
         ));
     }
     Ok(())
@@ -131,12 +133,14 @@ impl Catalog {
         let mut chain = Vec::new();
         loop {
             if chain.len() > 16 {
-                return Err(invalid("蓝图继承链循环或超过 16 层"));
+                return Err(invalid(
+                    "Blueprint inheritance cycle or depth over 16 Layer",
+                ));
             }
             match self
                 .entries
                 .get(key)
-                .ok_or_else(|| io::Error::other(format!("找不到项目蓝图 {key}")))?
+                .ok_or_else(|| io::Error::other(format!("Blueprint not found {key}")))?
             {
                 Template::Source(text) => {
                     let mut values = Params::new();
@@ -154,7 +158,7 @@ impl Catalog {
     }
     fn validate(&self, registry: &Registry) -> io::Result<()> {
         if self.entries.len() > 128 {
-            return Err(invalid("项目蓝图超过 128 个"));
+            return Err(invalid("Project blueprint exceeds 128 items"));
         }
         for key in self.entries.keys() {
             check(key)?;
@@ -166,13 +170,15 @@ impl Catalog {
     fn save(&mut self, root: &Path) -> io::Result<()> {
         let data = serde_json::to_vec_pretty(&self.entries).map_err(io::Error::other)?;
         if data.len() > LIMIT {
-            return Err(invalid("项目蓝图超过 2 MiB"));
+            return Err(invalid("Project blueprint exceeds 2 MiB"));
         }
         let mut file = tempfile::NamedTempFile::new_in(root)?;
         file.write_all(&data)?;
         file.as_file().sync_all()?;
         if bytes(root)? != self.baseline {
-            return Err(invalid("项目蓝图已被其他窗口修改，请重新打开项目"));
+            return Err(invalid(
+                "Blueprint modified in another window. Reopen the project",
+            ));
         }
         if self.baseline.is_some() {
             file.persist(root.join(FILE)).map_err(|e| e.error)?;
@@ -266,7 +272,7 @@ impl Editor {
         index: usize,
     ) -> io::Result<&'static str> {
         if self.session.is_some() || self.peer.is_some() {
-            return Err(invalid("项目蓝图需要本地编辑模式"));
+            return Err(invalid("Project blueprints require local editing"));
         }
         let actor = play::read::<ActorSource>(self.doc.current(), id, NAME);
         let reg = self.inspector.registry();
@@ -294,26 +300,28 @@ impl Editor {
                 ui.set_bp_key(String::new());
                 ui.set_bp_value(String::new());
                 ui.set_bp_name(String::new());
-                return Ok("项目资产独立保存。实例变更由场景撤销和保存。");
+                return Ok(
+                    "Project assets saved separately. Undo and save instances with the scene.",
+                );
             }
             "xr-bp-select" => {
                 let key = catalog
                     .entries
                     .keys()
                     .nth(index)
-                    .ok_or_else(|| invalid("所选资产已变化"))?
+                    .ok_or_else(|| invalid("Selected asset changed"))?
                     .clone();
                 self.levels.blueprints.selected = key;
                 ui.set_bp_key(String::new());
                 ui.set_bp_value(String::new());
-                return Ok("已选择项目蓝图");
+                return Ok("Project blueprint selected");
             }
             "xr-bp-param" => {
                 let doc = Projection::parse(&catalog.resolve(&selected)?)?;
                 let (key, r) = parameters(&doc)
                     .into_iter()
                     .nth(index)
-                    .ok_or_else(|| invalid("参数已变化"))?;
+                    .ok_or_else(|| invalid("Parameters changed"))?;
                 ui.set_bp_value(
                     params
                         .get(&key)
@@ -321,7 +329,7 @@ impl Editor {
                         .unwrap_or_else(|| doc.text[r].trim().into()),
                 );
                 ui.set_bp_key(key);
-                return Ok("可修改标量参数值");
+                return Ok("Edit scalar values");
             }
             "xr-bp-create" | "xr-bp-derive" | "xr-bp-update" => {
                 let name = if action == "xr-bp-update" {
@@ -331,14 +339,14 @@ impl Editor {
                 };
                 check(&name)?;
                 if action != "xr-bp-update" && catalog.entries.contains_key(&name) {
-                    return Err(invalid("同名项目资产已存在"));
+                    return Err(invalid("Asset name already taken"));
                 }
                 let item = if action == "xr-bp-derive" {
                     if !parameter.is_empty() {
                         params.insert(parameter, value);
                     }
                     if params.is_empty() {
-                        return Err(invalid("请设置至少一个派生参数"));
+                        return Err(invalid("Set at least one variant parameter"));
                     }
                     Template::Variant {
                         parent: selected,
@@ -348,9 +356,13 @@ impl Editor {
                     if action == "xr-bp-update"
                         && !matches!(catalog.entries.get(&name), Some(Template::Source(_)))
                     {
-                        return Err(invalid("只能更新基础蓝图源码"));
+                        return Err(invalid("Only base blueprint source can be updated"));
                     }
-                    Template::Source(actor.ok_or_else(|| invalid("请先挂载 XRack 逻辑"))?.source)
+                    Template::Source(
+                        actor
+                            .ok_or_else(|| invalid("Attach first XRack Logic"))?
+                            .source,
+                    )
                 };
                 let mut next = catalog.clone();
                 next.entries.insert(name.clone(), item);
@@ -385,13 +397,13 @@ impl Editor {
                     .levels
                     .directory
                     .as_deref()
-                    .ok_or_else(|| invalid("请在项目中发布蓝图资产"))?;
+                    .ok_or_else(|| invalid("Publish a project blueprint"))?;
                 next.save(root)?;
                 self.levels.blueprints = next;
                 ui.set_bp_name(String::new());
                 ui.set_bp_key(String::new());
                 ui.set_bp_value(String::new());
-                return Ok("已写入项目蓝图。已有实例可在对应场景拉取更新。");
+                return Ok("Project blueprint saved. Pull updates in each instance's scene.");
             }
             "xr-bp-mount" => params.clear(),
             "xr-bp-override" if current.is_some() && !parameter.is_empty() => {
@@ -409,10 +421,12 @@ impl Editor {
                 link.clear();
                 params.clear();
             }
-            _ => return Err(invalid("请选择已挂载的项目蓝图和参数")),
+            _ => return Err(invalid("Select a linked blueprint and parameter")),
         }
         let source = if link.is_empty() {
-            actor.ok_or_else(|| invalid("对象没有蓝图"))?.source
+            actor
+                .ok_or_else(|| invalid("No blueprint attached"))?
+                .source
         } else {
             checked(catalog, reg, self.doc.current(), id, &link, &params)?
         };
@@ -435,6 +449,6 @@ impl Editor {
             )
         })?;
         self.panels.xr.load(ui, id, &source, 0);
-        Ok("项目蓝图实例已更新，可撤销")
+        Ok("Blueprint instances updated, Undoable")
     }
 }

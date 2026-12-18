@@ -7,7 +7,7 @@ struct LayerActor {
 }
 
 export component WindowLayersDemo inherits Window {
-    title <- "XRack · 窗口 3D 底层与顶层";
+    title <- "XRack · Window 3D Bottom and top";
     width <- 384px; height <- 276px; background <- #192638;
     in-out property <string> mode: "underlay";
     in-out property <bool> msaa: false;
@@ -30,7 +30,7 @@ export component WindowLayersDemo inherits Window {
 
     overlap-button := Button {
         x <- 22px; y <- 92px; width <- 148px; height <- 38px;
-        text <- "点击 2D 按钮";
+        text <- "Click 2D Button";
         clicked => { root.ui-hits += 1; }
     }
     viewport := SceneView3D {
@@ -49,7 +49,7 @@ export component WindowLayersDemo inherits Window {
     Text { x <- 16px; y <- 200px; text <- "2D " + root.ui-hits + "   3D " + root.view-hits; color <- #d6e6f4; }
     layer-toggle := Button {
         x <- 16px; y <- 225px; width <- 148px; height <- 38px;
-        text <- root.mode == "underlay" ? "切换到顶层" : "切换到底层";
+        text <- root.mode == "underlay" ? "Top layer" : "Bottom layer";
         clicked => { root.mode = root.mode == "underlay" ? "overlay" : "underlay"; }
     }
     samples-toggle := CheckBox {

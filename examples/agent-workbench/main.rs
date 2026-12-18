@@ -62,13 +62,13 @@ struct Args {
 fn workspace_path(path: &Path) -> Result<String, String> {
     let path = path
         .canonicalize()
-        .map_err(|error| format!("无法打开工作目录：{error}"))?;
+        .map_err(|error| format!("Cannot open working directory: {error}"))?;
     if !path.is_dir() {
-        return Err("请选择目录".into());
+        return Err("Select a directory".into());
     }
     path.into_os_string()
         .into_string()
-        .map_err(|_| "工作目录必须是 UTF-8 路径".into())
+        .map_err(|_| "Working directory must be a UTF-8 path".into())
 }
 
 fn folder_name(path: &str) -> String {
@@ -81,13 +81,13 @@ fn folder_name(path: &str) -> String {
 
 fn activity_status(state: ActivityState) -> &'static str {
     match state {
-        ActivityState::Pending => "待处理",
-        ActivityState::Running => "进行中",
-        ActivityState::Completed => "已完成",
-        ActivityState::Failed => "失败",
-        ActivityState::Declined => "已拒绝",
-        ActivityState::Interrupted => "已停止",
-        ActivityState::Unfinished => "未完成",
+        ActivityState::Pending => "Pending",
+        ActivityState::Running => "In progress",
+        ActivityState::Completed => "Completed",
+        ActivityState::Failed => "Failed",
+        ActivityState::Declined => "Rejected",
+        ActivityState::Interrupted => "Stopped",
+        ActivityState::Unfinished => "Incomplete",
     }
 }
 
@@ -99,11 +99,11 @@ fn transcript_row(
     let (kind, heading, status, tone, body) = match entry {
         Entry::User(message) => (
             "user",
-            "你".into(),
+            "You".into(),
             if message.prompt_text().trim().is_empty() {
                 blank
             } else {
-                "可编辑".into()
+                "Editable".into()
             },
             "",
             StyledText::from_plain_text(&message.display),
@@ -112,7 +112,7 @@ fn transcript_row(
             "assistant",
             "Codex".into(),
             if *finalized && !text.trim().is_empty() {
-                "已完成".into()
+                "Completed".into()
             } else {
                 blank
             },
@@ -121,8 +121,8 @@ fn transcript_row(
         ),
         Entry::Proposal { text, finalized } => (
             "proposal",
-            "建议方案".into(),
-            if *finalized { "已完成" } else { "草稿" }.into(),
+            "Proposal".into(),
+            if *finalized { "Completed" } else { "Draft" }.into(),
             "",
             file_references::transcript_document(text, markdown),
         ),
@@ -136,15 +136,15 @@ fn transcript_row(
             };
             let mut output = if activity.output.is_empty() {
                 if state == ActivityState::Running {
-                    "等待命令输出…".into()
+                    "Waiting for output…".into()
                 } else {
-                    "没有命令输出".into()
+                    "No command output".into()
                 }
             } else {
                 activity.output.clone()
             };
             if activity.output_truncated {
-                output.push_str("\n\n输出已截断。");
+                output.push_str("\n\nOutput truncated.");
             }
             let status = activity_status(state);
             (
@@ -191,22 +191,22 @@ fn transcript_row(
             }
             (
                 "plan",
-                "执行计划".into(),
-                format!("{done}/{} 已完成", plan.steps.len()),
+                "Plan".into(),
+                format!("{done}/{} Completed", plan.steps.len()),
                 "",
                 StyledText::from_plain_text(summary),
             )
         }
         Entry::Changes(diff) => (
             "changes",
-            "本轮改动".into(),
+            "Turn changes".into(),
             review::turn_summary(diff),
             "",
             StyledText::from_plain_text(""),
         ),
         Entry::Compaction => (
             "compaction",
-            "上下文已压缩".into(),
+            "Context compacted".into(),
             blank,
             "",
             StyledText::from_plain_text(""),
@@ -215,11 +215,11 @@ fn transcript_row(
             let (summary, locations) = review_reports::report_summary(report);
             (
                 "code-review",
-                "代码审阅".into(),
+                "Code review".into(),
                 if locations == 0 {
-                    "已完成".into()
+                    "Completed".into()
                 } else {
-                    format!("{locations} 处可定位意见")
+                    format!("{locations} linked comments")
                 },
                 "",
                 StyledText::from_markdown(summary)
@@ -273,7 +273,7 @@ fn update_conversations(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: 
             folder: entry
                 .project_workspace
                 .as_ref()
-                .map_or_else(String::new, |_| "工作树".into()),
+                .map_or_else(String::new, |_| "Worktree".into()),
             activity: entry.activity.key().into(),
             shown: shown && !pinned_shown,
             pinned: entry.pinned && !entry.archived,
@@ -308,7 +308,7 @@ fn update_conversations(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: 
         .and_then(|row| row.project_workspace.as_deref())
         .map_or_else(
             || folder_name(&snapshot.view.workspace),
-            |project| format!("{} · 工作树", folder_name(project)),
+            |project| format!("{} · Worktree", folder_name(project)),
         );
     ui.set_workspace_name(name);
     ui.set_switching(snapshot.view.restoring);
@@ -373,11 +373,11 @@ fn update_projects(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Optio
                 }
             }
             if attention {
-                label.push_str(" · 待确认");
+                label.push_str(" · Pending");
             } else if running > 0 {
-                label.push_str(&format!(" · {running} 项运行中"));
+                label.push_str(&format!(" · {running} running"));
             } else if updated {
-                label.push_str(" · 有更新");
+                label.push_str(" · Updated");
             }
             let choice = GenerationChoice {
                 key: path.clone(),
@@ -718,16 +718,16 @@ fn update_fork(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Option<&S
         choices.clear();
         choices.push(GenerationChoice {
             key: String::new(),
-            label: "完整会话".into(),
+            label: "Full conversation".into(),
         });
         for (index, point) in snapshot.view.fork_points.iter().rev().enumerate() {
             if let Some(cutoff) = point.response.and_then(|row| message_forks.get_mut(row)) {
                 cutoff.clone_from(&point.id);
             }
             let position = if index == 0 {
-                "最近一轮".into()
+                "Latest turn".into()
             } else {
-                format!("向前 {index} 轮")
+                format!("Forward {index} turn")
             };
             choices.push(GenerationChoice {
                 key: point.id.clone(),
@@ -752,8 +752,8 @@ fn update_context(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Option
         ui.set_context_known(false);
         ui.set_context_window_known(false);
         ui.set_context_fraction(0.0);
-        ui.set_context_button_text("用量".into());
-        ui.set_context_summary("发起一轮对话后显示用量。".into());
+        ui.set_context_button_text("Usage".into());
+        ui.set_context_summary("Usage appears after the first turn.".into());
         ui.set_context_recent(String::new());
         ui.set_context_total(String::new());
         return;
@@ -763,16 +763,16 @@ fn update_context(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Option
     ui.set_context_window_known(fraction.is_some());
     ui.set_context_fraction(fraction.unwrap_or_default());
     ui.set_context_button_text(fraction.map_or_else(
-        || "用量".into(),
-        |fraction| format!("上下文 {:.0}%", fraction * 100.0),
+        || "Usage".into(),
+        |fraction| format!("Context {:.0}%", fraction * 100.0),
     ));
     ui.set_context_summary(match usage.window {
         Some(window) => format!("{} / {window} token", usage.last.total),
-        None => format!("最近一次测量 {} token", usage.last.total),
+        None => format!("Last measurement {} token", usage.last.total),
     });
     let details = |counts: &session::TokenCounts| {
         format!(
-            "输入 {}   ·   缓存输入 {}\n输出 {}   ·   推理输出 {}",
+            "Input {}   ·   Cached input {}\nOutput {}   ·   Reasoning {}",
             counts.input, counts.cached, counts.output, counts.reasoning,
         )
     };
@@ -844,7 +844,7 @@ fn update_generation(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Opt
         choices.clear();
         choices.push(GenerationChoice {
             key: String::new(),
-            label: "会话默认".into(),
+            label: "Conversation default".into(),
         });
         for model in snapshot.models.iter() {
             choices.push(GenerationChoice {
@@ -867,19 +867,19 @@ fn update_generation(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Opt
             if model.default_effort.is_empty() {
                 choices.push(GenerationChoice {
                     key: String::new(),
-                    label: "默认".into(),
+                    label: "Default".into(),
                 });
             }
             for effort in &model.efforts {
                 let label = match effort.as_str() {
-                    "none" => "关闭",
-                    "minimal" => "最少",
-                    "low" => "低",
-                    "medium" => "中",
-                    "high" => "高",
-                    "xhigh" => "极高",
-                    "max" => "最大",
-                    "ultra" => "超高",
+                    "none" => "Close",
+                    "minimal" => "Minimum",
+                    "low" => "Low",
+                    "medium" => "Medium",
+                    "high" => "High",
+                    "xhigh" => "Extra high",
+                    "max" => "Maximum",
+                    "ultra" => "Extra high",
                     unknown => unknown,
                 };
                 choices.push(GenerationChoice {
@@ -890,7 +890,7 @@ fn update_generation(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Opt
         } else {
             choices.push(GenerationChoice {
                 key: String::new(),
-                label: "默认".into(),
+                label: "Default".into(),
             });
         }
     }
@@ -927,7 +927,7 @@ fn update_question(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Optio
         ui.set_question_token(page.token);
         ui.set_question_index(page.index as i64);
         ui.set_question_heading(if page.header.is_empty() {
-            format!("第 {} / {} 题", page.index + 1, page.total)
+            format!("Question {} of {}", page.index + 1, page.total)
         } else {
             format!("{}  ·  {} / {}", page.header, page.index + 1, page.total)
         });
@@ -937,7 +937,7 @@ fn update_question(ui: &mut AgentWorkbench, snapshot: &Snapshot, previous: Optio
         if !page.options.is_empty() {
             choices.push(GenerationChoice {
                 key: String::new(),
-                label: "请选择".into(),
+                label: "Select".into(),
             });
             for option in &page.options {
                 let label = if option.description.is_empty() {
@@ -978,7 +978,7 @@ async fn read_in_background<T: Send + 'static>(
         .map_err(|error| error.to_string())?;
     receiver
         .await
-        .map_err(|_| "后台文件操作已结束".to_owned())?
+        .map_err(|_| "Background file operation finished".to_owned())?
 }
 
 fn can_navigate(ui: &AgentWorkbench) -> bool {
@@ -1522,7 +1522,7 @@ fn attach(
         if !draft.is_empty() {
             draft.push_str("\n\n");
         }
-        draft.push_str("按以下方案继续执行。\n\n");
+        draft.push_str("Implement the following plan.\n\n");
         draft.push_str(text);
         ui.set_draft(draft);
     });
@@ -1787,9 +1787,9 @@ fn copy_transcript_text(
     ui.set_message_copy_index(index);
     ui.set_message_copy_offset(offset);
     ui.set_message_copy_status(if result.is_ok() {
-        "已复制".into()
+        "Copied".into()
     } else {
-        "复制失败".into()
+        "Copy failed".into()
     });
 }
 
@@ -1855,7 +1855,7 @@ fn start(args: Args) -> Result<(), String> {
         state_directory.clone(),
         keep_launch_workspace,
     )
-    .map_err(|error| format!("初始化 Codex 连接失败：{error}"))?;
+    .map_err(|error| format!("Could not connect to Codex ({error})"))?;
     let mut ui = AgentWorkbench::new();
     ui.set_workspace_name(folder_name(&workspace));
     ui.set_workspace(workspace);
@@ -1929,27 +1929,30 @@ mod tests {
         snapshot.view.conversation = 5;
         snapshot.view.entries = vec![
             Arc::new(Entry::Assistant {
-                text: "流式输出".into(),
+                text: "Streaming output".into(),
                 finalized: false,
             }),
             Arc::new(Entry::Assistant {
-                text: "**第一行**\n\n第二行".into(),
+                text: "**First line**\n\nSecond line".into(),
                 finalized: true,
             }),
         ];
         assert_eq!(
             copyable_response(&snapshot, 5, 1),
-            Some("**第一行**\n\n第二行")
+            Some("**First line**\n\nSecond line")
         );
         assert_eq!(copyable_response(&snapshot, 6, 1), None);
         assert_eq!(copyable_response(&snapshot, 5, 0), None);
         assert_eq!(copyable_response(&snapshot, 5, -1), None);
 
         let mut ui = AgentWorkbench::new();
-        ui.set_draft("已有草稿".into());
+        ui.set_draft("Existing draft".into());
         assert!(!append_message_quote(&mut ui, " \n"));
-        assert!(append_message_quote(&mut ui, "第一行\n\n第二行"));
-        assert_eq!(ui.get_draft(), "已有草稿\n\n> 第一行\n> \n> 第二行\n\n");
+        assert!(append_message_quote(&mut ui, "First line\n\nSecond line"));
+        assert_eq!(
+            ui.get_draft(),
+            "Existing draft\n\n> First line\n> \n> Second line\n\n"
+        );
     }
 
     #[test]
@@ -1959,22 +1962,22 @@ mod tests {
         let remembered = accepted.clone();
         ui.on_remember_composer_prompt(move |text| remembered.borrow_mut().push(text));
         let mut snapshot = Snapshot::connecting("/workspace".into());
-        ui.set_draft("原稿".into());
-        ui.set_submitted_draft("原稿".into());
+        ui.set_draft("Original".into());
+        ui.set_submitted_draft("Original".into());
         ui.set_followup_pending(true);
-        snapshot.view.followup_error = "超时".into();
+        snapshot.view.followup_error = "Timed out".into();
         update_followups(&mut ui, &snapshot, None);
-        assert_eq!(ui.get_draft(), "原稿");
+        assert_eq!(ui.get_draft(), "Original");
         assert!(!ui.get_followup_pending());
         assert!(accepted.borrow().is_empty());
 
         ui.set_followup_pending(true);
-        ui.set_submitted_draft("原稿".into());
-        ui.set_draft("原稿加上新的批注".into());
+        ui.set_submitted_draft("Original".into());
+        ui.set_draft("Original with new comments".into());
         snapshot.view.followup_error.clear();
         update_followups(&mut ui, &snapshot, None);
-        assert_eq!(ui.get_draft(), "原稿加上新的批注");
-        assert_eq!(accepted.borrow().as_slice(), ["原稿"]);
+        assert_eq!(ui.get_draft(), "Original with new comments");
+        assert_eq!(accepted.borrow().as_slice(), ["Original"]);
         ui.set_followup_pending(true);
         ui.set_submitted_draft(ui.get_draft());
         update_followups(&mut ui, &snapshot, None);
@@ -1987,15 +1990,15 @@ mod tests {
         let previous = Snapshot::connecting("/workspace".into());
         let mut native = previous.clone();
         native.view.busy = true;
-        ui.set_draft("下一条草稿".into());
-        ui.set_submitted_draft("下一条草稿".into());
+        ui.set_draft("Next draft".into());
+        ui.set_submitted_draft("Next draft".into());
         ui.set_sending_prompt(true);
         update_followups(&mut ui, &native, Some(&previous));
-        assert_eq!(ui.get_draft(), "下一条草稿");
+        assert_eq!(ui.get_draft(), "Next draft");
         assert!(!ui.get_sending_prompt());
 
         native.view.sent_prompts += 1;
-        ui.set_submitted_draft("下一条草稿".into());
+        ui.set_submitted_draft("Next draft".into());
         ui.set_sending_prompt(true);
         update_followups(&mut ui, &native, Some(&previous));
         assert!(ui.get_draft().is_empty());
@@ -2118,7 +2121,7 @@ mod tests {
         let mut page = snapshot.clone();
         page.view
             .entries
-            .insert(0, Arc::new(Entry::User("上一轮".into())));
+            .insert(0, Arc::new(Entry::User("Previous turn".into())));
         update(&mut ui, &page, Some(&snapshot));
         assert_eq!(
             ui.get_transcript_section_owners(),
@@ -2129,7 +2132,7 @@ mod tests {
 
         let mut edited = page.clone();
         edited.view.entries[1] = Arc::new(Entry::Assistant {
-            text: "只有正文".into(),
+            text: "Body only".into(),
             finalized: true,
         });
         update(&mut ui, &edited, Some(&page));
@@ -2156,7 +2159,7 @@ mod tests {
             command("bazel build", ActivityState::Completed, "compiled"),
             command("bazel test", ActivityState::Running, "only in test output"),
             Arc::new(Entry::Assistant {
-                text: "阶段总结".into(),
+                text: "Stage summary".into(),
                 finalized: true,
             }),
             command("git status --short", ActivityState::Completed, "clean"),
@@ -2165,7 +2168,7 @@ mod tests {
         let entries = ui.model_entries();
         let row_key = entries.row_key(1);
         let groups = ui.model_command_groups();
-        assert_eq!(groups.row(0).unwrap().status, "1 进行中");
+        assert_eq!(groups.row(0).unwrap().status, "1 In progress");
         assert_eq!(groups.row(1).unwrap().last, 1);
         assert_eq!(
             groups.row(3).unwrap(),
@@ -2179,7 +2182,7 @@ mod tests {
         let group = groups.row(0).unwrap();
         assert_eq!(
             (group.status.as_str(), group.status_tone.as_str()),
-            ("1 失败", "error")
+            ("1 Failed", "error")
         );
         assert_eq!(entries.row_key(1), row_key);
 
@@ -2198,7 +2201,7 @@ mod tests {
         assert_eq!(ui.get_expanded_command(), 2);
         assert_eq!(ui.get_chat_find_position(), 1);
         assert_eq!(entries.row_key(2), row_key);
-        assert_eq!(groups.row(1).unwrap().status, "1 失败");
+        assert_eq!(groups.row(1).unwrap().status, "1 Failed");
     }
 
     #[test]

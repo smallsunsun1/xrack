@@ -830,7 +830,7 @@ export component AgentWorkbench inherits Window {
     private property <bool> can-save-review-line <- root.review-line-edit-open && root.review-line-edit-dirty && !root.review-line-edit-busy && !root.switching;
     pure function can-edit-review-line(row: ReviewLine) -> bool {
         root.workspace-review-active && root.review-filter != "staged" && !root.switching && !root.review-index-busy && row.new-line > 0 &&
-        (row.section == "未暂存" || row.section == "未跟踪文件")
+        (row.section == "Unstaged" || row.section == "Untracked files")
     }
     in property <string> review-note-reference: "";
     in-out property <string> review-note-text: "";
@@ -842,11 +842,11 @@ export component AgentWorkbench inherits Window {
     in-out property <length> review-offset: 0px;
     pure function review-hunk-action(row: ReviewLine) -> string {
         root.workspace-review-active && row.kind == "hunk" && Strings.starts-with(row.content, "@@ ") ?
-        row.section == "未暂存" && root.review-filter != "staged" && root.review-can-stage-hunks ? @tr("stage-hunk") :
-        row.section == "已暂存" && root.review-filter != "unstaged" && root.review-can-unstage-hunks ? @tr("unstage-hunk") : "" : ""
+        row.section == "Unstaged" && root.review-filter != "staged" && root.review-can-stage-hunks ? @tr("stage-hunk") :
+        row.section == "Staged" && root.review-filter != "unstaged" && root.review-can-unstage-hunks ? @tr("unstage-hunk") : "" : ""
     }
     pure function can-revert-hunk(row: ReviewLine) -> bool {
-        root.show-revert-file && row.section == "未暂存" && row.kind == "hunk" && Strings.starts-with(row.content, "@@ ")
+        root.show-revert-file && row.section == "Unstaged" && row.kind == "hunk" && Strings.starts-with(row.content, "@@ ")
     }
     in-out property <bool> review-scope-open: false;
     in-out property <bool> review-scope-compare: false;
@@ -4044,7 +4044,7 @@ export component AgentWorkbench inherits Window {
                                                     visible <- root.command-output-toggle-visible(index);
                                                     checkable <- true;
                                                     checked <- root.expanded-command == index;
-                                                    text <- entry.heading;
+                                                    text <- entry.kind == "user" ? @tr("user-label") : entry.heading;
                                                     accessible-name <- (root.expanded-command == index ? (@tr("collapse-command-output") + " ") : (@tr("expand-command-output") + " ")) + entry.heading + " · " + entry.status;
                                                     flat <- true;
                                                     height <- 36px;
@@ -4068,7 +4068,7 @@ export component AgentWorkbench inherits Window {
                                                                 commands <- "M4 5 H20 V19 H4 Z M7 9 L10 12 L7 15 M12 15 H16";
                                                             }
                                                             Label {
-                                                                text <- entry.heading;
+                                                                text <- entry.kind == "user" ? @tr("user-label") : entry.heading;
                                                                 horizontal-stretch <- 1;
                                                                 overflow <- elide;
                                                                 font-family <- "monospace";
@@ -4076,7 +4076,7 @@ export component AgentWorkbench inherits Window {
                                                                 color <- root.expanded-command == index ? Palette.accent : Palette.text;
                                                             }
                                                             Label {
-                                                                text <- entry.status;
+                                                                text <- @tr("entry-state", state: entry.status);
                                                                 font-size <- 11px;
                                                                 color <- entry.status-tone == "error" ? Palette.error : entry.status-tone == "done" ? Palette.success : entry.status-tone == "running" ? Palette.accent : Palette.muted;
                                                             }
@@ -4127,7 +4127,7 @@ export component AgentWorkbench inherits Window {
                                         if entry.kind == "changes": Button {
                                             checkable <- true;
                                             checked <- root.review-open && root.review-turn == index;
-                                            text <- entry.heading;
+                                            text <- entry.kind == "user" ? @tr("user-label") : entry.heading;
                                             accessible-name <- (@tr("view-turn-changes") + " ") + entry.status;
                                             height <- 37px;
                                             padding <- 5px;
@@ -4152,13 +4152,13 @@ export component AgentWorkbench inherits Window {
                                                         commands <- "M6 4 H15 L19 8 V20 H6 Z M14 4 V9 H19 M9 13 H15 M9 16 H15";
                                                     }
                                                     Label {
-                                                        text <- entry.heading;
+                                                        text <- entry.kind == "user" ? @tr("user-label") : entry.heading;
                                                         color <- Palette.accent;
                                                         font-size <- 12px;
                                                         font-weight <- 650;
                                                     }
                                                     Label {
-                                                        text <- entry.status;
+                                                        text <- @tr("entry-state", state: entry.status);
                                                         color <- Palette.muted;
                                                         font-size <- 11px;
                                                     }
@@ -4169,7 +4169,7 @@ export component AgentWorkbench inherits Window {
                                             }
                                         }
                                         if entry.kind == "compaction": Label {
-                                            text <- entry.heading;
+                                            text <- entry.kind == "user" ? @tr("user-label") : entry.heading;
                                             color <- Palette.muted;
                                             font-size <- 11px;
                                             height <- 22px;
@@ -4198,18 +4198,18 @@ export component AgentWorkbench inherits Window {
                                                         background <- Palette.accent;
                                                     }
                                                     Label {
-                                                        text <- entry.heading;
+                                                        text <- entry.kind == "user" ? @tr("user-label") : entry.heading;
                                                         font-size <- 12px;
                                                         font-weight <- 700;
                                                         horizontal-stretch <- 1;
                                                         color <- entry.kind == "assistant" ? Palette.muted : Palette.accent;
                                                     }
                                                     if entry.kind == "plan" || entry.kind == "proposal" || entry.kind == "code-review": Label {
-                                                        text <- entry.status;
+                                                        text <- @tr("entry-state", state: entry.status);
                                                         font-size <- 11px;
                                                         color <- Palette.muted;
                                                     }
-                                                    if entry.kind == "user" && entry.status == "可编辑": Button {
+                                                    if entry.kind == "user" && entry.status == "Editable": Button {
                                                         text <- @tr("edit");
                                                         accessible-name <- @tr("edit-this-earlier-prompt");
                                                         height <- 25px;
@@ -4316,12 +4316,12 @@ export component AgentWorkbench inherits Window {
                                                         }
                                                     }
                                                 }
-                                                if entry.kind == "assistant" && entry.status == "已完成": HorizontalLayout {
+                                                if entry.kind == "assistant" && entry.status == "Completed": HorizontalLayout {
                                                     height <- 28px;
                                                     alignment <- start;
                                                     spacing <- 4px;
                                                     Button {
-                                                        text <- root.message-copy-index == index && root.message-copy-offset == -1 ? root.message-copy-status : @tr("copy-code-prefix");
+                                                        text <- root.message-copy-index == index && root.message-copy-offset == -1 ? @tr("entry-state", state: root.message-copy-status) : @tr("copy-code-prefix");
                                                         accessible-name <- @tr("copy-reply-as-markdown");
                                                         height <- 28px;
                                                         padding <- 3px;
@@ -4342,12 +4342,12 @@ export component AgentWorkbench inherits Window {
                                                                     viewbox-width <- 24;
                                                                     viewbox-height <- 24;
                                                                     fill <- #00000000;
-                                                                    stroke <- root.message-copy-index == index && root.message-copy-offset == -1 && root.message-copy-status == "已复制" ? Palette.success : Palette.muted;
+                                                                    stroke <- root.message-copy-index == index && root.message-copy-offset == -1 && root.message-copy-status == "Copied" ? Palette.success : Palette.muted;
                                                                     stroke-width <- 1.7px;
-                                                                    commands <- root.message-copy-index == index && root.message-copy-offset == -1 && root.message-copy-status == "已复制" ? "M5 12 L10 17 L19 7" : "M9 9 H20 V20 H9 Z M15 9 V4 H4 V15 H9";
+                                                                    commands <- root.message-copy-index == index && root.message-copy-offset == -1 && root.message-copy-status == "Copied" ? "M5 12 L10 17 L19 7" : "M9 9 H20 V20 H9 Z M15 9 V4 H4 V15 H9";
                                                                 }
                                                                 Label {
-                                                                    text <- root.message-copy-index == index && root.message-copy-offset == -1 ? root.message-copy-status : @tr("copy-code-prefix");
+                                                                    text <- root.message-copy-index == index && root.message-copy-offset == -1 ? @tr("entry-state", state: root.message-copy-status) : @tr("copy-code-prefix");
                                                                     font-size <- 11px;
                                                                     color <- Palette.muted;
                                                                 }
@@ -4434,7 +4434,7 @@ export component AgentWorkbench inherits Window {
                                                         }
                                                     }
                                                 }
-                                                if entry.kind == "proposal" && entry.status == "已完成": HorizontalLayout {
+                                                if entry.kind == "proposal" && entry.status == "Completed": HorizontalLayout {
                                                     alignment <- end;
                                                     Button {
                                                         text <- @tr("implement-plan");

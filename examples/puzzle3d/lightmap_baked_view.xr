@@ -2,7 +2,7 @@ import { BakeActor, BakeLamp, BakeRoom } from "lightmap_bake_scene.xr";
 import { BakedLightmaps } from "baked/lighting.xr";
 
 export component BakedRoomDemo inherits Window {
-    title <- "XRack · 混合光照";
+    title <- "XRack · Mixed lighting";
     width <- 600px; height <- 436px;
     resizable <- false;
     background <- #141d29;
@@ -60,22 +60,22 @@ export component BakedRoomDemo inherits Window {
 
     bake-switch := CheckBox {
         x <- 20px; y <- 352px; width <- 220px; height <- 31px;
-        text <- "使用离线烘焙光照";
+        text <- "Baked lighting";
         checked <-> root.baked;
     }
     fill-switch := CheckBox {
         x <- 220px; y <- 352px; width <- 150px; height <- 31px;
-        text <- "实时冷色补光";
+        text <- "Cool fill";
         checked <-> root.fill-on;
     }
     shadow-switch := CheckBox {
         x <- 385px; y <- 352px; width <- 150px; height <- 31px;
-        text <- "实时阴影";
+        text <- "Live shadows";
         checked <-> root.live-shadows;
     }
     Text {
         x <- 24px; y <- 395px; height <- 26px;
-        text <- "球体位置"; color <- #e2eaf4;
+        text <- "Ball position"; color <- #e2eaf4;
     }
     Slider {
         x <- 140px; y <- 394px; width <- 402px; height <- 29px;

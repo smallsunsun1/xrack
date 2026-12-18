@@ -1256,7 +1256,7 @@ fn apply_event(ui: &mut PdfViewerDemo, state: &Mutex<Reader>, event: PdfEvent) {
                 0,
                 result
                     .err()
-                    .map_or_else(|| "PDF 没有可显示的页面".into(), |error| error.to_string()),
+                    .map_or_else(|| "PDF No pages to show".into(), |error| error.to_string()),
             ),
         },
         PdfEvent::Page {
@@ -1327,7 +1327,7 @@ fn open_web_uri(uri: &str) -> Result<(), String> {
         !rest.is_empty()
             && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
     }) {
-        return Err("PDF 链接不是 HTTP 或 HTTPS 地址".into());
+        return Err("PDF link must use HTTP or HTTPS".into());
     }
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
@@ -1355,7 +1355,7 @@ fn open_web_uri(uri: &str) -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
-        Err("此宿主无法打开 PDF 外链".into())
+        Err("This host cannot open PDF External link".into())
     }
 }
 
@@ -1404,14 +1404,14 @@ fn run(args: Args) -> Result<(), String> {
             }
             clipboard
                 .as_mut()
-                .ok_or_else(|| "无法打开剪贴板".to_owned())?
+                .ok_or_else(|| "Clipboard unavailable".to_owned())?
                 .set_text(text)
                 .map_err(|error| error.to_string())
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             let _ = text;
-            Err("此宿主无法写入剪贴板".into())
+            Err("Cannot write clipboard".into())
         }
     })
     .map_err(|error| error.to_string())?;

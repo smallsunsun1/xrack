@@ -162,7 +162,7 @@ def action_timelines(
         if click["input_at_us"] is not None:
             segments.append(
                 {
-                    "label": "点击送达 → 回调",
+                    "label": "Click delivered → Callback",
                     "kind": "input",
                     "start_us": start,
                     "end_us": click["at_us"],
@@ -172,7 +172,7 @@ def action_timelines(
         callback_end = click["at_us"] + (click["callback_us"] or 0)
         segments.append(
             {
-                "label": "点击回调分发",
+                "label": "Click callback",
                 "kind": "ui",
                 "start_us": click["at_us"],
                 "end_us": callback_end,
@@ -183,7 +183,7 @@ def action_timelines(
         for marker in moments.get(action_id, []):
             label = marker["label"]
             if marker["kind"] == "background":
-                segments.append({**marker, "label": f"{label} · 后台等待及计算"})
+                segments.append({**marker, "label": f"{label} · Background work"})
             elif marker["kind"] == "write":
                 matching_waits = [
                     work
@@ -196,24 +196,24 @@ def action_timelines(
                     ready = max(work["end_us"] for work in matching_waits)
                     segments.append(
                         {
-                            "label": f"{label} · 后台完成 → UI 写回",
+                            "label": f"{label} · Background completion → UI update",
                             "kind": "resume",
                             "start_us": ready,
                             "end_us": marker["start_us"],
                             "frame": None,
                         }
                     )
-                segments.append({**marker, "label": f"{label} · 写回"})
+                segments.append({**marker, "label": f"{label} · Write back"})
 
         linked_frames = [(click_frame, click), *results.get(action_id, [])]
         for result_index, (frame, link) in enumerate(linked_frames):
             submitted = submissions[frame]
             completed = callback_end if link["phase"] == "click" else link["at_us"]
-            label = "点击后更新" if link["phase"] == "click" else "结果更新"
+            label = "Update on click" if link["phase"] == "click" else "Results updated"
             if submitted >= completed:
                 segments.append(
                     {
-                        "label": f"{label} · 等待提交 · 帧 {frame}",
+                        "label": f"{label} · Pending submit · Frame {frame}",
                         "kind": "submit",
                         "start_us": completed,
                         "end_us": submitted,
@@ -224,7 +224,7 @@ def action_timelines(
             if presented is not None and presented >= submitted:
                 segments.append(
                     {
-                        "label": f"{label} · 提交至呈现 · 帧 {frame}",
+                        "label": f"{label} · Submit to present · Frame {frame}",
                         "kind": "present",
                         "start_us": submitted,
                         "end_us": presented,
@@ -471,9 +471,9 @@ def main() -> None:
         document = fragment
     else:
         document = (
-            '<!doctype html><html lang="zh"><meta charset="utf-8">'
+            '<!doctype html><html lang="en"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            "<title>XRack 帧分析</title>"
+            "<title>XRack Frame analysis</title>"
             "<style>html{color-scheme:light dark}body{max-width:1040px;margin:32px auto;"
             "padding:0 18px;font:15px system-ui;--font-size-base:15px;--foreground:CanvasText;"
             "--muted-foreground:GrayText;--border:GrayText;--viz-series-1:#3478d2;"

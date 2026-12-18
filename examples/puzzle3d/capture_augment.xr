@@ -13,7 +13,7 @@ struct AugmentInput { capture: string, attachment: string, enabled: bool }
 struct AugmentEffect { shader: string, buffers: [AugmentInput] }
 
 export component CaptureAugmentDemo inherits Window {
-    title <- "XRack · 捕获材质扩展";
+    title <- "XRack · Captured material";
     width <- 250px; height <- 178px; background <- #000;
     in-out property <bool> augment: false;
     in-out property <bool> model-shader: true;
@@ -67,15 +67,15 @@ export component CaptureAugmentDemo inherits Window {
     }
     augment := CheckBox {
         x <- 8px; y <- 101px; width <- 69px; height <- 29px;
-        text <- "扩展"; checked <-> root.augment;
+        text <- "Extension"; checked <-> root.augment;
     }
     model-shader := CheckBox {
         x <- 85px; y <- 101px; width <- 76px; height <- 29px;
-        text <- "原材质"; checked <-> root.model-shader;
+        text <- "Materials"; checked <-> root.model-shader;
     }
     read-data := CheckBox {
         x <- 170px; y <- 101px; width <- 74px; height <- 29px;
-        text <- "读附件"; checked <-> root.read-data;
+        text <- "Read attachment"; checked <-> root.read-data;
     }
     gain := Slider {
         x <- 8px; y <- 140px; width <- 139px; height <- 25px;
@@ -83,6 +83,6 @@ export component CaptureAugmentDemo inherits Window {
     }
     compare := CheckBox {
         x <- 154px; y <- 138px; width <- 92px; height <- 29px;
-        text <- "两个捕获"; checked <-> root.compare;
+        text <- "Two captures"; checked <-> root.compare;
     }
 }

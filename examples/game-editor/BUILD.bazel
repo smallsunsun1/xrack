@@ -1,7 +1,14 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
+_TRANSLATIONS = [
+    "i18n/catalog.toml",
+    "i18n/en-US.ftl",
+    "i18n/zh-CN.ftl",
+]
+
 xr_ui_library(
+    assets = _TRANSLATIONS,
     name = "studio_ui",
     src = "studio.xr",
     component = "Studio",
@@ -88,6 +95,7 @@ rust_library(
         "panels.rs",
         "play.rs",
         "plugins.rs",
+        "plugins/packages.rs",
         "preferences.rs",
         "preferences/docks.rs",
         "preferences/track.rs",
@@ -113,6 +121,7 @@ rust_library(
         "workbench/windows.rs",
         "world.rs",
         "world/cells.rs",
+        "world/resident.rs",
         "world/stream.rs",
     ],
     edition = "2024",
@@ -150,6 +159,7 @@ rust_binary(
 
 rust_test(
     name = "studio_test",
+    data = _TRANSLATIONS,
     srcs = ["studio_test.rs"],
     compile_data = ["samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/actor.xr", "samples/field-actor.xr", "studio.xr"],
     edition = "2024",
@@ -169,6 +179,7 @@ rust_test(
         "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
+        "@crates//:serde_json",
         "@crates//:tempfile",
         "@crates//:tokio",
     ],
@@ -187,7 +198,14 @@ _SAMPLE_ENV = {
 
 rust_test(
     name = "gpu_test",
-    compile_data = ["samples/functions.xr", "samples/events.xr", "samples/field-actor.xr"],
+    compile_data = [
+        "samples/functions.xr",
+        "samples/events.xr",
+        "samples/field-actor.xr",
+        "samples/kit-1.json",
+        "samples/kit-2.json",
+        "samples/kit-traversal.json",
+    ],
     srcs = ["gpu_test.rs"],
     data = _SAMPLE,
     edition = "2024",
@@ -196,6 +214,7 @@ rust_test(
     deps = [
         ":studio",
         ":studio_ui",
+        "//crates/xrack-game:xrack_game",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-runtime:xrack_runtime",

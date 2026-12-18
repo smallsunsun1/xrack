@@ -25,7 +25,7 @@ struct AugmentTextureStack {
 struct AugmentNeutralMaterial { unlit: bool, base-color: color }
 
 export component AugmentTextureInputsDemo inherits Window {
-    title <- "XRack · 捕获扩展纹理";
+    title <- "XRack · Capture extension";
     width <- 300px; height <- 151px; background <- #000;
     in-out property <bool> read-data: false;
     in-out property <bool> dim-red: false;
@@ -87,19 +87,19 @@ export component AugmentTextureInputsDemo inherits Window {
     }
     read-data := CheckBox {
         x <- 8px; y <- 112px; width <- 68px; height <- 29px;
-        text <- "读数据"; checked <-> root.read-data;
+        text <- "Read data"; checked <-> root.read-data;
     }
     red := CheckBox {
         x <- 82px; y <- 112px; width <- 67px; height <- 29px;
-        text <- "上游"; checked <-> root.dim-red;
+        text <- "Upstream"; checked <-> root.dim-red;
     }
     green := CheckBox {
         x <- 153px; y <- 112px; width <- 67px; height <- 29px;
-        text <- "二维"; checked <-> root.dim-green;
+        text <- "2D"; checked <-> root.dim-green;
     }
     cycle := CheckBox {
         x <- 225px; y <- 112px; width <- 69px; height <- 29px;
-        text <- "循环"; checked <-> root.cycle;
+        text <- "Loop"; checked <-> root.cycle;
     }
 }
 

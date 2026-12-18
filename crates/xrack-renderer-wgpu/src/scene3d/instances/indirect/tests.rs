@@ -92,6 +92,50 @@ fn camera(node: &mut Node, yaw: f64, cull: bool) {
 }
 
 #[test]
+fn fused_supersampling_preserves_half_float_rounding_and_skips_effects() -> Result<()> {
+    let mut renderer = setup()?;
+    if renderer.device.adapter_info().backend != wgpu::Backend::Metal {
+        return Ok(());
+    }
+    let mut window = scene(160, false);
+    let properties = &mut window.children[0].properties;
+    properties.insert("width", Length(768.).into());
+    properties.insert("height", Length(432.).into());
+    properties.insert("scene-background", Value::Color(Color(0x182432ff)));
+    properties.insert(
+        "scene-tone-map",
+        Value::SceneToneMap(xrack_runtime::SceneToneMap::None),
+    );
+    let input = Interaction::default();
+    renderer.set_render_quality(crate::RenderQuality::Native);
+    for (scale, brightness) in [(2., 1.), (1.55, 1.), (2., 0.7)] {
+        let properties = &mut window.children[0].properties;
+        properties.insert("supersampling", Value::Float(scale));
+        properties.insert("scene-brightness", Value::Float(brightness));
+        renderer.scene3d.postprocess.area_override = Some(false);
+        let baseline = renderer.snapshot(&window, 768, 432, 1., &input)?.rgba;
+        let stable = renderer.snapshot(&window, 768, 432, 1., &input)?.rgba;
+        let before = renderer.scene_draw_stats();
+        renderer.scene3d.postprocess.area_override = Some(true);
+        let actual = renderer.snapshot(&window, 768, 432, 1., &input)?.rgba;
+        let after = renderer.scene_draw_stats();
+        assert_eq!(
+            after.fused_display_resolves - before.fused_display_resolves,
+            u64::from(brightness == 1.)
+        );
+        assert!(
+            baseline == stable,
+            "reference output changed between identical renders"
+        );
+        assert!(
+            stable == actual,
+            "different display pixels at {scale}/{brightness}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn reconstruction_uses_motion_and_discards_old_depth_on_cuts_and_preset_changes() -> Result<()> {
     use crate::RenderQuality;
     let mut renderer = setup()?;

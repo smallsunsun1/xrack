@@ -44,15 +44,15 @@ pub(super) fn sync(ui: &mut AgentWorkbench, snapshot: &Snapshot, retain_expansio
             };
         }
         if let Some(index) = header {
-            let mut summary = String::from("本轮活动");
+            let mut summary = String::from("Turn activity");
             if commands > 0 {
-                summary.push_str(&format!(" · {commands} 条命令"));
+                summary.push_str(&format!(" · {commands} commands"));
             }
             if plans > 0 {
-                summary.push_str(&format!(" · {plans} 项计划"));
+                summary.push_str(&format!(" · {plans} plan items"));
             }
             if attention {
-                summary.push_str(" · 有未完成命令");
+                summary.push_str(" · Pending commands");
             }
             rows[index].summary = summary;
             rows[index].attention = attention;
@@ -116,11 +116,11 @@ mod tests {
         };
         let mut snapshot = Snapshot::connecting("/workspace".into());
         snapshot.view.entries = vec![
-            Arc::new(Entry::User("同一工作区".into())),
+            Arc::new(Entry::User("Same workspace".into())),
             command("check-one", "first", ActivityState::Completed),
             command("check-two", "only in activity", ActivityState::Failed),
             Arc::new(Entry::Assistant {
-                text: "保留结果".into(),
+                text: "Keep result".into(),
                 finalized: true,
             }),
             command("running", "still pending", ActivityState::Running),
@@ -135,14 +135,14 @@ mod tests {
         completed.view.fork_points = Arc::new(vec![
             ForkPoint {
                 id: "first".into(),
-                label: "前一轮".into(),
+                label: "Previous turn".into(),
                 prompt: Some(0),
                 response: None,
                 entries: 0..2,
             },
             ForkPoint {
                 id: "second".into(),
-                label: "后一轮".into(),
+                label: "Following turn".into(),
                 prompt: None,
                 response: Some(3),
                 entries: 2..4,
@@ -175,7 +175,7 @@ mod tests {
         earlier
             .view
             .entries
-            .insert(0, Arc::new(Entry::User("更早的提示".into())));
+            .insert(0, Arc::new(Entry::User("Earlier prompt".into())));
         for point in Arc::make_mut(&mut earlier.view.fork_points) {
             point.entries.start += 1;
             point.entries.end += 1;
@@ -196,7 +196,7 @@ mod tests {
         let mut snapshot = Snapshot::connecting("/workspace".into());
         snapshot.connected = true;
         snapshot.view.entries = vec![
-            Arc::new(Entry::User("检查输出".into())),
+            Arc::new(Entry::User("Check output".into())),
             Arc::new(Entry::Command(CommandActivity {
                 command: "local-check".into(),
                 state: ActivityState::Completed,
@@ -208,13 +208,13 @@ mod tests {
                 output_truncated: false,
             })),
             Arc::new(Entry::Assistant {
-                text: "检查完成".into(),
+                text: "Check complete".into(),
                 finalized: true,
             }),
         ];
         snapshot.view.fork_points = Arc::new(vec![ForkPoint {
             id: "turn".into(),
-            label: "检查输出".into(),
+            label: "Check output".into(),
             prompt: Some(0),
             response: Some(2),
             entries: 0..3,

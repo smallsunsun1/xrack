@@ -97,7 +97,7 @@ fn main() -> std::process::ExitCode {
         }
         _ => {
             let mut ui = ControlsDemo::new();
-            ui.on_interval_caption(|lower, upper| format!("区间 {lower:.1} – {upper:.1}"));
+            ui.on_interval_caption(|lower, upper| format!("Range {lower:.1} – {upper:.1}"));
             xrack_platform_winit::run(ui)
         }
     };

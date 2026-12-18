@@ -4,7 +4,7 @@ struct EffectActor {
 }
 
 export component CustomEffectDemo inherits Window {
-    title <- "XRack · 3D 全息轮廓";
+    title <- "XRack · 3D Hologram edge";
     width <- 480px; height <- 310px; resizable <- false;
     background <- #172332;
     in-out property <bool> enabled-effect: true;
@@ -44,11 +44,11 @@ export component CustomEffectDemo inherits Window {
     }
     effect-toggle := CheckBox {
         x <- 16px; y <- 257px; width <- 90px; height <- 34px;
-        text <- "全息"; checked <-> root.enabled-effect;
+        text <- "Hologram"; checked <-> root.enabled-effect;
     }
     depth-toggle := CheckBox {
         x <- 114px; y <- 257px; width <- 105px; height <- 34px;
-        text <- "读深度"; checked <-> root.use-depth;
+        text <- "Read depth"; checked <-> root.use-depth;
     }
     msaa-toggle := CheckBox {
         x <- 225px; y <- 257px; width <- 100px; height <- 34px;

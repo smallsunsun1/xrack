@@ -89,7 +89,7 @@ fn chart_projection_and_canvas_edits_match_in_both_backends() -> TestResult {
     assert!(rendered.iter().all(|path| path.contains(" a ")));
     let mut has_caption = false;
     visit(drawing, &mut |node| {
-        has_caption |= node.text("text") == Some("从 .xr 回调绘制");
+        has_caption |= node.text("text") == Some("From .xr Callback paint");
     });
     assert!(has_caption);
     Ok(())
@@ -322,11 +322,11 @@ fn dashboard_geometry_and_shared_state_match_in_both_backends() -> TestResult {
     chart_snapshot(&hovered, interpreted.try_render()?.as_ref())?;
     let labels = text_values(hovered.find("trend").unwrap());
     assert!(
-        labels.iter().any(|label| label == "订单｜24 单"),
+        labels.iter().any(|label| label == "Orders · 24 orders"),
         "{labels:?}"
     );
     assert!(
-        labels.iter().any(|label| label == "转化率｜46%"),
+        labels.iter().any(|label| label == "Conversion rate · 46%"),
         "{labels:?}"
     );
 
@@ -340,7 +340,7 @@ fn dashboard_geometry_and_shared_state_match_in_both_backends() -> TestResult {
     assert!(
         !text_values(updated.find("trend").unwrap())
             .iter()
-            .any(|label| label == "订单｜24 单")
+            .any(|label| label == "Orders · 24 orders")
     );
     assert_eq!(compiled.get_gauge_value(), 0.925);
     assert_ne!(
@@ -380,7 +380,7 @@ fn use_dashboard_pointer<C: Component>(ui: &mut C) -> TestResult {
     assert!(
         text_values(chart_node(&scene, "conversion-trend")?)
             .iter()
-            .any(|label| label == "查看 2026-11-30")
+            .any(|label| label == "View 2026-11-30")
     );
     let start = Point { x: 178.4, y: 320.0 };
     let end = Point { x: 485.6, y: 320.0 };

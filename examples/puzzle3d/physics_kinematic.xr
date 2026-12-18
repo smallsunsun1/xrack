@@ -5,7 +5,7 @@ struct HandoffActor {
 }
 
 export component PhysicsKinematicDemo inherits Window {
-    title <- "XRack · 刚体接管与释放";
+    title <- "XRack · Take and release bodies";
     width <- 736px; height <- 462px; resizable <- false; background <- #172735;
 
     property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -4, 0), 0.05);
@@ -89,21 +89,21 @@ export component PhysicsKinematicDemo inherits Window {
     }
     handoff-status := Text {
         x <- 18px; y <- 15px; color <- #f1ebdd;
-        text <- (root.controlled ? "运动学" : "动力学") + "   ·   句柄 " + root.arm
-            + "   ·   质量 " + root.mass + "   ·   进入 " + root.entries;
+        text <- (root.controlled ? "Kinematic" : "Dynamics") + "   ·   Handle " + root.arm
+            + "   ·   Quality " + root.mass + "   ·   Enter " + root.entries;
     }
     motion-status := Text {
         x <- 18px; y <- 44px; color <- #cfeced;
-        text <- "偏航 " + Math.round(root.rotation.x * 10) / 10.0
-            + "   ·   角速度 Y " + Math.round(root.spin.y * 100) / 100.0
-            + "   ·   高度 " + Math.round(root.position.y * 100) / 100.0;
+        text <- "Yaw " + Math.round(root.rotation.x * 10) / 10.0
+            + "   ·   Angular velocity Y " + Math.round(root.spin.y * 100) / 100.0
+            + "   ·   Height " + Math.round(root.position.y * 100) / 100.0;
     }
     HorizontalLayout {
         x <- 16px; y <- 397px; width <- 704px; height <- 44px; spacing <- 9px;
-        take := Button { text <- "接管"; clicked => { root.take(); } }
-        pivot-step := Button { text <- "绕枢轴转动"; enabled <- root.controlled; clicked => { root.queue-next(); root.advance(); } }
-        release := Button { text <- "释放"; enabled <- root.controlled; clicked => { root.release(); } }
-        continue-motion := Button { text <- "继续模拟"; enabled <- !root.controlled; clicked => { root.running = true; } }
-        reset := Button { text <- "重置"; clicked => { root.reset(); } }
+        take := Button { text <- "Take over"; clicked => { root.take(); } }
+        pivot-step := Button { text <- "Pivot"; enabled <- root.controlled; clicked => { root.queue-next(); root.advance(); } }
+        release := Button { text <- "Release"; enabled <- root.controlled; clicked => { root.release(); } }
+        continue-motion := Button { text <- "Resume"; enabled <- !root.controlled; clicked => { root.running = true; } }
+        reset := Button { text <- "Reset"; clicked => { root.reset(); } }
     }
 }

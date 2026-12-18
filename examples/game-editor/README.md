@@ -14,7 +14,19 @@
 
 Use matching editor builds on both ends. The new wire format sequences client inputs and acknowledges them per controlled actor. Up to 24 commands may be outstanding. An ordinary ground move updates the local presentation immediately. Reconciliation restarts from the confirmed pose and replays unconfirmed moves for at most 8 fixed steps. It never replays skills or executes actor callbacks speculatively. Physics bodies and capsule characters follow the authoritative simulation. Toggle **移动预测** in F3 to compare.
 
-The **逐项合并** action in a shared editing session presents the common, local and remote versions of each conflicting name, position or stable scalar field. Components with structural or list changes are reviewed as a whole. Choose a side for every item, then press **备份并合并**. The operation validates the result, saves a recovery file and resubmits through the normal server checks. Changed revisions invalidate old choices. Hierarchy or topology changes still need manual reconciliation.
+**回滚校验** in F3 requests the server's most recent replay window. The server keeps a serialized checkpoint and up to 32 fixed steps of accepted input. For physical scenes the first 160 steps also retain the frame-zero source. An explicit early rollback reconstructs the original body insertion order, contact history and character motion by simulation from that origin. Longer sessions use the rolling checkpoint again. The client restores a separate session and runs the same fixed-step systems through the advertised tick. Only a matching SHA-256 digest of the serialized scene, actor roster, components and registered resources permits replacing the live session. Input acknowledgements advance with that replacement. A mismatch discards the candidate and requests a current snapshot. The initial join, an oversized window or a window without steps uses the ordinary snapshot path. A replay verifies saveable state. GPU history, arbitrary host resources and physics solver caches are outside the digest. It does not prove cross-platform determinism.
+
+Click **导出已验证重放** after a successful check. The file stores the accepted input sequence, its starting checkpoint and a local digest at every step. The last digest has been compared with the authority. A second machine with the same project and build can replay the file and report the first divergent tick. Treat recordings as project data because they include the authored scene, logic and gameplay state. Existing files are never overwritten.
+
+```sh
+# Record an unattended run from the entry scene, or use the second
+# command with a live local server to save its latest verified window.
+./editor --project Level.xrgame --check 90 --record-replay local.xrreplay
+./editor --project Level.xrgame --join-play 127.0.0.1:7310 --check 48 --record-replay host.xrreplay
+./editor --project Level.xrgame --verify-replay host.xrreplay
+```
+
+The **逐项合并** action in a shared editing session presents the common, local and remote versions of each conflicting name, position or stable scalar field. Components with structural or list changes are reviewed as a whole. Choose a side for every item, then press **备份并合并**. The operation validates the result, saves a recovery file and resubmits through the normal server checks. Changed revisions invalidate old choices. Object IDs also identify concurrent additions, removals and parent changes. An edit to a deleted object or two different insertions of the same ID requires a choice for the entire object. A candidate that introduces a cycle, loses a referenced parent, breaks a prefab or changes map dimensions is rejected. Lighting, detail budget, streaming quality, model budgets, material calls and data layers can be reconciled independently. Terrain changes on the same grid merge by height sample, surface cell and mask cell. Conflicting samples are grouped by channel with a preview of up to 12 coordinates. Choosing a side resolves all overlaps for that channel while keeping independent changes from both sides. Incompatible grid dimensions, paint layer structure or simultaneous changes to the remaining shared metadata still require manual reconciliation.
 
 Run the same editor build with a local copy of the same project on each machine. Choose the same entry scene. Use a root-level `spawn` without gravity for each player. The host assigns one free spawn per connection and admits extra clients as spectators, up to 16 connections. Reconnect to claim a newly freed seat. Click the ground to move. Press Q to use a configured skill. Only the server advances time. Local pause, reload and save commands are unavailable in a remote preview.
 
@@ -37,7 +49,11 @@ In an editing session, click the room status in the top bar to center the 3D cam
 
 Use `!` to list native commands registered by the host. For example, `!shift` selects the offset tool. The result opens its parameter page and leaves execution to **预览变更** and **应用**. Search does not install or load native code.
 
-In **资源依赖**, select an imported rigid triangle model and click **几何分页**. A cancellable background task prepares a copy of that mesh through the native geometry importer at 16, 128, 1,024 and 8,192 KiB. The report shows the actual plan, its pinned vertices, available detail pages and vertex reservation. The wireframe is the source model. The analysis is a preflight. It does not replace the scene renderer, modify the file or include texture and scratch memory. Animated, existing LOD and variant assets retain their own paths. A mesh that cannot be paged without losing material boundaries reports that constraint.
+In **资源依赖**, select a rigid triangle mesh and click **几何分页**. The analysis uses the native geometry importer under four budgets. The source wireframe stays visible during preparation. Choose a successful 16 KiB, 128 KiB, 1 MiB or 8 MiB setting to bind all eligible instances of that model in this level. The values apply to vertex buffers per GPU shard. Texture and temporary storage are additional. Use **还原** to remove the binding. Save the level to include the choice in a desktop export.
+
+The main perspective view mounts a GPU world for each active model and uses the native resident, complete LOD or clustered stream strategy. The loader retains the original representation until its replacement is ready. Animated assets, linked shader graphs and unsupported conversions keep the original model. For a textured mesh or an over-budget mesh with multiple surfaces, import groups up to 32 compatible surface types. Each group keeps a complete fallback and a share of the vertex budget. The albedo adapter accepts opaque, square power-of-two RGBA images through 2048 pixels with UV0 and no out-of-range repeat. It bakes the UV transform and requests virtual tiles from the cooked mip chain on GPU feedback. Unsupported materials or a single invalid group return the whole model to ordinary rendering. No partial replacement is displayed. The 2D view and auxiliary views keep their original paths. Changing the source asset invalidates its prepared copy.
+
+Enable **体素间接光** for the selected model after choosing a budget. Participating batches share 40 × 20 × 32 grids centered on the orbit target. The finest spacing is 0.5 world units and each coarser level doubles it. Economy, Balanced and High streaming settings use two, three and four levels respectively. Each uses three propagation passes. Grid origins move in whole cells, avoiding continuous re-centering from sub-cell camera motion. They can exchange occupancy outside the current screen. This finite volume is separate from the main viewport's screen-space GI. Add a **SceneLight** component to a scene object to drive point lights from the same pose in both paths. The nearest 127 enabled lights to the view center are used. The GPU batch also has a fixed key light. The material conversion and lighting models may differ from ordinary Model3D rendering.
 
 The content drawer's **多选** mode counts typed asset references, implicit model slots, prefab definitions and foliage across the open project, including unsaved parked levels. **未引用** filters the results. Dynamic file names assembled by application code are outside the reference index. **重导入分析** takes the union of the selected models and models sharing their input files. Review before clicking **后台重导入**. If input timestamps or sizes change, repeat the analysis. The batch publishes only after all assets decode and validate.
 
@@ -102,7 +118,7 @@ Open **动画 → 骨骼与约束**. In the arena example select **Left tip**, c
 
 **设为驱动源** remembers the selected joint. Select a second joint and press **连接旋转** to transfer the local rotation delta relative to each joint's rest pose. Multiple links are evaluated in dependency order. Cycles are rejected. **旋转限制** bounds the angle from the authored rest orientation. A value of 180 degrees clears that limit.
 
-**预览解算** previews the current instant. **写入当前帧** bakes the solved local rotations as one undoable scene edit and turns off live solving. **试玩实时求解** samples the rendered animation blend at runtime and applies Model3D joint overrides. The reflected ControlRig exposes weights, contact offsets and rotation limits to the existing XRack field bridge. The ground query uses the terrain height field, with a zero-height plane in a flat scene.
+**预览解算** previews the current instant. **写入当前帧** bakes the solved local rotations as one undoable scene edit and turns off live solving. **实时解算** samples the rendered animation blend at runtime and applies Model3D joint overrides. The reflected ControlRig exposes weights, contact offsets and rotation limits to the existing XRack field bridge. The ground query uses the terrain height field, with a zero-height plane in a flat scene.
 
 The multi-effector solver supports up to 16 targets and 512 participating nodes with positive uniform scale. It rotates subtrees about a fixed root using 24 CCD passes at most. Rotation drivers run after the contact solver and can move a contact. Conflicting targets and joint limits can leave a residual. This solver does not move the pelvis or raycast moving platforms.
 
@@ -110,8 +126,8 @@ The multi-effector solver supports up to 16 targets and 512 participating nodes 
 
 **物理根运动** and **动作匹配** are optional workflows in the animation rig panel.
 
-* For a flat level, select an independent root actor with a clip that has nonzero horizontal root translation. **使用胶囊驱动根运动** samples 64 positions and applies horizontal velocity through the existing character controller every fixed step. The capsule handles collisions. The presentation copy holds horizontal translation at its first value. Height and gravity remain under controller control. Click a ground destination to steer. Disable the drive to return to the original clip. The preview does not replace gravity, patrol, vehicle, terrain or joint solvers. Recreate the sampling after editing the source trajectory.
-* Select a clip, choose a reference speed for an in-place clip, and click **加入动作库**. The library stores up to 12 clip trajectories. Motion matching searches local velocity, a quarter-cycle lookahead and phase in the pose database, with hysteresis for clip switches. It applies during idle and travel. Explicit per-state bindings take priority over matching. Physical root motion uses its own driving clip. A cinematic section takes precedence over all locomotion choices. This feature does not synthesize foot contact labels.
+* Select an independent root actor with a clip that has nonzero horizontal root translation. **使用胶囊驱动根运动** samples 64 positions and applies horizontal velocity through the existing character controller every fixed step. The capsule handles collisions. The presentation copy holds horizontal translation at its first value. Height and gravity remain under controller control. Click a ground destination to steer. Disable the drive to return to the original clip. The preview does not replace gravity, patrol, vehicle, terrain or joint solvers. Recreate the sampling after editing the source trajectory.
+* Select a clip, choose a reference speed for an in-place clip, and click **加入动作库**. The library stores up to 12 clip trajectories. Motion matching searches local velocity, a quarter-cycle lookahead and phase in the pose database, with hysteresis for clip switches. It applies during idle and travel. Explicit per-state bindings take priority over matching. Physical root motion uses its own driving clip. A cinematic section takes precedence over all locomotion choices. For **分析落脚**, configure one or two ground contact goals, add the required clips and run the analysis. The editor samples the vertical travel of the first two ground joints over each clip and marks its low phase as support. Contact flags restrict pose search. The live solver temporarily holds planted joints in world space. It releases them on lift, a large displacement or a time discontinuity. Re-analyze after changing clips or goals. These labels are estimates and can require manual rig adjustments.
 
 Open **动画 → 混合空间**. Select one of the five slots under the viewport and then pick a clip on the left. Drag in the diamond to preview a direction, click **播放** and choose **应用混合空间**. The same five-sample mixer runs in Play and in the exported player. **移除混合** restores normal Animator playback.
 
@@ -139,11 +155,13 @@ Use **遮罩** to select a skeleton joint or cycle back to full body. The center
 
 Use **撤销** and **重做** in the node canvas to review the last 32 graph edits for that asset. Node placement, topology, clip assignment, masks and blend parameters are tracked separately from scene history. Moving the input pad is a preview gesture. Applying or discarding the draft clears its private history. Applied work remains undoable from the main scene.
 
+**重心补偿** cycles through 10, 20 and 40 cm and off. For each weighted contact the solver computes the vertical interval in which the chain can reach its goal. It takes the smallest compatible shift or minimizes the weighted reach error for conflicting goals. The offset affects the displayed model during live play only. The capsule and baked rotation tracks keep their original origins. Support weights combine the active blend clips, with distinct lock and release thresholds to prevent rapid switching.
+
 ### Character retargeting
 
 Enable **同步根位移** to transfer root translation as well as rotations. The source and target each need a single root translation track. Displacement relative to the first sample is scaled by the model bounds ratio and blended at normalized clip time with the selected weight. The target root origin and source files are preserved.
 
-Select the destination character, then **工作台 → 动画 → 重定向**. Choose a source model on the left, cycle the two clip selectors and preview the result. Distinct matching joint names are paired automatically. In the right column select a target joint and use **‹ 源** or **源 ›** to choose its source, including an unassigned slot. Adjust the blend weight and click **应用映射**. The source and destination files remain unchanged.
+Select the destination character, then **工作台 → 动画 → 重定向**. Choose a source model on the left, cycle the two clip selectors and preview the result. The **智能骨骼匹配** command pairs unique exact names first, then handles common exporter prefixes, namespaces and side aliases such as LeftArm and upperarm_l. Ambiguous joints stay unassigned. In the right column select a target joint and use **‹ 源** or **源 ›** to choose its source, including an unassigned slot. Adjust the blend weight and click **应用映射**. The source and destination files remain unchanged.
 
 Each Retarget component stores one source asset reference, the source and target clip selectors, up to 64 joint pairs and a weight. A bind-pose basis change transfers local rotation deltas to the destination. By default the target retains its own bone lengths, translation, scale, morph tracks and unmapped rotations. Full-weight stepped tracks preserve their steps. Other tracks are sampled at up to 60 Hz with at most 3,600 intervals. Destination ClipEdits apply after retargeting. The cache observes both imports and the mapping. **移除重定向** returns to the original animation plus local edits.
 
@@ -213,6 +231,8 @@ Hidden objects remain in the outliner and return in Play. Switching scene tabs k
 ### Viewport layouts and camera tracks
 
 Enable tabbed docking and click the diagonal arrow in a group to move its active tab into a movable group above the viewport. Drag more tabs onto its strip. Drag its title to reposition it or the bottom edge to resize it. The two title buttons dock the active tab left or right. The workspace layout stores size and relative position. This group shares the live panel instances with the four side groups. Independent asset windows are still available.
+
+Move at least two tabs into the floating group. Use **左右** or **上下** to split the selected tab from its current leaf. Select a different tab and repeat to nest splits. The + and − buttons adjust the active leaf's parent split in five percentage point increments. **合并** returns the group to one tab stack. Moving the last tab out of a leaf collapses that branch. If the viewport is too small, only the active tab is shown until the split can fit again. Splits and relative sizing are part of the local layout.
 
 **布局** offers level editing, four views, content editing and a wide viewport. Toggle the outliner and details panel independently, resize the dividers, then save the arrangement in one of three local slots. **还原默认** resets the current layout and keeps the slots. **固定到左侧栏** in the content drawer replaces the outliner with a searchable shelf. **返回大纲** switches back.
 
@@ -303,7 +323,7 @@ In an online scene use **协作区域** to reserve the selected object's 128-uni
 
 ### Partitioned Play and static actors
 
-The desktop cook builds and records quantized convex footprints for dense groups of same-kind static hints. The renderer extrudes those footprints into distant proxy meshes. This is a silhouette approximation. Material atlases and original triangle topology are not encoded in it. Nearby pages restore the independent actors. Legacy directories without footprints continue to use bounds.
+Static pages retain model keys, tint and orientation in addition to the quantized footprints. Eligible rigid meshes are grouped into material-preserving GPU instance tables with their original UV sets. The coarsest authored single-mesh LOD is preferred. A static mesh without LODs must have at most 2,048 triangles. Larger or incompatible assets can use the cooked silhouette proxy. Multiple different materials are not merged into a new texture atlas. A mounted page replaces all its proxies at once. Older directories without these bindings retain their original fallback.
 
 The budget button beside the quality control cycles 512 KiB, 4 MiB, 16 MiB and 48 MiB. Detail admission uses page byte length, expanded terrain vertices and an estimated actor charge. Nearest pages have priority. **暂缓** counts requests that do not fit. **加载** counts admitted requests that have not completed. The displayed KiB includes active, cached and pending detail reservations. Fallback meshes, shared source models, vegetation and GPU textures are outside that pool.
 
@@ -362,6 +382,10 @@ In **内容浏览器**, select an imported mesh and open **引用查看器 → �
 ## XRack visual logic
 
 Use **蓝图** in the top bar with one object selected. A new object shows the [actor.xr](samples/actor.xr) template. **添加到此对象** attaches it unchanged. An edit or import also attaches it. Ordinary **撤销**, **重做**, **保存** and project export include the source. **从对象移除逻辑** detaches it. Node positions are saved with the local workspace layout.
+
+Select a statement card and use **复制节点** to copy it immediately after the original, including nested branches. A duplicated local definition gets a fresh identifier. **包入分支** encloses a selected statement in an initially true condition with an empty alternative. Edit the condition through its expression input. The editor checks scope, types and affected shared instances before committing the source change. One undo reverses each operation.
+
+During a debug session select **设为基线** to retain one immutable execution sample. The inspector compares watched fields and local variables against that statement, including additions and removals. **上次执行** and **下次执行** locate the selected node across recorded calls, including multiple executions within a call. These operations pause playback without restoring or modifying live ECS state. Choose **清除基线** to return to adjacent sample comparisons.
 
 1. Run **运行预览** with frame 24 and hp 45. The true branch emits a 48° yaw and 125% scale. Set hp to 50 and run again to reach the other branch. **下一语句** walks the recorded interpreter stops and local values from this invocation. The two preview inputs are independent of the live world.
 2. Click a triangular output and choose a toolbar entry. A branch has three insertion points. **真** and **假** append inside that block, while **之后** inserts after the complete conditional. Drag a triangle to another statement's execution input to move that statement (including its children). To insert first, use the tick output. Deleting a conditional also removes its two blocks.
@@ -564,6 +588,14 @@ The built-in **文件 → 扩展工具 → 对齐到对象中心线** tool align
 
 ### Extending the command panel
 
+The Rust SDK exports `ExtensionPackage`, `ExtensionRequirement`, `Contribution` and `EXTENSION_API`. Use `editor --extension-sdk` for the JSON catalog of built-in tool parameters. Run `editor --project Level.xrgame --check-extension path/to/package.json` to validate a candidate against this project's selected versions without installing it.
+
+The optional `api` field defaults to 1 for legacy manifests. Each entry in `requires` names a package with an inclusive `min` and exclusive `before` version triple. The host validates the prospective enabled graph before persisting changes. Try [kit-traversal.json](samples/kit-traversal.json) after installing kit-2. While it is enabled, downgrading its prerequisite to kit-1 is blocked. Missing prerequisites, incompatible versions, self-references and cycles leave the previous installation unchanged.
+
+Open **扩展工具 → 扩展管理 → 检查安装包** to review a local JSON manifest. Try [kit-1.json](samples/kit-1.json) and then [kit-2.json](samples/kit-2.json). A manifest declares format 1, an ID, a title, a three-integer version and at most 24 entries. A tool entry names a statically registered host and command and supplies checked integer parameters. A blueprint entry supplies ordinary XRack ActorLogic source validated by the project compiler. Installation checks the manifest and stages its contents until confirmation. Loading a preset opens the command parameters. Loading a template opens an editable source draft. Neither automatically edits a scene.
+
+Updates must increase the version. Up to four prior versions are retained. Disabling or uninstalling a package leaves previously committed scene edits alone. Packages use the workspace preferences and stay out of the player. The maximum manifest size is 48 KiB and the shared preferences limit is 256 KiB. These packages cannot introduce executable native libraries, custom instructions or a second script runtime.
+
 `EditorPlugin::commands` returns stable command keys, titles and optional bounded integer inputs. Implement `run` to dispatch them. Existing single-action plugins continue to use `apply`. The editor rejects duplicate command keys and inconsistent ranges on registration. **预览变更** executes the command against a private copy. **执行工具** revalidates and commits the staged copy in one history entry without repeating the command. Direct execution without a preview is supported. **取消预览** discards the candidate.
 
 The `validate` hook checks draft edits, saves, Play and project export. `on_event` provides read-only access to the current map and selection for project open, scene and selection changes, tool commits, undo, redo, saves, and Play transitions. See the built-in alignment and X/Z offset commands in [plugins.rs](plugins.rs). Keep preview code free of external side effects. A scene transaction can undo map edits only. Hosts register trusted Rust plugins at startup. No native library is loaded from a project file.
@@ -758,6 +790,20 @@ bazel test //examples/game-editor:studio_test //examples/game-editor:export_test
 bazel test //examples/game-editor:gpu_test
 ```
 
+The GPU test builds a scene with 77 tiled surfaces and 24 multi-material models, waits for the GPU batches to replace their source instances, then switches to a sloped level with a capsule motor. It checks the registered instance counts, voxel updates, draw submission, removal of the previous scene's render extensions and the character's climb. The runtime test also covers a stopped capsule, fast uphill motion into a wall and the return downhill.
+
+To save the two GPU frames and an 18-frame CSV, run the built test from the repository root with a writable capture directory. The CSV counts accumulate across the sample and do not measure frame time.
+
+```sh
+bazel build --config=fast-ui //examples/game-editor:gpu_test
+capture=$(mktemp -d)
+IRONWOOD_CAPTURE="$capture" "$(bazel info bazel-bin)/examples/game-editor/gpu_test" \
+  --exact generated_package_preserves_viewport_registrations_and_physics
+ls "$capture"
+```
+
+By default this check creates its own temporary project. Set `XRACK_CAPTURE_STUDIO` to a matching installed fixture with the same `stream` and `motion` scenes to test the packaged assets.
+
 ## Roads, packages and collaboration
 
 For a live map authority and connected editor processes, see [shared map sessions](../../docs/live-sessions.md#shared-map-editor). The `--serve-map` option persists edits to the named map. Use `--project DIR --serve-project ADDRESS` to share scenes and automatically publish validated model changes. Join with `--join ADDRESS --scene NAME`. Use `--tls-dir` on both ends and `--accounts` on the server for certificate-bound editing permissions. Keep plaintext services on a trusted network.
@@ -766,7 +812,7 @@ Use [authenticated asset transfers](../../docs/live-sessions.md#optional-editor-
 
 In **2D 布局** select a root marker and choose **连接车道**, then click another root. Each edit creates a one-way road. **分区与路网** draws the grid and open links with direction arrows. The grid uses 128 Tiled pixels and coarsens for very large source layouts. The fitted editor preview has its own scale. Undo and redo work on the entire link operation.
 
-Edit the `Junction` component to change the mode, speed limit, phase, conflicts or parking spaces. Add `Traveler` to an independent actor and set its start, goal and optional daily visits. On Play the preview bakes the graph and checks references. The editor clock uses 50 steps per simulated minute for schedules. Assign one movement controller per actor. `Vehicle` and `CharacterMotor` have their own collision bodies in flat previews. Their initial height must clear the floor. `Sequence` controls timed cues and facts. The session log records cues and saved sessions retain the active track and facts.
+Edit the `Junction` component to change the mode, speed limit, phase, conflicts or parking spaces. Add `Traveler` to an independent actor and set its start, goal and optional daily visits. On Play the preview bakes the graph and checks references. The editor clock uses 50 steps per simulated minute for schedules. Assign one movement controller per actor. `Vehicle` and `CharacterMotor` have their own collision bodies. On authored terrain, physics uses a fixed Rapier height field created from the signed full-resolution samples and scaled to the map. Visual LOD transitions and surface paint cannot change collision. Capsule placement accounts for radius and segment length. The floor of a flat scene remains a fixed box. `Sequence` controls timed cues and facts. The session log records cues and saved sessions retain the active track and facts.
 
 ### Publish a content update
 

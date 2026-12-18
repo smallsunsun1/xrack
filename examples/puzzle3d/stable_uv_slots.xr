@@ -7,7 +7,7 @@ struct LiveFinish { base-item: LiveMap, unlit: bool }
 
 export component StableUvSlots inherits Window {
     width: 652px; height: 310px; resizable: false;
-    title: "XRack · 稳定的纹理坐标";
+    title: "XRack · Stable UVs";
     background: #19263b;
 
     in-out property <bool> uv-one: true;
@@ -58,11 +58,11 @@ export component StableUvSlots inherits Window {
             };
         }
     }
-    Label { x: 25px; y: 228px; width: 190px; text <- "源模型 · UV " + root.source-uv; }
-    Label { x: 231px; y: 228px; width: 190px; text: "独立模型 · 复用裁切材质"; }
-    Label { x: 438px; y: 228px; width: 190px; text: "实时面板 · 同步拾取"; }
+    Label { x: 25px; y: 228px; width: 190px; text <- "Source model · UV " + root.source-uv; }
+    Label { x: 231px; y: 228px; width: 190px; text: "Separate model · Reuse mask"; }
+    Label { x: 438px; y: 228px; width: 190px; text: "Live panel · Sync picking"; }
     uv-toggle := CheckBox {
         x: 230px; y: 264px; width: 380px; height: 30px;
-        text: "复用材质和实时面板使用 UV 1"; checked <-> root.uv-one;
+        text: "Shared material and live panel use UV 1"; checked <-> root.uv-one;
     }
 }

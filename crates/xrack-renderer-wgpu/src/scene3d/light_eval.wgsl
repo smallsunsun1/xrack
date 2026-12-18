@@ -40,10 +40,27 @@ fn cluster_mask(world: vec3<f32>, count: u32) -> vec4<u32> {
     let p = (world - lighting.cluster_origin.xyz) * lighting.cluster_scale.xyz;
     // Forward+ packs four one-word cells into a vec4 when all light IDs
     // fit in 32 bits. The shared fog and surface readers use the same ABI.
-    if count <= 32u {
+    if count <= 32u || lighting.cluster_scale.w < 0. {
         let cell = vec3<u32>(clamp(p, vec3<f32>(0.0), vec3<f32>(19.0, 2.0, 15.0)));
         let index = cell.x + 20u * (cell.y + 3u * cell.z);
-        return vec4<u32>(lighting.cells[index >> 2u][index & 3u], 0u, 0u, 0u);
+        let word = lighting.cells[index >> 2u][index & 3u];
+        let implicit = u32(max(-lighting.cluster_scale.w, 0.0));
+        return vec4u(word | implicit, select(0u, 1u, (word & implicit) != 0u), 0u, 0u);
+    }
+    // The first 32 lights use one word per cell. Consecutive cells
+    // share the overflow words; restore the original indices before
+    // iterating so even floating-point accumulation order stays unchanged.
+    if lighting.cluster_scale.w > 0.0 {
+        let dims = u32(lighting.cluster_origin.w);
+        let nx = dims & 31u;
+        let nz = dims >> 5u;
+        let c = vec3u(clamp(p,vec3f(0.),vec3f(f32(nx-1u),2.,f32(nz-1u))));
+        let index = c.x + nx * (c.y + 3u*c.z);
+        let bits = u32(lighting.cluster_scale.w);
+        let high = nx*3u*nz + ((index*bits)>>5u);
+        let lo = lighting.cells[index>>2u][index&3u];
+        let word = lighting.cells[high>>2u][high&3u];
+        return vec4u(lo,(word >> ((index*bits)&31u)) & ((1u<<bits)-1u),0u,0u);
     }
     if lighting.cluster_origin.w == 2.0 {
         let cell = vec3<u32>(clamp(p, vec3<f32>(0.0), vec3<f32>(15.0, 2.0, 9.0)));

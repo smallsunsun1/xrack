@@ -94,9 +94,9 @@ fn numbered_lines(patch: &str) -> Vec<ReviewLine> {
         .enumerate()
         .map(|(index, text)| {
             let (old_line, new_line, kind, content) = match text {
-                "已暂存" | "未暂存" | "未跟踪文件" => {
+                "Staged" | "Unstaged" | "Untracked files" => {
                     section = text;
-                    untracked = i64::from(text == "未跟踪文件");
+                    untracked = i64::from(text == "Untracked files");
                     hunk = None;
                     (0, 0, "hunk", text)
                 }
@@ -186,9 +186,9 @@ fn select_line_side(ui: &mut AgentWorkbench, id: i64, old_side: Option<bool>) {
         return;
     }
     let location = if old {
-        format!("旧行 {number}")
+        format!("Old line {number}")
     } else {
-        format!("新行 {number}")
+        format!("New line {number}")
     };
     let selected = ui.get_review_selection();
     if selected.is_empty() {
@@ -209,7 +209,7 @@ fn select_line_side(ui: &mut AgentWorkbench, id: i64, old_side: Option<bool>) {
     } else {
         let caption = ui.get_review_comparison_label();
         if caption.is_empty() {
-            "本轮改动".into()
+            "Turn changes".into()
         } else {
             caption
         }
@@ -270,9 +270,9 @@ impl Filter {
 
     fn empty_label(self) -> &'static str {
         match self {
-            Self::All => "工作区没有文件改动",
-            Self::Unstaged => "没有未暂存的改动",
-            Self::Staged => "暂存区没有改动",
+            Self::All => "No workspace changes",
+            Self::Unstaged => "No unstaged changes",
+            Self::Staged => "No staged changes",
         }
     }
 }
@@ -319,8 +319,8 @@ impl IndexAction {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Stage => "暂存",
-            Self::Unstage => "取消暂存",
+            Self::Stage => "Stage",
+            Self::Unstage => "Unstage",
         }
     }
 }
@@ -347,7 +347,7 @@ pub(super) fn git(root: &Path, args: &[&str], limit: usize) -> Result<(Vec<u8>, 
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("无法运行 Git：{error}"))?;
+        .map_err(|error| format!("Cannot run Git: {error}"))?;
     let data = child
         .stdout
         .take()
@@ -355,12 +355,12 @@ pub(super) fn git(root: &Path, args: &[&str], limit: usize) -> Result<(Vec<u8>, 
         .and_then(|stdout| read_limited(stdout, limit));
     let status = child
         .wait()
-        .map_err(|error| format!("Git 执行失败：{error}"))?;
-    let (bytes, truncated) = data.map_err(|error| format!("读取 Git 输出失败：{error}"))?;
+        .map_err(|error| format!("Git Execution failed: {error}"))?;
+    let (bytes, truncated) = data.map_err(|error| format!("Cannot read Git output ({error})"))?;
     if status.success() || truncated {
         Ok((bytes, truncated))
     } else {
-        Err(format!("Git {} 执行失败（{status}）", args[0]))
+        Err(format!("Git {} Execution failed ({status})", args[0]))
     }
 }
 
@@ -375,9 +375,9 @@ pub(super) fn read_limited(reader: impl Read, limit: usize) -> io::Result<(Vec<u
 pub(super) fn git_root(workspace: &Path) -> Result<PathBuf, String> {
     let (bytes, truncated) = git(workspace, &["rev-parse", "--show-toplevel"], STATUS_LIMIT)?;
     if truncated {
-        return Err("Git 仓库路径过长".into());
+        return Err("Git Repository path too long".into());
     }
-    let path = String::from_utf8(bytes).map_err(|_| "Git 仓库路径必须是 UTF-8")?;
+    let path = String::from_utf8(bytes).map_err(|_| "Git Repository path must be UTF-8")?;
     // Remove only the line ending emitted by Git. Spaces are valid path characters.
     let path = path
         .strip_suffix("\r\n")
@@ -387,7 +387,7 @@ pub(super) fn git_root(workspace: &Path) -> Result<PathBuf, String> {
 }
 
 fn parse_changes(bytes: &[u8]) -> Result<Vec<Change>, String> {
-    let status = std::str::from_utf8(bytes).map_err(|_| "变更路径必须是 UTF-8")?;
+    let status = std::str::from_utf8(bytes).map_err(|_| "Changed path must be UTF-8")?;
     let mut records = status.split_terminator('\0');
     let mut changes = Vec::new();
     while let Some(record) = records.next() {
@@ -397,9 +397,14 @@ fn parse_changes(bytes: &[u8]) -> Result<Vec<Change>, String> {
             .filter(|(code, path)| {
                 code.is_ascii() && !path.is_empty() && record.as_bytes()[2] == b' '
             })
-            .ok_or("Git 返回了无效的状态记录")?;
+            .ok_or("Git Invalid status entry returned")?;
         let previous_path = if code.contains(['R', 'C']) {
-            Some(records.next().ok_or("Git 未返回重命名的原路径")?.to_owned())
+            Some(
+                records
+                    .next()
+                    .ok_or("Git Missing original path for rename")?
+                    .to_owned(),
+            )
         } else {
             None
         };
@@ -425,7 +430,7 @@ fn changes(root: &Path) -> Result<Vec<Change>, String> {
         STATUS_LIMIT,
     )?;
     if truncated {
-        return Err("变更列表过大，无法显示".into());
+        return Err("Change list too large. Cannot display".into());
     }
     parse_changes(&bytes)
 }
@@ -436,7 +441,7 @@ fn update_index(workspace: &Path, selected: &str, action: IndexAction) -> Result
     let change = current
         .iter()
         .find(|change| change.path == selected && action.allowed(change))
-        .ok_or("选中文件的 Git 状态已变化")?;
+        .ok_or("Git status changed for the selected file")?;
     let mut args = match action {
         IndexAction::Stage => vec!["add", "-A", "--"],
         // Pathspec mode updates only the index, including on an unborn branch.
@@ -461,36 +466,37 @@ fn untracked_patch(root: &Path, path: &str) -> Result<String, String> {
         .components()
         .all(|segment| matches!(segment, Component::Normal(_)))
     {
-        return Err("无效的 Git 文件路径".into());
+        return Err("Invalid Git file path".into());
     }
     let path = root.join(relative);
-    let metadata = fs::symlink_metadata(&path).map_err(|error| format!("无法查看文件：{error}"))?;
+    let metadata =
+        fs::symlink_metadata(&path).map_err(|error| format!("Cannot inspect file: {error}"))?;
     if !metadata.is_file() {
-        return Ok("此条目不是普通文件。".into());
+        return Ok("Not a regular file.".into());
     }
     let resolved = path
         .canonicalize()
-        .map_err(|error| format!("无法解析文件路径：{error}"))?;
+        .map_err(|error| format!("Cannot resolve file path: {error}"))?;
     let root = root
         .canonicalize()
-        .map_err(|error| format!("无法解析 Git 工作区：{error}"))?;
+        .map_err(|error| format!("Cannot resolve Git worktree ({error})"))?;
     if !resolved.starts_with(root) {
-        return Err("文件路径已移出 Git 工作区，请刷新列表".into());
+        return Err("File moved outside the Git worktree. Refresh the list.".into());
     }
-    let file = File::open(resolved).map_err(|error| format!("无法打开文件：{error}"))?;
+    let file = File::open(resolved).map_err(|error| format!("Cannot open file: {error}"))?;
     let (bytes, truncated) =
-        read_limited(file, PATCH_LIMIT).map_err(|error| format!("无法读取文件：{error}"))?;
+        read_limited(file, PATCH_LIMIT).map_err(|error| format!("Cannot read file: {error}"))?;
     if bytes.contains(&0) {
-        return Ok("新增二进制文件".into());
+        return Ok("New binary file".into());
     }
     let text = String::from_utf8_lossy(&bytes);
-    let mut patch = String::from("未跟踪文件\n");
+    let mut patch = String::from("Untracked files\n");
     for line in text.split_inclusive('\n') {
         patch.push('+');
         patch.push_str(line);
     }
     if truncated {
-        patch.push_str("\n预览已截断。\n");
+        patch.push_str("\nPreview truncated.\n");
     }
     Ok(patch)
 }
@@ -530,8 +536,8 @@ fn patch(
     }
     let mut patch = String::new();
     for (heading, action) in [
-        ("已暂存", IndexAction::Unstage),
-        ("未暂存", IndexAction::Stage),
+        ("Staged", IndexAction::Unstage),
+        ("Unstaged", IndexAction::Stage),
     ] {
         let side = action.side();
         if (filter != Filter::All && filter != side) || !side.includes(change) {
@@ -555,11 +561,11 @@ fn patch(
             IndexAction::Unstage => index.can_unstage_hunks = editable,
         }
         if truncated {
-            patch.push_str("\n预览已截断。\n");
+            patch.push_str("\nPreview truncated.\n");
         }
     }
     if patch.is_empty() {
-        patch.push_str("当前没有可显示的文本差异。");
+        patch.push_str("No text diff to display.");
     }
     Ok(patch)
 }
@@ -666,14 +672,14 @@ impl IndexSummary {
 
 pub fn turn_summary(diff: &TurnDiff) -> String {
     if diff.files.is_empty() {
-        return "本轮无净改动".into();
+        return "No net changes this turn".into();
     }
     format!(
-        "{} 个文件 · +{} −{}{}",
+        "{} files · +{} −{}{}",
         diff.files.len(),
         diff.additions,
         diff.deletions,
-        if diff.truncated { " · 已截断" } else { "" }
+        if diff.truncated { " · Truncated" } else { "" }
     )
 }
 
@@ -690,7 +696,7 @@ fn turn_review(diff: &TurnDiff, selected: &str) -> Review {
             let end = patch.floor_char_boundary(PATCH_LIMIT);
             let mut body = patch[..end].to_owned();
             if end < patch.len() {
-                body.push_str("\n预览已截断。\n");
+                body.push_str("\nPreview truncated.\n");
             }
             (file.path.clone(), body)
         },
@@ -714,7 +720,8 @@ fn turn_review(diff: &TurnDiff, selected: &str) -> Review {
 }
 
 fn load(workspace: &Path, selected: &str, filter: Filter) -> Result<Review, String> {
-    let root = git_root(workspace).map_err(|error| format!("无法定位 Git 工作区。{error}"))?;
+    let root =
+        git_root(workspace).map_err(|error| format!("Cannot locate Git worktree. {error}"))?;
     let mut files = changes(&root)?;
     let mut index = IndexSummary {
         all: files.len() as i64,
@@ -740,7 +747,7 @@ fn load(workspace: &Path, selected: &str, filter: Filter) -> Result<Review, Stri
         status: if files.is_empty() {
             filter.empty_label().into()
         } else {
-            format!("{} 个变更文件", files.len())
+            format!("{} changed files", files.len())
         },
         files: files
             .into_iter()
@@ -838,7 +845,7 @@ impl Mutation {
         match self {
             Self::FileIndex(action) => action.label(),
             Self::HunkIndex(selection) => selection.action.label(),
-            Self::Revert(_) => "回退",
+            Self::Revert(_) => "Fallback",
         }
     }
 
@@ -875,7 +882,7 @@ fn request(
         };
         let result = match entry.as_deref() {
             Some(Entry::Changes(diff)) => Ok(turn_review(diff, &selection)),
-            _ => Err("本轮改动已不可用".into()),
+            _ => Err("Turn changes unavailable".into()),
         };
         apply(ui, result);
         return;
@@ -905,9 +912,9 @@ fn request(
     }
     if let Some(action) = action {
         ui.set_review_index_busy(true);
-        ui.set_review_status(format!("正在{action}…"));
+        ui.set_review_status(format!("In progress {action}…"));
     } else {
-        ui.set_review_status("正在读取 Git 改动…".into());
+        ui.set_review_status("Reading Git changes…".into());
     }
     let weak = ui.as_weak();
     if let Err(error) = xrack_platform_winit::spawn_local(async move {
@@ -921,7 +928,7 @@ fn request(
                     change
                         .apply(&workdir, &selection)
                         .err()
-                        .map(|error| format!("{}失败（{error}）", change.label()))
+                        .map(|error| format!("{} Failed ({error})", change.label()))
                 });
                 let review = if let Some(scope) = scope {
                     comparison::load(&workdir, &selection, &scope)
@@ -933,8 +940,8 @@ fn request(
         let (result, mutation_error) = match worker {
             Ok(_) => receiver
                 .await
-                .unwrap_or_else(|_| (Err("Git 操作任务已退出".into()), None)),
-            Err(error) => (Err(format!("无法启动 Git 操作：{error}")), None),
+                .unwrap_or_else(|_| (Err("Git Task exited".into()), None)),
+            Err(error) => (Err(format!("Cannot start Git command ({error})")), None),
         };
         let Some(mut ui) = weak.upgrade() else { return };
         if action.is_some() {
@@ -1053,7 +1060,7 @@ fn open_comparison_source(ui: &mut AgentWorkbench) {
         "{path} · {}",
         tree.chars().take(8).collect::<String>()
     ));
-    ui.set_review_source_document(StyledText::from_plain_text("正在读取 Git 源码…"));
+    ui.set_review_source_document(StyledText::from_plain_text("Reading Git source…"));
     ui.set_review_source_open(true);
     let weak = ui.as_weak();
     if let Err(error) = xrack_platform_winit::spawn_local(async move {
@@ -1262,7 +1269,7 @@ pub fn attach(ui: &mut AgentWorkbench, output: watch::Receiver<Snapshot>) {
             || ui.get_review_filter() == "staged"
             || !proposal.visible_patch_is_current(&ui)
         {
-            ui.set_review_revert_error("差异已变化，请刷新后重新选择".into());
+            ui.set_review_revert_error("Diff changed. Refresh and select again".into());
             return;
         }
         ui.set_review_revert_open(false);
@@ -1339,9 +1346,9 @@ mod tests {
     #[test]
     fn numbers_both_sides_and_keeps_patch_sections_distinct() {
         let rows = numbered_lines(concat!(
-            "已暂存\ndiff --git a/path b/path\n--- a/path\n+++ b/path\n",
+            "Staged\ndiff --git a/path b/path\n--- a/path\n+++ b/path\n",
             "@@ -9,2 +20,2 @@\n-old\n+new\n kept\n\\ No newline at end of file\n",
-            "未暂存\ndiff --git a/path b/path\n@@ -30 +40 @@\n-older\n+newer\n",
+            "Unstaged\ndiff --git a/path b/path\n@@ -30 +40 @@\n-older\n+newer\n",
             "@@ -9223372036854775807 +5 @@\n-not numbered\n",
         ));
         let actual: Vec<_> = rows
@@ -1359,14 +1366,14 @@ mod tests {
         assert_eq!(
             actual,
             [
-                ("已暂存", "old", 9, 0),
-                ("已暂存", "new", 0, 20),
-                ("已暂存", "kept", 10, 21),
-                ("未暂存", "older", 30, 0),
-                ("未暂存", "newer", 0, 40),
+                ("Staged", "old", 9, 0),
+                ("Staged", "new", 0, 20),
+                ("Staged", "kept", 10, 21),
+                ("Unstaged", "older", 30, 0),
+                ("Unstaged", "newer", 0, 40),
             ]
         );
-        let untracked = numbered_lines("未跟踪文件\n+one\n++two\n");
+        let untracked = numbered_lines("Untracked files\n+one\n++two\n");
         assert_eq!(untracked[1].new_line, 1);
         assert_eq!(untracked[2].new_line, 2);
         assert_eq!(untracked[2].content, "+two");
@@ -1382,13 +1389,13 @@ mod tests {
         assert!(ui.get_review_line_old());
         assert_eq!(
             ui.get_review_note_reference(),
-            "src/lib.rs · 旧行 10 · 本轮改动"
+            "src/lib.rs · Old line 10 · Turn changes"
         );
         select_line_side(&mut ui, 3, Some(false));
         assert!(!ui.get_review_line_old());
         assert_eq!(
             ui.get_review_note_reference(),
-            "src/lib.rs · 新行 21 · 本轮改动"
+            "src/lib.rs · New line 21 · Turn changes"
         );
         select_line_side(&mut ui, 1, Some(false));
         assert_eq!(ui.get_review_line_id(), 3);
@@ -1407,7 +1414,7 @@ mod tests {
         window.invoke_show_turn_review(0);
         assert!(window.get_review_open());
         assert_eq!(window.get_review_selection(), "before.txt");
-        assert_eq!(window.get_review_status(), "1 个文件 · +1 −1");
+        assert_eq!(window.get_review_status(), "1 files · +1 −1");
         assert!(window.get_review_body().text().contains("+new"));
         let added = window
             .model_review_lines()
@@ -1419,9 +1426,9 @@ mod tests {
         window.invoke_select_review_line(added);
         assert_eq!(
             window.get_review_note_reference(),
-            "before.txt · 新行 1 · 本轮改动"
+            "before.txt · New line 1 · Turn changes"
         );
-        window.set_review_note_text("请说明这个改动的原因".into());
+        window.set_review_note_text("Explain why this changed".into());
 
         snapshot.view.entries[0] = Arc::new(Entry::Changes(TurnDiff::parse(concat!(
             "diff --git a/unrelated b/unrelated\nnew file mode 100644\n",
@@ -1440,11 +1447,11 @@ mod tests {
         window.invoke_cancel_review_note();
         assert!(window.get_review_note_reference().is_empty());
         pending.restore(&mut window);
-        window.set_draft("现有草稿".into());
+        window.set_draft("Existing draft".into());
         window.invoke_add_review_note();
         assert_eq!(
             window.get_draft(),
-            "现有草稿\n\n审阅批注（before.txt · 新行 1 · 本轮改动）\n请说明这个改动的原因"
+            "Existing draft\n\nReview note (before.txt · New line 1 · Turn changes)\nExplain why this changed"
         );
         assert!(window.get_review_note_text().is_empty());
         assert!(window.get_review_note_reference().is_empty());
@@ -1528,10 +1535,10 @@ mod tests {
         let rows = numbered_lines(&staged);
         assert!(
             rows.iter()
-                .any(|row| row.section == "已暂存" && row.content == "before" && row.old_line == 1)
+                .any(|row| row.section == "Staged" && row.content == "before" && row.old_line == 1)
         );
         assert!(
-            rows.iter().any(|row| row.section == "未暂存"
+            rows.iter().any(|row| row.section == "Unstaged"
                 && row.content == "working"
                 && row.new_line == 1)
         );
@@ -1543,11 +1550,14 @@ mod tests {
         select_line(&mut window, removed.id);
         assert_eq!(
             window.get_review_note_reference(),
-            format!("{} · 旧行 1 · 已暂存", root.join("draft file.rs").display())
+            format!(
+                "{} · Old line 1 · Staged",
+                root.join("draft file.rs").display()
+            )
         );
         assert_eq!(
             load(&root, "new file.rs", Filter::All)?.body?,
-            "未跟踪文件\n+new content\n"
+            "Untracked files\n+new content\n"
         );
         assert!(!highlight(&staged, false).runs().is_empty());
         fs::remove_file(root.join("new file.rs"))?;
@@ -1738,8 +1748,8 @@ mod tests {
         let view = load(&root, path, Filter::Unstaged)?;
         assert!(view.index.can_stage_hunks && !view.index.can_unstage_hunks);
         let first = view.body?;
-        let stale = hunk(&first, "未暂存", 1);
-        hunks::apply(&root, path, &hunk(&first, "未暂存", 0))?;
+        let stale = hunk(&first, "Unstaged", 1);
+        hunks::apply(&root, path, &hunk(&first, "Unstaged", 0))?;
 
         let mut expected = rows.clone();
         expected[2].clone_from(&working[2]);
@@ -1747,20 +1757,20 @@ mod tests {
         assert!(
             hunks::apply(&root, path, &stale)
                 .unwrap_err()
-                .contains("差异已变化")
+                .contains("Diff changed")
         );
         assert_eq!(index_text()?, expected.concat().as_bytes());
 
         let mixed = load(&root, path, Filter::All)?;
         assert!(mixed.index.can_stage_hunks && mixed.index.can_unstage_hunks);
-        hunks::apply(&root, path, &hunk(&mixed.body?, "未暂存", 0))?;
+        hunks::apply(&root, path, &hunk(&mixed.body?, "Unstaged", 0))?;
         expected[23].clone_from(&working[23]);
         assert_eq!(index_text()?, expected.concat().as_bytes());
         let mixed = load(&root, path, Filter::All)?;
         let mut ui = AgentWorkbench::new();
         apply(&mut ui, Ok(mixed));
         let display = ui.get_review_body();
-        hunks::apply(&root, path, &hunk(display.text(), "已暂存", 0))?;
+        hunks::apply(&root, path, &hunk(display.text(), "Staged", 0))?;
         expected[2].clone_from(&rows[2]);
         assert_eq!(index_text()?, expected.concat().as_bytes());
         assert_eq!(fs::read_to_string(root.join(path))?, body);
@@ -1798,13 +1808,13 @@ mod tests {
         fs::write(root.join("binary.data"), [0, 1, 2, 3])?;
         assert_eq!(
             load(&root, "binary.data", Filter::All)?.body?,
-            "新增二进制文件"
+            "New binary file"
         );
         fs::write(root.join("initial.txt"), "first\n")?;
         run_git(&root, &["add", "--", "initial.txt"])?;
         let review = load(&root, "initial.txt", Filter::All)?;
         assert_eq!(review.selected, "initial.txt");
-        assert!(review.body?.contains("已暂存\n"));
+        assert!(review.body?.contains("Staged\n"));
         Ok(())
     }
 }

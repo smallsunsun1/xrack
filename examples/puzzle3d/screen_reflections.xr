@@ -7,7 +7,7 @@ struct ReflectionActor {
 }
 
 export component ScreenReflectionsDemo inherits Window {
-    title <- "XRack · 屏幕空间反射";
+    title <- "XRack · Screen reflections";
     width <- 600px; height <- 394px;
     resizable <- false;
     background <- #141d29;
@@ -82,14 +82,14 @@ export component ScreenReflectionsDemo inherits Window {
     HorizontalLayout {
         x <- 12px; y <- 346px; width <- 576px; height <- 36px;
         spacing <- 8px;
-        reflection-switch := CheckBox { width <- 110px; text <- "屏幕反射"; checked <-> root.reflect-screen; }
+        reflection-switch := CheckBox { width <- 110px; text <- "Screen reflection"; checked <-> root.reflect-screen; }
         msaa-switch := CheckBox { width <- 82px; text <- "MSAA"; checked <-> root.msaa; }
-        source-switch := CheckBox { width <- 66px; text <- "物体"; checked <-> root.show-source; }
-        sky-switch := CheckBox { width <- 82px; text <- "环境"; checked <-> root.studio; }
+        source-switch := CheckBox { width <- 66px; text <- "Object"; checked <-> root.show-source; }
+        sky-switch := CheckBox { width <- 82px; text <- "Environment"; checked <-> root.studio; }
         glass-switch := Button {
             width <- 68px;
-            text <- root.glass-mode == 0 ? "玻璃" : root.glass-mode == 1 ? "透明"
-                : root.glass-mode == 2 ? "透射" : "体积";
+            text <- root.glass-mode == 0 ? "Glass" : root.glass-mode == 1 ? "Transparent"
+                : root.glass-mode == 2 ? "Transmission" : "Volume";
             clicked => { root.glass-mode = (root.glass-mode + 1) % 4; }
         }
         position-slider := Slider { minimum <- -3.4; maximum <- 3.4; value <-> root.offset; }

@@ -23,9 +23,9 @@ use xrack_ecs::{Component, Reflect};
 pub(super) const NAME: &str = "XRack";
 #[derive(Component, Reflect, Clone)]
 pub(super) struct ActorSource {
-    #[inspect(label = "源码 .xr")]
+    #[inspect(label = "Source .xr")]
     source: String,
-    #[inspect(label = "共享组件")]
+    #[inspect(label = "Shared component")]
     shared: String,
     blueprint: String,
     parameters: String,
@@ -52,22 +52,23 @@ pub(super) struct Canvas {
     positions: BTreeMap<usize, (i64, i64)>,
     pub(super) follow: bool,
     review: Option<debug::Review>,
+    baseline: Option<debug::Review>,
     trace: Option<host::Trace>,
     cursor: Option<usize>,
 }
 fn read_file(ui: &Studio) -> io::Result<PathBuf> {
     let path = PathBuf::from(ui.get_xr_file().trim());
     if path.extension().is_none_or(|s| s != "xr") {
-        return Err(invalid("请输入 .xr 文件路径"));
+        return Err(invalid("Enter .xr File path"));
     }
     Ok(path)
 }
 fn token(raw: f64, pending: Option<(usize, usize)>) -> io::Result<(usize, usize)> {
     if raw == -1. {
-        return pending.ok_or_else(|| invalid("请从相同形状的输出端口连线"));
+        return pending.ok_or_else(|| invalid("Connect matching pin shapes"));
     }
     if !raw.is_finite() || raw.fract() != 0. || !(0.0..160.).contains(&raw) {
-        return Err(invalid("无效的输出端口"));
+        return Err(invalid("Invalid output pin"));
     }
     Ok((raw as usize / 4, raw as usize % 4))
 }
@@ -132,14 +133,17 @@ impl Canvas {
                 ui.set_xr_exec(String::new());
                 ui.set_xr_values(String::new());
                 ui.set_xr_hot(String::new());
-                ui.set_xr_selection("请切换到源码检查".into());
+                ui.set_xr_selection("Switch to source view".into());
                 ui.set_xr_inputs(0);
-                ui.set_xr_info("当前文件不属于可编辑的 XRack 子集".into());
+                ui.set_xr_info("File outside editable XRack Subset".into());
                 0
             }
         };
         self.choose(ui, key);
     }
+}
+pub(crate) fn validate_template(source: &str, registry: &xrack_ecs::Registry) -> io::Result<()> {
+    host::check(&Projection::parse(source)?, registry)
 }
 impl Editor {
     pub(super) fn debug_plan(&self) -> host::live::Plan {
@@ -157,7 +161,7 @@ impl Editor {
     ) -> io::Result<&'static str> {
         let id = self
             .selected
-            .ok_or_else(|| invalid("请先选择要编辑的对象"))?;
+            .ok_or_else(|| invalid("Select an object to edit"))?;
         if action == "xr-open" {
             self.panels.mode = 10;
             ui.set_xr_shelf(false);
@@ -173,14 +177,18 @@ impl Editor {
             } else {
                 ui.set_xr_debug(false);
             }
-            return Ok("从端口拖线，或先点输出再点输入。图中的修改会写入场景草稿。");
+            return Ok(
+                "Drag from a pin, or click output then input. Graph edits update the scene draft.",
+            );
         }
         let canvas = &mut self.panels.xr;
         if self.panels.mode != 10 || canvas.actor != Some(id) {
-            return Err(invalid("请重新打开蓝图"));
+            return Err(invalid("Reopen the blueprint"));
         }
         if action == "xr-search" {
-            return Ok("字段和方法会插入到选定的执行端口。订阅事件可添加独立入口。");
+            return Ok(
+                "Fields and methods are inserted at the selected execution pin. Subscribe for a separate entry.",
+            );
         }
         let key = a[0] as usize;
         let pin = a[1] as usize;
@@ -193,19 +201,24 @@ impl Editor {
                 "xr-apply" | "xr-export" | "xr-preview" | "xr-select" | "xr-layout"
             )
         {
-            return Err(invalid("源码尚未应用，请先检查并应用，或还原文本"));
+            return Err(invalid(
+                "Unapplied source. Check and apply first, or revert text",
+            ));
         }
         if action.starts_with("xr-bp-") {
             return self.asset_logic(ui, id, action, key);
         }
         if action == "xr-locate" {
-            let doc = canvas.doc.as_ref().ok_or_else(|| invalid("请先修复源码"))?;
+            let doc = canvas
+                .doc
+                .as_ref()
+                .ok_or_else(|| invalid("Fix source first"))?;
             if !a[0].is_finite()
                 || a[0] < 0.
                 || a[0].fract() != 0.
                 || !doc.text.is_char_boundary(key)
             {
-                return Err(invalid("无效的光标位置"));
+                return Err(invalid("Invalid cursor position"));
             }
             // The graph is pre-order. Prefer the most deeply nested statement.
             let (target, _) = doc
@@ -214,44 +227,44 @@ impl Editor {
                 .enumerate()
                 .rev()
                 .find(|(_, n)| n.range.contains(&key) || key == n.range.end)
-                .ok_or_else(|| invalid("请把光标放在 tick 函数或事件处理块内"))?;
+                .ok_or_else(|| invalid("Place cursor on tick function or event handler"))?;
             canvas.choose(ui, target);
-            return Ok("已定位光标所在的蓝图节点");
+            return Ok("Blueprint node at cursor located");
         }
         if action == "xr-find" {
             let doc = canvas
                 .doc
                 .as_ref()
-                .ok_or_else(|| invalid("没有可搜索的节点"))?;
+                .ok_or_else(|| invalid("No searchable nodes"))?;
             let target = doc.search_key(&ui.get_xr_query(), key)?;
             canvas.choose(ui, target);
             ui.set_xr_palette(false);
-            return Ok("已定位节点");
+            return Ok("Node located");
         }
         if action == "xr-edit-function" {
             let doc = canvas
                 .doc
                 .as_ref()
-                .ok_or_else(|| invalid("没有可编辑的函数"))?;
+                .ok_or_else(|| invalid("No editable function"))?;
             let port = doc.function_row(ui, key)?;
             let def = doc
                 .defs
                 .get(&port.name)
-                .ok_or_else(|| invalid("函数已移除"))?;
+                .ok_or_else(|| invalid("Function removed"))?;
             ui.set_xr_function(port.name.clone());
             ui.set_xr_expression(doc.text[def.body.clone()].trim().into());
-            return Ok("修改表达式会同时更新本对象内的所有调用");
+            return Ok("Editing the expression updates all calls on this object");
         }
         if action == "xr-debug" {
             if !ui.get_xr_attached() {
-                return Err(invalid("请先挂载蓝图"));
+                return Err(invalid("Attach a blueprint first"));
             }
             let enabled = !ui.get_xr_debug();
             self.monitor_actor(ui, enabled)?;
             return Ok(if enabled {
-                "已开启试玩调试，记录当前对象的真实调用"
+                "Play debugging on, Record calls on this object"
             } else {
-                "已关闭跟踪，已设置的断点仍有效"
+                "Tracking off, Existing breakpoints still active"
             });
         }
         if action == "xr-watch" {
@@ -266,7 +279,7 @@ impl Editor {
                 .as_ref()
                 .and_then(|doc| doc.anchors.get(canvas.selected))
                 .cloned()
-                .ok_or_else(|| invalid("请先选择节点"))?;
+                .ok_or_else(|| invalid("Select a node first"))?;
             let rule = self
                 .session
                 .as_ref()
@@ -277,7 +290,7 @@ impl Editor {
             ui.set_xr_rule_limit(rule.map_or(1, |r| r.threshold).to_string());
             ui.set_xr_rule_every(rule.map_or(1, |r| r.every).to_string());
             ui.set_xr_rule_op(rule.map_or(0, |r| i64::from(r.comparison)));
-            return Ok("条件只读取调试快照，不执行额外脚本");
+            return Ok("Conditions only read debug snapshots. No additional scripts run");
         }
         if matches!(
             action,
@@ -287,7 +300,7 @@ impl Editor {
                 canvas
                     .doc
                     .as_ref()
-                    .ok_or_else(|| invalid("缺少源码"))?
+                    .ok_or_else(|| invalid("Missing source"))?
                     .node(key)?;
                 canvas.choose(ui, key);
             }
@@ -310,6 +323,9 @@ impl Editor {
                 | "xr-older"
                 | "xr-newer"
                 | "xr-history"
+                | "xr-pin-sample"
+                | "xr-previous-hit"
+                | "xr-next-hit"
                 | "xr-watch-back"
                 | "xr-over"
                 | "xr-out"
@@ -323,9 +339,12 @@ impl Editor {
             }
             if action == "xr-goto" {
                 let rows = ui.get_xr_stack();
-                let target = rows.get(key).ok_or_else(|| invalid("未找到断点"))?.key as usize;
+                let target = rows
+                    .get(key)
+                    .ok_or_else(|| invalid("Breakpoint not found"))?
+                    .key as usize;
                 canvas.choose(ui, target);
-                return Ok("已定位断点");
+                return Ok("Breakpoint located");
             }
         }
         match action {
@@ -333,7 +352,7 @@ impl Editor {
                 let path = read_file(ui)?;
                 let mut file = std::fs::File::create_new(path)?;
                 file.write_all(draft.as_bytes())?;
-                return Ok("已另存为 .xr 文件");
+                return Ok("Saved as .xr File");
             }
             "xr-layout" => {
                 return self.edit_marks(ui, action, key, b);
@@ -342,19 +361,24 @@ impl Editor {
                 canvas
                     .doc
                     .as_ref()
-                    .ok_or_else(|| invalid("没有可选节点"))?
+                    .ok_or_else(|| invalid("No available nodes"))?
                     .node(key)?;
                 canvas.choose(ui, key);
                 if b[0].abs().max(b[1].abs()) > 2. {
                     return self.edit_marks(ui, action, key, b);
                 }
-                return Ok("选择输出端口添加后续节点，或编辑输入表达式");
+                return Ok("Choose an output to append nodes, or edit input expressions");
             }
             "xr-preview" => {
                 if source != draft {
-                    return Err(invalid("请先应用修改，让节点图与源码保持一致"));
+                    return Err(invalid(
+                        "Apply changes first. Keep graph and source in sync",
+                    ));
                 }
-                let doc = canvas.doc.as_ref().ok_or_else(|| invalid("请先修复源码"))?;
+                let doc = canvas
+                    .doc
+                    .as_ref()
+                    .ok_or_else(|| invalid("Fix source first"))?;
                 if let Some(s) = self.session.as_mut()
                     && s.actors.monitor.plan.focus.is_some()
                 {
@@ -380,27 +404,33 @@ impl Editor {
                     id,
                     self.session.as_ref(),
                 )?);
-                return Ok("已在 XRack 解释器中触发所选入口，按「下一语句」检查执行记录");
+                return Ok(
+                    "The XRack interpreter ran the selected entry. Click Next to inspect the trace.",
+                );
             }
             "xr-step" => {
                 let n = canvas.trace.as_ref().map_or(0, |t| t.steps.len());
                 if n == 0 {
-                    return Err(invalid("请先运行预览，并确认函数内有可执行语句"));
+                    return Err(invalid(
+                        "Run preview first, and check for executable statements",
+                    ));
                 }
                 canvas.cursor = Some(canvas.cursor.map_or(0, |i| (i + 1) % n));
-                return Ok("查看解释器记录的语句和局部变量");
+                return Ok("Inspect interpreter statements and locals");
             }
             _ => {}
         }
         if self.session.is_some() {
-            return Err(invalid("停止试玩后可编辑逻辑"));
+            return Err(invalid("Stop play to edit logic"));
         }
         let current = crate::play::read::<ActorSource>(self.doc.current(), id, NAME);
         if current.as_ref().map_or(EXAMPLE, |s| s.source.as_str()) != source {
-            return Err(invalid("对象源码已更改，请重新选择"));
+            return Err(invalid("Object source changed. Select again"));
         }
         if current.as_ref().is_some_and(|s| !s.blueprint.is_empty()) && action != "xr-detach" {
-            return Err(invalid("请在项目蓝图中覆盖参数，或先转为独立源码再修改"));
+            return Err(invalid(
+                "Override parameters in Project Blueprints, or detach before editing",
+            ));
         }
         let mut shared = current
             .as_ref()
@@ -418,7 +448,7 @@ impl Editor {
             "xr-mount" => {
                 let template = library::instance(self.doc.current(), ui, key as u32)?;
                 if template.shared == shared {
-                    return Err(invalid("已经使用这个组件"));
+                    return Err(invalid("Already using this component"));
                 }
                 shared = template.shared;
                 template.source
@@ -433,14 +463,14 @@ impl Editor {
                     map.set_components(id, data)
                 })?;
                 canvas.load(ui, id, EXAMPLE, 0);
-                return Ok("已从对象移除逻辑，可撤销");
+                return Ok("Logic removed from object, Undoable");
             }
             "xr-create" if current.is_none() => EXAMPLE.to_owned(),
             "xr-apply" => draft,
             "xr-import" => {
                 let path = read_file(ui)?;
                 if !path.is_file() {
-                    return Err(invalid("请选择本地 .xr 文件"));
+                    return Err(invalid("Select a local .xr File"));
                 }
                 let mut text = String::new();
                 std::fs::File::open(path)?
@@ -452,7 +482,7 @@ impl Editor {
                 let doc = canvas
                     .doc
                     .as_ref()
-                    .ok_or_else(|| invalid("请先修复 XRack 源码"))?;
+                    .ok_or_else(|| invalid("Fix first XRack Source"))?;
                 let selected = canvas.selected;
                 match action {
                     "xr-pin" | "xr-data" => {
@@ -460,15 +490,17 @@ impl Editor {
                         if action == "xr-pin" {
                             node.insert(pin)?;
                         } else if pin >= node.outputs.len() {
-                            return Err(invalid("数据输出不存在"));
+                            return Err(invalid("Data output not found"));
                         }
                         canvas.choose(ui, key);
                         if action == "xr-pin" {
                             canvas.order = Some((key, pin));
-                            return Ok("点目标执行输入可移动整条语句，也可以用上方按钮插入新节点");
+                            return Ok(
+                                "Click an execution input to move a statement or use the toolbar to insert a node.",
+                            );
                         }
                         canvas.data = Some((key, pin));
-                        return Ok("点击目标数据输入，将表达式替换为此变量");
+                        return Ok("Click a target input, Replace expression with variable");
                     }
                     "xr-bind" => {
                         let (from, which) = token(b[0], canvas.data)?;
@@ -476,17 +508,28 @@ impl Editor {
                             .node(from)?
                             .outputs
                             .get(which)
-                            .ok_or_else(|| invalid("数据输出不存在"))?;
+                            .ok_or_else(|| invalid("Data output not found"))?;
                         if doc.event(from) != doc.event(key) {
-                            return Err(invalid("不能跨事件连接局部变量"));
+                            return Err(invalid("Locals cannot cross event boundaries"));
                         }
                         if from >= key {
-                            return Err(invalid("变量必须在使用前定义，不能形成环路"));
+                            return Err(invalid(
+                                "Define variables before use, Cycles are not allowed",
+                            ));
                         }
                         select = key;
                         doc.replace(key, &[(pin, name)])?
                     }
                     "xr-connect" => doc.remove(key, Some(token(b[0], canvas.order)?))?,
+                    "xr-duplicate" => {
+                        let (source, copy) = doc.duplicate(selected)?;
+                        select = copy;
+                        source
+                    }
+                    "xr-guard" => {
+                        select = selected;
+                        doc.guard(selected)?
+                    }
                     "xr-delete" => doc.remove(selected, None)?,
                     "xr-set" => {
                         select = selected;
@@ -495,7 +538,7 @@ impl Editor {
                         let node = doc.node(selected)?;
                         let changes = [(0, left.as_str()), (1, right.as_str())];
                         if node.inputs.is_empty() {
-                            return Err(invalid("请选择有输入的节点"));
+                            return Err(invalid("Select a node with inputs"));
                         }
                         doc.replace(selected, &changes[..node.inputs.len()])?
                     }
@@ -527,7 +570,7 @@ impl Editor {
                         let row = rows
                             .get(key)
                             .filter(|_| ui.get_xr_palette())
-                            .ok_or_else(|| invalid("请选择组件接口"))?;
+                            .ok_or_else(|| invalid("Select a component interface"))?;
                         let native =
                             ports::attached(self.inspector.registry(), self.doc.current(), id)
                                 .find(|c| {
@@ -535,7 +578,7 @@ impl Editor {
                                         && c.owner() == row.owner
                                         && c.port.event == (action != "xr-call")
                                 })
-                                .ok_or_else(|| invalid("接口已变化"))?;
+                                .ok_or_else(|| invalid("Interface changed"))?;
                         let port = native.port;
                         if action == "xr-call" {
                             let (anchor, pin) = canvas.order.unwrap_or((selected, 0));
@@ -550,14 +593,14 @@ impl Editor {
                             if action == "xr-subscribe" {
                                 canvas.choose(ui, key);
                                 ui.set_xr_palette(false);
-                                return Ok("已定位事件入口");
+                                return Ok("Event entry located");
                             }
                             doc.remove(key, None)?
                         } else if action == "xr-subscribe" {
                             select = doc.nodes.len();
                             doc.subscribe(&port)?
                         } else {
-                            return Err(invalid("事件未订阅"));
+                            return Err(invalid("No subscription"));
                         }
                     }
                     "xr-read" | "xr-write" => {
@@ -565,7 +608,7 @@ impl Editor {
                         let row = rows
                             .get(key)
                             .filter(|_| ui.get_xr_palette())
-                            .ok_or_else(|| invalid("请重新选择字段"))?;
+                            .ok_or_else(|| invalid("Reselect the field"))?;
                         let catalog = if ui.get_xr_mode() == 5 {
                             fields::linked(
                                 self.inspector.registry(),
@@ -589,7 +632,7 @@ impl Editor {
                                     && f.access.path == row.path
                                     && f.access.kind.name() == row.kind
                             })
-                            .ok_or_else(|| invalid("组件或类型已更改，请重新选择"))?;
+                            .ok_or_else(|| invalid("Component or type changed. Select again"))?;
                         let (anchor, port) = canvas.order.unwrap_or((selected, 0));
                         let at = doc.insertion(anchor, port)?.0;
                         select = doc.nodes.iter().take_while(|n| n.range.start < at).count();
@@ -614,7 +657,7 @@ impl Editor {
                         };
                         doc.add(anchor, port, &statement)?
                     }
-                    _ => return Err(invalid("无效的蓝图操作")),
+                    _ => return Err(invalid("Invalid blueprint action")),
                 }
             }
         };
@@ -627,7 +670,7 @@ impl Editor {
                 target,
                 &checked,
             )
-            .map_err(|e| io::Error::other(format!("#{target} 无法使用此蓝图 · {e}")))?;
+            .map_err(|e| io::Error::other(format!("#{target} cannot use this blueprint · {e}")))?;
         }
         host::check(&checked, self.inspector.registry())?;
         let registry = self.inspector.registry();
@@ -668,9 +711,9 @@ impl Editor {
             ui.set_xr_palette(false);
         }
         Ok(if changes.len() > 1 {
-            "已校验全部实例并同步共享蓝图，可一次撤销"
+            "Instances checked and shared blueprint synced. Undo in one step"
         } else {
-            "XRack 编译通过，已更新对象草稿。保存场景即可持久化。"
+            "XRack Compiled, Object draft updated. Save the scene to persist."
         })
     }
 }

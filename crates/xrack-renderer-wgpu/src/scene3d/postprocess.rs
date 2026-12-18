@@ -253,6 +253,7 @@ impl<'a> PostSettings<'a> {
 #[derive(Default)]
 pub(super) struct PostStats {
     pub display_resolves: u64,
+    pub fused_display: u64,
     pub display_pipeline_builds: u64,
     pub fxaa_passes: u64,
     pub fxaa_pixels: u64,
@@ -302,6 +303,8 @@ pub(super) struct PostProcess {
     supersampling: Option<Supersampling>,
     tone_maps: [[Option<ToneMap>; 16]; 5],
     identity: Option<IdentityResolve>,
+    #[cfg(test)]
+    pub(super) area_override: Option<bool>,
     reinhard_map: Option<ToneMap>,
     reinhard_bindings: VecDeque<ReinhardBindings>,
     resolve_sampler: Option<wgpu::Sampler>,
@@ -436,6 +439,41 @@ impl PostProcess {
         let format = if linear { HDR_FORMAT } else { COLOR_FORMAT };
         let convert = settings.converts_color() || sample.is_some();
         let retain_color = convert || settings.fxaa.is_some();
+        // The intermediate has exactly one reader. A retained display,
+        // custom effect, capture or temporal sample keeps its own texture.
+        static FUSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let fuse = *FUSE
+            .get_or_init(|| std::env::var_os("XRACK_HDR_AREA_FUSION").is_some_and(|v| v == "1"));
+        #[cfg(test)]
+        let fuse = self.area_override.unwrap_or(fuse);
+        if supersampled
+            && !retain_display
+            && sample.is_none()
+            && settings.neutral()
+            && ctx.format == COLOR_FORMAT
+            && source.texture().format() == HDR_FORMAT
+            && [source.texture().width(), source.texture().height()] == raster_size
+            && raster_size[0] >= ctx.size[0]
+            && raster_size[1] >= ctx.size[1]
+            && u64::from(ctx.size[0]) * u64::from(ctx.size[1]) >= 512 * 512
+            && fuse
+            && ctx.device.adapter_info().backend == wgpu::Backend::Metal
+        {
+            self.area_filter(ctx.device).resolve_display(
+                ctx.device,
+                ctx.encoder,
+                (source, ctx.target),
+                ctx.size,
+            );
+            return (
+                PostStats {
+                    display_resolves: 1,
+                    fused_display: 1,
+                    ..Default::default()
+                },
+                None,
+            );
+        }
         let focus = settings.focus.zip(depth).map(|(focus, depth)| {
             let mut focus_ctx = GpuPaintContext {
                 size: raster_size,

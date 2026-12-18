@@ -12,7 +12,7 @@ struct TrailPass {
 }
 
 export component EffectHistoryDemo inherits Window {
-    title <- "XRack · 后处理反馈";
+    title <- "XRack · Post-process feedback";
     width <- 480px; height <- 310px; resizable <- false;
     background <- #172332;
 
@@ -51,16 +51,16 @@ export component EffectHistoryDemo inherits Window {
         ];
     }
     move-core := Button {
-        x <- 14px; y <- 258px; width <- 98px; height <- 35px; text <- "移动方块";
+        x <- 14px; y <- 258px; width <- 98px; height <- 35px; text <- "Move cube";
         clicked => { root.object-x = root.object-x < 0 ? 1.4 : -1.4; }
     }
     reset := Button {
-        x <- 122px; y <- 258px; width <- 98px; height <- 35px; text <- "清除拖影";
+        x <- 122px; y <- 258px; width <- 98px; height <- 35px; text <- "Clear trails";
         clicked => { root.history-revision += 1; }
     }
     playback := CheckBox {
         x <- 231px; y <- 258px; width <- 103px; height <- 35px;
-        text <- "连续衰减"; checked <-> root.animate-history;
+        text <- "Smooth attenuation"; checked <-> root.animate-history;
     }
     decay-slider := Slider {
         x <- 340px; y <- 258px; width <- 124px; height <- 35px;

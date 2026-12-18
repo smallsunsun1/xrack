@@ -10,9 +10,9 @@ component RecordEditor inherits HorizontalLayout {
     cross-axis-alignment <- center;
     Text { text <- "#" + (root.position + 1); width <- 54px; color <- #acc0db; }
     name-field := LineEdit { text: root.label; }
-    pin := CheckBox { text <- "置顶"; checked <-> root.pinned; }
+    pin := CheckBox { text <- "Pin"; checked <-> root.pinned; }
     bump := Button {
-        text <- "加一 · " + root.clicks;
+        text <- "Add one · " + root.clicks;
         clicked() => { root.clicks += 1; }
     }
 }
@@ -29,7 +29,7 @@ component RecordList inherits ListView {
 }
 
 export component DelegatesDemo inherits Window {
-    title <- "XRack · 可编辑虚拟列表";
+    title <- "XRack · Editable list";
     width <- 630px;
     height <- 396px;
     background <- #182331;
@@ -40,13 +40,13 @@ export component DelegatesDemo inherits Window {
     VerticalLayout {
         padding <- 16px;
         spacing <- 8px;
-        Text { text <- "可编辑虚拟列表"; font-size <- 22px; }
-        Text { text <- "编辑一行，然后滚动或在首行插入记录"; color <- #acc0db; }
+        Text { text <- "Editable list"; font-size <- 22px; }
+        Text { text <- "Edit row, then scroll or insert a record at the top"; color <- #acc0db; }
         rows := RecordList { records <- root.records; }
         HorizontalLayout {
             spacing <- 8px;
-            insert := Button { text <- "在首行插入"; clicked() => { root.insert-first(); } }
-            remove := Button { text <- "删除首行"; clicked() => { root.remove-first(); } }
+            insert := Button { text <- "Insert first"; clicked() => { root.insert-first(); } }
+            remove := Button { text <- "Delete first"; clicked() => { root.remove-first(); } }
         }
     }
 }
@@ -58,7 +58,7 @@ component MailRow inherits SwipeDelegate {
     property <bool> pinned: false;
     property <int> clicks: 0;
     private property <string> summary <- root.subject
-        + (root.archived ? " · 已归档" : root.pinned ? " · 已置顶" : "") + " · 点击 " + root.clicks;
+        + (root.archived ? " · Archived" : root.pinned ? " · Pinned" : "") + " · Click " + root.clicks;
     open-side <-> root.revealed;
     full-swipe-left <- root.quick-actions;
     full-swipe-right <- root.quick-actions;
@@ -75,7 +75,7 @@ component MailRow inherits SwipeDelegate {
         width <- 96px;
         background <- #304966;
         pin-mail := Button {
-            text <- "置顶"; width <- 96px;
+            text <- "Pin"; width <- 96px;
             clicked() => { root.pin-message(); }
         }
     }
@@ -91,14 +91,14 @@ component MailRow inherits SwipeDelegate {
         width <- 96px;
         background <- #355b50;
         archive := Button {
-            text <- "归档"; width <- 96px; background <- #355b50;
+            text <- "Archive"; width <- 96px; background <- #355b50;
             clicked() => { root.archive-message(); }
         }
     }
 }
 
 export component SwipeDemo inherits Window {
-    title <- "XRack · 可滑动列表项";
+    title <- "XRack · Swipe item";
     width <- 560px; height <- 370px;
     background <- #182331;
     color-scheme: dark;
@@ -107,9 +107,9 @@ export component SwipeDemo inherits Window {
 
     VerticalLayout {
         padding <- 16px; spacing <- 8px;
-        Text { text <- "邮件 · 横向拖动露出操作"; font-size <- 22px; }
+        Text { text <- "Email · Swipe for actions"; font-size <- 22px; }
         Text {
-            text <- root.full-swipe-enabled ? "滑过四分之三可直接操作" : "也可聚焦后按左右方向键，Esc 收起";
+            text <- root.full-swipe-enabled ? "Swipe past 75% to act" : "or use the arrow keys. Press Esc to collapse.";
             color <- #acc0db;
         }
         mail := ListView {

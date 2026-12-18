@@ -25,7 +25,7 @@ fn label(path: &str, p: &Property) -> String {
         && let Ok(n) = i.parse::<usize>()
     {
         if p.label == "RGB" && n < 3 {
-            return ["红 R", "绿 G", "蓝 B"][n].into();
+            return ["Red R", "Green G", "Blue B"][n].into();
         }
         return format!("{}·{}", n + 1, p.label);
     }
@@ -35,7 +35,7 @@ impl Inspector {
     pub fn new(registry: Registry) -> io::Result<Self> {
         let mut names: Vec<String> = registry.names().map(String::from).collect();
         if names.is_empty() {
-            return Err(invalid("未注册组件"));
+            return Err(invalid("Unregistered component"));
         }
         names.sort_by_key(|s| match s.as_str() {
             "Motion" => 0,
@@ -94,12 +94,12 @@ impl Inspector {
             .names
             .iter()
             .position(|s| s == name)
-            .ok_or_else(|| invalid("没有该组件"))?;
+            .ok_or_else(|| invalid("Missing component"))?;
         self.choose(index)
     }
     pub fn choose(&mut self, n: usize) -> io::Result<()> {
         if n >= self.names.len() {
-            return Err(invalid("未注册的组件"));
+            return Err(invalid("Unregistered component"));
         }
         self.selected = n;
         self.page = 0;
@@ -180,7 +180,7 @@ impl Inspector {
             .into_iter()
             .find(|f| f.index == index as i64)
             .map(|f| f.key)
-            .ok_or_else(|| invalid("无效字段"))
+            .ok_or_else(|| invalid("Invalid field"))
     }
     pub fn bind(&self, ui: &mut Studio) {
         ui.bind_model_fields(self.rows.clone());
@@ -197,7 +197,7 @@ impl Inspector {
         let value = inherited
             .stored
             .get(path)
-            .ok_or_else(|| invalid("该字段没有继承值"))?;
+            .ok_or_else(|| invalid("No inherited value"))?;
         self.update(map, id, self.name(), Some(FieldEdit::Set(path, value)))
     }
     pub fn candidates(
@@ -217,7 +217,7 @@ impl Inspector {
         let (_, p, _) = inspection
             .iter()
             .find(|(key, _, _)| *key == path)
-            .ok_or_else(|| invalid("字段已切换"))?;
+            .ok_or_else(|| invalid("Field switched"))?;
         let options: Vec<(String, String)> = match p.kind {
             FieldKind::Asset => self
                 .choices(name)
@@ -227,9 +227,9 @@ impl Inspector {
                         k.clone(),
                         if k.is_empty() {
                             if name == "MaterialGraph" {
-                                "无贴图".to_owned()
+                                "No texture".to_owned()
                             } else {
-                                "默认模型".to_owned()
+                                "Default mesh".to_owned()
                             }
                         } else {
                             k.clone()
@@ -241,7 +241,7 @@ impl Inspector {
                 .iter()
                 .map(|v| (v.key.to_owned(), v.label.to_owned()))
                 .collect(),
-            FieldKind::Entity => std::iter::once(("0".to_owned(), "未选择".to_owned()))
+            FieldKind::Entity => std::iter::once(("0".to_owned(), "None selected".to_owned()))
                 .chain(
                     map.objects
                         .iter()
@@ -249,7 +249,7 @@ impl Inspector {
                         .map(|o| (o.id.to_string(), format!("#{} {}", o.id, o.kind))),
                 )
                 .collect(),
-            _ => return Err(invalid("字段不支持选择器")),
+            _ => return Err(invalid("Field has no selector")),
         };
         ui.set_candidates(
             options
@@ -316,11 +316,11 @@ impl Inspector {
                         "#{}   {}{}",
                         id,
                         if live.is_some() {
-                            if present { "运行时" } else { "未挂载" }
+                            if present { "Runtime" } else { "Detached" }
                         } else if fields.is_some() {
-                            "已挂载"
+                            "Attached"
                         } else {
-                            "默认值 · 编辑即挂载"
+                            "Default value · Edit to attach"
                         },
                         if self.pages == 1 {
                             String::new()
@@ -356,9 +356,9 @@ impl Inspector {
                                 .map_or_else(
                                     || {
                                         if value == "0" {
-                                            "未选择".into()
+                                            "None selected".into()
                                         } else {
-                                            format!("缺失 #{value}")
+                                            format!("Missing #{value}")
                                         }
                                     },
                                     |p| format!("#{} {}", p.id, p.kind),
@@ -370,13 +370,13 @@ impl Inspector {
                                 .to_owned(),
                             FieldKind::Asset if value.is_empty() => {
                                 if name == "MaterialGraph" {
-                                    "无贴图".into()
+                                    "No texture".into()
                                 } else {
-                                    "默认模型".into()
+                                    "Default mesh".into()
                                 }
                             }
                             FieldKind::Asset if !self.choices(name).iter().any(|k| k == value) => {
-                                format!("缺失 · {value}")
+                                format!("Missing · {value}")
                             }
                             FieldKind::Asset => value.chars().take(13).collect(),
                             _ => String::new(),
@@ -407,7 +407,7 @@ impl Inspector {
                 }
             }
         } else {
-            ui.set_inspector("请先选择对象".into());
+            ui.set_inspector("Select an object first".into());
         }
         ui.set_has_pages(self.pages > 1);
         ui.set_patrol(name == "Patrol");
@@ -485,7 +485,7 @@ impl Inspector {
         {
             let assets = self.choices(name);
             if assets.len() == 1 && old.is_empty() {
-                return Err(invalid("请先用 --asset 导入模型"));
+                return Err(invalid("First use --asset Import model"));
             }
             let next = assets.iter().position(|k| k == old).map_or(0, |i| {
                 (i as i64 + i64::from(dir)).rem_euclid(assets.len() as i64) as usize
@@ -499,7 +499,7 @@ impl Inspector {
             && p.kind == FieldKind::Asset
             && !self.choices(name).iter().any(|k| k == value)
         {
-            return Err(invalid("模型尚未导入"));
+            return Err(invalid("Model not imported"));
         }
         let result = inspect(edit).map_err(|e| {
             if let Some(FieldEdit::Set(key, _) | FieldEdit::Adjust(key, _)) = edit
@@ -508,10 +508,10 @@ impl Inspector {
                 return io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
-                        "{name}.{path} 需要 {}，范围 {} 至 {}",
+                        "{name}.{path} Requires {}, Range {} to {}",
                         p.ty,
-                        p.min.unwrap_or("不限"),
-                        p.max.unwrap_or("不限")
+                        p.min.unwrap_or("Any"),
+                        p.max.unwrap_or("Any")
                     ),
                 );
             }
@@ -526,7 +526,7 @@ impl Inspector {
         if self
             .registry
             .detach_data(&mut data, self.name())
-            .map_err(|_| invalid("其他组件仍依赖它，请先移除依赖方"))?
+            .map_err(|_| invalid("Required by other components. Remove dependents first"))?
         {
             map.set_components(id, data)
         } else {

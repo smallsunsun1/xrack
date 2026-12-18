@@ -78,7 +78,7 @@ extern "C" void xr_workbench_notifications_start(WorkbenchNotificationCallback c
         center.delegate = delegate;
         UNNotificationAction *open = [UNNotificationAction
             actionWithIdentifier:OpenConversation
-                           title:@"打开会话"
+                           title:@"Open conversation"
                          options:UNNotificationActionOptionForeground];
         UNNotificationCategory *category = [UNNotificationCategory
             categoryWithIdentifier:Category

@@ -206,13 +206,13 @@ pub fn check(t: &Terrain) -> io::Result<()> {
     if t.size() != [120, 72] || t.spacing() != 0.5 || !t.symmetric() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "地形需为 120 × 72 的旋转对称网格",
+            "Terrain must be 120 × 72 rotationally symmetric grid",
         ));
     }
     if t.max_rise() > 80 || t.heights().iter().any(|h| !(-100..=400).contains(h)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "超出地形高度或坡度限制，请先平滑坡面",
+            "Height or slope limit exceeded, Smooth the slope first",
         ));
     }
     Ok(())

@@ -11,7 +11,7 @@ struct VertexActor {
 }
 
 export component VertexProgramDemo inherits Window {
-    title <- "XRack · 可编程顶点";
+    title <- "XRack · Vertex program";
     width <- 520px; height <- 380px; resizable <- false;
     background <- #182737;
 
@@ -54,7 +54,7 @@ export component VertexProgramDemo inherits Window {
 
     move-switch := Button {
         x <- 14px; y <- 334px; width <- 116px; height <- 32px;
-        text <- "切换位置"; clicked => { root.travel = root.travel < -4 ? -2.4 : -4.8; }
+        text <- "Toggle position"; clicked => { root.travel = root.travel < -4 ? -2.4 : -4.8; }
     }
     Slider {
         x <- 146px; y <- 335px; width <- 209px; height <- 28px;
@@ -62,6 +62,6 @@ export component VertexProgramDemo inherits Window {
     }
     CheckBox {
         x <- 368px; y <- 333px; width <- 140px; height <- 31px;
-        checked <-> root.temporal; text <- "运动矢量 TAA";
+        checked <-> root.temporal; text <- "Motion vectors TAA";
     }
 }

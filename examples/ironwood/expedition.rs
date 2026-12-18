@@ -52,9 +52,15 @@ pub fn turn(yaw: f64, to: f64, kind: Kind) -> f64 {
 impl House {
     pub(crate) fn wing(self) -> (&'static str, &'static str) {
         match self {
-            House::Grove => ("青藤翼", "Q 林荫 · 为周围友军提供 40 护盾"),
-            House::Gale => ("疾风翼", "Q 顺流 · 周围友军提速 35%，持续 6 秒"),
-            House::Ember => ("赤焰翼", "对建筑 +12 · Q 余烬使周围友军加快攻击"),
+            House::Grove => ("Ivywing", "Q Shade · Grant nearby allies 40 shield"),
+            House::Gale => (
+                "Windwing",
+                "Q Current · Nearby allies move 35% faster for 6 s",
+            ),
+            House::Ember => (
+                "Flamewing",
+                "vs buildings +12 · Q Embers hasten nearby attacks",
+            ),
         }
     }
     pub(crate) fn mercenary(self) -> Kind {
@@ -126,17 +132,17 @@ impl Battle {
 
     pub fn summon_block(&self) -> Option<&'static str> {
         if self.profile().summon_cd > 0 {
-            return Some("冷却");
+            return Some("Cooldown");
         }
         if self.profile().mana < 45 {
-            return Some("法力不足");
+            return Some("Low mana");
         }
         if self.hero().is_none_or(|h| {
             self.world
                 .get::<Status>(h.id)
                 .is_none_or(|s| s.stun > 0 || s.recall.is_some())
         }) {
-            return Some("受控");
+            return Some("Controlled");
         }
         None
     }
@@ -146,7 +152,7 @@ impl Battle {
             return;
         }
         let Some(pos) = self.release_point(hero.pos, 0.85, Kite) else {
-            self.hint = "天空拥挤，无法召唤".into();
+            self.hint = "Airspace full. Cannot summon".into();
             return;
         };
         let duration = 12 + self.level() * 2;
@@ -165,7 +171,7 @@ impl Battle {
         });
         self.picked.push(id);
         self.hint = format!(
-            "召唤{}   ·   {duration} 秒   ·   Tab 切换后按 Q 发动战技",
+            "Summon {}  ·  {duration} s   ·   Tab to switch, Q to cast",
             self.blue.realm.house.wing().0
         );
     }
@@ -178,13 +184,13 @@ impl Battle {
     }
     pub fn hire_block(&self) -> Option<&'static str> {
         if !self.near_caravan() {
-            Some("靠近己方商队")
+            Some("Approach your caravan")
         } else if self.blue.hire_cd > 0 {
-            Some("补货中")
+            Some("Restocking")
         } else if self.population() + self.reserved() >= self.capacity() {
-            Some("人口不足")
+            Some("Not enough supply")
         } else if self.blue.gold < 95 {
-            Some("赤金不足")
+            Some("Not enough gold")
         } else {
             None
         }
@@ -195,14 +201,14 @@ impl Battle {
         };
         let kind = self.blue.realm.house.mercenary();
         let Some(pos) = self.release_point(hero.pos, 1.2, kind) else {
-            self.hint = "商队周围没有落脚点".into();
+            self.hint = "No landing spot near caravan".into();
             return;
         };
         let id = self.spawn(kind, pos);
         self.blue.gold -= 95;
         self.blue.hire_cd = 600;
         self.picked.push(id);
-        self.hint = format!("{}已加入，商队将在 30 秒后补货", kind.name());
+        self.hint = format!("{} joined. Caravan restocks in 30 s.", kind.name());
     }
     pub fn spring_return(&self) -> Option<(usize, Pos)> {
         let index = self.blue.heroes.iter().position(|h| h.revival > 0)?;
@@ -221,7 +227,7 @@ impl Battle {
             return;
         };
         let Some(pos) = self.release_point(at, 1.35, ROLES[i]) else {
-            self.hint = "泉水出口受阻".into();
+            self.hint = "Spring exit blocked".into();
             return;
         };
         self.blue.gold -= 90;
@@ -231,7 +237,7 @@ impl Battle {
         self.picked = vec![id];
         self.refresh_selection();
         self.center(pos);
-        self.hint = format!("{}在月辉泉复苏", ROLES[i].name());
+        self.hint = format!("{} Revive at Moonspring", ROLES[i].name());
     }
 }
 

@@ -70,7 +70,7 @@ struct CatalogActor {
 }
 
 export component MeshCatalogDemo inherits Window {
-    title <- "XRack · 3D 资产目录";
+    title <- "XRack · 3D Asset folder";
     width <- 440px; height <- 312px; background <- #1a2638;
     resizable <- false;
     in-out property <string> path: "models/gpu-instances.gltf";
@@ -107,16 +107,16 @@ export component MeshCatalogDemo inherits Window {
     Text {
         x <- 12px; y <- 236px; width <- 416px; color <- #d2ebff;
         text <- root.status != "ready" ? root.status
-            : Model.at(root.slots, 0, "无材质") + "  ·  " + root.active-clip + "  " + root.duration + " s";
+            : Model.at(root.slots, 0, "No material") + "  ·  " + root.active-clip + "  " + root.duration + " s";
     }
     HorizontalLayout {
         x <- 12px; y <- 270px; width <- 416px; height <- 30px; spacing <- 8px;
         pick-variant := Button {
-            text <- root.use-variant ? root.chosen : "原始材质";
+            text <- root.use-variant ? root.chosen : "Original material";
             clicked => { root.use-variant = !root.use-variant; }
         }
         sample-clip := Button {
-            text <- "切换动画时刻";
+            text <- "Animation time";
             clicked => { root.time = root.time == 0 ? root.duration : 0; }
         }
     }

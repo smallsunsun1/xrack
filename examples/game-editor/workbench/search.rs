@@ -4,20 +4,28 @@ use super::{Editor, Entry, Studio, invalid, title};
 use std::io;
 
 const TOOLS: [&str; 11] = [
-    "未分配",
-    "搜索",
-    "预制体",
-    "资源",
-    "材质",
-    "动画",
-    "物理",
-    "混合",
-    "映射",
-    "粒子",
-    "实例",
+    "Unassigned",
+    "Search",
+    "Prefab",
+    "Resources",
+    "Material",
+    "Animation",
+    "Physics",
+    "Blend",
+    "Mapping",
+    "Particles",
+    "Instances",
 ];
 const DEFAULTS: [u8; 6] = [3, 4, 5, 7, 9, 6];
-const SIDES: [&str; 7] = ["居中", "左侧", "右侧", "浮窗", "上方", "下方", "跟随布局"];
+const SIDES: [&str; 7] = [
+    "Center",
+    "Left",
+    "Right",
+    "Floating",
+    "Above",
+    "Below",
+    "Follow layout",
+];
 enum Target {
     Command(usize, usize),
     Mesh(String),
@@ -55,7 +63,7 @@ impl Editor {
                         command.title
                     )) {
                         results.push(Match {
-                            label: format!("扩展   {}  /  {}", plugin.title(), command.title),
+                            label: format!("Extension   {}  /  {}", plugin.title(), command.title),
                             target: Target::Command(owner, slot),
                         });
                     }
@@ -68,7 +76,7 @@ impl Editor {
         if matches!(scope, '@' | ' ') {
             for name in self.assets.keys().filter(|s| matches(s)).take(150) {
                 results.push(Match {
-                    label: format!("模型   {name}"),
+                    label: format!("Model   {name}"),
                     target: Target::Mesh(name.clone()),
                 });
             }
@@ -76,7 +84,7 @@ impl Editor {
         for (level, scene) in self.levels.catalog.names().iter().enumerate() {
             if matches!(scope, '/' | ' ') && matches(scene) {
                 results.push(Match {
-                    label: format!("场景   {scene}"),
+                    label: format!("Scene   {scene}"),
                     target: Target::Scene(level),
                 });
             }
@@ -126,7 +134,7 @@ impl Editor {
             .into_iter()
             .nth(i)
             .filter(|m| m.label == item.label)
-            .ok_or_else(|| invalid("搜索结果已变化，请重新查询"))?;
+            .ok_or_else(|| invalid("Search results changed, Search again"))?;
         let (level, object) = match hit.target {
             Target::Command(owner, slot) => {
                 self.bench.remember(ui);
@@ -137,12 +145,12 @@ impl Editor {
                 ui.set_work_mode(0);
                 ui.set_work_floating(false);
                 ui.set_work_query(String::new());
-                return Ok("已定位扩展命令 · 调整参数后可预览，不会自动应用");
+                return Ok("Command selected. Adjust and preview parameters before confirming.");
             }
             Target::Mesh(key) => {
                 self.open_page(ui, 3, Some(key))?;
                 self.publish_work(ui)?;
-                return Ok("已定位模型资源");
+                return Ok("Model asset located");
             }
             Target::Scene(level) => (level, None),
             Target::Actor(level, id, component) => (level, Some((id, component))),
@@ -164,7 +172,7 @@ impl Editor {
         ui.set_work_mode(0);
         ui.set_work_floating(false);
         ui.set_work_query(String::new());
-        Ok("已定位工程内容")
+        Ok("Project content located")
     }
 
     fn shortcuts(&self) -> [(u8, u8); 6] {
@@ -202,11 +210,11 @@ impl Editor {
         let mut slots = self.shortcuts();
         let (tool, dock) = slots
             .get_mut(index as usize)
-            .ok_or_else(|| invalid("功能键不存在"))?;
+            .ok_or_else(|| invalid("Shortcut not found"))?;
         match verb {
             "wb-shortcut" => {
                 if *tool == 0 {
-                    return Err(invalid("未分配该按键"));
+                    return Err(invalid("Key unassigned"));
                 }
                 self.bench_tab(ui, i64::from(*tool))?;
                 if *dock != 6 {
@@ -216,17 +224,17 @@ impl Editor {
                     }
                 }
                 self.publish_work(ui)?;
-                return Ok("已打开快捷工具");
+                return Ok("Quick tools opened");
             }
             "wb-bind-tool" => *tool = (*tool + 1) % 11,
             "wb-bind-side" => *dock = (*dock + 1) % 7,
             "wb-bind-reset" => slots = DEFAULTS.map(|mode| (mode, 6)),
-            _ => return Err(invalid("未知快捷键操作")),
+            _ => return Err(invalid("Unknown shortcut")),
         }
         let mut prefs = self.prefs.clone();
         prefs.tools = slots.to_vec();
         self.persist(prefs)?;
         self.publish_work(ui)?;
-        Ok("快捷键与停靠方式已保存到本地工作区")
+        Ok("Shortcuts and docking saved in the local workspace")
     }
 }

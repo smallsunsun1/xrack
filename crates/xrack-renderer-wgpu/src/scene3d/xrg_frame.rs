@@ -133,7 +133,20 @@ impl Controller {
                     "frame",
                     true,
                     (
-                        "forward-v5",
+                        (
+                            "forward-ui-v7",
+                            (
+                                std::env::var("XRACK_LIGHT_TAIL").unwrap_or_default(),
+                                std::env::var("XRACK_VIEW_IMAGE").unwrap_or_default(),
+                                std::env::var("XRACK_UI_BIND_CACHE").unwrap_or_default(),
+                                std::env::var("XRACK_WINDOW_RESOLVE").unwrap_or_default(),
+                                std::env::var("XRACK_LAYER_SCHEDULE").unwrap_or_default(),
+                            ),
+                            std::env::var("XRACK_XRG_SUBMISSION").unwrap_or_default(),
+                            std::env::var("XRACK_LIGHT_GRID").unwrap_or_default(),
+                            std::env::var("XRACK_ATLAS_QUADS").unwrap_or_default(),
+                            include_str!("../frame/submission.rs"),
+                        ),
                         timestamps,
                         // Vertex addressing and occlusion are part of the measured work.
                         (
@@ -280,6 +293,14 @@ impl Controller {
             Strategy::Joint => ForwardChoice::Joint,
         };
         planner.measured(choice, self.choice.apply(plan))
+    }
+
+    pub(crate) fn submission(&mut self, mask: u16, enabled: bool) -> bool {
+        // Timestamp readback is diagnostic, not a different scene. Including
+        // it would invalidate every measurement on alternating sampling frames.
+        let logical = mask & !(1 << crate::render_graph::Stage::Readback as usize);
+        (logical, enabled).hash(&mut self.shape.digest);
+        enabled && self.choice == Strategy::Joint
     }
 
     pub fn end(&mut self, queue: &wgpu::Queue, submitted: bool) {

@@ -29,7 +29,7 @@ pub(super) fn discover(
             continue;
         }
         let mut tail = tokens[i + 4..].iter().skip_while(|t| token(t) != "{");
-        let bad = || invalid("无法定位纯函数表达式");
+        let bad = || invalid("Pure function expression not found");
         let open = tail.next().ok_or_else(bad)?;
         let close = tail.find(|t| token(t) == "}").ok_or_else(bad)?;
         defs.insert(
@@ -51,15 +51,17 @@ impl Projection {
             || node.outputs.len() != 1
             || node.inputs.len() != 1
         {
-            return Err(invalid("请选择普通 let 表达式节点"));
+            return Err(invalid("Select a standard let expression node"));
         }
         let name = name.trim();
         if !ports::available(name) || self.ports.contains_key(name) {
-            return Err(invalid("请使用未占用的函数名，例如 rotate-step"));
+            return Err(invalid("Choose an unused function name, e.g. rotate-step"));
         }
         let input = &node.inputs[0];
         if input.links.len() > 2 {
-            return Err(invalid("此表达式引用超过两个变量，请先拆分"));
+            return Err(invalid(
+                "Expression references more than two variables, Split first",
+            ));
         }
         let ast = xrack_compiler::parse_document(&self.text, FILE, Some(&[]))
             .map_err(io::Error::other)?;
@@ -88,7 +90,7 @@ impl Projection {
                         .parameters
                         .get(pin)
                         .map(|(_, ty)| *ty)
-                        .ok_or_else(|| invalid("缺少事件参数"));
+                        .ok_or_else(|| invalid("Missing event parameters"));
                 }
                 return Ok(ScalarType::Int);
             }
@@ -96,7 +98,7 @@ impl Projection {
                 .get(&(n.span.line, n.span.column))
                 .copied()
                 .ok_or_else(|| {
-                    io::Error::other(format!("无法获得第 {} 行局部变量的标量类型", n.span.line))
+                    io::Error::other(format!("Cannot retrieve {} local scalar type", n.span.line))
                 })
         };
         let mut parameters = vec![];
@@ -106,7 +108,7 @@ impl Projection {
                 .node(idx)?
                 .outputs
                 .get(pin)
-                .ok_or_else(|| invalid("变量已变更"))?
+                .ok_or_else(|| invalid("Variable changed"))?
                 .clone();
             parameters.push((local.clone(), infer(idx, pin)?));
             args.push(local);
@@ -134,7 +136,10 @@ impl Projection {
         Ok(text)
     }
     pub fn change_function(&self, name: &str, body: Option<&str>) -> io::Result<String> {
-        let definition = self.defs.get(name).ok_or_else(|| invalid("函数已变化"))?;
+        let definition = self
+            .defs
+            .get(name)
+            .ok_or_else(|| invalid("Function changed"))?;
         let mut next = self.text.clone();
         if let Some(value) = body {
             let value = value.trim();
@@ -143,12 +148,14 @@ impl Projection {
                 || value.contains("//")
                 || value.contains("/*")
             {
-                return Err(invalid("请输入一个完整的标量表达式"));
+                return Err(invalid("Enter a complete scalar expression"));
             }
             next.replace_range(definition.body.clone(), &format!("\n        {value}\n    "));
         } else {
             if self.nodes.iter().any(|n| n.port.as_deref() == Some(name)) {
-                return Err(invalid("仍有节点调用此函数，请先处理调用点"));
+                return Err(invalid(
+                    "Nodes still call this function, Handle call sites first",
+                ));
             }
             next.replace_range(definition.whole.clone(), "");
         }
@@ -175,7 +182,7 @@ impl Projection {
                     path: name.clone(),
                     kind: port.result.map(ports::spelling).unwrap_or_default().into(),
                     caption: sig,
-                    value: format!("{uses} 处调用"),
+                    value: format!("{uses} calls"),
                     writable: uses == 0,
                     watching: false,
                 });
@@ -229,17 +236,17 @@ impl Projection {
         self.matches(&query)
             .nth(slot)
             .map(|(index, ..)| index)
-            .ok_or_else(|| invalid("没有匹配的节点"))
+            .ok_or_else(|| invalid("No matching node"))
     }
     pub fn function_row<'a>(&'a self, ui: &Studio, slot: usize) -> io::Result<&'a Port> {
         let rows = ui.get_xr_fields();
         let row = rows
             .get(slot)
             .filter(|_| ui.get_xr_mode() == 3 && ui.get_xr_palette())
-            .ok_or_else(|| invalid("请先选择纯函数"))?;
+            .ok_or_else(|| invalid("Select a pure function"))?;
         self.ports
             .get(&row.path)
             .filter(|p| p.pure)
-            .ok_or_else(|| invalid("函数已移除"))
+            .ok_or_else(|| invalid("Function removed"))
     }
 }

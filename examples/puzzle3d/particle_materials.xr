@@ -13,7 +13,7 @@ struct ParticleShield {
 }
 
 export component ParticleMaterialsDemo inherits Window {
-    title <- "XRack · 粒子混合与颜色表";
+    title <- "XRack · Particle blending";
     width <- 620px; height <- 422px;
     background <- #182333;
 
@@ -64,20 +64,20 @@ export component ParticleMaterialsDemo inherits Window {
         order-independent-transparency <- root.weighted;
         multisampling <- root.msaa; scene-hdr <- root.hdr; cache-rendering <- true;
     }
-    Label { x <- 16px; y <- 329px; width <- 55px; height <- 35px; text <- "寿命"; }
+    Label { x <- 16px; y <- 329px; width <- 55px; height <- 35px; text <- "Lifetime"; }
     time-slider := Slider { x <- 72px; y <- 328px; width <- 533px; height <- 36px; minimum <- 0; maximum <- 3.9; value <-> root.time; }
     blend := Button {
         x <- 16px; y <- 375px; width <- 115px; height <- 35px;
-        text <- root.blend-mode == "source-over" ? "普通混合" : root.blend-mode == "additive" ? "加色"
-            : root.blend-mode == "screen" ? "滤色" : "正片叠底";
+        text <- root.blend-mode == "source-over" ? "Normal blend" : root.blend-mode == "additive" ? "Additive"
+            : root.blend-mode == "screen" ? "Screen" : "Multiply";
         clicked => {
             root.blend-mode = root.blend-mode == "source-over" ? "additive" : root.blend-mode == "additive" ? "screen"
                 : root.blend-mode == "screen" ? "multiply" : "source-over";
         }
     }
-    table := CheckBox { x <- 147px; y <- 375px; width <- 94px; height <- 35px; text <- "颜色表"; checked <-> root.use-table; }
-    texture := CheckBox { x <- 247px; y <- 375px; width <- 88px; height <- 35px; text <- "贴图"; checked <-> root.use-sprite; }
-    oit := CheckBox { x <- 343px; y <- 375px; width <- 88px; height <- 35px; text <- "加权"; checked <-> root.weighted; }
+    table := CheckBox { x <- 147px; y <- 375px; width <- 94px; height <- 35px; text <- "Palette"; checked <-> root.use-table; }
+    texture := CheckBox { x <- 247px; y <- 375px; width <- 88px; height <- 35px; text <- "Texture"; checked <-> root.use-sprite; }
+    oit := CheckBox { x <- 343px; y <- 375px; width <- 88px; height <- 35px; text <- "Weighted"; checked <-> root.weighted; }
     samples := CheckBox { x <- 435px; y <- 375px; width <- 96px; height <- 35px; text <- "MSAA"; checked <-> root.msaa; }
     hdr-toggle := CheckBox { x <- 536px; y <- 375px; width <- 75px; height <- 35px; text <- "HDR"; checked <-> root.hdr; }
 }

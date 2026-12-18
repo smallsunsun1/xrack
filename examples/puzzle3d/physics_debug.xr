@@ -9,7 +9,7 @@ struct DebugCollider {
 }
 
 export component PhysicsDebugDemo inherits Window {
-    title <- "XRack · 碰撞体调试";
+    title <- "XRack · Collider debug";
     width <- 736px; height <- 462px; resizable <- false; background <- #172735;
 
     property <vector3d> zero <- Vector3D.new(0, 0, 0);
@@ -78,19 +78,19 @@ export component PhysicsDebugDemo inherits Window {
     }
     debug-status := Text {
         x <- 18px; y <- 14px; color <- #eef4f7;
-        text <- (root.debug ? (root.focus ? "复合体线框" : "物理世界线框") : "关闭线框")
-            + "   ·   移动 " + root.frame;
+        text <- (root.debug ? (root.focus ? "Compound wireframe" : "Physics wireframe") : "Solid")
+            + "   ·   Move " + root.frame;
     }
     Text {
         x <- 18px; y <- 44px; color <- #bccfe0;
-        text <- "蓝 固定体   ·   橙 动态体   ·   青 运动学   ·   紫 感应区";
+        text <- "Blue Fixed body   ·   Orange Dynamic body   ·   Cyan Kinematic   ·   Purple Sensor";
     }
     HorizontalLayout {
         x <- 16px; y <- 397px; width <- 704px; height <- 44px; spacing <- 9px;
-        start := Button { text <- "加载碰撞体"; clicked => { root.reset(); } }
-        overlay := Button { text <- root.debug ? "关闭线框" : "打开线框"; clicked => { root.debug = !root.debug; } }
-        focus := Button { text <- root.focus ? "显示全部" : "只看复合体"; clicked => { root.focus = !root.focus; } }
-        blocks := Button { text <- root.show-model ? "隐藏模型" : "显示模型"; clicked => { root.show-model = !root.show-model; } }
-        move := Button { text <- "移动碰撞体"; clicked => { root.move-colliders(); } }
+        start := Button { text <- "Load collider"; clicked => { root.reset(); } }
+        overlay := Button { text <- root.debug ? "Solid" : "Wireframe"; clicked => { root.debug = !root.debug; } }
+        focus := Button { text <- root.focus ? "Show all" : "Compound only"; clicked => { root.focus = !root.focus; } }
+        blocks := Button { text <- root.show-model ? "Hide model" : "Show model"; clicked => { root.show-model = !root.show-model; } }
+        move := Button { text <- "Move collider"; clicked => { root.move-colliders(); } }
     }
 }

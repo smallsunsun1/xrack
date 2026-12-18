@@ -25,7 +25,7 @@ struct ParticleLightProbe {
 }
 
 export component ParticleLightingDemo inherits Window {
-    title <- "XRack · 粒子阴影与反射";
+    title <- "XRack · Particle shadows";
     width <- 600px; height <- 430px;
     background <- #182333;
 
@@ -102,19 +102,19 @@ export component ParticleLightingDemo inherits Window {
         shadows <- true; shadow-map-size <- 512; shadow-bias <- 0.0015;
         light-yaw <- root.light-angle; light-elevation <- 33; ambient-intensity <- 0.35;
     }
-    shadow-toggle := CheckBox { x <- 14px; y <- 321px; width <- 124px; height <- 36px; text <- "投射阴影"; checked <-> root.cast-shadow; }
-    reflection-toggle := CheckBox { x <- 146px; y <- 321px; width <- 127px; height <- 36px; text <- "进入反射"; checked <-> root.cast-reflection; }
-    receive-toggle := CheckBox { x <- 274px; y <- 321px; width <- 126px; height <- 36px; text <- "接收阴影"; checked <-> root.receive-shadow; }
+    shadow-toggle := CheckBox { x <- 14px; y <- 321px; width <- 124px; height <- 36px; text <- "Cast shadows"; checked <-> root.cast-shadow; }
+    reflection-toggle := CheckBox { x <- 146px; y <- 321px; width <- 127px; height <- 36px; text <- "Reflect"; checked <-> root.cast-reflection; }
+    receive-toggle := CheckBox { x <- 274px; y <- 321px; width <- 126px; height <- 36px; text <- "Receive shadows"; checked <-> root.receive-shadow; }
     slicing-toggle := Button {
         x <- 414px; y <- 321px; width <- 165px; height <- 36px;
-        text <- root.slicing == "none" ? "同帧捕获" : "逐面捕获";
+        text <- root.slicing == "none" ? "Same-frame capture" : "Per-face capture";
         clicked => { root.slicing = root.slicing == "none" ? "individual-faces" : "none"; }
     }
-    Label { x <- 14px; y <- 371px; width <- 70px; height <- 42px; text <- "粒子时间"; }
+    Label { x <- 14px; y <- 371px; width <- 70px; height <- 42px; text <- "Particle time"; }
     time-slider := Slider { x <- 90px; y <- 371px; width <- 320px; height <- 42px; minimum <- 0; maximum <- 2.9; value <-> root.time; }
     particle-picker := Button {
         x <- 414px; y <- 371px; width <- 165px; height <- 42px;
-        text <- root.particle-kind == "model" ? "模型粒子" : root.particle-kind == "sprite" ? "精灵粒子" : "拖尾粒子";
+        text <- root.particle-kind == "model" ? "Mesh particles" : root.particle-kind == "sprite" ? "Sprites" : "Trail particles";
         clicked => { root.particle-kind = root.particle-kind == "model" ? "sprite" : root.particle-kind == "sprite" ? "ribbon" : "model"; }
     }
 }
@@ -133,7 +133,7 @@ struct LitSprite {
 }
 
 export component SpriteLightDemo inherits Window {
-    title <- "XRack · 精灵与拖尾灯光";
+    title <- "XRack · Sprite and trail lighting";
     width <- 600px; height <- 410px;
     background <- #182333;
     in-out property <bool> illuminated: true;
@@ -186,14 +186,14 @@ export component SpriteLightDemo inherits Window {
     }
     mode := Button {
         x <- 20px; y <- 312px; width <- 138px; height <- 34px;
-        text <- root.light-kind == "directional" ? "方向光" : root.light-kind == "point" ? "点光源" : "聚光灯";
+        text <- root.light-kind == "directional" ? "Directional" : root.light-kind == "point" ? "Point light" : "Spotlight";
         clicked => { root.light-kind = root.light-kind == "directional" ? "point" : root.light-kind == "point" ? "spot" : "directional"; }
     }
-    CheckBox { x <- 177px; y <- 312px; width <- 105px; height <- 34px; text <- "粒子灯光"; checked <-> root.illuminated; }
-    CheckBox { x <- 293px; y <- 312px; width <- 104px; height <- 34px; text <- "拖尾"; checked <-> root.ribbons; }
-    CheckBox { x <- 407px; y <- 312px; width <- 104px; height <- 34px; text <- "贴图"; checked <-> root.textured; }
-    Label { x <- 22px; y <- 361px; width <- 76px; height <- 34px; text <- "灯光位置"; }
+    CheckBox { x <- 177px; y <- 312px; width <- 105px; height <- 34px; text <- "Particle lighting"; checked <-> root.illuminated; }
+    CheckBox { x <- 293px; y <- 312px; width <- 104px; height <- 34px; text <- "Trail"; checked <-> root.ribbons; }
+    CheckBox { x <- 407px; y <- 312px; width <- 104px; height <- 34px; text <- "Texture"; checked <-> root.textured; }
+    Label { x <- 22px; y <- 361px; width <- 76px; height <- 34px; text <- "Light position"; }
     Slider { x <- 103px; y <- 361px; width <- 228px; height <- 34px; minimum <- -3; maximum <- 3; value <-> root.lamp-x; }
-    Label { x <- 357px; y <- 361px; width <- 53px; height <- 34px; text <- "时间"; }
+    Label { x <- 357px; y <- 361px; width <- 53px; height <- 34px; text <- "Time"; }
     Slider { x <- 409px; y <- 361px; width <- 170px; height <- 34px; minimum <- 0.1; maximum <- 2; value <-> root.time; }
 }

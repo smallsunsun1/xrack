@@ -4,13 +4,14 @@ use super::{Editor, Studio, invalid};
 use std::io;
 use xrack::engine::{GeometryChoice, GeometryPolicy, PreparedMesh};
 use xrack_assets::AssetPool;
+use xrack_game::authoring::GeometryBudget;
 use xrack_runtime::{MeshAsset3D, SceneScope, scene3d::MeshAsset};
 
 pub(super) struct Study {
     mesh: MeshAsset3D,
     _scope: SceneScope,
-    pool: AssetPool<u8, Vec<String>>,
-    pub rows: Vec<String>,
+    pool: AssetPool<u8, Vec<(bool, String)>>,
+    pub rows: Vec<(bool, String)>,
     pub pending: bool,
 }
 impl Study {
@@ -20,7 +21,7 @@ impl Study {
     fn launch(asset: &MeshAsset3D) -> io::Result<Self> {
         let Some(MeshAsset::Static(mesh)) = asset.asset() else {
             return Err(invalid(
-                "请先选择静态网格，骨骼、材质变体和已有 LOD 资产保留原始导入路径",
+                "Select a static mesh. Rigged models, variants and authored LODs use their original pipeline.",
             ));
         };
         let mesh = mesh.clone();
@@ -30,36 +31,46 @@ impl Study {
             let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
             let cache = xrack_game::content::Cache::new(tmp.path());
             let mut rows = vec![];
-            for kib in [16u64, 128, 1024, 8192] {
+            for kib in GeometryBudget::PRESETS {
                 if !token.is_alive() {
-                    return Err("已取消".to_owned());
+                    return Err("Canceled".to_owned());
                 }
                 let policy = GeometryPolicy {
-                    vertex_bytes: kib * 1024,
+                    vertex_bytes: u64::from(kib) * 1024,
                     ..Default::default()
                 };
                 let prepared =
-                    PreparedMesh::import(&cache, "studio-geometry", mesh.clone(), policy);
-                let info = prepared
-                    .and_then(|native| {
-                        let plan = native.plan();
-                        // Include native asset validation before showing a fit.
-                        native.into_asset()?;
-                        let label = match plan.choice {
-                            GeometryChoice::Resident { level: 0 } => "原始常驻",
-                            GeometryChoice::Resident { .. } => "简化常驻",
-                            GeometryChoice::Levels => "整级流送",
-                            GeometryChoice::Clusters => "分簇流送",
-                        };
-                        Ok(format!(
-                            "{label}   ·   {} 顶点   ·   {} 细节页   ·   {} KiB",
-                            plan.pinned_vertices,
-                            plan.detail_pages,
-                            plan.vertex_bytes().div_ceil(1024)
-                        ))
-                    })
-                    .unwrap_or_else(|e| format!("未通过    {e}"));
-                rows.push(format!("{kib} KiB     {info}"));
+                    PreparedMesh::import_surfaces(&cache, "studio-geometry", mesh.clone(), policy);
+                let info = prepared.and_then(|native| {
+                    let (mut pinned,mut pages,mut bytes,mut textures)=(0,0,0,0);
+                    let mut choice=GeometryChoice::Resident{level:0};
+                    let sections=native.len();
+                    for chunk in native{
+                        let plan=chunk.plan();
+                        pinned+=plan.pinned_vertices;
+                        pages+=plan.detail_pages;
+                        bytes+=plan.vertex_bytes();
+                        textures+=usize::from(chunk.has_virtual_albedo());
+                        if !matches!(choice,GeometryChoice::Clusters) && !matches!(plan.choice,GeometryChoice::Resident{level:0}){choice=plan.choice;}
+                        chunk.into_asset()?;
+                    }
+                    let label=match choice{
+                        GeometryChoice::Resident {level:0}=>"Full resident",
+                        GeometryChoice::Resident {..}=>"Reduced resident",
+                        GeometryChoice::Levels=>"LOD streaming",
+                        GeometryChoice::Clusters=>"Cluster streaming",
+                    };
+                    Ok(format!("{label}  ·  {pinned} Vertices  {pages} pages  {sections} batches  {textures} Textures  {} KiB",bytes.div_ceil(1024)))
+                });
+                let allowed = info.is_ok();
+                let info = info.unwrap_or_else(|e| {
+                    if e.contains("uniform surface") {
+                        "Bake an atlas or increase the material budget".into()
+                    } else {
+                        format!("Failed    {e}")
+                    }
+                });
+                rows.push((allowed, format!("{kib} KiB     {info}")));
             }
             Ok(rows)
         })
@@ -78,19 +89,70 @@ impl Editor {
         &mut self,
         ui: &mut Studio,
         verb: &str,
+        index: i64,
     ) -> io::Result<&'static str> {
         let asset = self
             .bench
             .model
             .as_ref()
             .and_then(|k| self.assets.get(k))
-            .ok_or_else(|| invalid("请选择模型"))?;
+            .ok_or_else(|| invalid("Select a model"))?;
+        let key = self
+            .bench
+            .model
+            .clone()
+            .ok_or_else(|| invalid("Select a model first"))?;
         match verb {
+            "wb-geometry-apply" | "wb-geometry-light" | "wb-geometry-remove" => {
+                if self.peer.is_some() {
+                    return Err(invalid("Configure streaming in a local project"));
+                }
+                let study = self
+                    .bench
+                    .study
+                    .as_ref()
+                    .filter(|s| s.matches(asset))
+                    .ok_or_else(|| invalid("Source model changed, Analyze again"))?;
+                let mut policy = self.doc.current().scene.gpu_models.get(&key).copied();
+                if verb == "wb-geometry-remove" {
+                    policy = None;
+                } else if verb == "wb-geometry-light" {
+                    let b = policy
+                        .as_mut()
+                        .ok_or_else(|| invalid("Select an available budget first"))?;
+                    b.voxel = !b.voxel;
+                } else {
+                    let i = usize::try_from(index).map_err(|_| invalid("Invalid budget"))?;
+                    let &(ok, ref label) = study
+                        .rows
+                        .get(i)
+                        .ok_or_else(|| invalid("Wait for analysis"))?;
+                    if !ok {
+                        return Err(invalid(label));
+                    }
+                    policy = Some(GeometryBudget {
+                        kib: GeometryBudget::PRESETS[i],
+                        voxel: policy.is_some_and(|b| b.voxel),
+                    });
+                }
+                self.doc.transaction("GPU Scene mesh", |map| {
+                    if let Some(b) = policy {
+                        map.scene.gpu_models.insert(key, b);
+                    } else {
+                        map.scene.gpu_models.remove(&key);
+                    }
+                    self.inspector.validate(map)
+                })?;
+                self.publish_work(ui)?;
+                return Ok(
+                    "Matching static meshes updated in this scene · Custom materials keep their original pipeline",
+                );
+            }
             "wb-geometry" => self.bench.study = Some(Study::launch(asset)?),
             "wb-geometry-close" => self.bench.study = None,
             "wb-geometry-poll" => {
                 let Some(study) = self.bench.study.as_mut() else {
-                    return Ok("分析已结束");
+                    return Ok("Analysis complete");
                 };
                 if !study.matches(asset) {
                     self.bench.study = None;
@@ -102,12 +164,12 @@ impl Editor {
                     study.rows = rows.as_ref().clone();
                     study.pending = false;
                 } else {
-                    return Ok("正在后台构建网格分簇与常驻页");
+                    return Ok("Building mesh clusters and resident pages");
                 }
             }
-            _ => return Err(invalid("未知的网格分析操作")),
+            _ => return Err(invalid("Unknown mesh analysis action")),
         }
         self.publish_work(ui)?;
-        Ok("网格预算分析仅作用于临时副本，不更改项目模型")
+        Ok("Analysis only uses a temporary mesh copy, Project models unchanged")
     }
 }

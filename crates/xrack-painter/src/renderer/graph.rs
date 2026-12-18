@@ -134,6 +134,30 @@ fn schedule() -> &'static [Stage] {
         }
     })
 }
+/// A checked order for an entire submission. Even stages without a
+/// command buffer carry transitive hazards across the graph.
+#[derive(Debug, Clone)]
+pub struct SubmissionOrder(Vec<Stage>);
+impl SubmissionOrder {
+    /// Reject duplicates, dropped stages and all dependency inversions.
+    pub fn checked(stages: Vec<Stage>) -> Result<Self, String> {
+        if stages.len() != COUNT {
+            return Err("incomplete submission schedule".into());
+        }
+        let mut seen = [false; COUNT];
+        for stage in &stages {
+            if seen[*stage as usize] || stage.inputs().iter().any(|v| !seen[*v as usize]) {
+                return Err(format!("invalid ordering of {stage:?}"));
+            }
+            seen[*stage as usize] = true;
+        }
+        Ok(Self(stages))
+    }
+    /// Return the verified dependency order, including empty stages.
+    pub fn stages(&self) -> &[Stage] {
+        &self.0
+    }
+}
 /// Fixed storage avoids a heap allocation on every UI frame. Stages may
 /// flush separately at read-after-write boundaries, preserving queue order.
 #[derive(Debug, Default)]
@@ -151,8 +175,24 @@ impl Submission {
         self.submit_indexed(queue);
     }
     /// Return the fence for these commands without an extra queue submission.
-    pub fn submit_indexed(mut self, queue: &Queue) -> ::wgpu::SubmissionIndex {
-        queue.submit(schedule().iter().filter_map(|&stage| {
+    pub fn submit_indexed(self, queue: &Queue) -> ::wgpu::SubmissionIndex {
+        self.submit_planned(queue, None)
+    }
+    /// Occupied stages in this batch, excluding previous submissions.
+    pub fn mask(&self) -> u16 {
+        self.0
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (i, b)| bits | (u16::from(b.is_some()) << i))
+    }
+    /// Execute an independently verified schedule, preserving queue fences.
+    pub fn submit_planned(
+        mut self,
+        queue: &Queue,
+        plan: Option<&SubmissionOrder>,
+    ) -> ::wgpu::SubmissionIndex {
+        let order = plan.map_or_else(|| schedule(), SubmissionOrder::stages);
+        queue.submit(order.iter().filter_map(|&stage| {
             let buffer = self.0[stage as usize].take()?;
             SUBMISSIONS.with(|c| {
                 let mut counts = c.get();

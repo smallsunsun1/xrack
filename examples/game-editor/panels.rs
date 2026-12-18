@@ -27,19 +27,19 @@ pub(super) struct Panels {
 }
 pub(super) fn condition(c: Condition) -> String {
     match c {
-        Condition::Always => "总是".into(),
-        Condition::Ready => "技能就绪".into(),
-        Condition::InRange => "目标在范围".into(),
-        Condition::LowHealth(n) => format!("生命低于 {n}%"),
-        Condition::After(n) => format!("第 {n} 帧后"),
+        Condition::Always => "Always".into(),
+        Condition::Ready => "Ability ready".into(),
+        Condition::InRange => "Target in range".into(),
+        Condition::LowHealth(n) => format!("Health below {n}%"),
+        Condition::After(n) => format!("After {n} frames"),
     }
 }
 pub(super) fn task(t: Task) -> &'static str {
     match t {
-        Task::Wait => "等待",
-        Task::Seek => "接近目标",
-        Task::Withdraw => "远离目标",
-        Task::Cast => "施放技能",
+        Task::Wait => "Wait",
+        Task::Seek => "Approach target",
+        Task::Withdraw => "Avoid target",
+        Task::Cast => "Cast ability",
     }
 }
 fn short(s: &str, n: usize) -> String {
@@ -58,7 +58,10 @@ impl Editor {
         let index = a[0] as usize;
         match action {
             "sample" | "peak" | "follow" if self.panels.mode == 3 => {
-                let session = self.session.as_ref().ok_or_else(|| invalid("请先试玩"))?;
+                let session = self
+                    .session
+                    .as_ref()
+                    .ok_or_else(|| invalid("Start play first"))?;
                 self.panels.selected_frame = match action {
                     "sample" => session
                         .runtime
@@ -69,7 +72,7 @@ impl Editor {
                     _ => None,
                 }
                 .map(|s| s.frame);
-                return Ok("已更新性能时间轴");
+                return Ok("Performance timeline updated");
             }
             "panel" => {
                 self.panels.mode = if self.panels.mode == index as u8 {
@@ -114,8 +117,11 @@ impl Editor {
                     .keys()
                     .nth(self.panels.asset)
                     .cloned()
-                    .ok_or_else(|| invalid("请先拖入模型"))?;
-                let ids = self.targets(self.selected.ok_or_else(|| invalid("请先选择对象"))?);
+                    .ok_or_else(|| invalid("Drop a model first"))?;
+                let ids = self.targets(
+                    self.selected
+                        .ok_or_else(|| invalid("Select an object first"))?,
+                );
                 self.doc.edit(|m| {
                     for id in ids {
                         self.inspector.update(
@@ -162,7 +168,7 @@ impl Editor {
             | "raise-rule" | "lower-rule" => {
                 let id = self
                     .selected
-                    .ok_or_else(|| invalid("请先在场景树中选择对象"))?;
+                    .ok_or_else(|| invalid("Select an object in the outliner"))?;
                 self.properties = true;
                 self.inspector.select_component("Brain")?;
                 let map = self
@@ -177,7 +183,7 @@ impl Editor {
                 };
                 if action != "rule" {
                     if self.session.is_some() {
-                        return Err(invalid("停止试玩后可以编辑行为树"));
+                        return Err(invalid("Stop play to edit behavior trees"));
                     }
                     let mut edits = Vec::new();
                     let field;
@@ -204,7 +210,7 @@ impl Editor {
                                 slot.checked_add(1)
                             }
                             .filter(|n| *n < count)
-                            .ok_or_else(|| invalid("规则已经在边界"))?;
+                            .ok_or_else(|| invalid("Rule already at boundary"))?;
                             edits.push(FieldEdit::List("rules", ListEdit::Move { from: slot, to }));
                             slot = to;
                         }
@@ -217,7 +223,7 @@ impl Editor {
                             field = format!("rules[{slot}].{key}");
                             edits.push(FieldEdit::Adjust(&field, 1));
                         }
-                        _ => return Err(invalid("无效规则")),
+                        _ => return Err(invalid("Invalid rule")),
                     }
                     self.doc
                         .edit(|map| self.inspector.edit_many(map, id, "Brain", &edits))?;
@@ -240,13 +246,13 @@ impl Editor {
                     .unwrap_or(0);
                 self.inspector.select_page(row / 3);
             }
-            _ => return Err(invalid("此操作仅在编辑模式可用")),
+            _ => return Err(invalid("Edit mode only")),
         }
         if let Some(s) = &mut self.session {
             s.runtime
                 .set_profiling(self.panels.mode == 3 || self.panels.detached);
         }
-        Ok("已更新视图")
+        Ok("View updated")
     }
 
     pub(super) fn draw_panel(&mut self, ui: &mut Studio) {
@@ -314,15 +320,15 @@ impl Editor {
         }
         if state.mode == 3 || state.detached {
             ui.set_graphics_info(state.last_view.as_ref().map_or_else(
-                || "进入 3D 试玩后采集视口统计".into(),
+                || "Enter 3D Capture viewport stats during play".into(),
                 |v| {
                     let gpu = if v.gpu_valid {
                         format!("{:.3} ms", v.gpu_nanos as f64 / 1e6)
                     } else {
-                        "暂无时间戳".to_owned()
+                        "No timestamp".to_owned()
                     };
                     format!(
-                        "视口帧 {}   ·   GPU {}   ·   绘制 {} 次   ·   网格与纹理 {:.2} MiB",
+                        "Viewport frame {}   ·   GPU {}   ·   Paint {} times   ·   Meshes and textures {:.2} MiB",
                         v.frame,
                         gpu,
                         v.draw_calls,
@@ -331,10 +337,10 @@ impl Editor {
                 },
             ));
             ui.set_frame_info(sample.map_or_else(
-                || "试玩后显示运行时统计".into(),
+                || "Play to see runtime statistics".into(),
                 |s| {
                     format!(
-                        "步进 {}   ·   模拟 {} µs   ·   提取 {} µs   ·   网络收发 {} / {} B",
+                        "Step {}   ·   Simulation {} µs   ·   Extract {} µs   ·   Network I/O {} / {} B",
                         s.time.tick,
                         s.simulation.as_micros(),
                         s.extraction.as_micros(),
@@ -354,7 +360,7 @@ impl Editor {
                         .world
                         .resource::<super::play::SessionStats>()?;
                     Some(format!(
-                        "生成 {}   回收 {}   复用 {}   施放 {}   击败 {}",
+                        "Generate {}   Recycle {}   Reuse {}   Cast {}   Defeat {}",
                         stats.spawned,
                         stats.retired,
                         s.pool.reused(),
@@ -382,13 +388,13 @@ impl Editor {
         let result = hero.and_then(|(w, id)| {
             let skill = w.get::<Skill>(id)?;
             if !w.get::<Vitals>(id)?.alive() {
-                return Some("角色已倒下");
+                return Some("Actor is down");
             }
             if skill.kind == xrack_game::combat::SkillKind::Damage
                 && let Some(target) = skill.target.id().and_then(|key| runtime?.entity(key))
                 && w.get::<Vitals>(target).is_some_and(|v| !v.alive())
             {
-                return Some("试炼完成");
+                return Some("Trial complete");
             }
             None
         });
@@ -398,17 +404,17 @@ impl Editor {
                 let v = w.get::<Vitals>(id)?;
                 let stats = w.get::<Attributes>(id)?;
                 Some(format!(
-                    "生命 {}/{}    法力 {}    护盾 {}    {}",
+                    "Health {}/{}    Mana {}    Shield {}    {}",
                     v.health,
                     stats.health,
                     v.mana,
                     v.shield.amount,
                     if !v.alive() {
-                        "已倒下 · R 重来".into()
+                        "Fallen · R Restart".into()
                     } else if v.cooldown > 0 {
-                        format!("冷却 {:.1}s", v.cooldown as f64 / 50.)
+                        format!("Cooldown {:.1}s", v.cooldown as f64 / 50.)
                     } else {
-                        "技能就绪".into()
+                        "Ability ready".into()
                     }
                 ))
             })
@@ -461,7 +467,7 @@ impl Editor {
             );
             let file = self.assets.iter().nth(state.asset);
             ui.set_browser_title(file.map_or_else(
-                || "暂无模型".into(),
+                || "No models".into(),
                 |(k, _)| {
                     format!(
                         "{} / {}   {}",
@@ -497,7 +503,7 @@ impl Editor {
                         .count();
                     if uses != 0 {
                         dependencies.push(format!(
-                            "{}   →   {uses} 个对象",
+                            "{}   →   {uses} objects",
                             short(&levels.catalog.names()[i], 16)
                         ));
                     }
@@ -506,7 +512,7 @@ impl Editor {
                     for path in &source.inputs {
                         let n = self.sources.affected(path).count();
                         dependencies.push(format!(
-                            "{} {}  ·  {} 个模型",
+                            "{} {}  ·  {} models",
                             if path == &source.file { "◆" } else { "└" },
                             short(&path.file_name().unwrap_or_default().to_string_lossy(), 24),
                             n
@@ -515,7 +521,7 @@ impl Editor {
                 }
                 let clips = mesh.animation_clip_selectors().snapshot();
                 if !clips.is_empty() {
-                    dependencies.push(format!("动画  {}", clips.join("  ")));
+                    dependencies.push(format!("Animation  {}", clips.join("  ")));
                 }
             }
             ui.set_asset_details(dependencies.join("\n"));
@@ -534,7 +540,7 @@ impl Editor {
             ui.set_browser_model(model);
         }
         ui.set_panel_actor(map.objects.iter().find(|p| p.id == selected).map_or_else(
-            || "未选择对象".into(),
+            || "No object selected".into(),
             |p| format!("#{}   {}", p.id, short(&p.kind, 22)),
         ));
         if state.mode == 10 {
@@ -589,8 +595,8 @@ impl Editor {
                 .and_then(|d| d.active);
             let page = state.rule.min(plan.rules.len().saturating_sub(1)) / 4;
             ui.set_rule_status(format!(
-                "{}{} 条规则   ·   {}/{}",
-                if connected { "备用 · " } else { "" },
+                "{}{} rules   ·   {}/{}",
+                if connected { "Spare · " } else { "" },
                 plan.rules.len(),
                 page + 1,
                 plan.rules.len().div_ceil(4).max(1)
@@ -628,18 +634,18 @@ impl Editor {
                         t.name,
                         t.elapsed.as_secs_f64() * 1e6,
                         if t.skipped {
-                            "跳过".into()
+                            "Skip".into()
                         } else {
-                            t.rows.map_or(String::new(), |n| format!("{n} 行"))
+                            t.rows.map_or(String::new(), |n| format!("{n} rows"))
                         }
                     ));
                 }
                 ui.set_event_log(s.log.iter().take(6).cloned().collect::<Vec<_>>().join("\n"));
             } else {
-                ui.set_event_log("开始试玩后记录事件".into());
+                ui.set_event_log("Start play to record events".into());
             }
             ui.set_timings(if lines.is_empty() {
-                "试玩后运行一帧以采样".into()
+                "Advance one frame to sample".into()
             } else {
                 lines.join("\n")
             });
@@ -651,14 +657,14 @@ impl Editor {
                     .collect::<Vec<_>>();
                 rows.sort();
                 format!(
-                    "{} 个实体   ·   {} 个组件\n{}",
+                    "{} entities   ·   {} components\n{}",
                     w.len(),
                     rows.len(),
                     rows.join("  ")
                 )
             } else {
                 format!(
-                    "{} 个场景对象\n{}",
+                    "{} objects\n{}",
                     map.objects.len(),
                     map.scene
                         .components(selected)
@@ -685,7 +691,7 @@ impl Editor {
                     std::time::Duration::from_millis(20),
                 );
                 ui.set_animation_status(format!(
-                    "{:?}  ·  {} 帧      {}  →  {}      混合 {:.0}%",
+                    "{:?}  ·  {} Frame      {}  →  {}      Blend {:.0}%",
                     p.state,
                     p.ticks,
                     blend.source,
@@ -700,9 +706,9 @@ impl Editor {
             } else {
                 ui.set_pose(String::new());
                 ui.set_animation_status(if config.is_some() {
-                    "选择节点可编辑对应动作片段".into()
+                    "Select a node to edit its clip".into()
                 } else {
-                    "请先挂载 Animator 组件".into()
+                    "Attach first Animator Component".into()
                 });
             }
         }
@@ -715,15 +721,15 @@ fn render_graph(ui: &mut Studio, selected: usize) {
     use Stage::*;
     use xrack_painter::renderer::graph::{Stage, submission_order};
     let card = |stage| match stage {
-        Upload => (24, 22, "图像上传"),
-        Rounded => (208, 22, "圆角遮罩"),
-        OpacitySource => (388, 22, "透明层输入"),
-        Opacity => (560, 22, "透明层合成"),
-        Scene => (560, 143, "3D 与计算"),
-        Coverage => (24, 143, "覆盖率遮罩"),
-        Canvas => (388, 143, "画布与文字"),
-        Transfer => (388, 258, "表面传输"),
-        Readback => (560, 258, "离屏回读"),
+        Upload => (24, 22, "Image upload"),
+        Rounded => (208, 22, "Rounded mask"),
+        OpacitySource => (388, 22, "Transparency input"),
+        Opacity => (560, 22, "Transparency composite"),
+        Scene => (560, 143, "3D and computation"),
+        Coverage => (24, 143, "Coverage mask"),
+        Canvas => (388, 143, "Canvas and text"),
+        Transfer => (388, 258, "Surface transfer"),
+        Readback => (560, 258, "Offscreen readback"),
     };
     let stages = submission_order();
     let selected = stages.get(selected).copied().unwrap_or(Scene);
@@ -737,7 +743,7 @@ fn render_graph(ui: &mut Studio, selected: usize) {
             x,
             y,
             title: title.into(),
-            tag: format!("{:02}   ·   {} 次", i + 1, stage.submissions()),
+            tag: format!("{:02}   ·   {} times", i + 1, stage.submissions()),
             chosen: stage == selected,
             running: false,
             output: false,
@@ -797,12 +803,12 @@ fn render_graph(ui: &mut Studio, selected: usize) {
         .map(|s| card(*s).2)
         .collect::<Vec<_>>();
     let from = if deps.is_empty() {
-        "无前置阶段".into()
+        "No prerequisites".into()
     } else {
         deps.join("、")
     };
     ui.set_graph_info(format!(
-        "{}    ·    输入   {}    ·    累计 {} 次",
+        "{}    ·    Input   {}    ·    Total {} times",
         card(selected).2,
         from,
         selected.submissions()

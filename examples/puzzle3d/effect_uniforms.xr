@@ -11,7 +11,7 @@ struct UniformCapture { name: string, camera: string, effects: [NamedPass] }
 
 export component EffectUniformDemo inherits Window {
     width: 476px; height: 204px; resizable: false;
-    title: "XRack · 3D 后处理命名参数";
+    title: "XRack · 3D Effect parameters";
     background: #101727;
     in-out property <bool> adjusted: false;
     in-out property <bool> enabled: true;
@@ -54,14 +54,14 @@ export component EffectUniformDemo inherits Window {
     }
     change := Button {
         x: 14px; y: 157px; width: 136px; height: 32px;
-        text: "更新命名参数"; clicked => { root.adjusted = !root.adjusted; }
+        text: "Update parameters"; clicked => { root.adjusted = !root.adjusted; }
     }
     enable := CheckBox {
         x: 173px; y: 157px; width: 130px; height: 32px;
-        text: "使用参数颜色"; checked <-> root.enabled;
+        text: "Use tint"; checked <-> root.enabled;
     }
     Text {
         x: 323px; y: 163px; width: 145px; height: 24px;
-        text: "具名捕获"; color: #dae9fa;
+        text: "Named capture"; color: #dae9fa;
     }
 }

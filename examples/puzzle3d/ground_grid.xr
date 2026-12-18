@@ -11,7 +11,7 @@ struct GridClip {
 }
 
 export component GroundGridDemo inherits Window {
-    title <- "XRack · 3D 地面网格";
+    title <- "XRack · 3D Ground grid";
     width <- 360px;
     height <- 270px;
     resizable <- false;
@@ -73,15 +73,15 @@ export component GroundGridDemo inherits Window {
     HorizontalLayout {
         x <- 8px; y <- 226px; width <- 344px; height <- 36px; spacing <- 8px;
         grid := Button {
-            width <- 106px; text <- root.grid-enabled ? "隐藏网格" : "显示网格";
+            width <- 106px; text <- root.grid-enabled ? "Hide grid" : "Show grid";
             clicked => { root.grid-enabled = !root.grid-enabled; }
         }
         axis := Button {
-            width <- 106px; text <- root.axes-enabled ? "隐藏坐标轴" : "显示坐标轴";
+            width <- 106px; text <- root.axes-enabled ? "Hide axes" : "Show axes";
             clicked => { root.axes-enabled = !root.axes-enabled; }
         }
         projection := Button {
-            width <- 106px; text <- root.orthographic ? "正交" : "透视";
+            width <- 106px; text <- root.orthographic ? "Ortho" : "Perspective";
             clicked => { root.orthographic = !root.orthographic; }
         }
     }

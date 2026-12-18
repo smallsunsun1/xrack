@@ -9,15 +9,15 @@ use xrack_ecs::{Component, Entity, EntityRef, Reflect, Schedule, Stage, System, 
 
 #[derive(Component, Clone, Copy, Reflect, Debug)]
 pub struct Attributes {
-    #[inspect(label = "生命上限", min = 1, max = 100000, step = 10)]
+    #[inspect(label = "Max health", min = 1, max = 100000, step = 10)]
     pub health: u32,
-    #[inspect(label = "法力上限", max = 100000, step = 10)]
+    #[inspect(label = "Max mana", max = 100000, step = 10)]
     pub mana: u32,
-    #[inspect(label = "力量", max = 10000)]
+    #[inspect(label = "Power", max = 10000)]
     pub power: u32,
-    #[inspect(label = "护甲", max = 10000)]
+    #[inspect(label = "Armor", max = 10000)]
     pub armor: u32,
-    #[inspect(label = "回蓝 / 秒", max = 1000)]
+    #[inspect(label = "Mana per second", max = 1000)]
     pub regen: u32,
 }
 impl Default for Attributes {
@@ -35,30 +35,30 @@ impl Default for Attributes {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Reflect)]
 pub enum SkillKind {
     #[default]
-    #[inspect(label = "伤害")]
+    #[inspect(label = "Damage")]
     Damage,
-    #[inspect(label = "治疗")]
+    #[inspect(label = "Heal")]
     Heal,
-    #[inspect(label = "护盾")]
+    #[inspect(label = "Shield")]
     Shield,
-    #[inspect(label = "强化")]
+    #[inspect(label = "Buff")]
     Empower,
 }
 #[derive(Component, Clone, Copy, Debug, Reflect)]
 pub struct Skill {
-    #[inspect(label = "效果")]
+    #[inspect(label = "Effect")]
     pub kind: SkillKind,
-    #[inspect(label = "目标")]
+    #[inspect(label = "Target")]
     pub target: EntityRef,
-    #[inspect(label = "强度", min = 1, max = 10000)]
+    #[inspect(label = "Intensity", min = 1, max = 10000)]
     pub strength: u32,
-    #[inspect(label = "消耗", max = 10000)]
+    #[inspect(label = "Cost", max = 10000)]
     pub cost: u32,
-    #[inspect(label = "冷却帧", max = 60000, step = 5)]
+    #[inspect(label = "Cooldown frames", max = 60000, step = 5)]
     pub cooldown: u32,
-    #[inspect(label = "距离", max = 10000)]
+    #[inspect(label = "Distance", max = 10000)]
     pub range: u32,
-    #[inspect(label = "持续帧", min = 1, max = 60000, step = 10)]
+    #[inspect(label = "Duration in frames", min = 1, max = 60000, step = 10)]
     pub duration: u32,
 }
 impl Default for Skill {
@@ -181,13 +181,13 @@ pub fn distance(world: &World, a: Entity, b: Entity) -> Option<f64> {
 /// Named values use integer percent scaling and saturate at the domain boundary.
 #[derive(Clone, Debug, Default, Reflect)]
 pub struct Stat {
-    #[inspect(label = "属性名")]
+    #[inspect(label = "Property name")]
     pub name: String,
-    #[inspect(label = "基础值")]
+    #[inspect(label = "Base value")]
     pub base: i32,
-    #[inspect(label = "加值")]
+    #[inspect(label = "Bonus")]
     pub bonus: i32,
-    #[inspect(label="增幅 %",min=-100,max=10000)]
+    #[inspect(label="Boost %",min=-100,max=10000)]
     pub percent: i32,
 }
 impl Stat {
@@ -199,7 +199,7 @@ impl Stat {
 }
 #[derive(Component, Clone, Debug, Default, Reflect)]
 pub struct StatSheet {
-    #[inspect(label = "属性")]
+    #[inspect(label = "Property")]
     pub values: Vec<Stat>,
 }
 impl StatSheet {
@@ -212,24 +212,24 @@ impl StatSheet {
 #[derive(Clone, Copy, Debug, Default, Reflect, PartialEq, Eq)]
 pub enum Recipient {
     #[default]
-    #[inspect(label = "目标")]
+    #[inspect(label = "Target")]
     Target,
-    #[inspect(label = "自身")]
+    #[inspect(label = "Self")]
     Caster,
 }
 #[derive(Clone, Debug, Reflect)]
 pub struct SkillEffect {
-    #[inspect(label = "效果")]
+    #[inspect(label = "Effect")]
     pub kind: SkillKind,
-    #[inspect(label = "作用于")]
+    #[inspect(label = "Applies to")]
     pub recipient: Recipient,
-    #[inspect(label = "基础强度", max = 100000)]
+    #[inspect(label = "Base strength", max = 100000)]
     pub strength: u32,
-    #[inspect(label = "持续帧", min = 1, max = 60000)]
+    #[inspect(label = "Duration in frames", min = 1, max = 60000)]
     pub duration: u32,
-    #[inspect(label = "加成属性")]
+    #[inspect(label = "Bonus attribute")]
     pub stat: String,
-    #[inspect(label = "系数 %", max = 10000, step = 5)]
+    #[inspect(label = "Factor %", max = 10000, step = 5)]
     pub percent: u32,
 }
 impl Default for SkillEffect {
@@ -246,7 +246,7 @@ impl Default for SkillEffect {
 }
 #[derive(Component, Clone, Debug, Default, Reflect)]
 pub struct EffectChain {
-    #[inspect(label = "追加效果")]
+    #[inspect(label = "Append effect")]
     pub effects: Vec<SkillEffect>,
 }
 impl SkillEffect {

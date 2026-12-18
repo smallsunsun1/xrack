@@ -2,7 +2,7 @@ struct FormatInput { item: string }
 struct FormatEffect { shader: string, buffers: [FormatInput] }
 
 export component ViewportFormatDemo inherits Window {
-    title <- "XRack · 视口浮点输出";
+    title <- "XRack · Float output";
     width <- 272px; height <- 152px; background <- #000;
     in-out property <string> format: "rgba16f";
     in-out property <bool> hidden: false;
@@ -33,9 +33,9 @@ export component ViewportFormatDemo inherits Window {
             },
         ];
     }
-    Text { x <- 8px; y <- 6px; text <- "源视口"; color <- #ddd; }
-    Text { x <- 96px; y <- 6px; text <- "图片"; color <- #ddd; }
-    Text { x <- 184px; y <- 6px; text <- "降低亮度"; color <- #ddd; }
+    Text { x <- 8px; y <- 6px; text <- "Source viewport"; color <- #ddd; }
+    Text { x <- 96px; y <- 6px; text <- "Image"; color <- #ddd; }
+    Text { x <- 184px; y <- 6px; text <- "Dim"; color <- #ddd; }
     format-toggle := Button {
         x <- 8px; y <- 108px; width <- 128px; height <- 32px;
         text <- root.format;

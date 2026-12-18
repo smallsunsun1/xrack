@@ -112,7 +112,7 @@ impl GitHub {
         });
         launcher
             .map(Self)
-            .ok_or_else(|| "请安装 GitHub CLI（gh）并登录 GitHub".into())
+            .ok_or_else(|| "Install GitHub CLI (gh)and sign in GitHub".into())
     }
 
     fn api(
@@ -164,7 +164,7 @@ impl GitHub {
             .stdout(stdout.try_clone().map_err(|error| error.to_string())?)
             .stderr(stderr.try_clone().map_err(|error| error.to_string())?)
             .status()
-            .map_err(|error| format!("无法运行 GitHub CLI：{error}"))?;
+            .map_err(|error| format!("Cannot run GitHub CLI: {error}"))?;
         if !status.success() {
             let detail = stderr
                 .rewind()
@@ -173,15 +173,16 @@ impl GitHub {
                 .unwrap_or_default();
             return Err(
                 if detail.contains("HTTP 401") || detail.contains("gh auth login") {
-                    format!("请先使用 gh 登录 {host}")
+                    format!("Use first gh Sign in {host}")
                 } else if detail.contains("HTTP 403") {
-                    "GitHub 拒绝请求，请检查仓库权限或 API 限流状态".into()
+                    "GitHub rejected the request. Check repository permissions and API rate limits."
+                        .into()
                 } else if detail.contains("HTTP 404") {
-                    "GitHub 找不到仓库或分支，请检查推送状态和仓库权限".into()
+                    "GitHub repository or branch not found. Check push status and repository permissions.".into()
                 } else if detail.contains("HTTP 422") {
-                    "GitHub 未接受此次 PR，请检查分支差异和是否已有开放 PR".into()
+                    "GitHub rejected the pull request. Check for branch differences or an existing pull request.".into()
                 } else {
-                    format!("GitHub CLI 请求失败（{status}）")
+                    format!("GitHub CLI Request failed ({status})")
                 },
             );
         }
@@ -190,9 +191,10 @@ impl GitHub {
             .and_then(|()| read_limited(stdout, 4 * 1024 * 1024))
             .map_err(|error| error.to_string())?;
         if truncated {
-            return Err("GitHub 返回的信息过长".into());
+            return Err("GitHub Response too long".into());
         }
-        serde_json::from_slice(&bytes).map_err(|_| "无法读取 GitHub API 返回的信息".into())
+        serde_json::from_slice(&bytes)
+            .map_err(|_| "Cannot read GitHub API Returned information".into())
     }
 
     fn repository(&self, repo: &Repository) -> Result<Value, String> {
@@ -208,7 +210,7 @@ impl GitHub {
         )?["commit"]["sha"]
             .as_str()
             .map(str::to_owned)
-            .ok_or("GitHub 未返回分支提交 ID".into())
+            .ok_or("GitHub No branch commit returned ID".into())
     }
 }
 
@@ -258,15 +260,18 @@ impl Plan {
         let repository = remotes
             .next()
             .flatten()
-            .ok_or("所选远端需要指向 GitHub 仓库")?;
+            .ok_or("Selected remote must point to GitHub Repository")?;
         if remotes.any(|repo| repo.as_ref() != Some(&repository)) {
-            return Err("这个 Git 远端有多个仓库，请选择指向单个 GitHub 仓库的远端".into());
+            return Err("This Git remote has multiple URLs. Choose one GitHub repository.".into());
         }
         let identity = gh.repository(&repository)?;
-        let current = Base::parse(&repository.host, &identity).ok_or("无法读取 GitHub 仓库身份")?;
+        let current = Base::parse(&repository.host, &identity)
+            .ok_or("Cannot read GitHub Repository identity")?;
         let remote_head = gh.branch_head(&current.repo, &source.name)?;
         if remote_head != source.head {
-            return Err("源分支与本地提交不一致，请先推送需要提交审阅的分支".into());
+            return Err(
+                "Source branch and local commit differ, Push the review branch first".into(),
+            );
         }
         let mut bases = Vec::new();
         for candidate in [&identity["parent"], &identity["source"], &identity] {
@@ -306,7 +311,9 @@ impl Plan {
             ],
             None,
         )?;
-        let records = result.as_array().ok_or("GitHub 未返回 PR 列表")?;
+        let records = result
+            .as_array()
+            .ok_or("GitHub did not return a list of pull requests")?;
         Ok(records
             .iter()
             .find(|record| {
@@ -323,18 +330,18 @@ impl Plan {
             .bases
             .iter()
             .find(|base| base.repo.slug() == form.repo)
-            .ok_or("请选择目标仓库")?;
+            .ok_or("Choose a target repository")?;
         if form.branch.is_empty() || form.title.is_empty() {
-            return Err("请填写目标分支和 PR 标题".into());
+            return Err("Enter the target branch and PR Title".into());
         }
         if base.id == self.source.id && form.branch == self.branch {
-            return Err("请选择与源分支不同的目标分支".into());
+            return Err("Select a different target branch".into());
         }
         if self.gh.repository(&base.repo)?["id"].as_u64() != Some(base.id) {
-            return Err("目标仓库已变化，请重新读取".into());
+            return Err("Target repository changed, Read again".into());
         }
         if self.gh.branch_head(&self.source.repo, &self.branch)? != self.head {
-            return Err("源分支在 GitHub 上已变化，请重新读取并确认提交".into());
+            return Err("Source branch changed on GitHub. Reload and confirm the commit".into());
         }
         if let Some(existing) = self.find_open(base, &form.branch)? {
             return Ok(existing);
@@ -347,7 +354,9 @@ impl Plan {
             &[],
             Some(&payload),
         ) {
-            Ok(result) => result_link(base, &result, false).ok_or("GitHub 未返回 PR 编号".into()),
+            Ok(result) => {
+                result_link(base, &result, false).ok_or("GitHub No response PR ID".into())
+            }
             Err(error) => self
                 .find_open(base, &form.branch)
                 .ok()
@@ -799,7 +808,7 @@ esac
                 plan.create(&form())
                     .err()
                     .unwrap()
-                    .contains("源分支在 GitHub 上已变化")
+                    .contains("Source branch changed on GitHub")
             );
             assert!(!fixture.payload().exists());
             Ok(())

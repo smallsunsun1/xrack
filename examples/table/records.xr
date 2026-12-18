@@ -7,15 +7,15 @@ export struct StockRow {
 }
 
 export component RecordTableDemo inherits Window {
-    title <- "XRack · 结构化库存表";
+    title <- "XRack · Inventory table";
     width <- 760px;
     height <- 330px;
     background <- #182331;
 
     in-out property <[StockRow]> records: [
-        StockRow { name: "交换机", owner: "网络组", units: 12, available: true, load: 0.25 },
-        StockRow { name: "工作站", owner: "设计组", units: 5, available: false, load: 0.5 },
-        StockRow { name: "路由器", owner: "网络组", units: 8, available: true, load: 0.75 },
+        StockRow { name: "Switch", owner: "Network team", units: 12, available: true, load: 0.25 },
+        StockRow { name: "Workstation", owner: "Design team", units: 5, available: false, load: 0.5 },
+        StockRow { name: "Router", owner: "Network team", units: 8, available: true, load: 0.75 },
     ];
     in property <int> pinned: 0;
     in property <SelectionTarget> target: rows;
@@ -45,7 +45,7 @@ export component RecordTableDemo inherits Window {
     VerticalLayout {
         padding <- 16px;
         spacing <- 8px;
-        Text { text <- "库存 · 文本、数量、可用状态与负载"; font-size <- 22px; }
+        Text { text <- "Stock · Text, Quantity, Availability and load"; font-size <- 22px; }
         stock := TableView {
             row-height <- 36px;
             resizable-columns <- true;
@@ -62,11 +62,11 @@ export component RecordTableDemo inherits Window {
             frozen-columns <- root.pinned;
             sort-ascending(column) => { root.sort-requested(column, false); }
             sort-descending(column) => { root.sort-requested(column, true); }
-            TableColumn { title <- "名称"; min-width <- 150px; }
-            TableColumn { title <- "负责人"; width <- 180px; }
-            TableColumn { title <- "库存"; width <- 116px; }
-            TableColumn { title <- "可用"; width <- 88px; }
-            TableColumn { title <- "负载"; width <- 112px; }
+            TableColumn { title <- "Name"; min-width <- 150px; }
+            TableColumn { title <- "Owner"; width <- 180px; }
+            TableColumn { title <- "Stock"; width <- 116px; }
+            TableColumn { title <- "Available"; width <- 88px; }
+            TableColumn { title <- "Load"; width <- 112px; }
             for row[index] in root.records : TableRow {
                 TableCell { text <-> row.name; read-only <- root.lock-inactive-names && !row.available; background <- index % 2 == 0 ? #263750 : #223249; }
                 TableCell { text <-> row.owner; read-only <- root.lock-owner; background <- index % 2 == 0 ? #263750 : #223249; }
@@ -74,20 +74,20 @@ export component RecordTableDemo inherits Window {
                 CheckBox { checked <-> row.available; }
                 Slider {
                     value <-> row.load; minimum <- 0; maximum <- 1; step <- 0.05;
-                    accessible-description <- "利用率 " + (self.value * 100) + "%";
+                    accessible-description <- "Utilization " + (self.value * 100) + "%";
                 }
             }
         }
         if root.editing-tools : HorizontalLayout {
             spacing <- 8px;
-            CheckBox { text <- "输入时编辑"; checked <-> root.typing-edit; }
+            CheckBox { text <- "Edit as you type"; checked <-> root.typing-edit; }
             edit-owner := Button {
-                text <- "编辑第二行负责人";
+                text <- "Edit second owner";
                 focus-on-click <- false;
                 clicked => { root.reveal-and-edit(1, 1); }
             }
             cancel-editor := Button {
-                text <- "取消编辑";
+                text <- "Cancel edit";
                 focus-on-click <- false;
                 clicked => { root.cancel-edit(); }
             }
@@ -99,14 +99,14 @@ export struct NamePaste { accepted: bool, value: string }
 export struct QuantityPaste { accepted: bool, value: int }
 
 export component DelegateTableDemo inherits Window {
-    title <- "XRack · 组件化单元格";
+    title <- "XRack · Component cells";
     width <- 620px;
     height <- 338px;
     background <- #182331;
     in-out property <[StockRow]> records: [
-        StockRow { name: "交换机", owner: "网络组", units: 12, available: true, load: 0.25 },
-        StockRow { name: "工作站", owner: "设计组", units: 5, available: false, load: 0.5 },
-        StockRow { name: "路由器", owner: "网络组", units: 8, available: true, load: 0.75 },
+        StockRow { name: "Switch", owner: "Network team", units: 12, available: true, load: 0.25 },
+        StockRow { name: "Workstation", owner: "Design team", units: 5, available: false, load: 0.5 },
+        StockRow { name: "Router", owner: "Network team", units: 8, available: true, load: 0.75 },
     ];
     in-out property <int> selected-row: -1;
     out property <int> committed-row: -1;
@@ -123,7 +123,7 @@ export component DelegateTableDemo inherits Window {
 
     VerticalLayout {
         padding <- 16px; spacing <- 8px;
-        Text { text <- "选中行 " + root.selected-row + " · 提交 " + root.committed-name + " · 数量 " + root.committed-units; font-size <- 18px; }
+        Text { text <- "Selected row " + root.selected-row + " · Commit " + root.committed-name + " · Quantity " + root.committed-units; font-size <- 18px; }
         stock := TableView {
             row-height <- 40px;
             copyable <- true;
@@ -134,9 +134,9 @@ export component DelegateTableDemo inherits Window {
             current-row <-> root.selected-row;
             sort-ascending(column) => { root.sort-requested(column, false); }
             sort-descending(column) => { root.sort-requested(column, true); }
-            TableColumn { title <- "设备"; width <- 250px; }
-            TableColumn { title <- "库存"; width <- 190px; }
-            TableColumn { title <- "可用"; width <- 90px; }
+            TableColumn { title <- "Device"; width <- 250px; }
+            TableColumn { title <- "Stock"; width <- 190px; }
+            TableColumn { title <- "Available"; width <- 90px; }
             for row[index] in root.records : TableRow {
                 NameEditor {
                     value <-> row.name;
@@ -170,7 +170,7 @@ component NameEditor inherits HorizontalLayout {
     in property <bool> locked: false;
     property <int> stars: 0;
     spacing <- 4px;
-    input := LineEdit { accessible-name <- "设备名称"; read-only <- root.locked; horizontal-stretch <- 1; }
+    input := LineEdit { accessible-name <- "Device name"; read-only <- root.locked; horizontal-stretch <- 1; }
     star := Button {
         width <- 46px;
         text <- "★ " + root.stars;
@@ -181,7 +181,7 @@ component NameEditor inherits HorizontalLayout {
 component QuantityEditor inherits HorizontalLayout {
     in-out property <int> quantity <-> spin.value;
     callback changed <-> spin.edited;
-    spin := SpinBox { accessible-name <- "库存数量"; minimum <- 0; maximum <- 999; horizontal-stretch <- 1; }
+    spin := SpinBox { accessible-name <- "Stock count"; minimum <- 0; maximum <- 999; horizontal-stretch <- 1; }
 }
 
 export struct WarehouseRow {
@@ -195,19 +195,19 @@ export struct StockDetails { units: int, available: bool, note: string }
 struct StockPaste { accepted: bool, value: StockDetails }
 
 export component NestedRecordsDemo inherits Window {
-    title <- "XRack · 仓库库存和货位";
+    title <- "XRack · Stock and bins";
     width <- 840px;
     height <- 580px;
     in-out property <[WarehouseRow]> records: [
         WarehouseRow {
-            location: StockLocation { title: "仓库 A", height: 38px, key: 1, parent-key: -1 },
-            stock: StockDetails { units: 12, available: true, note: "现货" },
-            reserve: StockDetails { units: 20, available: true, note: "备用" },
+            location: StockLocation { title: "Repository A", height: 38px, key: 1, parent-key: -1 },
+            stock: StockDetails { units: 12, available: true, note: "In stock" },
+            reserve: StockDetails { units: 20, available: true, note: "Spare" },
         },
         WarehouseRow {
-            location: StockLocation { title: "货位 B", height: 42px, key: 2, parent-key: 1 },
-            stock: StockDetails { units: 5, available: false, note: "待检" },
-            reserve: StockDetails { units: 7, available: true, note: "备用" },
+            location: StockLocation { title: "Bin B", height: 42px, key: 2, parent-key: 1 },
+            stock: StockDetails { units: 5, available: false, note: "Awaiting inspection" },
+            reserve: StockDetails { units: 7, available: true, note: "Spare" },
         },
     ];
     in-out property <int> selected-location: 1;
@@ -242,10 +242,10 @@ export component NestedRecordsDemo inherits Window {
             selection-target <- cells;
             copyable <- true;
             pasteable <- true;
-            TableColumn { title <- "库存"; width <- 140px; }
-            TableColumn { title <- "可用"; width <- 76px; }
-            TableColumn { title <- "库存备注"; width <- 170px; }
-            TableColumn { title <- "备用备注"; width <- 170px; }
+            TableColumn { title <- "Stock"; width <- 140px; }
+            TableColumn { title <- "Available"; width <- 76px; }
+            TableColumn { title <- "Stock notes"; width <- 170px; }
+            TableColumn { title <- "Other notes"; width <- 170px; }
             for row in root.records : TableRow {
                 QuantityEditor {
                     quantity <-> row.stock.units;
@@ -271,9 +271,9 @@ export component NestedRecordsDemo inherits Window {
             model <- root.records;
             row-height-field <- "location.height";
             copyable <- true;
-            TableColumn { title <- "货位"; field <- "location.title"; width <- 150px; }
-            TableColumn { title <- "数量"; field <- "stock.units"; width <- 100px; }
-            TableColumn { title <- "备注"; field <- "stock.note"; width <- 170px; }
+            TableColumn { title <- "Bin"; field <- "location.title"; width <- 150px; }
+            TableColumn { title <- "Quantity"; field <- "stock.units"; width <- 100px; }
+            TableColumn { title <- "Note"; field <- "stock.note"; width <- 170px; }
         }
     }
 }

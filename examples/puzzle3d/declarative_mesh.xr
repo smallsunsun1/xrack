@@ -5,7 +5,7 @@ struct ImportedActor {
 }
 
 export component DeclarativeMeshDemo inherits Window {
-    title <- "XRack · 声明式导入";
+    title <- "XRack · Declarative import";
     width <- 540px; height <- 360px; background <- #192638;
     in-out property <string> path: "";
     in-out property <bool> active: true;
@@ -61,13 +61,13 @@ export component DeclarativeMeshDemo inherits Window {
     }
     chooser := FileDialog {
         mode <- FileDialogMode.open-file;
-        title <- "打开 3D 网格";
-        name-filters <- ["3D 网格 (*.obj *.gltf *.glb *.png)"];
+        title <- "Open 3D Meshes";
+        name-filters <- ["3D Meshes (*.obj *.gltf *.glb *.png)"];
         accepted(selection) => { root.path = chooser.selected-file; }
     }
     open-model := Button {
         x <- 14px; y <- 252px; width <- 110px; height <- 34px;
-        text <- "打开文件…"; enabled <- !chooser.pending;
+        text <- "Open file…"; enabled <- !chooser.pending;
         clicked => { chooser.open(); }
     }
     demo-obj := Button {
@@ -79,23 +79,23 @@ export component DeclarativeMeshDemo inherits Window {
         clicked => { root.path = "models/amber.glb"; }
     }
     reload-model := Button {
-        x <- 352px; y <- 252px; width <- 83px; height <- 34px; text <- "重载";
+        x <- 352px; y <- 252px; width <- 83px; height <- 34px; text <- "Reload";
         enabled <- root.path != "";
         clicked => { root.revision = root.revision + 1; }
     }
     clear-model := Button {
-        x <- 447px; y <- 252px; width <- 79px; height <- 34px; text <- "清除";
+        x <- 447px; y <- 252px; width <- 79px; height <- 34px; text <- "Clear";
         enabled <- root.path != ""; clicked => { root.path = ""; }
     }
     Label {
         x <- 14px; y <- 293px; width <- 392px; height <- 26px;
-        text <- root.status == "loading" ? "正在准备网格…" :
-            root.status == "ready" ? "已加载" + "  " + root.path + (root.clicked-object == "" ? "" : " · " + root.clicked-object) :
-            root.status == "error" ? root.error : "选择文件查看模型";
+        text <- root.status == "loading" ? "Preparing mesh…" :
+            root.status == "ready" ? "Loaded" + "  " + root.path + (root.clicked-object == "" ? "" : " · " + root.clicked-object) :
+            root.status == "error" ? root.error : "Open model file";
     }
     CheckBox {
         x <- 412px; y <- 290px; width <- 114px; height <- 30px;
-        text <- "自动构图"; checked <-> root.auto-frame;
+        text <- "Auto frame"; checked <-> root.auto-frame;
     }
     Slider {
         x <- 14px; y <- 324px; width <- 512px; height <- 28px;

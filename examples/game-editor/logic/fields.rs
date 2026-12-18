@@ -47,7 +47,7 @@ impl Kind {
                 .filter(|x| x.is_finite())
                 .map(Value::Float),
         };
-        value.ok_or_else(|| invalid("字段值超出 XRack 标量范围"))
+        value.ok_or_else(|| invalid("Field value exceeds XRack Scalar range"))
     }
     fn channel(self, write: bool) -> String {
         format!("{}-{}", if write { "write" } else { "read" }, self.name())
@@ -125,7 +125,7 @@ impl Access {
     pub fn parse(call: &Call, write: bool) -> io::Result<Self> {
         let bad = || {
             io::Error::other(format!(
-                "L{} · 只能通过已声明的 ECS 读写接口访问静态字段",
+                "L{} · Use only declared ECS Field accessors use static fields",
                 call.span.line
             ))
         };
@@ -137,7 +137,7 @@ impl Access {
         };
         let linked = name.starts_with("linked-");
         if linked && write {
-            return Err(invalid("关联对象只允许读取"));
+            return Err(invalid("Linked objects are read only"));
         }
         let kind = Kind::from_channel(name.strip_prefix("linked-").unwrap_or(name), write)
             .ok_or_else(bad)?;
@@ -210,7 +210,7 @@ pub(super) struct Field {
 impl Field {
     pub fn statement(&self, write: bool, local: &str) -> io::Result<(Access, String)> {
         if write && !self.writable {
-            return Err(invalid("此字段不能在运行时写入"));
+            return Err(invalid("Field is read only at runtime"));
         }
         let mut access = self.access.clone();
         access.write = write;
@@ -261,7 +261,7 @@ pub(super) fn catalog(
         }
         let inspection = if let Some(s) = live {
             s.inspect(id, name)
-                .ok_or_else(|| invalid("运行对象缺少组件"))?
+                .ok_or_else(|| invalid("Live object lacks a component"))?
         } else {
             reg.inspect_fields(name, Some(fields), None)
                 .map_err(io::Error::other)?
@@ -300,19 +300,19 @@ pub(super) fn validate(requests: &[Access], rows: &[Field]) -> io::Result<()> {
             r.access.owner == req.owner && r.access.path == req.path && r.access.via == req.via
         }) else {
             return Err(io::Error::other(format!(
-                "当前对象没有可用的字段 {}",
+                "No available fields {}",
                 req.full_name()
             )));
         };
         if field.access.kind != req.kind {
             return Err(io::Error::other(format!(
-                "{} 需要 {} 接口",
+                "{} Requires {} API",
                 req.full_name(),
                 field.access.kind.name()
             )));
         }
         if req.write && !field.writable {
-            return Err(io::Error::other(format!("{} 只允许读取", req.full_name())));
+            return Err(io::Error::other(format!("{} Read only", req.full_name())));
         }
     }
     Ok(())
@@ -373,7 +373,7 @@ impl Frame {
                 rows.iter()
                     .find(|r| &r.access == req)
                     .map(|r| r.value.clone())
-                    .ok_or_else(|| invalid("缺少预览字段"))
+                    .ok_or_else(|| invalid("Missing preview field"))
             },
             true,
         )
@@ -396,7 +396,7 @@ impl Frame {
                     let target = layer
                         .entity(key)
                         .filter(|e| world.contains(*e))
-                        .ok_or_else(|| io::Error::other(format!("目标 #{key} 未挂载")))?;
+                        .ok_or_else(|| io::Error::other(format!("Target #{key} Detached")))?;
                     let fields = reg
                         .inspect_live(world, target, &req.owner)
                         .map_err(io::Error::other)?;
@@ -404,14 +404,14 @@ impl Frame {
                         .iter()
                         .any(|(p, meta, _)| p == req.path && Kind::of(meta) == Some(req.kind))
                     {
-                        return Err(invalid("关联目标字段类型已变化"));
+                        return Err(invalid("Linked field type changed"));
                     }
                     target
                 } else {
                     entity
                 };
                 reg.read(world, target, &req.owner, &req.path)
-                    .ok_or_else(|| io::Error::other(format!("读取 {} 失败", req.full_name())))
+                    .ok_or_else(|| io::Error::other(format!("Load {} Failed", req.full_name())))
             },
             false,
         )
@@ -434,7 +434,7 @@ impl Frame {
                 .scene
                 .components(id)
                 .and_then(|c| c.get(&change.owner))
-                .ok_or_else(|| invalid("组件已移除"))?;
+                .ok_or_else(|| invalid("Component removed"))?;
             reg.inspect_fields(&change.owner, Some(fields), Some(change.edit()))
                 .map_err(|e| io::Error::other(format!("{}.{} · {e}", change.owner, change.path)))?;
         }
@@ -460,11 +460,11 @@ pub(super) fn bind(
                 .connect(&channel, move |args| {
                     let mut frame = state.borrow_mut();
                     let [Value::String(owner), Value::String(path), value] = args else {
-                        frame.error = Some("无效的字段信号".into());
+                        frame.error = Some("Invalid field signal".into());
                         return;
                     };
                     let Some(text) = display(value) else {
-                        frame.error = Some("字段值必须是有效标量".into());
+                        frame.error = Some("Field must be a valid scalar".into());
                         return;
                     };
                     if let Some(slot) = frame.routes.get(owner).copied() {
@@ -472,7 +472,7 @@ pub(super) fn bind(
                         if let Err(e) = receiver.write(path, &text) {
                             frame.error = Some(format!("{owner}.{path} · {e}"));
                         } else if frame.recording {
-                            frame.log.push(format!("写  {owner}.{path} ← {text}"));
+                            frame.log.push(format!("Write  {owner}.{path} ← {text}"));
                         }
                         return;
                     }
@@ -482,7 +482,7 @@ pub(super) fn bind(
                         }
                     }
                     if frame.recording {
-                        frame.log.push(format!("写  {owner}.{path} ← {text}"));
+                        frame.log.push(format!("Write  {owner}.{path} ← {text}"));
                     }
                     frame.changes.push(Change {
                         owner: owner.clone(),
@@ -503,21 +503,21 @@ pub(super) fn bind(
                             Value::String(owner),
                             Value::String(path),
                         ] => (Some((c.clone(), k.clone())), owner, path),
-                        _ => return Err("无效的字段回调".into()),
+                        _ => return Err("Invalid field callback".into()),
                     };
                     let mut frame = state.borrow_mut();
                     let (access, cached) = frame
                         .values
                         .iter()
                         .find(|(key, _)| &key.owner == owner && &key.path == path && key.via == via)
-                        .ok_or_else(|| format!("字段 {owner}.{path} 不存在"))?;
+                        .ok_or_else(|| format!("Field {owner}.{path} not found"))?;
                     let value = if via.is_none()
                         && let Some(slot) = frame.routes.get(owner)
                     {
                         let r = &frame.receivers[*slot];
                         let text = r
                             .read(path)
-                            .ok_or_else(|| format!("字段 {owner}.{path} 不存在"))?;
+                            .ok_or_else(|| format!("Field {owner}.{path} not found"))?;
                         access.kind.decode(&text).map_err(|e| e.to_string())?
                     } else {
                         cached.clone()
@@ -526,7 +526,7 @@ pub(super) fn bind(
                         && let Some(text) = display(&value)
                     {
                         let label = access.full_name();
-                        frame.log.push(format!("读  {label} = {text}"));
+                        frame.log.push(format!("Read  {label} = {text}"));
                     }
                     Ok(Some(value))
                 })
@@ -555,7 +555,7 @@ pub(super) fn bind_method(
             let slot = *frame
                 .routes
                 .get(&owner)
-                .ok_or_else(|| format!("缺少组件 {owner}"))?;
+                .ok_or_else(|| format!("Missing component {owner}"))?;
             let receiver = &mut frame.receivers[slot];
             let result = target
                 .invoke(receiver, &input)
@@ -592,7 +592,7 @@ pub(super) fn linked(
         }
         let inspection = if let Some(s) = live {
             s.inspect(id, owner)
-                .ok_or_else(|| invalid("运行组件不存在"))?
+                .ok_or_else(|| invalid("Runtime component not found"))?
         } else {
             reg.inspect_fields(owner, Some(data), None)
                 .map_err(io::Error::other)?
@@ -615,7 +615,7 @@ pub(super) fn linked(
             };
             for mut field in catalog(reg, map, target, live)? {
                 field.access.via = Some((owner.clone(), path.into()));
-                field.label = format!("目标 #{target} · {}", field.label);
+                field.label = format!("Target #{target} · {}", field.label);
                 field.writable = false;
                 rows.push(field);
             }

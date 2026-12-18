@@ -16,7 +16,7 @@ struct MistLight {
 }
 
 export component FogLightingDemo inherits Window {
-    title <- "XRack · 体积光与雾影";
+    title <- "XRack · Light shafts and fog";
     width <- 600px; height <- 422px;
     resizable <- false;
     background <- #121d2f;
@@ -69,11 +69,11 @@ export component FogLightingDemo inherits Window {
     }
     HorizontalLayout {
         x <- 15px; y <- 363px; width <- 574px; height <- 48px; spacing <- 8px;
-        scatter-toggle := CheckBox { width <- 98px; text <- "体积光"; checked <-> root.scattering; }
-        shadow-toggle := CheckBox { width <- 95px; text <- "雾影"; checked <-> root.shadow; }
+        scatter-toggle := CheckBox { width <- 98px; text <- "Volumetric light"; checked <-> root.scattering; }
+        shadow-toggle := CheckBox { width <- 95px; text <- "Fog shadows"; checked <-> root.shadow; }
         light-toggle := Button {
             width <- 83px;
-            text <- root.light-kind == "spot" ? "聚光灯" : root.light-kind == "point" ? "点光源" : "方向光";
+            text <- root.light-kind == "spot" ? "Spotlight" : root.light-kind == "point" ? "Point light" : "Directional";
             clicked => {
                 root.light-kind = root.light-kind == "spot" ? "point"
                     : root.light-kind == "point" ? "directional" : "spot";

@@ -20,7 +20,7 @@ struct FieldCamera {
 }
 
 export component ParticleAffectorsDemo inherits Window {
-    title <- "XRack · 粒子影响器";
+    title <- "XRack · Particle affector";
     width <- 670px; height <- 462px;
     background <- #182333;
 
@@ -89,21 +89,21 @@ export component ParticleAffectorsDemo inherits Window {
         x <- 366px; y <- 128px; width <- 14px; height <- 14px; border-radius <- 7px;
         border-width <- 1px; border-color <- #7f96ac; background <- #00000000;
     }
-    Label { x <- 385px; y <- 118px; width <- 110px; height <- 30px; text <- "影响器位置"; color <- #9eb7c9; }
+    Label { x <- 385px; y <- 118px; width <- 110px; height <- 30px; text <- "Affector position"; color <- #9eb7c9; }
     mode-toggle := Button {
         x <- 15px; y <- 367px; width <- 104px; height <- 36px;
-        text <- root.field-kind == "attractor" ? "吸引" : root.field-kind == "repeller" ? "排斥" :
-            root.field-kind == "gravity" ? "重力" : "绕点旋转";
+        text <- root.field-kind == "attractor" ? "Attract" : root.field-kind == "repeller" ? "Repel" :
+            root.field-kind == "gravity" ? "Gravity" : "Orbit point";
         clicked => {
             root.field-kind = root.field-kind == "attractor" ? "repeller" : root.field-kind == "repeller" ? "gravity" :
                 root.field-kind == "gravity" ? "point-rotator" : "attractor";
         }
     }
-    enable-toggle := CheckBox { x <- 132px; y <- 367px; width <- 91px; height <- 36px; text <- "启用"; checked <-> root.enabled-fields; }
-    hide-toggle := CheckBox { x <- 227px; y <- 367px; width <- 103px; height <- 36px; text <- "到达隐藏"; checked <-> root.hide; }
-    gravity-toggle := CheckBox { x <- 341px; y <- 367px; width <- 126px; height <- 36px; text <- "叠加重力"; checked <-> root.secondary; }
-    order-toggle := CheckBox { x <- 483px; y <- 367px; width <- 111px; height <- 36px; text <- "交换顺序"; checked <-> root.reverse-order; }
-    Label { x <- 15px; y <- 415px; width <- 55px; height <- 36px; text <- "时间"; }
+    enable-toggle := CheckBox { x <- 132px; y <- 367px; width <- 91px; height <- 36px; text <- "Enable"; checked <-> root.enabled-fields; }
+    hide-toggle := CheckBox { x <- 227px; y <- 367px; width <- 103px; height <- 36px; text <- "Hide on arrival"; checked <-> root.hide; }
+    gravity-toggle := CheckBox { x <- 341px; y <- 367px; width <- 126px; height <- 36px; text <- "Add gravity"; checked <-> root.secondary; }
+    order-toggle := CheckBox { x <- 483px; y <- 367px; width <- 111px; height <- 36px; text <- "Swap order"; checked <-> root.reverse-order; }
+    Label { x <- 15px; y <- 415px; width <- 55px; height <- 36px; text <- "Time"; }
     time-slider := Slider { x <- 72px; y <- 417px; width <- 580px; height <- 34px; minimum <- 0; maximum <- 2; value <-> root.time; }
 }
 
@@ -123,7 +123,7 @@ struct WaveEmitter {
 }
 
 export component ParticleWavesDemo inherits Window {
-    title <- "XRack · 粒子游动与缩放";
+    title <- "XRack · Particle motion and scale";
     width <- 624px; height <- 406px; background <- #182333;
 
     in-out property <float> time: 0.5;
@@ -188,16 +188,16 @@ export component ParticleWavesDemo inherits Window {
             },
         ];
     }
-    Label { x <- 18px; y <- 306px; width <- 58px; height <- 34px; text <- "时间"; }
+    Label { x <- 18px; y <- 306px; width <- 58px; height <- 34px; text <- "Time"; }
     time-slider := Slider {
         x <- 78px; y <- 306px; width <- 526px; height <- 34px;
         minimum <- 0; maximum <- 1.99; value <-> root.time;
     }
-    wander-toggle := CheckBox { x <- 18px; y <- 357px; width <- 106px; text <- "游动"; checked <-> root.wander; }
-    pulse-toggle := CheckBox { x <- 130px; y <- 357px; width <- 100px; text <- "缩放"; checked <-> root.pulse; }
-    attachment-toggle := CheckBox { x <- 236px; y <- 357px; width <- 100px; text <- "挂点"; checked <-> root.attached; }
-    trail-toggle := CheckBox { x <- 342px; y <- 357px; width <- 100px; text <- "拖尾"; checked <-> root.trail; }
-    mesh-toggle := CheckBox { x <- 448px; y <- 357px; width <- 110px; text <- "模型"; checked <-> root.model-particles; }
+    wander-toggle := CheckBox { x <- 18px; y <- 357px; width <- 106px; text <- "Drift"; checked <-> root.wander; }
+    pulse-toggle := CheckBox { x <- 130px; y <- 357px; width <- 100px; text <- "Scale"; checked <-> root.pulse; }
+    attachment-toggle := CheckBox { x <- 236px; y <- 357px; width <- 100px; text <- "Socket"; checked <-> root.attached; }
+    trail-toggle := CheckBox { x <- 342px; y <- 357px; width <- 100px; text <- "Trail"; checked <-> root.trail; }
+    mesh-toggle := CheckBox { x <- 448px; y <- 357px; width <- 110px; text <- "Model"; checked <-> root.model-particles; }
 }
 
 struct ParticleColorSpread {
@@ -215,7 +215,7 @@ struct AppearanceEmitter {
 }
 
 export component ParticleAppearanceDemo inherits Window {
-    title <- "XRack · 粒子颜色与淡入淡出";
+    title <- "XRack · Particle color and fading";
     width <- 624px; height <- 408px; background <- #182333;
     in-out property <float> time: 0.35;
     in-out property <float> fade-start: 0.7;
@@ -264,21 +264,21 @@ export component ParticleAppearanceDemo inherits Window {
             },
         ];
     }
-    Label { x <- 18px; y <- 304px; width <- 62px; height <- 34px; text <- "时间"; }
+    Label { x <- 18px; y <- 304px; width <- 62px; height <- 34px; text <- "Time"; }
     timeline := Slider { x <- 82px; y <- 304px; width <- 524px; height <- 34px; minimum <- 0; maximum <- 2.24; value <-> root.time; }
     enter-mode := Button {
         x <- 18px; y <- 353px; width <- 116px; height <- 34px;
-        text <- root.appear == "scale" ? "淡入尺寸" : root.appear == "opacity" ? "淡入透明度" : "直接出现";
+        text <- root.appear == "scale" ? "Fade-in size" : root.appear == "opacity" ? "Fade-in opacity" : "Instant start";
         clicked => { root.appear = root.appear == "scale" ? "opacity" : root.appear == "opacity" ? "none" : "scale"; }
     }
     leave-mode := Button {
         x <- 145px; y <- 353px; width <- 116px; height <- 34px;
-        text <- root.disappear == "scale" ? "淡出尺寸" : root.disappear == "opacity" ? "淡出透明度" : "直接消失";
+        text <- root.disappear == "scale" ? "Fade-out size" : root.disappear == "opacity" ? "Fade-out opacity" : "Instant end";
         clicked => { root.disappear = root.disappear == "scale" ? "opacity" : root.disappear == "opacity" ? "none" : "scale"; }
     }
-    unified-choice := CheckBox { x <- 270px; y <- 353px; width <- 136px; height <- 34px; text <- "共用随机量"; checked <-> root.unified; }
-    CheckBox { x <- 415px; y <- 353px; width <- 78px; height <- 34px; text <- "拖尾"; checked <-> root.ribbons; }
-    CheckBox { x <- 502px; y <- 353px; width <- 84px; height <- 34px; text <- "模型"; checked <-> root.models; }
+    unified-choice := CheckBox { x <- 270px; y <- 353px; width <- 136px; height <- 34px; text <- "Shared randomness"; checked <-> root.unified; }
+    CheckBox { x <- 415px; y <- 353px; width <- 78px; height <- 34px; text <- "Trail"; checked <-> root.ribbons; }
+    CheckBox { x <- 502px; y <- 353px; width <- 84px; height <- 34px; text <- "Model"; checked <-> root.models; }
 }
 
 struct OrderedEmitter {
@@ -293,7 +293,7 @@ struct OrderField {
 }
 
 export component ParticleOrderDemo inherits Window {
-    title <- "XRack · 透明粒子画序";
+    title <- "XRack · Particle sorting";
     width <- 624px; height <- 412px; background <- #182333;
     in-out property <string> sort-mode: "distance";
     in-out property <float> bias: 0;
@@ -353,20 +353,20 @@ export component ParticleOrderDemo inherits Window {
     }
     sort-choice := Button {
         x <- 16px; y <- 311px; width <- 112px; height <- 32px;
-        text <- root.sort-mode == "none" ? "默认顺序" : root.sort-mode == "newest" ? "较新的先画" :
-            root.sort-mode == "oldest" ? "较早的先画" : "从远到近";
+        text <- root.sort-mode == "none" ? "Default order" : root.sort-mode == "newest" ? "Newest first" :
+            root.sort-mode == "oldest" ? "Oldest first" : "Back to front";
         clicked => {
             root.sort-mode = root.sort-mode == "none" ? "newest" :
                 root.sort-mode == "newest" ? "oldest" : root.sort-mode == "oldest" ? "distance" : "none";
         }
     }
-    weighted-choice := CheckBox { x <- 140px; y <- 311px; width <- 106px; height <- 32px; text <- "加权"; checked <-> root.weighted; }
-    affected-choice := CheckBox { x <- 252px; y <- 311px; width <- 109px; height <- 32px; text <- "深度加速"; checked <-> root.affected; }
-    CheckBox { x <- 368px; y <- 311px; width <- 86px; height <- 32px; text <- "拖尾"; checked <-> root.ribbons; }
-    CheckBox { x <- 456px; y <- 311px; width <- 79px; height <- 32px; text <- "模型"; checked <-> root.models; }
-    Label { x <- 16px; y <- 360px; width <- 112px; height <- 33px; text <- "红色深度偏移"; }
+    weighted-choice := CheckBox { x <- 140px; y <- 311px; width <- 106px; height <- 32px; text <- "Weighted"; checked <-> root.weighted; }
+    affected-choice := CheckBox { x <- 252px; y <- 311px; width <- 109px; height <- 32px; text <- "Depth boost"; checked <-> root.affected; }
+    CheckBox { x <- 368px; y <- 311px; width <- 86px; height <- 32px; text <- "Trail"; checked <-> root.ribbons; }
+    CheckBox { x <- 456px; y <- 311px; width <- 79px; height <- 32px; text <- "Model"; checked <-> root.models; }
+    Label { x <- 16px; y <- 360px; width <- 112px; height <- 33px; text <- "Red depth bias"; }
     bias-slider := Slider { x <- 132px; y <- 360px; width <- 174px; height <- 33px; minimum <- -4; maximum <- 4; value <-> root.bias; }
-    Label { x <- 322px; y <- 360px; width <- 67px; height <- 33px; text <- "镜头"; }
+    Label { x <- 322px; y <- 360px; width <- 67px; height <- 33px; text <- "Camera"; }
     orbit := Slider { x <- 390px; y <- 360px; width <- 214px; height <- 33px; minimum <- 0; maximum <- 180; value <-> root.yaw; }
 }
 
@@ -388,7 +388,7 @@ struct ShapeField {
 }
 
 export component ParticleShapeAttractorDemo inherits Window {
-    title <- "XRack · 粒子形状吸引器";
+    title <- "XRack · Shape attractor";
     width <- 600px; height <- 396px; background <- #182333;
 
     in-out property <float> time: 0.92;
@@ -448,21 +448,21 @@ export component ParticleShapeAttractorDemo inherits Window {
             },
         ];
     }
-    Label { x <- 18px; y <- 307px; width <- 58px; height <- 34px; text <- "时间"; }
+    Label { x <- 18px; y <- 307px; width <- 58px; height <- 34px; text <- "Time"; }
     time-slider := Slider { x <- 78px; y <- 307px; width <- 502px; height <- 34px;
         minimum <- 0; maximum <- 1.8; value <-> root.time;
     }
     shape-picker := Button { x <- 18px; y <- 352px; width <- 110px; height <- 34px;
-        text <- root.shape == "sphere" ? "椭球" : root.shape == "box" ? "盒体" : root.shape == "cylinder" ? "圆柱" : "网格";
+        text <- root.shape == "sphere" ? "Ellipsoid" : root.shape == "box" ? "Box" : root.shape == "cylinder" ? "Cylinder" : "Meshes";
         clicked => {
             root.shape = root.shape == "sphere" ? "box" : root.shape == "box" ? "cylinder" :
                 root.shape == "cylinder" ? "mesh" : "sphere";
         }
     }
-    CheckBox { x <- 145px; y <- 352px; width <- 100px; height <- 34px; text <- "填充体积"; checked <-> root.filled; }
-    CheckBox { x <- 257px; y <- 352px; width <- 110px; height <- 34px; text <- "右侧模型"; checked <-> root.model; }
-    CheckBox { x <- 372px; y <- 352px; width <- 87px; height <- 34px; text <- "拖尾"; checked <-> root.ribbons; }
-    CheckBox { x <- 463px; y <- 352px; width <- 113px; height <- 34px; text <- "跟随发射"; checked <-> root.following; }
+    CheckBox { x <- 145px; y <- 352px; width <- 100px; height <- 34px; text <- "Fill volume"; checked <-> root.filled; }
+    CheckBox { x <- 257px; y <- 352px; width <- 110px; height <- 34px; text <- "Right model"; checked <-> root.model; }
+    CheckBox { x <- 372px; y <- 352px; width <- 87px; height <- 34px; text <- "Trail"; checked <-> root.ribbons; }
+    CheckBox { x <- 463px; y <- 352px; width <- 113px; height <- 34px; text <- "Follow emitter"; checked <-> root.following; }
 }
 
 struct BudgetEmitter {
@@ -472,7 +472,7 @@ struct BudgetEmitter {
 }
 
 export component ParticleBudgetDemo inherits Window {
-    title: "XRack · 粒子预算";
+    title: "XRack · Particle budget";
     width: 420px; height: 344px;
     background: #182333;
 
@@ -519,7 +519,7 @@ export component ParticleBudgetDemo inherits Window {
     }
     advance-time := Button {
         x: 127px; y: 229px; width: 107px; height: 32px;
-        text: "推进时间";
+        text: "Advance time";
         clicked => {
             root.time = root.time < 1.5 ? root.time + 0.2 : 0.2;
             root.ticket += 1;
@@ -527,17 +527,17 @@ export component ParticleBudgetDemo inherits Window {
     }
     sample-frame := Button {
         x: 244px; y: 229px; width: 154px; height: 32px;
-        text: "采样当前帧";
+        text: "Sample frame";
         clicked => { root.ticket += 1; }
     }
-    Label { x: 12px; y: 266px; width: 78px; height: 32px; text: "精灵上限"; }
+    Label { x: 12px; y: 266px; width: 78px; height: 32px; text: "Sprite limit"; }
     spark-limit-input := SpinBox {
         x: 93px; y: 266px; width: 99px; height: 32px;
         minimum: 0; maximum: 4096;
         value <-> root.spark-limit;
         edited(value) => { root.ticket += 1; }
     }
-    Label { x: 212px; y: 266px; width: 78px; height: 32px; text: "模型上限"; }
+    Label { x: 212px; y: 266px; width: 78px; height: 32px; text: "Model limit"; }
     model-limit-input := SpinBox {
         x: 293px; y: 266px; width: 105px; height: 32px;
         minimum: 0; maximum: 4096;
@@ -546,7 +546,7 @@ export component ParticleBudgetDemo inherits Window {
     }
     Label {
         x: 12px; y: 303px; width: 396px; height: 33px;
-        text <- "候选 " + root.candidate-count + " / " + root.sample.particle-budget
-            + " · 提交 " + root.submitted-count + " · " + root.sample.work;
+        text <- "Candidate " + root.candidate-count + " / " + root.sample.particle-budget
+            + " · Commit " + root.submitted-count + " · " + root.sample.work;
     }
 }

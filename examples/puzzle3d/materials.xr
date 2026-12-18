@@ -13,7 +13,7 @@ struct MaterialLight {
 }
 
 export component MaterialDemo inherits Window {
-    title <- "XRack · glTF 材质";
+    title <- "XRack · glTF Material";
     width <- 480px;
     height <- 300px;
     background <- #141d29;
@@ -65,7 +65,7 @@ export component MaterialDemo inherits Window {
         padding <- 12px;
         spacing <- 14px;
         hdr-toggle := CheckBox { text <- "HDR"; checked <-> root.hdr; }
-        shadows-toggle := CheckBox { text <- "阴影"; checked <-> root.shadows; }
+        shadows-toggle := CheckBox { text <- "Shadow"; checked <-> root.shadows; }
         light-slider := Slider { minimum <- -40; maximum <- 40; value <-> root.light-yaw; }
     }
 }

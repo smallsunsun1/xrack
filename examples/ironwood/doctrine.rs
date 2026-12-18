@@ -19,11 +19,11 @@ impl Study {
     pub const ALL: [Self; 5] = [Forge, Plates, Engines, Runes, Wellspring];
     pub fn name(self) -> &'static str {
         match self {
-            Forge => "锻造",
-            Plates => "列阵",
-            Engines => "重构",
-            Runes => "符文学",
-            Wellspring => "灵泉",
+            Forge => "Forge",
+            Plates => "Form up",
+            Engines => "Rebuild",
+            Runes => "Runecraft",
+            Wellspring => "Spirit spring",
         }
     }
     // Gold, timber and simulation ticks.
@@ -89,22 +89,22 @@ impl Battle {
     pub fn study_block_for(&self, side: Side, s: Study) -> Option<&'static str> {
         let faction = self.faction(side);
         if faction.academy.finished(s) {
-            return Some("已完成");
+            return Some("Completed");
         }
         if faction.academy.project.is_some() {
-            return Some("研究中");
+            return Some("Researching");
         }
         if !self.has_hall_for(side) {
-            return Some("需要兵营");
+            return Some("Requires barracks");
         }
         match s {
-            Plates if faction.academy.forge == 0 => return Some("先研究锻造"),
-            Engines if !faction.academy.plates => return Some("先研究列阵"),
-            Wellspring if !faction.academy.runes => return Some("先研究符文学"),
+            Plates if faction.academy.forge == 0 => return Some("Research forging first"),
+            Engines if !faction.academy.plates => return Some("Research formation first"),
+            Wellspring if !faction.academy.runes => return Some("Research runecraft first"),
             _ => {}
         }
         let (gold, timber, _) = s.cost();
-        (faction.gold < gold || faction.stock < timber).then_some("资源不足")
+        (faction.gold < gold || faction.stock < timber).then_some("Not enough resources")
     }
     pub fn study_for(&mut self, side: Side, s: Study) -> Result<(), &'static str> {
         if let Some(reason) = self.study_block_for(side, s) {
@@ -119,7 +119,7 @@ impl Battle {
     }
     pub fn study(&mut self, s: Study) {
         self.hint = match self.study_for(Side::West, s) {
-            Ok(()) => format!("正在研究{}  ·  {} 秒", s.name(), s.cost().2 / 20),
+            Ok(()) => format!("Researching {}  ·  {} s", s.name(), s.cost().2 / 20),
             Err(reason) => format!("{} · {reason}", s.name()),
         };
     }
@@ -128,7 +128,7 @@ impl Battle {
             let (gold, timber, _) = s.cost();
             self.blue.gold += gold;
             self.blue.stock += timber;
-            self.hint = format!("已取消{}  ·  费用已返还", s.name());
+            self.hint = format!("Canceled {}  ·  Cost refunded", s.name());
         }
     }
     pub fn study_tick(&mut self, side: Side) {
@@ -150,14 +150,16 @@ impl Battle {
         }
         self.hint = match s {
             Forge => format!(
-                "锻造 {} 级  ·  部队攻击 +{}",
+                "Forge {} levels  ·  Unit attack +{}",
                 self.blue.academy.forge,
                 self.blue.academy.forge * 4
             ),
-            Plates => "列阵完成  ·  铁卫、破阵者和哨塔减伤 2".into(),
-            Engines => "重构完成  ·  按 J 训练破阵者".into(),
-            Runes => "符文学完成  ·  按 L 招募霜语者".into(),
-            Wellspring => "灵泉完成  ·  两名英雄的自然回蓝加倍".into(),
+            Plates => {
+                "Formation ready  ·  Iron Guards, linebreakers and towers take 2 less damage".into()
+            }
+            Engines => "Rebuild complete  ·  Press J Train linebreaker".into(),
+            Runes => "Runecraft complete  ·  Press L to recruit a Frostcaller".into(),
+            Wellspring => "Spring complete  ·  Double both heroes' mana regeneration".into(),
         };
     }
     pub fn oracle_waiting(&self) -> bool {
@@ -173,15 +175,15 @@ impl Battle {
     pub fn recruit_block_for(&self, side: Side, kind: Kind) -> Option<&'static str> {
         let faction = self.faction(side);
         if kind == Kite && !self.expedition {
-            return Some("需要新规则");
+            return Some("New rule required");
         }
         if matches!(kind, Ranger | Archer | Rider | Kite) {
             if !self.expanded {
-                return Some("需要新规则");
+                return Some("New rule required");
             }
             if kind == Ranger {
                 if !self.has_altar(side) {
-                    return Some("需要祭坛");
+                    return Some("Requires altar");
                 }
                 if faction.heroes[2].revival > 0
                     || self.units().any(|(_, u)| {
@@ -189,37 +191,37 @@ impl Battle {
                             || u.queue.iter().any(|(k, _)| *k == side.unit(Ranger))
                     })
                 {
-                    return Some("已招募");
+                    return Some("Recruited");
                 }
             }
             if faction.realm.tier < 2 {
-                return Some("需要要塞");
+                return Some("Requires fortress");
             }
             if kind == Rider && faction.realm.tier < 3 {
-                return Some("需要王城");
+                return Some("Requires capital");
             }
         }
         if kind == Oracle {
             if faction.heroes[1].revival > 0
                 || self.units().any(|(_, n)| n.kind == side.unit(Oracle))
             {
-                return Some("已招募");
+                return Some("Recruited");
             }
             if self.oracle_waiting_for(side) {
-                return Some("正在训练");
+                return Some("Training");
             }
         }
         if !matches!(kind, Worker | Ranger) && !self.has_hall_for(side) {
-            return Some("需要兵营");
+            return Some("Requires barracks");
         }
         if kind == Oracle && !faction.academy.runes {
-            return Some("需要符文学");
+            return Some("Requires runecraft");
         }
         if kind == Mender && (self.classic || !faction.academy.runes) {
-            return Some("需要符文学");
+            return Some("Requires runecraft");
         }
         if kind == Breaker && !faction.academy.engines {
-            return Some("需要重构");
+            return Some("Rebuild required");
         }
         if self.expanded
             && !self.units().any(|(_, u)| {
@@ -233,13 +235,13 @@ impl Battle {
                     && u.queue.len() < 5
             })
         {
-            return Some("队列已满");
+            return Some("Queue full");
         }
         if self.population_for(side) + faction.reserved() >= self.capacity_for(side) {
-            return Some("人口不足");
+            return Some("Not enough supply");
         }
         if !faction.afford(kind) {
-            return Some("资源不足");
+            return Some("Not enough resources");
         }
         None
     }
@@ -277,12 +279,12 @@ impl Kind {
     }
     pub fn matchup(self) -> &'static str {
         if self.air() {
-            return "飞行  ·  可对空地";
+            return "Fly  ·  Ground or air";
         }
         match self.arm() {
-            Arm::Line => "步兵  ·  克制术师",
-            Arm::Arcane => "术师  ·  克制重装",
-            Arm::Heavy => "重装  ·  克制步兵与建筑",
+            Arm::Line => "Infantry  ·  Counters mages",
+            Arm::Arcane => "Mage  ·  Counters heavy units",
+            Arm::Heavy => "Heavy  ·  Counters infantry and buildings",
             _ => "",
         }
     }

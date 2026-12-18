@@ -87,7 +87,9 @@ impl Attachments {
         }
         self.restore(ui, files);
         if unavailable > 0 {
-            ui.set_attachment_status(format!("{unavailable} 个附件无法恢复，请重新选择附件"));
+            ui.set_attachment_status(format!(
+                "Could not restore {unavailable} attachments. Select the files again."
+            ));
         }
     }
 
@@ -108,9 +110,9 @@ impl Attachments {
         model.clear();
         for file in self.files.borrow().iter() {
             let kind = match &file.source.content {
-                AttachmentContent::Image => "图片",
-                AttachmentContent::Text(_) => "文本",
-                AttachmentContent::Path => "路径",
+                AttachmentContent::Image => "Image",
+                AttachmentContent::Text(_) => "Text",
+                AttachmentContent::Path => "Path",
                 AttachmentContent::Excerpt(excerpt) => excerpt.origin.label(),
                 AttachmentContent::Terminal(output) => output.label(),
                 AttachmentContent::Skill(_) => "skill",
@@ -178,7 +180,7 @@ impl Attachments {
                 path,
                 content: AttachmentContent::Excerpt(excerpt),
             },
-            "该选段已加入草稿",
+            "Selection already in draft",
         )
     }
 
@@ -194,13 +196,13 @@ impl Attachments {
                 path: workspace,
                 content: AttachmentContent::Terminal(output),
             },
-            "该终端片段已加入草稿",
+            "Terminal excerpt already in draft",
         )
     }
 
     pub(super) fn add_skill(&self, ui: &mut AgentWorkbench, skill: &Skill) -> bool {
         if !Path::new(&skill.path).is_file() {
-            ui.set_attachment_status("技能文件已不可用，请重新选择".into());
+            ui.set_attachment_status("Skill file unavailable. Select again".into());
             return false;
         }
         self.add_inline(
@@ -228,12 +230,14 @@ impl Attachments {
             return true;
         }
         if files.len() >= MAX_FILES {
-            ui.set_attachment_status(format!("每条消息最多附加 {MAX_FILES} 项"));
+            ui.set_attachment_status(format!("Each message supports up to {MAX_FILES} items"));
             return false;
         }
         let bytes = source.content.inline_bytes();
         if bytes > TEXT_FILE_LIMIT || inline_bytes(&files) + bytes > TEXT_TOTAL_LIMIT {
-            ui.set_attachment_status("选段每项最多 12 KiB，随消息附带的文本合计最多 24 KiB".into());
+            ui.set_attachment_status(
+                "Each selection can contain up to 12 KiB of text, with 24 KiB per message.".into(),
+            );
             return false;
         }
         files.push(DraftFile {
@@ -275,7 +279,7 @@ impl Attachments {
             })
         {
             ui.set_attachment_loading(false);
-            ui.set_attachment_status(format!("读取附件失败（{error}）"));
+            ui.set_attachment_status(format!("Could not read attachment ({error})"));
             return false;
         }
 
@@ -297,7 +301,7 @@ impl Attachments {
                         after_load(&mut ui, &attachments);
                     }
                 }
-                Err(_) => ui.set_attachment_status("附件读取已结束".into()),
+                Err(_) => ui.set_attachment_status("Attachment read completed".into()),
             }
         });
         if let Err(error) = result {
@@ -334,14 +338,14 @@ fn load_batch(
     let mut status = String::new();
     for path in paths {
         if files.len() == MAX_FILES {
-            status = format!("每条消息最多附加 {MAX_FILES} 项");
+            status = format!("Each message supports up to {MAX_FILES} items");
             break;
         }
         let mut file = match load_file(Path::new(&path), workspace) {
             Ok(file) => file,
             Err(error) => {
                 status = format!(
-                    "无法读取 {}（{error}）",
+                    "Cannot read {} ({error})",
                     Path::new(&path)
                         .file_name()
                         .and_then(|name| name.to_str())
@@ -376,14 +380,14 @@ fn load_file(selected: &Path, workspace: Option<&Path>) -> Result<DraftFile, Str
                 .strip_prefix(scope)
                 .is_ok_and(crate::workspace_files::allowed_relative)
         {
-            return Err("文件位置已变化，请从工作区重新打开".into());
+            return Err("File location changed. Reopen from the workspace".into());
         }
     }
     let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
     if !metadata.is_file() {
-        return Err("请选择普通文件".into());
+        return Err("Select a regular file".into());
     }
-    let path_str = path.to_str().ok_or("文件路径必须为 UTF-8")?.to_owned();
+    let path_str = path.to_str().ok_or("File path must be UTF-8")?.to_owned();
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -440,9 +444,9 @@ pub(super) fn preview_png(bytes: Vec<u8>) -> Result<Option<LoadedImage>, String>
     let dimensions = bytes
         .get(16..24)
         .filter(|_| bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
-        .ok_or("PNG 文件头无效")?;
+        .ok_or("PNG Invalid file header")?;
     let ([width, height], []) = dimensions.as_chunks::<4>() else {
-        return Err("PNG 尺寸无效".into());
+        return Err("PNG Invalid size".into());
     };
     let pixels = u64::from(u32::from_be_bytes(*width)) * u64::from(u32::from_be_bytes(*height));
     if pixels > PNG_PREVIEW_PIXELS {
@@ -495,7 +499,7 @@ pub fn attach(ui: &mut AgentWorkbench) -> Attachments {
                 ui.set_attachment_preview_is_text(true);
                 ui.set_attachment_preview_title(format!("{} · {}", output.label(), output.title));
                 let text = if output.truncated {
-                    format!("（较早的内容已省略）\n\n{}", output.contents)
+                    format!(" (Earlier content omitted)\n\n{}", output.contents)
                 } else {
                     output.contents.clone()
                 };
@@ -626,7 +630,7 @@ mod tests {
             ],
             Some(&worktree),
         );
-        assert!(status.contains("无法读取 private.txt"));
+        assert!(status.contains("Cannot read private.txt"));
         assert_eq!(files.len(), 1);
         assert_eq!(
             files[0].source.content,

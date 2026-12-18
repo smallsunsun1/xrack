@@ -106,7 +106,7 @@ impl Target {
                     folder
                         .is_dir()
                         .then_some(folder)
-                        .ok_or_else(|| "工作目录已不可用".into())
+                        .ok_or_else(|| "Working directory unavailable".into())
                 }),
             Origin::File | Origin::Diff => locate_external_file(
                 &self.workspace,
@@ -428,7 +428,7 @@ pub(super) fn attach(
                         if let Some(error) = error {
                             crate::show_status(
                                 &mut ui,
-                                format!("已打开，保存首选项失败（{error}）"),
+                                format!("Opened, Could not save preferences ({error})"),
                             );
                         }
                     }

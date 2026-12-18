@@ -14,7 +14,7 @@ struct InputActor {
 }
 
 export component MaterialTextureInputsDemo inherits Window {
-    title <- "XRack · 材质贴图输入";
+    title <- "XRack · Texture input";
     width <- 480px; height <- 310px; resizable <- false;
     background <- #172332;
 
@@ -71,19 +71,19 @@ export component MaterialTextureInputsDemo inherits Window {
         ];
     }
 
-    Label { x <- 19px; y <- 241px; width <- 145px; height <- 25px; text <- "文件 · sRGB"; }
-    Label { x <- 176px; y <- 241px; width <- 145px; height <- 25px; text <- "文件 · 线性"; }
-    Label { x <- 333px; y <- 241px; width <- 145px; height <- 25px; text <- "实时二维源"; }
+    Label { x <- 19px; y <- 241px; width <- 145px; height <- 25px; text <- "File · sRGB"; }
+    Label { x <- 176px; y <- 241px; width <- 145px; height <- 25px; text <- "File · Linear"; }
+    Label { x <- 333px; y <- 241px; width <- 145px; height <- 25px; text <- "Live 2D source"; }
     switch-color := Button {
         x <- 15px; y <- 271px; width <- 125px; height <- 29px;
-        text <- "切换实时颜色"; clicked => { root.cool = !root.cool; }
+        text <- "Live color"; clicked => { root.cool = !root.cool; }
     }
     CheckBox {
         x <- 164px; y <- 271px; width <- 129px; height <- 29px;
-        text <- "文件贴图"; checked <-> root.file-enabled;
+        text <- "File texture"; checked <-> root.file-enabled;
     }
     CheckBox {
         x <- 310px; y <- 271px; width <- 142px; height <- 29px;
-        text <- "二维贴图"; checked <-> root.live-enabled;
+        text <- "2D map"; checked <-> root.live-enabled;
     }
 }

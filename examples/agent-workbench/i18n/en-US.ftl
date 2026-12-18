@@ -554,3 +554,20 @@ worktree-setup-script = Worktree setup script
 view-worktree-setup-output = View setup output
 worktree-setup-output = Worktree setup output
 preparing-worktree-and-environment = Preparing worktree and environment…
+
+user-label = You
+image-label = Image
+entry-state =
+    { $state ->
+        [Completed] Completed
+        [Editable] Editable
+        [Copied] Copied
+        [Draft] Draft
+        [Waiting] Waiting
+        [Stopped] Stopped
+        [Pending] Pending
+        [Rejected] Rejected
+        [Failed] Failed
+        [Incomplete] Incomplete
+       *[other] { $state }
+    }

@@ -9,7 +9,7 @@ struct FrustumActor {
 }
 
 export component OffAxisCameraDemo inherits Window {
-    title <- "XRack · 偏轴相机";
+    title <- "XRack · Off-axis camera";
     width <- 360px;
     height <- 296px;
     resizable <- false;
@@ -89,19 +89,19 @@ export component OffAxisCameraDemo inherits Window {
     }
     Text {
         x <- 12px; y <- 12px; color <- #ffffff;
-        text <- root.picked == "" ? "点击选择物体" : "已选中 · " + root.picked;
+        text <- root.picked == "" ? "Click to select" : "Selected · " + root.picked;
     }
     HorizontalLayout {
         x <- 10px; y <- 248px; width <- 340px; height <- 38px; spacing <- 8px;
-        left := Button { width <- 54px; text <- "左"; clicked => { root.horizontal = -0.25; } }
+        left := Button { width <- 54px; text <- "Left"; clicked => { root.horizontal = -0.25; } }
         centered := Button {
-            width <- 54px; text <- "居中";
+            width <- 54px; text <- "Center";
             clicked => { root.horizontal = 0; root.vertical = 0; }
         }
-        right := Button { width <- 54px; text <- "右"; clicked => { root.horizontal = 0.25; } }
+        right := Button { width <- 54px; text <- "Right"; clicked => { root.horizontal = 0.25; } }
         change-projection := Button {
             width <- 64px;
-            text <- root.parallel ? "正交" : "透视";
+            text <- root.parallel ? "Ortho" : "Perspective";
             clicked => { root.parallel = !root.parallel; }
         }
         shift := Slider { width <- 80px; minimum <- -0.4; maximum <- 0.4; value <-> root.horizontal; }
@@ -118,7 +118,7 @@ struct FieldOfViewActor {
 }
 
 export component FieldOfViewDemo inherits Window {
-    title <- "XRack · 透视视角";
+    title <- "XRack · Perspective FOV";
     width <- 320px;
     height <- 216px;
     resizable <- false;
@@ -158,11 +158,11 @@ export component FieldOfViewDemo inherits Window {
         x <- 10px; y <- 170px; width <- 300px; height <- 36px; spacing <- 8px;
         axis-button := Button {
             width <- 148px;
-            text <- root.fov-axis == "horizontal" ? "水平视角" : "垂直视角";
+            text <- root.fov-axis == "horizontal" ? "Horizontal FOV" : "Vertical FOV";
             clicked => { root.fov-axis = root.fov-axis == "horizontal" ? "vertical" : "horizontal"; }
         }
         resize-button := Button {
-            width <- 144px; text <- root.wide ? "宽画幅" : "方画幅";
+            width <- 144px; text <- root.wide ? "Wide" : "Square";
             clicked => { root.wide = !root.wide; }
         }
     }

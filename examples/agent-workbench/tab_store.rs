@@ -55,7 +55,7 @@ impl TabStore {
         if bytes.len() as u64 > LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "会话标签存档过大",
+                "Tag archive too large",
             ));
         }
         let mut saved: SavedTabs = serde_json::from_slice(&bytes)?;
@@ -131,7 +131,7 @@ fn write_tabs(directory: &Path, tabs: &SavedTabs) -> io::Result<()> {
     if bytes.len() as u64 > LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "会话标签存档过大",
+            "Tag archive too large",
         ));
     }
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;

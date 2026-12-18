@@ -45,19 +45,19 @@ fn choose(ui: &mut UiDriver<FieldNotes>, mode: FileDialogMode, path: &Path) {
 #[test]
 fn edits_save_and_reopen_as_utf8() -> std::io::Result<()> {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().join("现场笔记.md");
+    let path = directory.path().join("Field notes.md");
     let mut ui = editor();
     ui.click("editor");
-    ui.fill_focused("# 现场记录\n\n检查了设备 A-17。");
+    ui.fill_focused("# Field record\n\nInspected device A-17.");
     assert!(ui.component().get_dirty());
 
     ui.click("save");
     choose(&mut ui, FileDialogMode::SaveFile, &path);
-    assert_eq!(ui.component().get_status(), "已保存");
+    assert_eq!(ui.component().get_status(), "Saved");
     assert!(!ui.component().get_dirty());
 
     ui.click("editor");
-    let revision = "# 现场记录\n\n设备 A-17 已修复。";
+    let revision = "# Field record\n\nDevice A-17 repaired.";
     ui.fill_focused(revision);
     ui.click("save");
     assert_eq!(fs::read_to_string(&path)?, revision);
@@ -68,7 +68,7 @@ fn edits_save_and_reopen_as_utf8() -> std::io::Result<()> {
     reopened.click("open");
     choose(&mut reopened, FileDialogMode::OpenFile, &path);
     assert_eq!(reopened.node("editor").text("text"), Some(revision));
-    assert_eq!(reopened.component().get_document_name(), "现场笔记.md");
+    assert_eq!(reopened.component().get_document_name(), "Field notes.md");
     assert!(!reopened.component().get_dirty());
     Ok(())
 }
@@ -78,7 +78,7 @@ fn cancel_open_failure_and_cancel_close_keep_the_draft() -> std::io::Result<()> 
     let directory = tempfile::tempdir()?;
     let mut ui = editor();
     ui.click("editor");
-    ui.fill_focused("未保存的草稿");
+    ui.fill_focused("Unsaved draft");
 
     ui.click("open");
     respond(
@@ -91,7 +91,7 @@ fn cancel_open_failure_and_cancel_close_keep_the_draft() -> std::io::Result<()> 
         Some(FileDialogMode::OpenFile),
         NativeDialogResult::Canceled,
     );
-    assert_eq!(ui.component().get_status(), "已取消打开");
+    assert_eq!(ui.component().get_status(), "Open canceled");
     assert!(ui.component().get_dirty());
 
     ui.click("open");
@@ -105,8 +105,12 @@ fn cancel_open_failure_and_cancel_close_keep_the_draft() -> std::io::Result<()> 
         FileDialogMode::OpenFile,
         &directory.path().join("missing.txt"),
     );
-    assert!(ui.component().get_status().starts_with("文件操作失败"));
-    assert_eq!(ui.component().get_content(), "未保存的草稿");
+    assert!(
+        ui.component()
+            .get_status()
+            .starts_with("File operation failed")
+    );
+    assert_eq!(ui.component().get_content(), "Unsaved draft");
 
     ui.update(|component| assert!(!component.close_requested()));
     respond(
@@ -115,7 +119,7 @@ fn cancel_open_failure_and_cancel_close_keep_the_draft() -> std::io::Result<()> 
         NativeDialogResult::Button(StandardButtonKind::Cancel),
     );
     assert!(ui.component().get_dirty());
-    assert_eq!(ui.node("editor").text("text"), Some("未保存的草稿"));
+    assert_eq!(ui.node("editor").text("text"), Some("Unsaved draft"));
     ui.update(|component| {
         assert!(!component.take_window_close_request());
         assert!(!component.close_requested());
@@ -136,23 +140,27 @@ fn cancel_open_failure_and_cancel_close_keep_the_draft() -> std::io::Result<()> 
 fn save_failure_preserves_the_existing_document_and_draft() -> std::io::Result<()> {
     let directory = tempfile::tempdir()?;
     let original = directory.path().join("existing.txt");
-    fs::write(&original, "已保存")?;
+    fs::write(&original, "Saved")?;
     let mut ui = editor();
     ui.click("open");
     choose(&mut ui, FileDialogMode::OpenFile, &original);
     ui.click("editor");
-    ui.fill_focused("草稿");
+    ui.fill_focused("Draft");
     ui.click("save-as");
     choose(
         &mut ui,
         FileDialogMode::SaveFile,
         &directory.path().join("missing").join("new.txt"),
     );
-    assert_eq!(fs::read_to_string(&original)?, "已保存");
+    assert_eq!(fs::read_to_string(&original)?, "Saved");
     assert_eq!(ui.component().get_path(), original.to_string_lossy());
-    assert_eq!(ui.component().get_content(), "草稿");
+    assert_eq!(ui.component().get_content(), "Draft");
     assert!(ui.component().get_dirty());
-    assert!(ui.component().get_status().starts_with("文件操作失败"));
+    assert!(
+        ui.component()
+            .get_status()
+            .starts_with("File operation failed")
+    );
     Ok(())
 }
 
@@ -169,21 +177,21 @@ fn pending_save_marks_only_the_snapshot_as_saved() -> std::io::Result<()> {
     });
     let mut ui = UiDriver::headless(component, Size::new(720.0, 460.0));
     ui.click("editor");
-    ui.fill_focused("正在保存的版本");
+    ui.fill_focused("Version being saved");
     ui.click("save");
     choose(&mut ui, FileDialogMode::SaveFile, &path);
     assert!(ui.component().get_working());
     assert!(ui.node("editor").boolean("read-only", false));
     ui.update(|component| {
         assert!(!component.close_requested());
-        component.set_content("后来到达的程序更新".into());
+        component.set_content("Later program update".into());
     });
 
     let (job, complete) = pending.take().expect("queued save");
     ui.update(|_| complete(job.run()));
     assert!(!ui.component().get_working());
     assert!(ui.component().get_dirty());
-    assert_eq!(ui.component().get_content(), "后来到达的程序更新");
-    assert_eq!(fs::read_to_string(path)?, "正在保存的版本");
+    assert_eq!(ui.component().get_content(), "Later program update");
+    assert_eq!(fs::read_to_string(path)?, "Version being saved");
     Ok(())
 }

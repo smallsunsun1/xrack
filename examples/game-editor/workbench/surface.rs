@@ -39,7 +39,7 @@ impl Parameter {
                 m.overrides.retain(|v| v.node != id || v.channel != c);
                 if let Some((value, image)) = change {
                     if m.overrides.len() >= xrack_ecs::MAX_LIST_ITEMS {
-                        return Err(invalid("节点参数覆盖已达上限"));
+                        return Err(invalid("Node override limit reached"));
                     }
                     m.overrides.push(MaterialOverride {
                         node: id,
@@ -76,32 +76,32 @@ fn parameters(g: &MaterialGraph) -> Vec<Parameter> {
                 metal,
                 glow,
             } if n.id == g.graph.entry => {
-                add("粗糙度", Target::Surface(0), *roughness, 0, 255, None);
-                add("金属度", Target::Surface(1), *metal, 0, 255, None);
-                add("发光", Target::Surface(2), *glow, 0, 255, None);
+                add("Roughness", Target::Surface(0), *roughness, 0, 255, None);
+                add("Metallic", Target::Surface(1), *metal, 0, 255, None);
+                add("Glow", Target::Surface(2), *glow, 0, 255, None);
             }
             NodeKind::Color([r, g, b]) => {
-                add("红", target(Channel::Red), *r, 0, 255, None);
-                add("绿", target(Channel::Green), *g, 0, 255, None);
-                add("蓝", target(Channel::Blue), *b, 0, 255, None);
+                add("Red", target(Channel::Red), *r, 0, 255, None);
+                add("Green", target(Channel::Green), *g, 0, 255, None);
+                add("Blue", target(Channel::Blue), *b, 0, 255, None);
             }
-            NodeKind::Mix(k) => add("混合权重", target(Channel::Mix), *k, 0, 255, None),
+            NodeKind::Mix(k) => add("Blend weight", target(Channel::Mix), *k, 0, 255, None),
             NodeKind::Stripes(k) | NodeKind::Checker(k) => {
-                add("密度", target(Channel::Density), *k, 1, 255, None)
+                add("Density", target(Channel::Density), *k, 1, 255, None)
             }
             NodeKind::Texture { image, u, v, turn } => {
                 add(
-                    "纹理",
+                    "Textures",
                     target(Channel::Texture),
                     0,
                     0,
                     1,
                     Some(image.to_string()),
                 );
-                add("U 平铺", target(Channel::ScaleU), *u, 1, 32, None);
-                add("V 平铺", target(Channel::ScaleV), *v, 1, 32, None);
+                add("U tiling", target(Channel::ScaleU), *u, 1, 32, None);
+                add("V tiling", target(Channel::ScaleV), *v, 1, 32, None);
                 add(
-                    "旋转 × 90°",
+                    "Rotation × 90°",
                     target(Channel::QuarterTurns),
                     *turn,
                     0,
@@ -111,7 +111,7 @@ fn parameters(g: &MaterialGraph) -> Vec<Parameter> {
             }
             NodeKind::NormalMap { image, strength } => {
                 add(
-                    "法线贴图",
+                    "Normal map",
                     target(Channel::Texture),
                     0,
                     0,
@@ -119,7 +119,7 @@ fn parameters(g: &MaterialGraph) -> Vec<Parameter> {
                     Some(image.to_string()),
                 );
                 add(
-                    "法线强度",
+                    "Normal strength",
                     target(Channel::NormalStrength),
                     *strength,
                     0,
@@ -162,7 +162,7 @@ impl Draft {
             .source
             .id()
             .and_then(|k| play::read(map, k, "MaterialGraph"))
-            .ok_or_else(|| invalid("请选择含表面输出的父材质"))
+            .ok_or_else(|| invalid("Select a parent material with surface output"))
     }
     fn resolved(&self, map: &WorldMap) -> io::Result<MaterialGraph> {
         self.instance.resolve(self.parent(map)?).map_err(invalid)
@@ -194,7 +194,7 @@ impl Editor {
         }
         if play::read::<MaterialGraph>(map, id, "MaterialGraph").is_some() {
             return Err(invalid(
-                "当前对象拥有独立材质图。请选择另一个对象作为实例。",
+                "Object has an independent material graph. Select a different instance object.",
             ));
         }
         let parent = d.parent(map)?;
@@ -220,7 +220,7 @@ impl Editor {
             );
             if i == d.field {
                 data.info = format!(
-                    "{}      父值 {}    /    当前 {}",
+                    "{}      Parent value {}    /    Current {}",
                     param.label,
                     base.caption(),
                     param.caption()
@@ -240,11 +240,11 @@ impl Editor {
         data.finish = program.bind(tint, |key| self.images.get(key).cloned());
         data.comparing = d.original;
         data.stats = format!(
-            "{}   ·   {count} 个覆盖   /   {} 个参数",
+            "{}   ·   {count} overrides   /   {} parameters",
             if d.original {
-                "父材质"
+                "Parent material"
             } else {
-                "材质实例"
+                "Material instance"
             },
             lines.len()
         );
@@ -259,7 +259,7 @@ impl Editor {
     ) -> io::Result<&'static str> {
         let map = self.doc.current();
         if play::read::<MaterialGraph>(map, id, "MaterialGraph").is_some() {
-            return Err(invalid("请先选择其他对象作为材质实例"));
+            return Err(invalid("Choose another object as material instance"));
         }
         let d = &mut self.bench.surface;
         match action {
@@ -267,7 +267,7 @@ impl Editor {
                 let key = ui
                     .get_work_rows()
                     .get(index as usize)
-                    .ok_or_else(|| invalid("请选择父材质"))?
+                    .ok_or_else(|| invalid("Select a parent material"))?
                     .key as u32;
                 if d.instance.source.id() != Some(key) {
                     d.instance = MaterialInstance {
@@ -282,7 +282,7 @@ impl Editor {
             }
             "wb-mi-compare" => {
                 d.original = !d.original;
-                return Ok("已切换对比视图");
+                return Ok("Comparison view toggled");
             }
             "wb-mi-clear" => {
                 d.instance = MaterialInstance {
@@ -294,13 +294,13 @@ impl Editor {
                 let params = parameters(&d.resolved(map)?);
                 let p = params
                     .get(d.field)
-                    .ok_or_else(|| invalid("材质参数已变化"))?;
+                    .ok_or_else(|| invalid("Material parameters changed"))?;
                 let v = match action {
                     "wb-mi-inherit" => None,
                     "wb-mi-image" if p.image.is_some() => {
                         let names = self.images.keys().collect::<Vec<_>>();
                         if names.is_empty() {
-                            return Err(invalid("请先导入 PNG 纹理"));
+                            return Err(invalid("Import first PNG Textures"));
                         }
                         let key = names
                             .iter()
@@ -314,7 +314,7 @@ impl Editor {
                     {
                         Some((index as u8, AssetRef::default()))
                     }
-                    _ => return Err(invalid("无效的材质参数")),
+                    _ => return Err(invalid("Invalid material parameter")),
                 };
                 p.write(&mut d.instance, v)?;
             }
@@ -328,11 +328,11 @@ impl Editor {
                     m.set_components(id, components)?;
                     self.inspector.validate(m)
                 })?;
-                return Ok("实例参数已写入场景，可撤销");
+                return Ok("Instance parameters saved to scene, Undoable");
             }
-            _ => return Err(invalid("未知材质实例命令")),
+            _ => return Err(invalid("Unknown instance command")),
         }
         d.original = false;
-        Ok("实例预览 · 应用后写入当前对象")
+        Ok("Instance preview · Apply to current object")
     }
 }

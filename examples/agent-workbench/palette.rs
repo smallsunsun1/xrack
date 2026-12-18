@@ -228,7 +228,7 @@ fn update(ui: &mut AgentWorkbench, search: Rc<RefCell<Search>>) {
             })
             .collect();
         let status = if items.is_empty() {
-            "没有匹配的命令"
+            "No matching commands"
         } else {
             ""
         };
@@ -251,7 +251,7 @@ fn update(ui: &mut AgentWorkbench, search: Rc<RefCell<Search>>) {
         return;
     };
     ui.set_palette_ready(false);
-    ui.set_palette_status("正在搜索…".into());
+    ui.set_palette_status("Searching…".into());
     let weak = ui.as_weak();
     if let Err(error) = xrack_platform_winit::spawn_local(async move {
         let text = query.clone();
@@ -272,9 +272,9 @@ fn update(ui: &mut AgentWorkbench, search: Rc<RefCell<Search>>) {
             Ok(paths) => {
                 let items: Vec<_> = paths.into_iter().map(file_item).collect();
                 let status = match (items.is_empty(), limited) {
-                    (true, true) => "扫描范围内没有匹配的文件",
-                    (true, false) => "没有匹配的文件",
-                    (false, true) => "结果来自部分工作区文件",
+                    (true, true) => "No files matched in the scanned range",
+                    (true, false) => "No matching files",
+                    (false, true) => "Partial workspace results",
                     _ => "",
                 };
                 publish(&mut ui, items, query, status);
@@ -303,7 +303,7 @@ fn build_index(
     workspace: String,
 ) {
     ui.set_palette_ready(false);
-    ui.set_palette_status("正在索引工作区文件…".into());
+    ui.set_palette_status("Indexing workspace files…".into());
     {
         let mut search = search.borrow_mut();
         if search.indexing {
@@ -328,7 +328,7 @@ fn build_index(
             match result {
                 Ok(index) => search.index = Some(Arc::new(index)),
                 Err(error) => {
-                    ui.set_palette_status(format!("无法索引文件（{error}）"));
+                    ui.set_palette_status(format!("Cannot index file ({error})"));
                     return;
                 }
             }
@@ -737,7 +737,7 @@ mod tests {
         ui.set_connected(true);
         attach(&mut ui);
         ui.invoke_open_workbench_palette(false);
-        ui.set_palette_query("审阅".into());
+        ui.set_palette_query("Review".into());
         ui.invoke_search_palette();
         assert_eq!(ui.model_palette_items().row(0).unwrap().key, "review-code");
         ui.set_busy(true);

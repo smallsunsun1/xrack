@@ -5,7 +5,7 @@ struct MassActor {
 }
 
 export component PhysicsMassDemo inherits Window {
-    title <- "XRack · 刚体质量属性";
+    title <- "XRack · Mass properties";
     width <- 736px; height <- 460px; resizable <- false; background <- #172735;
 
     property <vector3d> zero <- Vector3D.new(0, 0, 0);
@@ -106,23 +106,23 @@ export component PhysicsMassDemo inherits Window {
     }
     mass-status := Text {
         x <- 18px; y <- 15px; color <- #f1ebdd;
-        text <- "质量 · 橙 " + root.rounded(root.amber-mass) + "   ·   青 " + root.rounded(root.teal-mass)
-            + "   ·   世界密度 " + root.rounded(root.density);
+        text <- "Quality · Orange " + root.rounded(root.amber-mass) + "   ·   Cyan " + root.rounded(root.teal-mass)
+            + "   ·   World density " + root.rounded(root.density);
     }
     motion-status := Text {
         x <- 18px; y <- 44px; color <- #cfeced;
         text <- root.mode == 0
-            ? "线速度 X · 橙 " + root.rounded(root.amber-speed.x) + "   ·   青 " + root.rounded(root.teal-speed.x)
+            ? "Linear velocity X · Orange " + root.rounded(root.amber-speed.x) + "   ·   Cyan " + root.rounded(root.teal-speed.x)
             : root.mode == 1
-                ? "角速度 Z · 橙 " + root.rounded(root.amber-spin.z) + "   ·   青 " + root.rounded(root.teal-spin.z)
-                : "角速度 Y · 橙 " + root.rounded(root.amber-spin.y) + "   ·   青 " + root.rounded(root.teal-spin.y);
+                ? "Angular velocity Z · Orange " + root.rounded(root.amber-spin.z) + "   ·   Cyan " + root.rounded(root.teal-spin.z)
+                : "Angular velocity Y · Orange " + root.rounded(root.amber-spin.y) + "   ·   Cyan " + root.rounded(root.teal-spin.y);
     }
     HorizontalLayout {
         x <- 16px; y <- 397px; width <- 704px; height <- 44px; spacing <- 9px;
-        density-demo := Button { text <- "密度对比"; clicked => { root.reset(0); } }
-        world-density := Button { text <- "切换世界密度"; clicked => { root.toggle-density(); } }
-        center-demo := Button { text <- "偏心质心"; clicked => { root.reset(1); } }
-        matrix-demo := Button { text <- "惯量矩阵"; clicked => { root.reset(2); } }
-        impulse := Button { text <- "施加冲量"; clicked => { root.kick(); root.running = true; } }
+        density-demo := Button { text <- "Density comparison"; clicked => { root.reset(0); } }
+        world-density := Button { text <- "World density"; clicked => { root.toggle-density(); } }
+        center-demo := Button { text <- "Offset center of mass"; clicked => { root.reset(1); } }
+        matrix-demo := Button { text <- "Inertia tensor"; clicked => { root.reset(2); } }
+        impulse := Button { text <- "Apply impulse"; clicked => { root.kick(); root.running = true; } }
     }
 }

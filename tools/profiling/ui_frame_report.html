@@ -35,36 +35,36 @@
     }
   </style>
   <div class="fr-heading">
-    <h2>XRack 帧分析</h2>
-    <label>采样 <select class="form-select" data-run></select></label>
-    <button class="btn" type="button" data-peak>定位最慢帧</button>
+    <h2>XRack Frame analysis</h2>
+    <label>Capture <select class="form-select" data-run></select></label>
+    <button class="btn" type="button" data-peak>Slowest frame</button>
   </div>
   <section class="fr-timeline" data-timeline hidden>
     <div class="fr-heading">
-      <h3>操作时间线</h3>
-      <label>操作 <select class="form-select" data-operation></select></label>
+      <h3>Action timeline</h3>
+      <label>Action <select class="form-select" data-operation></select></label>
     </div>
     <p class="fr-time-summary" data-timeline-summary aria-live="polite"></p>
     <table class="fr-timeline-table">
       <thead><tr>
-        <th scope="col">阶段</th>
+        <th scope="col">Stage</th>
         <th scope="col"><div class="fr-time-axis text-small" data-timeline-axis></div></th>
-        <th scope="col">耗时</th>
+        <th scope="col">Duration</th>
       </tr></thead>
       <tbody data-timeline-rows></tbody>
     </table>
   </section>
   <p class="text-small" data-summary></p>
-  <svg class="fr-chart" data-chart role="img" aria-label="各帧的实测阶段耗时，单位毫秒"></svg>
-  <div class="fr-legend text-small" data-legend aria-label="耗时阶段"></div>
-  <label>选中帧 <output class="tabular-nums" data-number></output>
+  <svg class="fr-chart" data-chart role="img" aria-label="Measured time by frame and stage in milliseconds"></svg>
+  <div class="fr-legend text-small" data-legend aria-label="Timing stages"></div>
+  <label>Selected frame <output class="tabular-nums" data-number></output>
     <input class="form-range" type="range" step="1" data-selection>
   </label>
   <div aria-live="polite">
     <h3 data-detail-title></h3>
     <dl class="fr-values" data-details></dl>
     <div class="fr-actions" data-actions hidden>
-      <h3>关联操作</h3>
+      <h3>Related actions</h3>
       <ul data-action-list></ul>
     </div>
   </div>
@@ -78,10 +78,10 @@
       const chart = root.querySelector("[data-chart]");
       const operation = root.querySelector("[data-operation]");
       const phases = [
-        ["prepare_us", "UI 准备", "var(--viz-series-1)"],
-        ["acquire_us", "取得表面纹理", "var(--viz-series-2)"],
-        ["draw_us", "命令录制与提交", "var(--viz-series-3)"],
-        ["gpu_wait_us", "提交后等 GPU 完成", "var(--viz-series-4)"]
+        ["prepare_us", "UI preparation", "var(--viz-series-1)"],
+        ["acquire_us", "Acquire surface texture", "var(--viz-series-2)"],
+        ["draw_us", "Record and submit commands", "var(--viz-series-3)"],
+        ["gpu_wait_us", "Wait for GPU completion", "var(--viz-series-4)"]
       ];
       const ms = value => value === null ? "—" : (value / 1000).toFixed(2) + " ms";
       let scale;
@@ -124,8 +124,8 @@
         }
         const selected = x(capture.frames[at].frame) + range / 2;
         svg("line", {x1: selected, x2: selected, y1: top, y2: bottom, stroke: "var(--foreground)", "stroke-width": 1.5});
-        svg("text", {x: margin, y: height - 7, fill: "currentColor"}, "帧 " + capture.frames[0].frame);
-        svg("text", {x: right, y: height - 7, fill: "currentColor", "text-anchor": "end"}, "帧 " + capture.frames.at(-1).frame);
+        svg("text", {x: margin, y: height - 7, fill: "currentColor"}, "Frame " + capture.frames[0].frame);
+        svg("text", {x: right, y: height - 7, fill: "currentColor", "text-anchor": "end"}, "Frame " + capture.frames.at(-1).frame);
       }
       function renderTimeline() {
         const capture = captures[Number(run.value)];
@@ -147,9 +147,9 @@
         const visible = timeline.presented;
         summary.textContent = visible.length
           ? visible.map(({elapsed_us, frame, result_index}) =>
-              `${result_index === 1 ? "点击至首次结果呈现" : "点击至后续结果呈现"} ${ms(elapsed_us)}（帧 ${frame}）`
+              `${result_index === 1 ? "Click to first result" : "Click to subsequent result"} ${ms(elapsed_us)} (Frame ${frame})`
             ).join(" · ")
-          : "已记录的操作区间";
+          : "Recorded action interval";
         const axis = root.querySelector("[data-timeline-axis]");
         axis.replaceChildren(...[0, .5, 1].map(position => {
           const tick = document.createElement("span");
@@ -165,7 +165,7 @@
           const plot = document.createElement("td");
           const track = document.createElement("div");
           track.className = "fr-time-track";
-          track.setAttribute("aria-label", ms(segment.start_us - origin) + " 至 " + ms(segment.end_us - origin));
+          track.setAttribute("aria-label", ms(segment.start_us - origin) + " to " + ms(segment.end_us - origin));
           const span = document.createElement("div");
           span.className = "fr-time-span";
           span.style.left = 100 * (segment.start_us - origin) / extent + "%";
@@ -188,19 +188,19 @@
           const item = document.createElement("li");
           const target = [action.component, action.element || action.kind].filter(Boolean).join(".");
           const elapsed = action.callback_us < 1000 ? action.callback_us + " µs" : ms(action.callback_us);
-          const phase = action.phase === "result" ? "异步结果写回" : "点击及回调分发 " + elapsed;
-          const origins = {mouse: "鼠标", touch: "触摸", keyboard: "键盘", accessibility: "辅助技术", repeat: "按住重复"};
+          const phase = action.phase === "result" ? "Apply async result" : "Dispatch click and callback " + elapsed;
+          const origins = {mouse: "Mouse", touch: "Touch", keyboard: "Keyboard", accessibility: "Accessibility", repeat: "Auto-repeat"};
           const identity = [
-            "操作 #" + action.action, origins[action.origin] || action.origin, "源码代次 " + action.generation,
-            action.mounted_item && "实例 " + action.mounted_item,
-            action.row_key && "行键 " + action.row_key
+            "Action #" + action.action, origins[action.origin] || action.origin, "Source generation " + action.generation,
+            action.mounted_item && "Instance " + action.mounted_item,
+            action.row_key && "Row key " + action.row_key
           ].filter(Boolean).join(" · ");
           const title = document.createElement("div");
           title.textContent = target + " · " + phase;
           const detail = document.createElement("div");
           detail.textContent = identity;
           item.append(title, detail);
-          for (const [label, site] of [["声明", action.declaration], ["回调", action.handler]]) {
+          for (const [label, site] of [["Declaration", action.declaration], ["Callback", action.handler]]) {
             if (!site) continue;
             const source = document.createElement("div");
             const location = document.createElement(site.url ? "a" : "span");
@@ -217,17 +217,17 @@
         const at = Number(slider.value);
         const frame = capture.frames[at];
         root.querySelector("[data-number]").textContent = "#" + frame.frame;
-        slider.setAttribute("aria-valuetext", "帧 " + frame.frame);
+        slider.setAttribute("aria-valuetext", "Frame " + frame.frame);
         root.querySelector("[data-summary]").textContent =
-          `${capture.frames.length} 帧 · P95 ${ms(capture.p95)} · 预算 ${ms(frame.budget_us)} · ${capture.overBudget} 帧超预算 · ` +
-          (capture.gpuWait ? "离屏 GPU 完成" :
-            capture.frames.some(frame => frame.draw_us > 0) ? "窗口提交" : "UI 准备");
-        root.querySelector("[data-detail-title]").textContent = `帧 ${frame.frame} · ${ms(frame.work_us)}`;
+          `${capture.frames.length} frames · P95 ${ms(capture.p95)} · budget ${ms(frame.budget_us)} · ${capture.overBudget} frames over budget · ` +
+          (capture.gpuWait ? "Offscreen GPU completion" :
+            capture.frames.some(frame => frame.draw_us > 0) ? "Window submission" : "UI preparation");
+        root.querySelector("[data-detail-title]").textContent = `Frame ${frame.frame} · ${ms(frame.work_us)}`;
         const details = root.querySelector("[data-details]");
         const values = phases.filter(([key]) => frame[key] !== null).map(([key, label]) => [label, ms(frame[key])]);
-        values.push(["布局执行 / 复用", frame.layouts + " / " + frame.layout_reuses],
-          ["绑定求值 / 缓存命中", frame.evaluations + " / " + frame.cache_hits], ["实例化行次数", frame.rows]);
-        if (frame.input_to_submit_us !== null) values.push(["输入到提交", ms(frame.input_to_submit_us)]);
+        values.push(["Layouts / reuses", frame.layouts + " / " + frame.layout_reuses],
+          ["Evaluations / cache hits", frame.evaluations + " / " + frame.cache_hits], ["Rows instantiated", frame.rows]);
+        if (frame.input_to_submit_us !== null) values.push(["Input to submission", ms(frame.input_to_submit_us)]);
         details.replaceChildren(...values.map(([name, value]) => {
           const group = document.createElement("div");
           const label = document.createElement("dt");

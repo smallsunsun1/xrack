@@ -38,24 +38,46 @@ const NAME: &str = "Motion";
 
 #[derive(Component, Reflect, Default, Clone, Copy)]
 pub(super) struct Motion {
-    #[inspect(label="速度",min=-8,max=8)]
+    #[inspect(label="Speed",min=-8,max=8)]
     pub(super) speed: i32,
-    #[inspect(label = "高度", min = 0, max = 10)]
+    #[inspect(label = "Height", min = 0, max = 10)]
     height: i32,
-    #[inspect(label = "重力")]
+    #[inspect(label = "Gravity")]
     pub(super) gravity: bool,
 }
 #[derive(Component, Reflect, Clone, Copy)]
+pub struct SceneLight {
+    pub enabled: bool,
+    pub rgb: [u8; 3],
+    #[inspect(label = "Light power %", min = 0, max = 5000)]
+    pub energy: u32,
+    #[inspect(label = "Light radius cm", min = 10, max = 5000)]
+    pub radius_cm: u32,
+    #[inspect(label="Light height cm",min=-1000,max=2000)]
+    pub height_cm: i32,
+}
+impl Default for SceneLight {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rgb: [255, 185, 98],
+            energy: 300,
+            radius_cm: 600,
+            height_cm: 210,
+        }
+    }
+}
+#[derive(Component, Reflect, Clone, Copy)]
 pub struct Appearance {
-    #[inspect(label="角度 °",min=-360,max=360,step=15)]
+    #[inspect(label="Angle °",min=-360,max=360,step=15)]
     pub yaw: i32,
-    #[inspect(label = "缩放 %", min = 25, max = 300, step = 25)]
+    #[inspect(label = "Scale %", min = 25, max = 300, step = 25)]
     pub scale: i32,
-    #[inspect(label="自转 °/s",min=-180,max=180,step=15)]
+    #[inspect(label="Spin °/s",min=-180,max=180,step=15)]
     pub spin: i32,
-    #[inspect(label="俯仰 °",min=-180,max=180,step=15)]
+    #[inspect(label="Pitch °",min=-180,max=180,step=15)]
     pub pitch: i32,
-    #[inspect(label="翻滚 °",min=-180,max=180,step=15)]
+    #[inspect(label="Roll °",min=-180,max=180,step=15)]
     pub roll: i32,
 }
 impl Default for Appearance {
@@ -71,31 +93,31 @@ impl Default for Appearance {
 }
 #[derive(Reflect, Clone, Copy, PartialEq)]
 pub enum Geometry {
-    #[inspect(name = "sphere", label = "球形")]
+    #[inspect(name = "sphere", label = "Sphere")]
     Sphere,
-    #[inspect(name = "box", label = "方盒")]
+    #[inspect(name = "box", label = "Box")]
     Box,
 }
 #[derive(Component, Reflect, Clone, Copy, PartialEq)]
 pub struct Collider {
-    #[inspect(label = "形状")]
+    #[inspect(label = "Shape")]
     pub shape: Geometry,
-    #[inspect(label = "半径 cm", min = 10, max = 400, step = 10)]
+    #[inspect(label = "Radius cm", min = 10, max = 400, step = 10)]
     pub radius: i32,
-    #[inspect(label = "回弹 %", min = 0, max = 100, step = 10)]
+    #[inspect(label = "Bounce %", min = 0, max = 100, step = 10)]
     pub bounce: i32,
 }
 #[derive(Component, Reflect, Clone, Default, PartialEq)]
 pub struct JointLink {
-    #[inspect(label = "刚体目标")]
+    #[inspect(label = "Rigid body target")]
     pub target: EntityRef,
-    #[inspect(label = "球形关节")]
+    #[inspect(label = "Ball joint")]
     pub spherical: bool,
-    #[inspect(label = "锚点 X cm", min=-10000, max=10000)]
+    #[inspect(label = "Anchor X cm", min=-10000, max=10000)]
     pub anchor_x: i32,
-    #[inspect(label = "锚点 Y cm", min=-10000, max=10000)]
+    #[inspect(label = "Anchor Y cm", min=-10000, max=10000)]
     pub anchor_y: i32,
-    #[inspect(label = "锚点 Z cm", min=-10000, max=10000)]
+    #[inspect(label = "Anchor Z cm", min=-10000, max=10000)]
     pub anchor_z: i32,
 }
 impl JointLink {
@@ -137,7 +159,7 @@ fn upgrade_collider(fields: &mut Fields) -> Result<(), EditError> {
 }
 #[derive(Component, Reflect, Clone)]
 pub struct Visual {
-    #[inspect(label = "模型")]
+    #[inspect(label = "Model")]
     pub model: AssetRef,
     #[inspect(label = "RGB", step = 5)]
     pub tint: [u8; 3],
@@ -153,11 +175,11 @@ impl Default for Visual {
 #[derive(Reflect, Clone, Copy, Default, PartialEq)]
 pub enum RouteMode {
     #[default]
-    #[inspect(name = "loop", label = "循环")]
+    #[inspect(name = "loop", label = "Loop")]
     Loop,
-    #[inspect(name = "ping-pong", label = "往返")]
+    #[inspect(name = "ping-pong", label = "Round trip")]
     PingPong,
-    #[inspect(name = "once", label = "单程")]
+    #[inspect(name = "once", label = "One way")]
     Once,
 }
 #[derive(Clone, Copy, Reflect, Default)]
@@ -166,16 +188,16 @@ pub struct Waypoint {
     pub x: i32,
     #[inspect(label="Z",min=-24,max=24)]
     pub z: i32,
-    #[inspect(label = "停留帧", max = 500, step = 5)]
+    #[inspect(label = "Hold frames", max = 500, step = 5)]
     wait: u32,
 }
 #[derive(Clone, Component, Reflect)]
 pub struct Patrol {
-    #[inspect(label = "模式")]
+    #[inspect(label = "Mode")]
     mode: RouteMode,
-    #[inspect(label = "速度", min = 1, max = 12)]
+    #[inspect(label = "Speed", min = 1, max = 12)]
     speed: u32,
-    #[inspect(label = "路径点")]
+    #[inspect(label = "Waypoint")]
     pub points: Vec<Waypoint>,
 }
 impl Patrol {
@@ -382,6 +404,8 @@ pub fn registry() -> io::Result<Registry> {
     r.register::<logic::ActorSource>(logic::NAME)
         .map_err(io::Error::other)?;
     r.register::<Motion>(NAME).map_err(io::Error::other)?;
+    r.register::<SceneLight>("SceneLight")
+        .map_err(io::Error::other)?;
     r.register::<Appearance>("Appearance")
         .map_err(io::Error::other)?;
     r.register_versioned::<Collider>("Collider", &[upgrade_collider])
@@ -497,6 +521,13 @@ pub fn collider(map: &WorldMap, id: u32) -> Option<Collider> {
             .map(|_| Collider::default())
     })
 }
+fn pivot(map: &WorldMap, id: u32) -> f64 {
+    if let Some(motor) = read::<CharacterMotor>(map, id, "CharacterMotor") {
+        motor.radius + 0.5 * motor.segment
+    } else {
+        collider(map, id).map_or(0.4, Collider::extent)
+    }
+}
 pub fn position(map: &WorldMap, p: &Placement) -> [f64; 3] {
     let (w, h, scale) = dimensions(map);
     let [px, pz] = p.at.map(f64::from);
@@ -539,48 +570,48 @@ pub fn pick(
         })
         .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
         .map(|r| r.0)
-        .ok_or_else(|| invalid("请点选模型中心"))
+        .ok_or_else(|| invalid("Select the model center"))
 }
 #[derive(Clone, Default, Reflect)]
 enum Trigger {
     #[default]
-    #[inspect(name = "start", label = "开始")]
+    #[inspect(name = "start", label = "Start")]
     Start,
-    #[inspect(name = "delay", label = "延时")]
+    #[inspect(name = "delay", label = "Delay")]
     Delay {
-        #[inspect(label = "延迟帧", max = 30000, step = 10)]
+        #[inspect(label = "Delay frames", max = 30000, step = 10)]
         ticks: u32,
     },
-    #[inspect(name = "near", label = "接近")]
+    #[inspect(name = "near", label = "Approach")]
     Near {
-        #[inspect(label = "目标")]
+        #[inspect(label = "Target")]
         target: EntityRef,
-        #[inspect(label = "半径", max = 50)]
+        #[inspect(label = "Radius", max = 50)]
         radius: u32,
     },
 }
 #[derive(Clone, Default, Reflect)]
 enum Action {
     #[default]
-    #[inspect(name = "idle", label = "待命")]
+    #[inspect(name = "idle", label = "Ready")]
     Idle,
-    #[inspect(name = "follow", label = "跟随")]
-    Follow(#[inspect(label = "跟随目标")] EntityRef),
-    #[inspect(name = "move", label = "前往坐标")]
+    #[inspect(name = "follow", label = "Follow")]
+    Follow(#[inspect(label = "Follow target")] EntityRef),
+    #[inspect(name = "move", label = "Go to position")]
     Move {
-        #[inspect(label="目标 X",min=-36,max=36)]
+        #[inspect(label="Target X",min=-36,max=36)]
         x: i32,
-        #[inspect(label="目标 Z",min=-24,max=24)]
+        #[inspect(label="Target Z",min=-24,max=24)]
         z: i32,
     },
 }
 #[derive(Component, Clone, Default, Reflect)]
 struct Behavior {
-    #[inspect(label = "条件")]
+    #[inspect(label = "Condition")]
     trigger: Trigger,
-    #[inspect(label = "动作")]
+    #[inspect(label = "Action")]
     action: Action,
-    #[inspect(label = "截止帧")]
+    #[inspect(label = "End frame")]
     until: Option<u32>,
 }
 fn behaviors(world: &mut World, _: &mut xrack_ecs::Commands) {
@@ -789,18 +820,18 @@ fn configure_actor(
     if !restoring {
         world
             .insert(e, LocalTransform::at(x, y, z))
-            .map_err(|_| invalid("变换错误"))?;
+            .map_err(|_| invalid("Invalid transform"))?;
     } else if !world.has::<LocalTransform>(e) {
-        return Err(invalid("存档缺少变换"));
+        return Err(invalid("Save lacks transform"));
     }
     // The scene can render at tick zero, before the first PostUpdate step.
     if world.has::<Animator>(e) && !world.has::<Player>(e) {
         world
             .insert(e, Player::default())
-            .map_err(|_| invalid("无法初始化动画播放器"))?;
+            .map_err(|_| invalid("Cannot initialize animation player"))?;
     }
     if world.get::<Sequence>(e).is_some_and(|s| !s.valid()) {
-        return Err(invalid("时间线分支只能指向后续节点"));
+        return Err(invalid("Timeline branches must point forward"));
     }
     if let Some(drive) = world.get::<xrack_game::motion::RootMotion>(e) {
         drive.validate().map_err(invalid)?;
@@ -827,7 +858,7 @@ fn configure_actor(
     {
         world
             .insert(e, Drive::default())
-            .map_err(|_| invalid("无法初始化 XRack 速度"))?;
+            .map_err(|_| invalid("Cannot initialize XRack Speed"))?;
     }
     if special.iter().any(|&b| b) {
         if special.iter().filter(|&&b| b).count() > 1
@@ -840,12 +871,14 @@ fn configure_actor(
                 .is_some_and(|m| m.gravity || m.speed != 0)
         {
             return Err(invalid(
-                "路口、交通、角色和车辆需要独立的根对象和唯一运动控制器",
+                "Junctions, traffic, characters and vehicles each require an independent root and a single motor.",
             ));
         }
         if world.has::<CharacterMotor>(e) || world.has::<Vehicle>(e) {
-            if map.scene.terrain.is_some() || world.has::<Collider>(e) {
-                return Err(invalid("角色和车辆自带碰撞体，物理预览需要平面场景"));
+            if world.has::<Collider>(e) {
+                return Err(invalid(
+                    "Actors and vehicles include colliders, cannot attach a separate collider",
+                ));
             }
             if world.has::<Vehicle>(e) {
                 world
@@ -856,7 +889,7 @@ fn configure_actor(
                             Shape::Box(Vector3D::new(2., 0.48, 4.)),
                         ),
                     )
-                    .map_err(|_| invalid("底盘错误"))?;
+                    .map_err(|_| invalid("Invalid chassis"))?;
             }
             return Ok(());
         }
@@ -870,7 +903,7 @@ fn configure_actor(
                 .is_some_and(|m| m.gravity || m.speed != 0))
     {
         return Err(invalid(
-            "行为树需要根级对象，不能同时挂载巡逻、行为或其他运动控制器",
+            "Behavior trees need an independent root without patrol or other movement controllers.",
         ));
     }
     if world.has::<Behavior>(e)
@@ -881,13 +914,13 @@ fn configure_actor(
                 .is_some_and(|m| m.gravity || m.speed != 0))
     {
         return Err(invalid(
-            "行为需要根级对象，关闭重力和巡逻并将水平速度设为 0",
+            "Behavior requires a root with gravity and patrol disabled and horizontal speed set to zero.",
         ));
     }
     let m = world.get::<Motion>(e).copied().unwrap_or_default();
     if !restoring && world.get::<Patrol>(e).is_some_and(|r| !r.points.is_empty()) {
         if m.gravity {
-            return Err(invalid("巡逻和重力不能同时控制同一对象"));
+            return Err(invalid("Patrol and gravity cannot control the same object"));
         }
         if let Some(motion) = world.get_mut::<Motion>(e) {
             motion.speed = 0;
@@ -903,14 +936,11 @@ fn configure_actor(
                     done: false,
                 },
             )
-            .map_err(|_| invalid("无法设置巡逻路径"))?;
+            .map_err(|_| invalid("Cannot set patrol route"))?;
     }
     if let Some(collider) = collider(map, key) {
         if m.gravity && parent.is_some() {
-            return Err(invalid("请先把启用重力的对象移到根级"));
-        }
-        if m.gravity && map.scene.terrain.is_some() {
-            return Err(invalid("当前重力预览仅支持平面地图"));
+            return Err(invalid("Move objects with gravity to the root"));
         }
         let r = collider.extent();
         let shape = if collider.shape == Geometry::Sphere {
@@ -925,7 +955,9 @@ fn configure_actor(
         };
         let mut body = Body::new(mode, shape);
         body.restitution = f64::from(collider.bounce) * 0.01;
-        world.insert(e, body).map_err(|_| invalid("刚体错误"))?;
+        world
+            .insert(e, body)
+            .map_err(|_| invalid("Rigid body error"))?;
         if !m.gravity || restoring {
             return Ok(());
         }
@@ -937,7 +969,7 @@ fn configure_actor(
                     ..Default::default()
                 },
             )
-            .map_err(|_| invalid("速度错误"))?;
+            .map_err(|_| invalid("Invalid speed"))?;
     }
     Ok(())
 }
@@ -1014,16 +1046,23 @@ impl Session {
         data.restore_resource::<Facts>("facts")?;
         data.restore_resource::<SessionStats>("session")?;
         if data.time.delta != STEP {
-            return Err(invalid("存档时间步长不匹配"));
+            return Err(invalid("Save uses another timestep"));
         }
-        Self::build(
+        let mut session = Self::build(
             &data.map,
             data.world,
             data.layer,
             reg,
             Some(data.time),
             plan,
-        )
+        )?;
+        // Capturing live rows (e.g. animated yaw) into the authoring defaults
+        // on restore changes the next digest even with identical ECS state.
+        if let Some(mut original) = save.captured_layout()? {
+            original.upgrade_components(reg)?;
+            session.scene = original;
+        }
+        Ok(session)
     }
     fn build(
         map: &WorldMap,
@@ -1036,7 +1075,7 @@ impl Session {
         let pivots: BTreeMap<_, _> = map
             .objects
             .iter()
-            .map(|p| (p.id, collider(map, p.id).map_or(0.4, Collider::extent)))
+            .map(|p| (p.id, pivot(map, p.id)))
             .collect();
         let points: BTreeMap<_, _> = map
             .objects
@@ -1048,7 +1087,9 @@ impl Session {
             })
             .collect();
         for (&key, &at) in &points {
-            let e = layer.entity(key).ok_or_else(|| invalid("找不到实体"))?;
+            let e = layer
+                .entity(key)
+                .ok_or_else(|| invalid("Entity not found"))?;
             if let Some(g) = world.get::<xrack_game::graph::DecisionGraph>(e) {
                 g.graph
                     .validate(xrack_game::graph::Domain::Behavior)
@@ -1071,13 +1112,20 @@ impl Session {
             configure_actor(&mut world, map, e, key, [x, y, z], restore.is_some())?;
         }
         let (w, h, scale) = dimensions(map);
-        world.spawn((
-            LocalTransform::at(0., -0.5, 0.),
-            Body::new(
-                BodyMode::Fixed,
-                Shape::Box(Vector3D::new(w / scale, 1., h / scale)),
-            ),
-        ));
+        let ground = Body::new(
+            BodyMode::Fixed,
+            Shape::Box(Vector3D::new(w / scale, 1., h / scale)),
+        );
+        if let Some(terrain) = &map.scene.terrain {
+            let surface = terrain.collision_shape([w / scale, h / scale])?;
+            world.spawn((
+                LocalTransform::at(0., 0., 0.),
+                ground,
+                xrack_game::physics::Colliders(std::sync::Arc::from([surface])),
+            ));
+        } else {
+            world.spawn((LocalTransform::at(0., -0.5, 0.), ground));
+        }
         let host =
             PhysicsBridge::new(Vector3D::new(0., -9.81, 0.), STEP).map_err(io::Error::other)?;
         let mut app = GameApp::resume_world(
@@ -1107,12 +1155,16 @@ impl Session {
         app.add_plugin(AnimatorPlugin).map_err(io::Error::other)?;
         app.propagate();
         for &key in points.keys() {
-            let entity = layer.entity(key).ok_or_else(|| invalid("关节主体未挂载"))?;
+            let entity = layer
+                .entity(key)
+                .ok_or_else(|| invalid("Joint body not attached"))?;
             configure_joint(&mut app.world, &layer, entity)?;
         }
         let mut scene = map.clone();
         for obj in &map.objects {
-            let id = layer.entity(obj.id).ok_or_else(|| invalid("对象不存在"))?;
+            let id = layer
+                .entity(obj.id)
+                .ok_or_else(|| invalid("Object not found"))?;
             scene.set_components(
                 obj.id,
                 reg.capture_checked(&app.world, id)
@@ -1161,7 +1213,7 @@ impl Session {
     pub fn spawn(&mut self, reg: &Registry, prototype: u32) -> io::Result<u32> {
         let source = self
             .position(prototype)
-            .ok_or_else(|| invalid("选择一个场景对象"))?;
+            .ok_or_else(|| invalid("Select a scene object"))?;
         let (w, h, k) = dimensions(&self.scene);
         let n = self.runtime.app.world.query::<Spawned>().count();
         let angle = n as f64 * 2.4;
@@ -1187,9 +1239,9 @@ impl Session {
             .objects
             .iter()
             .find(|p| p.id == key)
-            .ok_or_else(|| invalid("对象不存在"))?;
+            .ok_or_else(|| invalid("Object not found"))?;
         let [x, y, z] = position(&self.scene, point);
-        let pivot = collider(&self.scene, key).map_or(0.4, Collider::extent);
+        let pivot = pivot(&self.scene, key);
         if let Err(err) = configure_actor(
             &mut self.runtime.app.world,
             &self.scene,
@@ -1225,7 +1277,7 @@ impl Session {
             .layer
             .entity(id)
             .and_then(|e| self.runtime.app.world.get::<Spawned>(e))
-            .ok_or_else(|| invalid("请先选择运行时生成的对象"))?
+            .ok_or_else(|| invalid("Select a runtime object"))?
             .prototype;
         self.pool.retire(
             &mut self.runtime.app.world,
@@ -1320,7 +1372,7 @@ impl Session {
         };
         for e in world.current_events::<Started>() {
             record(format!(
-                "#{} 时间线 {}  {:?}",
+                "#{} Timeline {}  {:?}",
                 key(e.actor),
                 e.beat + 1,
                 e.cue
@@ -1328,7 +1380,7 @@ impl Session {
         }
         for e in world.current_events::<RuleChanged>() {
             record(format!(
-                "#{}  规则 {}",
+                "#{}  Rule {}",
                 key(e.entity),
                 e.to.map_or("—".into(), |i| (i + 1).to_string())
             ));
@@ -1339,9 +1391,9 @@ impl Session {
                     record(format!("#{}  → {to:?}", key(entity)))
                 }
                 AnimationEvent::Cue { entity, state } => {
-                    record(format!("#{}  {state:?} 标记", key(entity)))
+                    record(format!("#{}  {state:?} Marker", key(entity)))
                 }
-                AnimationEvent::Step(entity) => record(format!("#{}  脚步", key(entity))),
+                AnimationEvent::Step(entity) => record(format!("#{}  Footstep", key(entity))),
             }
         }
         for event in world.current_events::<CombatEvent>() {
@@ -1353,11 +1405,11 @@ impl Session {
                     amount,
                     absorbed,
                 } => record(format!(
-                    "#{} → #{}  {kind:?} {amount}  吸收 {absorbed}",
+                    "#{} → #{}  {kind:?} {amount}  Absorb {absorbed}",
                     key(source),
                     key(target)
                 )),
-                CombatEvent::Defeated { target, .. } => record(format!("#{}  倒下", key(target))),
+                CombatEvent::Defeated { target, .. } => record(format!("#{}  Fallen", key(target))),
                 CombatEvent::Rejected { source, reason } => {
                     record(format!("#{}  {reason:?}", key(source)))
                 }
@@ -1382,7 +1434,7 @@ impl Session {
     ) -> io::Result<()> {
         let target = if let Some(rig) = view {
             rig.intersect_plane([px, py], 0.)
-                .ok_or_else(|| invalid("请点击地面"))?
+                .ok_or_else(|| invalid("Click the ground"))?
         } else {
             [(px - 360.) / 20., (py - 240.) / 20.]
         };
@@ -1391,7 +1443,7 @@ impl Session {
             || target[0].abs() > w / (2. * scale)
             || target[1].abs() > h / (2. * scale)
         {
-            return Err(invalid("目标超出地图"));
+            return Err(invalid("Target outside map"));
         }
         let e = map
             .objects
@@ -1409,7 +1461,7 @@ impl Session {
                     .get::<Motion>(id)
                     .is_some_and(|m| m.gravity)
             })
-            .ok_or_else(|| invalid("需要一个根级且未启用重力的 spawn"))?;
+            .ok_or_else(|| invalid("Requires a root with gravity off spawn"))?;
         if self
             .runtime
             .app
@@ -1417,14 +1469,14 @@ impl Session {
             .get::<Vitals>(e)
             .is_some_and(|v| !v.alive())
         {
-            return Err(invalid("角色已倒下"));
+            return Err(invalid("Actor is down"));
         }
         let prototype = self
             .runtime
             .app
             .world
             .get::<Placement>(e)
-            .ok_or_else(|| invalid("缺少场景 ID"))?
+            .ok_or_else(|| invalid("Missing scene ID"))?
             .id;
         let mut members = vec![e];
         members.extend(
@@ -1447,7 +1499,7 @@ impl Session {
             self.navigation().map_err(invalid)?;
             self.navigation
                 .as_mut()
-                .ok_or_else(|| invalid("导航初始化失败"))?
+                .ok_or_else(|| invalid("Navigation initialization failed"))?
                 .order(&mut self.runtime.app.world, &members, target)
                 .map_err(invalid)?;
         } else {
@@ -1456,7 +1508,7 @@ impl Session {
                 .app
                 .world
                 .insert(e, Destination(target))
-                .map_err(|_| invalid("无法设置目的地"))?;
+                .map_err(|_| invalid("Cannot set destination"))?;
         }
         for &id in &members {
             if members.len() > 1 {
@@ -1491,18 +1543,18 @@ impl Session {
     pub(super) fn cast_actor(&mut self, actor: Option<u32>) -> io::Result<()> {
         let id = actor
             .map_or_else(|| self.hero(), |key| self.entity(key))
-            .ok_or_else(|| invalid("缺少施法对象"))?;
+            .ok_or_else(|| invalid("Missing caster"))?;
         let skill = self
             .runtime
             .app
             .world
             .get::<Skill>(id)
             .copied()
-            .ok_or_else(|| invalid("请给出生点挂载 Skill"))?;
+            .ok_or_else(|| invalid("Attach to the spawn point Skill"))?;
         let target = if skill.target.id().is_some() {
             self.layer
                 .resolve(&self.runtime.app.world, skill.target)
-                .ok_or_else(|| invalid("目标不存在"))?
+                .ok_or_else(|| invalid("Target not found"))?
         } else {
             id
         };
@@ -1510,16 +1562,16 @@ impl Session {
             |reason| {
                 use xrack_game::{combat::Rejected, gameplay::CastError};
                 invalid(match reason {
-                    Rejected::Defeated => "施放者或目标已倒下",
-                    Rejected::OutOfRange => "目标超出施放距离，请靠近目标",
-                    Rejected::Gate(CastError::CoolingDown) => "技能冷却中",
-                    Rejected::Gate(CastError::InsufficientMana) => "法力不足",
-                    _ => "无法施放，请检查目标与基础属性",
+                    Rejected::Defeated => "Caster or target is down",
+                    Rejected::OutOfRange => "Target outside cast range. Move closer",
+                    Rejected::Gate(CastError::CoolingDown) => "Skill on cooldown",
+                    Rejected::Gate(CastError::InsufficientMana) => "Low mana",
+                    _ => "Cannot cast. Check target and base attributes",
                 })
             },
         )?;
         if self.runtime.app.world.has::<CastOrder>(id) {
-            return Err(invalid("已有待执行的指令"));
+            return Err(invalid("Commands pending"));
         }
         self.runtime
             .app
@@ -1530,7 +1582,7 @@ impl Session {
                     target: skill.target,
                 },
             )
-            .map_err(|_| invalid("无效角色"))?;
+            .map_err(|_| invalid("Invalid actor"))?;
         Ok(())
     }
     /// Replace authored logic only. Preserve transient commands, combat,
@@ -1565,14 +1617,18 @@ impl Session {
             let mut candidate = next.scene.components(id).cloned().unwrap_or_default();
             let mut current = live.scene.components(id).cloned().unwrap_or_default();
             let mut patch = xrack_ecs::ComponentData::new();
-            let actor = self.entity(id).ok_or_else(|| invalid("缺少运行实体"))?;
+            let actor = self
+                .entity(id)
+                .ok_or_else(|| invalid("Missing live entity"))?;
             for &name in KEYS {
                 if candidate.get(name) == old.get(name) {
                     continue;
                 }
                 let (Some(record), Some(prior)) = (candidate.get(name).cloned(), old.get(name))
                 else {
-                    return Err(invalid("组件增删需要停止试玩后重新加载"));
+                    return Err(invalid(
+                        "Reload after stopping play to add or remove components",
+                    ));
                 };
                 reg.inspect_live(&self.runtime.app.world, actor, name)
                     .map_err(io::Error::other)?;
@@ -1589,7 +1645,7 @@ impl Session {
             }
         }
         if &baseline != source {
-            return Err(invalid("层级、模型或地图已变化，请先停止试玩"));
+            return Err(invalid("Hierarchy, Model or map changed. Stop play first"));
         }
         live.validate_references(reg)?;
         let mut actors = logic::host::Actors::load(&live, reg)?;
@@ -1626,15 +1682,18 @@ impl Session {
         edit: FieldEdit<'_>,
     ) -> io::Result<()> {
         if !self.live || !self.runtime.app.paused() {
-            return Err(invalid("请先暂停并开启实时调试"));
+            return Err(invalid("Pause and enable live debug"));
         }
-        let e = self.layer.entity(id).ok_or_else(|| invalid("对象不存在"))?;
+        let e = self
+            .layer
+            .entity(id)
+            .ok_or_else(|| invalid("Object not found"))?;
         let name = inspector.name();
         let path = match edit {
             FieldEdit::Set(k, _) | FieldEdit::Adjust(k, _) | FieldEdit::List(k, _) => k,
         };
         if !self.editable(id, name, path) {
-            return Err(invalid("该字段需停止试玩后修改"));
+            return Err(invalid("Stop play to edit this field"));
         }
         let mut draft = self.scene.clone();
         let before = inspector
@@ -1642,7 +1701,7 @@ impl Session {
             .capture_checked(&self.runtime.app.world, e)
             .map_err(io::Error::other)?;
         if !before.contains_key(name) {
-            return Err(invalid("先在草稿中挂载该组件"));
+            return Err(invalid("Attach the component to the draft"));
         }
         draft.set_components(id, before)?;
         inspector.update(&mut draft, id, name, Some(edit))?;
@@ -1653,7 +1712,7 @@ impl Session {
             .components(id)
             .and_then(|d| d.get(name))
             .and_then(|f| f.get(path))
-            .ok_or_else(|| invalid("字段不存在"))?;
+            .ok_or_else(|| invalid("Field not found"))?;
         self.registry
             .write(&mut self.runtime.app.world, e, name, path, value)
             .map_err(io::Error::other)?;
@@ -1720,15 +1779,17 @@ fn joint_target(
     let Some(key) = link.target.id() else {
         return Ok(None);
     };
-    let target = layer.entity(key).ok_or_else(|| invalid("关节目标不存在"))?;
+    let target = layer
+        .entity(key)
+        .ok_or_else(|| invalid("Joint target not found"))?;
     if entity == target {
-        return Err(invalid("关节不能连接自身"));
+        return Err(invalid("Cannot join a body to itself"));
     }
     let (Some(a), Some(b)) = (world.get::<Body>(entity), world.get::<Body>(target)) else {
-        return Err(invalid("关节两端均需有碰撞体"));
+        return Err(invalid("Both joint bodies require colliders"));
     };
     if !matches!(a.mode, BodyMode::Dynamic { .. }) && !matches!(b.mode, BodyMode::Dynamic { .. }) {
-        return Err(invalid("关节至少一端需要启用重力"));
+        return Err(invalid("Enable gravity on at least one joint body"));
     }
     let spherical = link.spherical;
     Ok(Some((target, spherical)))
@@ -1738,7 +1799,7 @@ pub(super) fn validate_bodies(map: &WorldMap, reg: &Registry) -> io::Result<()> 
     for obj in &map.objects {
         let e = layer
             .entity(obj.id)
-            .ok_or_else(|| invalid("未找到碰撞体"))?;
+            .ok_or_else(|| invalid("Collider not found"))?;
         configure_actor(&mut world, map, e, obj.id, position(map, obj), false)?;
     }
     for (e, _) in world.query::<JointLink>() {
@@ -1756,12 +1817,12 @@ fn configure_joint(
     };
     let anchor = world
         .get::<GlobalTransform>(target)
-        .ok_or_else(|| invalid("关节目标缺少世界变换"))?
+        .ok_or_else(|| invalid("Joint target has no world transform"))?
         .current
         .origin();
     let [x, y, z] = world
         .get::<JointLink>(entity)
-        .ok_or_else(|| invalid("关节已移除"))?
+        .ok_or_else(|| invalid("Joint removed"))?
         .anchor([anchor.x, anchor.y, anchor.z]);
     let anchor = xrack_runtime::scene3d::Point3D::new(x, y, z);
     world
@@ -1774,6 +1835,6 @@ fn configure_joint(
                 spherical,
             },
         )
-        .map_err(|_| invalid("安装关节失败"))?;
+        .map_err(|_| invalid("Joint creation failed"))?;
     Ok(())
 }

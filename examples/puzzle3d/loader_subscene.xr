@@ -74,12 +74,12 @@ export component LoaderSubsceneDemo inherits Window {
     }
     toggle := Button {
         x: 12px; y: 192px; width: 128px; height: 30px;
-        text <- root.enabled-scene ? "卸载子场景" : "加载子场景";
+        text <- root.enabled-scene ? "Unload scene" : "Load scene";
         clicked => { root.enabled-scene = !root.enabled-scene; }
     }
     switch-chunk := Button {
         x: 150px; y: 192px; width: 96px; height: 30px;
-        text: "切换模型";
+        text: "Switch model";
         clicked => { root.selected-chunk = root.selected-chunk == "box" ? "sphere" : "box"; }
     }
     Label { x: 253px; y: 197px; text <- root.state; }

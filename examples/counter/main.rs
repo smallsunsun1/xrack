@@ -14,11 +14,11 @@ fn open_counter(
     let index = sequence.get() + 1;
     sequence.set(index);
     let mut counter = DesktopCounter::new();
-    counter.set_caption(format!("XRack · 窗口 {index}"));
+    counter.set_caption(format!("XRack · Window {index}"));
     counter.bind_model_activity(activity.clone());
     let shared = activity.clone();
     counter.on_publish(move || {
-        shared.set_row(0, format!("窗口 {index} 更新了共享状态"));
+        shared.set_row(0, format!("Window {index} Shared state updated"));
     });
     let launcher = desktop.clone();
     counter.on_open_window(move || {
@@ -51,7 +51,7 @@ fn main() -> std::process::ExitCode {
     let result = match std::env::args().nth(1).as_deref() {
         Some("--windows") => run_desktop(|desktop| {
             let sequence = Rc::new(Cell::new(0));
-            let activity = VecModel::from(vec!["等待共享状态更新".into()]);
+            let activity = VecModel::from(vec!["Waiting for shared state".into()]);
             open_counter(desktop, sequence.clone(), activity.clone())?;
             open_counter(desktop, sequence, activity)
         }),

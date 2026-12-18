@@ -65,17 +65,17 @@ export component NativeCaptureReplayDemo inherits Window {
     }
     switch-camera := Button {
         x: 5px; y: 99px; width: 56px; height: 29px;
-        text <- root.alternate-camera ? "相机 B" : "相机 A";
+        text <- root.alternate-camera ? "Camera B" : "Camera A";
         clicked => { root.alternate-camera = !root.alternate-camera; }
     }
     toggle-builtins := Button {
         x: 65px; y: 99px; width: 70px; height: 29px;
-        text <- root.built-in-models ? "原模型" : "仅扩展";
+        text <- root.built-in-models ? "Original model" : "Extensions only";
         clicked => { root.built-in-models = !root.built-in-models; }
     }
     toggle-mrt := Button {
         x: 139px; y: 99px; width: 56px; height: 29px;
-        text <- root.combine-attachments ? "合并" : "分开";
+        text <- root.combine-attachments ? "Merge" : "Separate";
         clicked => { root.combine-attachments = !root.combine-attachments; }
     }
 }

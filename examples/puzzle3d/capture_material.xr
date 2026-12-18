@@ -14,7 +14,7 @@ struct MonitorFeed { name: string, camera: string, layers: int, scale: float }
 struct InsetPass { shader: string, strength: float, buffers: [MonitorInput] }
 
 export component CaptureMaterialDemo inherits Window {
-    title <- "XRack · 材质读取场景画面";
+    title <- "XRack · Scene sampling";
     width <- 520px; height <- 372px; resizable <- false;
     background <- #162638;
     in-out property <int> source-layer: 4;
@@ -82,19 +82,19 @@ export component CaptureMaterialDemo inherits Window {
         ];
     }
 
-    Label { x <- 29px; y <- 288px; width <- 220px; height <- 24px; text <- "经中转捕获"; }
-    Label { x <- 287px; y <- 288px; width <- 211px; height <- 24px; text <- "直接采样"; }
+    Label { x <- 29px; y <- 288px; width <- 220px; height <- 24px; text <- "Via capture"; }
+    Label { x <- 287px; y <- 288px; width <- 211px; height <- 24px; text <- "Direct sampling"; }
     switch-layer := Button {
         x <- 18px; y <- 323px; width <- 135px; height <- 32px;
-        text <- "切换源图层";
+        text <- "Source layer";
         clicked => { root.source-layer = root.source-layer == 4 ? 8 : 4; }
     }
     CheckBox {
         x <- 177px; y <- 323px; width <- 135px; height <- 32px;
-        text <- "后处理小窗"; checked <-> root.inset;
+        text <- "Post-process inset"; checked <-> root.inset;
     }
     CheckBox {
         x <- 335px; y <- 323px; width <- 160px; height <- 32px;
-        text <- "循环引用测试"; checked <-> root.feedback;
+        text <- "Cycle test"; checked <-> root.feedback;
     }
 }

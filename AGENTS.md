@@ -35,6 +35,7 @@
 
 ## 构建与代码约定
 
+- 源码中的标识、注释、诊断和默认文案使用英文。需要本地化的界面文案使用 XRack 的 `translations`、Fluent 语言包和 `@tr`，把整句和参数放在翻译条目中。需要随语言更新的属性使用 `<-` 绑定。业务判断使用稳定标识或类型化字段。保留专门验证 Unicode、输入法、系统语言和本地化的测试样本。参考[源码语言与翻译](docs/development.md#source-language-and-translations)。
 - `bindings/host` 放共享 Rust 逻辑，`bindings/c` 放 C ABI，`bindings/mobile/{android,ios}` 分别放 JNI 和 iOS 专用桥接。移动 SDK 的构建插件和发布入口放在 `bindings/sdk/`，验证应用与测试专用资源放在 `tests/mobile/`。正式示例的界面放在对应的 `examples/` 目录，多个示例共用的界面放在 `examples/mobile-shared/`，测试直接复用它们。修改打包路径后运行 `bazel test //tests/mobile:package_sdk_test`，核对 AAR、SwiftPM 和 C++ 头文件的对外路径。
 
 - 原生移动端代码按职责放在 [platforms/](platforms/README.md)。共享算法和状态机优先使用 Rust。Kotlin、Swift 与 Objective-C 负责平台 API、生命周期和宿主数据转换。新增 Android 源文件时核对独立宿主 `//platforms/android:native_host` 与嵌入式 SDK `//platforms/android:activity` 的依赖边界，并验证 JNI 名称、Maven 源码路径和 SwiftPM 模块映射。

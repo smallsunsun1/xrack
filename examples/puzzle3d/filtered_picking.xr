@@ -6,7 +6,7 @@ struct PickingActor {
 }
 
 export component FilteredPickingDemo inherits Window {
-    title <- "XRack · 候选拾取";
+    title <- "XRack · Pick candidate";
     width <- 600px; height <- 420px;
     resizable <- false;
     background <- #182638;
@@ -57,8 +57,8 @@ export component FilteredPickingDemo inherits Window {
     out property <[hit3d]> ray-hits <- Scene3D.ray-hit-subset(root.world, root.origin, root.direction, 10, root.rows, root.mask);
     property <hit3d> first <- Model.at(root.hits, 0, root.miss);
     property <string> hit-label <- root.first.valid
-        ? (root.first.object-id == "" ? "行 " + root.first.row-index : root.first.object-id)
-        : "未命中";
+        ? (root.first.object-id == "" ? "rows " + root.first.row-index : root.first.object-id)
+        : "Miss";
     pick-area := TouchArea {
         width <- 600px; height <- 332px;
         pointer-event(event) => {
@@ -77,11 +77,11 @@ export component FilteredPickingDemo inherits Window {
             background <- #ffd795; border-radius <- 4px;
         }
     }
-    Label { x <- 14px; y <- 338px; width <- 560px; height <- 32px; text <- "最近候选  " + root.hit-label + "    命中数  " + Model.count(root.hits); }
-    filter-toggle := CheckBox { x <- 14px; y <- 374px; width <- 131px; height <- 32px; text <- "只拾取后方"; checked <-> root.rear-only; }
-    camera-toggle := CheckBox { x <- 166px; y <- 374px; width <- 132px; height <- 32px; text <- "绕视相机"; checked <-> root.orbit; }
+    Label { x <- 14px; y <- 338px; width <- 560px; height <- 32px; text <- "Closest candidate  " + root.hit-label + "    Hits  " + Model.count(root.hits); }
+    filter-toggle := CheckBox { x <- 14px; y <- 374px; width <- 131px; height <- 32px; text <- "Pick rear only"; checked <-> root.rear-only; }
+    camera-toggle := CheckBox { x <- 166px; y <- 374px; width <- 132px; height <- 32px; text <- "Orbit camera"; checked <-> root.orbit; }
     layer-toggle := CheckBox {
-        x <- 320px; y <- 374px; width <- 200px; height <- 32px; text <- "包含右侧匿名模型"; checked <- root.mask == 3;
+        x <- 320px; y <- 374px; width <- 200px; height <- 32px; text <- "Include anonymous model"; checked <- root.mask == 3;
         toggled => { root.mask = root.mask == 3 ? 1 : 3; }
     }
 }

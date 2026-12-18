@@ -110,7 +110,7 @@ struct LookAtSpot {
 }
 
 export component LookAtDemo inherits Window {
-    title <- "XRack · 节点跟踪";
+    title <- "XRack · Track node";
     width <- 440px; height <- 325px;
     background <- #172335;
 
@@ -177,17 +177,17 @@ export component LookAtDemo inherits Window {
     HorizontalLayout {
         x <- 12px; y <- 282px; width <- 416px; height <- 32px; spacing <- 8px;
         move := Button {
-            text <- "移动目标";
+            text <- "Move target";
             clicked => {
                 root.beacon = root.beacon.x > 0 ? Point3D.new(-0.6, 1.45, 2.2) : Point3D.new(1.5, 0.75, -1.4);
             }
         }
         follow := Button {
-            text <- root.target-id == "" ? "开启跟踪" : "关闭跟踪";
+            text <- root.target-id == "" ? "Track" : "Tracking off";
             clicked => { root.target-id = root.target-id == "" ? "beacon" : ""; }
         }
         flip := Button {
-            text <- root.mirror ? "镜像" : "正常";
+            text <- root.mirror ? "Mirror" : "Normal";
             clicked => { root.mirror = !root.mirror; }
         }
     }

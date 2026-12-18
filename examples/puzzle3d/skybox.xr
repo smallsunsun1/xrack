@@ -13,7 +13,7 @@ struct SkyProbe {
 }
 
 export component SkyboxDemo inherits Window {
-    title <- "XRack · 独立天空盒";
+    title <- "XRack · Separate skybox";
     width <- 420px; height <- 256px; resizable <- false; background <- #172436;
     in-out property <bool> cube: true;
     in-out property <int> texture-mode: 0;
@@ -71,10 +71,10 @@ export component SkyboxDemo inherits Window {
             visible: root.local-probe, capture-size: 32,
         }];
     }
-    cube-toggle := CheckBox { x <- 10px; y <- 212px; width <- 84px; height <- 34px; text <- "HDR 背景"; checked <-> root.cube; }
-    painted-toggle := CheckBox { x <- 96px; y <- 212px; width <- 90px; height <- 34px; text <- "程序天空"; checked <-> root.painted; }
+    cube-toggle := CheckBox { x <- 10px; y <- 212px; width <- 84px; height <- 34px; text <- "HDR Background"; checked <-> root.cube; }
+    painted-toggle := CheckBox { x <- 96px; y <- 212px; width <- 90px; height <- 34px; text <- "Procedural sky"; checked <-> root.painted; }
     rotate-sky := Button {
-        x <- 194px; y <- 212px; width <- 88px; height <- 34px; text <- "旋转背景";
+        x <- 194px; y <- 212px; width <- 88px; height <- 34px; text <- "Rotate background";
         clicked => { root.turn = root.turn == 0 ? 90 : 0; }
     }
     texture-toggle := CheckBox {
@@ -83,7 +83,7 @@ export component SkyboxDemo inherits Window {
         toggled => { root.texture-mode = root.texture-mode == 1 ? 0 : 1; }
     }
     blur-toggle := CheckBox {
-        x <- 286px; y <- 212px; width <- 60px; height <- 34px; text <- "模糊";
+        x <- 286px; y <- 212px; width <- 60px; height <- 34px; text <- "Blur";
         checked <- root.blur > 0;
         toggled => { root.blur = root.blur > 0 ? 0 : 0.75; }
     }

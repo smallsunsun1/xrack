@@ -14,7 +14,7 @@ impl QueuedMessage {
         let input = message["input"].as_array()?.clone();
         Some(Self {
             id: id.into(),
-            text: user_input_text(&message["input"]).unwrap_or_else(|| "附件消息".into()),
+            text: user_input_text(&message["input"]).unwrap_or_else(|| "Attachment message".into()),
             input,
         })
     }

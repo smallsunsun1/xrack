@@ -57,18 +57,13 @@ pub(super) fn joints(mesh: &MeshAsset3D) -> Vec<(u32, String)> {
     }
     rows
 }
-fn unique(rows: &[(u32, String)], name: &str) -> Option<u32> {
-    let mut found = rows.iter().filter(|(_, v)| v.eq_ignore_ascii_case(name));
-    let key = found.next()?.0;
-    found.next().is_none().then_some(key)
-}
 fn joint(rig: &AnimatedMesh, key: u32) -> io::Result<usize> {
     rig.skins()
         .iter()
         .flat_map(|s| &s.joints)
         .find(|j| rig.nodes()[j.node].source_node == key)
         .map(|j| j.node)
-        .ok_or_else(|| invalid("映射中的骨骼已移除"))
+        .ok_or_else(|| invalid("Mapped bone removed"))
 }
 fn rotation(v: [f32; 4]) -> Q {
     let [x, y, z, w] = v.map(f64::from);
@@ -79,7 +74,7 @@ fn rest(rig: &AnimatedMesh, i: usize) -> io::Result<(Q, Q)> {
         MeshNodeTransform::Trs {
             rotation: q, scale, ..
         } if scale.iter().all(|v| *v > 0.) => Ok(rotation(q)),
-        _ => Err(invalid("重定向需要正向 TRS 骨骼")),
+        _ => Err(invalid("Retargeting requires positive TRS Bone")),
     };
     let mut parent = rig.nodes()[i].parent;
     let mut basis = Q::IDENTITY;
@@ -94,23 +89,15 @@ fn slot(mesh: &MeshAsset3D, clip: &str) -> io::Result<usize> {
         .snapshot()
         .iter()
         .position(|v| v == clip)
-        .ok_or_else(|| invalid("重定向的动画片段不存在"))
+        .ok_or_else(|| invalid("Retarget clip not found"))
 }
 impl Mapping {
     fn automatic(&mut self, src: &MeshAsset3D, dst: &MeshAsset3D) {
         let a = joints(src);
         let b = joints(dst);
-        self.pairs = b
-            .iter()
-            .filter_map(|(to, name)| {
-                if name.starts_with('#') || unique(&b, name) != Some(*to) {
-                    return None;
-                }
-                Some(Pair {
-                    from: unique(&a, name)?,
-                    to: *to,
-                })
-            })
+        self.pairs = xrack_game::motion::match_joint_names(&a, &b)
+            .into_iter()
+            .map(|(from, to)| Pair { from, to })
             .take(xrack_ecs::MAX_LIST_ITEMS)
             .collect();
     }
@@ -121,21 +108,23 @@ impl Mapping {
         self.source
             .key()
             .and_then(|key| assets.get(key))
-            .ok_or_else(|| invalid("请选择源模型"))
+            .ok_or_else(|| invalid("Select a source model"))
     }
     fn bake(&self, src: &MeshAsset3D, dst: &MeshAsset3D, key: &str) -> io::Result<MeshAsset3D> {
         if self.target != key {
-            return Err(invalid("目标模型已变化，请重设骨骼映射"));
+            return Err(invalid("Target model changed. Reset the skeleton mapping"));
         }
-        let a = rig(src).ok_or_else(|| invalid("源模型没有骨架"))?;
-        let b = rig(dst).ok_or_else(|| invalid("目标模型没有骨架"))?;
+        let a = rig(src).ok_or_else(|| invalid("Source model has no skeleton"))?;
+        let b = rig(dst).ok_or_else(|| invalid("Target has no skeleton"))?;
         let input = &a.clips()[slot(src, &self.input)?];
         let output = slot(dst, &self.output)?;
         let mut clips = b.clips().to_vec();
         let end = clips[output].duration();
         let duration = input.duration();
         if duration <= 0. || end <= 0. || !(1..=100).contains(&self.weight) {
-            return Err(invalid("请选择非空动画，权重需要在 1 到 100 之间"));
+            return Err(invalid(
+                "Select a clip and set its weight between 1 and 100.",
+            ));
         }
         if self.transfer_root {
             let roots = |rig: &AnimatedMesh, tracks: &[MeshAnimationTrack]| -> io::Result<usize> {
@@ -144,9 +133,9 @@ impl Mapping {
                 });
                 let (i, _) = sources
                     .next()
-                    .ok_or_else(|| invalid("源与目标均需包含根位移轨道"))?;
+                    .ok_or_else(|| invalid("Source and target need root translation tracks"))?;
                 if sources.next().is_some() {
-                    return Err(invalid("存在多个根位移轨道"));
+                    return Err(invalid("Multiple root translation tracks"));
                 }
                 Ok(i)
             };
@@ -155,10 +144,10 @@ impl Mapping {
             let target = &clips[output].tracks[k];
             let from = source
                 .sample_at(0.)
-                .ok_or_else(|| invalid("源根位移为空"))?;
+                .ok_or_else(|| invalid("No root translation"))?;
             let to = target
                 .sample_at(0.)
-                .ok_or_else(|| invalid("目标根位移为空"))?;
+                .ok_or_else(|| invalid("No target root translation"))?;
             let span = |mesh: &MeshAsset3D| {
                 let s = mesh.bounds().size();
                 s.x.max(s.y).max(s.z).max(0.0001) as f32
@@ -176,10 +165,10 @@ impl Mapping {
             for &t in &times {
                 let input = source
                     .sample_at(t / end * duration)
-                    .ok_or_else(|| invalid("源根位移采样失败"))?;
+                    .ok_or_else(|| invalid("Source root sample failed"))?;
                 let mut v = target
                     .sample_at(t)
-                    .ok_or_else(|| invalid("目标根位移采样失败"))?;
+                    .ok_or_else(|| invalid("Target root sample failed"))?;
                 for i in 0..3 {
                     v[i] +=
                         (to[i] + (input[i] - from[i]) * ratio - v[i]) * self.weight as f32 * 0.01;
@@ -198,7 +187,7 @@ impl Mapping {
         let mut count = 0;
         for pair in &self.pairs {
             if !seen.insert(pair.to) {
-                return Err(invalid("目标骨骼只能映射一次"));
+                return Err(invalid("Map a target bone only once"));
             }
             let i = joint(a, pair.from)?;
             let j = joint(b, pair.to)?;
@@ -240,7 +229,7 @@ impl Mapping {
                     };
                 let pose = rotation(
                     t.sample_at(source_time)
-                        .ok_or_else(|| invalid("无法采样源骨骼"))?,
+                        .ok_or_else(|| invalid("Cannot sample source bone"))?,
                 );
                 let original = prior
                     .and_then(|old| old.sample_at(at))
@@ -269,10 +258,10 @@ impl Mapping {
             count += 1;
         }
         if count == 0 && !self.transfer_root {
-            return Err(invalid("没有映射到有效的旋转轨道"));
+            return Err(invalid("No valid rotation track mapped"));
         }
         let copy = b.with_clips(clips).map_err(invalid)?;
-        let mut asset = dst.asset().ok_or_else(|| invalid("模型已移除"))?;
+        let mut asset = dst.asset().ok_or_else(|| invalid("Model removed"))?;
         let mut levels = vec![];
         let mut alternatives = vec![];
         loop {
@@ -305,7 +294,9 @@ pub(crate) fn base(
     name: &str,
     assets: &BTreeMap<String, MeshAsset3D>,
 ) -> io::Result<MeshAsset3D> {
-    let dst = assets.get(name).ok_or_else(|| invalid("目标模型已移除"))?;
+    let dst = assets
+        .get(name)
+        .ok_or_else(|| invalid("Target model removed"))?;
     let Some(mapping) = play::read::<Mapping>(map, id, NAME) else {
         return Ok(dst.clone());
     };
@@ -365,7 +356,7 @@ impl Editor {
             }
         }
         let Some(dst) = self.assets.get(&data.asset_name) else {
-            data.info = "请选择已绑定骨架模型的对象".into();
+            data.info = "Select an object with a rigged model".into();
             return;
         };
         let Ok(src) = m.input_mesh(&self.assets) else {
@@ -386,7 +377,7 @@ impl Editor {
             );
         }
         data.stats = format!(
-            "已映射 {} / {} 个目标关节     ·     权重 {}%",
+            "Mapped {} / {} target joints     ·     Weight {}%",
             m.pairs.len(),
             targets.len(),
             m.weight
@@ -409,9 +400,9 @@ impl Editor {
             Ok(mesh) => {
                 data.model = mesh;
                 data.info = if m.transfer_root {
-                    "映射旋转和根位移，按模型尺寸缩放。保留目标骨长与本地覆盖。"
+                    "Map rotations and scale root translation to the model. Keep bone lengths and overrides."
                 } else {
-                    "预览旋转映射。保留目标骨长、位移和已有的本地关键帧覆盖。"
+                    "Preview rotation mapping. Keep target bone lengths, translation and existing local key overrides."
                 }
                 .into();
             }
@@ -444,16 +435,16 @@ impl Editor {
             self.doc.edit(|d| d.set_components(id, components))?;
             b.mapping = initial(&self.assets, &key);
             b.joint_slot = 0;
-            return Ok("已移除重定向，恢复模型原始动作");
+            return Ok("Retarget removed, Restore original motion");
         }
         let dst = self
             .assets
             .get(&key)
-            .ok_or_else(|| invalid("请先绑定模型"))?;
+            .ok_or_else(|| invalid("Bind a model first"))?;
         let cycle = |mesh: &MeshAsset3D, clip: &str| -> io::Result<String> {
             let list = mesh.animation_clip_selectors().snapshot();
             if list.is_empty() {
-                return Err(invalid("没有片段"));
+                return Err(invalid("No clips"));
             }
             let i = list.iter().position(|n| n == clip).unwrap_or(0);
             Ok(list[(i as i64 + index.signum()).rem_euclid(list.len() as i64) as usize].clone())
@@ -463,12 +454,12 @@ impl Editor {
                 let rows = ui.get_work_rows();
                 let name = &rows
                     .get(index as usize)
-                    .ok_or_else(|| invalid("请选择源模型"))?
+                    .ok_or_else(|| invalid("Select a source model"))?
                     .label;
                 let src = self
                     .assets
                     .get(name)
-                    .ok_or_else(|| invalid("源模型已变化"))?;
+                    .ok_or_else(|| invalid("Source model changed"))?;
                 m.source = AssetRef::new(name).map_err(io::Error::other)?;
                 m.target = key;
                 m.input = src
@@ -476,7 +467,7 @@ impl Editor {
                     .snapshot()
                     .first()
                     .cloned()
-                    .ok_or_else(|| invalid("源模型没有动画"))?;
+                    .ok_or_else(|| invalid("Source model has no animation"))?;
                 m.automatic(src, dst);
             }
             "wb-map-input" => m.input = cycle(m.input_mesh(&self.assets)?, &m.input)?,
@@ -491,7 +482,7 @@ impl Editor {
                 let names = joints(m.input_mesh(&self.assets)?);
                 let to = joints(dst)
                     .get(b.joint_slot)
-                    .ok_or_else(|| invalid("请选择目标关节"))?
+                    .ok_or_else(|| invalid("Select a target joint"))?
                     .0;
                 let at = m
                     .pairs
@@ -523,14 +514,14 @@ impl Editor {
                     super::motion::validate(map, &self.assets)
                 })?;
                 return Ok(if m.transfer_root {
-                    "已应用旋转与根位移映射，源资产保持不变"
+                    "Rotation and root translation applied, Source asset unchanged"
                 } else {
-                    "已应用骨骼旋转映射，源资产保持不变"
+                    "Rotation mapping applied, Source asset unchanged"
                 });
             }
-            _ => return Err(invalid("无效的重定向命令")),
+            _ => return Err(invalid("Invalid retarget command")),
         }
         ui.set_work_seconds(0.);
-        Ok("已更新重定向预览")
+        Ok("Retarget preview updated")
     }
 }

@@ -64,19 +64,36 @@ pub(super) fn prepare_mesh_shape(
     Some(shape)
 }
 
+/// Row-major height samples with x varying fastest. Rapier expects columns
+/// of its [z, x] matrix. Use the same conversion for imports and live terrain.
+pub(super) fn height_grid(
+    [w, h]: [usize; 2],
+    heights: &[f32],
+    scale: Vector,
+) -> Option<SharedShape> {
+    if w < 2
+        || h < 2
+        || w.checked_mul(h)? != heights.len()
+        || !scale.is_finite()
+        || scale.min_element() <= 0.
+        || heights.iter().any(|y| !(*y * scale.y).is_finite())
+    {
+        return None;
+    }
+    let samples = (0..w)
+        .flat_map(|x| heights.iter().skip(x).step_by(w).copied())
+        .collect();
+    Some(SharedShape::heightfield_with_flags(
+        Array2::new(h, w, samples),
+        scale,
+        HeightFieldFlags::FIX_INTERNAL_EDGES,
+    ))
+}
+
 fn cook(asset: &MeshAsset, scale: Vector, kind: MeshShapeKind) -> Option<SharedShape> {
     if kind == MeshShapeKind::HeightField {
         let field = heightfield(asset)?;
-        let [width, height] = field.dimensions();
-        // Rapier stores the [z, x] matrix in column-major order.
-        let samples: Vec<f32> = (0..width)
-            .flat_map(|x| field.samples().iter().skip(x).step_by(width).copied())
-            .collect();
-        return Some(SharedShape::heightfield_with_flags(
-            Array2::new(height, width, samples),
-            scale,
-            HeightFieldFlags::FIX_INTERNAL_EDGES,
-        ));
+        return height_grid(field.dimensions(), field.samples(), scale);
     }
     let mut vertices = Vec::new();
     for part in rest_mesh_objects(asset) {

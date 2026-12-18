@@ -96,7 +96,7 @@ impl TurnDiff {
             .or_else(|| before.and_then(|path| marker_path(path, "a/")))
             .or_else(|| patch.lines().next().and_then(header_path));
         self.files.push(DiffFile {
-            path: path.map_or_else(|| format!("文件 {}", self.files.len() + 1), str::to_owned),
+            path: path.map_or_else(|| format!("File {}", self.files.len() + 1), str::to_owned),
             status,
             range: offset..offset + patch.len(),
         });

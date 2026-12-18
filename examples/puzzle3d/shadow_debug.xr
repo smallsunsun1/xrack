@@ -12,7 +12,7 @@ struct Lamp {
 }
 
 export component ShadowDebugDemo inherits Window {
-    title <- "XRack · 阴影调试"; width <- 448px; height <- 334px;
+    title <- "XRack · Shadow debug"; width <- 448px; height <- 334px;
     background <- #172437; resizable <- false;
     in-out property <int> guides: 0;
     in-out property <bool> frozen: false;
@@ -20,7 +20,7 @@ export component ShadowDebugDemo inherits Window {
     in-out property <bool> distant: false;
     in-out property <bool> receives: true;
     in-out property <string> lamp-kind: "directional";
-    property <[string]> names: ["隐藏辅助线", "级联切分", "灯光投影", "投影物体", "受光物体", "级联相交", "全部辅助线"];
+    property <[string]> names: ["Hide guides", "Cascade split", "Light projection", "Shadow caster", "Lit object", "Cascade overlap", "All guides"];
 
     property <Actor> wall <- Actor {
         id: "wall", mesh: "primitive:box", x: 0, y: 0, z: 0,
@@ -61,28 +61,28 @@ export component ShadowDebugDemo inherits Window {
 
     guides-button := Button {
         x <- 12px; y <- 253px; width <- 119px; height <- 32px;
-        text <- Model.at(root.names, root.guides, "辅助线");
+        text <- Model.at(root.names, root.guides, "Guides");
         clicked => { root.guides = (root.guides + 1) % 7; }
     }
     freeze-toggle := CheckBox {
         x <- 145px; y <- 253px; width <- 142px; height <- 32px;
-        text <- "冻结阴影相机"; checked <-> root.frozen;
+        text <- "Freeze shadow camera"; checked <-> root.frozen;
     }
     side-toggle := CheckBox {
         x <- 305px; y <- 253px; width <- 116px; height <- 32px;
-        text <- "侧面观察"; checked <-> root.side;
+        text <- "Side view"; checked <-> root.side;
     }
     distant-toggle := CheckBox {
         x <- 12px; y <- 291px; width <- 117px; height <- 32px;
-        text <- "移远相机"; checked <-> root.distant;
+        text <- "Zoom out"; checked <-> root.distant;
     }
     receivers-toggle := CheckBox {
         x <- 145px; y <- 291px; width <- 142px; height <- 32px;
-        text <- "接收实时阴影"; checked <-> root.receives;
+        text <- "Live shadows"; checked <-> root.receives;
     }
     lamp-button := Button {
         x <- 305px; y <- 291px; width <- 119px; height <- 32px;
-        text <- root.lamp-kind == "directional" ? "方向光" : root.lamp-kind == "point" ? "点光源" : "聚光灯";
+        text <- root.lamp-kind == "directional" ? "Directional" : root.lamp-kind == "point" ? "Point light" : "Spotlight";
         clicked => {
             root.lamp-kind = root.lamp-kind == "directional" ? "point" : root.lamp-kind == "point" ? "spot" : "directional";
         }

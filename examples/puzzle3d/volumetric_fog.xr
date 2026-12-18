@@ -10,7 +10,7 @@ struct MistMarker {
 }
 
 export component VolumetricFogDemo inherits Window {
-    title <- "XRack · 局部体积雾";
+    title <- "XRack · Local fog";
     width <- 600px; height <- 422px;
     resizable <- false;
     background <- #1a293c;
@@ -67,9 +67,9 @@ export component VolumetricFogDemo inherits Window {
     }
     HorizontalLayout {
         x <- 14px; y <- 365px; width <- 572px; height <- 45px; spacing <- 11px;
-        fog-toggle := CheckBox { width <- 99px; text <- "体积雾"; checked <-> root.fog-enabled; }
-        overlap-toggle := CheckBox { width <- 105px; text <- "琥珀雾体"; checked <-> root.overlap; }
-        geometry-toggle := CheckBox { width <- 120px; text <- "场景物体"; checked <-> root.geometry; }
+        fog-toggle := CheckBox { width <- 99px; text <- "Volume fog"; checked <-> root.fog-enabled; }
+        overlap-toggle := CheckBox { width <- 105px; text <- "Amber fog"; checked <-> root.overlap; }
+        geometry-toggle := CheckBox { width <- 120px; text <- "Scene object"; checked <-> root.geometry; }
         orbit := Slider { width <- 200px; minimum <- -40; maximum <- 40; value <-> root.orbit; }
     }
 }

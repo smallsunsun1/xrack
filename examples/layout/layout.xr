@@ -19,7 +19,7 @@ export component LayoutDemo inherits Window {
     in-out property <bool> centered: false;
     out property <int> canvas-activations: 0;
 
-    title <- "XRack 约束布局";
+    title <- "XRack Constraints";
     width <- 620px;
     height <- 590px;
     background <- #101725;
@@ -31,8 +31,8 @@ export component LayoutDemo inherits Window {
         spacing <- 14px;
         alignment <- start;
 
-        Text { text <- "XRack 约束布局"; font-size <- 26px; color <- #f0f4ff; }
-        Text { text <- "调整窗口宽度，观察伸缩比例和最大宽度"; font-size <- 15px; color <- #a7b6ce; }
+        Text { text <- "XRack Constraints"; font-size <- 26px; color <- #f0f4ff; }
+        Text { text <- "Resize to compare stretch and width limits"; font-size <- 15px; color <- #a7b6ce; }
 
         row := HorizontalLayout {
             height <- 144px;
@@ -45,7 +45,7 @@ export component LayoutDemo inherits Window {
             fixed := Tile {
                 width <- 128px;
                 height <- 120px;
-                caption <- "固定";
+                caption <- "Pin";
                 detail <- "128px";
                 tint <- #314b80;
             }
@@ -56,8 +56,8 @@ export component LayoutDemo inherits Window {
                 horizontal-stretch <- 1;
                 height <- 104px;
                 cross-axis-self-alignment <- end;
-                caption <- "上限";
-                detail <- "最大 150px";
+                caption <- "Limit";
+                detail <- "Maximum 150px";
                 tint <- #513b86;
             }
             elastic := Tile {
@@ -65,8 +65,8 @@ export component LayoutDemo inherits Window {
                 preferred-width <- 140px;
                 horizontal-stretch <- 2;
                 height <- 120px;
-                caption <- "弹性";
-                detail <- "伸缩权重 2";
+                caption <- "Flexible";
+                detail <- "Stretch 2";
                 tint <- #14665c;
             }
         }
@@ -76,12 +76,12 @@ export component LayoutDemo inherits Window {
             padding <- 6px;
             background <- #273a5b;
             font-size <- 15px;
-            text <- root.centered ? "居中 · 点击切换为伸缩" : "伸缩 · 点击切换为居中";
+            text <- root.centered ? "Center · Click to stretch" : "Resize · Click to center";
             clicked() => { root.centered = !root.centered; }
         }
 
         Text {
-            text <- "二维滚动区 · 中键拖动 · 点击次数 " + root.canvas-activations;
+            text <- "2D scrolling · Middle drag · Clicks " + root.canvas-activations;
             font-size <- 17px;
             color <- #c5d3eb;
         }
@@ -94,24 +94,24 @@ export component LayoutDemo inherits Window {
                 background <- #1c293e;
                 upper-left := Tile {
                     x <- 18px; y <- 18px; width <- 240px; height <- 148px;
-                    caption <- "左上";
-                    detail <- "拖动滚动条浏览画布";
+                    caption <- "Top left";
+                    detail <- "Scroll to pan";
                 }
                 upper-right := Tile {
                     x <- 552px; y <- 18px; width <- 300px; height <- 148px;
-                    caption <- "右上";
-                    detail <- "横向滚动后显示";
+                    caption <- "Top right";
+                    detail <- "After horizontal scroll";
                     tint <- #513b86;
                 }
                 lower-left := Tile {
                     x <- 18px; y <- 198px; width <- 240px; height <- 114px;
-                    caption <- "左下";
-                    detail <- "纵向滚动后显示";
+                    caption <- "Bottom left";
+                    detail <- "After vertical scroll";
                     tint <- #14665c;
                 }
                 canvas-action := Button {
                     x <- 664px; y <- 240px; width <- 188px; height <- 46px;
-                    text <- "点击右下角";
+                    text <- "Click bottom right";
                     clicked() => { root.canvas-activations += 1; }
                 }
             }
@@ -120,9 +120,9 @@ export component LayoutDemo inherits Window {
 }
 
 export component FlowDemo inherits Window {
-    out property <string> selected: "请选择命令";
+    out property <string> selected: "Select a command";
 
-    title <- "XRack · 换行布局";
+    title <- "XRack · Flow layout";
     width <- 570px;
     height <- 260px;
     background <- #101725;
@@ -132,29 +132,29 @@ export component FlowDemo inherits Window {
         spacing <- 14px;
         alignment <- start;
 
-        Text { text <- "缩小窗口，观察按钮换行"; font-size <- 22px; color <- #edf3ff; }
+        Text { text <- "Flow layout"; font-size <- 22px; color <- #edf3ff; }
         commands := FlowLayout {
             horizontal-spacing <- 8px;
             vertical-spacing <- 12px;
             cross-axis-alignment <- center;
 
             open := Button {
-                text <- "打开文件";
+                text <- "Open file";
                 width <- 140px; height <- 38px;
                 background <- #314b80;
-                clicked() => { root.selected = "已打开"; }
+                clicked() => { root.selected = "Opened"; }
             }
             save := Button {
-                text <- "保存草稿";
+                text <- "Save draft";
                 width <- 145px; height <- 44px;
                 background <- #14665c;
-                clicked() => { root.selected = "已保存"; }
+                clicked() => { root.selected = "Saved"; }
             }
             export-button := Button {
-                text <- "导出预览";
+                text <- "Export preview";
                 width <- 158px; height <- 38px;
                 background <- #513b86;
-                clicked() => { root.selected = "已导出"; }
+                clicked() => { root.selected = "Exported"; }
             }
         }
         status := Text { text <- root.selected; color <- #acc0db; }
@@ -166,21 +166,21 @@ export component FlexDemo inherits Window {
     background <- #101725;
     in-out property <FlexboxLayoutDirection> direction: row;
     in-out property <FlexboxLayoutWrap> wrapping: wrap;
-    out property <string> status: "请选择命令";
+    out property <string> status: "Select a command";
 
     VerticalLayout {
         padding <- 20px; spacing <- 12px; alignment <- start;
-        Text { text <- "调整窗口宽度，观察命令伸缩和换行"; font-size <- 22px; }
+        Text { text <- "Responsive commands"; font-size <- 22px; }
         HorizontalLayout {
             alignment <- start; spacing <- 8px;
             change-direction := Button {
-                text <- "换方向";
+                text <- "Direction";
                 clicked() => { root.direction = root.direction == FlexboxLayoutDirection.row ? FlexboxLayoutDirection.row-reverse
                     : root.direction == FlexboxLayoutDirection.row-reverse ? FlexboxLayoutDirection.column
                     : root.direction == FlexboxLayoutDirection.column ? FlexboxLayoutDirection.column-reverse : FlexboxLayoutDirection.row; }
             }
             change-wrap := Button {
-                text <- "换行模式";
+                text <- "Wrapping";
                 clicked() => { root.wrapping = root.wrapping == FlexboxLayoutWrap.wrap ? FlexboxLayoutWrap.no-wrap
                     : root.wrapping == FlexboxLayoutWrap.no-wrap ? FlexboxLayoutWrap.wrap-reverse : FlexboxLayoutWrap.wrap; }
             }
@@ -195,48 +195,48 @@ export component FlexDemo inherits Window {
             spacing-horizontal <- 10px;
             spacing-vertical <- 14px;
             flex-open := Button {
-                text <- "打开文件"; preferred-width <- 150px; min-width <- 100px; max-width <- 180px; height <- 40px;
+                text <- "Open file"; preferred-width <- 150px; min-width <- 100px; max-width <- 180px; height <- 40px;
                 horizontal-stretch <- 1;
                 background <- #314b80;
-                clicked() => { root.status = "已打开"; }
+                clicked() => { root.status = "Opened"; }
             }
             flex-save := Button {
-                text <- "保存草稿"; preferred-width <- 160px; min-width <- 100px; height <- 48px;
+                text <- "Save draft"; preferred-width <- 160px; min-width <- 100px; height <- 48px;
                 horizontal-stretch <- 2; layout-order <- -1;
                 background <- #14665c;
-                clicked() => { root.status = "已保存"; }
+                clicked() => { root.status = "Saved"; }
             }
             flex-export := Button {
-                text <- "导出预览"; preferred-width <- 180px; min-width <- 120px; max-width <- 220px; height <- 42px;
+                text <- "Export preview"; preferred-width <- 180px; min-width <- 120px; max-width <- 220px; height <- 42px;
                 horizontal-stretch <- 1;
                 background <- #513b86;
-                clicked() => { root.status = "已导出"; }
+                clicked() => { root.status = "Exported"; }
             }
             flex-options := Button {
-                text <- "设置"; preferred-width <- 120px; min-width <- 90px; height <- 40px;
+                text <- "Settings"; preferred-width <- 120px; min-width <- 90px; height <- 40px;
                 horizontal-stretch <- 0;
                 background <- #384966;
-                clicked() => { root.status = "已打开设置"; }
+                clicked() => { root.status = "Settings opened"; }
             }
         }
         Text { text <- root.status; color <- #acc0db; }
     }
 }
 export component LabelsDemo inherits Window {
-    title <- "XRack · 标签排版";
+    title <- "XRack · Label layout";
     width <- 520px; height <- 310px;
     background <- #101725;
     in-out property <bool> elided: true;
 
     VerticalLayout {
         padding <- 20px; spacing <- 14px; alignment <- start;
-        Text { text <- "缩窄窗口，查看标签排版"; font-size <- 21px; }
+        Text { text <- "Narrow window, Label layout"; font-size <- 21px; }
         Rectangle {
             height <- 52px;
             background <- #263750;
             job-title := Label {
                 width <- 100%; height <- 100%; font-size <- 18px;
-                text <- "发布任务 👩‍💻 构建、签名并推送到测试环境，等待最后一轮验证";
+                text <- "Release task 👩‍💻 Build, sign and deploy to test. Waiting for verification.";
                 overflow <- root.elided ? TextOverflow.elide : TextOverflow.clip;
                 vertical-alignment <- center;
             }
@@ -246,19 +246,19 @@ export component LabelsDemo inherits Window {
             background <- #214a48;
             description := Text {
                 width <- 100%; height <- 100%; font-size <- 17px;
-                text <- "这里的摘要最多显示两行。调整窗口宽度时，行数和截断位置一起变化。";
+                text <- "This summary uses up to two lines. Resize to change where the text ends.";
                 wrap <- word-wrap; overflow <- elide; max-lines <- 2;
                 horizontal-alignment <- center;
                 vertical-alignment <- bottom;
             }
         }
         Label { text <- "مرحبا بالعالم"; horizontal-alignment <- start; font-size <- 18px; }
-        toggle-overflow := Button { text <- "切换省略"; clicked() => { root.elided = !root.elided; } }
+        toggle-overflow := Button { text <- "Elide"; clicked() => { root.elided = !root.elided; } }
     }
 }
 
 export component FontsDemo inherits Window {
-    title <- "XRack · 字体与排版";
+    title <- "XRack · Typography";
     width <- 500px; height <- 390px;
     background <- #101725;
     in-out property <bool> mono: false;
@@ -269,7 +269,7 @@ export component FontsDemo inherits Window {
 
     VerticalLayout {
         padding <- 20px; spacing <- 10px; alignment <- start; cross-axis-alignment <- start;
-        sample := Label { text <- "WWWW iiiii · 字体"; }
+        sample := Label { text <- "WWWW iiiii · Font"; }
         override-sample := Label {
             text <- "Bold italic · fixed size";
             font-family <- "monospace"; font-size <- 16px;
@@ -284,11 +284,11 @@ export component FontsDemo inherits Window {
         HorizontalLayout {
             spacing <- 8px;
             toggle-font := Button {
-                text <- "切换等宽字体";
+                text <- "Monospace";
                 clicked() => { root.mono = !root.mono; }
             }
             toggle-size := Button {
-                text <- "切换字号";
+                text <- "Font size";
                 clicked() => { root.large = !root.large; }
             }
         }
@@ -296,28 +296,28 @@ export component FontsDemo inherits Window {
 }
 
 export component AnimationsDemo inherits Window {
-    title <- "XRack · 控件过渡";
+    title <- "XRack · Transitions";
     width <- 546px; height <- 288px;
     background <- #141d2c;
     in-out property <bool> expanded: false;
     in-out property <bool> motion: true;
     in-out property <int> changes: 0;
 
-    Label { x <- 24px; y <- 18px; text <- "同一目标，不同过渡时间线"; font-size <- 20px; }
-    Label { x <- 24px; y <- 57px; text <- "线性 · 600ms"; }
+    Label { x <- 24px; y <- 18px; text <- "Same target, Independent transitions"; font-size <- 20px; }
+    Label { x <- 24px; y <- 57px; text <- "Linear · 600ms"; }
     linear := Rectangle {
         x <- 24px; y <- 84px; height <- 27px;
         width <- root.expanded ? 320px : 80px;
-        accessible-name <- "线性进度条";
+        accessible-name <- "Linear progress";
         background <- #3a6fa4;
         animate width { duration: 600ms; enabled: root.motion; }
     }
-    Label { x <- 24px; y <- 122px; text <- "缓动 · 先等待 120ms"; }
+    Label { x <- 24px; y <- 122px; text <- "Easing · Wait first 120ms"; }
     eased := Rectangle {
         x <- root.expanded ? 64px : 24px;
         y <- 149px; height <- 27px;
         width <- root.expanded ? 320px : 80px;
-        accessible-name <- "缓动进度条";
+        accessible-name <- "Eased progress";
         background <- root.expanded ? @linear-gradient(90deg, #b82c69, #dc805a) : @linear-gradient(0deg, #316b78, #54bdab);
         animate x, width, background {
             duration: 600ms;
@@ -328,24 +328,24 @@ export component AnimationsDemo inherits Window {
     }
     toggle := Button {
         x <- 24px; y <- 202px; width <- 112px; height <- 38px;
-        text <- "反转目标";
+        text <- "Reverse target";
         clicked() => { root.expanded = !root.expanded; }
     }
     motion := CheckBox {
         x <- 151px; y <- 202px; width <- 126px; height <- 38px;
-        text <- "播放过渡";
+        text <- "Play transition";
         checked <-> root.motion;
     }
     change-label := Button {
         x <- 296px; y <- 202px; width <- 174px; height <- 38px;
-        text <- "只更新计数";
+        text <- "Update count only";
         clicked() => { root.changes = root.changes + 1; }
     }
-    Label { x <- 24px; y <- 253px; text <- "独立状态更新 " + root.changes + " 次"; }
+    Label { x <- 24px; y <- 253px; text <- "Local state update " + root.changes + " times"; }
 }
 
 export component StatesDemo inherits Window {
-    title <- "XRack · 声明式状态";
+    title <- "XRack · Declarative state";
     width <- 518px; height <- 234px;
     background <- #141d2c;
     in-out property <int> level: 0;
@@ -357,10 +357,10 @@ export component StatesDemo inherits Window {
         x <- 24px; y <- 60px; height <- 54px;
         width <- root.base-width();
         background <- #3a6fa4;
-        accessible-name <- "状态指示块";
+        accessible-name <- "Status tile";
         border-radius <- 6px;
     }
-    caption := Label { x <- 24px; y <- 24px; text <- "正常"; font-size <- 20px; }
+    caption := Label { x <- 24px; y <- 24px; text <- "Normal"; font-size <- 20px; }
     badge := Rectangle {
         x <- 340px; y <- 60px; width <- 16px; height <- 16px;
         visible <- false; background <- #e97c71; border-radius <- 8px;
@@ -369,7 +369,7 @@ export component StatesDemo inherits Window {
         alarm when root.level >= 2: {
             tile.width: 280px;
             tile.background: #ba4b5d;
-            caption.text: "告警";
+            caption.text: "Alert";
             badge.visible: true;
             in {
                 animate tile.width { duration: 400ms; }
@@ -380,15 +380,15 @@ export component StatesDemo inherits Window {
         warm when root.level >= 1: {
             tile.width: 168px;
             tile.background: #b08346;
-            caption.text: "预警";
+            caption.text: "Warning";
             in-out {
                 animate tile.width { duration: 300ms; easing: ease-out; }
             }
         }
     ]
-    normal := Button { x <- 24px; y <- 150px; width <- 116px; height <- 42px; text <- "正常"; clicked() => { root.level = 0; } }
-    warning := Button { x <- 151px; y <- 150px; width <- 116px; height <- 42px; text <- "预警"; clicked() => { root.level = 1; } }
-    critical := Button { x <- 278px; y <- 150px; width <- 116px; height <- 42px; text <- "告警"; clicked() => { root.level = 2; } }
+    normal := Button { x <- 24px; y <- 150px; width <- 116px; height <- 42px; text <- "Normal"; clicked() => { root.level = 0; } }
+    warning := Button { x <- 151px; y <- 150px; width <- 116px; height <- 42px; text <- "Warning"; clicked() => { root.level = 1; } }
+    critical := Button { x <- 278px; y <- 150px; width <- 116px; height <- 42px; text <- "Alert"; clicked() => { root.level = 2; } }
     status-leds := VerticalLayout {
         x <- 428px; y <- 150px; width <- 16px; height <- 42px; alignment <- start;
         for index in 3 : Rectangle {
@@ -399,7 +399,7 @@ export component StatesDemo inherits Window {
 }
 
 component StatusBadge inherits Rectangle {
-    in-out property <string> caption: "就绪";
+    in-out property <string> caption: "Ready";
     in property <brush> tint: #3a6fa4;
     height <- 42px;
     border-radius <- 6px;
@@ -417,11 +417,11 @@ component StatusFrame inherits Rectangle {
 enum StatusCaption { Follow, Custom(string) }
 
 export component ComponentStatesDemo inherits Window {
-    title <- "XRack · 跨组件状态";
+    title <- "XRack · Shared state";
     width <- 520px; height <- 306px;
     background <- #141d2c;
     in-out property <bool> warning: false;
-    in-out property <string> baseline: "一切正常";
+    in-out property <string> baseline: "All clear";
     out property <string> effective-caption <- banner.caption;
     pure callback warning-active(bool) -> bool;
     warning-active(active) => { active }
@@ -437,11 +437,11 @@ export component ComponentStatesDemo inherits Window {
     status := Label { x <- 24px; y <- 88px; text <- root.effective-caption; }
     toggle := CheckBox {
         x <- 24px; y <- 116px; width <- 172px; height <- 38px;
-        text <- "显示预警";
+        text <- "Show warnings";
         checked <-> root.warning;
     }
     states [ attention when root.warning-active(root.warning): {
-        banner.caption: "需要检查";
+        banner.caption: "Check needed";
         banner.tint: #ba4b5d;
         banner.width: 300px;
         status.color: #ffd5c6;
@@ -449,10 +449,10 @@ export component ComponentStatesDemo inherits Window {
     } ]
     queue := ListView {
         x <- 24px; y <- 166px; width <- 310px; height <- 120px; row-height <- 38px;
-        for item[index] in ["监控", "存储", "网络"] : StatusBadge {
+        for item[index] in ["Monitor", "Storage", "Network"] : StatusBadge {
             caption <- item;
             states [ attention when root.warning && index == 1: {
-                caption: item + " · 待检查";
+                caption: item + " · Needs review";
                 tint: #ba4b5d;
             } ]
         }
@@ -460,7 +460,7 @@ export component ComponentStatesDemo inherits Window {
 }
 
 export component FramelessDemo inherits Window {
-    title <- "XRack · 自定义标题栏";
+    title <- "XRack · Custom title bar";
     width <- 540px; height <- 320px;
     min-width <- 400px; min-height <- 260px;
     max-width <- 960px; max-height <- 640px;
@@ -480,20 +480,20 @@ export component FramelessDemo inherits Window {
         Rectangle { background <- #223650; }
         HorizontalLayout {
             padding <- 10px; spacing <- 8px;
-            Label { text <- "XRack 标题栏"; font-size <- 19px; horizontal-stretch <- 1; }
+            Label { text <- "XRack Title bar"; font-size <- 19px; horizontal-stretch <- 1; }
             header-action := Button {
                 width <- 76px;
-                text <- "计数";
+                text <- "Count";
                 clicked => { root.header-clicks += 1; }
             }
-            minimize-window := Button { width <- 38px; text <- "−"; accessible-name <- "最小化窗口"; clicked => { root.minimize(); } }
+            minimize-window := Button { width <- 38px; text <- "−"; accessible-name <- "Minimize"; clicked => { root.minimize(); } }
             maximize-window := Button {
                 width <- 38px;
                 text <- root.maximized ? "❐" : "□";
-                accessible-name <- root.maximized ? "还原窗口" : "最大化窗口";
+                accessible-name <- root.maximized ? "Restore window" : "Maximize";
                 clicked => { root.toggle-maximized(); }
             }
-            close-window := Button { width <- 68px; text <- "关闭"; clicked => { root.close(); } }
+            close-window := Button { width <- 68px; text <- "Close"; clicked => { root.close(); } }
         }
     }
     VerticalLayout {
@@ -501,31 +501,31 @@ export component FramelessDemo inherits Window {
         spacing <- 8px;
         HorizontalLayout {
             spacing <- 12px;
-            CheckBox { text <- "自定义边框"; checked <-> root.frameless; }
-            CheckBox { text <- "允许边缘缩放"; checked <-> root.can-resize; }
+            CheckBox { text <- "Custom border"; checked <-> root.frameless; }
+            CheckBox { text <- "Resize edges"; checked <-> root.can-resize; }
         }
-        CheckBox { text <- "允许标题栏拖动"; checked <-> root.can-move; }
+        CheckBox { text <- "Drag title bar"; checked <-> root.can-move; }
         HorizontalLayout {
             spacing <- 8px;
-            open-dialog := Button { text <- "打开模态层"; clicked => { root.modal = true; } }
+            open-dialog := Button { text <- "Open modal"; clicked => { root.modal = true; } }
             toggle-full-screen := Button {
-                text <- root.full-screen ? "退出全屏" : "进入全屏";
+                text <- root.full-screen ? "Exit fullscreen" : "Fullscreen";
                 clicked => { root.toggle-full-screen(); }
             }
-            restore-window := Button { text <- "还原"; clicked => { root.restore(); } }
+            restore-window := Button { text <- "Reset"; clicked => { root.restore(); } }
         }
-        Label { text <- "标题栏按钮已点击 " + root.header-clicks + " 次"; }
+        Label { text <- "Title bar clicked " + root.header-clicks + " times"; }
         window-status := Label {
-            text <- (root.full-screen ? "全屏" : root.maximized ? "最大化" : root.minimized ? "最小化" : "普通")
-                + (root.window-active ? " · 当前窗口" : " · 非活动")
-                + (root.minimized-known ? "" : " · 宿主未报告最小化状态");
+            text <- (root.full-screen ? "Fullscreen" : root.maximized ? "Maximize" : root.minimized ? "Minimize" : "Normal")
+                + (root.window-active ? " · This window" : " · Inactive")
+                + (root.minimized-known ? "" : " · No minimize state reported");
         }
     }
     dialog := Dialog {
         width <- 280px; height <- 132px;
-        title <- "模态层";
+        title <- "Modal layer";
         open <-> root.modal;
-        dismiss-dialog := Button { x <- 24px; y <- 52px; text <- "返回"; clicked => { root.modal = false; } }
+        dismiss-dialog := Button { x <- 24px; y <- 52px; text <- "Back"; clicked => { root.modal = false; } }
     }
 }
 
@@ -549,22 +549,22 @@ component EditorPane inherits FocusScope {
     Label { x <- 12px; y <- 9px; text <- root.name; }
     notes := LineEdit {
         x <- 12px; y <- 43px; width <- 194px; height <- 34px;
-        accessible-name <- root.name + " 备注";
-        placeholder-text <- "备注";
+        accessible-name <- root.name + " Note";
+        placeholder-text <- "Note";
         background <- self.has-focus ? #203a52 : #19293c;
     }
     query := LineEdit {
         x <- 12px; y <- 87px; width <- 194px; height <- 34px;
-        accessible-name <- root.name + " 查询";
+        accessible-name <- root.name + " Query";
         enabled <- root.query-enabled;
-        placeholder-text <- "查询";
+        placeholder-text <- "Query";
         background <- self.has-focus ? #203a52 : #19293c;
     }
     clear-shortcut := Shortcut { sequence <- "Escape"; focus-within <- true; activated() => { root.clear-focus(); } }
 }
 
 export component FocusScopesDemo inherits Window {
-    title <- "XRack · 焦点作用域";
+    title <- "XRack · Focus scope";
     width <- 492px; height <- 272px;
     background <- #141d2c;
     in-out property <bool> left-query-enabled: true;
@@ -578,31 +578,31 @@ export component FocusScopesDemo inherits Window {
     clear-left() => { left.clear-pane(); }
 
     left := EditorPane {
-        x <- 18px; y <- 18px; name <- "左侧";
+        x <- 18px; y <- 18px; name <- "Left";
         query-enabled <- root.left-query-enabled;
         visible <- root.left-visible;
     }
-    right := EditorPane { x <- 254px; y <- 18px; name <- "右侧"; }
+    right := EditorPane { x <- 254px; y <- 18px; name <- "Right"; }
     jump-left := Button {
-        x <- 18px; y <- 186px; width <- 150px; height <- 38px; text <- "进入左侧";
+        x <- 18px; y <- 186px; width <- 150px; height <- 38px; text <- "Enter left";
         clicked() => { left.enter-pane(); }
     }
     jump-right := Button {
-        x <- 179px; y <- 186px; width <- 150px; height <- 38px; text <- "进入右侧";
+        x <- 179px; y <- 186px; width <- 150px; height <- 38px; text <- "Enter right";
         clicked() => { right.enter-pane(); }
     }
     disable-left := Button {
-        x <- 340px; y <- 186px; width <- 134px; height <- 38px; text <- "禁用查询";
+        x <- 340px; y <- 186px; width <- 134px; height <- 38px; text <- "Disable search";
         clicked() => { root.left-query-enabled = false; left.enter-pane(); }
     }
     Label {
         x <- 18px; y <- 241px;
-        text <- root.left-active ? "左区有焦点" : root.right-active ? "右区有焦点" : "编辑区无焦点";
+        text <- root.left-active ? "Left focused" : root.right-active ? "Right focused" : "Editor unfocused";
     }
 }
 
 export component ScopedKeysDemo inherits Window {
-    title <- "XRack · 键盘事件路由";
+    title <- "XRack · Key routing";
     width <- 512px; height <- 254px;
     background <- #141d2c;
     in-out property <bool> block-x: true;
@@ -615,22 +615,22 @@ export component ScopedKeysDemo inherits Window {
         background <- #25334a;
         initial-focus <- inner;
         capture-key-pressed(event) => {
-            root.trace = root.trace + "外层捕获 ";
+            root.trace = root.trace + "Outer capture ";
             event.modifiers.primary && event.key == "k" ? EventResult.accept : EventResult.reject
         }
         key-pressed(event) => {
-            root.trace = root.trace + "外层冒泡 ";
+            root.trace = root.trace + "Outer bubble ";
             event.key == "F2" ? accept : reject
         }
         key-released(event) => {
-            root.trace = root.trace + "外层释放 ";
+            root.trace = root.trace + "Outer release ";
             event.key == "F2" ? accept : reject
         }
         inner := FocusScope {
             x <- 12px; y <- 12px; width <- 440px; height <- 110px;
             initial-focus <- field;
             capture-key-pressed(event) => {
-                root.trace = root.trace + "内层捕获 ";
+                root.trace = root.trace + "Inner capture ";
                 event.text == "x" && root.block-x ? accept : reject
             }
             capture-key-released(event) => {
@@ -639,25 +639,25 @@ export component ScopedKeysDemo inherits Window {
                 event.key == "x" && root.block-x ? accept : reject
             }
             key-pressed(event) => {
-                root.trace = root.trace + "内层冒泡 ";
+                root.trace = root.trace + "Inner bubble ";
                 reject
             }
             field := LineEdit {
                 x <- 12px; y <- 12px; width <- 400px; height <- 36px;
                 text <-> root.text;
-                placeholder-text <- "输入 a，尝试 x 和 F2";
-                accessible-name <- "键盘路由输入框";
+                placeholder-text <- "Type a, then try x and F2";
+                accessible-name <- "Keyboard input";
             }
         }
     }
     enable-block := CheckBox {
         x <- 24px; y <- 174px; width <- 190px; height <- 36px;
-        text <- "拦截 x";
+        text <- "Intercept x";
         checked <-> root.block-x;
     }
     start-typing := Button {
         x <- 258px; y <- 174px; width <- 210px; height <- 36px;
-        text <- "聚焦输入框";
+        text <- "Focus field";
         clicked() => { root.trace = ""; outer.focus(); }
     }
     status := Label {
@@ -668,10 +668,10 @@ export component ScopedKeysDemo inherits Window {
 }
 
 export component StyledTextDemo inherits Window {
-    title <- "XRack · 富文本";
+    title <- "XRack · Rich text";
     width <- 460px; height <- 268px;
     background <- #141d2c;
-    in-out property <styled-text> body: @markdown("# 发布说明\n\n**粗体**、*斜体*、[`xrackc`](#compiler) 和 ~~已弃用~~。\n\n**مرحبا** بكم في XRack · [阅读手册](#manual)");
+    in-out property <styled-text> body: @markdown("# Release notes\n\n**Bold**, *Italic*, [`xrackc`](#compiler) and ~~Deprecated~~. \n\n**مرحبا** بكم في XRack · [Read manual](#manual)");
     in-out property <bool> compact: false;
     in-out property <bool> links-enabled: true;
     in-out property <bool> selectable: false;
@@ -679,7 +679,7 @@ export component StyledTextDemo inherits Window {
     out property <string> last-link: "";
 
     Label {
-        x <- 24px; y <- 20px; text <- "带内联样式的文字";
+        x <- 24px; y <- 20px; text <- "Inline styles";
         font-size <- 15px; color <- #acc1d9;
     }
     body-label := StyledText {
@@ -697,12 +697,12 @@ export component StyledTextDemo inherits Window {
     Label {
         x <- 24px; y <- 212px; width <- 412px; overflow <- elide;
         text <- root.last-link == ""
-            ? (root.selectable ? "拖选文字，用系统复制快捷键复制，点按链接打开" : "用 Tab 和 Enter 打开链接")
-            : "已激活 " + root.last-link;
+            ? (root.selectable ? "Select and copy with the system shortcut. Click links to open." : "or press Tab and Enter to open the link")
+            : "Active " + root.last-link;
     }
     CheckBox {
         x <- 24px; y <- 236px; width <- 412px; height <- 30px;
-        text <- "只显示两行";
+        text <- "Two lines only";
         checked <-> root.compact;
     }
 }
@@ -713,14 +713,14 @@ export component RepeatedLinkDemo inherits Window {
 
     VerticalLayout {
         for filename in root.filenames : StyledText {
-            text <- @markdown("[源码](#source)");
+            text <- @markdown("[Source](#source)");
             link-activated(target) => { root.last-link = filename + target; }
         }
     }
 }
 
 export component CompositingDemo inherits Window {
-    title <- "XRack · 叠放与整组透明度";
+    title <- "XRack · Stacking and opacity";
     width <- 460px; height <- 292px;
     background <- #101725;
     in-out property <float> fade: 0.5;
@@ -729,8 +729,8 @@ export component CompositingDemo inherits Window {
     out property <int> first-clicks: 0;
     out property <int> second-clicks: 0;
 
-    Label { x <- 24px; y <- 22px; text <- "整组淡出"; color <- #e8f2ff; }
-    Label { x <- 240px; y <- 22px; text <- "绘制与命中共用叠放顺序"; color <- #e8f2ff; }
+    Label { x <- 24px; y <- 22px; text <- "Fade group"; color <- #e8f2ff; }
+    Label { x <- 240px; y <- 22px; text <- "Paint and hit order match"; color <- #e8f2ff; }
     composite := Rectangle {
         x <- 24px; y <- 56px; width <- 172px; height <- 124px;
         background <- #ff0000;
@@ -751,13 +751,13 @@ export component CompositingDemo inherits Window {
             x <- 10px; y <- 12px; width <- 132px; height <- 68px;
             z <- root.first-layer;
             opacity <- root.first-opacity;
-            background <- #39d6bc; color <- #102132; text <- "第一项";
+            background <- #39d6bc; color <- #102132; text <- "First item";
             clicked() => { root.first-clicks = root.first-clicks + 1; }
         }
         second := Button {
             x <- 42px; y <- 30px; width <- 132px; height <- 68px;
             z <- 1.0;
-            background <- #ffd177; color <- #102132; text <- "第二项";
+            background <- #ffd177; color <- #102132; text <- "Second item";
             clicked() => { root.second-clicks = root.second-clicks + 1; }
         }
     }
@@ -765,25 +765,25 @@ export component CompositingDemo inherits Window {
         x <- 24px; y <- 201px; width <- 172px; height <- 28px;
         minimum <- 0.0; maximum <- 1.0;
         value <-> root.fade;
-        accessible-name <- "整组透明度";
+        accessible-name <- "Group opacity";
     }
     swap-order := Button {
-        x <- 240px; y <- 198px; width <- 184px; height <- 31px; text <- "交换叠放顺序";
+        x <- 240px; y <- 198px; width <- 184px; height <- 31px; text <- "Swap stacking order";
         clicked() => { root.first-layer = root.first-layer > 1.0 ? 0.0 : 2.0; }
     }
     toggle-first := Button {
-        x <- 240px; y <- 237px; width <- 184px; height <- 31px; text <- "切换第一项透明度";
+        x <- 240px; y <- 237px; width <- 184px; height <- 31px; text <- "Toggle first item opacity";
         clicked() => { root.first-opacity = root.first-opacity == 0.0 ? 1.0 : 0.0; }
     }
     Label {
         x <- 24px; y <- 242px; width <- 184px;
         color <- #a7b6ce;
-        text <- "第一项 " + root.first-clicks + " · 第二项 " + root.second-clicks;
+        text <- "First item " + root.first-clicks + " · Second item " + root.second-clicks;
     }
 }
 
 export component RectangleShadowDemo inherits Window {
-    title <- "XRack · 矩形阴影";
+    title <- "XRack · Box shadow";
     width <- 460px; height <- 268px;
     background <- #101725;
     in-out property <length> blur: 0px;
@@ -796,8 +796,8 @@ export component RectangleShadowDemo inherits Window {
     in-out property <brush> surface: #e0e8ff;
     out property <int> clicks: 0;
 
-    Label { x <- 24px; y <- 20px; text <- "外阴影 · 随父容器裁剪"; color <- #e8f2ff; }
-    Label { x <- 238px; y <- 20px; text <- "内阴影 · 沿圆角收边"; color <- #e8f2ff; }
+    Label { x <- 24px; y <- 20px; text <- "Outer shadow · Clip to parent"; color <- #e8f2ff; }
+    Label { x <- 238px; y <- 20px; text <- "Inner shadow · Round edges"; color <- #e8f2ff; }
     Rectangle {
         x <- 24px; y <- 56px; width <- 184px; height <- 116px; background <- #263653;
         card := Rectangle {
@@ -815,7 +815,7 @@ export component RectangleShadowDemo inherits Window {
             hit-card := TouchArea {
                 width <- 100%; height <- 100%;
                 clicked() => { root.clicks = root.clicks + 1; }
-                accessible-name <- "点击卡片";
+                accessible-name <- "Click card";
             }
         }
     }
@@ -834,7 +834,7 @@ export component RectangleShadowDemo inherits Window {
     }
     soften := Button {
         x <- 24px; y <- 187px; width <- 184px; height <- 30px;
-        text <- root.blur == 0px ? "柔化阴影" : "恢复硬边";
+        text <- root.blur == 0px ? "Soft shadows" : "Hard edges";
         clicked() => {
             root.blur = root.blur == 0px ? 12px : 0px;
             root.inset-blur = root.blur;
@@ -842,17 +842,17 @@ export component RectangleShadowDemo inherits Window {
     }
     shift-shadow := Button {
         x <- 238px; y <- 187px; width <- 184px; height <- 30px;
-        text <- "切换偏移";
+        text <- "Toggle offset";
         clicked() => { root.shift = root.shift == 16px ? 48px : 16px; }
     }
     Label {
-        x <- 24px; y <- 231px; text <- "卡片点击次数 " + root.clicks;
+        x <- 24px; y <- 231px; text <- "Card clicks " + root.clicks;
         color <- #a7b6ce;
     }
 }
 
 export component ClippingDemo inherits Window {
-    title <- "XRack · 圆角裁剪与溢出";
+    title <- "XRack · Rounded clipping";
     width <- 468px; height <- 264px;
     background <- #101725;
     in-out property <bool> clipped: true;
@@ -861,7 +861,7 @@ export component ClippingDemo inherits Window {
 
     Label {
         x <- 24px; y <- 20px;
-        text <- root.clipped ? "沿边框内侧裁剪" : "允许子项溢出";
+        text <- root.clipped ? "Clip inside border" : "Allow overflow";
         color <- #e8f2ff; font-size <- 19px;
     }
     clipper := Rectangle {
@@ -878,18 +878,18 @@ export component ClippingDemo inherits Window {
             x <- 96px; y <- 32px; width <- 96px; height <- 44px;
             border-radius <- 0px;
             background <- #39d6bc; color <- #102132;
-            accessible-name <- "跨出边框的按钮";
+            accessible-name <- "Overflow button";
             clicked() => { root.hits = root.hits + 1; }
         }
         corner := Button {
             x <- 9px; y <- 9px; width <- 6px; height <- 6px; z <- 1;
             border-radius <- 0px;
             background <- #ffd177;
-            accessible-name <- "圆角内的标记";
+            accessible-name <- "Corner markers";
             clicked() => { root.hits = root.hits + 10; }
         }
     }
-    Label { x <- 280px; y <- 20px; text <- "未声明 clip 的矩形"; color <- #e8f2ff; }
+    Label { x <- 280px; y <- 20px; text <- "Undeclared clip rectangle"; color <- #e8f2ff; }
     Rectangle {
         x <- 280px; y <- 60px; width <- 132px; height <- 110px;
         background <- #263653;
@@ -902,15 +902,15 @@ export component ClippingDemo inherits Window {
     }
     toggle-clip := Button {
         x <- 24px; y <- 192px; width <- 200px; height <- 31px;
-        text <- "切换裁剪 / 溢出";
+        text <- "Clip / Overflow";
         clicked() => { root.clipped = !root.clipped; }
     }
     toggle-fade := Button {
         x <- 244px; y <- 192px; width <- 200px; height <- 31px;
-        text <- "切换整组透明度";
+        text <- "Group opacity";
         clicked() => { root.fade = root.fade == 1.0 ? 0.5 : 1.0; }
     }
-    Label { x <- 24px; y <- 233px; color <- #a7b6ce; text <- "点击计数 " + root.hits; }
+    Label { x <- 24px; y <- 233px; color <- #a7b6ce; text <- "Click count " + root.hits; }
 }
 
 export component FlickableDemo inherits Window {
@@ -1064,7 +1064,7 @@ export component ScaleRotateDemo inherits Window {
 }
 
 export component TransformDemo inherits Window {
-    title <- "XRack · 视觉变换";
+    title <- "XRack · Visual transform";
     width <- 460px; height <- 286px;
     background <- #101725;
     in-out property <float> angle: 90.0;
@@ -1072,7 +1072,7 @@ export component TransformDemo inherits Window {
     in-out property <float> amount: 0.0;
     out property <int> clicks: 0;
 
-    Label { x <- 24px; y <- 18px; text <- "旋转子树，点击跟随图形"; color <- #e8f2ff; }
+    Label { x <- 24px; y <- 18px; text <- "Rotate subtree, Track shape"; color <- #e8f2ff; }
     Rectangle {
         x <- 24px; y <- 54px; width <- 412px; height <- 162px;
         background <- #263653;
@@ -1085,7 +1085,7 @@ export component TransformDemo inherits Window {
             hot := Button {
                 x <- 8px; y <- 8px; width <- 44px; height <- 26px;
                 background <- #39d6bc; border-radius <- 0px;
-                accessible-name <- "跟随变换的按钮";
+                accessible-name <- "Transformed button";
                 clicked() => { root.clicks = root.clicks + 1; }
             }
             Rectangle {
@@ -1103,25 +1103,25 @@ export component TransformDemo inherits Window {
             transform-origin-x <- 0px; transform-origin-y <- 0px;
             minimum <- 0.0; maximum <- 1.0;
             value <-> root.amount;
-            accessible-name <- "旋转后的滑块";
+            accessible-name <- "Rotated slider";
         }
     }
     turn := Button {
-        x <- 24px; y <- 232px; width <- 160px; height <- 32px; text <- "切换旋转";
+        x <- 24px; y <- 232px; width <- 160px; height <- 32px; text <- "Rotation";
         clicked() => { root.angle = root.angle == 90.0 ? 0.0 : 90.0; }
     }
     zoom := Button {
-        x <- 200px; y <- 232px; width <- 112px; height <- 32px; text <- "切换缩放";
+        x <- 200px; y <- 232px; width <- 112px; height <- 32px; text <- "Zoom";
         clicked() => { root.scale-factor = root.scale-factor == 1.0 ? 0.75 : 1.0; }
     }
-    Label { x <- 327px; y <- 240px; text <- "点击 " + root.clicks; color <- #a7b6ce; }
+    Label { x <- 327px; y <- 240px; text <- "Click " + root.clicks; color <- #a7b6ce; }
 }
 component AnchorPanel inherits Rectangle {
     background: #28384c;
 }
 
 export component AnchorsDemo inherits Window {
-    title: "XRack · 锚点布局";
+    title: "XRack · Anchors";
     width: 460px; height: 260px;
     background: #182331;
     in property <length> sidebar-width: 120px;
@@ -1139,7 +1139,7 @@ export component AnchorsDemo inherits Window {
         anchor-bottom-margin: 20px;
         action := Button {
             anchor-center-in: parent;
-            text <- "点击 " + root.clicks;
+            text <- "Click " + root.clicks;
             clicked => { root.clicks += 1; }
         }
     }
@@ -1181,7 +1181,7 @@ export component AnchoredContainersDemo inherits ApplicationWindow {
 }
 
 export component GeometryDemo inherits Window {
-    title <- "XRack · 实际布局几何";
+    title <- "XRack · Layout geometry";
     width <- 500px; height <- 290px;
     background <- #182331;
     in property <bool> show-panel: true;
@@ -1208,17 +1208,17 @@ export component GeometryDemo inherits Window {
         status := Text {
             width <- 420px; height <- 28px;
             text <- root.panel-ready
-                ? "布局宽度 " + (root.panel-width / 1px) + " · 窗口宽度 " + (root.panel-window-width / 1px)
-                : "面板未布局";
+                ? "Layout width " + (root.panel-width / 1px) + " · Window width " + (root.panel-window-width / 1px)
+                : "Panel not laid out";
         }
         trigger := Button {
-            text <- "显示按面板宽度布局的浮层";
+            text <- "Overlay sized to panel";
             clicked => { root.show-details(); }
             details := PopupWindow {
                 width <- panel.layout-width;
                 height <- 36px;
                 background <- #35516b;
-                Text { text <- "浮层宽度来自已排版的面板"; }
+                Text { text <- "Overlay uses measured panel width"; }
             }
         }
     }
@@ -1232,7 +1232,7 @@ component GeometryPanel inherits Rectangle {
 }
 
 export component WheelDemo inherits Window {
-    title <- "XRack · 滚轮缩放";
+    title <- "XRack · Scroll to zoom";
     width <- 460px; height <- 300px;
     background <- #182331;
     in property <bool> zoom-enabled: true;
@@ -1252,7 +1252,7 @@ export component WheelDemo inherits Window {
         root.pan-y = active ? y - (y - root.pan-y) * (scale / root.zoom) : root.pan-y;
         root.zoom = active ? scale : root.zoom;
     }
-    Text { x <- 16px; y <- 12px; text <- "Ctrl + 滚轮缩放画布 · 普通滚轮滚动"; font-size <- 18px; }
+    Text { x <- 16px; y <- 12px; text <- "Ctrl + Scroll to zoom · Wheel scrolling"; font-size <- 18px; }
     viewport := ScrollView {
         x <- 16px; y <- 44px; width <- 428px; height <- 210px;
         content-height <- 380px;
@@ -1286,14 +1286,14 @@ export component WheelDemo inherits Window {
                     }
                 }
             }
-            Text { x <- 16px; y <- 224px; text <- "画布之外的内容"; }
+            Text { x <- 16px; y <- 224px; text <- "Outside canvas"; }
         }
     }
-    Text { x <- 16px; y <- 267px; text <- "缩放 " + root.zoom + "×"; color <- #acc0db; }
+    Text { x <- 16px; y <- 267px; text <- "Scale " + root.zoom + "×"; color <- #acc0db; }
 }
 
 export component HoverDemo inherits Window {
-    title <- "XRack · 悬停与点击";
+    title <- "XRack · Hover and click";
     width <- 420px; height <- 240px;
     background <- #182331;
     in property <bool> block-inner: false;
@@ -1312,7 +1312,7 @@ export component HoverDemo inherits Window {
     out property <bool> both-on-entry: false;
     out property <int> clicks: 0;
 
-    Text { x <- 16px; y <- 12px; text <- "移动光标查看悬停 · 点击打开预览"; font-size <- 18px; }
+    Text { x <- 16px; y <- 12px; text <- "Move pointer to hover · Click to preview"; font-size <- 18px; }
     area := HoverHandler {
         x <- 16px; y <- 44px; width <- 388px; height <- 178px;
         cursor-shape <- crosshair;
@@ -1331,7 +1331,7 @@ export component HoverDemo inherits Window {
                 exited() => { root.button-exits += 1; }
                 preview := Button {
                     width <- 154px; height <- 46px;
-                    text <- "打开预览";
+                    text <- "Open preview";
                     background <- button-area.hovered ? #4969df : #344c80;
                     clicked() => { root.clicks += 1; root.preview-open = true; }
                 }
@@ -1345,14 +1345,14 @@ export component HoverDemo inherits Window {
     }
     preview-dialog := Dialog {
         open <-> root.preview-open;
-        title <- "预览";
+        title <- "Preview";
         width <- 220px; height <- 110px;
-        Text { x <- 16px; y <- 12px; text <- "按钮点击已收到"; }
+        Text { x <- 16px; y <- 12px; text <- "Click received"; }
     }
 }
 
 export component PointerDemo inherits Window {
-    title <- "XRack · 指针事件";
+    title <- "XRack · Pointer events";
     width <- 420px; height <- 270px;
     background <- #182331;
     in property <bool> area-enabled: true;
@@ -1388,7 +1388,7 @@ export component PointerDemo inherits Window {
     out property <length> wheel-y: 0px;
     out property <bool> wheel-tint: false;
 
-    Text { x <- 16px; y <- 12px; text <- "长按标记 · Ctrl + 滚轮切换底色"; font-size <- 18px; }
+    Text { x <- 16px; y <- 12px; text <- "Long-press mark · Ctrl + Scroll for color"; font-size <- 18px; }
     viewport := ScrollView {
         x <- 16px; y <- 48px; width <- 388px; height <- 170px;
         content-height <- 360px;
@@ -1453,25 +1453,25 @@ export component PointerDemo inherits Window {
                     }
                 }
             }
-            Text { x <- 16px; y <- 155px; text <- "继续滚动以接管触摸手势"; }
+            Text { x <- 16px; y <- 155px; text <- "Keep scrolling to take control"; }
         }
     }
     Text {
         x <- 16px; y <- 232px; color <- #acc0db;
-        text <- root.hold-highlight ? "已长按"
-            : root.phase == PointerEventKind.down ? "已按下"
-            : root.phase == PointerEventKind.move ? "正在移动"
-            : root.phase == PointerEventKind.up ? (root.double-clicks > 0 ? "双击完成" : "已释放")
-            : root.events > 0 ? "已取消" : "等待输入";
+        text <- root.hold-highlight ? "Held"
+            : root.phase == PointerEventKind.down ? "Pressed"
+            : root.phase == PointerEventKind.move ? "Moving"
+            : root.phase == PointerEventKind.up ? (root.double-clicks > 0 ? "Double-click to finish" : "Released")
+            : root.events > 0 ? "Canceled" : "Waiting for input";
     }
     Text {
         x <- 184px; y <- 232px; color <- #acc0db;
-        text <- "触点 " + root.active-touches + " · 最近 ID " + root.last-finger-id;
+        text <- "Touch point " + root.active-touches + " · Recent ID " + root.last-finger-id;
     }
 }
 
 export component PointerPassThroughDemo inherits Window {
-    title <- "XRack · 输入穿透";
+    title <- "XRack · Pass through";
     width <- 420px; height <- 210px;
     background <- #182331;
     in-out property <bool> overlay-enabled: true;
@@ -1487,7 +1487,7 @@ export component PointerPassThroughDemo inherits Window {
 
     enable-overlay := CheckBox {
         x <- 16px; y <- 16px; width <- 208px; height <- 32px;
-        text <- "启用上层触控区";
+        text <- "Enable top layer";
         checked <-> root.overlay-enabled;
     }
     lower-hover := HoverHandler {
@@ -1497,7 +1497,7 @@ export component PointerPassThroughDemo inherits Window {
             wheel(event) => { root.lower-wheel-events += 1; accept }
             lower-button := Button {
                 width <- 388px; height <- 72px;
-                text <- "底层按钮 · " + root.lower-clicks;
+                text <- "Base button · " + root.lower-clicks;
                 clicked() => { root.lower-clicks += 1; }
             }
         }
@@ -1508,7 +1508,7 @@ export component PointerPassThroughDemo inherits Window {
         enabled <- root.overlay-enabled;
         accepted-buttons <- root.secondary-only ? [secondary] : [primary, secondary, middle];
         cursor-shape <- grab;
-        accessible-name <- "上层触控区";
+        accessible-name <- "Top touch area";
         clicked() => { root.overlay-clicks += 1; }
         pointer-event(event) => {
             root.secondary-releases += event.button == PointerButton.secondary
@@ -1522,18 +1522,18 @@ export component PointerPassThroughDemo inherits Window {
         }
         child-button := Button {
             x <- 270px; y <- 18px; width <- 104px; height <- 36px;
-            text <- "子按钮 · " + root.child-clicks;
+            text <- "Child button · " + root.child-clicks;
             clicked() => { root.child-clicks += 1; }
         }
     }
     Text {
         x <- 16px; y <- 163px; color <- #acc0db;
-        text <- "上层点击 " + root.overlay-clicks + " · 右键 " + root.secondary-releases
-            + " · 滚轮 " + root.overlay-wheel-events + " / " + root.lower-wheel-events;
+        text <- "Top click " + root.overlay-clicks + " · Right-click " + root.secondary-releases
+            + " · Wheel " + root.overlay-wheel-events + " / " + root.lower-wheel-events;
     }
     only-secondary := CheckBox {
         x <- 224px; y <- 16px; width <- 180px; height <- 32px;
-        text <- "上层仅接收右键";
+        text <- "Top handles right-clicks only";
         checked <-> root.secondary-only;
     }
 }
@@ -1546,7 +1546,7 @@ component DirectionExamplePair inherits HorizontalLayout {
 }
 
 export component LayoutDirectionDemo inherits Window {
-    title <- "XRack · 双向布局";
+    title <- "XRack · Bidirectional";
     width <- 560px; height <- 380px;
     background <- #182331;
     in-out property <LayoutDirection> direction: right-to-left;
@@ -1556,7 +1556,7 @@ export component LayoutDirectionDemo inherits Window {
 
     toggle-direction := Button {
         x <- 18px; y <- 12px; width <- 168px; height <- 32px;
-        text <- root.direction == LayoutDirection.right-to-left ? "切换到 LTR" : "切换到 RTL";
+        text <- root.direction == LayoutDirection.right-to-left ? "Switch to LTR" : "Switch to RTL";
         clicked => {
             root.direction = root.direction == LayoutDirection.right-to-left
                 ? LayoutDirection.left-to-right : LayoutDirection.right-to-left;
@@ -1566,13 +1566,13 @@ export component LayoutDirectionDemo inherits Window {
         x <- 18px; y <- 62px; width <- 200px; height <- 40px;
         padding-left <- 11px; padding-right <- 23px;
         spacing <- 7px; alignment <- start;
-        first := Button { text <- "一"; width <- 48px; clicked => { root.presses += 1; } }
-        second := Button { text <- "二"; width <- 48px; clicked => { root.presses += 10; } }
+        first := Button { text <- "One"; width <- 48px; clicked => { root.presses += 1; } }
+        second := Button { text <- "Two"; width <- 48px; clicked => { root.presses += 10; } }
     }
     vertical := VerticalLayout {
         x <- 240px; y <- 62px; width <- 150px; height <- 40px;
         padding-left <- 11px; padding-right <- 23px; cross-axis-alignment <- start;
-        item := Button { text <- "首项"; width <- 50px; }
+        item := Button { text <- "First item"; width <- 50px; }
     }
     fixed := DirectionExamplePair {
         x <- 416px; y <- 62px; width <- 120px; height <- 40px;
@@ -1581,16 +1581,16 @@ export component LayoutDirectionDemo inherits Window {
     tracks := GridLayout {
         x <- 18px; y <- 124px; width <- 170px; height <- 34px;
         Row {
-            col-zero := Button { text <- "列 0"; }
-            col-one := Button { text <- "列 1"; }
+            col-zero := Button { text <- "column 0"; }
+            col-one := Button { text <- "column 1"; }
         }
     }
     flow := FlowLayout {
         x <- 205px; y <- 124px; width <- 157px; height <- 72px;
         horizontal-spacing <- 7px; vertical-spacing <- 4px;
-        flow-one := Label { text <- "一"; width <- 64px; height <- 27px; }
-        flow-two := Label { text <- "二"; width <- 64px; height <- 27px; }
-        flow-three := Label { text <- "三"; width <- 64px; height <- 27px; }
+        flow-one := Label { text <- "One"; width <- 64px; height <- 27px; }
+        flow-two := Label { text <- "Two"; width <- 64px; height <- 27px; }
+        flow-three := Label { text <- "Three"; width <- 64px; height <- 27px; }
     }
     flex := FlexboxLayout {
         x <- 376px; y <- 124px; width <- 160px; height <- 40px;
@@ -1603,11 +1603,11 @@ export component LayoutDirectionDemo inherits Window {
         x <- 18px; y <- 216px; width <- 310px; height <- 150px;
         cell-width <- 88px; cell-height <- 33px; spacing <- 6px;
         current-index <-> root.grid-index;
-        for index in 18 : ItemDelegate { text <- "记录 " + index; }
+        for index in 18 : ItemDelegate { text <- "History " + index; }
     }
     selected-cell := Label {
         x <- 351px; y <- 234px; width <- 181px;
-        text <- "当前索引 " + root.grid-index;
+        text <- "Current index " + root.grid-index;
     }
 }
 

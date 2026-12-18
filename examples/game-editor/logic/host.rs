@@ -256,14 +256,15 @@ pub(super) fn preview(
             let receiver = if let Some(s) = live {
                 method.native.receiver(
                     &s.runtime.app.world,
-                    s.entity(target).ok_or_else(|| invalid("缺少运行对象"))?,
+                    s.entity(target)
+                        .ok_or_else(|| invalid("Missing live object"))?,
                 )
             } else {
                 let data = map
                     .scene
                     .components(target)
                     .and_then(|c| c.get(owner))
-                    .ok_or_else(|| invalid("缺少方法组件"))?;
+                    .ok_or_else(|| invalid("Missing method component"))?;
                 method.native.preview(reg, data)
             }
             .map_err(io::Error::other)?;
@@ -290,7 +291,7 @@ pub(super) fn preview(
             s.trim()
                 .parse::<u32>()
                 .map(i64::from)
-                .map_err(|_| invalid("帧和生命值必须是非负整数"))
+                .map_err(|_| invalid("Frame and health must be nonnegative integers"))
         };
         binding.invoke(Some((number(&input[0])?, number(&input[1])?)), &[], values)?
     };
@@ -330,21 +331,23 @@ impl Actors {
                 .is_some_and(|c| c.contains_key(NAME))
             {
                 let asset = crate::play::read::<ActorSource>(map, obj.id, NAME)
-                    .ok_or_else(|| invalid("无法读取 XRack 源码"))?;
+                    .ok_or_else(|| invalid("Cannot read XRack Source"))?;
                 if !asset.shared.is_empty() {
                     let first = shared
                         .entry(asset.shared.clone())
                         .or_insert_with(|| asset.source.clone());
                     if first != &asset.source {
                         return Err(io::Error::other(format!(
-                            "共享蓝图 {} 的实例源码不一致，请重新应用或独立化",
+                            "Shared blueprint {} instance sources differ. Reapply or make independent",
                             asset.shared
                         )));
                     }
                 }
                 if !actors.bindings.contains_key(&asset.source) {
                     if actors.bindings.len() >= 64 {
-                        return Err(invalid("场景最多支持 64 份不同的 XRack 逻辑源码"));
+                        return Err(invalid(
+                            "Scene supports up to 64 different versions XRack Logic source",
+                        ));
                     }
                     let binding = Projection::parse(&asset.source)
                         .and_then(|doc| Binding::new(&doc, reg, None))
@@ -399,7 +402,9 @@ impl Actors {
                     .iter()
                     .map(|(id, change)| (*id, change.owner.as_str(), change.edit())),
             )
-            .map_err(|e| io::Error::other(format!("帧 {frame} · ECS 字段写入已回滚 · {e}")))?;
+            .map_err(|e| {
+                io::Error::other(format!("Frame {frame} · ECS Field write rolled back · {e}"))
+            })?;
         }
         if commit {
             pending.apply(world);
@@ -451,7 +456,7 @@ impl Actors {
             layer
                 .entity(key)
                 .filter(|e| world.contains(*e))
-                .ok_or_else(|| io::Error::other(format!("目标 #{key} 未挂载")))
+                .ok_or_else(|| io::Error::other(format!("Target #{key} Detached")))
         };
         for (entity, source) in world.query::<ActorSource>() {
             let Some(p) = world.get::<Placement>(entity) else {
@@ -461,7 +466,7 @@ impl Actors {
             let binding = self
                 .bindings
                 .get(&proposed.as_ref().unwrap_or(source).source)
-                .ok_or_else(|| invalid("找不到已编译的 XRack 组件"))?;
+                .ok_or_else(|| invalid("Compiled artifact not found XRack Component"))?;
             let mut input = Frame::live(&binding.requests, reg, world, entity, layer)?;
             for method in &binding.methods {
                 let to = resolve(entity, &method.via)?;
@@ -543,7 +548,7 @@ impl Actors {
             changes.extend(fields.changes.into_iter().map(|change| (entity, change)));
             if output.drive.is_some() && !world.has::<crate::play::Drive>(entity) {
                 return Err(io::Error::other(format!(
-                    "#{} · drive 需要无其他运动控制器或碰撞体的根对象",
+                    "#{} · drive Select a root without other motors or colliders",
                     id
                 )));
             }

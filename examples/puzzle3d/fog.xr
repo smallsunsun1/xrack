@@ -7,7 +7,7 @@ struct FogActor {
 }
 
 export component SceneFogDemo inherits Window {
-    title <- "XRack · 山谷晨雾";
+    title <- "XRack · Valley mist";
     width <- 600px; height <- 422px;
     resizable <- false;
     background <- #1b2e40;
@@ -70,10 +70,10 @@ export component SceneFogDemo inherits Window {
     }
     HorizontalLayout {
         x <- 14px; y <- 366px; width <- 572px; height <- 44px; spacing <- 8px;
-        height-toggle := CheckBox { width <- 96px; text <- "高度雾"; checked <-> root.height-fog; }
-        depth-toggle := CheckBox { width <- 96px; text <- "距离雾"; checked <-> root.depth-fog; }
-        transmit-toggle := CheckBox { width <- 96px; text <- "亮部透射"; checked <-> root.light-transmission; enabled <- root.depth-fog; }
-        reverse-toggle := CheckBox { width <- 96px; text <- "倒置高度"; checked <-> root.reversed; enabled <- root.height-fog; }
+        height-toggle := CheckBox { width <- 96px; text <- "Height fog"; checked <-> root.height-fog; }
+        depth-toggle := CheckBox { width <- 96px; text <- "Distance fog"; checked <-> root.depth-fog; }
+        transmit-toggle := CheckBox { width <- 96px; text <- "Bright transmission"; checked <-> root.light-transmission; enabled <- root.depth-fog; }
+        reverse-toggle := CheckBox { width <- 96px; text <- "Invert height"; checked <-> root.reversed; enabled <- root.height-fog; }
         curve := Slider { width <- 145px; minimum <- 0.25; maximum <- 4; value <-> root.height-curve; }
     }
 }

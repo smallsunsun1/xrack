@@ -299,7 +299,9 @@ mod tests {
         let end = start + text.len();
         let focus = driver.node("review-diff").focus_handle().unwrap();
         focus.publish_text_selection(end, start..end, text);
-        driver.update(|_| {});
+        // A refresh would publish the headless input driver's empty selection
+        // over the one just supplied by the native text surface.
+        assert_eq!(focus.selected_text(), text);
         assert!(driver.menu_shortcut("Primary+F".parse().unwrap()));
         assert_eq!(driver.component().get_review_find_query(), text);
         assert_eq!(driver.component().get_review_find_count(), 1);

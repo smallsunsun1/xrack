@@ -24,9 +24,9 @@ pub(super) fn validate(plugins: &[Box<dyn EditorPlugin>], reg: &Registry) -> io:
         let field = reg
             .properties(e.component)
             .and_then(|ps| ps.iter().find(|p| p.name == e.path))
-            .ok_or_else(|| invalid("扩展属性必须是已注册的组件字段"))?;
+            .ok_or_else(|| invalid("Extension properties must be registered fields"))?;
         if e.title.trim().is_empty() || !seen.insert((e.component, e.path)) {
-            return Err(invalid("属性编辑器标题为空或注册重复"));
+            return Err(invalid("Empty or duplicate property editor title"));
         }
         match e.control {
             PropertyControl::Slider { min, max, step }
@@ -43,20 +43,20 @@ pub(super) fn validate(plugins: &[Box<dyn EditorPlugin>], reg: &Registry) -> io:
                         .is_some_and(|v| v < max)
                     || field.read_only =>
             {
-                return Err(invalid("无效的属性滑块"));
+                return Err(invalid("Invalid property slider"));
             }
             PropertyControl::Meter { min, max }
                 if min >= max || field.kind != FieldKind::Number =>
             {
-                return Err(invalid("无效的属性计量条"));
+                return Err(invalid("Invalid property meter"));
             }
             PropertyControl::Presets(items) => {
                 if items.is_empty() || items.len() > 64 || field.read_only {
-                    return Err(invalid("预设数量或访问权限无效"));
+                    return Err(invalid("Invalid presets or access rights"));
                 }
                 for &(title, value) in items {
                     if title.trim().is_empty() {
-                        return Err(invalid("预设标题不能为空"));
+                        return Err(invalid("Preset title cannot be blank"));
                     }
                     reg.inspect_fields(e.component, None, Some(FieldEdit::Set(e.path, value)))
                         .map_err(io::Error::other)?;
@@ -227,17 +227,17 @@ impl Editor {
             let can_reset = defaults && modified > 0 && !locked && self.session.is_none();
             ui.set_details_resettable(can_reset);
             ui.set_details_comparison(if incomplete {
-                "部分对象缺少可写字段，不能批量提交".to_owned()
+                "Some objects lack a writable field. Cannot commit in bulk".to_owned()
             } else if self.session.is_some() {
-                "运行时快照".to_owned()
+                "Runtime snapshot".to_owned()
             } else {
                 format!(
-                    "{} 个对象   ·   {}",
+                    "{} objects   ·   {}",
                     targets.len(),
                     if defaults {
-                        format!("{modified} 处偏离默认值")
+                        format!("{modified} nondefault values")
                     } else {
-                        "无默认值".into()
+                        "No default".into()
                     }
                 )
             });
@@ -294,8 +294,8 @@ impl Editor {
                 }
                 PropertyControl::Text => match prop.kind {
                     FieldKind::Toggle => {
-                        choice("开启", "true");
-                        choice("关闭", "false");
+                        choice("On", "true");
+                        choice("Close", "false");
                     }
                     FieldKind::Choice(items) => {
                         for item in items {
@@ -321,17 +321,17 @@ impl Editor {
     ) -> io::Result<&'static str> {
         if action == "details-open" {
             ui.set_details_open(true);
-            return Ok("对象属性");
+            return Ok("Object properties");
         }
         if !ui.get_details_open() {
-            return Err(invalid("属性窗口已关闭"));
+            return Err(invalid("Properties window closed"));
         }
         let state = &mut self.details_window;
         match action {
-            "details-filter" => return Ok("已更新属性筛选"),
+            "details-filter" => return Ok("Property filter updated"),
             "details-stars" => {
                 state.only_stars = !state.only_stars;
-                return Ok("已切换收藏筛选");
+                return Ok("Favorites filter toggled");
             }
             "details-select" => {
                 state.selection = Some(
@@ -339,9 +339,9 @@ impl Editor {
                         .rows
                         .get(value as usize)
                         .cloned()
-                        .ok_or_else(|| invalid("属性已改变"))?,
+                        .ok_or_else(|| invalid("Property changed"))?,
                 );
-                return Ok("已选中属性");
+                return Ok("Property selected");
             }
             _ => {}
         }
@@ -349,13 +349,13 @@ impl Editor {
             .selection
             .clone()
             .filter(|(id, _, _)| Some(*id) == self.selected)
-            .ok_or_else(|| invalid("当前对象已改变"))?;
+            .ok_or_else(|| invalid("Current object changed"))?;
         if action == "details-copy" {
             if ui.get_details_mixed() {
-                return Err(invalid("多选值不一致，请先选择一个对象"));
+                return Err(invalid("Mixed values. Select an object first"));
             }
             state.copied = Some((name, path, ui.get_details_value()));
-            return Ok("已复制该字段，选择其他对象的同一字段即可粘贴");
+            return Ok("Field copied, Paste into the same field of another object");
         }
         if action == "details-star" {
             let mut next = self.prefs.clone();
@@ -364,11 +364,11 @@ impl Editor {
                 next.favorite_fields.insert(token);
             }
             self.persist(next)?;
-            return Ok("已更新收藏");
+            return Ok("Favorites updated");
         }
         if !value.is_finite() || (action == "details-option" && (value < 0. || value.fract() != 0.))
         {
-            return Err(invalid("无效的属性参数"));
+            return Err(invalid("Invalid property argument"));
         }
         let reset = action == "details-reset";
         let new = match action {
@@ -380,12 +380,12 @@ impl Editor {
                 .as_ref()
                 .filter(|(c, k, _)| c == &name && k == &path)
                 .map(|(_, _, v)| v.clone())
-                .ok_or_else(|| invalid("请先复制相同属性"))?,
+                .ok_or_else(|| invalid("Copy the same property first"))?,
             "details-option" => state
                 .choices
                 .get(value as usize)
                 .cloned()
-                .ok_or_else(|| invalid("预设已变化"))?,
+                .ok_or_else(|| invalid("Preset changed"))?,
             "details-number"
                 if ui.get_details_kind() == 1
                     && value.is_finite()
@@ -400,7 +400,7 @@ impl Editor {
             {
                 ui.get_details_draft()
             }
-            _ => return Err(invalid("无效属性值")),
+            _ => return Err(invalid("Invalid property value")),
         };
         if !reset
             && let Some(custom) = self
@@ -410,39 +410,39 @@ impl Editor {
                 .find(|c| c.component == name && c.path == path)
         {
             match custom.control {
-                PropertyControl::Meter { .. } => return Err(invalid("计量条为只读")),
+                PropertyControl::Meter { .. } => return Err(invalid("Read-only meter")),
                 PropertyControl::Slider { min, max, step } => {
                     let n = new
                         .trim()
                         .parse::<i32>()
-                        .map_err(|_| invalid("请输入整数"))?;
+                        .map_err(|_| invalid("Enter an integer"))?;
                     if !(min..=max).contains(&n)
                         || (i64::from(n) - i64::from(min)) % i64::from(step) != 0
                     {
-                        return Err(invalid("数值不在控件范围内或步长无效"));
+                        return Err(invalid("Value out of range or invalid step"));
                     }
                 }
                 PropertyControl::Presets(items) if !items.iter().any(|(_, v)| *v == new) => {
-                    return Err(invalid("请选择已注册的预设"));
+                    return Err(invalid("Select a registered preset"));
                 }
                 _ => {}
             }
         }
         if ui.get_details_lock() || super::nodes::locked(&name, &path) {
-            return Err(invalid("此属性为只读"));
+            return Err(invalid("Read-only property"));
         }
         if let Some(session) = self.session.as_mut() {
             self.inspector.select_component(&name)?;
             session.edit(&self.inspector, id, FieldEdit::Set(&path, &new))?;
         } else {
             let ids = self.targets(id);
-            self.doc.transaction(format!("编辑 {name}.{path}"), |map| {
+            self.doc.transaction(format!("Edit {name}.{path}"), |map| {
                 for target in ids {
                     let fields = map
                         .scene
                         .components(target)
                         .and_then(|c| c.get(&name))
-                        .ok_or_else(|| invalid("多选对象缺少该组件"))?;
+                        .ok_or_else(|| invalid("Component missing from selection"))?;
                     let data = self
                         .inspector
                         .registry()
@@ -452,7 +452,7 @@ impl Editor {
                         .iter()
                         .any(|(field, prop, _)| field == path && !prop.read_only)
                     {
-                        return Err(invalid("该字段不存在或只读"));
+                        return Err(invalid("Field missing or read only"));
                     }
                     let default;
                     let value = if reset {
@@ -476,7 +476,7 @@ impl Editor {
                 Ok::<_, io::Error>(())
             })?;
         }
-        Ok("已应用属性修改")
+        Ok("Property changes applied")
     }
 }
 
@@ -494,5 +494,5 @@ fn baseline(
     data.stored
         .get(key)
         .cloned()
-        .ok_or_else(|| invalid("没有该字段的默认值"))
+        .ok_or_else(|| invalid("Field has no default"))
 }

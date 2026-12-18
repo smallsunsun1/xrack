@@ -17,7 +17,7 @@ struct FeedDisplay {
 }
 
 export component SceneCaptureDemo inherits Window {
-    title <- "XRack · 命名场景画面";
+    title <- "XRack · Named scene output";
     width <- 560px; height <- 382px; resizable <- false;
     background <- #172738;
     in-out property <string> feed-camera: "near-eye";
@@ -90,23 +90,23 @@ export component SceneCaptureDemo inherits Window {
         ];
     }
 
-    Label { x <- 12px; y <- 283px; width <- 252px; height <- 26px; text <- "同一捕获 · 最近邻"; }
-    Label { x <- 290px; y <- 283px; width <- 252px; height <- 26px; text <- "同一捕获 · 线性采样"; }
+    Label { x <- 12px; y <- 283px; width <- 252px; height <- 26px; text <- "Same capture · Nearest"; }
+    Label { x <- 290px; y <- 283px; width <- 252px; height <- 26px; text <- "Same capture · Linear filter"; }
     switch-camera := Button {
         x <- 12px; y <- 325px; width <- 115px; height <- 33px;
-        text <- "切换相机";
+        text <- "Switch camera";
         clicked => { root.feed-camera = root.feed-camera == "near-eye" ? "far-eye" : "near-eye"; }
     }
     switch-layer := Button {
         x <- 137px; y <- 325px; width <- 115px; height <- 33px;
-        text <- "切换图层"; clicked => { root.feed-layers = root.feed-layers == 2 ? 4 : 2; }
+        text <- "Toggle layers"; clicked => { root.feed-layers = root.feed-layers == 2 ? 4 : 2; }
     }
     CheckBox {
         x <- 263px; y <- 325px; width <- 122px; height <- 33px;
-        text <- "启用捕获"; checked <-> root.feed-enabled;
+        text <- "Capture on"; checked <-> root.feed-enabled;
     }
     CheckBox {
         x <- 395px; y <- 325px; width <- 151px; height <- 33px;
-        text <- "显示两路效果"; checked <-> root.display-feeds;
+        text <- "Show both"; checked <-> root.display-feeds;
     }
 }

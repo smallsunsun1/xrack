@@ -139,6 +139,23 @@ fn vs_atlas_instances(@builtin(vertex_index) i: u32, @location(0) rect: vec4<f32
     let p = rect.xy + rect.zw * corners[i];
     return AtlasVertex(vec4(2.0 * p.x / viewSize.x - 1., 1. - 2.0 * p.y / viewSize.y, 0., 1.),source,clip);
 }
+// A strip uses four vertices per instance. Keep a full pixel of guard
+// outside the soft-clip fringe. The fragment coverage remains authoritative.
+@vertex
+fn vs_atlas_strip(@builtin(vertex_index) i:u32, @location(0) rect:vec4f,
+                  @location(1) source:vec4f, @location(2) clip:vec4f) -> AtlasVertex {
+    var lo=rect.xy;
+    var hi=rect.xy+rect.zw;
+    if source.w>0.0 {
+        let guard=1.+0.5/source.w;
+        lo=max(lo,floor(clip.xy-clip.zw-guard));
+        hi=min(hi,ceil(clip.xy+clip.zw+guard));
+    }
+    if source.z==0. || any(lo>=hi) {hi=lo;}
+    let p=select(lo,hi,vec2<bool>((i&2u)!=0u,(i&1u)!=0u));
+    return AtlasVertex(vec4f(2.*p.x/viewSize.x-1.,1.-2.*p.y/viewSize.y,0.,1.),source,clip);
+}
+
 @fragment
 fn fs_atlas_instances(in: AtlasVertex) -> @location(0) vec4<f32> {
     let distance = abs(in.pos.xy - in.clip.xy) - in.clip.zw;
@@ -154,6 +171,20 @@ fn fs_mask_layer(vertex: VertexOutput) -> @location(0) vec4<f32> {
     let color = renderImage(vertex, params) * strokeMask(vertex, params);
     let layer = round(clamp(color, vec4(0.), vec4(1.)) * 255.0) / 255.0;
     return layer * params.paint_mat[2].w * scissorMask(vertex.fpos, params);
+}
+
+// The viewport has already passed through the sRGB attachment. Keep
+// the exact image filter, sample position, edge coverage and scissor.
+@fragment
+fn fs_display_image(vertex: VertexOutput) -> @location(0) vec4<f32> {
+    if i32(params.shader_type) == SHADER_TYPE_TextureCopyUnclipped {
+        return textureSampleBias(image_texture, image_sampler, vertex.ftcoord, -0.5);
+    }
+    let stroke = strokeMask(vertex, params);
+    if stroke < params.stroke_thr { discard; }
+    let uv = (params.paint_mat * vec3f(vertex.fpos, 1.)).xy / params.extent;
+    return textureSampleBias(image_texture, image_sampler, uv, -0.5)
+        * (stroke * scissorMask(vertex.fpos, params));
 }
 
 @fragment

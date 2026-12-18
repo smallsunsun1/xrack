@@ -17,7 +17,7 @@ struct SurfaceActor {
 }
 
 export component CaptureMaterialChannelsDemo inherits Window {
-    title <- "XRack · 延迟光照";
+    title <- "XRack · Deferred lighting";
     width <- 540px; height <- 372px; resizable <- false;
     background <- #172437;
     in-out property <float> light-x: -2;
@@ -90,14 +90,14 @@ export component CaptureMaterialChannelsDemo inherits Window {
     }
     move-light := Button {
         x <- 17px; y <- 322px; width <- 149px; height <- 32px;
-        text <- "移动点光源"; clicked => { root.light-x = -root.light-x; }
+        text <- "Move light"; clicked => { root.light-x = -root.light-x; }
     }
     toggle-metalness := Button {
         x <- 187px; y <- 322px; width <- 152px; height <- 32px;
-        text <- "切换金属度"; clicked => { root.metalness = root.metalness == 0.25 ? 0.8 : 0.25; }
+        text <- "Toggle metallic"; clicked => { root.metalness = root.metalness == 0.25 ? 0.8 : 0.25; }
     }
     CheckBox {
         x <- 357px; y <- 322px; width <- 163px; height <- 32px;
-        text <- "只显示发光"; checked <-> root.emission-only;
+        text <- "Emission only"; checked <-> root.emission-only;
     }
 }

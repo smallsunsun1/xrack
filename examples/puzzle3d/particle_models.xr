@@ -15,7 +15,7 @@ struct ModelParticleActor {
 }
 
 export component ParticleModelsDemo inherits Window {
-    title <- "XRack · 模型粒子";
+    title <- "XRack · Mesh particles";
     width <- 670px; height <- 457px;
     background <- #182333;
 
@@ -77,14 +77,14 @@ export component ParticleModelsDemo inherits Window {
     }
     prototype-toggle := Button {
         x <- 18px; y <- 365px; width <- 110px; height <- 36px;
-        text <- root.imported ? "glTF 网格" : "立方体";
+        text <- root.imported ? "glTF Meshes" : "Cube";
         clicked => { root.imported = !root.imported; }
     }
-    spin-toggle := CheckBox { x <- 143px; y <- 365px; width <- 86px; height <- 36px; text <- "旋转"; checked <-> root.spin; }
-    cover-toggle := CheckBox { x <- 242px; y <- 365px; width <- 87px; height <- 36px; text <- "遮挡"; checked <-> root.cover; }
-    fade-toggle := CheckBox { x <- 346px; y <- 365px; width <- 104px; height <- 36px; text <- "半透明"; checked <-> root.translucent; }
-    Label { x <- 477px; y <- 365px; width <- 50px; height <- 36px; text <- "光照"; }
+    spin-toggle := CheckBox { x <- 143px; y <- 365px; width <- 86px; height <- 36px; text <- "Rotation"; checked <-> root.spin; }
+    cover-toggle := CheckBox { x <- 242px; y <- 365px; width <- 87px; height <- 36px; text <- "Occlusion"; checked <-> root.cover; }
+    fade-toggle := CheckBox { x <- 346px; y <- 365px; width <- 104px; height <- 36px; text <- "Translucent"; checked <-> root.translucent; }
+    Label { x <- 477px; y <- 365px; width <- 50px; height <- 36px; text <- "Lighting"; }
     light-slider := Slider { x <- 525px; y <- 366px; width <- 123px; height <- 35px; minimum <- -160; maximum <- 160; value <-> root.light-angle; }
-    Label { x <- 18px; y <- 413px; width <- 52px; height <- 36px; text <- "时间"; }
+    Label { x <- 18px; y <- 413px; width <- 52px; height <- 36px; text <- "Time"; }
     time-slider := Slider { x <- 72px; y <- 413px; width <- 576px; height <- 35px; minimum <- 0; maximum <- 2.1; value <-> root.time; }
 }

@@ -80,10 +80,10 @@ impl Editor {
     pub(super) fn start_import(&mut self, paths: Vec<PathBuf>, kind: Kind) -> io::Result<()> {
         let folder = kind == Kind::Directory;
         if self.session.is_some() || self.peer.is_some() || paths.is_empty() {
-            return Err(invalid("只可在本地编辑时导入资源"));
+            return Err(invalid("Import assets in local edit mode"));
         }
         if self.pending_import.is_some() {
-            return Err(invalid("已有导入任务正在进行"));
+            return Err(invalid("Import already running"));
         }
         let paths = if kind != Kind::Models {
             paths
@@ -99,7 +99,7 @@ impl Editor {
                 .impact
                 .clone()
                 .filter(|plan| plan.current(&self.sources))
-                .ok_or_else(|| invalid("输入文件已改变，请重新检查依赖"))?;
+                .ok_or_else(|| invalid("Input file changed, Recheck dependencies"))?;
             Some(review)
         } else {
             None
@@ -120,7 +120,7 @@ impl Editor {
                         check(&owner)?;
                         let path = &existing
                             .source(key)
-                            .ok_or_else(|| invalid("待更新模型失效"))?
+                            .ok_or_else(|| invalid("Update target expired"))?
                             .file;
                         models.insert(
                             key.clone(),
@@ -140,7 +140,7 @@ impl Editor {
                     files.retain(|path| !known.contains(path));
                 }
                 if files.is_empty() {
-                    return Err(invalid("目录中没有可导入的新模型"));
+                    return Err(invalid("No new models to import"));
                 }
                 stats.total.store(files.len(), Ordering::Relaxed);
                 let progress = |done| {
@@ -180,9 +180,9 @@ impl Editor {
             let n = pending.progress.total.load(Ordering::Relaxed);
             let done = pending.progress.done.load(Ordering::Relaxed);
             ui.set_import_status(if n == 0 {
-                "扫描资源目录…".into()
+                "Scan asset folder…".into()
             } else {
-                format!("导入 {done} / {n}")
+                format!("Import {done} / {n}")
             });
             return Ok(false);
         };
@@ -192,7 +192,9 @@ impl Editor {
         let mut sources = self.sources.clone();
         if let Some(review) = impact {
             if !review.current(&self.sources) {
-                return Err(invalid("后台处理时依赖已改变，旧模型仍有效"));
+                return Err(invalid(
+                    "Dependency changed during processing, Original model retained",
+                ));
             }
             let mut next = self.assets.clone();
             for (key, s) in db.iter() {
@@ -218,7 +220,7 @@ impl Editor {
         }
         for (key, s) in db.iter() {
             if sources.source(key).is_some() {
-                return Err(invalid("导入期间资源已改变，请重试"));
+                return Err(invalid("Asset changed during import. Retry"));
             }
             sources.register(key, s.file.clone(), s.inputs.clone())?;
         }
@@ -257,8 +259,8 @@ impl Editor {
         if let Err(e) = result {
             ui.set_notice(e.to_string());
         } else {
-            ui.set_import_status("准备导入…".into());
-            ui.set_notice("正在后台检查资源和依赖".into());
+            ui.set_import_status("Ready to import…".into());
+            ui.set_notice("Checking assets and dependencies".into());
         }
     }
     pub(super) fn finish_import(&mut self, ui: &mut Studio, cancel: bool) {
@@ -266,7 +268,7 @@ impl Editor {
             self.pending_import = None;
             ui.set_import_busy(false);
             ui.set_failed(false);
-            ui.set_notice("已取消本批导入".into());
+            ui.set_notice("Batch import canceled".into());
             return;
         }
         let result = self.poll_import(ui);
@@ -278,7 +280,7 @@ impl Editor {
         ui.set_failed(result.is_err());
         ui.set_notice(
             result
-                .map(|_| "已导入全部资源。保存项目后保留依赖。".to_owned())
+                .map(|_| "All assets imported. Save project to retain dependencies.".to_owned())
                 .unwrap_or_else(|e| e.to_string()),
         );
     }

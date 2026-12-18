@@ -11,7 +11,7 @@ use std::{
 use workbench_ui::AgentWorkbench;
 
 const EDIT_LIMIT: usize = 1024 * 1024;
-const CONFLICT: &str = "文件已在磁盘上变化，草稿仍保留";
+const CONFLICT: &str = "File changed on disk, Draft kept";
 
 #[derive(Default)]
 pub(super) enum Editor {
@@ -69,24 +69,24 @@ pub(super) enum CloseTarget {
 }
 
 pub(crate) fn read_text(workspace: &str, path: &Path) -> Result<(String, Permissions), String> {
-    let selected = path.to_str().ok_or("文件路径需要使用 UTF-8")?;
+    let selected = path.to_str().ok_or("File path must use UTF-8")?;
     let actual = locate(workspace, selected, FileOrigin::Reference)?;
     if actual.absolute != path {
-        return Err("文件路径已变化，请重新打开".into());
+        return Err("File path changed, Reopen".into());
     }
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
     if !metadata.is_file() {
-        return Err("编辑需要普通文件".into());
+        return Err("Editing requires a regular file".into());
     }
     let file = File::open(path).map_err(|error| error.to_string())?;
     let (bytes, truncated) = read_limited(file, EDIT_LIMIT).map_err(|error| error.to_string())?;
     if truncated {
-        return Err("超过 1 MiB 的文件使用预览模式".into());
+        return Err("exceeds 1 MiB files open in preview mode".into());
     }
     if bytes.contains(&0) {
-        return Err("此文件是二进制文件".into());
+        return Err("Binary file".into());
     }
-    let text = String::from_utf8(bytes).map_err(|_| "此文件不是 UTF-8 文本")?;
+    let text = String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text")?;
     Ok((text, metadata.permissions()))
 }
 
@@ -97,16 +97,16 @@ pub(crate) fn save_text(
     draft: &str,
 ) -> Result<(), String> {
     if draft.len() > EDIT_LIMIT || draft.contains('\0') {
-        return Err("保存需要不超过 1 MiB 的 UTF-8 文本".into());
+        return Err("Saving requires at most 1 MiB of UTF-8 Text".into());
     }
     let (current, permissions) = read_text(workspace, path)?;
     if current != original {
         return Err(CONFLICT.into());
     }
     if permissions.readonly() {
-        return Err("此文件为只读".into());
+        return Err("Read-only file".into());
     }
-    let parent = path.parent().ok_or("无法定位文件的所在目录")?;
+    let parent = path.parent().ok_or("Cannot find containing directory")?;
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
     staged
         .write_all(draft.as_bytes())
@@ -139,7 +139,7 @@ pub(super) fn show(ui: &mut AgentWorkbench, tab: Option<&FileTab>) {
     ui.set_workspace_file_edit_saving(editor.is_some_and(Editor::saving));
     let (text, status) = match editor {
         Some(Editor::Ready(document)) => (document.draft.as_str(), document.status.as_str()),
-        Some(Editor::Loading(_)) => ("", "正在读取完整文件…"),
+        Some(Editor::Loading(_)) => ("", "Reading full file…"),
         Some(Editor::Failed(error)) => ("", error.as_str()),
         _ => ("", ""),
     };
@@ -284,7 +284,7 @@ fn save(ui: &mut AgentWorkbench, browser: Rc<RefCell<Browser>>) {
             return;
         }
         document.saving = Some(token);
-        document.status = "正在保存…".into();
+        document.status = "Saving…".into();
         let payload = (
             id,
             token,
@@ -350,10 +350,10 @@ fn finish_save(
     match result {
         Ok(text) => {
             document.original = text;
-            document.status = "已保存".into();
+            document.status = "Saved".into();
             tab.invalidate();
         }
-        Err(error) => document.status = format!("无法保存（{error}）"),
+        Err(error) => document.status = format!("Cannot save ({error})"),
     }
     if visible {
         show(ui, Some(tab));
@@ -371,7 +371,7 @@ pub(super) fn allow_close(
         return false;
     };
     if tab.editor.saving() {
-        crate::show_status(ui, "此文件正在保存…");
+        crate::show_status(ui, "Saving file…");
         return false;
     }
     if tab.editor.dirty() {

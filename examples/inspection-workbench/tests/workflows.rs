@@ -109,17 +109,17 @@ fn validates_a_draft_preserves_row_identity_and_updates_dashboard() {
     ui.choice_key(xrack::layout::ChoiceKey::Accept);
     assert_eq!(ui.component().get_state_draft(), 2);
     ui.click("apply");
-    assert!(ui.component().get_message().contains("请填写复检备注"));
+    assert!(ui.component().get_message().contains("Add review notes"));
     assert_eq!(ui.component().get_completed(), completed);
 
     ui.click("owner");
-    ui.fill_focused("钱琳");
+    ui.fill_focused("Lin Qian");
     ui.click("note");
-    ui.fill_focused("复检正常，已释放设备。");
+    ui.fill_focused("Recheck OK, Device released.");
     ui.click("apply");
     assert_eq!(ui.component().get_completed(), completed + 1);
     assert_eq!(model.row_key(0), key);
-    assert_eq!(model.row(0).expect("updated row").owner, "钱琳");
+    assert_eq!(model.row(0).expect("updated row").owner, "Lin Qian");
     assert!(ui.component().get_unsaved());
     assert!(!ui.component().get_draft_changed());
     assert!(ui.component().get_last_change().contains("INSP-00001"));
@@ -128,7 +128,7 @@ fn validates_a_draft_preserves_row_identity_and_updates_dashboard() {
 #[test]
 fn saves_snapshots_without_losing_edits_made_during_background_work() -> io::Result<()> {
     let folder = tempfile::tempdir()?;
-    let path = folder.path().join("现场巡检.json");
+    let path = folder.path().join("Field inspection.json");
     let pending: Pending = Rc::new(RefCell::new(None));
     let jobs = pending.clone();
     let mut ui = workbench(Project::sample(100), move |job, finish| {
@@ -138,7 +138,7 @@ fn saves_snapshots_without_losing_edits_made_during_background_work() -> io::Res
 
     select_and_start(&mut ui, 0);
     ui.click("owner");
-    ui.fill_focused("第一次修改");
+    ui.fill_focused("First change");
     ui.click("apply");
     ui.click("save-project");
     choose_file(&mut ui, FileDialogMode::SaveFile, &path);
@@ -146,12 +146,12 @@ fn saves_snapshots_without_losing_edits_made_during_background_work() -> io::Res
     ui.update(|component| assert!(!component.close_requested()));
 
     ui.click("owner");
-    ui.fill_focused("保存期间修改");
+    ui.fill_focused("Edit while saving");
     ui.click("apply");
     let (job, finish) = pending.take().expect("pending save");
     ui.update(|_| finish(job.run()));
     assert!(ui.component().get_unsaved());
-    assert_eq!(Project::read(&path)?.records[0].owner, "第一次修改");
+    assert_eq!(Project::read(&path)?.records[0].owner, "First change");
 
     ui.click("save-project");
     let (job, finish) = pending.take().expect("pending second save");
@@ -169,7 +169,7 @@ fn saves_snapshots_without_losing_edits_made_during_background_work() -> io::Res
             .row(0)
             .expect("imported row")
             .owner,
-        "保存期间修改"
+        "Edit while saving"
     );
     assert_eq!(Project::read(&path)?.history.len(), 2);
     Ok(())
@@ -186,7 +186,7 @@ fn rejects_invalid_import_without_replacing_open_project() -> io::Result<()> {
     let mut ui = immediate(Project::sample(100));
     ui.click("open-project");
     choose_file(&mut ui, FileDialogMode::OpenFile, &path);
-    assert!(ui.component().get_message().contains("重复记录编号"));
+    assert!(ui.component().get_message().contains("Duplicate ID"));
     assert_eq!(ui.component().get_total(), 100);
     assert!(!ui.component().get_busy());
     assert!(!ui.component().get_unsaved());
@@ -196,7 +196,7 @@ fn rejects_invalid_import_without_replacing_open_project() -> io::Result<()> {
     fs::write(&path, serde_json::to_vec(&project)?)?;
     ui.click("open-project");
     choose_file(&mut ui, FileDialogMode::OpenFile, &path);
-    assert!(ui.component().get_message().contains("复检备注"));
+    assert!(ui.component().get_message().contains("Follow-up notes"));
     assert_eq!(ui.component().get_total(), 100);
     Ok(())
 }
@@ -209,7 +209,7 @@ fn render_sample_on_gpu() -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = immediate(Project::sample(10_000));
     select_and_start(&mut ui, 2);
     ui.click("note");
-    ui.fill_focused("已重新校准探头，现场读数恢复稳定。\n下次复检时核对温度曲线和告警记录。");
+    ui.fill_focused("Probe recalibrated. Readings are stable again.\nCheck temperature and alert history on the next visit.");
     let mut renderer = pollster::block_on(xrack::renderer::Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,

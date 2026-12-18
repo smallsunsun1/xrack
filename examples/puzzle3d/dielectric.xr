@@ -15,7 +15,7 @@ struct ReflectionLamp {
 }
 
 export component DielectricDemo inherits Window {
-    title <- "XRack · 介电材质反射";
+    title <- "XRack · Dielectric reflections";
     width <- 480px;
     height <- 290px;
     background <- #141d29;
@@ -59,12 +59,12 @@ export component DielectricDemo inherits Window {
     Label { x <- 155px; y <- 103px; width <- 94px; text <- "IOR 1.0"; }
     Label { x <- 263px; y <- 103px; width <- 94px; text <- "IOR 2.42"; }
     Label { x <- 377px; y <- 103px; width <- 94px; text <- "IOR 0"; }
-    Label { x <- 31px; y <- 220px; width <- 105px; text <- "强度与色图"; }
-    Label { x <- 151px; y <- 220px; width <- 97px; text <- "镜面着色"; }
-    Label { x <- 257px; y <- 220px; width <- 112px; text <- "金属 · 扩展"; }
-    Label { x <- 371px; y <- 220px; width <- 108px; text <- "金属 · 对照"; }
-    studio-toggle := CheckBox { x <- 22px; y <- 251px; width <- 124px; text <- "环境反射"; checked <-> root.studio; }
-    Label { x <- 164px; y <- 251px; width <- 90px; text <- "光照方向"; }
+    Label { x <- 31px; y <- 220px; width <- 105px; text <- "Intensity and color"; }
+    Label { x <- 151px; y <- 220px; width <- 97px; text <- "Specular tint"; }
+    Label { x <- 257px; y <- 220px; width <- 112px; text <- "Metallic · Extension"; }
+    Label { x <- 371px; y <- 220px; width <- 108px; text <- "Metallic · Compared"; }
+    studio-toggle := CheckBox { x <- 22px; y <- 251px; width <- 124px; text <- "Environment reflections"; checked <-> root.studio; }
+    Label { x <- 164px; y <- 251px; width <- 90px; text <- "Light direction"; }
     light := Slider {
         x <- 250px; y <- 250px; width <- 208px; height <- 34px;
         enabled <- !root.studio; minimum <- -28; maximum <- 28; value <-> root.light-yaw;

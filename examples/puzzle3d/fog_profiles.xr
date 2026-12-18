@@ -5,7 +5,7 @@ struct FogProfile {
 }
 
 export component FogProfilesDemo inherits Window {
-    title <- "XRack · 雾体旋转与高度衰减";
+    title <- "XRack · Fog rotation and falloff";
     width <- 600px; height <- 422px;
     resizable <- false;
     background <- #142134;
@@ -51,9 +51,9 @@ export component FogProfilesDemo inherits Window {
     }
     HorizontalLayout {
         x <- 14px; y <- 367px; width <- 572px; height <- 44px; spacing <- 9px;
-        profile-toggle := CheckBox { width <- 103px; text <- "高度衰减"; checked <-> root.profiles; }
-        overlap-toggle := CheckBox { width <- 92px; text <- "暖色雾"; checked <-> root.overlap; }
-        reverse-toggle := CheckBox { width <- 84px; text <- "倒置"; checked <-> root.flipped; enabled <- root.profiles; }
+        profile-toggle := CheckBox { width <- 103px; text <- "Height falloff"; checked <-> root.profiles; }
+        overlap-toggle := CheckBox { width <- 92px; text <- "Warm fog"; checked <-> root.overlap; }
+        reverse-toggle := CheckBox { width <- 84px; text <- "Invert"; checked <-> root.flipped; enabled <- root.profiles; }
         angle-slider := Slider {
             width <- 218px; minimum <- -55; maximum <- 55; value <-> root.angle;
         }

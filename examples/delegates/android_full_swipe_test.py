@@ -23,7 +23,7 @@ def exercise(device: Device) -> None:
     width = int(dimensions[-1][0])
 
     def swipe(index: int, start: float, end: float) -> None:
-        subject = f"邮件 {index:02}"
+        subject = f"Email {index:02}"
         _, y = device.find(subject, f"{subject} · 点击 0")
         device.call(
             "shell",
@@ -36,9 +36,9 @@ def exercise(device: Device) -> None:
             "340",
         )
 
-    device.find("滑过四分之三可直接操作")
+    device.find("Swipe past 75% to act")
     swipe(1, 0.77, 0.45)
-    device.find("归档")
+    device.find("Archive")
     device.find("邮件 01 · 点击 0")
 
     swipe(2, 0.88, 0.09)

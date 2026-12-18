@@ -19,7 +19,7 @@ struct LocalProbe {
 }
 
 export component ProbeControlsDemo inherits Window {
-    title <- "XRack · 环境探针方向";
+    title <- "XRack · Probe orientation";
     width <- 420px; height <- 256px; resizable <- false; background <- #1b2638;
     in-out property <float> pitch: 0;
     in-out property <float> roll: 0;
@@ -66,20 +66,20 @@ export component ProbeControlsDemo inherits Window {
         }];
     }
     pitch-toggle := Button {
-        x <- 10px; y <- 212px; width <- 76px; height <- 34px; text <- "俯仰";
+        x <- 10px; y <- 212px; width <- 76px; height <- 34px; text <- "Pitch";
         clicked => { root.pitch = root.pitch == 0 ? 48 : 0; }
     }
     roll-toggle := Button {
-        x <- 97px; y <- 212px; width <- 76px; height <- 34px; text <- "滚转";
+        x <- 97px; y <- 212px; width <- 76px; height <- 34px; text <- "Roll";
         clicked => { root.roll = root.roll == 0 ? 83 : 0; }
     }
     horizon-toggle := CheckBox {
-        x <- 185px; y <- 212px; width <- 106px; height <- 34px; text <- "地平线";
+        x <- 185px; y <- 212px; width <- 106px; height <- 34px; text <- "Horizon";
         checked <- root.horizon > 0; toggled => { root.horizon = root.horizon > 0 ? 0 : 1; }
     }
     local-toggle := Button {
         x <- 301px; y <- 212px; width <- 109px; height <- 34px;
-        text <- root.local == 0 ? "全局探针" : root.local == 1 ? "局部 HDR" : "实时反射";
+        text <- root.local == 0 ? "Global probe" : root.local == 1 ? "Local HDR" : "Live reflection";
         clicked => { root.local = (root.local + 1) % 3; root.local-pitch = 40; }
     }
 }

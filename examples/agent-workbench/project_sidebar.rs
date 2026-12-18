@@ -118,10 +118,10 @@ impl Sidebar {
                 for entry in known.iter().filter(|row| row.pinned == pinned) {
                     let mut detail = Vec::new();
                     if entry.project_workspace.is_some() {
-                        detail.push("工作树");
+                        detail.push("Worktree");
                     }
                     if pinned {
-                        detail.push("置顶");
+                        detail.push("Pin");
                     }
                     let status = activity(entry.activity);
                     if !status.is_empty() {
@@ -140,18 +140,18 @@ impl Sidebar {
                 }
             }
             let (kind, title) = match snapshot.project_histories.get(project) {
-                _ if !snapshot.connected => ("status", "Codex 未连接".into()),
-                Some(history) if history.loading => ("status", "正在读取会话…".into()),
+                _ if !snapshot.connected => ("status", "Codex Disconnected".into()),
+                Some(history) if history.loading => ("status", "Loading conversation…".into()),
                 Some(history) if !history.status.is_empty() => (
                     if history.more() { "more" } else { "load" },
                     history.status.clone(),
                 ),
-                Some(history) if history.more() => ("more", "加载更多会话".into()),
+                Some(history) if history.more() => ("more", "Load more conversations".into()),
                 Some(history) if history.loaded && known.is_empty() => {
-                    ("status", "暂无会话".into())
+                    ("status", "No conversations".into())
                 }
                 Some(history) if history.loaded => continue,
-                _ => ("load", "读取历史会话".into()),
+                _ => ("load", "Read conversation history".into()),
             };
             rows.push(ProjectGroupRow {
                 key: key + 2,
@@ -207,7 +207,7 @@ fn publish_search(ui: &mut AgentWorkbench, snapshot: &Snapshot) {
             label.push_str(parent);
         }
         if row.project_workspace.is_some() {
-            label.push_str(" · 工作树");
+            label.push_str(" · Worktree");
         }
         let result = ConversationRow {
             id: row.id,
@@ -237,9 +237,9 @@ fn publish_search(ui: &mut AgentWorkbench, snapshot: &Snapshot) {
 
 fn activity(state: ConversationActivity) -> &'static str {
     match state {
-        ConversationActivity::Running => "运行中",
-        ConversationActivity::NeedsInput => "待确认",
-        ConversationActivity::Updated => "有更新",
+        ConversationActivity::Running => "Running",
+        ConversationActivity::NeedsInput => "Pending",
+        ConversationActivity::Updated => "Updated",
         ConversationActivity::Idle => "",
     }
 }
@@ -361,7 +361,7 @@ mod tests {
             .unwrap();
         let group_key = model.row_key(index);
         let heading = model.row(index).unwrap();
-        assert_eq!(heading.detail, "待确认");
+        assert_eq!(heading.detail, "Pending");
         assert!(heading.title.contains("/scratch"));
         assert_eq!(model.row(index + 1).unwrap().conversation, 2);
         assert_eq!(model.row(index + 1).unwrap().parent, heading.key);

@@ -19,7 +19,7 @@ struct PrimitiveEmitter {
 }
 
 export component PrimitiveMeshesDemo inherits Window {
-    title <- "XRack · 3D 基础图元";
+    title <- "XRack · 3D Primitives";
     width <- 650px; height <- 434px;
     resizable <- false; background <- #162435;
     in-out property <bool> overhead: false;
@@ -115,11 +115,11 @@ export component PrimitiveMeshesDemo inherits Window {
         shadows <- true; shadow-map-size <- 512; cache-rendering <- true;
         particle-emitters <- root.sparks; particle-time <- 0.5;
     }
-    Label { x <- 103px; y <- 331px; width <- 141px; height <- 32px; text <- "矩形 · XY 平面"; horizontal-alignment <- center; }
-    Label { x <- 250px; y <- 331px; width <- 150px; height <- 32px; text <- "圆柱 · 独立顶盖"; horizontal-alignment <- center; }
-    Label { x <- 411px; y <- 331px; width <- 148px; height <- 32px; text <- "圆锥 · 底面原点"; horizontal-alignment <- center; }
-    overhead-toggle := CheckBox { x <- 14px; y <- 382px; width <- 132px; height <- 34px; text <- "高视角"; checked <-> root.overhead; }
-    cap-toggle := CheckBox { x <- 161px; y <- 382px; width <- 145px; height <- 34px; text <- "暖色顶盖"; checked <-> root.warm-cap; }
-    mask-toggle := CheckBox { x <- 310px; y <- 382px; width <- 153px; height <- 34px; text <- "裁切矩形"; checked <-> root.cutout; }
-    particle-toggle := CheckBox { x <- 468px; y <- 382px; width <- 162px; height <- 34px; text <- "图元粒子"; checked <-> root.particles; }
+    Label { x <- 103px; y <- 331px; width <- 141px; height <- 32px; text <- "Rectangle · XY Plane"; horizontal-alignment <- center; }
+    Label { x <- 250px; y <- 331px; width <- 150px; height <- 32px; text <- "Cylinder · Separate cover"; horizontal-alignment <- center; }
+    Label { x <- 411px; y <- 331px; width <- 148px; height <- 32px; text <- "Cone · Base origin"; horizontal-alignment <- center; }
+    overhead-toggle := CheckBox { x <- 14px; y <- 382px; width <- 132px; height <- 34px; text <- "High view"; checked <-> root.overhead; }
+    cap-toggle := CheckBox { x <- 161px; y <- 382px; width <- 145px; height <- 34px; text <- "Warm cover"; checked <-> root.warm-cap; }
+    mask-toggle := CheckBox { x <- 310px; y <- 382px; width <- 153px; height <- 34px; text <- "Clip rect"; checked <-> root.cutout; }
+    particle-toggle := CheckBox { x <- 468px; y <- 382px; width <- 162px; height <- 34px; text <- "Primitive particles"; checked <-> root.particles; }
 }

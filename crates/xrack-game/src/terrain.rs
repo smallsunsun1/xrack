@@ -106,6 +106,120 @@ fn distance([x, z]: Point, a: Point, b: Point) -> f64 {
 }
 
 impl Terrain {
+    /// Keep non-overlapping brush strokes from both authors. Ask once for
+    /// conflicting cells in each channel instead of once for every texel.
+    pub(crate) fn reconcile(
+        self,
+        mut local: Self,
+        remote: Self,
+        choose: &mut impl FnMut(crate::map::EditConflict) -> io::Result<crate::map::EditChoice>,
+    ) -> io::Result<Self> {
+        use crate::map::{EditChoice, EditConflict, reconcile};
+        for side in [&local, &remote] {
+            if self.0.size != side.0.size
+                || self.0.spacing != side.0.spacing
+                || self.0.paint.iter().map(|l| l.material).ne(side
+                    .0
+                    .paint
+                    .iter()
+                    .map(|l| l.material))
+            {
+                return Err(invalid(
+                    "Cannot merge terrain with different dimensions or layer structures",
+                ));
+            }
+        }
+        fn merge<T: Copy + PartialEq + std::fmt::Debug>(
+            name: &str,
+            width: usize,
+            base: &[T],
+            left: &mut [T],
+            right: &[T],
+            choose: &mut impl FnMut(EditConflict) -> io::Result<EditChoice>,
+        ) -> io::Result<()> {
+            let mut conflicts = vec![];
+            for i in 0..base.len() {
+                if left[i] == base[i] {
+                    left[i] = right[i];
+                } else if right[i] != base[i] && left[i] != right[i] {
+                    conflicts.push(i);
+                }
+            }
+            if conflicts.is_empty() {
+                return Ok(());
+            }
+            let preview = |v: &[T]| {
+                conflicts
+                    .iter()
+                    .take(12)
+                    .map(|&i| format!("({}, {})  {:?}", i % width, i / width, v[i]))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let row = EditConflict {
+                actor: 0,
+                path: format!("Terrain {name} · {} overlapping samples", conflicts.len()),
+                base: preview(base),
+                local: preview(left),
+                remote: preview(right),
+            };
+            if choose(row)? == EditChoice::Remote {
+                for i in conflicts {
+                    left[i] = right[i];
+                }
+            }
+            Ok(())
+        }
+        let w = self.0.size[0];
+        merge(
+            "Height",
+            w + 1,
+            &self.0.heights,
+            &mut local.0.heights,
+            &remote.0.heights,
+            choose,
+        )?;
+        merge(
+            "Surface",
+            w,
+            &self.0.surfaces,
+            &mut local.0.surfaces,
+            &remote.0.surfaces,
+            choose,
+        )?;
+        for (i, (a, (b, c))) in self
+            .0
+            .paint
+            .iter()
+            .zip(local.0.paint.iter_mut().zip(&remote.0.paint))
+            .enumerate()
+        {
+            let key = format!("Paint layer {}", i + 1);
+            merge(&key, w, &a.mask, &mut b.mask, &c.mask, choose)?;
+            b.opacity = reconcile(
+                &format!("{key} opacity"),
+                &a.opacity,
+                &b.opacity,
+                &c.opacity,
+                choose,
+            )?;
+            b.visible = reconcile(
+                &format!("{key} visibility"),
+                &a.visible,
+                &b.visible,
+                &c.visible,
+                choose,
+            )?;
+            b.locked = reconcile(
+                &format!("{key} lock"),
+                &a.locked,
+                &b.locked,
+                &c.locked,
+                choose,
+            )?;
+        }
+        Ok(local)
+    }
     pub fn sample(
         size: [usize; 2],
         spacing_cm: u16,
@@ -138,7 +252,7 @@ impl Terrain {
     }
     pub fn new_layer(&mut self, material: Surface) -> io::Result<usize> {
         if self.0.paint.len() >= 8 {
-            return Err(invalid("最多八个绘制层"));
+            return Err(invalid("Up to eight paint layers"));
         }
         let i = self.0.paint.len();
         self.0.paint.push(PaintLayer {
@@ -154,21 +268,21 @@ impl Terrain {
         self.0
             .paint
             .get_mut(i)
-            .ok_or_else(|| invalid("请选择地表层"))
+            .ok_or_else(|| invalid("Select a surface layer"))
     }
     pub fn reorder_layer(&mut self, i: usize, j: usize) -> io::Result<()> {
         if i >= self.layers().len() || j >= self.layers().len() {
-            return Err(invalid("已到图层边界"));
+            return Err(invalid("Reached the layer boundary"));
         }
         if self.layers()[i].locked || self.layers()[j].locked {
-            return Err(invalid("请先解锁图层"));
+            return Err(invalid("Unlock the layer first"));
         }
         self.0.paint.swap(i, j);
         Ok(())
     }
     pub fn remove_layer(&mut self, i: usize) -> io::Result<()> {
         if self.layer_mut(i)?.locked {
-            return Err(invalid("请先解锁图层"));
+            return Err(invalid("Unlock the layer first"));
         }
         self.0.paint.remove(i);
         Ok(())
@@ -193,6 +307,22 @@ impl Terrain {
     }
     pub fn spacing(&self) -> f64 {
         f64::from(self.0.spacing) / 100.
+    }
+    /// Independent of streamed visual LODs. Preserve every authored vertex
+    /// and the same signed centimeter elevation used by the render mesh.
+    pub fn collision_shape(&self, span: [f64; 2]) -> io::Result<xrack_runtime::PhysicsShape3D> {
+        let samples = self
+            .heights()
+            .iter()
+            .map(|&v| f32::from(v) * 0.01)
+            .collect::<Vec<_>>();
+        xrack_runtime::PhysicsShape3D::height_grid(
+            self.size().map(|s| s + 1),
+            &samples,
+            span[0],
+            span[1],
+        )
+        .ok_or_else(|| invalid("invalid terrain collision surface"))
     }
     pub fn heights(&self) -> &[i16] {
         &self.0.heights
@@ -364,7 +494,7 @@ impl Terrain {
             .collect::<Vec<_>>();
         let (start_height, end_height) = if matches!(brush, Brush::Ramp) {
             if total <= 1e-8 {
-                return Err(invalid("坡道需要不同的起点和终点"));
+                return Err(invalid("A ramp requires distinct endpoints"));
             }
             (
                 self.elevation(path[0]) * 100.,
@@ -411,7 +541,7 @@ impl Terrain {
         }
         if let Brush::Layer { index, amount } = brush {
             if self.layer_mut(index)?.locked || amount.unsigned_abs() > 255 {
-                return Err(invalid("绘制层已锁定或强度无效"));
+                return Err(invalid("Paint layer locked or invalid strength"));
             }
             for z in 0..h {
                 for x in 0..w {
@@ -829,5 +959,48 @@ fn terrain_masks_composite_erase_and_preserve_base_surface() -> io::Result<()> {
     )?;
     assert_eq!(t.layers()[1].painted_cells(), 0);
     assert_eq!(t, serde_json::from_slice(&serde_json::to_vec(&t)?)?);
+    Ok(())
+}
+
+#[test]
+fn editing_terrain_from_two_seats_preserves_independent_changes() -> io::Result<()> {
+    use crate::{
+        authoring::{DetailBudget, StreamQuality},
+        map::{EditChoice, WorldMap},
+    };
+    let mut base = WorldMap::new([8, 8], [32, 32])?;
+    let mut t = Terrain::sample([8, 8], 100, |_| 0, |_| Surface::Grass)?;
+    t.new_layer(Surface::Road)?;
+    base.scene.terrain = Some(t);
+    let mut local = base.clone();
+    let mut remote = base.clone();
+    local.scene.stream_quality = StreamQuality::High;
+    remote.scene.detail_budget = DetailBudget::Small;
+    let a = local.scene.terrain.as_mut().unwrap();
+    a.0.heights[0] = 42;
+    a.0.paint[0].mask[3] = 77;
+    let b = remote.scene.terrain.as_mut().unwrap();
+    b.0.heights[1] = 99;
+    b.0.paint[0].mask[10] = 9;
+    b.0.surfaces[1] = Surface::Road;
+    let registry = xrack_ecs::Registry::default();
+    let both = base.merge_edits(&local, &remote, &registry)?;
+    let merged = both.scene.terrain.as_ref().unwrap();
+    assert_eq!(both.scene.stream_quality, StreamQuality::High);
+    assert_eq!(both.scene.detail_budget, DetailBudget::Small);
+    assert_eq!(&merged.0.heights[..2], &[42, 99]);
+    assert_eq!(merged.0.paint[0].mask[3], 77);
+    assert_eq!(merged.0.paint[0].mask[10], 9);
+    assert_eq!(merged.0.surfaces[1], Surface::Road);
+    remote.scene.terrain.as_mut().unwrap().0.heights[0] = 65;
+    assert!(base.merge_edits(&local, &remote, &registry).is_err());
+    let chosen = base.merge_resolving(&local, &remote, &registry, |row| {
+        assert!(row.path.contains("Height"));
+        Ok(EditChoice::Remote)
+    })?;
+    assert_eq!(
+        &chosen.scene.terrain.as_ref().unwrap().0.heights[..2],
+        &[65, 99]
+    );
     Ok(())
 }

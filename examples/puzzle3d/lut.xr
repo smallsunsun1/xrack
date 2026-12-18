@@ -6,7 +6,7 @@ struct LutActor {
 }
 
 export component LutDemo inherits Window {
-    title <- "XRack · LUT 调色";
+    title <- "XRack · LUT Grading";
     width <- 480px;
     height <- 300px;
     background <- #141d29;
@@ -18,8 +18,8 @@ export component LutDemo inherits Window {
     in-out property <float> saturation: 1;
 
     public pure function preset-name() -> string {
-        root.preset == 1 ? "恒等 LUT" : root.preset == 2 ? "暖调 LUT"
-                        : root.preset == 3 ? "反相 LUT" : "原色"
+        root.preset == 1 ? "Identity LUT" : root.preset == 2 ? "Warm tone LUT"
+                        : root.preset == 3 ? "Invert LUT" : "Original color"
     }
 
     property <LutActor> defaults: LutActor {
@@ -59,8 +59,8 @@ export component LutDemo inherits Window {
             text <- root.preset-name();
             clicked => { root.preset = (root.preset + 1) % 4; }
         }
-        hdr-toggle := CheckBox { width <- 124px; text <- "HDR + 泛光"; checked <-> root.hdr; }
-        Label { width <- 36px; text <- "混合"; }
+        hdr-toggle := CheckBox { width <- 124px; text <- "HDR + Bloom"; checked <-> root.hdr; }
+        Label { width <- 36px; text <- "Blend"; }
         strength-slider := Slider { width <- 130px; minimum <- 0; maximum <- 1; value <-> root.strength; }
     }
 }

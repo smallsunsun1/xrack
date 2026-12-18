@@ -65,8 +65,10 @@ impl Commands {
         self.tx
             .try_send(Mail::Input(next, input))
             .map_err(|error| match error {
-                TrySendError::Full(_) => "连接繁忙，请稍后再试".to_owned(),
-                TrySendError::Disconnected(_) => "Codex 连接已关闭，请重启工作台".to_owned(),
+                TrySendError::Full(_) => "Connection busy. Try again later".to_owned(),
+                TrySendError::Disconnected(_) => {
+                    "Codex connection closed. Restart the workbench.".to_owned()
+                }
             })?;
         self.sent.set(next);
         Ok(())
@@ -205,26 +207,26 @@ fn run(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|error| format!("启动 Codex 失败：{error}"))?,
+            .map_err(|error| format!("Failed to start Codex ({error})"))?,
     );
-    let mut writer = child.0.stdin.take().ok_or("无法打开 Codex 输入")?;
-    let reader = child.0.stdout.take().ok_or("无法打开 Codex 输出")?;
+    let mut writer = child.0.stdin.take().ok_or("Cannot open Codex input")?;
+    let reader = child.0.stdout.take().ok_or("Cannot open Codex output")?;
     *process
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
     thread::Builder::new()
         .name("xrack-agent-stdout".into())
         .spawn(move || read_frames(BufReader::new(reader), &mailbox))
-        .map_err(|error| format!("启动 Codex 读取线程失败：{error}"))?;
+        .map_err(|error| format!("Could not start the Codex reader ({error})"))?;
 
     let mut last_publish = Instant::now();
     while !closed.load(Ordering::Relaxed) {
         for message in protocol.drain_outbound() {
             serde_json::to_writer(&mut writer, &message)
-                .map_err(|error| format!("写入 Codex 请求失败：{error}"))?;
+                .map_err(|error| format!("Cannot send request to Codex ({error})"))?;
             writer
                 .write_all(b"\n")
-                .map_err(|error| format!("写入 Codex 请求失败：{error}"))?;
+                .map_err(|error| format!("Cannot send request to Codex ({error})"))?;
         }
         if last_publish.elapsed() >= FRAME {
             if let Some(snapshot) = protocol.take_snapshot() {
@@ -233,7 +235,7 @@ fn run(
             last_publish = Instant::now();
         }
         if protocol.expired() {
-            return Err("等待 Codex 协议响应超时".into());
+            return Err("Timed out waiting for Codex to respond".into());
         }
         match inbox.recv_timeout(FRAME) {
             Ok(Mail::Input(sequence, input)) => {
@@ -254,7 +256,7 @@ fn read_frames(mut reader: impl BufRead, mailbox: &SyncSender<Mail>) {
         mailbox.send(Mail::Frame(frame)).is_ok()
     })
     .err()
-    .unwrap_or_else(|| "Codex 进程已退出".to_owned());
+    .unwrap_or_else(|| "Codex Process exited".to_owned());
     let _ = mailbox.send(Mail::Closed(reason));
 }
 
@@ -268,18 +270,18 @@ fn read_messages(
         let length = reader
             .take(MAX_FRAME_BYTES + 1)
             .read_until(b'\n', &mut line)
-            .map_err(|error| format!("读取 Codex 响应失败：{error}"))?;
+            .map_err(|error| format!("Cannot read the Codex response ({error})"))?;
         if length == 0 {
             return Ok(());
         }
         if length as u64 > MAX_FRAME_BYTES {
-            return Err("Codex 响应超过 JSON 消息大小限制".into());
+            return Err("Codex Response exceeds JSON message size limit".into());
         }
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
         let frame = serde_json::from_slice(&line)
-            .map_err(|error| format!("无法解析 Codex 消息：{error}"))?;
+            .map_err(|error| format!("Cannot parse Codex message: {error}"))?;
         if !on_message(frame) {
             return Ok(());
         }
@@ -299,7 +301,7 @@ mod tests {
             messages.push(frame);
             true
         });
-        assert!(result.unwrap_err().contains("无法解析"));
+        assert!(result.unwrap_err().contains("Cannot parse"));
         assert_eq!(messages, [json!({"id":1}), json!({"delta":"中文"})]);
     }
     #[cfg(unix)]

@@ -49,6 +49,6 @@ export component FxaaDemo inherits Window {
     }
     fxaa-toggle := CheckBox { x <- 10px; y <- 204px; width <- 74px; height <- 31px; text <- "FXAA"; checked <-> root.smooth-edges; }
     msaa-toggle := CheckBox { x <- 95px; y <- 204px; width <- 76px; height <- 31px; text <- "MSAA"; checked <-> root.multisample; }
-    alpha-toggle := CheckBox { x <- 186px; y <- 204px; width <- 81px; height <- 31px; text <- "透明"; checked <-> root.transparent; }
-    dither-toggle := CheckBox { x <- 282px; y <- 204px; width <- 92px; height <- 31px; text <- "抖动"; checked <-> root.dithering; }
+    alpha-toggle := CheckBox { x <- 186px; y <- 204px; width <- 81px; height <- 31px; text <- "Transparent"; checked <-> root.transparent; }
+    dither-toggle := CheckBox { x <- 282px; y <- 204px; width <- 92px; height <- 31px; text <- "Jitter"; checked <-> root.dithering; }
 }

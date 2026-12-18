@@ -31,6 +31,28 @@ impl<T: PartialEq, K: Copy + Eq + std::hash::Hash> SceneRows<T, K> {
         self.rows.read_only()
     }
 
+    /// Publish an interpolated frame with unchanged membership. Validate all
+    /// row keys and indices before invoking the sampler. A new fixed step or
+    /// reordered entity list must first use `update` with a complete snapshot.
+    pub fn update_changed(
+        &mut self,
+        ids: &[K],
+        indices: &[usize],
+        mut sample: impl FnMut(usize) -> T,
+    ) -> Result<usize, String> {
+        if ids != self.ids
+            || indices.last().is_some_and(|&last| last >= ids.len())
+            || indices.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err("stale entity order or invalid changed rows".into());
+        }
+        let mut changed = 0;
+        for &i in indices {
+            changed += usize::from(self.rows.set_row(i, sample(i)));
+        }
+        Ok(changed)
+    }
+
     /// Reject malformed frames before making any changes. The common case
     /// with stable membership needs no key map and touches only changed rows.
     pub fn update(&mut self, ids: Vec<K>, rows: Vec<T>) -> Result<(), String> {
@@ -332,6 +354,34 @@ pub fn audible(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sparse_frames_validate_membership_before_sampling() {
+        let mut rows = super::SceneRows::default();
+        rows.update(vec![8, 11, 21], vec![0, 0, 0]).unwrap();
+        let view = rows.model();
+        let key = view.row_key(1);
+        let initial = view.edit_stamp();
+        for (ids, indices) in [
+            ([8, 11, 21], [0, 3]),
+            ([8, 11, 21], [1, 1]),
+            ([8, 11, 21], [2, 1]),
+            ([8, 21, 11], [0, 2]),
+        ] {
+            assert!(
+                rows.update_changed(&ids, &indices, |_| panic!("invalid sparse frame"))
+                    .is_err()
+            );
+        }
+        assert_eq!(rows.update_changed(&[8, 11, 21], &[1], |_| 0).unwrap(), 0);
+        assert_eq!(initial, view.edit_stamp());
+        assert_eq!(
+            rows.update_changed(&[8, 11, 21], &[0, 2], |i| i + 1)
+                .unwrap(),
+            2
+        );
+        assert_eq!(view.snapshot(), [1, 0, 3]);
+        assert_eq!(view.row_key(1), key);
+    }
     #[test]
     fn cell_rows_keep_only_the_overlapping_scenery() {
         let mut state = super::SceneRows::default();

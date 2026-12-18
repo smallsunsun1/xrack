@@ -43,7 +43,7 @@ struct SpecializedCapture {
 }
 
 export component CaptureDataOutputsDemo inherits Window {
-    title <- "XRack · 多附件材质数据";
+    title <- "XRack · Material attachments";
     width <- 240px; height <- 142px; background <- #000;
     in-out property <bool> extra: false;
     in-out property <bool> wide: false;
@@ -92,7 +92,7 @@ export component CaptureDataOutputsDemo inherits Window {
     }
     extra := CheckBox {
         x <- 12px; y <- 104px; width <- 104px; height <- 30px;
-        text <- "三个附件"; checked <-> root.extra;
+        text <- "Three attachments"; checked <-> root.extra;
     }
     wide := CheckBox {
         x <- 125px; y <- 104px; width <- 103px; height <- 30px;

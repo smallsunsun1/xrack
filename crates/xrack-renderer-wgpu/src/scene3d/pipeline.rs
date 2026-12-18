@@ -1313,10 +1313,11 @@ pub(super) fn receiver_shader(
         let key = u64::from(receiver.taps)
             | (u64::from(receiver.global) << 8)
             | (u64::from(receiver.single) << 9)
-            | (u64::from(fixed) << 10);
+            | (u64::from(fixed) << 10)
+            | (u64::from(std::env::var_os("XRACK_LIGHT_TAIL").is_none_or(|v| v != "0")) << 11);
         xrack_painter::renderer::programs::ProgramCache::builtin_shader(
             device,
-            "xrack.single-projector.v1",
+            "xrack.single-projector.v2",
             key,
             || build_receiver(device, receiver),
         )

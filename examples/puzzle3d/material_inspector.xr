@@ -2,7 +2,7 @@ struct InspectorMaterialPatch { enabled: bool, slot: string, base-color: color, 
 struct InspectorPalette { selection: InspectorMaterialPatch }
 
 export component MaterialInspector inherits Window {
-    title: "XRack · 导入材质检查器";
+    title: "XRack · Material inspector";
     width: 650px; height: 348px; resizable: false;
     background: #19263b;
 
@@ -44,7 +44,7 @@ export component MaterialInspector inherits Window {
             };
         }
     }
-    Text { x: 426px; y: 17px; text: "导入材质"; font-size: 23px; color: #f0f5ff; }
+    Text { x: 426px; y: 17px; text: "Imported material"; font-size: 23px; color: #f0f5ff; }
     slot-picker := ComboBox {
         x: 426px; y: 54px; width: 208px; height: 36px;
         model <- root.slots; current-index <-> root.selection;
@@ -53,14 +53,14 @@ export component MaterialInspector inherits Window {
     Rectangle { x: 427px; y: 104px; width: 30px; height: 30px; border-radius: 6px; background <- root.source.base-color; }
     Text { x: 469px; y: 104px; text <- root.source.name == "" ? root.source.slot : root.source.name; color: #f0f5ff; }
     Text { x: 469px; y: 124px; text <- root.source.workflow; font-size: 12px; color: #9fb5d3; }
-    Text { x: 426px; y: 154px; text <- "原始粗糙度 " + root.source.roughness; color: #b9cfea; }
+    Text { x: 426px; y: 154px; text <- "Base roughness " + root.source.roughness; color: #b9cfea; }
     edit-button := Button {
-        x: 426px; y: 181px; width: 102px; height: 36px; text: "试色";
+        x: 426px; y: 181px; width: 102px; height: 36px; text: "Swatch";
         enabled <- root.source.valid;
         clicked => { root.edited-roughness = root.source.roughness; root.edited = true; }
     }
     reset-button := Button {
-        x: 535px; y: 181px; width: 99px; height: 36px; text: "还原";
+        x: 535px; y: 181px; width: 99px; height: 36px; text: "Reset";
         enabled <- root.edited;
         clicked => { root.edited = false; }
     }
@@ -71,12 +71,12 @@ export component MaterialInspector inherits Window {
     }
     variant-button := Button {
         x: 426px; y: 256px; width: 208px; height: 36px;
-        text <- root.variant == "" ? "切换到 Copper" : "切换到原始布局";
+        text <- root.variant == "" ? "Switch to Copper" : "Original layout";
         clicked => { root.edited = false; root.variant = root.variant == "" ? "Copper" : ""; }
     }
     CheckBox {
         x: 426px; y: 300px; width: 208px; height: 32px;
-        text <- root.loaded.loaded ? "运行时 glTF 已加载" : "运行时加载 glTF";
+        text <- root.loaded.loaded ? "Runtime glTF Loaded" : "Runtime loading glTF";
         checked <-> root.load-file;
     }
 }

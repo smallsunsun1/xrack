@@ -8,7 +8,7 @@ struct PrecisionActor {
 }
 
 export component ReverseDepthDemo inherits Window {
-    title <- "XRack · 远距离深度精度";
+    title <- "XRack · Far depth precision";
     width <- 432px; height <- 314px; resizable <- false;
     background <- #152130;
     in-out property <bool> reversed: true;
@@ -36,8 +36,8 @@ export component ReverseDepthDemo inherits Window {
     }
     HorizontalLayout {
         x <- 14px; y <- 263px; width <- 404px; height <- 36px; spacing <- 12px;
-        depth-switch := CheckBox { text <- "反向深度"; checked <-> root.reversed; }
+        depth-switch := CheckBox { text <- "Reverse depth"; checked <-> root.reversed; }
         sample-switch := CheckBox { text <- "MSAA"; checked <-> root.msaa; }
-        prepass-switch := CheckBox { text <- "深度预通道"; checked <-> root.prepass; }
+        prepass-switch := CheckBox { text <- "Depth prepass"; checked <-> root.prepass; }
     }
 }

@@ -1,3 +1,5 @@
+translations "i18n/catalog.toml";
+
 export struct SystemLine {
     slot: int, phase: string, label: string, needs: string, count: string, queued: int, ratio: float, cost: string,
 }
@@ -81,7 +83,7 @@ component InventorySlot inherits Rectangle {
         width: 265px; height: 52px; border-color: #b69862; border-width: 1px; background: #100f11f2;
         Text { x: 9px; y: 7px; font-size: 13px; color: #ffe8ae; text <- root.entry.hint; }
         Text { x: 9px; y: 28px; font-size: 12px; color: #c5c6c6;
-            text <- root.entry.icon < 0 ? "C 定位营地   ·   G 拾取战利品" : root.entry.icon >= 10 ? "左键发动，冷却后可再次使用" : root.entry.icon >= 6 ? "左键使用   ·   右键放下" : "携带生效   ·   右键放下"; }
+            text <- root.entry.icon < 0 ? @tr("c-find-camp-g-collect-loot") : root.entry.icon >= 10 ? @tr("active-item-help") : root.entry.icon >= 6 ? @tr("left-click-to-use-right-click-to-drop") : @tr("passive-while-carried-right-click-to-drop"); }
     }
 }
 
@@ -153,7 +155,7 @@ component UnitPortrait inherits Rectangle {
         background: #0e1011fa; border-color: #c39c60; border-width: 1px;
         Text { x: 9px; y: 6px; font-size: 13px; color: #ffe09b; text <- root.entry.title; }
         Text { x: 9px; y: 26px; font-size: 12px; color: #d2d7cb; text <- root.recruit
-            ? "点击取消并返还资源" : "Shift 移出    Ctrl 同类    Alt 定位"; }
+            ? @tr("click-to-cancel-and-refund") : @tr("shift-remove-ctrl-same-type-alt-locate"); }
     }
 }
 
@@ -290,7 +292,7 @@ export component Ironwood inherits Window {
         @mesh-url("assets/building_barracks_blue.glb"),
     ];
     preload-meshes <- root.battle-meshes;
-    title: "铁木 · 暮岭围城    IRONWOOD";
+    title <- @tr("ironwood-siege-of-duskridge");
     width: 1280px; height: 720px; background: #101918;
     in property <[Figure]> figures;
     in property <[Figure]> altars;
@@ -303,7 +305,7 @@ export component Ironwood inherits Window {
     in property <[Figure]> forts;
     in property <[Effect]> sparks;
     in property <[Figure]> scenery;
-    in property <string> selection: "守望者";
+    in property <string> selection: "";
     in property <string> detail: "";
     in property <string> treasury: "";
     in property <string> timer: "00:00";
@@ -367,7 +369,7 @@ export component Ironwood inherits Window {
     in property <[Guide]> guides: [];
     in property <[Remnant]> fallen: [];
     in property <float> darkness: 0;
-    in property <string> season: "白昼";
+    in property <string> season: "day";
     in property <string> sounds: "assets/";
     in property <int> cue: 0;
     in property <bool> council: false;
@@ -390,7 +392,7 @@ export component Ironwood inherits Window {
     in property <float> mana-three;
     in property <bool> journal: false;
     in property <string> contracts;
-    in property <string> upkeep;
+    in property <int> income: 100;
     in property <string> conditions;
     in property <int> idle-count;
     in property <int> points: 0;
@@ -755,7 +757,7 @@ export component Ironwood inherits Window {
                 background: #231f13e0; border-radius: 3px;
                 Image { x: 3px; y: 1px; width: 20px; height: 20px; source: @image-url("assets/commands.png"); source-clip-x: 633; source-clip-y: 946; source-clip-width: 301; source-clip-height: 301; image-fit: fill; }
                 Text { x: 26px; height: 22px; color: #ffdb88; font-size: 12px; vertical-alignment: center;
-                    text <- "赤金矿"; }
+                    text <- @tr("gold-mine"); }
             }
             for fx in root.effects : Rectangle {
                 x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
@@ -913,12 +915,12 @@ export component Ironwood inherits Window {
                 Rectangle { width: 1280px; height: 2px; background: #70583e; }
                 Rectangle { y: 44px; width: 1280px; height: 5px; background: @linear-gradient(180deg,#523e2d,#d4b87b,#5b452d,#101015); }
                 for i in 5 : Rectangle { x <- 526px + i * 99px; y: 8px; width: 1px; height: 27px; background: #8e75547d; }
-                Text { x: 18px; y: 9px; text: "铁 木 · 暮 岭"; color: #f6dc9f; font-size: 21px; font-weight: 780; }
-                Text { x: 161px; y: 16px; text <- root.spectator ? "观战中" : "IRONWOOD"; color: #bbad87; font-size: 12px; font-weight: 720; }
-                Text { x: 275px; y: 12px; text <- root.paused ? "已暂停" : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
-                key-contracts := MenuKey { visible <- root.modern; x: 363px; y: 9px; width: 76px; label: "战令 F4"; invoke => {root.action("f4");} }
-                Text { visible <- root.modern; x: 451px; y: 15px; font-size: 13px; text <- root.upkeep;
-                    color <- root.upkeep == "采金 100%" ? #abd6b1 : #ffb66a; }
+                Text { x: 18px; y: 9px; text <- @tr("ironwood"); color: #f6dc9f; font-size: 21px; font-weight: 780; }
+                Text { x: 161px; y: 16px; text <- root.spectator ? @tr("spectating") : "IRONWOOD"; color: #bbad87; font-size: 12px; font-weight: 720; }
+                Text { x: 275px; y: 12px; text <- root.paused ? @tr("paused") : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
+                key-contracts := MenuKey { visible <- root.modern; x: 363px; y: 9px; width: 76px; label <- @tr("bounties-f4"); invoke => {root.action("f4");} }
+                Text { visible <- root.modern; x: 451px; y: 15px; font-size: 13px; text <- @tr("mining-income", income: root.income);
+                    color <- root.income == 100 ? #abd6b1 : #ffb66a; }
                 Sigil { x: 542px; y: 8px; glyph: 14; width: 30px; height: 30px; }
                 Text { x: 575px; y: 11px; text <- "" + root.gold; color: #ffd16e; font-weight: 770; font-size: 18px; }
                 Sigil { x: 644px; y: 8px; glyph: 15; width: 30px; height: 30px; }
@@ -926,12 +928,12 @@ export component Ironwood inherits Window {
                 Sigil { x: 748px; y: 8px; glyph: 2; width: 30px; height: 30px; }
                 Text { x: 782px; y: 11px; text <- root.treasury; color: #c5e3dc; font-size: 18px; font-weight: 670; }
                 Text { x: 851px; y: 13px; width: 72px; font-size: 15px; font-weight: 650;
-                    color <- root.darkness > 0.5 ? #b7d6ff : #efd69a; text <- root.season; }
+                    color <- root.darkness > 0.5 ? #b7d6ff : #efd69a; text <- @tr("time-of-day", period: root.season); }
                 Text { x: 939px; y: 13px; color: #e4d7ad; text <- root.timer; font-size: 16px; font-weight: 680; }
                 Text { visible <- root.duel; x: 1119px; y: 14px; font-size: 14px; color: #99ebd3; text <- root.seat; }
-                key-z := MenuKey { x: 1039px; y: 9px; label: "视角 Z"; invoke => { root.action("z"); } }
-                key-p := MenuKey { visible <- !root.duel; x: 1115px; y: 9px; label <- root.paused ? "继续" : "暂停"; invoke => { root.action(" "); } }
-                key-r := MenuKey { visible <- !root.duel; x: 1191px; y: 9px; label: "对局"; invoke => { root.action("configure"); } }
+                key-z := MenuKey { x: 1039px; y: 9px; label <- @tr("view-z"); invoke => { root.action("z"); } }
+                key-p := MenuKey { visible <- !root.duel; x: 1115px; y: 9px; label <- root.paused ? @tr("resume") : @tr("pause"); invoke => { root.action(" "); } }
+                key-r := MenuKey { visible <- !root.duel; x: 1191px; y: 9px; label <- @tr("match"); invoke => { root.action("configure"); } }
             }
             Rectangle {
                 visible <- true;
@@ -976,26 +978,26 @@ export component Ironwood inherits Window {
                 visible <- root.modern && root.idle-count > 0 && !root.spectator;
                 border-color: #927445; border-width: 1px; background: #211a13ea; border-radius: 3px;
                 Sigil { x: 5px; y: 4px; width: 23px; height: 23px; glyph: 4; }
-                Text { x: 34px; y: 6px; text <- "空闲工匠  " + root.idle-count + "    F8"; font-size: 13px; color: #ffdb94; }
-                idle-worker := TouchArea { width: 100%; height: 100%; accessible-name: "切换空闲工匠"; clicked => {root.action("idle-worker");} }
+                Text { x: 34px; y: 6px; text <- (@tr("idle-workers") + "  ") + root.idle-count + "    F8"; font-size: 13px; color: #ffdb94; }
+                idle-worker := TouchArea { width: 100%; height: 100%; accessible-name <- @tr("cycle-idle-workers"); clicked => {root.action("idle-worker");} }
             }
             Rectangle { visible <- root.alarm != "" && !root.spectator;
                 x: 19px; y: 464px; width: 218px; height: 34px; border-color: #e08754; border-width: 1px; border-radius: 3px;
                 background: @linear-gradient(90deg,#642519f5,#241612f5);
                 Text { x: 10px; height: 34px; font-size: 14px; vertical-alignment: center; color: #ffe0bd; text <- root.alarm; }
                 Text { x: 180px; height: 34px; font-size: 13px; vertical-alignment: center; color: #ffce89; text: "F5"; }
-                alert-jump := TouchArea { width: 100%; height: 100%; accessible-name: "定位受袭位置"; clicked => { root.action("f5"); } }
+                alert-jump := TouchArea { width: 100%; height: 100%; accessible-name <- @tr("last-attack"); clicked => { root.action("f5"); } }
             }
             Rectangle { visible <- root.modern && root.journal && !root.council;
                 x: 954px; y: 209px; width: 306px; height: 196px; border-color: #a8884e; border-width: 2px; border-radius: 4px;
                 background: @linear-gradient(145deg,#27211bfa,#101517fa);
                 contract-back := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary,secondary]; }
-                Text { x: 17px; y: 13px; text: "暮岭战令"; font-size: 18px; font-weight: 720; color: #ffe0a0; }
-                Text { x: 185px; y: 17px; text: "双方同等奖励"; font-size: 13px; color: #c0b596; }
+                Text { x: 17px; y: 13px; text <- @tr("duskridge-bounties"); font-size: 18px; font-weight: 720; color: #ffe0a0; }
+                Text { x: 185px; y: 17px; text <- @tr("equal-rewards-for-both-sides"); font-size: 13px; color: #c0b596; }
                 Rectangle { x: 15px; y: 45px; width: 276px; height: 1px; background: #806639; }
                 Text { x: 18px; y: 55px; width: 269px; height: 77px; text <- root.contracts; font-size: 15px; color: #e7ecd9; }
-                Text { x: 17px; y: 133px; font-size: 12px; color: #a4cbb6; text: "驻守任一据点    ·    每项限领一次"; }
-                Text { x: 17px; y: 160px; font-size: 13px; color: #f7d089; text: "12 人采金 80%    ·    18 人采金 60%"; }
+                Text { x: 17px; y: 133px; font-size: 12px; color: #a4cbb6; text <- @tr("hold-any-outpost-claim-each-once"); }
+                Text { x: 17px; y: 160px; font-size: 13px; color: #f7d089; text <- @tr("label-12-miners-80-18-miners-60"); }
             }
             Rectangle { visible <- root.chapter != "" && !root.setup; x: 420px; y: 53px; width: 440px; height: 32px;
                 background: #0f1415ec; border-color: #a68249; border-width: 1px; border-radius: 3px;
@@ -1012,45 +1014,45 @@ export component Ironwood inherits Window {
                 visible <- root.council && root.hero-selected; x: 954px; y <- root.realms ? 204px : root.modern ? 221px : 260px; width: 306px; height <- root.realms ? 268px : root.modern ? 235px : 196px;
                 border-width: 2px; border-color: #b19765; background: #101013fb; border-radius: 4px;
                 council-back := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary]; }
-                Text { x: 14px; y: 16px; font-size: 15px; font-weight: 680; color: #ffda86; text: "军需商店"; }
-                Text { x: 107px; y: 18px; font-size: 12px; text <- root.market ? "已在交易范围   ·   赤金结算" : "主堡或己方前哨、商队";
+                Text { x: 14px; y: 16px; font-size: 15px; font-weight: 680; color: #ffda86; text <- @tr("supply-shop"); }
+                Text { x: 107px; y: 18px; font-size: 12px; text <- root.market ? @tr("in-trade-range-pay-in-gold") : @tr("trade-location");
                     color <- root.market ? #91dac7 : #cca981; }
-                buy-red := CouncilKey { x: 14px; y: 44px; label: "赤露    25"; ready <- root.market && root.gold >= 25;
+                buy-red := CouncilKey { x: 14px; y: 44px; label <- @tr("red-dew-25"); ready <- root.market && root.gold >= 25;
                     invoke => { root.action("buy-red"); } }
-                buy-blue := CouncilKey { x: 156px; y: 44px; label: "蓝露    20"; ready <- root.market && root.gold >= 20;
+                buy-blue := CouncilKey { x: 156px; y: 44px; label <- @tr("blue-dew-20"); ready <- root.market && root.gold >= 20;
                     invoke => { root.action("buy-blue"); } }
-                buy-fang := CouncilKey { x: 14px; y: 79px; label: "月牙坠    80"; ready <- root.market && root.gold >= 80;
+                buy-fang := CouncilKey { x: 14px; y: 79px; label <- @tr("moon-charm-80"); ready <- root.market && root.gold >= 80;
                     invoke => { root.action("buy-fang"); } }
-                buy-lens := CouncilKey { x: 156px; y: 79px; label: "鹰眼石    75"; ready <- root.market && root.gold >= 75;
+                buy-lens := CouncilKey { x: 156px; y: 79px; label <- @tr("hawkstone-75"); ready <- root.market && root.gold >= 75;
                     invoke => { root.action("buy-lens"); } }
-                combine := CouncilKey { x: 14px; y: 114px; label: "合成烬火印    30"; ready <- root.market && root.gold >= 30;
+                combine := CouncilKey { x: 14px; y: 114px; label <- @tr("craft-ember-seal-30"); ready <- root.market && root.gold >= 30;
                     invoke => { root.action("combine"); } }
-                sell := CouncilKey { x: 156px; y: 114px; label <- root.selling ? "取消出售" : "出售物品"; ready <- root.market;
+                sell := CouncilKey { x: 156px; y: 114px; label <- root.selling ? @tr("cancel-sale") : @tr("sell-item"); ready <- root.market;
                     invoke => { root.action("sell"); } }
-                buy-drum := CouncilKey { visible <- root.modern; x: 14px; y: 149px; label: "踏风鼓    45"; ready <- root.market && root.gold>=45;
+                buy-drum := CouncilKey { visible <- root.modern; x: 14px; y: 149px; label <- @tr("wind-drum-45"); ready <- root.market && root.gold>=45;
                     invoke => {root.action("buy-drum");} }
-                buy-return := CouncilKey { visible <- root.modern; x: 156px; y: 149px; label: "归城行印    70"; ready <- root.market && root.gold>=70;
+                buy-return := CouncilKey { visible <- root.modern; x: 156px; y: 149px; label <- @tr("recall-seal-70"); ready <- root.market && root.gold>=70;
                     invoke => {root.action("buy-return");} }
-                buy-veil := CouncilKey { visible <- root.realms; x: 14px; y: 184px; label: "雾纱坠    90"; ready <- root.market && root.gold>=90;
+                buy-veil := CouncilKey { visible <- root.realms; x: 14px; y: 184px; label <- @tr("mist-charm-90"); ready <- root.market && root.gold>=90;
                     invoke => {root.action("buy-veil");} }
-                buy-bell := CouncilKey { visible <- root.realms; x: 156px; y: 184px; label: "清泉铃    105"; ready <- root.market && root.gold>=105;
+                buy-bell := CouncilKey { visible <- root.realms; x: 156px; y: 184px; label <- @tr("spring-bell-105"); ready <- root.market && root.gold>=105;
                     invoke => {root.action("buy-bell");} }
                 hire := CouncilKey { visible <- root.hire-note != ""; x: 14px; y: 222px; width: 278px;
                     label <- root.hire-note; ready <- root.can-hire; invoke => {root.action("hire");} }
-                Text { visible <- root.hire-note == ""; x: 14px; y <- root.realms ? 227px : root.modern ? 194px : 158px; text <- root.selling ? "左键点击背包物品出售，Esc 退出" : "合成配方    月牙坠 + 鹰眼石 + 30 赤金";
+                Text { visible <- root.hire-note == ""; x: 14px; y <- root.realms ? 227px : root.modern ? 194px : 158px; text <- root.selling ? @tr("sell-help") : @tr("recipes-moon-charm-hawkstone-30-gold");
                     color: #d4c5a1; font-size: 13px; }
             }
             Rectangle { x: 38px; y: 509px; width: 188px; height: 27px;
-                key-1 := CouncilKey { x: 0px; width: 61px; height: 26px; label: "1 全军"; invoke => { root.action(root.modern ? "all-army" : "1"); } }
-                key-2 := CouncilKey { x: 64px; width: 61px; height: 26px; label: "2 工匠"; invoke => { root.action(root.modern ? "all-workers" : "2"); } }
-                key-base := CouncilKey { x: 128px; width: 60px; height: 26px; label: "主堡"; invoke => { root.action("home"); } }
+                key-1 := CouncilKey { x: 0px; width: 61px; height: 26px; label <- @tr("label-1-army"); invoke => { root.action(root.modern ? "all-army" : "1"); } }
+                key-2 := CouncilKey { x: 64px; width: 61px; height: 26px; label <- @tr("label-2-worker"); invoke => { root.action(root.modern ? "all-workers" : "2"); } }
+                key-base := CouncilKey { x: 128px; width: 60px; height: 26px; label <- @tr("keep"); invoke => { root.action("home"); } }
             }
-            key-audio := MenuKey { x: 1191px; y: 166px; label <- root.quiet ? "静音 O" : "音效 O";
+            key-audio := MenuKey { x: 1191px; y: 166px; label <- root.quiet ? @tr("mute-o") : @tr("audio-o");
                 invoke => { root.quiet = !root.quiet; } }
             Rectangle { x: 1076px; y: 134px; width: 184px; height: 28px; background: #18140edb;
                 border-color: #796440; border-width: 1px; border-radius: 3px;
                 Text { x: 12px; height: 28px; text <- root.hunt; vertical-alignment: center; font-size: 13px; color: #e8cc8a; }
-                Text { x: 126px; height: 28px; text: "巡查"; vertical-alignment: center; font-size: 13px; color: #c4ddb8; }
+                Text { x: 126px; height: 28px; text <- @tr("patrol"); vertical-alignment: center; font-size: 13px; color: #c4ddb8; }
                 key-c := TouchArea { width: 100%; height: 28px; clicked => { root.action("c"); } }
             }
             Rectangle { x: 1076px; y: 102px; width: 184px; height: 28px; background: #131614d9;
@@ -1077,7 +1079,7 @@ export component Ironwood inherits Window {
                 border-color <- root.aim-error != "" ? #b05540 : #80bb92;
                 Text { width: 226px; height: 26px; horizontal-alignment: center; vertical-alignment: center;
                     color <- root.aim-error != "" ? #ffae91 : #aeffd2; font-size: 13px;
-                    text <- root.aim-error != "" ? root.aim-error : root.mode == "q" ? (root.frost ? "可施放霜环" : "可施放星落") : "可建造"; }
+                    text <- root.aim-error != "" ? root.aim-error : root.mode == "q" ? (root.frost ? @tr("frost-ring-ready") : @tr("starfall-ready")) : @tr("can-build"); }
             }
             Rectangle {
                 x: 270px; y: 499px; width: 539px; height: 33px; background: @linear-gradient(90deg,#0b0c10e8,#211c1ba2,#15111300); border-radius: 3px;
@@ -1151,7 +1153,7 @@ export component Ironwood inherits Window {
                 Image { visible <- Model.count(root.roster) == 0 && root.portrait == 19; x: 277px; y: 19px; width: 136px; height: 140px; image-fit: fill;
                     source: @image-url("assets/tactics.svg"); source-clip-x: 1152; source-clip-width: 128; source-clip-height: 128; }
                 Rectangle { x: 423px; y: 15px; width: 171px; height: 148px; background: #130f0e84; }
-                Text { x: 435px; y: 23px; text <- root.selection; color: #f8d998; font-size: 17px; font-weight: 730; }
+                Text { x: 435px; y: 23px; text <- root.selection == "" ? @tr("warden") : root.selection; color: #f8d998; font-size: 17px; font-weight: 730; }
                 Text { x: 435px; y: 45px; color: #a6caba; text <- root.altitude-label; font-size: 11px; }
                 Rectangle { x: 434px; y: 62px; width: 149px; height: 10px; background: #090907; border-width: 1px; border-color: #735e38;
                     Rectangle { x: 1px; y: 1px; width <- root.hp * 147px; height: 8px;
@@ -1168,9 +1170,9 @@ export component Ironwood inherits Window {
                 Rectangle { visible <- Model.count(root.roster) > 0; x: 278px; y: 20px; width: 134px; height: 137px; background: #100f10fb;
                     Text { width: 134px; height: 21px; font-size: 12px; font-weight: 620; color: #edcb87;
                         horizontal-alignment: center; vertical-alignment: center;
-                        text <- root.roster-page == "" ? "点选  ·  Shift 移出" : root.roster-page; }
+                        text <- root.roster-page == "" ? @tr("select-shift-remove") : root.roster-page; }
                     roster-next := TouchArea { visible <- root.roster-page != ""; width: 134px; height: 22px;
-                        accessible-name: "下一页部队"; clicked => { root.action("roster-next"); } }
+                        accessible-name <- @tr("next-units"); clicked => { root.action("roster-next"); } }
                     Rectangle { x: 2px; y: 23px; width: 132px; height: 114px;
                         for soldier in root.roster : UnitPortrait {
                             entry <- soldier; compact <- Model.count(root.roster) > 6;
@@ -1210,14 +1212,14 @@ export component Ironwood inherits Window {
                         color: #b8c6c1; text <- n == 0 ? root.guide-a : n == 1 ? root.guide-b : root.guide-c; }
                 }
                 Rectangle { visible <- Model.count(root.recruits) > 0; x: 768px; y: 23px; width: 120px; height: 133px;
-                    Text { width: 120px; font-size: 13px; horizontal-alignment: center; color: #edcb87; text <- "训练  " + Model.count(root.recruits) + " / 5"; }
+                    Text { width: 120px; font-size: 13px; horizontal-alignment: center; color: #edcb87; text <- (@tr("train") + "  ") + Model.count(root.recruits) + " / 5"; }
                     Rectangle { y: 25px; width: 120px; height: 80px;
                         for trainee in root.recruits : UnitPortrait {
                             entry <- trainee; recruit: true;
                             pick(mode) => { root.send(mode,trainee.idx,trainee.kind,0,0); }
                         }
                     }
-                    Text { width: 120px; y: 110px; font-size: 12px; horizontal-alignment: center; color: #c9c6b4; text: "点击取消并退款"; }
+                    Text { width: 120px; y: 110px; font-size: 12px; horizontal-alignment: center; color: #c9c6b4; text <- @tr("click-to-cancel-and-refund-2"); }
                 }
                 for n in 12 : Rectangle {
                     x <- 908px + n % 4 * 89px; y <- 16px + (n - n % 4) * 12.25px;
@@ -1234,14 +1236,14 @@ export component Ironwood inherits Window {
                 width: 38px; height: 38px; border-color: #ffdda6; border-width: 1px; background: #100d0ce8;
                 RelicIcon { x: 2px; y: 2px; width: 34px; height: 34px; glyph <- root.dragged-icon; }
                 Rectangle { x: 43px; y: 2px; width: 204px; height: 32px; border-color: #98784a; border-width: 1px; background: #141315f0;
-                    Text { x: 9px; y: 7px; font-size: 13px; color: #ffefc6; text: "拖到背包换位或英雄头像交接"; }
+                    Text { x: 9px; y: 7px; font-size: 13px; color: #ffefc6; text <- @tr("drag-to-swap-slots-or-give-to-a-hero"); }
                 }
             }
             Rectangle {
                 visible <- root.result != ""; x: 420px; y: 210px; width: 440px; height: 150px;
                 background: #0d1c1bf4; border-color: #cfa96a; border-width: 2px;
                 Text { y: 28px; width: 440px; text <- root.result; horizontal-alignment: center; font-size: 33px; color: #ffd688; font-weight: 790; }
-                Text { y: 92px; width: 440px; text <- root.timer + "    ·    点右上角「对局」重新开战"; horizontal-alignment: center; font-size: 16px; color: #c3d2ca; }
+                Text { y: 92px; width: 440px; text <- root.timer + ("    " + @tr("restart-help")); horizontal-alignment: center; font-size: 16px; color: #c3d2ca; }
             }
             Rectangle {
                 visible <- root.setup && !root.editing; width: 1280px; height: 720px; background: #04080cbd;
@@ -1252,7 +1254,7 @@ export component Ironwood inherits Window {
                     Image { x: 4px; y: 4px; width: 852px; height: 476px; source: @image-url("assets/iron.png"); image-fit: cover; }
                     Rectangle { x: 5px; y: 5px; width: 850px; height: 474px;
                         background: @linear-gradient(145deg,#13120fa4,#0a0d10de,#15110dd9); border-color: #705334; border-width: 1px; }
-                    Text { x: 32px; y: 19px; text: "自定义遭遇战"; font-size: 27px; font-weight: 760; color: #ffe3a2; }
+                    Text { x: 32px; y: 19px; text <- @tr("custom-skirmish"); font-size: 27px; font-weight: 760; color: #ffe3a2; }
                     Text { x: 620px; y: 29px; text: "I R O N W O O D    /    1  V  1"; color: #c3b28b; font-size: 13px; font-weight: 650; }
                     Rectangle { x: 28px; y: 66px; width: 804px; height: 1px; background: #927143; }
                     Rectangle { x: 29px; y: 87px; width: 396px; height: 240px; border-width: 2px; border-color: #aa8c58; background: #171816;
@@ -1266,43 +1268,43 @@ export component Ironwood inherits Window {
                             x <- 194px + site.x * 6.5px; y <- 116px + site.z * 6.5px;
                             width: 8px; height: 8px; border-width: 1px; border-color: #fcf6dc; background: #211a11;
                         }
-                        Text { x: 75px; y: 131px; text: "西堡"; color: #bbeaff; font-size: 14px; font-weight: 760; }
-                        Text { x: 285px; y: 92px; text: "东堡"; color: #ffbaa6; font-size: 14px; font-weight: 760; }
+                        Text { x: 75px; y: 131px; text <- @tr("west-keep"); color: #bbeaff; font-size: 14px; font-weight: 760; }
+                        Text { x: 285px; y: 92px; text <- @tr("east-keep"); color: #ffbaa6; font-size: 14px; font-weight: 760; }
                     }
-                    Text { x: 31px; y: 340px; font-size: 13px; color: #d6c5a0; text: "金色菱形为金矿   ·   圆点为营地   ·   空心方框为据点"; }
-                    Text { x: 31px; y: 369px; font-size: 13px; color: #abb8b7; text: "双方各有一座主堡、一座哨塔、两名工匠和四名战斗单位"; }
-                    Text { x: 458px; y: 84px; text: "战场"; color: #ead6ae; font-weight: 700; font-size: 16px; }
+                    Text { x: 31px; y: 340px; font-size: 13px; color: #d6c5a0; text <- @tr("gold-diamonds-mark-mines-dots-mark-camps-squares-mark-outposts"); }
+                    Text { x: 31px; y: 369px; font-size: 13px; color: #abb8b7; text <- @tr("each-side-starts-with-a-keep-a-watchtower-two-workers-and-four"); }
+                    Text { x: 458px; y: 84px; text <- @tr("battlefield"); color: #ead6ae; font-weight: 700; font-size: 16px; }
                     map-ford := CouncilKey { x: 458px; y: 112px; width: 175px; height: 39px;
-                        label <- root.arena-choice == 0 ? "◆  三桥河谷" : "三桥河谷"; ready <- root.arena-choice == 0;
+                        label <- root.arena-choice == 0 ? @tr("three-bridges") : @tr("three-bridges-2"); ready <- root.arena-choice == 0;
                         invoke => {root.send("options",0,root.bot-choice,0,0);} }
                     map-forest := CouncilKey { x: 647px; y: 112px; width: 177px; height: 39px;
-                        label <- root.arena-choice == 1 ? "◆  雾松林道" : "雾松林道"; ready <- root.arena-choice == 1;
+                        label <- root.arena-choice == 1 ? @tr("mistpine-trail") : @tr("mistpine-trail-2"); ready <- root.arena-choice == 1;
                         invoke => {root.send("options",1,root.bot-choice,0,0);} }
                     Text { x: 458px; y: 160px; font-size: 13px; color: #cec2a9;
-                        text <- root.arena-choice == 2 ? "工坊地图  ·  当前使用自定义布局" : root.arena-choice == 0 ? "中路开阔，双翼可绕桥夺矿。" : "中央密林阻断直行，可伐木开路或从两翼进攻。"; }
-                    Text { x: 458px; y: 199px; text: "电脑对手"; color: #ead6ae; font-weight: 700; font-size: 16px; }
+                        text <- root.arena-choice == 2 ? @tr("custom-map-custom-layout") : root.arena-choice == 0 ? @tr("bridge-help") : @tr("forest-help"); }
+                    Text { x: 458px; y: 199px; text <- @tr("computer"); color: #ead6ae; font-weight: 700; font-size: 16px; }
                     bot-passive := CouncilKey { x: 458px; y: 227px; width: 94px; height: 37px; ready <- root.bot-choice == 0;
-                        label <- root.bot-choice == 0 ? "◆ 陪练" : "静态陪练"; invoke => {root.send("options",root.arena-choice,0,0,0);} }
+                        label <- root.bot-choice == 0 ? @tr("practice") : @tr("passive"); invoke => {root.send("options",root.arena-choice,0,0,0);} }
                     bot-easy := CouncilKey { x: 558px; y: 227px; width: 84px; height: 37px; ready <- root.bot-choice == 1;
-                        label <- root.bot-choice == 1 ? "◆ 简单" : "简单"; invoke => {root.send("options",root.arena-choice,1,0,0);} }
+                        label <- root.bot-choice == 1 ? @tr("easy") : @tr("easy-2"); invoke => {root.send("options",root.arena-choice,1,0,0);} }
                     bot-normal := CouncilKey { x: 648px; y: 227px; width: 84px; height: 37px; ready <- root.bot-choice == 2;
-                        label <- root.bot-choice == 2 ? "◆ 普通" : "普通"; invoke => {root.send("options",root.arena-choice,2,0,0);} }
+                        label <- root.bot-choice == 2 ? @tr("normal") : @tr("normal-2"); invoke => {root.send("options",root.arena-choice,2,0,0);} }
                     bot-hard := CouncilKey { x: 738px; y: 227px; width: 86px; height: 37px; ready <- root.bot-choice == 3;
-                        label <- root.bot-choice == 3 ? "◆ 困难" : "困难"; invoke => {root.send("options",root.arena-choice,3,0,0);} }
+                        label <- root.bot-choice == 3 ? @tr("hard") : @tr("hard-2"); invoke => {root.send("options",root.arena-choice,3,0,0);} }
                     Text { x: 458px; y: 275px; color: #dcc9ad; font-size: 13px;
-                        text <- root.bot-choice == 0 ? "保留镜像基地。电脑不经营，守军仍会还击。" : root.bot-choice == 1 ? "慢速经营，集结较大部队后出发。" : root.bot-choice == 2 ? "平衡采集、研究与清野，侦察后选择进攻路线。" : "更快决策，积极补充工匠、清野并提前施压。"; }
+                        text <- root.bot-choice == 0 ? @tr("ai-passive") : root.bot-choice == 1 ? @tr("ai-easy") : root.bot-choice == 2 ? @tr("ai-normal") : @tr("ai-hard"); }
                     house-west := CouncilKey { visible <- root.realms; x: 458px; y: 307px; width: 174px; height: 33px;
-                        label <- "己方   " + root.own-house + "   ›"; invoke => {root.action("house-west");} }
+                        label <- (@tr("ally") + "   ") + root.own-house + "   ›"; invoke => {root.action("house-west");} }
                     house-east := CouncilKey { visible <- root.realms; x: 648px; y: 307px; width: 176px; height: 33px;
-                        label <- "对方   " + root.other-house + "   ›"; invoke => {root.action("house-east");} }
+                        label <- (@tr("enemy") + "   ") + root.other-house + "   ›"; invoke => {root.action("house-east");} }
                     Text { x: 459px; y: 350px; font-size: 13px; color: #9ad4df; text <- root.own-trait; }
                     Text { x: 459px; y: 374px; font-size: 13px; color: #efb698; text <- root.other-trait; }
                     Rectangle { x: 28px; y: 405px; width: 804px; height: 1px; background: #735835; }
-                    open-atelier := CouncilKey { x: 29px; y: 421px; width: 144px; height: 40px; label: "战场工坊"; visible <- root.edit-allowed;
+                    open-atelier := CouncilKey { x: 29px; y: 421px; width: 144px; height: 40px; label <- @tr("map-workshop"); visible <- root.edit-allowed;
                         invoke => { root.action("atelier"); } }
-                    Text { x: 190px; y: 433px; color: #ded0b7; font-size: 13px; text: "摧毁对方主堡获胜"; }
-                    cancel-setup := CouncilKey { x: 470px; y: 421px; width: 135px; height: 40px; label: "返回   Esc"; invoke => { root.action("close-setup"); } }
-                    start-match := CouncilKey { x: 621px; y: 421px; width: 203px; height: 40px; label: "开始对局    Enter";
+                    Text { x: 190px; y: 433px; color: #ded0b7; font-size: 13px; text <- @tr("destroy-the-enemy-keep-to-win"); }
+                    cancel-setup := CouncilKey { x: 470px; y: 421px; width: 135px; height: 40px; label <- @tr("back-esc"); invoke => { root.action("close-setup"); } }
+                    start-match := CouncilKey { x: 621px; y: 421px; width: 203px; height: 40px; label <- @tr("start-match-enter");
                         invoke => {root.action("begin");} }
                 }
             }
@@ -1313,31 +1315,31 @@ export component Ironwood inherits Window {
                 Rectangle { width: 100%; height: 100%; background: @linear-gradient(130deg,#111818db,#0a1216f4,#151714ed); }
                 Rectangle { x: 30px; y: 68px; width: 1220px; height: 1px; background: #917743; }
                 Sigil { x: 34px; y: 17px; width: 38px; height: 38px; glyph: 10; }
-                Text { x: 85px; y: 16px; font-size: 26px; font-weight: 770; color: #ffe6ae; text: "战场工坊"; }
+                Text { x: 85px; y: 16px; font-size: 26px; font-weight: 770; color: #ffe6ae; text <- @tr("map-workshop"); }
                 Text { x: 212px; y: 27px; font-size: 13px; font-weight: 640; color: #bfab80; text: "60 × 36"; }
                 tab-objects := CouncilKey { x: 295px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 0 ? "◆  地图布置" : "地图布置"; ready <- root.draft-tab == 0;
+                    label <- root.draft-tab == 0 ? @tr("map-layout") : @tr("map-layout-2"); ready <- root.draft-tab == 0;
                     invoke => { root.send("atlas-tab", 0, 0, 0, 0); } }
                 tab-terrain := CouncilKey { x: 403px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 1 ? "◆  地形绘制" : "地形绘制"; ready <- root.draft-tab == 1;
+                    label <- root.draft-tab == 1 ? @tr("terrain") : @tr("terrain-2"); ready <- root.draft-tab == 1;
                     invoke => { root.send("atlas-tab", 1, 0, 0, 0); } }
                 tab-tree := CouncilKey { x: 511px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 2 ? "◆  场景层级" : "场景层级"; ready <- root.draft-tab == 2;
+                    label <- root.draft-tab == 2 ? @tr("hierarchy") : @tr("hierarchy-2"); ready <- root.draft-tab == 2;
                     invoke => { root.send("atlas-tab", 2, 0, 0, 0); } }
                 tab-assets := CouncilKey { x: 619px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 3 ? "◆  预制资源" : "预制资源"; ready <- root.draft-tab == 3;
+                    label <- root.draft-tab == 3 ? @tr("prefabs") : @tr("prefabs-2"); ready <- root.draft-tab == 3;
                     invoke => { root.send("atlas-tab", 3, 0, 0, 0); } }
                 tab-rules := CouncilKey { x: 727px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 4 ? "◆  技能规则" : "技能规则"; ready <- root.draft-tab == 4;
+                    label <- root.draft-tab == 4 ? @tr("abilities") : @tr("abilities-2"); ready <- root.draft-tab == 4;
                     invoke => {root.send("atlas-tab",4,0,0,0);} }
                 tab-campaign := CouncilKey { x: 835px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 5 ? "◆  战役任务" : "战役任务"; ready <- root.draft-tab == 5;
+                    label <- root.draft-tab == 5 ? @tr("missions") : @tr("missions-2"); ready <- root.draft-tab == 5;
                     invoke => { root.send("atlas-tab",5,0,0,0); } }
                 atelier-systems := CouncilKey { x: 948px; y: 16px; width: 94px; height: 37px;
-                    label: "系统   F7"; invoke => { root.action("ecs-panel"); } }
+                    label <- @tr("systems-f7"); invoke => { root.action("ecs-panel"); } }
                 atelier-route := CouncilKey { x: 1048px; y: 16px; width: 94px; height: 37px;
-                    label <- root.draft-tool == 6 ? "◆ 路径检查" : "路径检查"; invoke => { root.action("atlas-route"); } }
-                atelier-back := CouncilKey { x: 1148px; y: 16px; width: 97px; height: 37px; label: "返回  Esc"; invoke => { root.action("atelier-back"); } }
+                    label <- root.draft-tool == 6 ? @tr("check-paths") : @tr("check-paths-2"); invoke => { root.action("atlas-route"); } }
+                atelier-back := CouncilKey { x: 1148px; y: 16px; width: 97px; height: 37px; label <- @tr("back-esc-2"); invoke => { root.action("atelier-back"); } }
                 Rectangle { x: 32px; y: 86px; width: 916px; height: 556px; background: #101a1c; border-color: #a88d59; border-width: 2px; }
                 Rectangle { x: 40px; y: 94px; width: 900px; height: 540px; clip: true;
                     Image { width: 900px; height: 540px; source <- root.draft-image; image-fit: fill; }
@@ -1356,7 +1358,7 @@ export component Ironwood inherits Window {
                     atlas-hover := HoverHandler {
                         width: 900px; height: 540px;
                         atlas-surface := TouchArea { width: 900px; height: 540px; accepted-buttons: [primary, secondary];
-                            accessible-name: "镜像战场画布";
+                            accessible-name <- @tr("mirrored-map-canvas");
                             pointer-event(e) => {
                                 if e.kind == PointerEventKind.down {
                                     keys.focus(); root.down-x = e.x; root.down-y = e.y; root.framing = root.capture-prefab;
@@ -1370,67 +1372,67 @@ export component Ironwood inherits Window {
                         }
                     }
                 }
-                Text { x: 42px; y: 654px; text: "◆  金矿       ▲  林木       ●  营地等级       □  据点       ✦  补给       蓝 / 红  双方部队";
+                Text { x: 42px; y: 654px; text <- @tr("gold-mine-trees-camp-level-outpost-supplies-blue-red-both-armie");
                     font-size: 14px; font-weight: 630; color: #e6ce9b; }
                 Text { x: 625px; y: 654px; text <- root.draft-name; width: 312px; height: 20px; color: #b2bfb4; font-size: 12px; horizontal-alignment: right; }
                 Text { x: 42px; y: 681px; width: 905px; text <- root.draft-note; font-size: 14px; color <- root.draft-error ? #ffa47e : #a4d6c3; }
                 Rectangle { x: 966px; y: 86px; width: 282px; height: 556px;
                     background: @linear-gradient(150deg,#262925,#111819 53%,#1b1d1a); border-width: 1px; border-color: #7f6d47;
                     Rectangle { visible <- root.draft-tab == 0; width: 282px; height: 316px;
-                        Text { x: 16px; y: 15px; font-size: 17px; font-weight: 700; color: #ffdf9e; text: "镜像布置"; }
-                        Text { x: 143px; y: 18px; color: #a7d2bf; font-size: 12px; text: "180°   自动同步"; }
+                        Text { x: 16px; y: 15px; font-size: 17px; font-weight: 700; color: #ffdf9e; text <- @tr("mirror"); }
+                        Text { x: 143px; y: 18px; color: #a7d2bf; font-size: 12px; text <- @tr("label-180-auto-sync"); }
                         Text { x: 16px; y: 47px; text <- root.draft-counts; color: #c9cabb; font-size: 12px; }
-                        atelier-move := Brush { x: 16px; y: 77px; glyph: 0; label: "选择 / 移动"; chosen <- root.draft-tool == 0; invoke => { root.action("atlas-move"); } }
-                        atelier-tree := Brush { x: 145px; y: 77px; glyph: 15; label: "种植树林"; chosen <- root.draft-tool == 1; invoke => { root.action("atlas-wood"); } }
-                        atelier-mine := Brush { x: 16px; y: 126px; glyph: 14; label: "放置金矿"; chosen <- root.draft-tool == 2; invoke => { root.action("atlas-mine"); } }
-                        atelier-camp := Brush { x: 145px; y: 126px; glyph: 5; label: "营地升降级"; chosen <- root.draft-tool == 3; invoke => { root.action("atlas-camp"); } }
-                        atelier-chest := Brush { x: 16px; y: 175px; glyph: 9; label: "补给宝箱"; chosen <- root.draft-tool == 4; invoke => { root.action("atlas-chest"); } }
-                        atelier-erase := Brush { x: 145px; y: 175px; glyph: 3; label: "擦除资源"; chosen <- root.draft-tool == 5; invoke => { root.action("atlas-delete"); } }
+                        atelier-move := Brush { x: 16px; y: 77px; glyph: 0; label <- @tr("select-move"); chosen <- root.draft-tool == 0; invoke => { root.action("atlas-move"); } }
+                        atelier-tree := Brush { x: 145px; y: 77px; glyph: 15; label <- @tr("plant-trees"); chosen <- root.draft-tool == 1; invoke => { root.action("atlas-wood"); } }
+                        atelier-mine := Brush { x: 16px; y: 126px; glyph: 14; label <- @tr("place-mine"); chosen <- root.draft-tool == 2; invoke => { root.action("atlas-mine"); } }
+                        atelier-camp := Brush { x: 145px; y: 126px; glyph: 5; label <- @tr("camp-level"); chosen <- root.draft-tool == 3; invoke => { root.action("atlas-camp"); } }
+                        atelier-chest := Brush { x: 16px; y: 175px; glyph: 9; label <- @tr("supply-chest"); chosen <- root.draft-tool == 4; invoke => { root.action("atlas-chest"); } }
+                        atelier-erase := Brush { x: 145px; y: 175px; glyph: 3; label <- @tr("erase-resources"); chosen <- root.draft-tool == 5; invoke => { root.action("atlas-delete"); } }
                         Rectangle { x: 16px; y: 230px; width: 249px; height: 77px; background: #0e1615; border-width: 1px; border-color: #525743;
                             Text { x: 11px; y: 11px; text <- root.draft-detail; color: #ffdf9e; font-size: 13px; font-weight: 660; }
                             Text { x: 11px; y: 36px; width: 229px; height: 38px; wrap: word-wrap; text <- root.draft-help; color: #bdc6bc; font-size: 12px; }
                         }
                     }
                     Rectangle { visible <- root.draft-tab == 1; width: 282px; height: 316px;
-                        Text { x: 16px; y: 13px; font-size: 17px; color: #ffdf9e; font-weight: 700; text: "地形笔刷"; }
-                        Text { x: 144px; y: 15px; text: "0.5 格采样"; font-size: 13px; color: #96bfb0; }
+                        Text { x: 16px; y: 13px; font-size: 17px; color: #ffdf9e; font-weight: 700; text <- @tr("terrain-brush"); }
+                        Text { x: 144px; y: 15px; text <- @tr("label-0-5-cell-samples"); font-size: 13px; color: #96bfb0; }
                         brush-raise := CouncilKey { x: 16px; y: 49px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 0 ? "◆  抬高" : "抬高"; ready <- root.draft-brush == 0;
+                            label <- root.draft-brush == 0 ? @tr("raise") : @tr("raise-2"); ready <- root.draft-brush == 0;
                             invoke => { root.send("atlas-brush", 0, 0, 0, 0); } }
                         brush-lower := CouncilKey { x: 145px; y: 49px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 1 ? "◆  降低" : "降低"; ready <- root.draft-brush == 1;
+                            label <- root.draft-brush == 1 ? @tr("lower") : @tr("lower-2"); ready <- root.draft-brush == 1;
                             invoke => { root.send("atlas-brush", 1, 0, 0, 0); } }
                         brush-smooth := CouncilKey { x: 16px; y: 87px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 2 ? "◆  平滑" : "平滑"; ready <- root.draft-brush == 2;
+                            label <- root.draft-brush == 2 ? @tr("smooth") : @tr("smooth-2"); ready <- root.draft-brush == 2;
                             invoke => { root.send("atlas-brush", 2, 0, 0, 0); } }
                         brush-level := CouncilKey { x: 145px; y: 87px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 3 ? "◆  整平" : "整平"; ready <- root.draft-brush == 3;
+                            label <- root.draft-brush == 3 ? @tr("flatten") : @tr("flatten-2"); ready <- root.draft-brush == 3;
                             invoke => { root.send("atlas-brush", 3, 0, 0, 0); } }
                         brush-water := CouncilKey { x: 16px; y: 125px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 4 ? "◆  河道" : "河道"; ready <- root.draft-brush == 4;
+                            label <- root.draft-brush == 4 ? @tr("river") : @tr("river-2"); ready <- root.draft-brush == 4;
                             invoke => { root.send("atlas-brush", 4, 0, 0, 0); } }
                         brush-bridge := CouncilKey { x: 145px; y: 125px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 5 ? "◆  桥面" : "桥面"; ready <- root.draft-brush == 5;
+                            label <- root.draft-brush == 5 ? @tr("bridge") : @tr("bridge-2"); ready <- root.draft-brush == 5;
                             invoke => { root.send("atlas-brush", 5, 0, 0, 0); } }
                         brush-road := CouncilKey { x: 16px; y: 163px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 6 ? "◆  道路" : "道路"; ready <- root.draft-brush == 6;
+                            label <- root.draft-brush == 6 ? @tr("road") : @tr("road-2"); ready <- root.draft-brush == 6;
                             invoke => { root.send("atlas-brush", 6, 0, 0, 0); } }
                         brush-grass := CouncilKey { x: 145px; y: 163px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 7 ? "◆  草地" : "草地"; ready <- root.draft-brush == 7;
+                            label <- root.draft-brush == 7 ? @tr("grass") : @tr("grass-2"); ready <- root.draft-brush == 7;
                             invoke => { root.send("atlas-brush", 7, 0, 0, 0); } }
                         brush-earth := CouncilKey { x: 16px; y: 201px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 8 ? "◆  赤土" : "赤土"; ready <- root.draft-brush == 8;
+                            label <- root.draft-brush == 8 ? @tr("red-soil") : @tr("red-soil-2"); ready <- root.draft-brush == 8;
                             invoke => { root.send("atlas-brush", 8, 0, 0, 0); } }
                         brush-rock := CouncilKey { x: 145px; y: 201px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 9 ? "◆  岩石" : "岩石"; ready <- root.draft-brush == 9;
+                            label <- root.draft-brush == 9 ? @tr("rock") : @tr("rock-2"); ready <- root.draft-brush == 9;
                             invoke => { root.send("atlas-brush", 9, 0, 0, 0); } }
                         radius-down := CouncilKey { x: 16px; y: 244px; width: 40px; label: "−"; invoke => { root.action("atlas-smaller"); } }
                         Text { x: 60px; y: 250px; width: 155px; horizontal-alignment: center; color: #f0d79a; font-size: 13px; text <- root.studio-info; }
                         radius-up := CouncilKey { x: 226px; y: 244px; width: 40px; label: "+"; invoke => { root.action("atlas-larger"); } }
-                        Text { x: 17px; y: 286px; font-size: 12px; color: #aacbbd; text: "双岸同步  ·  右键恢复局部原貌"; }
+                        Text { x: 17px; y: 286px; font-size: 12px; color: #aacbbd; text <- @tr("mirror-banks-right-click-to-restore-terrain"); }
                     }
                     Rectangle { visible <- root.draft-tab >= 2; width: 282px; height: 316px;
-                        Text { x: 16px; y: 14px; font-size: 16px; color: #ffdf9e; font-weight: 710; text <- root.draft-tab == 2 ? "层级与属性" : root.draft-tab == 4 ? "技能规则" : root.draft-tab == 5 ? "战役任务" : "预制体资源"; }
+                        Text { x: 16px; y: 14px; font-size: 16px; color: #ffdf9e; font-weight: 710; text <- root.draft-tab == 2 ? @tr("hierarchy-and-properties") : root.draft-tab == 4 ? @tr("abilities-2") : root.draft-tab == 5 ? @tr("missions-2") : @tr("prefabs-3"); }
                         studio-prev := CouncilKey { x: 139px; y: 10px; width: 34px; label: "‹"; invoke => { root.action("atlas-prev"); } }
                         Text { x: 173px; y: 16px; width: 59px; font-size: 12px; horizontal-alignment: center; text <- root.studio-page; color: #b3d6cc; }
                         studio-next := CouncilKey { x: 232px; y: 10px; width: 34px; label: "›"; invoke => { root.action("atlas-next"); } }
@@ -1445,51 +1447,51 @@ export component Ironwood inherits Window {
                         }
                         Text { x: 16px; y: 229px; width: 249px; height: 20px; color: #f2d796; font-size: 12px; text <- root.studio-info; }
                         Rectangle { visible <- root.draft-tab == 5; y: 254px; width: 282px; height: 62px;
-                            task-0 := CouncilKey { x: 16px; y: 0px; width: 58px; height: 27px; label: "添加"; invoke => {root.send("task-add",0,0,0,0);} }
-                            task-1 := CouncilKey { x: 80px; y: 0px; width: 58px; height: 27px; label: "目标"; invoke => {root.send("task-type",0,0,0,0);} }
-                            task-2 := CouncilKey { x: 144px; y: 0px; width: 58px; height: 27px; label: "上移"; invoke => {root.send("task-up",0,0,0,0);} }
-                            task-3 := CouncilKey { x: 208px; y: 0px; width: 58px; height: 27px; label: "删除"; invoke => {root.send("task-delete",0,0,0,0);} }
-                            task-4 := CouncilKey { x: 16px; y: 32px; width: 58px; height: 27px; label: "数量 −"; invoke => {root.send("task-count",-1,0,0,0);} }
-                            task-5 := CouncilKey { x: 80px; y: 32px; width: 58px; height: 27px; label: "数量 +"; invoke => {root.send("task-count",1,0,0,0);} }
-                            task-6 := CouncilKey { x: 144px; y: 32px; width: 58px; height: 27px; label: "金 −"; invoke => {root.send("task-pay",-1,0,0,0);} }
-                            task-7 := CouncilKey { x: 208px; y: 32px; width: 58px; height: 27px; label: "金 +"; invoke => {root.send("task-pay",1,0,0,0);} }
+                            task-0 := CouncilKey { x: 16px; y: 0px; width: 58px; height: 27px; label <- @tr("add"); invoke => {root.send("task-add",0,0,0,0);} }
+                            task-1 := CouncilKey { x: 80px; y: 0px; width: 58px; height: 27px; label <- @tr("target"); invoke => {root.send("task-type",0,0,0,0);} }
+                            task-2 := CouncilKey { x: 144px; y: 0px; width: 58px; height: 27px; label <- @tr("move-up"); invoke => {root.send("task-up",0,0,0,0);} }
+                            task-3 := CouncilKey { x: 208px; y: 0px; width: 58px; height: 27px; label <- @tr("delete"); invoke => {root.send("task-delete",0,0,0,0);} }
+                            task-4 := CouncilKey { x: 16px; y: 32px; width: 58px; height: 27px; label <- @tr("quantity"); invoke => {root.send("task-count",-1,0,0,0);} }
+                            task-5 := CouncilKey { x: 80px; y: 32px; width: 58px; height: 27px; label <- @tr("quantity-2"); invoke => {root.send("task-count",1,0,0,0);} }
+                            task-6 := CouncilKey { x: 144px; y: 32px; width: 58px; height: 27px; label <- @tr("gold"); invoke => {root.send("task-pay",-1,0,0,0);} }
+                            task-7 := CouncilKey { x: 208px; y: 32px; width: 58px; height: 27px; label <- @tr("gold-2"); invoke => {root.send("task-pay",1,0,0,0);} }
                         }
                         Rectangle { visible <- root.draft-tab == 4; y: 254px; width: 282px; height: 62px;
-                            mana-dec := CouncilKey { x: 16px; width: 58px; height: 27px; label: "法力 −"; invoke => {root.send("atlas-ability",-1,0,0,0);} }
-                            mana-inc := CouncilKey { x: 80px; width: 58px; height: 27px; label: "法力 +"; invoke => {root.send("atlas-ability",1,0,0,0);} }
-                            cd-dec := CouncilKey { x: 144px; width: 58px; height: 27px; label: "冷却 −"; invoke => {root.send("atlas-ability",0,-1,0,0);} }
-                            cd-inc := CouncilKey { x: 208px; width: 58px; height: 27px; label: "冷却 +"; invoke => {root.send("atlas-ability",0,1,0,0);} }
-                            restore-spell := CouncilKey { x: 16px; y: 32px; width: 250px; height: 26px; label: "还原所选技能"; invoke => {root.action("atlas-default");} }
+                            mana-dec := CouncilKey { x: 16px; width: 58px; height: 27px; label <- @tr("mana"); invoke => {root.send("atlas-ability",-1,0,0,0);} }
+                            mana-inc := CouncilKey { x: 80px; width: 58px; height: 27px; label <- @tr("mana-2"); invoke => {root.send("atlas-ability",1,0,0,0);} }
+                            cd-dec := CouncilKey { x: 144px; width: 58px; height: 27px; label <- @tr("cooldown"); invoke => {root.send("atlas-ability",0,-1,0,0);} }
+                            cd-inc := CouncilKey { x: 208px; width: 58px; height: 27px; label <- @tr("cooldown-2"); invoke => {root.send("atlas-ability",0,1,0,0);} }
+                            restore-spell := CouncilKey { x: 16px; y: 32px; width: 250px; height: 26px; label <- @tr("reset-ability"); invoke => {root.action("atlas-default");} }
                         }
                         Rectangle { visible <- root.draft-tab == 2; y: 254px; width: 282px; height: 62px;
                             nudge-left := CouncilKey { x: 16px; width: 58px; height: 27px; label: "X −"; invoke => {root.send("atlas-nudge",-1,0,0,0);} }
                             nudge-right := CouncilKey { x: 80px; width: 58px; height: 27px; label: "X +"; invoke => {root.send("atlas-nudge",1,0,0,0);} }
                             nudge-up := CouncilKey { x: 144px; width: 58px; height: 27px; label: "Z −"; invoke => {root.send("atlas-nudge",0,-1,0,0);} }
                             nudge-down := CouncilKey { x: 208px; width: 58px; height: 27px; label: "Z +"; invoke => {root.send("atlas-nudge",0,1,0,0);} }
-                            move-group := CouncilKey { x: 16px; y: 32px; width: 119px; height: 26px; label <- root.group-move ? "◆ 整组移动" : "单项移动"; invoke => {root.action("atlas-group");} }
-                            unlink-group := CouncilKey { x: 145px; y: 32px; width: 120px; height: 26px; label: "解除关联"; invoke => {root.action("atlas-detach");} }
+                            move-group := CouncilKey { x: 16px; y: 32px; width: 119px; height: 26px; label <- root.group-move ? @tr("move-group") : @tr("move-one"); invoke => {root.action("atlas-group");} }
+                            unlink-group := CouncilKey { x: 145px; y: 32px; width: 120px; height: 26px; label <- @tr("unlink"); invoke => {root.action("atlas-detach");} }
                         }
                         Rectangle { visible <- root.draft-tab == 3; y: 254px; width: 282px; height: 62px;
-                            studio-capture := CouncilKey { x: 16px; width: 250px; height: 27px; label <- root.capture-prefab ? "拖框选择地图资源…" : "框选地图对象创建预制体"; invoke => {root.action("atlas-capture");} }
-                            studio-apply := CouncilKey { x: 16px; y: 32px; width: 119px; height: 26px; label: "应用到共享"; invoke => {root.action("atlas-apply");} }
-                            studio-revert := CouncilKey { x: 145px; y: 32px; width: 120px; height: 26px; label: "还原实例"; invoke => {root.action("atlas-revert");} }
+                            studio-capture := CouncilKey { x: 16px; width: 250px; height: 27px; label <- root.capture-prefab ? @tr("drag-to-select-map-resources") : @tr("select-map-objects-to-create-a-prefab"); invoke => {root.action("atlas-capture");} }
+                            studio-apply := CouncilKey { x: 16px; y: 32px; width: 119px; height: 26px; label <- @tr("apply-to-shared"); invoke => {root.action("atlas-apply");} }
+                            studio-revert := CouncilKey { x: 145px; y: 32px; width: 120px; height: 26px; label <- @tr("reset"); invoke => {root.action("atlas-revert");} }
                         }
                     }
-                    atelier-undo := CouncilKey { x: 16px; y: 324px; width: 119px; height: 35px; label: "撤销    Z"; ready <- root.can-undo; invoke => { root.action("atlas-undo"); } }
-                    atelier-redo := CouncilKey { x: 145px; y: 324px; width: 120px; height: 35px; label: "重做    Y"; ready <- root.can-redo; invoke => { root.action("atlas-redo"); } }
-                    atelier-grid := CouncilKey { x: 16px; y: 368px; width: 119px; height: 35px; label <- root.draft-grid ? "隐藏网格" : "显示网格"; invoke => { root.action("atlas-grid"); } }
-                    atelier-reset := CouncilKey { x: 145px; y: 368px; width: 120px; height: 35px; label: "套用模板"; invoke => { root.action("atlas-reset"); } }
+                    atelier-undo := CouncilKey { x: 16px; y: 324px; width: 119px; height: 35px; label <- @tr("undo-z"); ready <- root.can-undo; invoke => { root.action("atlas-undo"); } }
+                    atelier-redo := CouncilKey { x: 145px; y: 324px; width: 120px; height: 35px; label <- @tr("redo-y"); ready <- root.can-redo; invoke => { root.action("atlas-redo"); } }
+                    atelier-grid := CouncilKey { x: 16px; y: 368px; width: 119px; height: 35px; label <- root.draft-grid ? @tr("hide-grid") : @tr("show-grid"); invoke => { root.action("atlas-grid"); } }
+                    atelier-reset := CouncilKey { x: 145px; y: 368px; width: 120px; height: 35px; label <- @tr("use-template"); invoke => { root.action("atlas-reset"); } }
                     Rectangle { x: 16px; y: 422px; width: 249px; height: 1px; background: #736042; }
-                    Text { x: 16px; y: 439px; text: "地图文件    /    TILED"; color: #d6c69e; font-size: 13px; font-weight: 650; }
-                    atelier-load := CouncilKey { x: 16px; y: 470px; width: 119px; height: 39px; label: "读取地图"; invoke => { root.action("atlas-load"); } }
-                    atelier-save := CouncilKey { x: 145px; y: 470px; width: 120px; height: 39px; label: "保存    S"; invoke => { root.action("atlas-save"); } }
-                    Text { x: 16px; y: 521px; font-size: 12px; color: #acb4a3; text: "试玩后从「对局」返回工坊"; }
+                    Text { x: 16px; y: 439px; text <- @tr("map-file-tiled"); color: #d6c69e; font-size: 13px; font-weight: 650; }
+                    atelier-load := CouncilKey { x: 16px; y: 470px; width: 119px; height: 39px; label <- @tr("load-map"); invoke => { root.action("atlas-load"); } }
+                    atelier-save := CouncilKey { x: 145px; y: 470px; width: 120px; height: 39px; label <- @tr("save-s"); invoke => { root.action("atlas-save"); } }
+                    Text { x: 16px; y: 521px; font-size: 12px; color: #acb4a3; text <- @tr("return-to-workshop"); }
                 }
                 atelier-play := Button { x: 966px; y: 654px; width: 282px; height: 46px; padding: 0px;
                     border-width: 2px; border-color: #ecce88; border-radius: 3px;
                     background <- self.pressed ? #603d1f : @linear-gradient(180deg,#926732,#543418 75%,#634524);
-                    text: "试玩战场"; clicked => { root.action("atlas-play"); }
-                    ButtonContent { Text { width: 100%; height: 100%; font-size: 17px; color: #fff0bf; font-weight: 700; text: "试玩战场     Enter";
+                    text <- @tr("play-map"); clicked => { root.action("atlas-play"); }
+                    ButtonContent { Text { width: 100%; height: 100%; font-size: 17px; color: #fff0bf; font-weight: 700; text <- @tr("play-map-enter");
                         horizontal-alignment: center; vertical-alignment: center; } }
                 }
             }
@@ -1500,18 +1502,18 @@ export component Ironwood inherits Window {
                 border-radius: 6px; background: @linear-gradient(145deg,#172427fc,#111619fc,#1c1a18fc);
                 system-shield := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary, middle]; }
                 Rectangle { x: 24px; y: 24px; width: 4px; height: 48px; background: #e3b768; }
-                Text { x: 42px; y: 17px; font-size: 23px; font-weight: 750; color: #ffe8b8; text: "ECS  系统分析"; }
+                Text { x: 42px; y: 17px; font-size: 23px; font-weight: 750; color: #ffe8b8; text <- @tr("ecs-systems"); }
                 Text { x: 42px; y: 53px; width: 454px; height: 23px; font-size: 14px; color: #a9d6cd; text <- root.system-summary; }
                 system-refresh := CouncilKey { visible <- root.editing; x: 508px; y: 24px; width: 120px; height: 36px;
-                    label: "重新试算"; invoke => {root.action("ecs-refresh");} }
-                system-close := CouncilKey { x: 638px; y: 24px; width: 108px; height: 36px; label: "关闭   F7"; invoke => {root.action("ecs-panel");} }
+                    label <- @tr("recalculate"); invoke => {root.action("ecs-refresh");} }
+                system-close := CouncilKey { x: 638px; y: 24px; width: 108px; height: 36px; label <- @tr("close-f7"); invoke => {root.action("ecs-panel");} }
                 Rectangle { x: 24px; y: 89px; width: 724px; height: 32px; background: #344343;
-                    Text { x: 12px; y: 7px; font-size: 13px; color: #e5e2ce; text: "阶段 / 波次"; }
-                    Text { x: 117px; y: 7px; font-size: 13px; color: #e5e2ce; text: "系统"; }
-                    Text { x: 253px; y: 7px; font-size: 13px; color: #e5e2ce; text: "前置系统"; }
-                    Text { x: 389px; y: 7px; font-size: 13px; color: #e5e2ce; text: "匹配行"; }
-                    Text { x: 466px; y: 7px; font-size: 13px; color: #e5e2ce; text: "命令"; }
-                    Text { x: 543px; y: 7px; font-size: 13px; color: #e5e2ce; text: "耗时  /  μs"; }
+                    Text { x: 12px; y: 7px; font-size: 13px; color: #e5e2ce; text <- @tr("stage-wave"); }
+                    Text { x: 117px; y: 7px; font-size: 13px; color: #e5e2ce; text <- @tr("systems"); }
+                    Text { x: 253px; y: 7px; font-size: 13px; color: #e5e2ce; text <- @tr("dependencies"); }
+                    Text { x: 389px; y: 7px; font-size: 13px; color: #e5e2ce; text <- @tr("matching-rows"); }
+                    Text { x: 466px; y: 7px; font-size: 13px; color: #e5e2ce; text <- @tr("commands"); }
+                    Text { x: 543px; y: 7px; font-size: 13px; color: #e5e2ce; text <- @tr("time-s"); }
                 }
                 for row in root.system-lines : Rectangle {
                     x: 24px; y <- 122px + row.slot * 39px; width: 724px; height: 38px;
@@ -1528,7 +1530,7 @@ export component Ironwood inherits Window {
                 }
                 Rectangle { x: 24px; y: 366px; width: 724px; height: 1px; background: #6e6449; }
                 Text { x: 36px; y: 381px; font-size: 13px; color: #bcb9a6;
-                    text <- root.editing ? "仅测量草稿首个模拟步的 ECS 系统，不推进当前对局。进入试玩后按 F7 查看实时数据。" : "随模拟步更新。条形以本步最耗时的系统为基准，不含渲染、网络和调度器外的游戏逻辑。"; }
+                    text <- root.editing ? @tr("profile-help") : @tr("profile-note"); }
             }
         }
     }

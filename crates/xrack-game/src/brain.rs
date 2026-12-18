@@ -14,36 +14,36 @@ use xrack_ecs::{Component, Entity, EntityRef, Reflect, Schedule, System, World};
 #[derive(Clone, Copy, Debug, Reflect, PartialEq, Eq, Default)]
 pub enum Condition {
     #[default]
-    #[inspect(label = "总是")]
+    #[inspect(label = "Always")]
     Always,
-    #[inspect(label = "目标在范围")]
+    #[inspect(label = "Target in range")]
     InRange,
-    #[inspect(label = "可施放")]
+    #[inspect(label = "Can cast")]
     Ready,
-    #[inspect(label = "生命低于")]
-    LowHealth(#[inspect(label = "百分比", max = 100)] u32),
-    #[inspect(label = "已到时间")]
-    After(#[inspect(label = "帧数", step = 10)] u32),
+    #[inspect(label = "Health below")]
+    LowHealth(#[inspect(label = "Percent", max = 100)] u32),
+    #[inspect(label = "Time elapsed")]
+    After(#[inspect(label = "Frames", step = 10)] u32),
 }
 #[derive(Clone, Copy, Debug, Reflect, PartialEq, Eq, Default)]
 pub enum Task {
     #[default]
-    #[inspect(label = "等待")]
+    #[inspect(label = "Wait")]
     Wait,
-    #[inspect(label = "接近")]
+    #[inspect(label = "Approach")]
     Seek,
-    #[inspect(label = "远离")]
+    #[inspect(label = "Retreat")]
     Withdraw,
-    #[inspect(label = "施放")]
+    #[inspect(label = "Cast")]
     Cast,
 }
 #[derive(Clone, Default, Debug, Reflect, PartialEq, Eq)]
 pub struct Rule {
-    #[inspect(label = "条件")]
+    #[inspect(label = "Condition")]
     pub condition: Condition,
-    #[inspect(label = "行动")]
+    #[inspect(label = "Action")]
     pub task: Task,
-    #[inspect(label = "启用")]
+    #[inspect(label = "Enable")]
     pub enabled: bool,
 }
 impl Rule {
@@ -57,11 +57,11 @@ impl Rule {
 }
 #[derive(Component, Clone, Debug, Reflect)]
 pub struct Brain {
-    #[inspect(label = "规则")]
+    #[inspect(label = "Rule")]
     pub rules: Vec<Rule>,
-    #[inspect(label = "速度", min = 1, max = 24)]
+    #[inspect(label = "Speed", min = 1, max = 24)]
     pub speed: u32,
-    #[inspect(label = "启用")]
+    #[inspect(label = "Enable")]
     pub enabled: bool,
 }
 impl Default for Brain {

@@ -193,6 +193,36 @@ pub fn specialize_material_receiver(
     // The one-projector shader remains valid when a moving emitter makes
     // the scene cross 32 lights. Keep the common case on a single word.
     if single {
+        // The 33rd light is either the successor of the last set bit
+        // or absent. Never shift by 32, even in a discarded select arm.
+        if std::env::var_os("XRACK_LIGHT_TAIL").is_none_or(|v| v != "0") {
+            b.when(b.binary(Bin::Equal, count, b.u(33)), || {
+                let low = b.binary(
+                    Bin::And,
+                    b.at(bits, 0),
+                    b.binary(
+                        Bin::ShiftLeft,
+                        b.u(u32::MAX),
+                        b.binary(Bin::And, start, b.u(31)),
+                    ),
+                );
+                let has_low = b.binary(
+                    Bin::LogicalAnd,
+                    b.binary(Bin::Less, start, b.u(32)),
+                    b.binary(Bin::NotEqual, low, b.u(0)),
+                );
+                let last = b.binary(
+                    Bin::Subtract,
+                    count,
+                    b.binary(Bin::And, b.at(bits, 1), b.u(1)),
+                );
+                b.ret(b.expr(E::Select {
+                    condition: has_low,
+                    accept: b.math(Math::CountTrailingZeros, low, None, None),
+                    reject: last,
+                }));
+            });
+        }
         b.when(b.binary(Bin::Greater, count, b.u(32)), || {
             for word in 0..4 {
                 if word == 2 {

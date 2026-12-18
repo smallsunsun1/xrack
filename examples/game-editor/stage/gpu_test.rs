@@ -5,7 +5,7 @@ use xrack_testing::{Size, UiDriver};
 fn actual_shader_playback_and_district() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let (mut panel, _scope) = stage_tools::open(dir.path())?;
-    panel.set_status("预览工程".into());
+    panel.set_status("Preview project".into());
     let mut ui = UiDriver::headless(panel, Size::new(1120., 740.));
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),

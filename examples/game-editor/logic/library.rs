@@ -41,24 +41,26 @@ pub(super) fn named(map: &WorldMap, name: &str) -> io::Result<String> {
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
     {
-        return Err(invalid("组件名称需要 1 至 40 个字母、数字、下划线或短横线"));
+        return Err(invalid(
+            "Use 1–40 letters, digits, underscores or hyphens for the component name.",
+        ));
     }
     if members(map).any(|(_, a)| a.shared == name) {
-        return Err(invalid("本场景已有同名组件"));
+        return Err(invalid("Component name already used"));
     }
     Ok(name.to_string())
 }
 
 pub(super) fn instance(map: &WorldMap, ui: &Studio, key: u32) -> io::Result<ActorSource> {
-    let actor =
-        play::read::<ActorSource>(map, key, NAME).ok_or_else(|| invalid("共享组件已移除"))?;
+    let actor = play::read::<ActorSource>(map, key, NAME)
+        .ok_or_else(|| invalid("Shared component removed"))?;
     if actor.shared.is_empty()
         || !ui
             .get_xr_library()
             .iter()
             .any(|r| r.object == i64::from(key) && r.name == actor.shared)
     {
-        return Err(invalid("组件列表已变化，请重新选择"));
+        return Err(invalid("Component list changed. Select again"));
     }
     Ok(actor)
 }

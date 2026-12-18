@@ -26,7 +26,7 @@ impl IncludedFiles {
                 file.path()
                     .to_str()
                     .map(|path| format!("--exclude-from={path}"))
-                    .ok_or("工作树规则临时路径必须是 UTF-8")
+                    .ok_or("Temporary worktree rules path must be UTF-8")
             })
             .transpose()?;
         if let Some(exclude) = exclude.as_deref() {
@@ -35,7 +35,7 @@ impl IncludedFiles {
         args.extend(["--exclude=AGENTS.override.md", "--"]);
         let (candidates, truncated) = git(repository, &args, LIST_LIMIT)?;
         if truncated {
-            return Err("工作树配置匹配的路径列表过长".into());
+            return Err("Too many paths match worktree settings".into());
         }
         let ignored = check_ignored(repository, &candidates)?;
         let mut paths = BTreeSet::new();
@@ -63,7 +63,7 @@ impl IncludedFiles {
             }
             if let Err(error) = copy_file(repository, &worktree, &relative) {
                 return Err(format!(
-                    "复制工作树配置文件 {} 失败（{error}）",
+                    "Copy worktree configuration {} Failed ({error})",
                     relative.display()
                 ));
             }
@@ -76,18 +76,21 @@ fn manifest_snapshot(repository: &Path) -> Result<Option<tempfile::NamedTempFile
     let path = repository.join(MANIFEST);
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => metadata,
-        Ok(_) => return Err(".worktreeinclude 需要是仓库根目录下的普通文件".into()),
+        Ok(_) => {
+            return Err(".worktreeinclude must be a regular file in the repository root".into());
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取 .worktreeinclude（{error}）")),
+        Err(error) => return Err(format!("Cannot read .worktreeinclude ({error})")),
     };
     if metadata.len() > MANIFEST_LIMIT as u64 {
-        return Err(".worktreeinclude 超出读取上限".into());
+        return Err(".worktreeinclude Read limit exceeded".into());
     }
-    let file = File::open(path).map_err(|error| format!("无法读取 .worktreeinclude（{error}）"))?;
+    let file =
+        File::open(path).map_err(|error| format!("Cannot read .worktreeinclude ({error})"))?;
     let (contents, truncated) =
         read_limited(file, MANIFEST_LIMIT).map_err(|error| error.to_string())?;
     if truncated {
-        return Err(".worktreeinclude 超出读取上限".into());
+        return Err(".worktreeinclude Read limit exceeded".into());
     }
     let mut snapshot = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
     snapshot
@@ -132,7 +135,7 @@ fn check_ignored(repository: &Path, candidates: &[u8]) -> Result<Vec<PathBuf>, S
     let status = child.wait().map_err(|error| error.to_string())?;
     let (bytes, truncated) = output.map_err(|error| error.to_string())?;
     if truncated {
-        return Err("匹配的忽略文件列表过长".into());
+        return Err("Ignored file list too long".into());
     }
     if status.success() || status.code() == Some(1) {
         bytes
@@ -141,7 +144,7 @@ fn check_ignored(repository: &Path, candidates: &[u8]) -> Result<Vec<PathBuf>, S
             .map(|path| decode_path(path.strip_prefix(b"./").unwrap_or(path)))
             .collect()
     } else {
-        Err(format!("无法核对 Git 忽略规则（{status}）"))
+        Err(format!("Cannot check Git ignore rules ({status})"))
     }
 }
 
@@ -155,7 +158,7 @@ fn decode_path(bytes: &[u8]) -> Result<PathBuf, String> {
 fn decode_path(bytes: &[u8]) -> Result<PathBuf, String> {
     std::str::from_utf8(bytes)
         .map(PathBuf::from)
-        .map_err(|_| "Git 路径必须是 UTF-8".into())
+        .map_err(|_| "Git Path must be UTF-8".into())
 }
 
 fn encode_paths(repository: &Path, paths: &[PathBuf]) -> Result<Vec<u8>, String> {
@@ -167,12 +170,12 @@ fn encode_paths(repository: &Path, paths: &[PathBuf]) -> Result<Vec<u8>, String>
         #[cfg(unix)]
         let bytes = path.as_os_str().as_encoded_bytes();
         #[cfg(not(unix))]
-        let bytes = path.to_str().ok_or("Git 路径必须是 UTF-8")?.as_bytes();
+        let bytes = path.to_str().ok_or("Git Path must be UTF-8")?.as_bytes();
         paths_bytes.extend_from_slice(bytes);
         paths_bytes.push(0);
     }
     if paths_bytes.len() > LIST_LIMIT {
-        return Err("匹配的忽略文件列表过长".into());
+        return Err("Ignored file list too long".into());
     }
     Ok(paths_bytes)
 }
@@ -240,7 +243,11 @@ fn copy_file(repository: &Path, worktree: &Path, relative: &Path) -> Result<(), 
     else {
         return Ok(());
     };
-    let destination = parent.join(relative.file_name().ok_or("无效的配置文件名")?);
+    let destination = parent.join(
+        relative
+            .file_name()
+            .ok_or("Invalid configuration filename")?,
+    );
     if metadata(&destination)
         .map_err(|error| error.to_string())?
         .is_some()

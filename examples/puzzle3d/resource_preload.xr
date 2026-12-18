@@ -12,7 +12,7 @@ struct PreloadActor {
 }
 
 export component ResourcePreloadDemo inherits Window {
-    title <- "XRack · 3D 资源预加载";
+    title <- "XRack · 3D Preload assets";
     width <- 480px; height <- 300px; background <- #182535;
     in-out property <bool> warm: true;
     in-out property <bool> show-gallery: false;
@@ -72,16 +72,16 @@ export component ResourcePreloadDemo inherits Window {
     }
     warm-toggle := CheckBox {
         x <- 16px; y <- 252px; width <- 150px; height <- 34px;
-        text <- "预加载"; checked <-> root.warm;
+        text <- "Preload"; checked <-> root.warm;
     }
     show-toggle := Button {
         x <- 181px; y <- 252px; width <- 136px; height <- 34px;
-        text <- root.show-gallery ? "隐藏模型" : "显示模型";
+        text <- root.show-gallery ? "Hide model" : "Show model";
         clicked => { root.show-gallery = !root.show-gallery; }
     }
     detail-toggle := Button {
         x <- 333px; y <- 252px; width <- 132px; height <- 34px;
-        text <- root.detail == 0 ? "主网格" : root.detail == 1 ? "中细节" : "低细节";
+        text <- root.detail == 0 ? "Primary mesh" : root.detail == 1 ? "Medium LOD" : "Low LOD";
         clicked => { root.detail = (root.detail + 1) % 3; }
     }
 }
@@ -155,7 +155,7 @@ struct PreloadVolumeInput { data: texturedata3d }
 struct PreloadVolumeEffect { shader: string, buffers: [PreloadVolumeInput], parameters: vector3d }
 
 export component TexturePreloadDemo inherits Window {
-    title: "XRack · 纹理预加载";
+    title: "XRack · Preload";
     width: 360px; height: 209px; background: #182535;
     in-out property <bool> warm: true;
     in-out property <bool> warm-geometry: false;
@@ -235,14 +235,14 @@ export component TexturePreloadDemo inherits Window {
     }
     Label {
         x: 12px; y: 169px; width: 100px; height: 30px;
-        text <- root.ready ? "纹理已就绪" : "准备纹理";
+        text <- root.ready ? "Texture ready" : "Prepare texture";
     }
     show := CheckBox {
         x: 112px; y: 169px; width: 116px; height: 30px;
-        text: "显示视口"; checked <-> root.show-textures;
+        text: "Show viewport"; checked <-> root.show-textures;
     }
     swap := Button {
-        x: 236px; y: 169px; width: 112px; height: 30px; text: "更换贴图";
+        x: 236px; y: 169px; width: 112px; height: 30px; text: "Change map";
         clicked => { root.alternate = !root.alternate; }
     }
 }

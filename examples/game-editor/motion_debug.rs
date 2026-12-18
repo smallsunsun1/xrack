@@ -60,7 +60,7 @@ impl Monitor {
         ui.set_motion_history(self.cursor.is_some());
         let Some(session) = session else {
             ui.set_motion_trace(format!(
-                "状态 #{node}    ·    选中节点设置进入断点，试玩后可回看最近的状态切换"
+                "State #{node}    ·    Break on entry or review recent transitions during play"
             ));
             ui.set_motion_progress(0.);
             return;
@@ -70,7 +70,7 @@ impl Monitor {
             return;
         };
         let Some(player) = world.get::<Player>(e) else {
-            ui.set_motion_trace("对象没有 Animator".into());
+            ui.set_motion_trace("Object lacks Animator".into());
             ui.set_motion_progress(0.);
             return;
         };
@@ -83,7 +83,7 @@ impl Monitor {
             );
             ui.set_motion_progress(if s.target.is_empty() { 1. } else { s.blend });
             if s.target.is_empty() {
-                format!("{} · {} 帧", s.source, player.ticks)
+                format!("{} · {} Frame", s.source, player.ticks)
             } else {
                 format!("{} → {}  {:.0}%", s.source, s.target, s.blend * 100.)
             }
@@ -91,28 +91,28 @@ impl Monitor {
             String::new()
         };
         let history = last.map_or_else(
-            || "等待进入状态".to_owned(),
+            || "Waiting for state entry".to_owned(),
             |row| {
                 let v = row.event;
                 if v.guard.is_none() {
                     return format!(
-                        "F{}  入口 #{}    ·    输入 {:?}",
+                        "F{}  Entry #{}    ·    Input {:?}",
                         row.tick, v.to, v.requested
                     );
                 }
                 format!(
-                    "F{}  #{} → #{}  {:?} · {}  停留 {} 帧  混合 {} 帧",
+                    "F{}  #{} → #{}  {:?} · {}  Hold {} Frame  Blend {} Frame",
                     row.tick,
                     v.from,
                     v.to,
                     v.requested,
-                    v.guard.map_or_else(|| "入口".into(), |g| format!("{g:?}")),
+                    v.guard.map_or_else(|| "Entry".into(), |g| format!("{g:?}")),
                     v.elapsed,
                     v.blend
                 )
             },
         );
-        ui.set_motion_trace(format!("{history}     /     实时 {status}"));
+        ui.set_motion_trace(format!("{history}     /     Live {status}"));
     }
 }
 impl play::Session {
@@ -130,7 +130,9 @@ impl play::Session {
 }
 impl Editor {
     pub(super) fn debug_motion(&mut self, action: &str) -> io::Result<&'static str> {
-        let id = self.selected.ok_or_else(|| invalid("请选择动画对象"))?;
+        let id = self
+            .selected
+            .ok_or_else(|| invalid("Select an animated object"))?;
         let node = self.panels.graph.node;
         if self.panels.mode != 6
             || !self
@@ -140,17 +142,20 @@ impl Editor {
                 .components(id)
                 .is_some_and(|m| m.contains_key("MotionGraph"))
         {
-            return Err(invalid("请先启用动画状态图"));
+            return Err(invalid("Enable animation graph first"));
         }
         if action == "motion-break" {
             let key = (self.levels.index, id, node);
             if !self.motion_monitor.stops.remove(&key) {
                 self.motion_monitor.stops.insert(key);
-                return Ok("进入该状态时将在固定帧结束后暂停");
+                return Ok("Pause after the tick in which this state is entered");
             }
-            return Ok("已移除状态断点");
+            return Ok("State breakpoint removed");
         }
-        let s = self.session.as_ref().ok_or_else(|| invalid("请先试玩"))?;
+        let s = self
+            .session
+            .as_ref()
+            .ok_or_else(|| invalid("Start play first"))?;
         let cursor = self.motion_monitor.cursor;
         let current = s.transition(id, cursor);
         let entry = match action {
@@ -174,12 +179,12 @@ impl Editor {
                 })
                 .copied(),
             "motion-follow" => s.transition(id, None),
-            _ => return Err(invalid("无效动画调试命令")),
+            _ => return Err(invalid("Invalid animation debug command")),
         }
-        .ok_or_else(|| invalid("没有更多状态切换记录"))?;
+        .ok_or_else(|| invalid("No more state transitions"))?;
         self.motion_monitor.cursor = (action != "motion-follow").then_some(entry.tick);
         self.panels.graph.node = entry.event.to;
         self.panels.graph.wire = None;
-        Ok("已定位实际过渡，模拟世界保持当前时间")
+        Ok("Actual transition located, Simulation time unchanged")
     }
 }

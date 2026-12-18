@@ -12,7 +12,7 @@ export struct InspectionRow {
 }
 
 export component InspectionWorkbench inherits Window {
-    title <- root.project-name + (root.unsaved ? " *" : "") + " — 巡检工作台";
+    title <- root.project-name + (root.unsaved ? " *" : "") + " — Inspection desk";
     width <- 1296px;
     height <- 760px;
     min-width <- 990px;
@@ -24,7 +24,7 @@ export component InspectionWorkbench inherits Window {
     default-font-size <- 13px;
 
     in-out property <[InspectionRow]> rows: [];
-    in property <string> project-name: "巡检示例";
+    in property <string> project-name: "Inspection demo";
     in property <int> total: 0;
     in property <int> pending: 0;
     in property <int> active: 0;
@@ -32,7 +32,7 @@ export component InspectionWorkbench inherits Window {
     in property <bool> busy: false;
     in property <bool> loading: false;
     in property <bool> unsaved: false;
-    in-out property <string> message: "浏览记录，或打开一份巡检项目";
+    in-out property <string> message: "Browse history, or open an inspection";
     in property <string> last-change: "";
     in-out property <string> query: "";
     in property <int> scope: -1;
@@ -68,22 +68,22 @@ export component InspectionWorkbench inherits Window {
 
     open-picker := FileDialog {
         mode <- open-file;
-        title <- "打开巡检项目";
+        title <- "Open inspection";
         name-filters <- ["Inspection project (*.json)"];
         accepted(paths) => { root.read-file(self.selected-file); }
         failed(error) => { root.message = error; }
     }
     save-picker := FileDialog {
         mode <- save-file;
-        title <- "保存巡检项目";
+        title <- "Save inspection";
         file-name <- "inspection.json";
         name-filters <- ["Inspection project (*.json)"];
         accepted(paths) => { root.write-file(self.selected-file); }
         failed(error) => { root.message = error; }
     }
     close-prompt := MessageDialog {
-        title <- "放弃未保存的修改？";
-        text <- "尚未保存的项目或详情草稿将丢失。";
+        title <- "Discard unsaved changes?";
+        text <- "Unsaved project or draft will be lost.";
         level <- warning;
         buttons <- ok-cancel;
         accepted => { root.close-approved = true; root.close(); }
@@ -113,46 +113,46 @@ export component InspectionWorkbench inherits Window {
                     spacing <- 10px;
                     cross-axis-alignment <- center;
                     AppMark {}
-                    Label { text <- "巡检工作台"; color <- #ffffff; font-size <- 15px; font-weight <- 700; }
+                    Label { text <- "Inspection desk"; color <- #ffffff; font-size <- 15px; font-weight <- 700; }
                 }
                 Rectangle { height <- 21px; }
                 Label {
-                    text <- "记录范围";
+                    text <- "Record range";
                     color <- #9eafce;
                     font-size <- 11px;
                     font-weight <- 650;
                     height <- 19px;
                 }
                 all := Button {
-                    text <- "全部记录";
+                    text <- "All records";
                     height <- 39px;
                     border-radius <- 8px;
                     background <- self.pressed ? WorkbenchColors.rail-soft : root.scope == -1 ? WorkbenchColors.rail-selected : #00000000;
-                    ButtonContent { ScopeLabel { caption <- "全部记录"; count <- root.total; active <- root.scope == -1; dot <- #a8baff; } }
+                    ButtonContent { ScopeLabel { caption <- "All records"; count <- root.total; active <- root.scope == -1; dot <- #a8baff; } }
                     clicked => { root.choose-scope(-1); }
                 }
                 pending-only := Button {
-                    text <- "待处理";
+                    text <- "Pending";
                     height <- 39px;
                     border-radius <- 8px;
                     background <- self.pressed ? WorkbenchColors.rail-soft : root.scope == 0 ? WorkbenchColors.rail-selected : #00000000;
-                    ButtonContent { ScopeLabel { caption <- "待处理"; count <- root.pending; active <- root.scope == 0; dot <- #f6b96d; } }
+                    ButtonContent { ScopeLabel { caption <- "Pending"; count <- root.pending; active <- root.scope == 0; dot <- #f6b96d; } }
                     clicked => { root.choose-scope(0); }
                 }
                 active-only := Button {
-                    text <- "处理中";
+                    text <- "Processing";
                     height <- 39px;
                     border-radius <- 8px;
                     background <- self.pressed ? WorkbenchColors.rail-soft : root.scope == 1 ? WorkbenchColors.rail-selected : #00000000;
-                    ButtonContent { ScopeLabel { caption <- "处理中"; count <- root.active; active <- root.scope == 1; dot <- #76baff; } }
+                    ButtonContent { ScopeLabel { caption <- "Processing"; count <- root.active; active <- root.scope == 1; dot <- #76baff; } }
                     clicked => { root.choose-scope(1); }
                 }
                 completed-only := Button {
-                    text <- "已完成";
+                    text <- "Completed";
                     height <- 39px;
                     border-radius <- 8px;
                     background <- self.pressed ? WorkbenchColors.rail-soft : root.scope == 2 ? WorkbenchColors.rail-selected : #00000000;
-                    ButtonContent { ScopeLabel { caption <- "已完成"; count <- root.completed; active <- root.scope == 2; dot <- #78dfc1; } }
+                    ButtonContent { ScopeLabel { caption <- "Completed"; count <- root.completed; active <- root.scope == 2; dot <- #78dfc1; } }
                     clicked => { root.choose-scope(2); }
                 }
                 Rectangle { vertical-stretch <- 1; }
@@ -166,11 +166,11 @@ export component InspectionWorkbench inherits Window {
                         alignment <- center;
                         HorizontalLayout {
                             spacing <- 5px;
-                            Label { text <- "完成进度"; color <- WorkbenchColors.rail-text; font-size <- 11px; horizontal-stretch <- 1; }
+                            Label { text <- "Progress"; color <- WorkbenchColors.rail-text; font-size <- 11px; horizontal-stretch <- 1; }
                             Label { text <- "" + root.completion-rate + "%"; color <- #ffffff; font-size <- 12px; font-weight <- 700; }
                         }
                         ProgressIndicator {
-                            accessible-name <- "巡检完成进度";
+                            accessible-name <- "Inspection progress";
                             height <- 5px;
                             maximum <- 100;
                             progress <- root.completion-rate;
@@ -198,7 +198,7 @@ export component InspectionWorkbench inherits Window {
                     horizontal-stretch <- 1;
                 }
                 open-project := Button {
-                    text <- "打开项目…";
+                    text <- "Open project…";
                     width <- 102px;
                     height <- 36px;
                     primary <- false;
@@ -211,7 +211,7 @@ export component InspectionWorkbench inherits Window {
                     clicked => { open-picker.open(); }
                 }
                 save-copy := Button {
-                    text <- "另存为…";
+                    text <- "Save as…";
                     width <- 88px;
                     height <- 36px;
                     primary <- false;
@@ -224,7 +224,7 @@ export component InspectionWorkbench inherits Window {
                     clicked => { root.show-save-panel(); }
                 }
                 save-project := Button {
-                    text <- "保存项目";
+                    text <- "Save project";
                     width <- 94px;
                     height <- 36px;
                     primary <- true;
@@ -239,28 +239,28 @@ export component InspectionWorkbench inherits Window {
                 spacing <- 12px;
                 height <- 86px;
                 MetricCard {
-                    caption <- "全部记录";
+                    caption <- "All records";
                     value <- root.total;
                     accent <- #4455d9;
                     tint <- #edf0ff;
                     icon-path <- "M4 5 H20 V19 H4 Z M4 10 H20 M9 10 V19";
                 }
                 MetricCard {
-                    caption <- "待处理";
+                    caption <- "Pending";
                     value <- root.pending;
                     accent <- #a45a15;
                     tint <- #fff1dc;
                     icon-path <- "M12 3.5 A8.5 8.5 0 1 1 11.99 3.5 Z M12 7 V12 L15.5 14";
                 }
                 MetricCard {
-                    caption <- "处理中";
+                    caption <- "Processing";
                     value <- root.active;
                     accent <- #2563c8;
                     tint <- #e7f2ff;
                     icon-path <- "M4 12 H8 L10.5 6 L13.5 18 L16 12 H20";
                 }
                 MetricCard {
-                    caption <- "已完成";
+                    caption <- "Completed";
                     value <- root.completed;
                     accent <- #118068;
                     tint <- #e5f7f0;
@@ -296,7 +296,7 @@ export component InspectionWorkbench inherits Window {
                             spacing <- 10px;
                             cross-axis-alignment <- center;
                             Label {
-                                text <- "巡检记录";
+                                text <- "Inspection log";
                                 color <- WorkbenchColors.ink;
                                 font-size <- 16px;
                                 font-weight <- 700;
@@ -326,8 +326,8 @@ export component InspectionWorkbench inherits Window {
                                     padding-right <- 9px;
                                     background <- #00000000;
                                     border-width <- 0px;
-                                    accessible-name <- "搜索巡检记录";
-                                    placeholder-text <- "搜索编号、设备、站点或负责人";
+                                    accessible-name <- "Find records";
+                                    placeholder-text <- "Filter by ID, device, site or owner";
                                     placeholder-text-color <- #687891;
                                     text <-> root.query;
                                 }
@@ -344,7 +344,7 @@ export component InspectionWorkbench inherits Window {
                                 inspections := StandardTableView {
                                     vertical-stretch <- 1;
                                     background <- #ffffff;
-                                    accessible-name <- "巡检记录";
+                                    accessible-name <- "Inspection log";
                                     model <- root.rows;
                                     row-key-field <- "id";
                                     multi-select <- true;
@@ -355,18 +355,18 @@ export component InspectionWorkbench inherits Window {
                                     auto-sort <- true;
                                     resizable-columns <- true;
                                     selection-changed(count) => { root.choose-selection(self.selected-keys); }
-                                    TableColumn { title <- "编号"; field <- "code"; sortable <- true; width <- 128px; }
-                                    TableColumn { title <- "设备"; field <- "asset"; sortable <- true; width <- 158px; }
-                                    TableColumn { title <- "站点"; field <- "site"; sortable <- true; width <- 150px; }
-                                    TableColumn { title <- "负责人"; field <- "owner"; sortable <- true; width <- 112px; }
-                                    TableColumn { title <- "状态"; field <- "state"; sortable <- true; width <- 142px; }
+                                    TableColumn { title <- "ID"; field <- "code"; sortable <- true; width <- 128px; }
+                                    TableColumn { title <- "Device"; field <- "asset"; sortable <- true; width <- 158px; }
+                                    TableColumn { title <- "Site"; field <- "site"; sortable <- true; width <- 150px; }
+                                    TableColumn { title <- "Owner"; field <- "owner"; sortable <- true; width <- 112px; }
+                                    TableColumn { title <- "State"; field <- "state"; sortable <- true; width <- 142px; }
                                 }
                             }
                             if root.visible-count == 0 : Label {
                                 width <- 100%;
                                 height <- 100%;
                                 y <- 34px;
-                                text <- root.total == 0 ? "当前项目没有巡检记录" : "没有符合条件的记录";
+                                text <- root.total == 0 ? "No inspection records" : "No matching records";
                                 color <- WorkbenchColors.muted;
                                 horizontal-alignment <- center;
                                 vertical-alignment <- center;
@@ -377,14 +377,14 @@ export component InspectionWorkbench inherits Window {
                             spacing <- 8px;
                             cross-axis-alignment <- center;
                             Label {
-                                text <- "显示 " + root.visible-count + " / " + root.total + " 条" + (inspections.selection-count > 1 ? "  ·  已选 " + inspections.selection-count + " 条" : "");
+                                text <- "Show " + root.visible-count + " / " + root.total + " entries" + (inspections.selection-count > 1 ? "  ·  Selected " + inspections.selection-count + " entries" : "");
                                 color <- WorkbenchColors.muted;
                                 font-size <- 12px;
                                 overflow <- elide;
                                 horizontal-stretch <- 1;
                             }
                             edit-selection := Button {
-                                text <- "编辑选中项";
+                                text <- "Edit selection";
                                 width <- 109px;
                                 height <- 33px;
                                 color <- #3448b2;
@@ -419,44 +419,44 @@ export component InspectionWorkbench inherits Window {
                                 commands <- "M6 4 H18 V20 H6 Z M9 9 H15 M9 13 H15 M9 17 H13";
                             }
                             Label {
-                                text <- "记录详情";
+                                text <- "Record details";
                                 color <- WorkbenchColors.ink;
                                 font-size <- 16px;
                                 font-weight <- 700;
                             }
                         }
                         Label {
-                            text <- root.editing-id >= 0 ? root.editing-label : "选择一条记录后编辑";
+                            text <- root.editing-id >= 0 ? root.editing-label : "Select a record to edit";
                             color <- WorkbenchColors.muted;
                             font-size <- 12px;
                             overflow <- elide;
                         }
                         Rectangle { height <- 1px; background <- WorkbenchColors.border; }
-                        Label { text <- "负责人"; color <- WorkbenchColors.ink; font-size <- 12px; font-weight <- 650; }
+                        Label { text <- "Owner"; color <- WorkbenchColors.ink; font-size <- 12px; font-weight <- 650; }
                         owner := LineEdit {
                             height <- 34px;
                             padding-left <- 10px;
                             background <- WorkbenchColors.field;
                             border-width <- 1px;
                             border-color <- WorkbenchColors.border;
-                            accessible-name <- "负责人";
+                            accessible-name <- "Owner";
                             text <-> root.owner-draft;
                             enabled <- root.editing-id >= 0 && !root.loading;
                         }
-                        Label { text <- "处理状态"; color <- WorkbenchColors.ink; font-size <- 12px; font-weight <- 650; }
+                        Label { text <- "Processing status"; color <- WorkbenchColors.ink; font-size <- 12px; font-weight <- 650; }
                         state-choice := ComboBox {
                             height <- 34px;
-                            accessible-name <- "处理状态";
-                            model <- ["待处理", "处理中", "已完成"];
+                            accessible-name <- "Processing status";
+                            model <- ["Pending", "Processing", "Completed"];
                             current-index <-> root.state-draft;
                             enabled <- root.editing-id >= 0 && !root.loading;
                         }
-                        Label { text <- "巡检备注"; color <- WorkbenchColors.ink; font-size <- 12px; font-weight <- 650; }
+                        Label { text <- "Inspection notes"; color <- WorkbenchColors.ink; font-size <- 12px; font-weight <- 650; }
                         note := TextEdit {
-                            accessible-name <- "巡检备注";
+                            accessible-name <- "Inspection notes";
                             text <-> root.note-draft;
                             read-only <- root.editing-id < 0 || root.loading;
-                            placeholder-text <- "输入处理过程或复检结果";
+                            placeholder-text <- "Enter actions or results";
                             min-height <- 48px;
                             placeholder-text-color <- #687891;
                             background <- WorkbenchColors.field;
@@ -469,7 +469,7 @@ export component InspectionWorkbench inherits Window {
                             height <- 35px;
                             spacing <- 8px;
                             reset-edit := Button {
-                                text <- "撤销草稿";
+                                text <- "Undo draft";
                                 primary <- false;
                                 color <- WorkbenchColors.ink;
                                 background <- self.pressed ? #e9edf5 : WorkbenchColors.paper;
@@ -480,7 +480,7 @@ export component InspectionWorkbench inherits Window {
                                 clicked => { root.discard-edit(); }
                             }
                             apply := Button {
-                                text <- "应用修改";
+                                text <- "Apply changes";
                                 primary <- true;
                                 color <- #ffffff;
                                 background <- self.pressed ? WorkbenchColors.accent-pressed : WorkbenchColors.accent;
@@ -506,7 +506,7 @@ export component InspectionWorkbench inherits Window {
                 }
                 if root.unsaved : Rectangle { width <- 6px; height <- 6px; border-radius <- 3px; background <- #ac691f; }
                 Label {
-                    text <- root.unsaved ? "有未保存的修改" : root.last-change;
+                    text <- root.unsaved ? "Unsaved changes" : root.last-change;
                     color <- root.unsaved ? #8d501a : WorkbenchColors.muted;
                     font-size <- 11px;
                     overflow <- elide;

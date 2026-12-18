@@ -41,7 +41,7 @@ pub fn to_host(v: &Value) -> Result<Scalar, String> {
         Value::Int(x) => Ok(Scalar::Int(*x)),
         Value::Float(x) if x.is_finite() => Ok(Scalar::Float(*x)),
         Value::Bool(x) => Ok(Scalar::Bool(*x)),
-        _ => Err("方法需要整数、有限浮点数或布尔值".into()),
+        _ => Err("Method requires integer, finite float or boolean".into()),
     }
 }
 fn identifier(s: &str) -> bool {
@@ -81,7 +81,7 @@ impl Port {
     pub fn parse(cb: &Callback) -> io::Result<Self> {
         let bad = || {
             io::Error::other(format!(
-                "L{} · {} 需要零到两个标量参数和可选的标量返回值",
+                "L{} · {} Use up to two scalar parameters and an optional scalar return value",
                 cb.span.line, cb.name
             ))
         };
@@ -167,7 +167,7 @@ impl Port {
                     ScalarType::Bool => s.parse().ok().map(Value::Bool),
                 }
                 .ok_or_else(|| {
-                    io::Error::other(format!("{name} 需要 {} 类型的预览值", spelling(*ty)))
+                    io::Error::other(format!("{name} Requires {} preview value", spelling(*ty)))
                 })
             })
             .collect()
@@ -199,7 +199,12 @@ impl Endpoint {
         }
     }
     pub fn resolve(reg: &Registry, port: &Port) -> io::Result<Self> {
-        let bad = || io::Error::other(format!("未注册或签名不匹配的接口 {}", port.name));
+        let bad = || {
+            io::Error::other(format!(
+                "Interface missing or signature mismatch {}",
+                port.name
+            ))
+        };
         let mut parts = port
             .name
             .strip_prefix("via-")
@@ -235,7 +240,7 @@ impl Endpoint {
                 .scene
                 .components(id)
                 .and_then(|m| m.get(c))
-                .ok_or_else(|| io::Error::other(format!("#{id} 缺少组件 {c}")))?;
+                .ok_or_else(|| io::Error::other(format!("#{id} Missing component {c}")))?;
             let record = reg
                 .inspect_fields(c, Some(fields), None)
                 .map_err(io::Error::other)?;
@@ -249,7 +254,7 @@ impl Endpoint {
             .is_some_and(|m| m.contains_key(self.native.owner()))
         {
             return Err(io::Error::other(format!(
-                "#{target} 缺少组件 {}",
+                "#{target} Missing component {}",
                 self.native.owner()
             )));
         }
@@ -263,7 +268,7 @@ pub(super) fn reference(record: &xrack_ecs::Inspection, c: &str, path: &str) -> 
         .find(|(p, t, _)| *p == path && t.kind == xrack_ecs::FieldKind::Entity)
         .and_then(|(_, _, s)| s.parse().ok())
         .filter(|id| *id > 0)
-        .ok_or_else(|| io::Error::other(format!("关联字段 {c}.{path} 无有效目标")))
+        .ok_or_else(|| io::Error::other(format!("Linked fields {c}.{path} No valid target")))
 }
 
 pub(super) fn attached(reg: &Registry, map: &WorldMap, id: u32) -> impl Iterator<Item = Endpoint> {
@@ -338,7 +343,7 @@ impl Projection {
     }
     pub fn subscribe(&self, port: &Port) -> io::Result<String> {
         if self.ports.contains_key(&port.name) {
-            return Err(invalid("已经订阅此事件"));
+            return Err(invalid("Already subscribed"));
         }
         let args = port
             .parameters

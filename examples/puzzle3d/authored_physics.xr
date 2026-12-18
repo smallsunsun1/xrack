@@ -8,7 +8,7 @@ struct AuthoredActor {
 }
 
 export component AuthoredPhysicsDemo inherits Window {
-    title <- "XRack · 声明式刚体";
+    title <- "XRack · Declarative bodies";
     width <- 736px; height <- 462px; resizable <- false; background <- #172735;
 
     property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.04);
@@ -107,20 +107,20 @@ export component AuthoredPhysicsDemo inherits Window {
     }
     body-status := Text {
         x <- 18px; y <- 14px; color <- #edf1f7;
-        text <- "球体 " + root.ball + "   ·   挡板 " + root.wall
-            + "   ·   " + (root.accepted ? "声明已同步" : "等待有效声明");
+        text <- "Sphere " + root.ball + "   ·   Barrier " + root.wall
+            + "   ·   " + (root.accepted ? "Declarations synced" : "Waiting for input");
     }
     ray-status := Text {
         x <- 18px; y <- 43px; color <- #cfe2ec;
-        text <- "场景射线 · " + root.displayed-hit.object-id;
+        text <- "Scene ray · " + root.displayed-hit.object-id;
     }
     HorizontalLayout {
         x <- 16px; y <- 397px; width <- 704px; height <- 44px; spacing <- 9px;
-        launch := Button { text <- "发射球体"; clicked => { root.launch(); } }
-        advance := Button { text <- "推进模拟"; clicked => { root.advance(); } }
-        reorder := Button { text <- "重排声明"; clicked => { root.commit(!root.reversed, root.shifted, false); } }
-        move-wall := Button { text <- "移动挡板"; clicked => { root.commit(root.reversed, !root.shifted, false); } }
-        reject := Button { text <- "提交重复 ID"; clicked => { root.commit(root.reversed, root.shifted, true); } }
-        freeze := Button { text <- root.frozen ? "恢复视图" : "冻结视图"; clicked => { root.freeze-view(); } }
+        launch := Button { text <- "Launch sphere"; clicked => { root.launch(); } }
+        advance := Button { text <- "Advance simulation"; clicked => { root.advance(); } }
+        reorder := Button { text <- "Reorder declarations"; clicked => { root.commit(!root.reversed, root.shifted, false); } }
+        move-wall := Button { text <- "Move barrier"; clicked => { root.commit(root.reversed, !root.shifted, false); } }
+        reject := Button { text <- "Repeat submit ID"; clicked => { root.commit(root.reversed, root.shifted, true); } }
+        freeze := Button { text <- root.frozen ? "Restore view" : "Freeze view"; clicked => { root.freeze-view(); } }
     }
 }

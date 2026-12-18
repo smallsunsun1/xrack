@@ -15,7 +15,7 @@ pub(super) struct Selection {
 impl Selection {
     pub(super) fn file(body: &str) -> Option<Self> {
         let mut lines = body.split_inclusive('\n');
-        lines.find(|line| *line == "未暂存\n")?;
+        lines.find(|line| *line == "Unstaged\n")?;
         let patch: String = lines.collect();
         hunks::editable(&patch).then(|| Self {
             expected: patch.clone(),
@@ -37,15 +37,15 @@ impl Selection {
 
     pub(super) fn apply(&self, workspace: &Path, path: &str) -> Result<(), String> {
         if path.is_empty() || !allowed_relative(Path::new(path)) {
-            return Err("无法定位工作区文件".into());
+            return Err("Cannot locate workspace file".into());
         }
         let root = hunks::validated_root(workspace, path, IndexAction::Stage, &self.expected)?;
         let target = root.join(path);
-        let workspace_text = workspace.to_str().ok_or("工作区路径需要使用 UTF-8")?;
+        let workspace_text = workspace.to_str().ok_or("Workspace path must use UTF-8")?;
         let (original, _) = read_text(workspace_text, &target)?;
         let replacement = reverse_with_git(&original, &self.patch)?;
         if hunks::validated_root(workspace, path, IndexAction::Stage, &self.expected)? != root {
-            return Err("Git 工作区已变化，请刷新差异".into());
+            return Err("Git worktree changed. Refresh the diff.".into());
         }
         save_text(workspace_text, &target, &original, &replacement)
     }
@@ -98,22 +98,22 @@ fn reverse_with_git(original: &str, diff: &str) -> Result<String, String> {
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("无法运行 Git：{error}"))?;
+        .map_err(|error| format!("Cannot run Git: {error}"))?;
     let written = child
         .stdin
         .take()
-        .ok_or("Git 未打开输入管道")
+        .ok_or("Git Input pipe closed")
         .and_then(|mut stdin| {
             stdin
                 .write_all(patch.as_bytes())
-                .map_err(|_| "无法写入 Git 补丁")
+                .map_err(|_| "Cannot write Git patch")
         });
     let status = child
         .wait()
-        .map_err(|error| format!("Git 执行失败：{error}"))?;
+        .map_err(|error| format!("Git Execution failed: {error}"))?;
     written?;
     if !status.success() {
-        return Err("无法预演该补丁的回退，请刷新差异".into());
+        return Err("Cannot preview reverting this patch. Refresh diff".into());
     }
     let restored = fs::read_to_string(file).map_err(|error| error.to_string())?;
     Ok(if crlf {
@@ -157,7 +157,7 @@ mod tests {
         let row = display
             .lines()
             .enumerate()
-            .skip_while(|(_, line)| *line != "未暂存")
+            .skip_while(|(_, line)| *line != "Unstaged")
             .find(|(_, line)| line.starts_with("@@ "))
             .unwrap()
             .0;
@@ -202,7 +202,7 @@ mod tests {
             proposal
                 .apply(&root, "notes.txt")
                 .unwrap_err()
-                .contains("差异已变化")
+                .contains("Diff changed")
         );
         assert_eq!(
             fs::read_to_string(&target).unwrap(),
@@ -214,7 +214,7 @@ mod tests {
             proposal
                 .apply(&root, "notes.txt")
                 .unwrap_err()
-                .contains("差异已变化")
+                .contains("Diff changed")
         );
         assert_eq!(
             git(&root, &["show", ":notes.txt"], 4096).unwrap().0,
@@ -237,7 +237,7 @@ mod tests {
         ui.set_review_open(true);
         ui.set_review_selection("notes.txt".into());
         ui.set_review_can_stage_hunks(true);
-        let body = format!("未暂存\n{DIFF}");
+        let body = format!("Unstaged\n{DIFF}");
         set_patch(&mut ui, body.clone());
         let proposal = propose_revert(&mut ui, Some(5)).unwrap();
         assert_eq!(ui.get_review_revert_path(), "notes.txt");
@@ -246,7 +246,7 @@ mod tests {
         set_patch(&mut ui, body.replace("+new", "+other"));
         assert!(!proposal.visible_patch_is_current(&ui));
         ui.set_review_revert_open(false);
-        set_patch(&mut ui, format!("已暂存\n{DIFF}"));
+        set_patch(&mut ui, format!("Staged\n{DIFF}"));
         assert!(propose_revert(&mut ui, Some(5)).is_none());
         assert!(propose_revert(&mut ui, None).is_none());
     }

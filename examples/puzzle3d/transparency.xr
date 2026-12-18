@@ -10,7 +10,7 @@ struct TransparencyScissor {
 }
 
 export component TransparencyDemo inherits Window {
-    title <- "XRack · 相交透明面";
+    title <- "XRack · Intersecting glass";
     width <- 480px;
     height <- 344px;
     background <- #141d29;
@@ -88,16 +88,16 @@ export component TransparencyDemo inherits Window {
         width <- 480px;
         padding <- 12px;
         spacing <- 14px;
-        weighted-toggle := CheckBox { text <- "加权透明"; checked <-> root.weighted; }
-        reversed-toggle := CheckBox { text <- "反转行序"; checked <-> root.reversed; }
+        weighted-toggle := CheckBox { text <- "Weighted alpha"; checked <-> root.weighted; }
+        reversed-toggle := CheckBox { text <- "Reverse rows"; checked <-> root.reversed; }
         smooth-toggle := CheckBox { text <- "4× MSAA"; checked <-> root.smooth; }
         hdr-toggle := CheckBox { text <- "HDR"; checked <-> root.hdr; }
     }
     bias-toggle := Button {
         x <- 12px; y <- 302px; width <- 156px; height <- 32px;
         enabled <- !root.weighted && !root.linked;
-        text <- root.red-depth-bias == 0 ? "默认排序"
-            : root.red-depth-bias > 0 ? "红片先画" : "红片后画";
+        text <- root.red-depth-bias == 0 ? "Default sort"
+            : root.red-depth-bias > 0 ? "Red first" : "Red last";
         clicked => {
             root.red-depth-bias = root.red-depth-bias == 0 ? 0.8
                 : root.red-depth-bias > 0 ? -0.8 : 0;
@@ -105,10 +105,10 @@ export component TransparencyDemo inherits Window {
     }
     linked-toggle := CheckBox {
         x <- 184px; y <- 303px; width <- 154px; height <- 30px;
-        text <- "逐像素透明"; checked <-> root.linked;
+        text <- "Per-pixel alpha"; checked <-> root.linked;
     }
     scissor-toggle := CheckBox {
         x <- 352px; y <- 303px; width <- 110px; height <- 30px;
-        text <- "裁剪"; checked <-> root.clipped;
+        text <- "Clip"; checked <-> root.clipped;
     }
 }

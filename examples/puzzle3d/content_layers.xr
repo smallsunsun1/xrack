@@ -15,7 +15,7 @@ struct LayerLight {
 struct LayerProbe { source: string, position: point3d, box-size: vector3d, layers: int }
 
 export component ContentLayersDemo inherits Window {
-    title <- "XRack · 多视口内容层";
+    title <- "XRack · Viewport layers";
     width <- 552px;
     height <- 310px;
     resizable <- false;
@@ -85,8 +85,8 @@ export component ContentLayersDemo inherits Window {
     out property <hit3d> ray-hit <- Scene3D.ray-hit(root.world, root.ray-origin, root.ray-direction, 30, root.mask);
     out property <[hit3d]> ray-hits <- Scene3D.ray-hit-all(root.world, root.ray-origin, root.ray-direction, 30, root.mask);
 
-    Text { x <- 12px; y <- 5px; text <- "主视口 · " + root.picked; color <- #e2eaf4; }
-    Text { x <- 284px; y <- 5px; text <- "第二视口 · " + root.map-picked; color <- #e2eaf4; }
+    Text { x <- 12px; y <- 5px; text <- "Main viewport · " + root.picked; color <- #e2eaf4; }
+    Text { x <- 284px; y <- 5px; text <- "Second view · " + root.map-picked; color <- #e2eaf4; }
     main := SceneView3D {
         x <- 12px; y <- 32px; width <- 256px; height <- 220px;
         model <- root.world; lights <- root.lights; reflection-probes <- root.probes;
@@ -110,10 +110,10 @@ export component ContentLayersDemo inherits Window {
     }
     HorizontalLayout {
         x <- 12px; y <- 260px; width <- 528px; height <- 42px; spacing <- 8px;
-        first := Button { text <- "主层"; width <- 104px; clicked => { root.mask = 1; } }
-        second := Button { text <- "目标层"; width <- 116px; clicked => { root.mask = 2; } }
-        combined := Button { text <- "全部层"; width <- 116px; clicked => { root.mask = -1; } }
-        empty := Button { text <- "清空视口"; width <- 120px; clicked => { root.mask = 0; } }
+        first := Button { text <- "Main layer"; width <- 104px; clicked => { root.mask = 1; } }
+        second := Button { text <- "Target layer"; width <- 116px; clicked => { root.mask = 2; } }
+        combined := Button { text <- "All layers"; width <- 116px; clicked => { root.mask = -1; } }
+        empty := Button { text <- "Clear viewport"; width <- 120px; clicked => { root.mask = 0; } }
     }
 }
 
@@ -126,7 +126,7 @@ struct CombinedActor {
 }
 
 export component CombinedSceneDemo inherits Window {
-    title <- "XRack · 共享场景与局部模型";
+    title <- "XRack · Shared and local models";
     width <- 520px; height <- 308px; background <- #141d29;
     in-out property <bool> show-extra: true;
 
@@ -178,8 +178,8 @@ export component CombinedSceneDemo inherits Window {
     out property <vector3d> right-axis <- Scene3D.map-direction(
         root.right-scene, "right-token", "", Vector3D.new(1, 0, 0), Vector3D.new(0, 0, 0));
 
-    Text { x <- 12px; y <- 8px; text <- "共享地标 + 左侧模型"; color <- #e2eaf4; }
-    Text { x <- 268px; y <- 8px; text <- "共享地标 + 右侧模型"; color <- #e2eaf4; }
+    Text { x <- 12px; y <- 8px; text <- "Shared landmark + Left model"; color <- #e2eaf4; }
+    Text { x <- 268px; y <- 8px; text <- "Shared landmark + Right model"; color <- #e2eaf4; }
     left := SceneView3D {
         x <- 12px; y <- 36px; width <- 240px; height <- 220px;
         scene-background <- #26364d; camera <- "left-eye";
@@ -192,6 +192,6 @@ export component CombinedSceneDemo inherits Window {
     }
     CheckBox {
         x <- 268px; y <- 264px; width <- 208px; height <- 34px;
-        text <- "显示右侧局部模型"; checked <-> root.show-extra;
+        text <- "Show right model"; checked <-> root.show-extra;
     }
 }

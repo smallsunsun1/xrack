@@ -21,8 +21,9 @@ fn source_for(map: &WorldMap, center: Cell) -> xrack_game::partition::StreamingS
     }
 }
 mod cells;
+pub(crate) mod resident;
 mod stream;
-pub(super) use cells::{Resident, eligible};
+pub(super) use cells::{Resident, ScenerySource, eligible};
 pub(super) use stream::{Forest, Frame};
 
 pub(super) struct View {
@@ -79,7 +80,7 @@ impl Board {
             for i in 0..2 {
                 let u = (at[i] - self.origin[i]) / self.size;
                 if !(0.0..self.bins[i] as f64).contains(&u) {
-                    return Err(invalid("请在网格内选择分区"));
+                    return Err(invalid("Choose a cell inside the grid"));
                 }
                 key[i] = u as i64;
             }
@@ -174,17 +175,17 @@ impl View {
         }
         ui.set_region_tiles(cells);
         ui.set_world_size(format!(
-            "{} × {} 分区    ·    {} 个对象    ·    {} 个植被实例",
+            "{} × {} Cells    ·    {} objects    ·    {} foliage instances",
             grid.max[0] + 1,
             grid.max[1] + 1,
             map.objects.len(),
             map.scene.foliage.len()
         ));
         ui.set_world_selection(self.selection.map_or_else(
-            || "拖动框选或点击单个分区".into(),
+            || "Drag a box or click a cell".into(),
             |r| {
                 format!(
-                    "X {}–{}   Z {}–{}     ·     {} 对象   {} 植被",
+                    "X {}–{}   Z {}–{}     ·     {} Object   {} Foliage",
                     r.min[0], r.max[0], r.min[1], r.max[1], chosen[0], chosen[1]
                 )
             },
@@ -193,9 +194,9 @@ impl View {
         let radius = map.scene.stream_quality.radius();
         ui.set_stream_quality(
             match radius {
-                1 => "节省    3 × 3",
-                2 => "均衡    5 × 5",
-                _ => "精细    7 × 7",
+                1 => "Saved    3 × 3",
+                2 => "Balanced    5 × 5",
+                _ => "Fine    7 × 7",
             }
             .into(),
         );
@@ -232,11 +233,11 @@ impl Editor {
             || (!ui.get_landscape() && verb != "world-all")
             || self.panels.mode != 0
         {
-            return Err(invalid("请进入本地地形编辑模式"));
+            return Err(invalid("Use local terrain mode"));
         }
         if verb == "world-light" && ui.get_ground_mode() == 2 {
             use xrack_game::authoring::IndirectLighting::*;
-            self.doc.transaction("屏幕空间间接光", |map| {
+            self.doc.transaction("Screen-space GI", |map| {
                 map.scene.indirect_light = match map.scene.indirect_light {
                     Off => Balanced,
                     Balanced => High,
@@ -244,11 +245,11 @@ impl Editor {
                 };
                 map.validate()
             })?;
-            return Ok("间接光预设已更新 · 编辑视口和播放器共用");
+            return Ok("GI preset updated · Shared by editor and player");
         }
         if verb == "world-budget" && ui.get_ground_mode() == 2 {
             use xrack_game::authoring::DetailBudget::*;
-            self.doc.transaction("分区驻留预算", |map| {
+            self.doc.transaction("Cell residency budget", |map| {
                 map.scene.detail_budget = match map.scene.detail_budget {
                     Standard => Small,
                     Small => Medium,
@@ -257,11 +258,13 @@ impl Editor {
                 };
                 map.validate()
             })?;
-            return Ok("高精度地表和静态对象共享预算 · 超出范围时保留代理");
+            return Ok(
+                "Detailed terrain and static objects share a budget · Use proxies beyond range",
+            );
         }
         if verb == "world-quality" && ui.get_ground_mode() == 2 {
             use xrack_game::authoring::StreamQuality::*;
-            self.doc.transaction("分区画质", |map| {
+            self.doc.transaction("Streaming quality", |map| {
                 map.scene.stream_quality = match map.scene.stream_quality {
                     Economy => Balanced,
                     Balanced => High,
@@ -269,17 +272,17 @@ impl Editor {
                 };
                 map.validate()
             })?;
-            return Ok("分区画质已更新 · 试玩与发布时生效");
+            return Ok("Streaming quality updated · Used in play and export");
         }
         if verb == "paint-foliage" || verb == "world-erase" {
             if ui.get_ground_mode() != 1 {
-                return Err(invalid("请打开植被工具"));
+                return Err(invalid("Open Foliage"));
             }
             return self.paint_plants(ui, a, b, verb == "world-erase");
         }
         if verb == "world-preview" && ui.get_ground_mode() == 2 {
             if self.pending_import.is_some() {
-                return Err(invalid("请等待当前导入完成"));
+                return Err(invalid("Wait for import to finish"));
             }
             self.inspector.validate(self.doc.current())?;
             let mut session = super::play::Session::partition_preview(
@@ -294,22 +297,22 @@ impl Editor {
             self.brush = None;
             self.linking = false;
             ui.set_landscape(false);
-            return Ok("分区试玩中 · 进度保存在临时目录 · Esc 返回草稿");
+            return Ok("Playing cells · Progress saved to temporary folder · Esc Back to draft");
         }
         if verb == "world-mode" {
-            return Ok("地形、植被和分区共用同一张地图");
+            return Ok("Terrain, Foliage and cells share the map");
         }
         if matches!(verb, "world-model" | "world-default") && ui.get_ground_mode() == 1 {
             let species = *Species::ALL
                 .get(ui.get_species() as usize)
-                .ok_or_else(|| invalid("无效植被类型"))?;
+                .ok_or_else(|| invalid("Invalid species"))?;
             let current = self.doc.current().scene.foliage_meshes.get(&species);
             let mut keys = self.assets.keys();
             let next = if verb == "world-default" {
                 None
             } else {
                 if self.assets.is_empty() {
-                    return Err(invalid("请先从内容浏览器导入模型"));
+                    return Err(invalid("Import a model in Content first"));
                 }
                 if let Some(key) = current {
                     keys.find(|k| *k == key);
@@ -324,42 +327,42 @@ impl Editor {
                 }
                 map.to_tiled().map(|_| ())
             })?;
-            return Ok("本场景该种类的全部近景实例已更新");
+            return Ok("All near instances of this species updated");
         }
         if ui.get_ground_mode() != 2 && verb != "world-all" {
-            return Err(invalid("请打开世界分区"));
+            return Err(invalid("Open World Partition"));
         }
         if verb.starts_with("world-set-") {
             return self.edit_bookmarks(ui, verb, a[0] as usize);
         }
         let source = self.source_cell();
         let selection = self.world_view.selection;
-        let selected = || selection.ok_or_else(|| invalid("请先在地图中选择分区"));
+        let selected = || selection.ok_or_else(|| invalid("Select a cell on the map"));
         let view = &mut self.world_view;
         let message = match verb {
             "world-select" => {
                 view.selection = Some(Board::new(self.doc.current()).hit(a, b)?);
-                return Ok("已选择分区，可独显、排除或聚焦");
+                return Ok("Cell selected, Solo available, exclude or focus");
             }
             "world-only" => {
                 view.region = Region::Only(selected()?);
-                "仅展开选中的分区"
+                "Expand selected cells only"
             }
             "world-exclude" => {
                 view.region = Region::Except(selected()?);
-                "已排除所选分区，场景数据保持不变"
+                "Selected cells excluded, Scene data unchanged"
             }
             "world-all" => {
                 view.region = Region::All;
                 view.selection = None;
-                "全部分区已展开"
+                "All cells expanded"
             }
             "world-follow" | "world-radius" => {
                 if verb == "world-radius" {
                     view.radius = (view.radius + (a[0] as i64).clamp(-1, 1)).clamp(0, 8);
                 }
                 view.region = Region::Camera(source, view.radius);
-                "视口将随相机移动切换分区"
+                "The viewport follows the camera across cells"
             }
             "world-focus" => {
                 let rect = selected()?;
@@ -373,13 +376,13 @@ impl Editor {
                 });
                 self.camera.focus([x, 0., z]);
                 self.deck.center([x, 0., z]);
-                return Ok("已将视角对准选区中心");
+                return Ok("View centered on selection");
             }
             "world-proxies" => {
                 view.proxies = !view.proxies;
-                return Ok("已切换远景代理");
+                return Ok("Distant proxies toggled");
             }
-            _ => return Err(invalid("未知分区操作")),
+            _ => return Err(invalid("Unknown cell action")),
         };
         self.work.isolate = false;
         self.brush = None;
@@ -395,13 +398,13 @@ impl Editor {
     ) -> io::Result<&'static str> {
         let points = self.world_view.take_path(a, b);
         let map = self.doc.current();
-        let extent = map.extent().ok_or_else(|| invalid("无效地图"))?;
+        let extent = map.extent().ok_or_else(|| invalid("Invalid map"))?;
         let (w, h, k) = dimensions(map);
         let convert = |p| -> io::Result<[u32; 2]> {
             let [x, z] = self.ground_point(p)?;
             let (x, z) = (x * k + w / 2., z * k + h / 2.);
             if !(0.0..w).contains(&x) || !(0.0..h).contains(&z) {
-                return Err(invalid("请在地形范围内落笔"));
+                return Err(invalid("Start inside terrain"));
             }
             Ok([x as u32, z as u32])
         };
@@ -412,7 +415,7 @@ impl Editor {
         let region = self.region();
         let species = *Species::ALL
             .get(ui.get_species() as usize)
-            .ok_or_else(|| invalid("无效的植被类型"))?;
+            .ok_or_else(|| invalid("Invalid foliage species"))?;
         let brush = Brush {
             species,
             radius: ui.get_plant_radius().clamp(8, 320) as u32,
@@ -431,7 +434,7 @@ impl Editor {
         };
         let height =
             [ui.get_low_altitude(), ui.get_high_altitude()].map(|h| h.clamp(-32768, 32767) as i32);
-        let changed = self.doc.transaction("植被笔画", |draft| {
+        let changed = self.doc.transaction("Foliage stroke", |draft| {
             let ground = Ground {
                 extent,
                 terrain: draft.scene.terrain.as_ref(),
@@ -450,11 +453,11 @@ impl Editor {
             Ok::<_, io::Error>(())
         })?;
         Ok(if !changed {
-            "没有匹配的位置，请检查地表、密度和分区"
+            "No matching location. Check the surface, Density and cells"
         } else if brush.erase {
-            "已擦除所选组合范围内的植被"
+            "Foliage erased in selected regions"
         } else {
-            "已绘制植被，撤销可恢复整笔"
+            "Foliage painted. Undo the entire stroke"
         })
     }
 }
@@ -475,12 +478,14 @@ fn combined(rows: &[Bookmark], exclude: bool, max: Cell) -> io::Result<Region> {
                 row.rect.min[i] < 0 || row.rect.min[i] > row.rect.max[i] || row.rect.max[i] > max[i]
             })
         {
-            return Err(invalid("保存的区域超出了当前地图，请更新或移除该区域"));
+            return Err(invalid(
+                "Saved region outside map, Update or remove the region",
+            ));
         }
         areas[slot] = Some(row.rect);
     }
     if areas.iter().all(Option::is_none) {
-        return Err(invalid("请至少启用一个区域"));
+        return Err(invalid("Enable at least one region"));
     }
     Ok(Region::Group { areas, exclude })
 }
@@ -515,7 +520,7 @@ impl Editor {
                     .iter()
                     .filter(|p| filter.contains(p.0))
                     .count();
-                format!("合并后   {actors} 个对象   /   {plants} 个植被实例")
+                format!("After merge   {actors} objects   /   {plants} foliage instances")
             },
         );
         ui.set_world_group_info(stats);
@@ -531,28 +536,30 @@ impl Editor {
         let mut next = self.prefs.clone();
         let rows = next.regions.entry(key.clone()).or_default();
         let current = self.world_view.selection;
-        let selection = || current.ok_or_else(|| invalid("请先在地图中框选区域"));
+        let selection = || current.ok_or_else(|| invalid("Select a region on the map"));
         let message = match action {
             "world-set-save" => {
                 let name = ui.get_world_set_name().trim().to_string();
                 if rows.len() >= 4 {
-                    return Err(invalid("每个场景可保存四个区域"));
+                    return Err(invalid("Four regions per scene"));
                 }
                 if name.is_empty()
                     || name.chars().count() > 12
                     || rows.iter().any(|r| r.name == name)
                 {
-                    return Err(invalid("区域名称应为 1 至 12 个字符且不可重复"));
+                    return Err(invalid("Region name must be 1 to 12 unique characters"));
                 }
                 rows.push(Bookmark {
                     name,
                     rect: selection()?,
                     enabled: true,
                 });
-                "已将选区保存到当前场景的本地工作区"
+                "Selection saved in the local workspace for this scene"
             }
             "world-set-toggle" | "world-set-pick" | "world-set-update" | "world-set-remove" => {
-                let row = rows.get_mut(slot).ok_or_else(|| invalid("区域不存在"))?;
+                let row = rows
+                    .get_mut(slot)
+                    .ok_or_else(|| invalid("Region not found"))?;
                 match action {
                     "world-set-pick" => {
                         if (0..2).any(|i| {
@@ -560,22 +567,22 @@ impl Editor {
                                 || row.rect.min[i] > row.rect.max[i]
                                 || row.rect.max[i] > max[i]
                         }) {
-                            return Err(invalid("区域已超出当前地图"));
+                            return Err(invalid("Region outside map"));
                         }
                         self.world_view.selection = Some(row.rect);
-                        return Ok("已恢复选区，可聚焦或继续编辑");
+                        return Ok("Selection restored, Focus or continue editing");
                     }
                     "world-set-toggle" => {
                         row.enabled = !row.enabled;
-                        "已更新区域组合"
+                        "Region group updated"
                     }
                     "world-set-update" => {
                         row.rect = selection()?;
-                        "已用当前选区更新范围"
+                        "Range updated from selection"
                     }
                     _ => {
                         rows.remove(slot);
-                        "已移除区域书签，地图内容不变"
+                        "Region bookmark removed, Map unchanged"
                     }
                 }
             }
@@ -584,9 +591,9 @@ impl Editor {
                 self.work.isolate = false;
                 self.brush = None;
                 self.drag = None;
-                return Ok("已更新分区组合，试玩仍使用完整地图");
+                return Ok("Cell group updated, Play uses the full map");
             }
-            _ => return Err(invalid("未知区域操作")),
+            _ => return Err(invalid("Unknown region action")),
         };
         let refreshed = if let Region::Group { exclude, .. } = self.world_view.region {
             Some(combined(rows, exclude, max).unwrap_or(Region::All))

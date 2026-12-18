@@ -20,9 +20,9 @@ struct Remote {
 fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
     let (bytes, truncated) = git(root, args, STATUS_LIMIT)?;
     if truncated {
-        return Err("Git 返回的推送配置过长".into());
+        return Err("Git Push configuration too long".into());
     }
-    String::from_utf8(bytes).map_err(|_| "Git 推送配置必须使用 UTF-8".into())
+    String::from_utf8(bytes).map_err(|_| "Git Push configuration must use UTF-8".into())
 }
 
 pub(super) fn current_branch(root: &Path) -> Option<String> {
@@ -49,7 +49,7 @@ impl Remote {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         if urls.is_empty() {
-            return Err("这个远端没有推送地址".into());
+            return Err("No push URL for remote".into());
         }
         Ok(Self {
             name: name.into(),
@@ -112,13 +112,13 @@ pub(super) fn published_branch(
         selection.unwrap_or_else(|| (&plan.preferred, plan.destination(&plan.preferred)));
     let branch = branch.trim().to_owned();
     if branch.is_empty() {
-        return Err("请先推送分支，再从推送结果打开 PR 表单".into());
+        return Err("Push the branch first, then open from push results PR Form".into());
     }
     let urls = plan
         .remotes
         .iter()
         .find(|candidate| candidate.name == remote)
-        .ok_or("已选远端已不可用")?
+        .ok_or("Selected remote unavailable")?
         .urls
         .clone();
     Ok(PublishedBranch {
@@ -132,14 +132,16 @@ pub(super) fn published_branch(
 impl PushPlan {
     fn read(workspace: &Path) -> Result<Self, String> {
         let root = git_root(workspace)?;
-        let head = revision(&root).ok_or("当前工作树还没有可推送的提交")?;
+        let head = revision(&root).ok_or("No commits to push in this worktree")?;
         let branch = current_branch(&root);
         let names = git_text(&root, &["remote"])?;
         let remotes = names
             .lines()
             .map(|name| Remote::read(&root, name))
             .collect::<Result<Vec<_>, _>>()?;
-        let first = remotes.first().ok_or("请先为当前仓库配置 Git 远端")?;
+        let first = remotes
+            .first()
+            .ok_or("Configure a remote for this repository first.")?;
         let upstream = branch.as_deref().and_then(|branch| {
             let remote = config(&root, &format!("branch.{branch}.remote"))?;
             let reference = config(&root, &format!("branch.{branch}.merge"))?;
@@ -186,17 +188,17 @@ impl PushPlan {
         track: bool,
     ) -> Result<String, String> {
         if branch.is_empty() || branch.starts_with('-') || branch.chars().any(char::is_control) {
-            return Err("请输入有效的远端分支名".into());
+            return Err("Enter a valid remote branch".into());
         }
         let destination = format!("refs/heads/{branch}");
         git(&self.root, &["check-ref-format", &destination], 256)
-            .map_err(|_| "请输入有效的远端分支名")?;
+            .map_err(|_| "Enter a valid remote branch")?;
         if git_root(workspace)? != self.root
             || revision(&self.root).as_ref() != Some(&self.head)
             || current_branch(&self.root) != self.branch
             || Remote::read(&self.root, &remote.name)? != *remote
         {
-            return Err("本地提交、分支或推送地址已变化，请重新读取".into());
+            return Err("Local commit, branch or push URL changed. Reload before pushing.".into());
         }
 
         let config = format!("remote.{}.mirror=false", remote.name);
@@ -229,18 +231,18 @@ impl PushPlan {
                 .map(|(bytes, _)| String::from_utf8_lossy(&bytes).to_ascii_lowercase())
                 .unwrap_or_default();
             return Err(if remote.urls.len() > 1 {
-                "至少一个推送地址返回失败，请分别检查远端分支的状态。".into()
+                "One or more push URLs failed. Check each remote branch.".into()
             } else if output.contains("non-fast-forward") || output.contains("(fetch first)") {
-                "远端有本地尚未包含的提交。同步后可以重试推送。".into()
+                "Remote branch has new commits. Sync before retrying the push.".into()
             } else if output.contains("permission denied")
                 || output.contains("authentication failed")
                 || output.contains("could not read username")
             {
-                "远端身份验证失败，请检查 Git 凭据后重试。".into()
+                "Remote authentication failed. Check Git credentials and retry.".into()
             } else if output.contains("hook declined") || output.contains("hook rejected") {
-                "Git hook 拒绝了推送".into()
+                "Git hook rejected the push".into()
             } else {
-                format!("Git 推送失败（{status}）")
+                format!("Git Push failed ({status})")
             });
         }
         if track && let Some(local) = &self.branch {
@@ -252,7 +254,7 @@ impl PushPlan {
             )
             .is_err()
             {
-                return Ok("推送成功，Git 未能保存上游跟踪配置".into());
+                return Ok("Push succeeded, Git Could not save tracking branch".into());
             }
         }
         Ok(String::new())
@@ -388,7 +390,7 @@ pub(super) fn attach(ui: &mut AgentWorkbench) {
                     .remotes
                     .iter()
                     .find(|remote| remote.name == name)
-                    .ok_or("请重新选择 Git 远端".to_owned())
+                    .ok_or("Select a Git remote again".to_owned())
                     .and_then(|remote| plan.push(&workspace, remote, &target, track));
                 Ok((plan, result))
             })
@@ -544,7 +546,7 @@ mod tests {
         assert!(
             plan.push(local, target, "main", false)
                 .unwrap_err()
-                .contains("推送地址已变化")
+                .contains("push URL changed")
         );
         run(
             local,
@@ -563,7 +565,7 @@ mod tests {
         assert!(
             plan.push(local, target, "main", false)
                 .unwrap_err()
-                .contains("本地提交")
+                .contains("Local commit")
         );
         assert!(run(&fixture.remote, &["for-each-ref", "--format=%(refname)"])?.is_empty());
         Ok(())
@@ -587,7 +589,7 @@ mod tests {
         let remote = selected(&fixture, &detached);
         assert!(detached.branch.is_none());
         let error = detached.push(local, remote, "shared", false).unwrap_err();
-        assert!(error.contains("尚未包含"));
+        assert!(error.contains("new commits"));
         assert_eq!(
             run(&fixture.remote, &["rev-parse", "refs/heads/shared"])?,
             first.head

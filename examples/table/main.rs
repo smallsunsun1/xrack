@@ -39,7 +39,7 @@ fn run_row_visibility() -> Result<(), String> {
     let records = ui.model_records();
     for index in 4..64 {
         records.push(RowVisibilityRecord {
-            name: format!("设备 {index:02}"),
+            name: format!("Device {index:02}"),
             rank: 64 - index,
             flags: RowVisibilityFlags {
                 shown: index % 7 != 1,
@@ -63,7 +63,7 @@ fn run_row_field() -> Result<(), String> {
             .map(|index| {
                 let warning = index % 10 == 0;
                 LogRow {
-                    message: format!("日志 {index:05}"),
+                    message: format!("Log {index:05}"),
                     severity: if warning { "warn" } else { "info" }.into(),
                     height: Length(if warning { 52.0 } else { 0.0 }),
                 }
@@ -91,7 +91,7 @@ fn run_table(mode: Option<&str>) -> Result<(), String> {
     ui.set_records(
         (1..=10_000)
             .rev()
-            .map(|row| format!("记录 {row:05}"))
+            .map(|row| format!("History {row:05}"))
             .collect(),
     );
     let records = ui.model_records();
@@ -118,7 +118,7 @@ fn run_standard(mode: Option<&str>) -> Result<(), String> {
     ui.set_inventory(
         (0..50_000)
             .map(|index| InventoryRow {
-                name: format!("设备 {index:05}"),
+                name: format!("Device {index:05}"),
                 units: 50_000 - index,
                 available: index % 4 != 0,
                 refreshed: Time {

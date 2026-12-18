@@ -77,13 +77,13 @@ struct SourceExcerpt {
 fn source_excerpt(workspace: &Path, target: &str) -> Result<SourceExcerpt, String> {
     let target = target
         .strip_prefix("review-source:")
-        .ok_or("无法识别审阅位置")?;
-    let (from, rest) = target.split_once(':').ok_or("缺少起始行号")?;
-    let (to, path) = rest.split_once(':').ok_or("缺少文件路径")?;
-    let first = from.parse::<usize>().map_err(|_| "起始行号无效")?;
-    let last = to.parse::<usize>().map_err(|_| "结束行号无效")?;
+        .ok_or("Unrecognized review position")?;
+    let (from, rest) = target.split_once(':').ok_or("Missing start line")?;
+    let (to, path) = rest.split_once(':').ok_or("Missing file path")?;
+    let first = from.parse::<usize>().map_err(|_| "Invalid start line")?;
+    let last = to.parse::<usize>().map_err(|_| "Invalid end line")?;
     if first == 0 || first > last {
-        return Err("审阅行号无效".into());
+        return Err("Invalid review line".into());
     }
 
     let root = git_root(workspace)?
@@ -95,20 +95,20 @@ fn source_excerpt(workspace: &Path, target: &str) -> Result<SourceExcerpt, Strin
         .map_err(|error| error.to_string())?;
     let relative = file
         .strip_prefix(&root)
-        .map_err(|_| "审阅位置超出当前 Git 仓库")?;
+        .map_err(|_| "Review location is outside the current Git repository.")?;
     if !fs::metadata(&file)
         .map_err(|error| error.to_string())?
         .is_file()
     {
-        return Err("审阅位置需要指向普通文件".into());
+        return Err("Review position must refer to a regular file".into());
     }
     let reader = File::open(&file).map_err(|error| error.to_string())?;
     let document = numbered_excerpt(reader, LineRange { first, last })?.document;
     Ok(SourceExcerpt {
         label: if first == last {
-            format!("{} · 第 {first} 行", relative.display())
+            format!("{} · Line {first}", relative.display())
         } else {
-            format!("{} · 第 {first}–{last} 行", relative.display())
+            format!("{} · Lines {first}–{last}", relative.display())
         },
         document,
     })
@@ -127,9 +127,9 @@ fn branches(workspace: &Path) -> Result<Vec<String>, String> {
         1024 * 1024,
     )?;
     if truncated {
-        return Err("Git 分支列表过大".into());
+        return Err("Git Branch list too large".into());
     }
-    let refs = String::from_utf8(bytes).map_err(|_| "Git 分支名必须是 UTF-8")?;
+    let refs = String::from_utf8(bytes).map_err(|_| "Git Branch name must be UTF-8")?;
     Ok(refs
         .lines()
         .filter_map(|line| {
@@ -151,15 +151,15 @@ pub(super) fn resolve_commit(root: &Path, revision: &str) -> Result<String, Stri
         &["rev-parse", "--verify", "--end-of-options", &revision],
         128,
     )
-    .map_err(|_| "找不到该 Git 提交")?;
+    .map_err(|_| "Cannot find Git commit")?;
     let sha = std::str::from_utf8(&bytes)
-        .map_err(|_| "Git 提交 ID 无效")?
+        .map_err(|_| "Invalid Git commit ID")?
         .trim();
     if truncated
         || !matches!(sha.len(), 40 | 64)
         || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
-        return Err("Git 提交 ID 无效".into());
+        return Err("Invalid Git commit ID".into());
     }
     Ok(sha.into())
 }
@@ -197,7 +197,7 @@ pub fn attach(ui: &mut AgentWorkbench, client: &Client, output: watch::Receiver<
                 Ok(branches) => {
                     choices.push(GenerationChoice {
                         key: String::new(),
-                        label: "选择分支".into(),
+                        label: "Select branch".into(),
                     });
                     for name in branches {
                         choices.push(GenerationChoice {
@@ -311,7 +311,7 @@ pub fn attach(ui: &mut AgentWorkbench, client: &Client, output: watch::Receiver<
         let request = documents.get().wrapping_add(1);
         documents.set(request);
         ui.set_review_source_open(true);
-        ui.set_review_source_title("正在读取源码…".into());
+        ui.set_review_source_title("Reading source…".into());
         ui.set_review_source_document(StyledText::from_plain_text(""));
         let weak = weak.clone();
         let document = documents.clone();
@@ -356,7 +356,7 @@ fn begin_review(ui: &mut AgentWorkbench, commands: &session::Commands, target: R
         || ui.get_queue_loading()
         || !ui.model_queued_messages().is_empty()
     {
-        ui.set_review_scope_error("请等当前操作完成后再审阅".into());
+        ui.set_review_scope_error("Wait for the current operation before reviewing".into());
     } else if dispatch(ui, commands, Input::Review(target)) {
         ui.set_review_scope_open(false);
         ui.set_reviewing(true);
@@ -426,7 +426,7 @@ mod tests {
         assert!(commit(&repo, "--help").is_err());
 
         let preview = source_excerpt(&repo, "review-source:2:2:src.rs").unwrap();
-        assert_eq!(preview.label, "src.rs · 第 2 行");
+        assert_eq!(preview.label, "src.rs · Line 2");
         let highlight = preview
             .document
             .runs()
@@ -439,7 +439,7 @@ mod tests {
             source_excerpt(&repo, "review-source:1:1:../outside")
                 .err()
                 .unwrap(),
-            "审阅位置超出当前 Git 仓库",
+            "Review location is outside the current Git repository.",
         );
     }
 }

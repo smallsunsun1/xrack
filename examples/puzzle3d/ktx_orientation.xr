@@ -3,7 +3,7 @@ struct Style { unlit: bool, base-color-map: Sample }
 
 export component KtxOrientationDemo inherits Window {
     width: 448px; height: 278px; resizable: false;
-    title: "XRack · KTX 二维纹理";
+    title: "XRack · KTX 2D texture";
     background: #182537;
     in-out property <bool> minify: false;
     in-out property <bool> block: false;
@@ -42,9 +42,9 @@ export component KtxOrientationDemo inherits Window {
             };
         }
     }
-    Label { x: 48px; y: 217px; width: 96px; height: 24px; text: "PNG 参考"; }
+    Label { x: 48px; y: 217px; width: 96px; height: 24px; text: "PNG Reference"; }
     Label { x: 183px; y: 217px; width: 96px; height: 24px; text: "KTX 1"; }
     Label { x: 318px; y: 217px; width: 112px; height: 24px; text <- root.block ? "KTX 2 · BC3" : "KTX 2 · RGBA"; }
-    CheckBox { x: 15px; y: 245px; width: 195px; height: 26px; text: "查看文件中的 mip"; checked <-> root.minify; }
-    CheckBox { x: 230px; y: 245px; width: 201px; height: 26px; text: "切换到 BC3"; checked <-> root.block; }
+    CheckBox { x: 15px; y: 245px; width: 195px; height: 26px; text: "View file mip"; checked <-> root.minify; }
+    CheckBox { x: 230px; y: 245px; width: 201px; height: 26px; text: "Switch to BC3"; checked <-> root.block; }
 }

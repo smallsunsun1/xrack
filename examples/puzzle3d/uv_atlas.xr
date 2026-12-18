@@ -15,7 +15,7 @@ struct AtlasLight {
 }
 
 export component UvAtlasDemo inherits Window {
-    title <- "XRack · glTF 纹理坐标";
+    title <- "XRack · glTF UV";
     width <- 400px;
     height <- 288px;
     background <- #141d29;
@@ -66,8 +66,8 @@ export component UvAtlasDemo inherits Window {
         scene-background <- #172333;
     }
 
-    Label { x <- 94px; y <- 229px; width <- 86px; height <- 22px; text <- "原始 UV"; }
-    Label { x <- 219px; y <- 229px; width <- 100px; height <- 22px; text <- "UV 变换"; }
-    Label { x <- 18px; y <- 251px; width <- 90px; height <- 31px; text <- "光照方向"; }
+    Label { x <- 94px; y <- 229px; width <- 86px; height <- 22px; text <- "Original UV"; }
+    Label { x <- 219px; y <- 229px; width <- 100px; height <- 22px; text <- "UV Transform"; }
+    Label { x <- 18px; y <- 251px; width <- 90px; height <- 31px; text <- "Light direction"; }
     light := Slider { x <- 118px; y <- 250px; width <- 260px; height <- 32px; minimum <- -50; maximum <- 50; value <-> root.light-yaw; }
 }

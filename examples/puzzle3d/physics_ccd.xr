@@ -5,7 +5,7 @@ struct CcdActor {
 }
 
 export component PhysicsCcdDemo inherits Window {
-    title <- "XRack · 连续碰撞对照";
+    title <- "XRack · CCD comparison";
     width <- 736px; height <- 462px; resizable <- false; background <- #172735;
 
     property <vector3d> zero <- Vector3D.new(0, 0, 0);
@@ -95,29 +95,29 @@ export component PhysicsCcdDemo inherits Window {
     }
     hit-status := Text {
         x <- 18px; y <- 14px; color <- #edf1f7;
-        text <- "测试球 X · 蓝 " + root.rounded(root.blue-position.x)
-            + "   ·   金 " + root.rounded(root.gold-position.x);
+        text <- "Test sphere X · Blue " + root.rounded(root.blue-position.x)
+            + "   ·   Gold " + root.rounded(root.gold-position.x);
     }
     ccd-status := Text {
         x <- 18px; y <- 42px; color <- #c3d6e1;
-        text <- "金色通道 · 子步 " + root.budget + "   ·   预测 " + root.rounded(root.horizon)
-            + "   ·   长度单位 " + root.solver-length;
+        text <- "Gold channel · Substep " + root.budget + "   ·   Prediction " + root.rounded(root.horizon)
+            + "   ·   Length unit " + root.solver-length;
     }
     HorizontalLayout {
         x <- 16px; y <- 397px; width <- 704px; height <- 44px; spacing <- 9px;
-        launch := Button { text <- "推进测试球"; clicked => { root.shoot(); } }
+        launch := Button { text <- "Push test ball"; clicked => { root.shoot(); } }
         mode := Button {
-            text <- root.speculative ? "预测 CCD" : "完整 CCD";
+            text <- root.speculative ? "Prediction CCD" : "Full CCD";
             clicked => { root.speculative = !root.speculative; root.setup(); }
         }
         target := Button {
-            text <- root.dynamic-wall ? "动态薄壁" : "固定薄壁";
+            text <- root.dynamic-wall ? "Dynamic thin wall" : "Fixed thin wall";
             clicked => { root.dynamic-wall = !root.dynamic-wall; root.setup(); }
         }
         units := Button {
-            text <- root.units == 1 ? "米尺度" : "厘米尺度";
+            text <- root.units == 1 ? "Meters" : "Centimeters";
             clicked => { root.units = root.units == 1 ? 100 : 1; root.setup(); }
         }
-        reset := Button { text <- "重置"; clicked => { root.setup(); } }
+        reset := Button { text <- "Reset"; clicked => { root.setup(); } }
     }
 }

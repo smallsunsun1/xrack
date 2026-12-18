@@ -82,7 +82,7 @@ impl Editor {
         ui.set_local_axes(prefs.local);
         ui.set_fine_drag(prefs.fine);
         ui.set_grid_unit(if prefs.grid == 0 {
-            "地图格".into()
+            "Map tile".into()
         } else {
             format!("{} px", prefs.step(1))
         });
@@ -93,11 +93,11 @@ impl Editor {
             self.selected
                 .and_then(|id| map.objects.iter().find(|p| p.id == id))
                 .map_or_else(
-                    || "请在主视图选择对象".into(),
+                    || "Select an object in the main view".into(),
                     |p| {
                         let v = play::appearance(map, p.id);
                         format!(
-                            "#{}    X {}   Y {}   Z {}     ·     偏航 {}°    缩放 {}%",
+                            "#{}    X {}   Y {}   Z {}     ·     Yaw {}°    Scale {}%",
                             p.id,
                             p.at[0],
                             play::height(map, p.id),
@@ -123,14 +123,14 @@ impl Editor {
                     "{:02}    {}    {}{}",
                     i,
                     if selected {
-                        "●  当前"
+                        "●  Current"
                     } else if future {
-                        "→  重做"
+                        "→  Redo"
                     } else {
-                        " ·  已应用"
+                        " ·  Applied"
                     },
                     entry.label,
-                    if saved { "     ·    已保存" } else { "" }
+                    if saved { "     ·    Saved" } else { "" }
                 ),
             });
             if selected {
@@ -142,13 +142,13 @@ impl Editor {
             r.slot = i as i64;
         }
         ui.set_history_summary(format!(
-            "{}  ·  {} 步  ·  {}",
+            "{}  ·  {} steps  ·  {}",
             self.levels.catalog.names()[self.levels.index]
                 .chars()
                 .take(9)
                 .collect::<String>(),
             rows.len() - 1,
-            if h.dirty() { "未保存" } else { "已保存" }
+            if h.dirty() { "Unsaved" } else { "Saved" }
         ));
         ui.set_history_rows(rows);
         ui.set_history_cursor(cursor as i64);
@@ -165,20 +165,20 @@ impl Editor {
         key: i64,
     ) -> io::Result<&'static str> {
         if self.peer.is_some() || self.session.is_some() || self.pending_import.is_some() {
-            return Err(invalid("请在本地编辑模式使用工具"));
+            return Err(invalid("Use tools in local edit mode"));
         }
         if action == "tools-open" {
             ui.set_tools_open(true);
-            return Ok("编辑工具");
+            return Ok("Editor tools");
         }
         if !ui.get_tools_open() {
-            return Err(invalid("工具窗口已关闭"));
+            return Err(invalid("Tool window closed"));
         }
         if action == "history-jump" || action == "history-group" {
             if ui.get_history_cursor() != self.doc.cursor() as i64
                 || self.panels.mode == 10 && ui.get_xr_source() != ui.get_xr_buffer()
             {
-                return Err(invalid("请先应用蓝图草稿或刷新历史"));
+                return Err(invalid("Apply the draft or refresh history"));
             }
             self.drag = None;
             self.camera_drag = None;
@@ -190,29 +190,33 @@ impl Editor {
                     .take(32)
                     .collect::<String>();
                 if name.is_empty() || !self.doc.group_since(key as u64, name) {
-                    return Err(invalid("填写组名并选择至少两步之前的起点，不能跨过保存点"));
+                    return Err(invalid(
+                        "Name the group and select a starting point at least two steps back, within the current save point.",
+                    ));
                 }
-                return Ok("已合并事务，可整组撤销");
+                return Ok("Transactions merged. Undo as a group");
             }
             if !self.doc.seek(key as u64) {
-                return Err(invalid("该历史记录已失效"));
+                return Err(invalid("History expired"));
             }
             self.reconcile_selection();
             if self.pending_changes() == 0 {
                 self.clear_owned()?;
             }
-            return Ok("已定位事务，后续修改将建立新分支");
+            return Ok("Transaction located, Further edits create a new branch");
         }
         if action == "gizmo-nudge" {
-            let id = self.selected.ok_or_else(|| invalid("请先选择对象"))?;
+            let id = self
+                .selected
+                .ok_or_else(|| invalid("Select an object first"))?;
             let group = self.targets(id);
             let g = self.gizmo();
             if !(1..=3).contains(&key.unsigned_abs()) {
-                return Err(invalid("无效的坐标轴"));
+                return Err(invalid("Invalid axis"));
             }
             let axis = key.unsigned_abs() as usize - 1;
             if axis == 1 {
-                self.doc.transaction("调整高度", |m| {
+                self.doc.transaction("Adjust height", |m| {
                     lift_subtrees(&self.inspector, m, &group, key.signum() as i32)
                 })?;
             } else {
@@ -228,7 +232,7 @@ impl Editor {
                     [d[0], d[2]].map(|v| (v * f64::from(step)).round() as i64 * key.signum()),
                 )?;
             }
-            return Ok("已移动选中对象");
+            return Ok("Selection moved");
         }
         let mut next = self.prefs.clone();
         let g = &mut next.gizmo;
@@ -238,30 +242,30 @@ impl Editor {
             "gizmo-grid" => g.grid = g.grid.wrapping_add(1) % Gizmo::GRID.len() as u8,
             "gizmo-turn" => g.turn = g.turn.wrapping_add(1) % Gizmo::ANGLES.len() as u8,
             "gizmo-scale" => g.scale = g.scale.wrapping_add(1) % Gizmo::SCALES.len() as u8,
-            _ => return Err(invalid("未知的变换设置")),
+            _ => return Err(invalid("Unknown transform option")),
         }
         self.persist(next)?;
-        Ok("已保存变换工具设置")
+        Ok("Transform settings saved")
     }
 }
 pub(super) fn edit_name(verb: &str) -> &str {
     match verb {
-        "canvas" | "gizmo-nudge" => "变换对象",
-        "delete" => "删除对象",
-        "duplicate" => "复制对象",
-        "asset" => "放置资源",
-        "plugin-run" => "应用扩展命令",
-        "wb-space-apply" => "应用动画混合",
-        "wb-mi-apply" => "应用材质实例",
-        "wb-fx-apply" => "应用粒子特效",
-        "graph-prune" => "清理材质节点",
-        "graph-connect" => "连接节点",
-        "graph-unlink" => "断开连线",
-        "graph-new" => "添加节点",
-        _ if verb.starts_with("graph-") => "编辑节点图",
-        _ if verb.starts_with("film-") => "编辑过场轨道",
-        _ if verb.starts_with("xr-") => "修改 XRack 蓝图",
-        _ if verb.starts_with("wb-") => "编辑工作台资产",
+        "canvas" | "gizmo-nudge" => "Transform object",
+        "delete" => "Delete object",
+        "duplicate" => "Duplicate object",
+        "asset" => "Place asset",
+        "plugin-run" => "Apply extension command",
+        "wb-space-apply" => "Apply animation blend",
+        "wb-mi-apply" => "Apply instance",
+        "wb-fx-apply" => "Apply particles",
+        "graph-prune" => "Clean up material nodes",
+        "graph-connect" => "Link nodes",
+        "graph-unlink" => "Disconnect",
+        "graph-new" => "Add node",
+        _ if verb.starts_with("graph-") => "Edit graph",
+        _ if verb.starts_with("film-") => "Edit cinematic track",
+        _ if verb.starts_with("xr-") => "Edit XRack Blueprint",
+        _ if verb.starts_with("wb-") => "Edit workbench asset",
         _ => verb,
     }
 }

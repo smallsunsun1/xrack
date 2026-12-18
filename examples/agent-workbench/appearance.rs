@@ -14,7 +14,10 @@ fn load(directory: &Path) -> io::Result<ColorScheme> {
         "system\n" => Ok(ColorScheme::System),
         "light\n" => Ok(ColorScheme::Light),
         "dark\n" => Ok(ColorScheme::Dark),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "无效的外观设置")),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid appearance settings",
+        )),
     }
 }
 
@@ -31,7 +34,9 @@ pub(super) fn attach(ui: &mut AgentWorkbench, directory: Option<&Path>) {
     if let Some(directory) = directory {
         match load(directory) {
             Ok(scheme) => ui.invoke_select_appearance(scheme),
-            Err(error) => ui.set_appearance_status(format!("无法读取外观设置（{error}）")),
+            Err(error) => {
+                ui.set_appearance_status(format!("Cannot read appearance settings ({error})"))
+            }
         }
     }
 
@@ -44,7 +49,9 @@ pub(super) fn attach(ui: &mut AgentWorkbench, directory: Option<&Path>) {
         let status = directory
             .as_deref()
             .and_then(|directory| save(directory, scheme).err())
-            .map_or_else(String::new, |error| format!("无法保存外观设置（{error}）"));
+            .map_or_else(String::new, |error| {
+                format!("Cannot save appearance settings ({error})")
+            });
         ui.set_appearance_status(status);
     });
 }

@@ -42,7 +42,7 @@ impl Editor {
             .tracks
             .get(self.scene_key())
             .filter(|k| !k.is_empty())
-            .ok_or_else(|| invalid("本地还没有镜头关键帧"))?;
+            .ok_or_else(|| invalid("No local camera keys"))?;
         Ok(keys
             .iter()
             .map(|(&n, k)| {
@@ -59,7 +59,7 @@ impl Editor {
         match action {
             "record" => {
                 if track.len() >= MAX_KEYS && !track.contains_key(&frame) {
-                    return Err(invalid("每个场景最多保存 64 个镜头关键帧"));
+                    return Err(invalid("Each scene can store up to 64 camera keys"));
                 }
                 let curve = track.get(&frame).map_or(CameraCurve::Smooth, |k| k.curve);
                 track.insert(
@@ -73,7 +73,7 @@ impl Editor {
             "delete" => {
                 track
                     .remove(&frame)
-                    .ok_or_else(|| invalid("此处没有关键帧"))?;
+                    .ok_or_else(|| invalid("No keyframe here"))?;
                 if track.is_empty() {
                     prefs.tracks.remove(self.scene_key());
                 }
@@ -81,14 +81,14 @@ impl Editor {
             "curve" => {
                 let key = track
                     .get_mut(&frame)
-                    .ok_or_else(|| invalid("请先定位到一个关键帧"))?;
+                    .ok_or_else(|| invalid("Locate a keyframe"))?;
                 key.curve = match key.curve {
                     CameraCurve::Smooth => CameraCurve::Linear,
                     CameraCurve::Linear => CameraCurve::Cut,
                     CameraCurve::Cut => CameraCurve::Smooth,
                 };
             }
-            _ => return Err(invalid("不支持的镜头编辑操作")),
+            _ => return Err(invalid("Unsupported camera action")),
         }
         self.persist(prefs)
     }
@@ -105,7 +105,7 @@ impl Editor {
             || ui.get_player()
             || !frame.is_finite()
         {
-            return Err(invalid("请先返回本地 3D 编辑视图"));
+            return Err(invalid("Return to local mode first 3D Edit view"));
         }
         let mut frame = frame.round().clamp(0., f64::from(END)) as u16;
         let running = ui.get_track_running();
@@ -117,7 +117,7 @@ impl Editor {
             ui.set_sequencing(true);
             frame = 0;
         } else if !ui.get_sequencing() {
-            return Err(invalid("请先打开镜头轨道"));
+            return Err(invalid("Open the camera track"));
         }
         self.camera_drag = None;
         self.drag = None;
@@ -128,7 +128,7 @@ impl Editor {
                 self.camera = original;
             }
             ui.set_sequencing(false);
-            return Ok("已退出镜头预览");
+            return Ok("Camera preview closed");
         }
         let editing = matches!(verb, "record" | "delete" | "curve");
         if editing {
@@ -141,7 +141,7 @@ impl Editor {
             keys.keys().next_back().unwrap_or(&0),
         );
         if last > END || keys.len() > MAX_KEYS {
-            return Err(invalid("本地镜头轨道无效"));
+            return Err(invalid("Invalid camera track"));
         }
         if editing || verb == "open" {
             ui.set_track_keys(keys.keys().map(|&key| i64::from(key)).collect());
@@ -159,10 +159,10 @@ impl Editor {
                 frame = to.map_or(frame, |(&n, _)| n);
                 seek = true;
             }
-            "play" if running => return Ok("镜头预览已暂停"),
+            "play" if running => return Ok("Camera preview paused"),
             "play" => {
                 if keys.len() < 2 {
-                    return Err(invalid("请至少添加两个关键帧"));
+                    return Err(invalid("Add at least two keyframes"));
                 }
                 if frame >= last || frame < first {
                     frame = first
@@ -177,30 +177,30 @@ impl Editor {
                 }
                 seek = true;
             }
-            "step" => return Ok("镜头预览已暂停"),
-            _ => return Err(invalid("无效的镜头操作")),
+            "step" => return Ok("Camera preview paused"),
+            _ => return Err(invalid("Invalid camera action")),
         }
         if seek && !keys.is_empty() {
-            let pose = sample(keys, frame).ok_or_else(|| invalid("镜头关键帧无效"))?;
+            let pose = sample(keys, frame).ok_or_else(|| invalid("Invalid camera key"))?;
             if !self.camera.restore(pose) {
-                return Err(invalid("无法恢复镜头位置"));
+                return Err(invalid("Cannot restore camera"));
             }
         }
         ui.set_track_frame(i64::from(frame));
         let key = keys.get(&frame);
         ui.set_on_key(key.is_some());
         ui.set_curve_name(
-            key.map_or("插值", |key| match key.curve {
-                CameraCurve::Smooth => "平滑",
-                CameraCurve::Linear => "线性",
-                CameraCurve::Cut => "切镜",
+            key.map_or("Interpolation", |key| match key.curve {
+                CameraCurve::Smooth => "Smooth",
+                CameraCurve::Linear => "Linear",
+                CameraCurve::Cut => "Cut",
             })
             .into(),
         );
         Ok(if ui.get_track_running() {
-            "镜头预览 · 30 帧/秒"
+            "Camera preview · 30 Frame/s"
         } else {
-            "拖动时间轴定位，调整视角后添加关键帧 · 仅本地预览"
+            "Scrub to seek, Position the camera then add a key · Local preview only"
         })
     }
 }

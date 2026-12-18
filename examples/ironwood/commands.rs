@@ -128,8 +128,8 @@ impl Battle {
                 index: 11,
                 key: "escape",
                 icon: 23,
-                name: "返回",
-                note: "取消当前操作".into(),
+                name: "Back",
+                note: "Cancel action".into(),
                 blocked: None,
                 action: Cancel,
             })
@@ -154,8 +154,8 @@ impl Battle {
                     key,
                     icon,
                     k.name(),
-                    format!("{g} 金  {w} 木  ·  点选空地"),
-                    (!self.afford(k)).then_some("资源不足"),
+                    format!("{g} Gold  {w} wood  ·  Choose open ground"),
+                    (!self.afford(k)).then_some("Not enough resources"),
                     Build(k),
                 );
             }
@@ -165,11 +165,16 @@ impl Battle {
         if kind == Hall && self.page == Page::Research {
             for (n, s) in crate::doctrine::Study::ALL.into_iter().enumerate() {
                 let (idx, key, icon, summary) = [
-                    (0, "u", 12, "全军攻击 +4，最多三级"),
-                    (1, "a", 18, "铁卫、重装和哨塔减伤 2"),
-                    (2, "j", 25, "解锁破阵者"),
-                    (4, "l", 27, "解锁第二英雄霜语者"),
-                    (5, "w", 26, "两名英雄自然回蓝加倍"),
+                    (0, "u", 12, "All attack +4, Three levels max"),
+                    (
+                        1,
+                        "a",
+                        18,
+                        "Iron Guards, heavy units and towers take 2 less damage",
+                    ),
+                    (2, "j", 25, "Unlock linebreaker"),
+                    (4, "l", 27, "Unlock the Frostcaller as a second hero"),
+                    (5, "w", 26, "Double both heroes' mana regeneration"),
                 ][n];
                 let (g, w, t) = s.cost();
                 add(
@@ -177,13 +182,21 @@ impl Battle {
                     key,
                     icon,
                     s.name(),
-                    format!("{g} 金  {w} 木  ·  {} 秒  ·  {summary}", t / 20),
+                    format!("{g} Gold  {w} wood  ·  {} s  ·  {summary}", t / 20),
                     self.study_block(s),
                     Study(s),
                 );
             }
             if self.blue.academy.project.is_some() {
-                add(8, "x", 13, "撤研", "停止当前研究并退款".into(), None, Abort);
+                add(
+                    8,
+                    "x",
+                    13,
+                    "Cancel research",
+                    "Cancel research and refund".into(),
+                    None,
+                    Abort,
+                );
             }
             back(&mut card);
             return card;
@@ -198,7 +211,7 @@ impl Battle {
                     icon,
                     name,
                     format!(
-                        "{detail}  ·  {}/{limit}  ·  1 技能点",
+                        "{detail}  ·  {}/{limit}  ·  1 Skill points",
                         self.profile().rank(i)
                     ),
                     self.learn_block(i),
@@ -217,7 +230,7 @@ impl Battle {
                     icon,
                     label,
                     format!(
-                        "{g} 金  {w} 木  ·  {} 秒  ·  {}",
+                        "{g} Gold  {w} wood  ·  {} s  ·  {}",
                         self.training_ticks(k).div_ceil(20),
                         k.matchup()
                     ),
@@ -226,12 +239,12 @@ impl Battle {
                 );
             };
             if kind == Keep {
-                recruit(0, "w", 4, Worker, "工匠");
+                recruit(0, "w", 4, Worker, "Worker");
                 if self.expedition && self.blue.heroes.iter().any(|h| h.revival > 0) {
                     let block = if self.spring_return().is_none() {
-                        Some("需安全月辉泉")
+                        Some("Requires a safe Moonspring")
                     } else if self.blue.gold < 90 {
-                        Some("赤金不足")
+                        Some("Not enough gold")
                     } else {
                         None
                     };
@@ -239,8 +252,8 @@ impl Battle {
                         2,
                         "j",
                         8,
-                        "泉返",
-                        "90 金 · 在己方月辉泉立即复苏一位英雄".into(),
+                        "Return to spring",
+                        "90 Gold · Revive a hero at your Moonspring".into(),
                         block,
                         Revive,
                     );
@@ -251,8 +264,8 @@ impl Battle {
                             1,
                             "u",
                             13,
-                            "撤升",
-                            "停止主堡升级并退款".into(),
+                            "Cancel upgrade",
+                            "Cancel keep upgrade and refund".into(),
                             None,
                             AbortTier,
                         );
@@ -262,12 +275,12 @@ impl Battle {
                             "u",
                             12,
                             if self.blue.realm.tier == 1 {
-                                "要塞"
+                                "Fortress"
                             } else {
-                                "王城"
+                                "Capital"
                             },
                             format!(
-                                "{gold} 金 {wood} 木 · {} 秒，人口 +3 建筑护甲 +2",
+                                "{gold} Gold {wood} wood · {} s, Supply +3 Building armor +2",
                                 ticks / 20
                             ),
                             self.upgrade_block(crate::skirmish::Side::West),
@@ -276,28 +289,28 @@ impl Battle {
                     }
                 }
             } else if kind == Altar {
-                recruit(0, "r", 26, Ranger, "巡林");
+                recruit(0, "r", 26, Ranger, "Ranger");
             } else {
                 if self.expedition {
                     recruit(10, "t", 24, Kite, self.blue.realm.house.wing().0);
                 }
-                recruit(0, "q", 9, Guard, "铁卫");
-                recruit(1, "w", 10, Mystic, "术师");
-                recruit(2, "j", 25, Breaker, "破阵");
-                recruit(3, "l", 27, Oracle, "霜语");
+                recruit(0, "q", 9, Guard, "Iron Guard");
+                recruit(1, "w", 10, Mystic, "Mage");
+                recruit(2, "j", 25, Breaker, "Break ranks");
+                recruit(3, "l", 27, Oracle, "Frostwhisper");
                 if self.expanded {
-                    recruit(7, "d", 0, Archer, "弓手");
-                    recruit(9, "r", 1, Rider, "骑士");
+                    recruit(7, "d", 0, Archer, "Archer");
+                    recruit(9, "r", 1, Rider, "Knight");
                 }
                 if !self.classic {
-                    recruit(6, "e", 8, Mender, "医师");
+                    recruit(6, "e", 8, Mender, "Healer");
                 }
                 add(
                     4,
                     "y",
                     22,
-                    "科技",
-                    "研究锻造、列阵、重构、符文与灵泉".into(),
+                    "Tech",
+                    "Research forging, Form up, Rebuild, Runes and springs".into(),
                     None,
                     Menu(Page::Research),
                 );
@@ -305,13 +318,21 @@ impl Battle {
                     5,
                     "u",
                     12,
-                    "锻造",
-                    "65 金  35 木  ·  全军攻击 +4".into(),
+                    "Forge",
+                    "65 Gold  35 wood  ·  All attack +4".into(),
                     self.study_block(crate::doctrine::Study::Forge),
                     Study(crate::doctrine::Study::Forge),
                 );
             }
-            add(8, "f", 24, "集结", "左键设置新兵集结点".into(), None, Rally);
+            add(
+                8,
+                "f",
+                24,
+                "Rally",
+                "Click to set rally point".into(),
+                None,
+                Rally,
+            );
             let empty = !self.picked.iter().any(|&id| {
                 self.unit(id)
                     .is_some_and(|n| n.kind == kind && !n.queue.is_empty())
@@ -320,9 +341,9 @@ impl Battle {
                 11,
                 "x",
                 13,
-                "撤单",
-                "退还训练费用".into(),
-                empty.then_some("队列为空"),
+                "Cancel order",
+                "Refund training cost".into(),
+                empty.then_some("Queue empty"),
                 Undo,
             );
             return card;
@@ -334,8 +355,8 @@ impl Battle {
             0,
             "m",
             16,
-            "移动",
-            "点选目的地，沿途不主动交战".into(),
+            "Move",
+            "Choose destination, Avoid combat on route".into(),
             None,
             Move,
         );
@@ -343,8 +364,8 @@ impl Battle {
             1,
             "s",
             17,
-            "停止",
-            "取消当前动作，清空队列".into(),
+            "Stop",
+            "Cancel current action, Clear queue".into(),
             None,
             Stop,
         );
@@ -352,8 +373,8 @@ impl Battle {
             2,
             "h",
             18,
-            "坚守",
-            "原地攻击射程内的敌人，不追击".into(),
+            "Hold",
+            "Attack in range without moving, Do not chase".into(),
             None,
             Hold,
         );
@@ -361,8 +382,8 @@ impl Battle {
             3,
             "a",
             0,
-            "攻击",
-            "点敌人集火，点地面进攻移动".into(),
+            "Attack",
+            "Click an enemy to focus. Click ground to attack move".into(),
             None,
             Attack,
         );
@@ -370,8 +391,8 @@ impl Battle {
             4,
             "p",
             19,
-            "巡逻",
-            "在当前位置与目标点之间往返警戒".into(),
+            "Patrol",
+            "Patrol between here and the target".into(),
             None,
             Patrol,
         );
@@ -380,8 +401,8 @@ impl Battle {
                 5,
                 "g",
                 3,
-                "采集",
-                "点选树木、金矿或未完工建筑".into(),
+                "Gather",
+                "Select trees, gold mine or unfinished building".into(),
                 None,
                 Work,
             );
@@ -389,8 +410,8 @@ impl Battle {
                 7,
                 "b",
                 5,
-                "建造",
-                "展开可建造的建筑".into(),
+                "Build",
+                "Show buildings".into(),
                 None,
                 Menu(Page::Build),
             );
@@ -410,22 +431,38 @@ impl Battle {
             let (title, icon, detail) = match kind {
                 Kite => (
                     match self.blue.realm.house {
-                        crate::realm::House::Grove => "林荫",
-                        crate::realm::House::Gale => "顺流",
-                        crate::realm::House::Ember => "余烬",
+                        crate::realm::House::Grove => "Shade",
+                        crate::realm::House::Gale => "Current",
+                        crate::realm::House::Ember => "Embers",
                     },
                     26,
                     self.blue.realm.house.wing().1,
                 ),
-                Archer => ("齐射", 0, "6 秒内攻击间隔缩短，冷却 18 秒"),
-                Rider => ("疾驰", 24, "5 秒内加速 40%，冷却 16 秒"),
-                Guard => ("列盾", 18, "5 秒内普攻减伤 40%，移速降低 28%"),
-                Mystic => ("净化", 26, "清除周围 3.2 格友军的霜冻与眩晕"),
-                Breaker => ("震地", 25, "6 秒内对建筑额外造成 18 点基础伤害"),
+                Archer => ("Volley", 0, "6 s of faster attacks, Cooldown 18 s"),
+                Rider => ("Gallop", 24, "5 s speed boost 40%, Cooldown 16 s"),
+                Guard => (
+                    "Shield wall",
+                    18,
+                    "Reduce attack damage by 40% and speed by 28% for 5 s",
+                ),
+                Mystic => (
+                    "Cleanse",
+                    26,
+                    "Clear nearby 3.2 tiles of frost and stun on allies",
+                ),
+                Breaker => (
+                    "Earthshaker",
+                    25,
+                    "6 s of extra damage to buildings 18 base damage",
+                ),
                 _ if units.first().is_some_and(|s| s.manual) => {
-                    ("启疗", 8, "开启自动治疗，每 3 秒恢复 18 生命")
+                    ("Heal", 8, "Enable auto heal, per 3 s to recover 18 Health")
                 }
-                _ => ("停疗", 8, "停止自动治疗，优先治疗生命比例最低的友军"),
+                _ => (
+                    "Stop healing",
+                    8,
+                    "Stop auto heal. Prioritize the ally with the lowest health percentage.",
+                ),
             };
             let disabled = kind != Mender && !units.iter().any(|s| s.tactic_cd == 0 && s.stun == 0);
             add(
@@ -434,7 +471,7 @@ impl Battle {
                 icon,
                 title,
                 detail.into(),
-                disabled.then_some("冷却"),
+                disabled.then_some("Cooldown"),
                 Tactic,
             );
         }
@@ -445,8 +482,8 @@ impl Battle {
                     10,
                     "t",
                     24,
-                    "召翼",
-                    format!("45 法力 · {name} {} 秒 · {effect}", 12 + self.level() * 2),
+                    "Call wings",
+                    format!("45 Mana · {name} {} s · {effect}", 12 + self.level() * 2),
                     self.summon_block(),
                     Summon,
                 );
@@ -455,8 +492,8 @@ impl Battle {
                 5,
                 "g",
                 20,
-                "拾取",
-                "前往最近的已发现宝箱".into(),
+                "Collect",
+                "Go to the nearest known chest".into(),
                 None,
                 Pickup,
             );
@@ -464,8 +501,8 @@ impl Battle {
                 6,
                 "v",
                 14,
-                "军需",
-                "在主堡或矿场前哨附近交易".into(),
+                "Supplies",
+                "Trade near a keep or mine outpost".into(),
                 None,
                 Shop,
             );
@@ -473,9 +510,9 @@ impl Battle {
                 7,
                 "k",
                 22,
-                "技能",
+                "Skill",
                 format!(
-                    "可分配 {} 点  ·  学习或提升技能",
+                    "Available {} points  ·  Learn or upgrade",
                     self.profile().skill_points()
                 ),
                 None,
@@ -493,8 +530,8 @@ impl Battle {
                         key,
                         icon,
                         name,
-                        format!("按 K 学习  ·  {detail}"),
-                        Some("未学"),
+                        format!("Press K Learn  ·  {detail}"),
+                        Some("Unlearned"),
                         Skill(i),
                     );
                     continue;
@@ -511,11 +548,11 @@ impl Battle {
                     _ => 0,
                 };
                 let note = if cd > 0 {
-                    format!("冷却 {} 秒  ·  {detail}", cd.div_ceil(20))
+                    format!("Cooldown {} s  ·  {detail}", cd.div_ceil(20))
                 } else if i == 2 {
-                    format!("被动 · 攻击 +{}", h.ranks[2] * 4)
+                    format!("Passive · Attack +{}", h.ranks[2] * 4)
                 } else {
-                    format!("{} 级  ·  {cost} 法力  ·  {detail}", h.rank(i))
+                    format!("{} levels  ·  {cost} Mana  ·  {detail}", h.rank(i))
                 };
                 let disabled = !self.classic
                     && self.hero().is_none_or(|b| {
@@ -524,13 +561,13 @@ impl Battle {
                             .is_none_or(|s| s.stun != 0 || s.recall.is_some())
                     });
                 let blocked = if i == 2 {
-                    Some("被动")
+                    Some("Passive")
                 } else if disabled {
-                    Some("受控")
+                    Some("Controlled")
                 } else if cd > 0 {
-                    Some("冷却")
+                    Some("Cooldown")
                 } else if h.mana < cost {
-                    Some("法力不足")
+                    Some("Low mana")
                 } else {
                     None
                 };
@@ -545,7 +582,7 @@ impl Battle {
             if matches!(key, "q" | "w" | "e" | "r")
                 && self.focused().is_some_and(|k| k.hero_index().is_some())
             {
-                self.hint = "按 K 学习英雄技能".into();
+                self.hint = "Press K Learn hero skills".into();
             }
             return;
         };

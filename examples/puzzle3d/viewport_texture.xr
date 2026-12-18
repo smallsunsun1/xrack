@@ -9,7 +9,7 @@ struct FeedActor {
 }
 
 export component ViewportTextureDemo inherits Window {
-    title <- "XRack · 3D 视口纹理";
+    title <- "XRack · 3D Viewport texture";
     width <- 474px; height <- 252px; background <- #17263a;
     in-out property <bool> orange: false;
     in-out property <bool> mips: false;
@@ -73,11 +73,11 @@ export component ViewportTextureDemo inherits Window {
         model <- root.consumer-model; camera <- "eye";
         scene-background <- #354360; cache-rendering <- true;
     }
-    Text { x <- 16px; y <- 13px; text <- "源视口"; color <- #deebfa; }
-    Text { x <- 238px; y <- 13px; text <- "采样两级视口输出"; color <- #deebfa; }
+    Text { x <- 16px; y <- 13px; text <- "Source viewport"; color <- #deebfa; }
+    Text { x <- 238px; y <- 13px; text <- "Sample nested viewports"; color <- #deebfa; }
     tint-toggle := Button {
         x <- 16px; y <- 206px; width <- 132px; height <- 34px;
-        text <- "切换源配色"; clicked => { root.orange = !root.orange; }
+        text <- "Source palette"; clicked => { root.orange = !root.orange; }
     }
     mip-toggle := CheckBox {
         x <- 166px; y <- 206px; width <- 128px; height <- 34px;
@@ -85,6 +85,6 @@ export component ViewportTextureDemo inherits Window {
     }
     source-toggle := CheckBox {
         x <- 306px; y <- 206px; width <- 152px; height <- 34px;
-        text <- "仅输出纹理"; checked <-> root.hide-source;
+        text <- "Texture only"; checked <-> root.hide-source;
     }
 }

@@ -108,22 +108,22 @@ export component CaptureSubpassesDemo inherits Window {
     }
     depth-toggle := Button {
         x: 5px; y: 125px; width: 48px; height: 27px;
-        text: "深度";
+        text: "Depth";
         clicked => { root.ignore-depth = !root.ignore-depth; }
     }
     order-toggle := Button {
         x: 56px; y: 125px; width: 48px; height: 27px;
-        text: "顺序";
+        text: "Sequence";
         clicked => { root.reverse-order = !root.reverse-order; }
     }
     merge-toggle := Button {
         x: 107px; y: 125px; width: 48px; height: 27px;
-        text <- root.combine ? "合并" : "分开";
+        text <- root.combine ? "Merge" : "Separate";
         clicked => { root.inspect-depth = true; root.combine = !root.combine; }
     }
     retention-mode := Button {
         x: 5px; y: 157px; width: 48px; height: 27px;
-        text <- root.preserve-color ? "留颜色" : (root.preserve-depth-stencil ? "留深度" : "逐帧清除");
+        text <- root.preserve-color ? "Keep color" : (root.preserve-depth-stencil ? "Keep depth" : "Clear per frame");
         clicked => {
             if (root.preserve-color) {
                 root.preserve-color = false;
@@ -140,7 +140,7 @@ export component CaptureSubpassesDemo inherits Window {
     }
     step-capture := Button {
         x: 56px; y: 157px; width: 48px; height: 27px;
-        text <- root.preserve-depth-stencil ? "切近面" : "移动";
+        text <- root.preserve-depth-stencil ? "Near clip" : "Move";
         clicked => {
             if (root.preserve-depth-stencil) {
                 root.draw-near = !root.draw-near;
@@ -151,7 +151,7 @@ export component CaptureSubpassesDemo inherits Window {
     }
     reset-capture := Button {
         x: 107px; y: 157px; width: 48px; height: 27px;
-        text: "清历史";
+        text: "Clear history";
         clicked => { root.attachment-reset-revision += 1; }
     }
 }

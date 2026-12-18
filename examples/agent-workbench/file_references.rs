@@ -24,9 +24,9 @@ impl LineRange {
 
     pub fn label(self) -> String {
         if self.first == self.last {
-            format!("第 {} 行", self.first)
+            format!("Line {}", self.first)
         } else {
-            format!("第 {}–{} 行", self.first, self.last)
+            format!("Lines {}–{}", self.first, self.last)
         }
     }
 }

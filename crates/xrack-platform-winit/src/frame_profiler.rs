@@ -49,6 +49,8 @@ pub(crate) struct WindowProfiler {
     // a full profile without changing the ordinary slow-frame CSV format.
     rendered: std::collections::VecDeque<WindowFrame>,
     gate_start: Option<Instant>,
+    pso_start: Option<xrack_renderer_wgpu::PipelineActivity>,
+    pub(crate) encoding: xrack_renderer_wgpu::EncodingSample,
     overlap: Scheduling,
     pass_capture: Option<(u64, xrack_renderer_wgpu::GpuPassCapture)>,
     draws: u64,
@@ -67,10 +69,13 @@ struct Scheduling {
 struct WindowFrame {
     scheduling: Scheduling,
     adaptation: [u64; 5],
+    pipelines: xrack_renderer_wgpu::PipelineActivity,
+    encoding: xrack_renderer_wgpu::EncodingSample,
     frame: Frame,
     surface: [u32; 2],
     raster: [u32; 2],
     samples: u32,
+    forward_lights: u32,
     draws: u64,
     replay: [u64; 8],
 }
@@ -94,6 +99,8 @@ impl WindowProfiler {
             rendered: Default::default(),
             overlap: Scheduling::default(),
             gate_start: None,
+            pso_start: None,
+            encoding: Default::default(),
             pass_capture: std::env::var("XRACK_GPU_PASS_INTERVAL")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
@@ -110,6 +117,7 @@ impl WindowProfiler {
         self.gate_start.get_or_insert(now);
     }
     pub(crate) fn start_game_frame(&mut self, now: Instant) {
+        self.pso_start = Some(xrack_renderer_wgpu::PipelineActivity::current());
         self.overlap.redraw_at_us = Some(frame_profile::micros(
             now.saturating_duration_since(self.started),
         ));
@@ -157,6 +165,12 @@ impl WindowProfiler {
             stats.scene_depth_pyramids,
         ];
         self.rendered.push_back(WindowFrame {
+            encoding: std::mem::take(&mut self.encoding),
+            pipelines: self
+                .pso_start
+                .take()
+                .map(|s| xrack_renderer_wgpu::PipelineActivity::current().since(s))
+                .unwrap_or_default(),
             scheduling: std::mem::take(&mut self.overlap),
             adaptation: [
                 stats.scale_samples,
@@ -170,6 +184,7 @@ impl WindowProfiler {
             surface,
             raster: stats.last_raster_size,
             samples: stats.last_sample_count,
+            forward_lights: stats.last_forward_lights,
             draws: stats.color_draws.saturating_sub(self.draws),
         });
         self.draws = stats.color_draws;
@@ -200,7 +215,8 @@ impl Drop for WindowProfiler {
             let mut renders = BufWriter::new(File::create(path.with_extension("render.csv"))?);
             writeln!(
                 renders,
-                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us,shaded_candidates,shaded_hits,animated_hits,bundled_draws,shared_depth_draws,shared_shadow_ranges,merged_ranges,depth_pyramids,redraw_at_us,gate_us,drawable_us,prefetched,scale_samples,scale_feedback_ns,scale_presentations,scale_switches,motion_reconstruction_frames"
+                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us,shaded_candidates,shaded_hits,animated_hits,bundled_draws,shared_depth_draws,shared_shadow_ranges,merged_ranges,depth_pyramids,redraw_at_us,gate_us,drawable_us,prefetched,scale_samples,scale_feedback_ns,scale_presentations,scale_switches,motion_reconstruction_frames,pipeline_requests,pipeline_creations,pipeline_ns,creation_ns,ui_group_hits,ui_group_builds,forward_lights,{}",
+                xrack_renderer_wgpu::EncodingSample::COLUMNS
             )?;
             for r in &self.rendered {
                 let f = r.frame;
@@ -238,7 +254,19 @@ impl Drop for WindowProfiler {
                 for value in r.adaptation {
                     write!(renders, ",{}", value)?;
                 }
-                writeln!(renders)?;
+                let metrics = r.pipelines;
+                writeln!(
+                    renders,
+                    ",{},{},{},{},{},{},{},{}",
+                    metrics.requests,
+                    metrics.creations,
+                    metrics.request_ns,
+                    metrics.creation_ns,
+                    metrics.ui_group_hits,
+                    metrics.ui_group_builds,
+                    r.forward_lights,
+                    r.encoding
+                )?;
             }
             renders.flush()?;
             let mut timeline = BufWriter::new(File::create(path.with_extension("timeline.csv"))?);

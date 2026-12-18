@@ -71,7 +71,9 @@ impl Key {
             track.values[i * stride + usize::from(cubic)] = value;
         } else {
             if cubic {
-                return Err(invalid("三次样条仅支持修改已有关键帧，保留导入的切线"));
+                return Err(invalid(
+                    "Cubic splines only allow edits to existing keys. Keep imported tangents",
+                ));
             }
             track.times.insert(i, self.time);
             track.values.insert(i, value);
@@ -89,11 +91,11 @@ impl Edits {
     fn unpack(mut self) -> io::Result<Self> {
         for page in std::mem::take(&mut self.pages) {
             if page.len() > 8192 {
-                return Err(invalid("无效的关键帧数据块"));
+                return Err(invalid("Invalid keyframe block"));
             }
             let keys: Vec<Key> = serde_json::from_str(&page)?;
             if keys.len() > Self::PAGE || self.keys.len() + keys.len() > Self::CAPACITY {
-                return Err(invalid("关键帧数据过长"));
+                return Err(invalid("Keyframe data too long"));
             }
             self.keys.extend(keys);
         }
@@ -101,14 +103,14 @@ impl Edits {
     }
     fn packed(mut self) -> io::Result<Self> {
         if self.keys.len() > Self::CAPACITY {
-            return Err(invalid("动画覆盖超过分段容量"));
+            return Err(invalid("Too many animation overrides"));
         }
         if self.keys.len() > Self::PAGE {
             let keys = std::mem::take(&mut self.keys);
             for group in keys.chunks(Self::PAGE) {
                 let text = serde_json::to_string(group)?;
                 if text.len() > 8192 {
-                    return Err(invalid("关键帧数据块过长，请缩短片段名"));
+                    return Err(invalid("Keyframe block too long, Shorten clip name"));
                 }
                 self.pages.push(text);
             }
@@ -123,15 +125,17 @@ impl Edits {
             return Ok(mesh.clone());
         }
         if self.model != model {
-            return Err(invalid("动画覆盖与模型不匹配，请在动画页重置覆盖"));
+            return Err(invalid(
+                "Animation overrides do not match model. Reset overrides under Animation",
+            ));
         }
         let names = mesh.animation_clip_selectors().snapshot();
-        let mut asset = mesh.asset().ok_or_else(|| invalid("没有模型"))?;
+        let mut asset = mesh.asset().ok_or_else(|| invalid("No models"))?;
         let mut levels = Vec::new();
         let mut alternatives = Vec::new();
         let rig = loop {
             match asset {
-                MeshAsset::Static(_) => return Err(invalid("模型缺少动画")),
+                MeshAsset::Static(_) => return Err(invalid("No animation")),
                 MeshAsset::Animated(rig) => break rig,
                 MeshAsset::Lods(l) => {
                     levels = l
@@ -152,17 +156,17 @@ impl Edits {
             let slot = names
                 .iter()
                 .position(|n| n == &key.clip)
-                .ok_or_else(|| invalid("动画片段已变更，请重置关键帧覆盖"))?;
+                .ok_or_else(|| invalid("Animation clip changed. Reset keyframe overrides"))?;
             if key.generated && key.channel == "rotation" {
                 let node = rig
                     .nodes()
                     .iter()
                     .position(|n| n.source_node == key.node)
-                    .ok_or_else(|| invalid("找不到关节"))?;
+                    .ok_or_else(|| invalid("Joint not found"))?;
                 let xrack_runtime::scene3d::MeshNodeTransform::Trs { rotation, .. } =
                     rig.nodes()[node].transform
                 else {
-                    return Err(invalid("矩阵节点无法生成旋转轨道"));
+                    return Err(invalid("Matrix nodes cannot generate rotation tracks"));
                 };
                 let tracks = &mut clips[slot].tracks;
                 if !tracks
@@ -187,9 +191,9 @@ impl Edits {
                             && channel(t.property) == key.channel
                     })
                 })
-                .ok_or_else(|| invalid("动画轨道已变更，请重置关键帧覆盖"))?;
+                .ok_or_else(|| invalid("Animation track changed. Reset keyframe overrides"))?;
             if !key.time.is_finite() || key.time < 0. || key.time > rig.clips()[slot].duration() {
-                return Err(invalid("动画覆盖超出原片段时长"));
+                return Err(invalid("Override extends beyond clip"));
             }
             key.apply(track)?;
         }
@@ -198,11 +202,11 @@ impl Edits {
             .zip(rig.clips())
             .any(|(new, old)| new.duration() == 0. && old.duration() > 0.)
         {
-            return Err(invalid("请至少保留一个时间大于零的关键帧"));
+            return Err(invalid("Keep at least one keyframe after time zero"));
         }
         let copy = rig
             .with_clips(clips)
-            .map_err(|_| invalid("无效的关键帧，轨道至少需要一个键，三次样条至少两个"))?;
+            .map_err(|_| invalid("Keep at least one key per track or two for cubic splines."))?;
         let edited = MeshAsset::Animated(Arc::new(copy))
             .with_lods(levels)
             .with_material_variants(alternatives);
@@ -225,10 +229,10 @@ pub(crate) fn validate(map: &WorldMap, assets: &BTreeMap<String, MeshAsset3D>) -
                 .unwrap_or(&p.kind);
             let mesh = assets
                 .get(name)
-                .ok_or_else(|| invalid("根运动与动作匹配需要动画模型"))?;
+                .ok_or_else(|| invalid("Root motion and matching require an animated model"))?;
             let check = |clip: &str, ms: u32| {
                 if ms == 0 || (mesh.animation_duration(clip) * 1000. - f64::from(ms)).abs() > 1. {
-                    Err(invalid("动作片段已移除或时长改变，请重新采样"))
+                    Err(invalid("Clip removed or duration changed, Resample"))
                 } else {
                     Ok(())
                 }
@@ -256,7 +260,7 @@ pub(crate) fn validate(map: &WorldMap, assets: &BTreeMap<String, MeshAsset3D>) -
                 .unwrap_or(&p.kind);
             let model = assets
                 .get(name)
-                .ok_or_else(|| invalid("控制器需要骨骼模型"))?;
+                .ok_or_else(|| invalid("Rigged model required"))?;
             controls::validate(map, &profile, model)
                 .map_err(|e| io::Error::other(format!("#{} · {name} · {e}", p.id)))?;
         }
@@ -276,7 +280,7 @@ pub(crate) fn validate(map: &WorldMap, assets: &BTreeMap<String, MeshAsset3D>) -
                 &space,
                 assets
                     .get(name)
-                    .ok_or_else(|| invalid("混合空间需要动画模型"))?,
+                    .ok_or_else(|| invalid("Blend space requires an animated model"))?,
             )?;
         }
         if !map
@@ -408,7 +412,7 @@ impl Editor {
         let mut components = map.scene.components(id).cloned().unwrap_or_default();
         if action == "wb-key-reset" {
             if components.remove(NAME).is_none() {
-                return Err(invalid("没有可重置的关键帧"));
+                return Err(invalid("No keyframes to reset"));
             }
         } else {
             let base = &super::transfer::base(map, id, &data.asset_name, &self.assets)?;
@@ -416,20 +420,22 @@ impl Editor {
                 .unwrap_or_default()
                 .unpack()?;
             if !edits.keys.is_empty() && edits.model != data.asset_name {
-                return Err(invalid("对象已更换模型，请先重置原模型的关键帧覆盖"));
+                return Err(invalid(
+                    "Object model changed. Reset key overrides on the source model",
+                ));
             }
             edits.model.clone_from(&data.asset_name);
             let mesh = edits.bake(base, &data.asset_name)?;
-            let original = rig(base).ok_or_else(|| invalid("请选择动画模型"))?;
-            let rig = rig(&mesh).ok_or_else(|| invalid("请选择动画模型"))?;
+            let original = rig(base).ok_or_else(|| invalid("Select an animated model"))?;
+            let rig = rig(&mesh).ok_or_else(|| invalid("Select an animated model"))?;
             let t = rig
                 .clips()
                 .get(self.bench.clip)
                 .and_then(|c| c.tracks.get(self.bench.channel))
-                .ok_or_else(|| invalid("请选择变换轨道"))?;
+                .ok_or_else(|| invalid("Select a transform track"))?;
             let requested = ui.get_work_seconds() as f32;
             if !requested.is_finite() || requested < 0. || requested > data.duration as f32 {
-                return Err(invalid("时间超出片段范围"));
+                return Err(invalid("Time outside clip"));
             }
             let nearest = t
                 .times
@@ -440,11 +446,11 @@ impl Editor {
             let time = snap.unwrap_or(requested);
             let removed = action == "wb-key-delete";
             if removed && snap.is_none() {
-                return Err(invalid("游标处没有键，请用前后键按钮定位"));
+                return Err(invalid("No key at playhead. Use previous or next key"));
             }
             let mut value = t
                 .sample_at(time)
-                .ok_or_else(|| invalid("无法采样当前轨道"))?;
+                .ok_or_else(|| invalid("Cannot sample track"))?;
             let text = ui.get_work_text();
             if !removed && !text.trim().is_empty() {
                 let n = text
@@ -452,15 +458,15 @@ impl Editor {
                     .parse::<f32>()
                     .ok()
                     .filter(|n| n.is_finite() && n.abs() <= 1e6)
-                    .ok_or_else(|| invalid("请输入有限数值"))?;
+                    .ok_or_else(|| invalid("Enter a finite value"))?;
                 *value
                     .get_mut(data.axis as usize)
-                    .ok_or_else(|| invalid("无效分量"))? = n;
+                    .ok_or_else(|| invalid("Invalid channel"))? = n;
             }
             if t.property == Property::Rotation && !removed {
                 let norm = value.iter().map(|x| x * x).sum::<f32>().sqrt();
                 if norm < 1e-6 || !norm.is_finite() {
-                    return Err(invalid("旋转不能为零四元数"));
+                    return Err(invalid("Rotation quaternion cannot be zero"));
                 }
                 value = value.map(|v| v / norm);
             }
@@ -482,7 +488,9 @@ impl Editor {
                     && (time == 0. || time == original.clips()[self.bench.clip].duration())
             {
                 if edits.keys.len() >= Edits::CAPACITY {
-                    return Err(invalid("动画覆盖已达到单对象的 64 键上限"));
+                    return Err(invalid(
+                        "Animation overrides reached the per-object limit of 64 Key limit",
+                    ));
                 }
                 edits.keys.push(Key {
                     clip: data.clip,

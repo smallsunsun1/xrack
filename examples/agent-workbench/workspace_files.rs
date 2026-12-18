@@ -247,7 +247,7 @@ fn locate(workspace: &str, path: &str, origin: FileOrigin) -> Result<LocatedFile
         allowed_relative(path)
     };
     if workspace.is_empty() || !allowed {
-        return Err("路径超出当前工作目录".into());
+        return Err("Path outside working directory".into());
     }
     let scope = Path::new(workspace)
         .canonicalize()
@@ -273,15 +273,15 @@ fn locate(workspace: &str, path: &str, origin: FileOrigin) -> Result<LocatedFile
         .map_err(|error| error.to_string())?;
     let path = target
         .strip_prefix(&scope)
-        .map_err(|_| "路径超出当前工作目录")?;
+        .map_err(|_| "Path outside working directory")?;
     if !allowed_relative(path) {
-        return Err("路径超出当前工作目录".into());
+        return Err("Path outside working directory".into());
     }
     let metadata = fs::metadata(&target).map_err(|error| error.to_string())?;
     Ok(LocatedFile {
         relative: path
             .to_str()
-            .ok_or("文件路径需要使用 UTF-8")?
+            .ok_or("File path must use UTF-8")?
             .replace(std::path::MAIN_SEPARATOR, "/"),
         absolute: target,
         stamp: (metadata.len(), metadata.modified().ok()),
@@ -300,7 +300,7 @@ pub(super) fn locate_external_file(
     };
     let target = locate(workspace, path, origin)?.absolute;
     if !target.is_file() {
-        return Err("所选路径不是普通文件".into());
+        return Err("Selected path is not a regular file".into());
     }
     Ok(target)
 }
@@ -353,16 +353,16 @@ fn read_preview(path: &Path, lines: Option<LineRange>) -> Result<Preview, String
         .map_err(|error| error.to_string())?
         .is_file()
     {
-        return Err("预览需要普通文件".into());
+        return Err("Preview requires a regular file".into());
     }
     let file = File::open(path).map_err(|error| error.to_string())?;
     if let Some(range) = lines {
         let NumberedExcerpt { document, lines } = numbered_excerpt(file, range)?;
-        let mut note = format!("已定位{}", range.label());
+        let mut note = format!("Located {}", range.label());
         if let Some(shown) = lines.last().map(|line| line.number)
             && shown < range.last
         {
-            note.push_str(&format!(" · 预览至第 {shown} 行"));
+            note.push_str(&format!(" · Preview through {shown} rows"));
         }
         return Ok(Preview::Text {
             document,
@@ -379,21 +379,21 @@ fn read_preview(path: &Path, lines: Option<LineRange>) -> Result<Preview, String
         let (bytes, truncated) =
             read_limited(file, PNG_PREVIEW_LIMIT as usize).map_err(|error| error.to_string())?;
         if truncated {
-            return Err("PNG 超过 4 MiB，无法预览".into());
+            return Err("PNG exceeds 4 MiB. Cannot preview".into());
         }
-        let image = preview_png(bytes)?.ok_or("PNG 超过 1600 万像素，无法预览")?;
+        let image = preview_png(bytes)?.ok_or("PNG exceeds the 16-megapixel preview limit.")?;
         return Ok(Preview::Image(Image::Loaded(image)));
     }
     let (bytes, truncated) = read_limited(file, TEXT_LIMIT).map_err(|error| error.to_string())?;
     if bytes.contains(&0) {
-        return Err("此文件是二进制文件".into());
+        return Err("Binary file".into());
     }
     let text = match std::str::from_utf8(&bytes) {
         Ok(text) => text,
         Err(error) if truncated && error.error_len().is_none() => {
             std::str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|error| error.to_string())?
         }
-        Err(_) => return Err("此文件不是 UTF-8 文本".into()),
+        Err(_) => return Err("This file is not UTF-8 text".into()),
     };
     if extension.eq_ignore_ascii_case("md")
         && !truncated
@@ -420,7 +420,7 @@ fn read_preview(path: &Path, lines: Option<LineRange>) -> Result<Preview, String
         displayed.push(append_preview_line(&mut document, number, line, "", ending));
     }
     let note = if truncated || lines.next().is_some() {
-        "预览仅显示文件开头（最多 96 KiB、1200 行）".into()
+        "Preview shows only the start of the file (Up to 96 KiB, 1200 rows)".into()
     } else {
         String::new()
     };
@@ -499,7 +499,7 @@ pub(super) fn numbered_excerpt(
             break;
         }
         if bytes.contains(&0) {
-            return Err("此文件是二进制文件".into());
+            return Err("Binary file".into());
         }
         if number < begin {
             continue;
@@ -530,7 +530,7 @@ pub(super) fn numbered_excerpt(
         });
     }
     if lines.last().is_none_or(|line| line.number < range.first) {
-        return Err("找不到引用行（最多扫描文件开头 8 MiB）".into());
+        return Err("Referenced line not found (Scan limited to the first 8 MiB)".into());
     }
     let text = StyledText::from_runs(&document, runs)
         .unwrap_or_else(|_| StyledText::from_plain_text(document));
@@ -636,7 +636,7 @@ fn list(ui: &mut AgentWorkbench, state: Rc<RefCell<Browser>>, key: i64, relative
     let weak = ui.as_weak();
     let browser = state.clone();
     if key == -1 {
-        ui.set_workspace_tree_status("正在读取目录…".into());
+        ui.set_workspace_tree_status("Reading folder…".into());
     }
     if let Err(error) = xrack_platform_winit::spawn_local(async move {
         let result = read_in_background("workbench-files", move || {
@@ -671,7 +671,7 @@ fn list(ui: &mut AgentWorkbench, state: Rc<RefCell<Browser>>, key: i64, relative
                             id: state.key(),
                             parent_id: id,
                             path: String::new(),
-                            name: "正在读取…".into(),
+                            name: "Reading…".into(),
                             kind: "status".into(),
                         });
                     }
@@ -685,9 +685,9 @@ fn list(ui: &mut AgentWorkbench, state: Rc<RefCell<Browser>>, key: i64, relative
                     select_tree_file(&mut ui, &tab.file.relative);
                 }
                 let note = if truncated {
-                    format!("目录只显示前 {DIRECTORY_LIMIT} 项")
+                    format!("Showing first {DIRECTORY_LIMIT} items")
                 } else if key == -1 && model.is_empty() {
-                    "当前目录为空".into()
+                    "Empty directory".into()
                 } else {
                     String::new()
                 };
@@ -701,10 +701,10 @@ fn list(ui: &mut AgentWorkbench, state: Rc<RefCell<Browser>>, key: i64, relative
                     .find(|(_, row)| row.parent_id == key && row.kind == "status")
                 {
                     let mut marker = marker.clone();
-                    marker.name = "读取失败，重新展开可重试".into();
+                    marker.name = "Read failed, Expand again to retry".into();
                     model.set_row(index, marker);
                 }
-                ui.set_workspace_tree_status(format!("读取目录失败（{error}）"));
+                ui.set_workspace_tree_status(format!("Could not read directory ({error})"));
             }
         }
     }) {
@@ -751,8 +751,8 @@ fn show_active(ui: &mut AgentWorkbench, files: &OpenFiles) {
             ui.set_workspace_file_image(image.clone());
             ui.set_workspace_file_kind("image".into());
         }
-        Some(Err(error)) => ui.set_workspace_file_status(format!("无法预览（{error}）")),
-        None => ui.set_workspace_file_status("正在读取文件…".into()),
+        Some(Err(error)) => ui.set_workspace_file_status(format!("Cannot preview ({error})")),
+        None => ui.set_workspace_file_status("Reading file…".into()),
     }
     ui.set_workspace_file_offset(tab.offset);
     if matches!(tab.preview, Some(Ok(Preview::Text { .. }))) {
@@ -788,7 +788,7 @@ fn ensure_preview(ui: &mut AgentWorkbench, state: Rc<RefCell<Browser>>) {
     let browser = state.clone();
     if let Err(error) = xrack_platform_winit::spawn_local(async move {
         let result = read_in_background("workbench-files", move || {
-            let path = path.to_str().ok_or("文件路径需要使用 UTF-8")?;
+            let path = path.to_str().ok_or("File path must use UTF-8")?;
             let file = locate(&workspace, path, FileOrigin::Reference)?;
             read_preview(&file.absolute, lines)
         })
@@ -884,7 +884,7 @@ fn open(ui: &mut AgentWorkbench, state: Rc<RefCell<Browser>>, request: FileReque
                 Ok(file) => file,
                 Err(error) => {
                     if activate {
-                        ui.set_workspace_tree_status(format!("无法打开文件（{error}）"));
+                        ui.set_workspace_tree_status(format!("Cannot open file ({error})"));
                     }
                     return;
                 }
@@ -1664,7 +1664,7 @@ mod tests {
             let Preview::Text { document, note, .. } = preview_request(workspace, &request)? else {
                 panic!("expected a source excerpt")
             };
-            assert_eq!(note, "已定位第 1531–1532 行");
+            assert_eq!(note, "Located Lines 1531–1532");
             assert!(!document.text().contains("source 1525"));
             assert!(document.text().contains("source 1526"));
             let highlighted: Vec<_> = document

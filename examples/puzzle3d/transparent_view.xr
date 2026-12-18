@@ -21,7 +21,7 @@ struct OverlaySprite {
 }
 
 export component TransparentViewDemo inherits Window {
-    title <- "XRack · 透明 3D 视口";
+    title <- "XRack · Transparent 3D Viewport";
     width <- 600px; height <- 354px; resizable <- false;
     background <- #172332;
 
@@ -94,7 +94,7 @@ export component TransparentViewDemo inherits Window {
     }
     Label {
         x <- 18px; y <- 235px; width <- 183px; height <- 27px;
-        text <- "2D 界面背景"; color <- #e8eef7;
+        text <- "2D UI background"; color <- #e8eef7;
     }
     SceneView3D {
         width <- 600px; height <- 290px; model <- root.actors; camera <- root.camera-id;
@@ -123,22 +123,22 @@ export component TransparentViewDemo inherits Window {
     }
     clear-mode := Button {
         x <- 12px; y <- 306px; width <- 118px; height <- 36px;
-        text <- root.clear-mode == "transparent" ? "透明视口" : root.clear-mode == "tint" ? "半透明" : "实色";
+        text <- root.clear-mode == "transparent" ? "Transparent view" : root.clear-mode == "tint" ? "Translucent" : "Solid";
         clicked => {
             root.clear-mode = root.clear-mode == "transparent" ? "tint" : root.clear-mode == "tint" ? "opaque" : "transparent";
         }
     }
     backdrop-toggle := CheckBox {
         x <- 141px; y <- 306px; width <- 140px; height <- 36px;
-        text <- "切换 2D 底色"; checked <-> root.alternate;
+        text <- "Switch 2D Base color"; checked <-> root.alternate;
     }
     glass-toggle := CheckBox {
         x <- 291px; y <- 306px; width <- 114px; height <- 36px;
-        text <- "玻璃透射"; checked <-> root.glass;
+        text <- "Glass transmission"; checked <-> root.glass;
     }
     effects := Button {
         x <- 418px; y <- 306px; width <- 169px; height <- 36px;
-        text <- "画质 · " + root.quality;
+        text <- "Quality · " + root.quality;
         clicked => {
             root.quality = root.quality == "normal" ? "msaa" : root.quality == "msaa" ? "hdr"
                 : root.quality == "hdr" ? "focus" : root.quality == "focus" ? "bloom" : "normal";

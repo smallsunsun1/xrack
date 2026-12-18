@@ -6,7 +6,7 @@ struct ToneActor {
 }
 
 export component ToneDemo inherits Window {
-    title <- "XRack · 色调映射与颜色调整";
+    title <- "XRack · Tone mapping";
     width <- 480px;
     height <- 300px;
     background <- #141d29;
@@ -86,11 +86,11 @@ export component ToneDemo inherits Window {
                            : root.curve == SceneToneMap.linear ? SceneToneMap.none : SceneToneMap.reinhard;
             }
         }
-        Label { width <- 36px; text <- "亮度"; }
+        Label { width <- 36px; text <- "Brightness"; }
         brightness-slider := Slider { width <- 52px; minimum <- 0; maximum <- 2; value <-> root.brightness; }
-        Label { width <- 36px; text <- "对比"; }
+        Label { width <- 36px; text <- "Compare"; }
         contrast-slider := Slider { width <- 52px; minimum <- 0; maximum <- 2; value <-> root.contrast; }
-        Label { width <- 36px; text <- "饱和"; }
+        Label { width <- 36px; text <- "Saturation"; }
         saturation-slider := Slider { width <- 52px; minimum <- 0; maximum <- 2; value <-> root.saturation; }
     }
 }

@@ -382,7 +382,12 @@ fn orders_from_the_minimap_reveal_combat_and_spell_effects()
     let selection = driver.component().get_selection();
     driver.click("alert-jump");
     assert_eq!(driver.component().get_selection(), selection);
-    assert!(driver.component().get_hint().contains("定位受袭位置"));
+    assert!(
+        driver
+            .component()
+            .get_hint()
+            .contains("Attack site located")
+    );
     if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
         let mut scene = PreviewScene::new(Box::new(weak.upgrade().ok_or("no game")?));
         scene.set_simulation_paused(true);
@@ -603,12 +608,12 @@ fn night_and_daylight_use_the_match_clock() -> Result<(), Box<dyn std::error::Er
     )?;
     let weak = game.as_weak();
     let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
-    assert_eq!(driver.component().get_season(), "白昼");
+    assert_eq!(driver.component().get_season(), "day");
     driver.click("key-audio");
     for _ in 0..1630 {
         driver.advance_frame(std::time::Duration::from_millis(50));
     }
-    assert_eq!(driver.component().get_season(), "夜幕");
+    assert_eq!(driver.component().get_season(), "night");
     assert_eq!(driver.component().get_darkness(), 1.);
     let mut night = weak.upgrade().ok_or("missing night view")?;
     night.set_playing(false);
@@ -695,21 +700,21 @@ fn context_cards_build_a_hall_unlock_the_second_hero_and_cast_a_ward()
     assert!(
         !names(&ui)
             .iter()
-            .any(|s| matches!(s.as_str(), "工匠" | "建造" | "兵营" | "锻造"))
+            .any(|s| matches!(s.as_str(), "Worker" | "Build" | "Barracks" | "Forge"))
     );
     card(&mut ui, 7)?;
-    assert_eq!(ui.component().get_command_title(), "技能点   1");
+    assert_eq!(ui.component().get_command_title(), "Skill points   1");
     capture("skills")?;
     card(&mut ui, 0)?;
     assert_eq!(ui.component().get_points(), 0);
     ui.click("key-2");
     assert!(!ui.component().get_hero_selected());
-    assert!(names(&ui).contains(&"建造".into()));
+    assert!(names(&ui).contains(&"Build".into()));
     pointer(&mut ui, ContactButton::Secondary, [342., 296.])?;
     advance(&mut ui, 190);
     assert!(ui.component().get_gold() >= 205);
     card(&mut ui, 7)?;
-    assert_eq!(ui.component().get_command_title(), "建造目录");
+    assert_eq!(ui.component().get_command_title(), "Build menu");
     capture("build")?;
     card(&mut ui, 0)?;
     pointer(&mut ui, ContactButton::Primary, [692., 429.])?;
@@ -721,14 +726,14 @@ fn context_cards_build_a_hall_unlock_the_second_hero_and_cast_a_ward()
         "{}",
         ui.component().get_hint()
     );
-    assert!(names(&ui).contains(&"科技".into()));
+    assert!(names(&ui).contains(&"Tech".into()));
     capture("barracks")?;
     card(&mut ui, 4)?;
     capture("research")?;
     card(&mut ui, 4)?;
     advance(&mut ui, 125);
     assert!(
-        ui.component().get_hint().contains("符文学"),
+        ui.component().get_hint().contains("Runecraft"),
         "{}",
         ui.component().get_hint()
     );
@@ -778,7 +783,7 @@ fn context_cards_build_a_hall_unlock_the_second_hero_and_cast_a_ward()
         ui.component()
             .get_commands()
             .iter()
-            .any(|c| c.title == "星落" && c.ready)
+            .any(|c| c.title == "Starfall" && c.ready)
     );
     capture("squad")?;
     let member = ui.component().get_roster()[1].kind;
@@ -818,8 +823,8 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
     ui.click("house-west");
     ui.click("house-east");
     ui.click("house-east");
-    assert_eq!(ui.component().get_own_house(), "逐风庭");
-    assert_eq!(ui.component().get_other_house(), "熔火誓");
+    assert_eq!(ui.component().get_own_house(), "Wind Court");
+    assert_eq!(ui.component().get_other_house(), "Molten Oath");
     capture("lobby")?;
     ui.click("open-atelier");
     assert!(ui.component().get_editing());
@@ -863,7 +868,7 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
         })?;
     }
     assert!(
-        ui.component().get_draft_detail().contains("路径长度"),
+        ui.component().get_draft_detail().contains("Path length"),
         "{}",
         ui.component().get_draft_note()
     );
@@ -917,7 +922,7 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
     capture("hierarchy")?;
     ui.click("atelier-play");
     assert!(ui.component().get_ground_mesh().is_loaded());
-    assert!(ui.component().get_chapter().contains("交付金矿"));
+    assert!(ui.component().get_chapter().contains("Deliver gold"));
     capture("terrain-game")?;
     ui.click("key-r");
     ui.click("open-atelier");
@@ -926,13 +931,13 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
     ui.click("map-forest");
     ui.click("start-match");
     assert!(!ui.component().get_setup());
-    assert!(ui.component().get_raid().contains("困难"));
+    assert!(ui.component().get_raid().contains("Hard"));
     assert_eq!(ui.component().get_treasury(), "6 / 9");
     ui.advance_frame(std::time::Duration::from_millis(100));
     capture("forest")?;
     ui.click("key-contracts");
     assert!(ui.component().get_journal());
-    assert!(ui.component().get_contracts().contains("矿车"));
+    assert!(ui.component().get_contracts().contains("Cart"));
     capture("missions")?;
     ui.click("key-contracts");
     ui.click("idle-worker");
@@ -974,12 +979,12 @@ fn trained_workers_leave_for_the_mine_and_slots_refund_the_right_cost()
     let mut ui = UiDriver::headless(app, Size::new(1280., 720.));
     let mine = project(&ui, -20.35, 0.);
     point_click(&mut ui, ContactButton::Primary, mine)?;
-    assert_eq!(ui.component().get_selection(), "赤金矿场");
+    assert_eq!(ui.component().get_selection(), "Gold mine");
     assert!(ui.component().get_commands().is_empty());
     ui.click("key-base");
     let mine = project(&ui, -20.35, 0.);
     point_click(&mut ui, ContactButton::Secondary, mine)?;
-    assert!(ui.component().get_hint().contains("采金"));
+    assert!(ui.component().get_hint().contains("mine gold"));
     for _ in 0..3 {
         card(&mut ui, 0)?;
     }
@@ -1068,7 +1073,7 @@ fn altar_recruits_a_third_hero_and_unlocks_the_tier_card() -> Result<(), Box<dyn
     card(&mut ui, 1)?;
     step(&mut ui, 325);
     assert!(
-        ui.component().get_stronghold().contains("要塞"),
+        ui.component().get_stronghold().contains("Fortress"),
         "{}",
         ui.component().get_hint()
     );
@@ -1094,7 +1099,7 @@ fn altar_recruits_a_third_hero_and_unlocks_the_tier_card() -> Result<(), Box<dyn
     card(&mut ui, 1)?;
     card(&mut ui, 11)?;
     card(&mut ui, 9)?;
-    assert!(ui.component().get_conditions().contains("疾行"));
+    assert!(ui.component().get_conditions().contains("Fleetfoot"));
     save("ranger")?;
     drop(ui);
     drop(scope);

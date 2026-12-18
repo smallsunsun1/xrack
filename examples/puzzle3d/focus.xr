@@ -6,7 +6,7 @@ struct FocusActor {
 }
 
 export component FocusDemo inherits Window {
-    title <- "XRack · 景深";
+    title <- "XRack · Depth of field";
     width <- 480px;
     height <- 300px;
     background <- #141d29;
@@ -68,11 +68,11 @@ export component FocusDemo inherits Window {
         height <- 52px;
         padding <- 12px;
         spacing <- 12px;
-        focus-toggle := CheckBox { width <- 74px; text <- "景深"; checked <-> root.enabled; }
-        ortho-toggle := CheckBox { width <- 72px; text <- "正交"; checked <-> root.orthographic; }
-        glass-toggle := CheckBox { width <- 72px; text <- "玻璃"; checked <-> root.glass; }
+        focus-toggle := CheckBox { width <- 74px; text <- "Depth of field"; checked <-> root.enabled; }
+        ortho-toggle := CheckBox { width <- 72px; text <- "Ortho"; checked <-> root.orthographic; }
+        glass-toggle := CheckBox { width <- 72px; text <- "Glass"; checked <-> root.glass; }
         hdr-toggle := CheckBox { width <- 68px; text <- "HDR"; checked <-> root.hdr; }
-        Label { width <- 36px; text <- "对焦"; }
+        Label { width <- 36px; text <- "Focus"; }
         focus-slider := Slider { width <- 74px; minimum <- 8; maximum <- 17; value <-> root.focus; }
     }
 }

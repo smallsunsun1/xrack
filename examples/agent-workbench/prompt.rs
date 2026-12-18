@@ -25,9 +25,9 @@ impl ExcerptOrigin {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Source => "选段",
-            Self::Draft => "草稿选段",
-            Self::MarkdownPreview => "Markdown 摘录",
+            Self::Source => "Selection",
+            Self::Draft => "Draft selection",
+            Self::MarkdownPreview => "Markdown Excerpt",
         }
     }
 }
@@ -51,11 +51,11 @@ pub struct TerminalOutput {
 impl TerminalOutput {
     pub fn label(&self) -> &'static str {
         if self.selected {
-            "终端选段"
+            "Terminal selection"
         } else if self.history {
-            "终端历史"
+            "Terminal history"
         } else {
-            "终端输出"
+            "Terminal output"
         }
     }
 }
@@ -109,7 +109,7 @@ impl Attachment {
             AttachmentContent::Excerpt(excerpt) => excerpt.origin.label(),
             AttachmentContent::Terminal(output) => output.label(),
             AttachmentContent::Skill(_) => return self.display_name(),
-            _ => "附件",
+            _ => "Attachment",
         };
         format!("{kind} · {}", self.display_name())
     }
@@ -255,7 +255,10 @@ pub(crate) fn attachment_label(text: &str) -> Option<String> {
         .strip_prefix(FILE_CONTEXT)
         .or_else(|| text.strip_prefix(FILE_REFERENCE))?;
     let info: Value = serde_json::from_str(data).ok()?;
-    Some(format!("附件 · {}", path_name(info["path"].as_str()?)))
+    Some(format!(
+        "Attachment · {}",
+        path_name(info["path"].as_str()?)
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -295,10 +298,10 @@ pub(crate) fn user_message(input: &Value) -> Option<UserMessage> {
         match part["type"].as_str() {
             Some("localImage" | "localAudio") => {
                 if let Some(path) = part["path"].as_str() {
-                    append_line(&mut display, &format!("附件 · {}", path_name(path)));
+                    append_line(&mut display, &format!("Attachment · {}", path_name(path)));
                 }
             }
-            Some("image" | "audio") => append_line(&mut display, "媒体附件"),
+            Some("image" | "audio") => append_line(&mut display, "Media attachment"),
             Some("skill") => {
                 if let Some(name) = part["name"].as_str().filter(|name| !name.is_empty()) {
                     append_line(&mut display, &format!("${name}"));
@@ -375,7 +378,10 @@ mod tests {
         assert_eq!(metadata["truncated"], true);
         assert_eq!(parts[1]["text_elements"][0]["byteRange"]["end"], wire.len());
         let restored = user_message(&Value::Array(parts)).unwrap();
-        assert_eq!(restored.display, "帮我检查构建失败\n终端历史 · Shell 2");
+        assert_eq!(
+            restored.display,
+            "帮我检查构建失败\nTerminal history · Shell 2"
+        );
         assert_eq!(restored.prompt_text(), prompt.text);
     }
 
@@ -404,7 +410,7 @@ mod tests {
             (Some(9), Some(10))
         );
         assert_eq!(items[1]["text_elements"][0]["byteRange"]["end"], text.len());
-        let label = "解释选段\n草稿选段 · 计数器.rs:9–10";
+        let label = "解释选段\nDraft selection · 计数器.rs:9–10";
         assert_eq!(prompt.display(), label);
         let restored = user_message(&Value::Array(items.clone())).unwrap();
         assert_eq!(restored.prompt_text(), "解释选段");

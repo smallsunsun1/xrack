@@ -6,7 +6,7 @@ struct TextureActor {
 }
 
 export component TextureSizeDemo inherits Window {
-    title <- "XRack · 视口纹理尺寸";
+    title <- "XRack · Viewport resolution";
     width <- 480px;
     height <- 302px;
     resizable <- false;
@@ -88,17 +88,17 @@ export component TextureSizeDemo inherits Window {
     Text {
         x <- 12px; y <- 214px; width <- 224px; height <- 22px;
         color <- #f3f8ff;
-        text <- root.actual-width == 0 ? "离屏纹理未生成"
-            : "实际纹理 " + root.actual-width + " × " + root.actual-height + " px";
+        text <- root.actual-width == 0 ? "No offscreen texture"
+            : "Actual texture " + root.actual-width + " × " + root.actual-height + " px";
     }
     HorizontalLayout {
         x <- 12px; y <- 248px; width <- 456px; height <- 42px; spacing <- 8px;
         automatic := Button {
-            width <- 82px; text <- "自动";
+            width <- 82px; text <- "Auto";
             clicked => { root.pixels-wide = 0; root.pixels-high = 0; root.quality = 1; }
         }
         half := Button {
-            width <- 98px; text <- "半分辨率";
+            width <- 98px; text <- "Half resolution";
             clicked => { root.pixels-wide = 0; root.pixels-high = 0; root.quality = 0.5; }
         }
         fixed := Button {
@@ -118,7 +118,7 @@ struct AutoCameraRow {
 }
 
 export component AutoCameraDemo inherits Window {
-    title <- "XRack · 自动选择相机";
+    title <- "XRack · Auto camera";
     width <- 400px; height <- 344px; background <- #141d29;
     in-out property <bool> auto: true;
     in-out property <bool> temporal: false;
@@ -165,15 +165,15 @@ export component AutoCameraDemo inherits Window {
 
     Text {
         x <- 12px; y <- 6px; width <- 154px; height <- 20px; color <- #deebfa;
-        text <- root.center-hit.valid ? "中心命中 " + root.center-hit.object-id
-            : root.camera-ready ? "相机就绪" : "暂无可用相机";
+        text <- root.center-hit.valid ? "Center hit " + root.center-hit.object-id
+            : root.camera-ready ? "Camera ready" : "No camera";
     }
     Text {
         x <- 177px; y <- 6px; width <- 208px; height <- 20px; color <- #b7c9dd;
         text <- !root.camera-ready ? ""
-            : root.selected-row < 0 ? "绕视相机"
+            : root.selected-row < 0 ? "Orbit camera"
             : root.selected-camera != "" ? root.selected-camera
-            : "相机行 " + root.selected-row;
+            : "Camera row " + root.selected-row;
     }
     view := SceneView3D {
         x <- 12px; y <- 32px; width <- root.viewport.x; height <- root.viewport.y;
@@ -181,12 +181,12 @@ export component AutoCameraDemo inherits Window {
         temporal-aa <- root.temporal;
         scene-background <- #26364d; cache-rendering <- true;
     }
-    CheckBox { x <- 12px; y <- 252px; width <- 122px; height <- 34px; text <- "共享相机"; checked <-> root.shared-visible; }
-    CheckBox { x <- 144px; y <- 252px; width <- 122px; height <- 34px; text <- "局部主相机"; checked <-> root.primary-visible; }
-    CheckBox { x <- 268px; y <- 252px; width <- 122px; height <- 34px; text <- "嵌入相机"; checked <-> root.imported-visible; }
+    CheckBox { x <- 12px; y <- 252px; width <- 122px; height <- 34px; text <- "Shared camera"; checked <-> root.shared-visible; }
+    CheckBox { x <- 144px; y <- 252px; width <- 122px; height <- 34px; text <- "Local camera"; checked <-> root.primary-visible; }
+    CheckBox { x <- 268px; y <- 252px; width <- 122px; height <- 34px; text <- "Embedded camera"; checked <-> root.imported-visible; }
     explicit-camera := Button {
         x <- 12px; y <- 296px; width <- 164px; height <- 34px;
-        text <- root.camera-name == "" ? "指定局部主相机" : "恢复自动选择";
+        text <- root.camera-name == "" ? "Set local camera" : "Auto selection";
         clicked => { root.camera-name = root.camera-name == "" ? "z-primary" : ""; }
     }
 }
@@ -199,7 +199,7 @@ struct StatsActor {
 }
 
 export component RenderStatsDemo inherits Window {
-    title <- "XRack · 3D 视口统计";
+    title <- "XRack · 3D View stats";
     width <- 404px; height <- 236px;
     resizable <- false;
     background <- #141d29;
@@ -242,8 +242,8 @@ export component RenderStatsDemo inherits Window {
     Text {
         x <- 10px; y <- 150px; width <- 168px; color <- #d2ebff;
         text <- root.left-sample.valid
-            ? "绘制 " + root.left-draw-calls + " · 通道 " + root.left-sample.render-passes
-            : "左视口等待采样";
+            ? "Paint " + root.left-draw-calls + " · Channel " + root.left-sample.render-passes
+            : "Left view waiting";
     }
     Text {
         x <- 10px; y <- 170px; width <- 168px; color <- #d2ebff;
@@ -253,17 +253,17 @@ export component RenderStatsDemo inherits Window {
         x <- 194px; y <- 150px; width <- 200px; color <- #d2ebff;
         text <- root.right-sample.valid
             ? root.right-sample.work + " · " + root.right-sample.output-width + " px"
-            : "右视口等待采样";
+            : "Right view waiting";
     }
     Text {
         x <- 194px; y <- 170px; width <- 200px; color <- #d2ebff;
-        text <- root.left-sample.valid ? root.gpu-backend + " · 提交 " + root.submitted-per-second + "/s"
-            + (root.presented-per-second > 0 ? " · 呈现 " + root.presented-per-second + "/s" : "") : "";
+        text <- root.left-sample.valid ? root.gpu-backend + " · Commit " + root.submitted-per-second + "/s"
+            + (root.presented-per-second > 0 ? " · Present " + root.presented-per-second + "/s" : "") : "";
     }
     HorizontalLayout {
         x <- 10px; y <- 194px; width <- 384px; height <- 32px; spacing <- 8px;
-        left-probe := Button { text <- "采样左侧"; clicked => { root.left-ticket = root.left-ticket + 1; } }
-        right-probe := Button { text <- "采样右侧"; clicked => { root.right-ticket = root.right-ticket + 1; } }
-        reset := Button { text <- "清空"; clicked => { root.left-ticket = 0; root.right-ticket = 0; } }
+        left-probe := Button { text <- "Sample left"; clicked => { root.left-ticket = root.left-ticket + 1; } }
+        right-probe := Button { text <- "Sample right"; clicked => { root.right-ticket = root.right-ticket + 1; } }
+        reset := Button { text <- "Clear"; clicked => { root.left-ticket = 0; root.right-ticket = 0; } }
     }
 }

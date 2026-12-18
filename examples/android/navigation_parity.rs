@@ -1048,21 +1048,10 @@ fn exercise_focus_routes<C: Component>(app: C) {
     }
 
     let mut ui = UiDriver::headless(app, Size::new(390.0, 750.0));
-    let mut observers = FocusObservers::default();
-    let mut sync = |ui: &mut UiDriver<C>, active| {
-        let events = observers.sync(ui.input(), ui.scene(), ui.layout(), active);
-        let scene = ui.scene().clone();
-        ui.update(|app| {
-            for event in events {
-                event.apply(app, &scene);
-            }
-        });
-    };
     ui.click("open-menu");
     ui.click("open-focus");
     ui.click("enter-fields");
     assert_eq!(ui.focused(), Some("stock-code"));
-    sync(&mut ui, true);
     require_text(&ui, "Focus code");
     require_text(&ui, "Entries 1");
     assert_eq!(
@@ -1080,7 +1069,6 @@ fn exercise_focus_routes<C: Component>(app: C) {
 
     ui.tab();
     assert_eq!(ui.focused(), Some("stock-memo"));
-    sync(&mut ui, true);
     require_text(&ui, "Entries 1");
     assert_eq!(
         route(&mut ui, KeyPhase::CapturePressed, "F2"),
@@ -1096,15 +1084,28 @@ fn exercise_focus_routes<C: Component>(app: C) {
     assert_eq!(ui.focused(), Some("stock-memo"));
 
     ui.click("leave-fields");
-    sync(&mut ui, true);
     require_text(&ui, "Focus outside");
     ui.click("enter-fields");
-    sync(&mut ui, true);
     require_text(&ui, "Focus memo");
     require_text(&ui, "Entries 2");
-    sync(&mut ui, false);
-    require_text(&ui, "Focus outside");
-    sync(&mut ui, true);
+    // UiDriver publishes focus on every interaction. Seed only the extra
+    // window activation observer, without sending a second focus-enter event.
+    let mut observers = FocusObservers::default();
+    let _ = observers.sync(ui.input(), ui.scene(), ui.layout(), true);
+    for (active, expected) in [(false, "Focus outside"), (true, "Focus memo")] {
+        let events = observers.sync(ui.input(), ui.scene(), ui.layout(), active);
+        let scene = ui.scene().clone();
+        ui.update(|app| {
+            for event in events {
+                event.apply(app, &scene);
+            }
+            // Observe the activation snapshot before UiDriver's next active frame.
+            assert!(
+                text_path(&app.render_shared(), expected).is_some(),
+                "expected {expected}"
+            );
+        });
+    }
     require_text(&ui, "Focus memo");
     require_text(&ui, "Entries 3");
     assert!(ui.edit_focused(EditAction::Insert("b")));

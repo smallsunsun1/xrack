@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "api": 1,
+  "id": "xrack.traversal",
+  "title": "Path tools",
+  "version": [1, 0, 0],
+  "requires": {
+    "xrack.terrain-kit": { "min": [1, 2, 0], "before": [2, 0, 0] }
+  },
+  "entries": [
+    {
+      "type": "tool",
+      "title": "Move back 24 px on X",
+      "host": "xrack.align",
+      "command": "shift",
+      "values": { "value": -24 }
+    }
+  ]
+}

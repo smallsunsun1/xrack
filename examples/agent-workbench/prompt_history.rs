@@ -165,19 +165,19 @@ mod tests {
     #[test]
     fn recalls_a_confirmed_followup_then_loaded_history_and_protects_new_edits() {
         let mut snapshot = Snapshot::connecting("/workspace".into());
-        let first = Arc::new(Entry::User("第一条".into()));
-        let latest = Arc::new(Entry::User("最新\n请看这个改动".into()));
+        let first = Arc::new(Entry::User("First message".into()));
+        let latest = Arc::new(Entry::User("Latest\nReview this change".into()));
         snapshot.view.entries = vec![first, latest];
         let (output, receiver) = watch::channel(snapshot.clone());
         let mut ui = AgentWorkbench::new();
         ui.set_workspace("/workspace".into());
         attach(&mut ui, receiver);
-        ui.invoke_remember_composer_prompt("已加入队列".into());
+        ui.invoke_remember_composer_prompt("Queued".into());
 
         assert!(ui.invoke_recall_composer_prompt(1));
-        assert_eq!(ui.get_draft(), "已加入队列");
+        assert_eq!(ui.get_draft(), "Queued");
         assert!(ui.invoke_recall_composer_prompt(1));
-        assert_eq!(ui.get_draft(), "最新\n请看这个改动");
+        assert_eq!(ui.get_draft(), "Latest\nReview this change");
         assert_eq!(
             ui.get_composer_recall_caret() as usize,
             ui.get_draft().len()
@@ -186,17 +186,17 @@ mod tests {
         snapshot
             .view
             .entries
-            .push(Arc::new(Entry::User("另一条已发送的消息".into())));
+            .push(Arc::new(Entry::User("Another sent message".into())));
         output.send_replace(snapshot);
         assert!(ui.invoke_recall_composer_prompt(1));
-        assert_eq!(ui.get_draft(), "第一条");
-        ui.set_draft("保留外部写入的草稿".into());
+        assert_eq!(ui.get_draft(), "First message");
+        ui.set_draft("Keep external draft changes".into());
         assert!(!ui.invoke_recall_composer_prompt(1));
-        assert_eq!(ui.get_draft(), "保留外部写入的草稿");
+        assert_eq!(ui.get_draft(), "Keep external draft changes");
         assert!(!ui.get_composer_recalling());
         ui.set_draft(String::new());
         assert!(ui.invoke_recall_composer_prompt(1));
-        assert_eq!(ui.get_draft(), "另一条已发送的消息");
+        assert_eq!(ui.get_draft(), "Another sent message");
         assert!(ui.invoke_recall_composer_prompt(0));
         assert!(ui.get_draft().is_empty());
     }
@@ -205,7 +205,7 @@ mod tests {
     fn a_snapshot_from_another_conversation_cannot_supply_a_prompt() {
         let mut snapshot = Snapshot::connecting("/workspace".into());
         snapshot.view.conversation = 7;
-        snapshot.view.entries = vec![Arc::new(Entry::User("其他会话的内容".into()))];
+        snapshot.view.entries = vec![Arc::new(Entry::User("Another conversation".into()))];
         let (_output, receiver) = watch::channel(snapshot);
         let mut ui = AgentWorkbench::new();
         ui.set_workspace("/workspace".into());

@@ -23,9 +23,11 @@ async def snapshot(socket: str) -> dict[str, Any]:
 
 def run(source: Path, project: Path) -> None:
     path = project / "async.xr"
-    initial = source.read_text(encoding="utf-8").replace(
-        '    title: "XRack · Async Rust";',
-        '    title: "XRack · Async Rust";\n    out property <string> reload-marker: "original";',
+    header = "export component AsyncDemo inherits Window {"
+    original = source.read_text(encoding="utf-8")
+    assert original.count(header) == 1
+    initial = original.replace(
+        header, header + '\n    out property <string> reload-marker: "original";', 1
     )
     path.write_text(initial, encoding="utf-8")
     ui = xrack.load_file(path, live=True, project=project).create("AsyncDemo")
@@ -59,7 +61,9 @@ def run(source: Path, project: Path) -> None:
         reader, writer = await asyncio.open_unix_connection(metadata["editorSocket"])
         try:
             assert json.loads(await reader.readline())["version"] == 1
-            draft = initial.replace('"original"', '"edited"').replace('"搜索";', '"Python search";')
+            draft = initial.replace('"original"', '"edited"').replace(
+                '"Search";', '"Python search";'
+            )
             writer.write(
                 (
                     json.dumps({"version": 1, "buffers": {str(path.resolve()): draft}}) + "\n"

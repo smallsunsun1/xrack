@@ -1,5 +1,5 @@
 export component MenuDemo inherits Window {
-    title <- "XRack · 菜单";
+    title <- "XRack · Menu";
     width <- 620px;
     height <- 366px;
     background <- #182331;
@@ -11,10 +11,10 @@ export component MenuDemo inherits Window {
     in-out property <string> new-shortcut: "Primary+N";
     out property <int> background-clicks: 0;
     out property <int> grid-activations: 0;
-    out property <string> command: "请选择一条命令";
+    out property <string> command: "Choose a command";
 
     grid-command := Action {
-        text <- "显示网格";
+        text <- "Show grid";
         icon <- @image-url("assets/grid.svg");
         shortcut <- "Primary+G";
         enabled <- root.grid-enabled;
@@ -22,7 +22,7 @@ export component MenuDemo inherits Window {
         checked <-> root.show-grid;
         activated() => {
             root.grid-activations += 1;
-            root.command = root.show-grid ? "已显示网格" : "已隐藏网格";
+            root.command = root.show-grid ? "Grid shown" : "Grid hidden";
         }
     }
 
@@ -32,18 +32,18 @@ export component MenuDemo inherits Window {
         layout-direction <- root.rtl ? LayoutDirection.right-to-left : LayoutDirection.left-to-right;
         MenuBar {
             file-menu := Menu {
-                title <- "文件";
-                MenuItem { text <- "新建"; shortcut <- root.new-shortcut; activated() => { root.command = "已新建"; } }
-                MenuItem { text <- "导入"; shortcut <- "Primary+I"; enabled <- false; }
+                title <- "File";
+                MenuItem { text <- "New"; shortcut <- root.new-shortcut; activated() => { root.command = "Created"; } }
+                MenuItem { text <- "Import"; shortcut <- "Primary+I"; enabled <- false; }
                 MenuSeparator { }
                 Menu {
-                    title <- "导出为";
-                    MenuItem { text <- "纯文本"; activated() => { root.command = "已导出纯文本"; } }
-                    MenuItem { text <- "图像"; shortcut <- "Primary+Shift+E"; activated() => { root.command = "已导出图像"; } }
+                    title <- "Export as";
+                    MenuItem { text <- "Plain text"; activated() => { root.command = "Text exported"; } }
+                    MenuItem { text <- "Image"; shortcut <- "Primary+Shift+E"; activated() => { root.command = "Image exported"; } }
                 }
             }
             view-menu := Menu {
-                title <- "视图";
+                title <- "View";
                 grid-item := MenuItem { action <- grid-command; }
             }
         }
@@ -51,14 +51,14 @@ export component MenuDemo inherits Window {
             Rectangle {
                 background <- #25364e;
                 border-radius <- 10px;
-                Text { x <- 16px; y <- 16px; text <- "工作区"; font-size <- 22px; }
-                Text { x <- 16px; y <- 56px; text <- "右键或 Shift+F10 打开上下文菜单"; color <- #acc0db; }
-                Text { x <- 16px; y <- 89px; text <- root.show-grid ? "网格已显示" : "网格已隐藏"; }
+                Text { x <- 16px; y <- 16px; text <- "Workspace"; font-size <- 22px; }
+                Text { x <- 16px; y <- 56px; text <- "Right-click or use Shift+F10 for the context menu"; color <- #acc0db; }
+                Text { x <- 16px; y <- 89px; text <- root.show-grid ? "Grid shown" : "Grid hidden"; }
             }
             Menu {
-                MenuItem { text <- "刷新"; shortcut <- "Primary+R"; activated() => { root.command = "已刷新工作区"; } }
+                MenuItem { text <- "Refresh"; shortcut <- "Primary+R"; activated() => { root.command = "Workspace refreshed"; } }
                 MenuSeparator { }
-                MenuItem { text <- "重置视图"; activated() => { root.show-grid = false; root.command = "已重置视图"; } }
+                MenuItem { text <- "Reset view"; activated() => { root.show-grid = false; root.command = "View reset"; } }
             }
         }
         ToolBar {
@@ -67,33 +67,33 @@ export component MenuDemo inherits Window {
             grid-button := ToolButton {
                 action <- grid-command;
                 icon-only <- true;
-                accessible-name <- "显示网格";
-                Tooltip { text <- "显示网格 · Primary+G"; }
+                accessible-name <- "Show grid";
+                Tooltip { text <- "Show grid · Primary+G"; }
             }
-            dialog-button := ToolButton { text <- "对话框"; clicked() => { root.dialog-open = true; } }
-            background-button := ToolButton { text <- "背景计数 · " + root.background-clicks; clicked() => { root.background-clicks += 1; } }
+            dialog-button := ToolButton { text <- "Dialog"; clicked() => { root.dialog-open = true; } }
+            background-button := ToolButton { text <- "Background count · " + root.background-clicks; clicked() => { root.background-clicks += 1; } }
         }
         status := Text { text <- root.command; color <- #acc0db; }
         inspector := Dialog {
             open <-> root.dialog-open;
-            title <- "对话框中的菜单";
+            title <- "Dialog menu";
             width <- 370px;
             height <- 210px;
             inspector-area := ContextMenuArea {
-                Rectangle { background <- #344866; border-radius <- 6px; Text { x <- 10px; y <- 10px; text <- "右键检查此区域"; } }
-                Menu { MenuItem { text <- "检查属性"; shortcut <- "Primary+R"; activated() => { root.command = "已检查属性"; } } }
+                Rectangle { background <- #344866; border-radius <- 6px; Text { x <- 10px; y <- 10px; text <- "Right-click for details"; } }
+                Menu { MenuItem { text <- "Inspect properties"; shortcut <- "Primary+R"; activated() => { root.command = "Properties checked"; } } }
             }
-            DialogButton { text <- "关闭"; role <- reject; }
+            DialogButton { text <- "Close"; role <- reject; }
         }
         direction := Button {
-            text <- root.rtl ? "RTL · 切换方向" : "LTR · 切换方向";
+            text <- root.rtl ? "RTL · Direction" : "LTR · Direction";
             clicked => { root.rtl = !root.rtl; }
         }
     }
 }
 
 export component ButtonAppearanceDemo inherits Window {
-    title <- "XRack · 按钮外观";
+    title <- "XRack · Button style";
     width <- 440px; height <- 250px;
     background <- #182331;
     color-scheme <- dark;
@@ -106,7 +106,7 @@ export component ButtonAppearanceDemo inherits Window {
 
     save := Button {
         x <- 18px; y <- 20px; width <- 122px; height <- 46px;
-        text <- "保存";
+        text <- "Save";
         primary <- root.emphasize;
         flat <- root.flat-save;
         enabled <- root.save-enabled;
@@ -114,29 +114,29 @@ export component ButtonAppearanceDemo inherits Window {
     }
     cancel := Button {
         x <- 155px; y <- 20px; width <- 122px; height <- 46px;
-        text <- "取消"; primary <- false;
+        text <- "Cancel"; primary <- false;
         clicked => { root.activations += 1; }
     }
     pin := ToolButton {
         x <- 292px; y <- 20px; width <- 122px; height <- 46px;
-        text <- "固定"; primary <- false; flat <- true;
+        text <- "Pin"; primary <- false; flat <- true;
         checkable <- true; checked <-> root.pinned;
         toggled => { root.activations += 1; }
     }
-    emphasis := CheckBox { x <- 18px; y <- 86px; width <- 130px; text <- "强调保存"; checked <-> root.emphasize; }
-    flatten := CheckBox { x <- 155px; y <- 86px; width <- 130px; text <- "扁平保存"; checked <-> root.flat-save; }
-    enable-save := CheckBox { x <- 292px; y <- 86px; width <- 130px; text <- "允许保存"; checked <-> root.save-enabled; }
-    appearance-status := Label { x <- 18px; y <- 140px; text <- "激活次数 " + root.activations; }
+    emphasis := CheckBox { x <- 18px; y <- 86px; width <- 130px; text <- "Primary save"; checked <-> root.emphasize; }
+    flatten := CheckBox { x <- 155px; y <- 86px; width <- 130px; text <- "Flat save"; checked <-> root.flat-save; }
+    enable-save := CheckBox { x <- 292px; y <- 86px; width <- 130px; text <- "Allow saving"; checked <-> root.save-enabled; }
+    appearance-status := Label { x <- 18px; y <- 140px; text <- "Activations " + root.activations; }
 }
 
 export component ButtonDisplayDemo inherits Window {
-    title <- "XRack · 按钮图标布局";
+    title <- "XRack · Button icons";
     width <- 475px; height <- 300px;
     in-out property <bool> rtl: false;
     out property <int> activations: 0;
 
     grid := Action {
-        text <- "网格";
+        text <- "Meshes";
         icon <- @image-url("assets/grid.svg");
         activated => { root.activations += 1; }
     }
@@ -154,24 +154,24 @@ export component ButtonDisplayDemo inherits Window {
             }
             only-icon := RoundButton {
                 action <- grid; display <- ButtonDisplay.icon-only;
-                accessible-name <- "图标网格";
+                accessible-name <- "Icon grid";
             }
             only-text := Button {
                 action <- grid; display <- ButtonDisplay.text-only;
             }
             custom := ToolButton {
-                text <- "自定义";
+                text <- "Custom";
                 clicked => { root.activations += 1; }
-                ButtonContent { Text { text <- "自定义"; color <- #f3b787; } }
+                ButtonContent { Text { text <- "Custom"; color <- #f3b787; } }
             }
         }
-        direction := CheckBox { text <- "从右到左显示"; checked <-> root.rtl; }
-        display-status := Label { text <- "激活次数 " + root.activations; }
+        direction := CheckBox { text <- "Right-to-left display"; checked <-> root.rtl; }
+        display-status := Label { text <- "Activations " + root.activations; }
     }
 }
 
 export component RoundToolbarDemo inherits Window {
-    title <- "XRack · 圆形按钮";
+    title <- "XRack · Round button";
     width <- 480px; height <- 280px;
     background <- #182331;
     color-scheme <- dark;
@@ -183,7 +183,7 @@ export component RoundToolbarDemo inherits Window {
     out property <int> plain-clicks: 0;
 
     grid := Action {
-        text <- "网格";
+        text <- "Meshes";
         icon <- @image-url("assets/grid.svg");
         shortcut <- "Primary+G";
         enabled <- root.grid-enabled;
@@ -195,18 +195,18 @@ export component RoundToolbarDemo inherits Window {
     underlying := Button {
         x <- 24px; y <- 56px; width <- 64px; height <- 64px;
         border-radius <- 0px; background <- #384960;
-        accessible-name <- "底层按钮";
+        accessible-name <- "Base button";
         clicked() => { root.underlying-clicks += 1; }
     }
     circle := RoundButton {
         x <- 24px; y <- 56px; width <- 64px; height <- 64px;
         action <- grid; icon-only <- true; icon-size <- 20px;
         background <- #4969df;
-        accessible-name <- "切换网格";
+        accessible-name <- "Grid";
     }
     custom := RoundButton {
         x <- 24px; y <- 143px; width <- 64px; height <- 42px;
-        text <- "执行"; radius <- root.corner-radius;
+        text <- "Execute"; radius <- root.corner-radius;
         clicked() => { root.plain-clicks += 1; }
     }
     horizontal := ToolBar {
@@ -214,28 +214,28 @@ export component RoundToolbarDemo inherits Window {
         padding <- 8px; spacing <- 8px; alignment <- start;
         command := RoundButton { action <- grid; width <- 96px; }
         vertical-line := ToolSeparator { stroke-width <- 2px; color <- #e4b678; }
-        tools := ToolButton { text <- "清除"; clicked() => { root.show-grid = false; } }
+        tools := ToolButton { text <- "Clear"; clicked() => { root.show-grid = false; } }
     }
     vertical := ToolBar {
         x <- 115px; y <- 131px; width <- 60px; height <- 124px;
         orientation <- vertical;
         padding <- 6px; spacing <- 4px; alignment <- start;
-        reset := ToolButton { text <- "重置"; height <- 32px; clicked() => { root.show-grid = false; } }
+        reset := ToolButton { text <- "Reset"; height <- 32px; clicked() => { root.show-grid = false; } }
         horizontal-line := ToolSeparator { orientation <- horizontal; stroke-width <- 2px; color <- #9cdbbd; }
-        toggle := ToolButton { text <- "切换"; height <- 32px; clicked() => { root.grid-enabled = !root.grid-enabled; } }
+        toggle := ToolButton { text <- "Switch"; height <- 32px; clicked() => { root.grid-enabled = !root.grid-enabled; } }
     }
     Text {
         x <- 195px; y <- 150px; color <- #acc0db;
-        text <- "网格 " + (root.show-grid ? "开" : "关") + " · 命令 " + root.activations;
+        text <- "Meshes " + (root.show-grid ? "On" : "Off") + " · Commands " + root.activations;
     }
     Text {
         x <- 195px; y <- 180px; color <- #acc0db;
-        text <- "底层点击 " + root.underlying-clicks;
+        text <- "Base click " + root.underlying-clicks;
     }
 }
 
 export component ActionGroupDemo inherits Window {
-    title <- "XRack · 命令组";
+    title <- "XRack · Command group";
     width <- 620px;
     height <- 300px;
     background <- #182331;
@@ -258,19 +258,19 @@ export component ActionGroupDemo inherits Window {
             root.mode-activations += 1;
         }
         detail-command := Action {
-            text <- "详细";
+            text <- "Detailed";
             value <- "detail";
             shortcut <- "Primary+1";
             activated => { root.mode-at-action = view-modes.current-value; }
         }
         refresh-command := Action {
-            text <- "刷新";
+            text <- "Refresh";
             checkable <- false;
         }
     }
     compact-command := Action {
         group <- view-modes;
-        text <- "紧凑";
+        text <- "Compact";
         value <- "compact";
         shortcut <- "Primary+2";
         enabled <- root.compact-enabled;
@@ -282,8 +282,8 @@ export component ActionGroupDemo inherits Window {
             root.last-command = value;
             root.overlay-activations += 1;
         }
-        grid := Action { text <- "网格"; checkable <- true; checked <-> root.show-grid; }
-        guides := Action { text <- "参考线"; checkable <- true; checked <-> root.show-guides; }
+        grid := Action { text <- "Meshes"; checkable <- true; checked <-> root.show-grid; }
+        guides := Action { text <- "Guides"; checkable <- true; checked <-> root.show-guides; }
     }
 
     VerticalLayout {
@@ -292,14 +292,14 @@ export component ActionGroupDemo inherits Window {
         alignment <- start;
         MenuBar {
             modes-menu := Menu {
-                title <- "显示模式";
+                title <- "Display mode";
                 detail-item := MenuItem { action <- detail-command; }
                 compact-item := MenuItem { action <- compact-command; }
                 MenuSeparator { }
                 MenuItem { action <- refresh-command; }
             }
         }
-        Text { text <- "同一组命令 · 菜单、工具栏、Primary+1 和 Primary+2"; }
+        Text { text <- "Use the menu, toolbar or Primary+1 and Primary+2"; }
         ToolBar {
             spacing <- 8px;
             detail-button := ToolButton { action <- detail-command; width <- 84px; }
@@ -316,13 +316,13 @@ export component ActionGroupDemo inherits Window {
             grid-button := ToolButton { action <- grid; width <- 84px; }
             guides-button := ToolButton { action <- guides; width <- 84px; }
         }
-        Text { text <- "当前模式 · " + view-modes.current-value; }
-        Text { text <- "最近命令 · " + root.last-command; }
+        Text { text <- "Current mode · " + view-modes.current-value; }
+        Text { text <- "Recent commands · " + root.last-command; }
     }
 }
 
 export component ShortcutDemo inherits Window {
-    title <- "XRack · 快捷键";
+    title <- "XRack · Shortcut";
     width <- 532px; height <- 344px;
 
     in-out property <bool> conflict: false;
@@ -337,7 +337,7 @@ export component ShortcutDemo inherits Window {
     out property <int> conflicts: 0;
 
     palette-command := Action {
-        text <- "命令面板";
+        text <- "Command palette";
         shortcut <- "F9";
         enabled <- root.command-enabled;
         activated => { root.commands += 1; }
@@ -366,29 +366,29 @@ export component ShortcutDemo inherits Window {
         padding <- 18px;
         spacing <- 8px;
         alignment <- start;
-        MenuBar { Menu { title <- "操作"; MenuItem { action <- palette-command; } } }
-        Text { text <- "命令面板 · Primary+K 后按 Primary+P，或 F9"; }
-        Text { text <- "已执行命令 · " + root.commands; }
+        MenuBar { Menu { title <- "Action"; MenuItem { action <- palette-command; } } }
+        Text { text <- "Command palette · Primary+K then press Primary+P, or F9"; }
+        Text { text <- "Command executed · " + root.commands; }
         GroupBox {
-            title <- "编辑区 · 聚焦后按 F8";
+            title <- "Editor area · Focus then press F8";
             height <- 94px;
-            entry := LineEdit { text <-> root.draft; placeholder-text <- "这里可以正常输入"; }
+            entry := LineEdit { text <-> root.draft; placeholder-text <- "Type here"; }
             Shortcut { sequence <- "F8"; focus-within <- true; activated => { root.focused-hits += 1; } }
         }
-        Text { text <- "窗口 F6 · " + root.window-hits + "    F7 · " + root.repeats + "    编辑区 F8 · " + root.focused-hits; }
+        Text { text <- "Window F6 · " + root.window-hits + "    F7 · " + root.repeats + "    Editor area F8 · " + root.focused-hits; }
         HorizontalLayout {
             spacing <- 10px;
-            conflict-toggle := CheckBox { text <- "制造 F6 冲突"; checked <-> root.conflict; }
-            open-shortcut-dialog := Button { text <- "打开模态窗口"; clicked => { root.dialog-open = true; } }
+            conflict-toggle := CheckBox { text <- "Manufacturing F6 Conflict"; checked <-> root.conflict; }
+            open-shortcut-dialog := Button { text <- "Open modal"; clicked => { root.dialog-open = true; } }
         }
-        Text { text <- "冲突通知 · " + root.conflicts; }
+        Text { text <- "Conflict alert · " + root.conflicts; }
     }
     shortcut-dialog := Dialog {
         open <-> root.dialog-open;
-        title <- "模态窗口快捷键";
+        title <- "Modal shortcuts";
         width <- 350px;
-        Text { text <- "对话框 F6 · " + root.dialog-hits; }
-        DialogButton { text <- "关闭"; role <- reject; }
+        Text { text <- "Dialog F6 · " + root.dialog-hits; }
+        DialogButton { text <- "Close"; role <- reject; }
         Shortcut { sequence <- "F6"; activated => { root.dialog-hits += 1; } }
     }
 }

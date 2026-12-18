@@ -20,7 +20,7 @@ struct TrailCamera {
 }
 
 export component ParticleTrailsDemo inherits Window {
-    title <- "XRack · 粒子拖尾";
+    title <- "XRack · Particle trail";
     width <- 670px; height <- 457px;
     background <- #182333;
 
@@ -66,19 +66,19 @@ export component ParticleTrailsDemo inherits Window {
         particle-emitters <- root.emitters; particle-time <- root.time; particle-affectors <- root.fields;
         scene-background <- #101925; cache-rendering <- true; order-independent-transparency <- true;
     }
-    Text { x <- 20px; y <- 34px; text <- "拖尾轨迹"; color <- #9eb7c9; }
-    Text { x <- 20px; y <- 203px; text <- "点粒子"; color <- #d0b291; }
+    Text { x <- 20px; y <- 34px; text <- "Trail path"; color <- #9eb7c9; }
+    Text { x <- 20px; y <- 203px; text <- "Point particles"; color <- #d0b291; }
 
     segments-toggle := Button {
         x <- 18px; y <- 365px; width <- 107px; height <- 36px;
-        text <- root.segments == 12 ? "12 段" : root.segments == 1 ? "1 段" : "无拖尾";
+        text <- root.segments == 12 ? "12 segments" : root.segments == 1 ? "1 segments" : "No trail";
         clicked => { root.segments = root.segments == 12 ? 1 : root.segments == 1 ? 0 : 12; }
     }
-    rotate-toggle := CheckBox { x <- 141px; y <- 365px; width <- 116px; height <- 36px; text <- "旋转影响器"; checked <-> root.rotate-trails; }
-    retain-toggle := CheckBox { x <- 270px; y <- 365px; width <- 110px; height <- 36px; text <- "保留残影"; checked <-> root.retain-trails; }
-    Label { x <- 400px; y <- 365px; width <- 76px; height <- 36px; text <- "拖尾时长"; }
+    rotate-toggle := CheckBox { x <- 141px; y <- 365px; width <- 116px; height <- 36px; text <- "Rotate affector"; checked <-> root.rotate-trails; }
+    retain-toggle := CheckBox { x <- 270px; y <- 365px; width <- 110px; height <- 36px; text <- "Keep trails"; checked <-> root.retain-trails; }
+    Label { x <- 400px; y <- 365px; width <- 76px; height <- 36px; text <- "Trail duration"; }
     span-slider := Slider { x <- 479px; y <- 365px; width <- 169px; height <- 36px; minimum <- 0.12; maximum <- 1.3; value <-> root.history; }
-    Label { x <- 18px; y <- 412px; width <- 50px; height <- 35px; text <- "时间"; }
+    Label { x <- 18px; y <- 412px; width <- 50px; height <- 35px; text <- "Time"; }
     time-slider := Slider { x <- 72px; y <- 412px; width <- 578px; height <- 35px; minimum <- 0; maximum <- 2.1; value <-> root.time; }
 }
 
@@ -98,7 +98,7 @@ struct MappedTrail {
 }
 
 export component TrailMappingDemo inherits Window {
-    title <- "XRack · 拖尾纹理与长度";
+    title <- "XRack · Trail maps and length";
     width <- 600px; height <- 410px; background <- #182333;
     in-out property <string> mapping: "relative";
     in-out property <string> transparency: "sorted";
@@ -151,12 +151,12 @@ export component TrailMappingDemo inherits Window {
     }
     mode := Button {
         x <- 20px; y <- 309px; width <- 120px; height <- 36px;
-        text <- root.mapping == "absolute" ? "沿出生轨迹" : root.mapping == "relative" ? "从头部平铺" : root.mapping == "fill" ? "按长度填满" : "按时间拉伸";
+        text <- root.mapping == "absolute" ? "Spawn path" : root.mapping == "relative" ? "Tile from start" : root.mapping == "fill" ? "Fill by length" : "Stretch by time";
         clicked => { root.mapping = root.mapping == "relative" ? "absolute" : root.mapping == "absolute" ? "fill" : root.mapping == "fill" ? "stretch" : "relative"; }
     }
     limit := Button {
         x <- 148px; y <- 309px; width <- 123px; height <- 36px;
-        text <- root.spacing > 0 ? "间距 0.25" : root.path-limit >= 0 ? "长度 1.5" : "按时间取点";
+        text <- root.spacing > 0 ? "Spacing 0.25" : root.path-limit >= 0 ? "Length 1.5" : "Sample by time";
         clicked => {
             if root.spacing > 0 {
                 root.spacing = 0;
@@ -168,11 +168,11 @@ export component TrailMappingDemo inherits Window {
             }
         }
     }
-    CheckBox { x <- 279px; y <- 309px; width <- 91px; height <- 36px; text <- "弯曲轨迹"; checked <-> root.curved; }
-    CheckBox { x <- 375px; y <- 309px; width <- 101px; height <- 36px; text <- "旋转影响器"; checked <-> root.affected; }
+    CheckBox { x <- 279px; y <- 309px; width <- 91px; height <- 36px; text <- "Curved path"; checked <-> root.curved; }
+    CheckBox { x <- 375px; y <- 309px; width <- 101px; height <- 36px; text <- "Rotate affector"; checked <-> root.affected; }
     taper := Button {
         x <- 485px; y <- 309px; width <- 96px; height <- 36px;
-        text <- root.segment-fade > 0 ? "逐段衰减" : "统一宽度";
+        text <- root.segment-fade > 0 ? "Stepped falloff" : "Uniform width";
         clicked => {
             if root.segment-fade > 0 {
                 root.segment-scale = 1;
@@ -183,9 +183,9 @@ export component TrailMappingDemo inherits Window {
             }
         }
     }
-    Label { x <- 20px; y <- 361px; width <- 54px; height <- 34px; text <- "时间"; }
+    Label { x <- 20px; y <- 361px; width <- 54px; height <- 34px; text <- "Time"; }
     Slider { x <- 75px; y <- 361px; width <- 245px; height <- 34px; minimum <- 0; maximum <- 2.7; value <-> root.time; }
-    Label { x <- 347px; y <- 361px; width <- 76px; height <- 34px; text <- "纹理倍率"; }
+    Label { x <- 347px; y <- 361px; width <- 76px; height <- 34px; text <- "Texture scale"; }
     Slider { x <- 422px; y <- 361px; width <- 155px; height <- 34px; minimum <- 0.25; maximum <- 5; value <-> root.repeats; }
 }
 
@@ -197,7 +197,7 @@ struct BirthEmitter {
 }
 
 export component ParticleBirthTrackDemo inherits Window {
-    title <- "XRack · 粒子出生轨道";
+    title <- "XRack · Spawn tracks";
     width <- 624px; height <- 396px; background <- #182333;
 
     in-out property <float> time: 1.75;
@@ -270,25 +270,25 @@ export component ParticleBirthTrackDemo inherits Window {
             },
         ];
     }
-    Label { x <- 18px; y <- 296px; width <- 68px; height <- 34px; text <- "时间"; }
+    Label { x <- 18px; y <- 296px; width <- 68px; height <- 34px; text <- "Time"; }
     time-position := Slider { x <- 88px; y <- 296px; width <- 516px; height <- 34px; minimum <- 0; maximum <- 4.5; value <-> root.time; }
     play := Button {
         x <- 18px; y <- 344px; width <- 100px; height <- 34px;
-        text <- root.running ? "暂停" : "播放";
+        text <- root.running ? "Pause" : "Play";
         clicked => { root.running = !root.running; }
     }
     rewind := Button {
-        x <- 132px; y <- 344px; width <- 100px; height <- 34px; text <- "回到起点";
+        x <- 132px; y <- 344px; width <- 100px; height <- 34px; text <- "Back to start";
         clicked => { root.running = false; root.time = 0; }
     }
     ribbon-toggle := Button {
         x <- 246px; y <- 344px; width <- 120px; height <- 34px;
-        text <- root.ribbons == 0 ? "开启拖尾" : "关闭拖尾";
+        text <- root.ribbons == 0 ? "Trails on" : "Trails off";
         clicked => { root.ribbons = root.ribbons == 0 ? 8 : 0; }
     }
     loop-choice := CheckBox {
         x <- 380px; y <- 344px; width <- 145px; height <- 34px;
-        text <- "循环出生"; checked <-> root.loop-births;
+        text <- "Loop spawn"; checked <-> root.loop-births;
     }
 }
 
@@ -307,7 +307,7 @@ struct FollowEmitter {
 }
 
 export component ParticleFollowDemo inherits Window {
-    title <- "XRack · 粒子跟随发射";
+    title <- "XRack · Follow emitter";
     width <- 600px; height <- 396px; background <- #182333;
     in-out property <float> time: 0.88;
     in-out property <bool> playing: false;
@@ -384,16 +384,16 @@ export component ParticleFollowDemo inherits Window {
             },
         ];
     }
-    Label { x <- 18px; y <- 308px; width <- 58px; height <- 34px; text <- "时间"; }
+    Label { x <- 18px; y <- 308px; width <- 58px; height <- 34px; text <- "Time"; }
     Slider { x <- 78px; y <- 308px; width <- 502px; height <- 34px; minimum <- 0; maximum <- 2.6; value <-> root.time; }
     playback := Button { x <- 18px; y <- 352px; width <- 110px; height <- 34px;
-        text <- root.playing ? "暂停" : "从头播放";
+        text <- root.playing ? "Pause" : "Replay";
         clicked => { if !root.playing { root.time = 0; } root.playing = !root.playing; }
     }
-    CheckBox { x <- 145px; y <- 352px; width <- 108px; height <- 34px; text <- "显示源粒子"; checked <-> root.show-source; }
-    CheckBox { x <- 269px; y <- 352px; width <- 108px; height <- 34px; text <- "旋转轨迹"; checked <-> root.rotate-path; }
-    CheckBox { x <- 393px; y <- 352px; width <- 93px; height <- 34px; text <- "模型火花"; checked <-> root.model-sparks; }
-    CheckBox { x <- 500px; y <- 352px; width <- 80px; height <- 34px; text <- "子拖尾"; checked <-> root.ribbons; }
+    CheckBox { x <- 145px; y <- 352px; width <- 108px; height <- 34px; text <- "Source particles"; checked <-> root.show-source; }
+    CheckBox { x <- 269px; y <- 352px; width <- 108px; height <- 34px; text <- "Rotation path"; checked <-> root.rotate-path; }
+    CheckBox { x <- 393px; y <- 352px; width <- 93px; height <- 34px; text <- "Mesh sparks"; checked <-> root.model-sparks; }
+    CheckBox { x <- 500px; y <- 352px; width <- 80px; height <- 34px; text <- "Child trail"; checked <-> root.ribbons; }
 }
 
 struct ImpactEmitter {
@@ -405,7 +405,7 @@ struct ImpactEmitter {
 }
 
 export component ParticleImpactDemo inherits Window {
-    title <- "XRack · 点击发射粒子";
+    title <- "XRack · Click to emit";
     width <- 624px; height <- 402px; background <- #182333;
 
     in-out property <float> time: 0.2;
@@ -487,17 +487,17 @@ export component ParticleImpactDemo inherits Window {
             }
         }
     }
-    Label { x <- 18px; y <- 290px; width <- 112px; height <- 35px; text <- "点击墙面发射"; }
+    Label { x <- 18px; y <- 290px; width <- 112px; height <- 35px; text <- "Emit on wall"; }
     Slider { x <- 138px; y <- 290px; width <- 466px; height <- 35px; minimum <- 0; maximum <- 4; value <-> root.time; }
     playback := Button {
         x <- 18px; y <- 342px; width <- 90px; height <- 34px;
-        text <- root.running ? "暂停" : "播放"; clicked => { root.running = !root.running; }
+        text <- root.running ? "Pause" : "Play"; clicked => { root.running = !root.running; }
     }
-    CheckBox { x <- 120px; y <- 342px; width <- 100px; height <- 34px; text <- "向上"; checked <-> root.upward; }
-    CheckBox { x <- 232px; y <- 342px; width <- 100px; height <- 34px; text <- "拖尾"; checked <-> root.ribbons; }
-    CheckBox { x <- 344px; y <- 342px; width <- 100px; height <- 34px; text <- "模型"; checked <-> root.model-particles; }
+    CheckBox { x <- 120px; y <- 342px; width <- 100px; height <- 34px; text <- "Up"; checked <-> root.upward; }
+    CheckBox { x <- 232px; y <- 342px; width <- 100px; height <- 34px; text <- "Trail"; checked <-> root.ribbons; }
+    CheckBox { x <- 344px; y <- 342px; width <- 100px; height <- 34px; text <- "Model"; checked <-> root.model-particles; }
     clear-events := Button {
-        x <- 482px; y <- 342px; width <- 122px; height <- 34px; text <- "清空记录";
+        x <- 482px; y <- 342px; width <- 122px; height <- 34px; text <- "Clear log";
         clicked => { Model.clear(root.impacts); }
     }
 }
@@ -512,7 +512,7 @@ struct SurfaceFollowEmitter {
 }
 
 export component ParticleSurfaceFollowDemo inherits Window {
-    title <- "XRack · 跟随表面发射";
+    title <- "XRack · Follow surface";
     width <- 640px; height <- 418px; background <- #182333;
     in-out property <float> time: 0.65;
     in-out property <string> direction: "surface-reflected";
@@ -578,7 +578,7 @@ export component ParticleSurfaceFollowDemo inherits Window {
     timeline := Slider { x <- 14px; y <- 326px; width <- 612px; height <- 32px; minimum <- 0; maximum <- 2.3; value <-> root.time; }
     mode-button := Button {
         x <- 14px; y <- 370px; width <- 132px; height <- 32px;
-        text <- root.direction == "vector" ? "独立发射" : root.direction == "surface-normal" ? "继承法线" : "继承反射";
+        text <- root.direction == "vector" ? "Independent emission" : root.direction == "surface-normal" ? "Inherit normals" : "Inherit reflections";
         clicked => {
             root.direction = root.direction == "vector" ? "surface-normal"
                 : root.direction == "surface-normal" ? "surface-reflected" : "vector";
@@ -586,14 +586,14 @@ export component ParticleSurfaceFollowDemo inherits Window {
     }
     place-button := Button {
         x <- 152px; y <- 370px; width <- 118px; height <- 32px;
-        text <- root.placement == 0 ? "世界坐标" : root.placement == 1 ? "旋转挂点" : root.placement == 2 ? "镜像挂点" : "出生轨道";
+        text <- root.placement == 0 ? "World" : root.placement == 1 ? "Rotate socket" : root.placement == 2 ? "Mirror socket" : "Spawn track";
         clicked => { root.placement = (root.placement + 1) % 4; }
     }
     style-button := Button {
         x <- 274px; y <- 370px; width <- 108px; height <- 32px;
-        text <- root.style == 0 ? "精灵" : root.style == 1 ? "拖尾" : "模型";
+        text <- root.style == 0 ? "Sprite" : root.style == 1 ? "Trail" : "Model";
         clicked => { root.style = (root.style + 1) % 3; }
     }
-    CheckBox { x <- 390px; y <- 370px; width <- 112px; height <- 32px; text <- "显示源粒子"; checked <-> root.show-source; }
-    CheckBox { x <- 511px; y <- 370px; width <- 111px; height <- 32px; text <- "连续跟随"; checked <-> root.stream; }
+    CheckBox { x <- 390px; y <- 370px; width <- 112px; height <- 32px; text <- "Source particles"; checked <-> root.show-source; }
+    CheckBox { x <- 511px; y <- 370px; width <- 111px; height <- 32px; text <- "Continuous follow"; checked <-> root.stream; }
 }

@@ -24,18 +24,33 @@ impl Tool {
     fn labels(self) -> (&'static str, &'static str) {
         match self {
             Self::Move => (
-                "选择 / 移动",
-                "拖动单位、营地或据点。点击查看详情，主堡位置固定。",
+                "Select / Move",
+                "Drag unit, camp or outpost. Click for details. Keep position is fixed.",
             ),
-            Self::Wood => ("林地笔刷", "点击种树，或拖出一排树。林木会遮挡视线和移动。"),
-            Self::Mine => ("赤金矿场", "点击放置成对的金矿。双方工匠都能采集。"),
-            Self::Camp => ("野怪营地", "点击营地切换一至三级。等级决定守卫和掉落。"),
-            Self::Chest => ("补给宝箱", "放置治疗药剂。英雄到达后可用 G 拾取。"),
+            Self::Wood => (
+                "Forest brush",
+                "Click to plant, or drag to plant a row. Trees block sight and movement.",
+            ),
+            Self::Mine => (
+                "Gold mine",
+                "Click to place paired mines. Both sides can gather.",
+            ),
+            Self::Camp => (
+                "Neutral camp",
+                "Click a camp to cycle tiers 1–3. Level determines guards and loot.",
+            ),
+            Self::Chest => (
+                "Supply chest",
+                "Place health potion. Available on hero arrival G Collect.",
+            ),
             Self::Route => (
-                "路径检查",
-                "点选目标从守望者出发，或拖出起点和终点。按英雄半径检查静态通路。",
+                "Check paths",
+                "Choose a target for the Warden or drag between endpoints to test the path.",
             ),
-            Self::Erase => ("擦除资源", "拖动移除林木、矿场或宝箱。右键也可擦除。"),
+            Self::Erase => (
+                "Erase resources",
+                "Drag to clear trees, mine or chest. Right-click to erase.",
+            ),
         }
     }
 }
@@ -66,15 +81,18 @@ fn edit(map: &mut WorldMap, tool: Tool, start: Pos, end: Pos) -> io::Result<()> 
         Tool::Route => return Ok(()),
         Tool::Move | Tool::Camp => {
             let id = nearest(map, start)
-                .ok_or_else(|| invalid("请选择已有对象"))?
+                .ok_or_else(|| invalid("Select an existing object"))?
                 .id;
-            let item = map.get_mut(id).ok_or_else(|| invalid("未选中对象"))?;
+            let item = map
+                .get_mut(id)
+                .ok_or_else(|| invalid("No object selected"))?;
             if tool == Tool::Camp {
-                let current = maps::tier(&item.kind).ok_or_else(|| invalid("请选择彩色营地点"))?;
+                let current =
+                    maps::tier(&item.kind).ok_or_else(|| invalid("Select a colored camp"))?;
                 item.kind = maps::CAMPS[(usize::from(current) + 1) % 3].into();
             } else {
                 if item.kind == "keep" {
-                    return Err(invalid("两座主堡是战场锚点，位置固定"));
+                    return Err(invalid("Both keeps are fixed anchors, Fixed position"));
                 }
                 item.at = maps::pixel(p);
             }
@@ -190,7 +208,10 @@ impl Workshop {
     /// Profile a single isolated tick, without changing editor history,
     /// the suspended match, its RNG or the command tape.
     pub fn sample_systems(&self, game: &Battle) -> io::Result<Battle> {
-        let history = self.draft.as_ref().ok_or_else(|| invalid("地图未载入"))?;
+        let history = self
+            .draft
+            .as_ref()
+            .ok_or_else(|| invalid("Map not loaded"))?;
         let map = Scenario::new(history.current().clone())?;
         let mut sample =
             Battle::from_layout(game.wilds.seed, Arena::Workshop, game.choice.1, Some(map));
@@ -247,9 +268,12 @@ impl Workshop {
             }
             self.open = true;
             self.redraw = true;
-            return Ok("点选或拖动任一侧的对象，另一侧同步调整。右键擦除资源。");
+            return Ok("Drag either side to update both banks. Right-click to erase.");
         }
-        let history = self.draft.as_mut().ok_or_else(|| invalid("地图未载入"))?;
+        let history = self
+            .draft
+            .as_mut()
+            .ok_or_else(|| invalid("Map not loaded"))?;
         self.redraw = true;
         if !matches!(code, "s" | "atlas-save" | "atlas-grid") {
             self.path.clear();
@@ -284,7 +308,7 @@ impl Workshop {
             "atlas-grid" => {
                 self.grid = !self.grid;
                 self.redraw = false;
-                return Ok("每个网格为 2 × 2 世界单位");
+                return Ok("Each cell is 2 × 2 world units");
             }
             "atlas-save" | "s" => {
                 self.redraw = false;
@@ -300,25 +324,27 @@ impl Workshop {
                 if let Err(e) = self.file.save(history.current()) {
                     if e.kind() == io::ErrorKind::AlreadyExists {
                         return Err(invalid(
-                            "文件已存在或被外部修改。请先读取地图，草稿仍保留。",
+                            "File exists or changed externally. Load a map first, Draft kept.",
                         ));
                     }
                     return Err(e);
                 }
                 history.mark_saved();
-                return Ok("已保存到 Tiled 地图，可继续编辑或直接试玩。");
+                return Ok("Saved to Tiled Map. Keep editing or play now.");
             }
             "atlas-load" => {
                 if history.dirty() && !confirm {
                     self.confirm_load = true;
-                    return Ok("读取会替换未保存草稿。再次点击「读取地图」确认。");
+                    return Ok(
+                        "Loading replaces unsaved changes. Click Load map again to confirm.",
+                    );
                 }
                 let map = self.file.load(maps::validate)?;
                 self.layer.clear(&mut self.preview);
                 *history = History::new(map, 64);
                 history.mark_saved();
                 self.selected = None;
-                return Ok("已载入并检查地图");
+                return Ok("Map loaded and checked");
             }
             "atlas-reset" => {
                 let arena = if game.choice.0 == Arena::Forest {
@@ -331,22 +357,22 @@ impl Workshop {
                     maps::validate(map)
                 })?;
                 self.selected = None;
-                return Ok("已套用大厅所选模板，可撤销");
+                return Ok("Lobby template applied, Undoable");
             }
             "z" | "atlas-undo" => {
                 self.selected = None;
                 return Ok(if history.undo() {
-                    "已撤销上一步"
+                    "Undid last step"
                 } else {
-                    "没有可撤销的操作"
+                    "Nothing to undo"
                 });
             }
             "y" | "atlas-redo" => {
                 self.selected = None;
                 return Ok(if history.redo() {
-                    "已恢复上一步"
+                    "Last step restored"
                 } else {
-                    "没有可重做的操作"
+                    "Nothing to redo"
                 });
             }
             "atlas-stroke" | "atlas-erase" => {
@@ -354,7 +380,7 @@ impl Workshop {
                     .iter()
                     .all(|v| (0.0..=900.).contains(&v.0) && (0.0..=540.).contains(&v.1))
                 {
-                    return Err(invalid("画布坐标越界"));
+                    return Err(invalid("Canvas position out of bounds"));
                 }
                 let (from, to) = (location(a), location(p));
                 if self.studio.tab != 0 {
@@ -375,24 +401,26 @@ impl Workshop {
                     self.selected = None;
                     (self.path, self.reached) = maps::probe(history.current(), from, to)?;
                     if !self.reached {
-                        return Err(invalid("目标受阻。橙色线路止于最近可达网格。"));
+                        return Err(invalid(
+                            "Target blocked. Orange line ends at nearest reachable tile.",
+                        ));
                     }
-                    return Ok("通路可达。实战中的移动单位和新建筑可能改变路线。");
+                    return Ok("Reachable. Units and new buildings may change the route.");
                 }
                 self.selected = nearest(history.current(), from).map(|o| o.id);
                 if tool == Tool::Move && from.dist(to) < 0.2 {
                     return Ok(if self.selected.is_some() {
-                        "已选中一对对象，拖动可更改位置。"
+                        "Object pair selected. Drag to reposition."
                     } else {
-                        "选择一枚地图标记，或切换右侧笔刷。"
+                        "Select a map marker, or switch brushes on the right."
                     });
                 }
                 let changed = history.edit(|map| edit(map, tool, from, to))?;
                 self.selected = nearest(history.current(), to).map(|o| o.id);
                 return Ok(if changed {
-                    "已更新双岸布局，通行检查通过。"
+                    "Both banks updated, Path check passed."
                 } else {
-                    "布局未变化"
+                    "Layout unchanged"
                 });
             }
             _ => {
@@ -407,7 +435,7 @@ impl Workshop {
                     "atlas-camp" => Tool::Camp,
                     "atlas-chest" => Tool::Chest,
                     "atlas-delete" => Tool::Erase,
-                    _ => return Ok("按 Esc 返回大厅，按 Enter 试玩"),
+                    _ => return Ok("Press Esc Lobby. Press Enter Play"),
                 };
             }
         }
@@ -461,16 +489,12 @@ impl Workshop {
         };
         ui.set_draft_name(format!(
             "{}   {}",
-            if history.dirty() {
-                "草稿"
-            } else {
-                "已保存"
-            },
+            if history.dirty() { "Draft" } else { "Saved" },
             short
         ));
         let count = |s: &str| map.objects.iter().filter(|o| o.kind == s).count() * 2;
         ui.set_draft_counts(format!(
-            "林木 {}    金矿 {}    营地 8    宝箱 {}",
+            "Trees {}    Gold mine {}    Camp 8    Chest {}",
             count("wood"),
             count("mine"),
             count("chest")
@@ -495,7 +519,7 @@ impl Workshop {
             ui.set_draft_detail(detail);
         } else {
             let length = self.path.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>();
-            ui.set_draft_detail(format!("路径长度    {length:.1} 格"));
+            ui.set_draft_detail(format!("Path length    {length:.1} cells"));
         }
         ui.set_draft_help(help.into());
         Ok(())

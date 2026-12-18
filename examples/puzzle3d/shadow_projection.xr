@@ -15,7 +15,7 @@ struct Lamp {
 }
 
 export component ShadowProjectionDemo inherits Window {
-    title <- "XRack · 逐灯阴影投影";
+    title <- "XRack · Per-light shadows";
     width <- 360px; height <- 368px; resizable <- false; background <- #182438;
 
     in-out property <string> lamp-kind: "directional";
@@ -71,21 +71,21 @@ export component ShadowProjectionDemo inherits Window {
 
     lamp-button := Button {
         x <- 10px; y <- 281px; width <- 102px; height <- 34px;
-        text <- root.lamp-kind == "directional" ? "方向光" : root.lamp-kind == "point" ? "点光源" : "聚光灯";
+        text <- root.lamp-kind == "directional" ? "Directional" : root.lamp-kind == "point" ? "Point light" : "Spotlight";
         clicked => { root.lamp-kind = root.lamp-kind == "directional" ? "point"
             : root.lamp-kind == "point" ? "spot" : "directional"; }
     }
     far-toggle := CheckBox {
         x <- 124px; y <- 281px; width <- 106px; height <- 34px;
-        text <- "缩短阴影"; checked <- root.short; toggled => { root.short = !root.short; }
+        text <- "Shorter shadows"; checked <- root.short; toggled => { root.short = !root.short; }
     }
     split-toggle := CheckBox {
         x <- 241px; y <- 281px; width <- 110px; height <- 34px;
-        text <- "手动分点"; checked <- root.manual; toggled => { root.manual = !root.manual; }
+        text <- "Manual points"; checked <- root.manual; toggled => { root.manual = !root.manual; }
     }
     lock-toggle := CheckBox {
         x <- 10px; y <- 323px; width <- 132px; height <- 34px;
-        text <- "锁定纹素"; checked <- root.locked; toggled => { root.locked = !root.locked; }
+        text <- "Lock texels"; checked <- root.locked; toggled => { root.locked = !root.locked; }
     }
     Slider {
         x <- 155px; y <- 323px; width <- 195px; height <- 34px;

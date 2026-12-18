@@ -50,14 +50,14 @@ fn unit(s: &str) -> Option<Kind> {
 }
 pub fn label(class: &str) -> &str {
     match class {
-        "chest" => "补给宝箱",
-        "camp1" => "一级营地",
-        "camp2" => "二级营地",
-        "camp3" => "三级营地",
-        "beacon" => "烽台",
-        "spring" => "月辉泉",
-        "outpost" => "矿区前哨",
-        "caravan" => "商队",
+        "chest" => "Supply chest",
+        "camp1" => "Tier 1 camp",
+        "camp2" => "Tier 2 camp",
+        "camp3" => "Tier 3 camp",
+        "beacon" => "Beacon",
+        "spring" => "Moonspring",
+        "outpost" => "Mine outpost",
+        "caravan" => "Caravan",
         _ => match unit(class) {
             Some(k) => k.name(),
             None => class,
@@ -80,7 +80,7 @@ pub fn template(arena: Arena) -> io::Result<WorldMap> {
         } else {
             ARMY.iter()
                 .find(|e| e.1 == kind)
-                .ok_or_else(|| error("未知初始单位"))?
+                .ok_or_else(|| error("Unknown starting unit"))?
                 .0
         };
         map.place(class, pixel(p))?;
@@ -147,7 +147,7 @@ impl Scenario {
 }
 
 fn navigation(map: &WorldMap) -> io::Result<xrack_game::navigation::NavGrid> {
-    let mut nav = routing::grid().ok_or_else(|| error("无法创建通行网格"))?;
+    let mut nav = routing::grid().ok_or_else(|| error("Cannot build navigation grid"))?;
     for point in &map.objects {
         if let Some(k) = unit(&point.kind)
             && !k.mobile()
@@ -167,7 +167,7 @@ pub fn probe(map: &WorldMap, from: Pos, goal: Pos) -> io::Result<(Vec<Pos>, bool
             .objects
             .iter()
             .find(|o| o.kind == "hero")
-            .ok_or_else(|| error("缺少英雄起点"))?;
+            .ok_or_else(|| error("Hero spawn missing"))?;
         position(hero)
     } else {
         from
@@ -177,13 +177,13 @@ pub fn probe(map: &WorldMap, from: Pos, goal: Pos) -> io::Result<(Vec<Pos>, bool
         .iter()
         .any(|p| p.0.abs() > LIMIT_X || p.1.abs() > LIMIT_Z)
     {
-        return Err(error("路径端点超出战场边界"));
+        return Err(error("Path endpoint outside battlefield"));
     }
     let surface = crate::terrain::Ground(map.scene.terrain.clone().map(Arc::new));
     let nav = navigation(map)?;
     let open = |[x, z]: [f64; 2]| surface.land(Pos(x, z), agent);
     if !nav.is_open([origin.0, origin.1], open) {
-        return Err(error("起点被阻挡，换一处空地"));
+        return Err(error("Start blocked. Choose open ground"));
     }
     let path = nav
         .path_toward(
@@ -192,7 +192,7 @@ pub fn probe(map: &WorldMap, from: Pos, goal: Pos) -> io::Result<(Vec<Pos>, bool
             open,
             |[x, z], [a, b]| surface.cross(Pos(x, z), Pos(a, b), agent),
         )
-        .ok_or_else(|| error("起点不可用"))?;
+        .ok_or_else(|| error("Invalid start"))?;
     let route: Vec<_> = path.into_iter().map(|[x, z]| Pos(x, z)).collect();
     let reached = nav.is_open([goal.0, goal.1], open)
         && route.last().is_some_and(|point| point.dist(goal) < 0.29);
@@ -207,21 +207,21 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
             || ability.cost > 100
             || !(20..=2400).contains(&ability.cooldown)
         {
-            return Err(error(
-                "技能配置无效，法力需在 0 至 100，冷却需在 1 至 120 秒",
-            ));
+            return Err(error("Use 0–100 mana and a cooldown of 1–120 seconds."));
         }
     }
     if let Some(t) = &map.scene.terrain {
         crate::terrain::check(t)?;
     }
     if map.tiles != [60, 36] || map.tile_size != [100, 100] || map.objects.len() > 256 {
-        return Err(error("需要 60 × 36 地图，格宽 100，上限 256 个镜像点"));
+        return Err(error(
+            "Requires 60 × 36 Map, tiles wide 100, Limit 256 mirrored points",
+        ));
     }
     let count = |s: &str| map.objects.iter().filter(|o| o.kind == s).count();
     for (class, _, required) in ARMY {
         if required > 0 && count(class) != required {
-            return Err(error(format!("{class} 数量应为 {required}")));
+            return Err(error(format!("{class} Count must be {required}")));
         }
     }
     if SITES.iter().any(|s| count(s) != 1)
@@ -232,7 +232,9 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
             .count()
             != 4
     {
-        return Err(error("需要四组营地和四类据点各一组"));
+        return Err(error(
+            "Requires four camp pairs and one pair of each outpost type",
+        ));
     }
     let mut discs: Vec<(Pos, f64, u32)> = Vec::new();
     let surface = crate::terrain::Ground(map.scene.terrain.clone().map(Arc::new));
@@ -244,7 +246,9 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
     for o in &map.objects {
         let p = position(o);
         if p.0 >= 0. {
-            return Err(error("仅在西岸放置点，东岸由引擎旋转生成"));
+            return Err(error(
+                "Place on the west bank. The east bank mirrors it by rotation.",
+            ));
         }
         let mut add = |q: Pos, r: f64| -> io::Result<()> {
             if q.0.abs() + r > LIMIT_X + 0.001
@@ -253,20 +257,26 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
                 || !surface.land(q, r)
                 || !surface.land(Side::East.position(q), r)
             {
-                return Err(error(format!("点 #{} 越界、位于水中或跨越中线", o.id)));
+                return Err(error(format!(
+                    "Point #{} lies outside the map, in water or across the center.",
+                    o.id
+                )));
             }
             if let Some((_, _, other)) = discs
                 .iter()
                 .find(|(c, radius, _)| c.dist(q) + 0.001 < r + radius)
             {
-                return Err(error(format!("点 #{} 与 #{} 的占地重叠", o.id, other)));
+                return Err(error(format!(
+                    "points #{} and #{} footprints overlap",
+                    o.id, other
+                )));
             }
             discs.push((q, r, o.id));
             Ok(())
         };
         if let Some(k) = unit(&o.kind) {
             if k == Keep && p != HOME {
-                return Err(error("主堡锚点不可移动"));
+                return Err(error("Keep anchor is fixed"));
             }
             add(p, k.radius())?;
             if k == Champion {
@@ -290,11 +300,11 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
             add(p, if o.kind == "chest" { 0.32 } else { 0.8 })?;
             essential.push((p, if o.kind == "chest" { 0.65 } else { 1.7 }, o.id));
         } else {
-            return Err(error(format!("不支持的地图对象 {}", o.kind)));
+            return Err(error(format!("Unsupported map object {}", o.kind)));
         }
     }
     if nearby != [true, true] {
-        return Err(error("主堡 8 格内需保留金矿和树木"));
+        return Err(error("Keep 8 tiles must contain gold and trees"));
     }
     let reach = nav.reachable(
         [start.0, start.1],
@@ -307,14 +317,16 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
             p.dist(HOME) < 8. && reach.near([p.0, p.1], 1.15)
         }
     }) {
-        return Err(error("主堡附近至少需要一处可采集林木"));
+        return Err(error("Keep at least one harvestable tree near the keep"));
     }
     essential.push((HOME, 2.15, 0));
     for (p, r, id) in essential {
         for side in Side::ALL {
             let q = side.position(p);
             if !reach.near([q.0, q.1], r) {
-                return Err(error(format!("点 #{id} 没有可通行路径，请检查树木和矿点")));
+                return Err(error(format!(
+                    "Point #{id} is unreachable. Check trees and mines."
+                )));
             }
         }
     }

@@ -570,7 +570,7 @@ fn item_delegates_activate_rows_and_edit_the_original_record() {
     let switch = [0, 1, 1, 1, 0, 0];
     ui.click_at_path(&item);
     assert_eq!(ui.component().get_current_action(), 1);
-    assert_eq!(ui.component().get_last_action(), "显示最近文件 · 2");
+    assert_eq!(ui.component().get_last_action(), "Recent files · 2");
     assert!(
         ui.scene()
             .at_path(&item)
@@ -636,7 +636,7 @@ fn list_keyboard_navigation_exposes_the_current_item_delegate_for_activation() {
         .unwrap();
     assert_eq!(delegate.path, [0, 0, 0, 1, 1, 0]);
     assert!(ui.dispatch_at(&scene, &delegate.path, "clicked"));
-    assert_eq!(ui.get_last_action(), "显示最近文件 · 2");
+    assert_eq!(ui.get_last_action(), "Recent files · 2");
 }
 
 #[test]
@@ -1286,7 +1286,7 @@ fn source_cell_selection_follows_table_sorting_and_filters() {
             .contains_cell(first, 1)
     );
 
-    ui.set_query("工作站".into());
+    ui.set_query("Workstation".into());
     assert_eq!(ui.get_standard_visible(), -1);
     assert_eq!(ui.get_standard_source(), 1);
     ui.invoke_select_source(1, 0);
@@ -1437,7 +1437,10 @@ fn filtered_lists_route_edits_and_grid_state_by_source_record() {
     assert!(ui.dispatch_at(&scene, &tile, "clicked"));
     assert_eq!(ui.get_last_source_index(), 2);
     let (scene, _) = prepare(&ui, &input);
-    assert_eq!(scene.at_path(&tile).unwrap().text("text"), Some("图片 · 1"));
+    assert_eq!(
+        scene.at_path(&tile).unwrap().text("text"),
+        Some("Image · 1")
+    );
 
     assert!(ui.dispatch_at(&scene, &[1, 1, 0], "clicked"));
     assert!(!model.row(2).unwrap().flags.shown);
@@ -1465,7 +1468,10 @@ fn filtered_lists_route_edits_and_grid_state_by_source_record() {
     record.flags.shown = true;
     model.set_row(2, record);
     let (scene, _) = prepare(&ui, &input);
-    assert_eq!(scene.at_path(&tile).unwrap().text("text"), Some("图片 · 1"));
+    assert_eq!(
+        scene.at_path(&tile).unwrap().text("text"),
+        Some("Image · 1")
+    );
     assert_eq!(model.len(), 4);
 }
 
@@ -1560,12 +1566,12 @@ fn hiding_a_tree_branch_keeps_selection_and_expansion_and_cancels_the_draft() {
     let mut branch = model.row(1).unwrap();
     branch.visibility.shown = false;
     model.set_row(1, branch.clone());
-    assert!(!ui.commit_table_cell(&scene, &cell, "计划文档", "过期提交".into()));
+    assert!(!ui.commit_table_cell(&scene, &cell, "Plan document", "过期提交".into()));
     let (scene, layout) = prepare(&ui, &input);
     input.reconcile(&scene, &layout);
     assert_eq!(keys(&scene), [1, 4, 5]);
     assert!(input.editor.is_none());
-    assert_eq!(model.row(2).unwrap().label, "计划文档");
+    assert_eq!(model.row(2).unwrap().label, "Plan document");
     assert_eq!(ui.get_current(), 3);
     assert_eq!(
         scene
@@ -1578,7 +1584,7 @@ fn hiding_a_tree_branch_keeps_selection_and_expansion_and_cancels_the_draft() {
         Some(&leaf)
     );
 
-    ui.set_query("计划".into());
+    ui.set_query("Plan".into());
     let (scene, _) = prepare(&ui, &input);
     assert!(keys(&scene).is_empty());
     branch.visibility.shown = true;
@@ -2037,7 +2043,7 @@ fn nested_table_routes_tab_edit_copy_paste_and_history_to_its_own_instance() {
     assert_eq!(copy_path, first);
     assert_eq!(
         ui.copy_table_at(&scene, &copy_path, &columns).as_deref(),
-        Some("资料")
+        Some("Resources")
     );
 
     assert!(input.begin_table_edit(&scene, &layout));
@@ -2067,7 +2073,7 @@ fn nested_table_routes_tab_edit_copy_paste_and_history_to_its_own_instance() {
     assert!(!ui.replay_table_edit_at(&scene, &second, false));
     assert!(ui.replay_table_edit_at(&scene, &first, false));
     assert_eq!(records.row(0).unwrap().quantity, 27);
-    assert_eq!(records.row(0).unwrap().title, "资料");
+    assert_eq!(records.row(0).unwrap().title, "Resources");
     assert!(ui.replay_table_edit_at(&scene, &first, true));
 
     let (scene, _) = prepare(&ui, &input);
@@ -2078,7 +2084,7 @@ fn nested_table_routes_tab_edit_copy_paste_and_history_to_its_own_instance() {
     let (scene, _) = prepare(&ui, &input);
     assert!(!ui.replay_table_edit_at(&scene, &first, false));
     assert!(ui.replay_table_edit_at(&scene, &second, false));
-    assert_eq!(records.row(0).unwrap().title, "资料");
+    assert_eq!(records.row(0).unwrap().title, "Resources");
 }
 
 #[test]
@@ -2456,7 +2462,7 @@ fn programmatic_scroll_moves_virtual_content_and_publishes_clamped_geometry() {
     assert_eq!(driver.component().get_records_target(), Length(-215_952.0));
     assert_eq!(
         driver.node("list-offset").text("text"),
-        Some("列表 Y -215952")
+        Some("List Y -215952")
     );
     let list = driver.node("records");
     assert_eq!(list.list.unwrap().first_row, 8_998);
@@ -2725,7 +2731,7 @@ fn focused_key_route_captures_outer_first_and_bubbles_inner_first() {
         dispatch(&mut ui, KeyPhase::CapturePressed, &blocked),
         EventResult::Accept
     );
-    assert_eq!(ui.get_trace(), "外层捕获 内层捕获 ");
+    assert_eq!(ui.get_trace(), "Outer capture Inner capture ");
     assert_eq!(
         dispatch(&mut ui, KeyPhase::CaptureReleased, &blocked),
         EventResult::Accept
@@ -2742,12 +2748,15 @@ fn focused_key_route_captures_outer_first_and_bubbles_inner_first() {
         dispatch(&mut ui, KeyPhase::Pressed, &f2),
         EventResult::Accept
     );
-    assert_eq!(ui.get_trace(), "外层捕获 内层捕获 内层冒泡 外层冒泡 ");
+    assert_eq!(
+        ui.get_trace(),
+        "Outer capture Inner capture Inner bubble Outer bubble "
+    );
     assert_eq!(
         dispatch(&mut ui, KeyPhase::Released, &f2),
         EventResult::Accept
     );
-    assert!(ui.get_trace().ends_with("外层释放 "));
+    assert!(ui.get_trace().ends_with("Outer release "));
 
     ui.set_trace("".into());
     let primary = KeyEvent {
@@ -2761,7 +2770,7 @@ fn focused_key_route_captures_outer_first_and_bubbles_inner_first() {
         dispatch(&mut ui, KeyPhase::CapturePressed, &primary),
         EventResult::Accept
     );
-    assert_eq!(ui.get_trace(), "外层捕获 ");
+    assert_eq!(ui.get_trace(), "Outer capture ");
 
     input.sync_editor(&scene);
     input
@@ -2931,7 +2940,7 @@ fn application_window_reads_menu_header_content_and_footer_in_visual_order() {
         assert_eq!(ui.focused(), Some(target));
     }
     ui.click("file");
-    assert!(ui.click_menu_row("刷新"));
+    assert!(ui.click_menu_row("Refresh"));
     assert_eq!(ui.component().get_menu_actions(), 1);
     ui.click("head-action");
     assert!(ui.component().get_dialog_open());
@@ -3040,7 +3049,7 @@ fn layout_geometry_is_published_to_both_component_scopes_after_layout() {
             .unwrap()
             .text("text")
             .unwrap()
-            .contains("布局宽度")
+            .contains("Layout width")
     );
     let first_width = ui.get_panel_width();
 
@@ -3247,7 +3256,7 @@ fn editor_commands_select_utf8_ranges_and_share_edit_history() {
         EditSource::Atomic,
         Instant::now()
     ));
-    assert_eq!(ui.get_document(), "新：在这里编辑文本");
+    assert_eq!(ui.get_document(), "新：✎ Edit text here");
     let (scene, layout) = prepare(&ui, &mut input);
     ui.invoke_undo_edit();
     assert_eq!(
@@ -3284,24 +3293,24 @@ fn focus_scopes_use_instance_identity_and_restore_only_eligible_children() {
 
     let (scene, layout) = prepare(&ui, &mut input);
     input.focus_next(&scene, &layout, false);
-    assert_eq!(focused_name(&input, &scene), Some("左侧 查询"));
+    assert_eq!(focused_name(&input, &scene), Some("Left Query"));
     input.focus_next(&scene, &layout, false);
-    assert_eq!(focused_name(&input, &scene), Some("右侧 查询"));
+    assert_eq!(focused_name(&input, &scene), Some("Right Query"));
     input.focus_next(&scene, &layout, true);
-    assert_eq!(focused_name(&input, &scene), Some("右侧 备注"));
+    assert_eq!(focused_name(&input, &scene), Some("Right Note"));
 
     dispatch(&mut ui, "jump-left");
     input.apply_focus_requests(&scene, &layout, queue.drain());
-    assert_eq!(focused_name(&input, &scene), Some("左侧 查询"));
+    assert_eq!(focused_name(&input, &scene), Some("Left Query"));
     input.pointer_move(&scene, &layout, Point { x: 44.0, y: 75.0 });
     input.pointer_press_in_scene(&scene, &layout);
-    assert_eq!(focused_name(&input, &scene), Some("左侧 备注"));
+    assert_eq!(focused_name(&input, &scene), Some("Left Note"));
     dispatch(&mut ui, "jump-right");
     input.apply_focus_requests(&scene, &layout, queue.drain());
-    assert_eq!(focused_name(&input, &scene), Some("右侧 备注"));
+    assert_eq!(focused_name(&input, &scene), Some("Right Note"));
     dispatch(&mut ui, "jump-left");
     input.apply_focus_requests(&scene, &layout, queue.drain());
-    assert_eq!(focused_name(&input, &scene), Some("左侧 备注"));
+    assert_eq!(focused_name(&input, &scene), Some("Left Note"));
 
     {
         let _scope = queue.enter();
@@ -3314,22 +3323,22 @@ fn focus_scopes_use_instance_identity_and_restore_only_eligible_children() {
     dispatch(&mut ui, "disable-left");
     let (scene, layout) = prepare(&ui, &mut fresh);
     fresh.apply_focus_requests(&scene, &layout, queue.drain());
-    assert_eq!(focused_name(&fresh, &scene), Some("左侧 备注"));
+    assert_eq!(focused_name(&fresh, &scene), Some("Left Note"));
     dispatch(&mut ui, "jump-right");
     fresh.apply_focus_requests(&scene, &layout, queue.drain());
     dispatch(&mut ui, "jump-left");
     ui.set_left_visible(false);
     let (scene, layout) = prepare(&ui, &mut fresh);
     fresh.apply_focus_requests(&scene, &layout, queue.drain());
-    assert_eq!(focused_name(&fresh, &scene), Some("右侧 查询"));
+    assert_eq!(focused_name(&fresh, &scene), Some("Right Query"));
     ui.set_left_visible(true);
     ui.set_left_query_enabled(true);
     let (scene, layout) = prepare(&ui, &mut fresh);
     fresh.apply_focus_requests(&scene, &layout, queue.drain());
-    assert_eq!(focused_name(&fresh, &scene), Some("右侧 查询"));
+    assert_eq!(focused_name(&fresh, &scene), Some("Right Query"));
     dispatch(&mut ui, "jump-left");
     fresh.apply_focus_requests(&scene, &layout, queue.drain());
-    assert_eq!(focused_name(&fresh, &scene), Some("左侧 备注"));
+    assert_eq!(focused_name(&fresh, &scene), Some("Left Note"));
 
     let mut modal_scene = scene.as_ref().clone();
     let mut dialog = xrack_runtime::Node::new("Dialog", Some("modal"));
@@ -3364,7 +3373,7 @@ fn states_choose_the_first_condition_and_only_evaluate_the_selected_binding() {
     ui.set_level(2);
     let alert = ui.render_shared();
     assert_eq!(alert.find("tile").unwrap().length("width"), Some(280.0));
-    assert_eq!(alert.find("caption").unwrap().text("text"), Some("告警"));
+    assert_eq!(alert.find("caption").unwrap().text("text"), Some("Alert"));
     assert!(alert.find("badge").unwrap().is_visible());
     let leds = &alert.find("status-leds").unwrap().children[0].children;
     assert_eq!(leds[0].color("background"), Some(Color(0x314051ff)));
@@ -3378,7 +3387,7 @@ fn states_choose_the_first_condition_and_only_evaluate_the_selected_binding() {
     ui.set_level(0);
     let normal = ui.render_shared();
     assert_eq!(normal.find("tile").unwrap().length("width"), Some(96.0));
-    assert_eq!(normal.find("caption").unwrap().text("text"), Some("正常"));
+    assert_eq!(normal.find("caption").unwrap().text("text"), Some("Normal"));
     assert_eq!(calls.get(), 1);
     assert!(Rc::ptr_eq(&normal, &ui.render_shared()));
     assert_eq!(calls.get(), 1);
@@ -3406,7 +3415,7 @@ fn custom_chrome_queues_window_commands_and_only_changes_labels_after_host_feedb
     assert_eq!(driver.node("maximize-window").text("text"), Some("□"));
     assert_eq!(
         driver.node("toggle-full-screen").text("text"),
-        Some("进入全屏")
+        Some("Fullscreen")
     );
     driver.update(|ui| {
         assert_eq!(
@@ -3427,7 +3436,7 @@ fn custom_chrome_queues_window_commands_and_only_changes_labels_after_host_feedb
     assert_eq!(driver.node("maximize-window").text("text"), Some("❐"));
     assert_eq!(
         driver.node("window-status").text("text"),
-        Some("最大化 · 当前窗口")
+        Some("Maximize · This window")
     );
     driver.update(|ui| {
         ui.publish_window_status(WindowStatus {
@@ -3437,7 +3446,7 @@ fn custom_chrome_queues_window_commands_and_only_changes_labels_after_host_feedb
     });
     assert_eq!(
         driver.node("toggle-full-screen").text("text"),
-        Some("退出全屏")
+        Some("Exit fullscreen")
     );
     driver.click("restore-window");
     driver.click("minimize-window");
@@ -3455,7 +3464,7 @@ fn custom_chrome_queues_window_commands_and_only_changes_labels_after_host_feedb
             .find("toggle-full-screen")
             .unwrap()
             .text("text"),
-        Some("进入全屏")
+        Some("Fullscreen")
     );
 }
 
@@ -3546,12 +3555,12 @@ fn component_states_keep_the_active_binding_above_the_base_value() {
         text
     });
     ui.set_warning(true);
-    assert_eq!(ui.get_effective_caption(), "需要检查");
+    assert_eq!(ui.get_effective_caption(), "Check needed");
     let scene = ui.render_shared();
     let banner = scene.find("banner").unwrap();
     assert_eq!(
         banner.find("badge-text").unwrap().text("text"),
-        Some("需要检查")
+        Some("Check needed")
     );
     assert_eq!(
         banner.children[0].color("background"),
@@ -3573,7 +3582,7 @@ fn component_states_keep_the_active_binding_above_the_base_value() {
 
     ui.set_warning(true);
     ui.invoke_set_banner("手动标签".into());
-    assert_eq!(ui.get_effective_caption(), "需要检查");
+    assert_eq!(ui.get_effective_caption(), "Check needed");
     ui.set_warning(false);
     assert_eq!(ui.get_effective_caption(), "手动标签");
 }
@@ -3599,11 +3608,14 @@ fn repeated_component_states_use_each_rows_live_inputs() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(labels(&driver), ["监控", "存储", "网络"]);
+    assert_eq!(labels(&driver), ["Monitor", "Storage", "Network"]);
     driver.click("toggle");
-    assert_eq!(labels(&driver), ["监控", "存储 · 待检查", "网络"]);
+    assert_eq!(
+        labels(&driver),
+        ["Monitor", "Storage · Needs review", "Network"]
+    );
     driver.click("toggle");
-    assert_eq!(labels(&driver), ["监控", "存储", "网络"]);
+    assert_eq!(labels(&driver), ["Monitor", "Storage", "Network"]);
 }
 
 #[test]
@@ -3681,7 +3693,7 @@ fn native_file_drop_filters_a_whole_batch_and_revalidates_the_release_route() {
             .is_empty()
     );
     assert_eq!(ui.get_paths(), paths.as_ref());
-    assert_eq!(ui.get_zone(), "图片");
+    assert_eq!(ui.get_zone(), "Image");
     assert_eq!(ui.get_batches(), 1);
     assert!(ui.get_preview().is_empty());
 
@@ -3869,7 +3881,7 @@ fn a_close_guard_can_keep_the_window_open_and_retry_after_confirmation() {
     assert!(ui.close_requested());
     assert!(ui.render_shared().native_dialogs().is_empty());
     ui.set_dirty(true);
-    ui.set_draft("草稿".into());
+    ui.set_draft("Draft".into());
 
     assert!(ui.dispatch("close-window", "clicked"));
     assert!(ui.dispatch("close-window", "clicked"));
@@ -3886,7 +3898,7 @@ fn a_close_guard_can_keep_the_window_open_and_retry_after_confirmation() {
         NativeDialogResult::Button(StandardButtonKind::Cancel)
     ));
     assert!(ui.get_dirty());
-    assert_eq!(ui.get_draft(), "草稿");
+    assert_eq!(ui.get_draft(), "Draft");
     assert!(!ui.take_window_close_request());
 
     assert!(!ui.close_requested());
@@ -3972,7 +3984,7 @@ fn native_dialogs_snapshot_options_serialize_panels_and_discard_abandoned_result
     ));
     assert!(!queue.is_active_request_live(saving.id));
     assert_eq!(second.get_paths(), ["/notes.txt"]);
-    assert_eq!(second.get_status(), "已选择");
+    assert_eq!(second.get_status(), "Selected");
 
     second.invoke_choose(FileDialogMode::SelectFolder);
     let scene = second.render_shared();
@@ -3982,7 +3994,7 @@ fn native_dialogs_snapshot_options_serialize_panels_and_discard_abandoned_result
     assert!(!queue.complete(saving.id, NativeDialogResult::Canceled));
     assert!(queue.complete(folder.id, NativeDialogResult::Canceled));
     assert_eq!(second.get_paths(), ["/notes.txt"]);
-    assert_eq!(second.get_status(), "已取消");
+    assert_eq!(second.get_status(), "Canceled");
 }
 
 #[test]
@@ -4014,7 +4026,7 @@ fn file_dialog_commits_paths_before_callbacks_and_preserves_the_last_accepted_re
     assert_eq!(ui.get_paths(), paths);
     assert_eq!(ui.get_first_path(), paths[0]);
     assert_eq!(ui.get_callback_path(), paths[0]);
-    assert_eq!(ui.get_status(), "已选择");
+    assert_eq!(ui.get_status(), "Selected");
 
     for result in [
         NativeDialogResult::Canceled,
@@ -4091,7 +4103,7 @@ fn messages_and_file_panels_share_request_order_and_preserve_each_button_result(
         NativeDialogOptions::File(_)
     ));
     assert!(queue.complete(file.id, NativeDialogResult::Canceled));
-    assert_eq!(files.get_status(), "已取消");
+    assert_eq!(files.get_status(), "Canceled");
 
     for button in [StandardButtonKind::Yes, StandardButtonKind::Cancel] {
         message.invoke_ask();
@@ -4103,7 +4115,7 @@ fn messages_and_file_panels_share_request_order_and_preserve_each_button_result(
     }
     assert_eq!(message.get_accepts(), 1);
     assert_eq!(message.get_rejects(), 2);
-    assert_eq!(message.get_status(), "已取消");
+    assert_eq!(message.get_status(), "Canceled");
 
     message.invoke_ask();
     let scene = message.render_shared();
@@ -4466,7 +4478,7 @@ fn swipe_delegate_routes_horizontal_and_vertical_gestures_and_hides_uncommitted_
     assert!(!layout.at_path(&right).unwrap().visible);
     assert_eq!(
         scene.at_path(&[0, 2, 0, 0, 1, 0]).unwrap().text("text"),
-        Some("Mail 0 · 已归档 · 点击 0")
+        Some("Mail 0 · Archived · Click 0")
     );
 }
 
@@ -4812,7 +4824,7 @@ fn standard_list_reveals_programmatic_selection_and_keeps_manual_scroll_between_
     assert!(model.children.len() <= 8);
     assert_eq!(
         scene.find("categories-view").unwrap().children[0].children[0].text("text"),
-        Some("全部")
+        Some("All")
     );
 
     ui.set_current(49_999);
@@ -5761,7 +5773,10 @@ fn custom_calendar_cells_share_date_geometry_and_keep_grid_activation() {
     let day = geometry.days().find(|day| day.date == review).unwrap();
     let cells = node.calendar_cells().unwrap();
     assert_eq!(cells.len(), 42);
-    assert_eq!(cells[day.slot].text("accessible-description"), Some("评审"));
+    assert_eq!(
+        cells[day.slot].text("accessible-description"),
+        Some("Review")
+    );
     assert_eq!(cells[day.slot].children[0].text("text"), Some("12"));
     let item = layout.at_path(&[6, 0, day.slot]).unwrap();
     assert_eq!(item.bounds, day.bounds);
@@ -5849,7 +5864,7 @@ fn month_grid_composes_headers_and_separates_selection_activation_and_browsing()
             .next()
             .unwrap()
             .1,
-        "日"
+        "Sun"
     );
     let weeks: Vec<_> = weeks.weeks().collect();
     assert_eq!((weeks[0].year, weeks[0].number), (2020, 53));
@@ -6513,7 +6528,7 @@ fn tab_bar_reveals_offscreen_tabs_and_shares_selection_with_swipe_view() {
     assert_eq!(driver.component().get_page(), 3);
     assert_eq!(
         driver.node("filters-bar").children[2].text("text"),
-        Some("收藏")
+        Some("Favorites")
     );
 }
 
@@ -6583,8 +6598,8 @@ fn check_group_master_summarizes_and_updates_the_bound_members_across_layouts() 
 fn button_group_uses_one_tab_stop_and_keeps_values_and_slots_when_options_change() {
     let mut driver = UiDriver::new(GroupedRadiosDemo::new(), FixedText, Size::new(540.0, 280.0));
     assert!(driver.node("balanced").boolean("checked", false));
-    driver.update(|ui| ui.set_balanced_label("推荐".into()));
-    assert_eq!(driver.node("balanced").text("text"), Some("推荐"));
+    driver.update(|ui| ui.set_balanced_label("Recommended".into()));
+    assert_eq!(driver.node("balanced").text("text"), Some("Recommended"));
     assert!(driver.node("balanced").boolean("checked", false));
     driver.tab();
     assert_eq!(driver.focused(), Some("balanced"));
@@ -6794,7 +6809,7 @@ fn editable_record_combo_does_not_accept_a_disabled_label_as_custom_text() {
     assert!(input.edit_text(
         &mut ui,
         &scene,
-        EditAction::ReplaceAll("共享工作区"),
+        EditAction::ReplaceAll("Shared workspace"),
         EditSource::Atomic,
         Instant::now()
     ));
@@ -6819,7 +6834,7 @@ fn record_combo_tracks_keys_and_guards_pressed_rows_across_reorder() {
     let (scene, layout) = render(&ui);
     let node = scene.at_path(&path).unwrap();
     assert_eq!(combo_index(node), Some(0));
-    assert_eq!(combo_text(node), "共享工作区");
+    assert_eq!(combo_text(node), "Shared workspace");
     let mut first = model.row(0).unwrap();
     first.notes = "unrelated field".into();
     assert!(model.set_row(0, first));
@@ -6858,7 +6873,7 @@ fn record_combo_tracks_keys_and_guards_pressed_rows_across_reorder() {
     assert!(ui.control_at(&scene, &selection.path, selection.action));
     assert_eq!(ui.get_code(), 100);
     assert_eq!(ui.get_selected_code(), 100);
-    assert_eq!(ui.get_selected_label(), "共享工作区");
+    assert_eq!(ui.get_selected_label(), "Shared workspace");
 
     ui.set_editable(true);
     let edit_and_accept = |ui: &mut RecordComboDemo, input: &mut Interaction, text| {
@@ -6881,7 +6896,7 @@ fn record_combo_tracks_keys_and_guards_pressed_rows_across_reorder() {
     edit_and_accept(&mut ui, &mut input, "custom");
     assert_eq!(ui.get_accepted_text(), "custom");
     assert_eq!(ui.get_code(), 100);
-    edit_and_accept(&mut ui, &mut input, "归档");
+    edit_and_accept(&mut ui, &mut input, "Archive");
     assert_eq!(ui.get_code(), 300);
     assert_eq!(ui.get_selected_code(), 300);
 }
@@ -6889,7 +6904,7 @@ fn record_combo_tracks_keys_and_guards_pressed_rows_across_reorder() {
 #[test]
 fn combo_completion_accepts_only_a_current_painted_candidate_and_undoes_atomically() {
     let mut ui = EditableChoiceDemo::new();
-    ui.set_draft("研".into());
+    ui.set_draft("Re".into());
     let mut input = Interaction::default();
     let viewport = Size::new(470.0, 278.0);
     let (scene, layout) =
@@ -6901,27 +6916,27 @@ fn combo_completion_accepts_only_a_current_painted_candidate_and_undoes_atomical
         input.combo_completion(scene.at_path(&path).unwrap(), &path)
     };
     let first = candidate(&scene, &input).unwrap();
-    assert_eq!(first.suffix(), "发");
+    assert_eq!(first.suffix(), "search");
     let now = Instant::now();
     assert!(!input.accept_combo_completion(&mut ui, &scene, now));
     input.set_painted_combo_completion(Some(first));
     ui.bind_model_workspaces(xrack_runtime::VecModel::from(vec![
-        "研发预览".into(),
-        "总部".into(),
+        "Research Preview".into(),
+        "HQ".into(),
     ]));
     let scene = ui.render_shared();
     assert!(!input.accept_combo_completion(&mut ui, &scene, now));
-    assert_eq!(ui.get_draft(), "研");
+    assert_eq!(ui.get_draft(), "Re");
     assert_eq!(ui.get_edits(), 0);
 
     let next = candidate(&scene, &input).unwrap();
-    assert_eq!(next.suffix(), "发预览");
+    assert_eq!(next.suffix(), "search Preview");
     input.set_painted_combo_completion(Some(next.clone()));
     input
         .editor
         .as_mut()
         .unwrap()
-        .set_preedit("发".into(), None);
+        .set_preedit("search".into(), None);
     assert!(candidate(&scene, &input).is_none());
     assert!(!input.accept_combo_completion(&mut ui, &scene, now));
     input
@@ -6932,20 +6947,20 @@ fn combo_completion_accepts_only_a_current_painted_candidate_and_undoes_atomical
 
     input.set_painted_combo_completion(Some(next.clone()));
     assert!(input.accept_combo_completion(&mut ui, &scene, now));
-    assert_eq!(ui.get_draft(), "研发预览");
+    assert_eq!(ui.get_draft(), "Research Preview");
     assert_eq!(ui.get_active(), 0);
     assert_eq!(ui.get_edits(), 1);
     assert_eq!(ui.get_accepts(), 0);
     let scene = ui.render_shared();
     assert!(candidate(&scene, &input).is_none());
     assert!(input.replay_text_edit(&mut ui, &scene, false));
-    assert_eq!(ui.get_draft(), "研");
+    assert_eq!(ui.get_draft(), "Re");
 
     let scene = ui.render_shared();
     input.set_painted_combo_completion(Some(next));
     assert!(input.dismiss_combo_completion(&scene));
     assert!(candidate(&scene, &input).is_none());
-    assert_eq!(ui.get_draft(), "研");
+    assert_eq!(ui.get_draft(), "Re");
 }
 
 #[test]
@@ -6985,15 +7000,15 @@ fn editable_combo_box_separates_draft_selection_and_acceptance() {
     assert!(input.edit_text(
         &mut ui,
         &scene,
-        EditAction::Insert("研发"),
+        EditAction::Insert("Research"),
         EditSource::Keyboard,
         now
     ));
     assert_eq!(ui.get_active(), 0);
-    assert_eq!(ui.get_draft(), "研发");
+    assert_eq!(ui.get_draft(), "Research");
     let (scene, _) = render(&ui, &input);
     assert!(input.replay_text_edit(&mut ui, &scene, false));
-    assert_eq!(ui.get_draft(), "总部");
+    assert_eq!(ui.get_draft(), "HQ");
     let (scene, layout) = render(&ui, &input);
     assert!(input.replay_text_edit(&mut ui, &scene, true));
     let (scene, _) = render(&ui, &input);
@@ -7001,7 +7016,7 @@ fn editable_combo_box_separates_draft_selection_and_acceptance() {
         .editor
         .as_mut()
         .unwrap()
-        .set_preedit("预览".into(), None);
+        .set_preedit("Preview".into(), None);
     assert!(
         input
             .choice_key(&scene, &layout, ChoiceKey::Accept)
@@ -7011,7 +7026,7 @@ fn editable_combo_box_separates_draft_selection_and_acceptance() {
     assert!(input.edit_text(
         &mut ui,
         &scene,
-        EditAction::Insert("预览"),
+        EditAction::Insert(" Preview"),
         EditSource::Atomic,
         now
     ));
@@ -7022,11 +7037,11 @@ fn editable_combo_box_separates_draft_selection_and_acceptance() {
     assert_eq!(accept.action, ControlAction::AcceptComboText);
     assert!(ui.control_at(&scene, &accept.path, accept.action));
     assert_eq!(ui.get_active(), 3);
-    assert_eq!(ui.get_last_accepted(), "研发预览");
+    assert_eq!(ui.get_last_accepted(), "Research Preview");
     assert_eq!(ui.get_accepts(), 1);
     assert_eq!(ui.get_selections(), 0);
 
-    ui.set_draft("研".into());
+    ui.set_draft("Re".into());
     let (scene, layout) = render(&ui, &input);
     input.pointer_move(
         &scene,
@@ -7044,13 +7059,16 @@ fn editable_combo_box_separates_draft_selection_and_acceptance() {
         .choice_key(&scene, &layout, ChoiceKey::Accept)
         .unwrap();
     assert!(ui.control_at(&scene, &choose.path, choose.action));
-    assert_eq!(ui.get_draft(), "研发");
+    assert_eq!(ui.get_draft(), "Research");
     assert_eq!(ui.get_active(), 2);
     assert_eq!(ui.get_selections(), 1);
 
-    ui.set_active_value("设计".into());
+    ui.set_active_value("Design".into());
     let (scene, layout) = render(&ui, &input);
-    assert_eq!(text_input_value(scene.at_path(&automatic).unwrap()), "设计");
+    assert_eq!(
+        text_input_value(scene.at_path(&automatic).unwrap()),
+        "Design"
+    );
     input.pointer_move(
         &scene,
         &layout,
@@ -7072,10 +7090,10 @@ fn editable_combo_box_separates_draft_selection_and_acceptance() {
         EditSource::Atomic,
         now
     ));
-    ui.set_active_value("研发".into());
+    ui.set_active_value("Research".into());
     ui.bind_model_workspaces(xrack_runtime::VecModel::from(vec![
-        "研发".into(),
-        "设计".into(),
+        "Research".into(),
+        "Design".into(),
     ]));
     let (scene, layout) = render(&ui, &input);
     assert_eq!(
@@ -7094,9 +7112,12 @@ fn editable_combo_box_separates_draft_selection_and_acceptance() {
         "临时 工作区"
     );
     assert!(ui.control_at(&scene, &automatic, ControlAction::Select(0)));
-    ui.set_active_value("设计".into());
+    ui.set_active_value("Design".into());
     let scene = ui.render_shared();
-    assert_eq!(text_input_value(scene.at_path(&automatic).unwrap()), "设计");
+    assert_eq!(
+        text_input_value(scene.at_path(&automatic).unwrap()),
+        "Design"
+    );
 }
 
 impl TextMeasurer for FixedText {
@@ -7134,7 +7155,7 @@ fn tooltip_delay_timeout_and_edge_placement_use_the_same_layout() {
             .unwrap()
             .node
             .text("text"),
-        Some("等待后显示的操作说明")
+        Some("Delayed tooltip")
     );
 
     ui.set_note("实时更新".into());
@@ -7163,7 +7184,7 @@ fn tooltip_delay_timeout_and_edge_placement_use_the_same_layout() {
     let (surface, popup_layout) = layout_tooltip(popup, viewport, &mut FixedText);
     assert_eq!(
         surface.children[0].children[0].text("text"),
-        Some("预览信息")
+        Some("Preview info")
     );
     assert!(popup_layout.bounds.width > 0.0 && popup_layout.bounds.height > 0.0);
     assert_eq!(popup_layout.bounds.intersect(viewport), popup_layout.bounds);
@@ -7211,7 +7232,7 @@ fn tooltip_focus_and_modal_scope_keep_background_hints_hidden() {
             .unwrap()
             .node
             .text("text"),
-        Some("关闭当前对话框")
+        Some("Close dialog")
     );
 }
 
@@ -7524,7 +7545,7 @@ fn tree_rename_follows_identity_and_checks_the_original_field() {
     let model = ui.model_records();
     let identity = model.row_key(1);
     let mut external = model.row(1).unwrap();
-    assert_eq!(external.label, "源码");
+    assert_eq!(external.label, "Source");
     external.detail = "保留外部修改".into();
     assert!(model.set_row(1, external));
     assert!(model.sort_by(|a, b| b.id.cmp(&a.id)));
@@ -7698,7 +7719,7 @@ fn tree_commands_reveal_ancestors_and_restore_current_to_a_visible_parent() {
     );
     assert_eq!(
         ui.node("node-status").text("text"),
-        Some("节点 103 · 深度 3 · 显示行 3 · 已选 0")
+        Some("Node 103 · Depth 3 · Visible rows 3 · Selected 0")
     );
     ui.click("collapse-all");
     assert_eq!(ui.component().get_current(), 1);
@@ -7741,7 +7762,7 @@ fn tree_reveal_scrolls_to_the_requested_key_and_keeps_row_virtualization() {
             .map(|key| SizedBranch {
                 key,
                 parent: if key == 0 { -1 } else { 0 },
-                label: format!("目录 {key}"),
+                label: format!("Folder {key}"),
                 height: xrack_runtime::Length(34.0),
             })
             .collect(),
@@ -7870,20 +7891,20 @@ fn changing_tree_branch_returns_an_unbound_scroll_view_to_the_top() {
         SizedBranch {
             key: 1,
             parent: -1,
-            label: "项目".into(),
+            label: "Project".into(),
             height: xrack_runtime::Length(34.0),
         },
         SizedBranch {
             key: 2,
             parent: -1,
-            label: "文档".into(),
+            label: "Documents".into(),
             height: xrack_runtime::Length(34.0),
         },
     ];
     records.extend((0..1000).map(|index| SizedBranch {
         key: 1000 + index,
         parent: if index < 500 { 1 } else { 2 },
-        label: format!("记录 {index}"),
+        label: format!("History {index}"),
         height: xrack_runtime::Length(34.0),
     }));
     component.set_records(records);
@@ -8560,7 +8581,9 @@ fn custom_table_cells_share_model_identity_and_keep_local_state_through_scroll_a
 fn nested_table_editors_and_paste_history_update_only_changed_fields() {
     let mut ui = NestedRecordsDemo::new();
     ui.on_decode_quantity(|text| {
-        let value = text.strip_suffix('件').and_then(|text| text.parse().ok());
+        let value = text
+            .strip_suffix(" units")
+            .and_then(|text| text.parse().ok());
         QuantityPaste {
             accepted: value.is_some(),
             value: value.unwrap_or_default(),
@@ -8599,7 +8622,7 @@ fn nested_table_editors_and_paste_history_update_only_changed_fields() {
     let paste = ui
         .prepare_table_paste(&ui.render_shared(), &table, 0, vec![0, 1, 2, 3])
         .unwrap();
-    assert!(paste("29件\ttrue\tstock note\treserve note"));
+    assert!(paste("29 units\ttrue\tstock note\treserve note"));
     assert!(model.sort_by(|left, right| right.location.key.cmp(&left.location.key)));
     let index = model.row_index(first).unwrap();
     let mut row = model.row(index).unwrap();
@@ -8619,7 +8642,10 @@ fn nested_table_editors_and_paste_history_update_only_changed_fields() {
         ),
         (13, false, "updated separately")
     );
-    assert_eq!((row.reserve.units, row.reserve.note.as_str()), (44, "备用"));
+    assert_eq!(
+        (row.reserve.units, row.reserve.note.as_str()),
+        (44, "Spare")
+    );
     assert!(ui.replay_table_edit_at(&ui.render_shared(), &table, false));
     assert!(model.row(index).unwrap().stock.available);
     assert!(ui.replay_table_edit_at(&ui.render_shared(), &table, false));
@@ -8662,7 +8688,7 @@ fn nested_roles_project_shared_model_values_and_tree_edit_updates_other_views() 
     let scene = prepare(&ui);
     assert_eq!(
         xrack_runtime::combo_text(scene.at_path(&[0, 0]).unwrap()),
-        "仓库 A"
+        "Repository A"
     );
     assert_eq!(
         scene
@@ -8685,7 +8711,7 @@ fn nested_roles_project_shared_model_values_and_tree_edit_updates_other_views() 
     ));
     let scene = prepare(&ui);
     let child = [0, 1, 1, 1, 0, 0];
-    assert_eq!(scene.at_path(&child).unwrap().text("text"), Some("货位 B"));
+    assert_eq!(scene.at_path(&child).unwrap().text("text"), Some("Bin B"));
     assert_eq!(
         scene
             .at_path(&tree)
@@ -8696,7 +8722,7 @@ fn nested_roles_project_shared_model_values_and_tree_edit_updates_other_views() 
             .height(1),
         42.0
     );
-    assert!(ui.commit_table_cell(&scene, &child, "货位 B", "Moved shelf".into()));
+    assert!(ui.commit_table_cell(&scene, &child, "Bin B", "Moved shelf".into()));
     assert!(ui.control_at(&scene, &table, ControlAction::Select(1)));
     ui.set_selected_location(2);
     let scene = prepare(&ui);
@@ -8714,7 +8740,7 @@ fn nested_roles_project_shared_model_values_and_tree_edit_updates_other_views() 
     );
     assert_eq!(
         ui.copy_table_at(&scene, &table, &[0, 1, 2]).as_deref(),
-        Some("Moved shelf\t5\t待检")
+        Some("Moved shelf\t5\tAwaiting inspection")
     );
     assert_eq!(model.row(1).unwrap().location.key, 2);
 }
@@ -8748,12 +8774,15 @@ fn tree_component_editors_resolve_the_model_index_below_an_expanded_branch() {
     let (scene, layout) = prepare(&ui, &input);
     input.reconcile(&scene, &layout);
     let child = [0, 1, 0, 0, 0, 0];
-    assert_eq!(scene.at_path(&child).unwrap().text("text"), Some("子记录"));
+    assert_eq!(
+        scene.at_path(&child).unwrap().text("text"),
+        Some("Child record")
+    );
     assert!(ui.edit_at(&scene, &child, "已编辑".into()));
     assert!(ui.dispatch_at(&scene, &child, "accepted"));
     assert_eq!(ui.get_committed_index(), 0);
     assert_eq!(model.row(0).unwrap().label, "已编辑");
-    assert_eq!(model.row(1).unwrap().label, "目录");
+    assert_eq!(model.row(1).unwrap().label, "Folder");
 }
 
 #[test]
@@ -9375,7 +9404,7 @@ fn custom_clipboard_paste_validates_mixed_cells_and_offscreen_rows_before_writin
     ui.on_decode_quantity(|text, units, index| {
         assert_eq!(units, index * 2);
         let decoded = text
-            .strip_suffix('件')
+            .strip_suffix(" units")
             .and_then(|number| number.trim().parse::<i64>().ok());
         QuantityPaste {
             accepted: decoded.is_some(),
@@ -9424,7 +9453,7 @@ fn custom_clipboard_paste_validates_mixed_cells_and_offscreen_rows_before_writin
                 let quantity = if invalid && index == 30 {
                     "invalid".into()
                 } else {
-                    format!("{}件", 100 + index)
+                    format!("{} units", 100 + index)
                 };
                 format!("TRUE\t\"New\t{index}\"\t{quantity}")
             })
@@ -9469,7 +9498,7 @@ fn custom_clipboard_paste_honors_live_policy_visibility_and_model_revision() {
     ui.set_lock_names(false);
     assert!(!prepare(&ui, vec![0])("\"\""));
     ui.set_show_quantity(false);
-    assert!(!prepare(&ui, vec![0, 1])("Valid name\t55件"));
+    assert!(!prepare(&ui, vec![0, 1])("Valid name\t55 units"));
     assert_eq!(model.snapshot(), original);
     let pending = prepare(&ui, vec![0]);
     let mut changed = model.row(1).unwrap();
@@ -12062,7 +12091,7 @@ fn table_edit_triggers_distinguish_first_click_selected_click_and_typing() {
         Instant::now()
     ));
     assert_eq!(input.editor_value(scene.at_path(&owner).unwrap()), "研发组");
-    assert_eq!(ui.model_records().row(0).unwrap().owner, "网络组");
+    assert_eq!(ui.model_records().row(0).unwrap().owner, "Network team");
     assert!(input.commit_table_edit(&mut ui, &scene));
     assert_eq!(ui.model_records().row(0).unwrap().owner, "研发组");
 
@@ -12423,7 +12452,7 @@ fn record_cell_edit_preserves_other_fields_and_detects_field_conflicts() {
         model.row(0).unwrap(),
         StockRow {
             name: "核心交换机".into(),
-            owner: "网络组".into(),
+            owner: "Network team".into(),
             units: 17,
             available: true,
             load: 0.25,
@@ -12691,11 +12720,11 @@ fn table_edit_starts_on_the_keyboard_selected_row_and_cancels_offscreen() {
 #[test]
 fn counter_click_updates_dependent_labels() {
     let mut ui = UiDriver::new(Counter::new(), FixedText, Size::new(320.0, 180.0));
-    assert_eq!(ui.node("label").text("text"), Some("计数：0"));
+    assert_eq!(ui.node("label").text("text"), Some("Count: 0"));
     ui.click("add");
     ui.click("add");
-    assert_eq!(ui.node("label").text("text"), Some("计数：2"));
-    assert_eq!(ui.node("status").text("text"), Some("加倍：4"));
+    assert_eq!(ui.node("label").text("text"), Some("Count: 2"));
+    assert_eq!(ui.node("status").text("text"), Some("Double: 4"));
     assert_eq!(ui.focused(), Some("add"));
 }
 
@@ -12774,7 +12803,7 @@ fn navigation_stack_restores_focus_and_page_state_through_replace_and_pop() {
     assert_eq!(ui.focused(), Some("detail-next"));
     assert_eq!(
         ui.node("detail-counter").children[0].text("text"),
-        Some("此页计数：1")
+        Some("Page count:1")
     );
     assert!(ui.back());
     assert_eq!(ui.focused(), Some("overview-next"));
@@ -12847,7 +12876,7 @@ fn stack_page_guards_keep_an_inactive_draft_and_deliver_lifecycle_after_commit()
     );
     assert_eq!(
         ui.node("route-status").text("text"),
-        Some("当前页 home · 编辑页索引 -1")
+        Some("Current page home · Edit page index -1")
     );
     assert!(ui.node("preview").children.is_empty());
     assert!(!ui.node("confirm-leave").is_visible());
@@ -12884,7 +12913,7 @@ fn stack_status_and_back_button_bind_to_live_routes() {
     let mut ui = UiDriver::new(linked, FixedText, viewport);
     assert_eq!(
         ui.node("stack-status").text("text"),
-        Some("栈顶 summary · 深度 1 · 导航 0 次")
+        Some("Top of stack summary · Depth 1 · Navigation 0 times")
     );
     assert!(!ui.can_hit("summary-back"));
 
@@ -12894,7 +12923,7 @@ fn stack_status_and_back_button_bind_to_live_routes() {
     ui.click("overview-deep-link");
     assert_eq!(
         ui.node("stack-status").text("text"),
-        Some("栈顶 overview · 深度 1 · 导航 0 次")
+        Some("Top of stack overview · Depth 1 · Navigation 0 times")
     );
 
     let mut ui = UiDriver::new(StackDemo::new(), FixedText, viewport);
@@ -12905,13 +12934,13 @@ fn stack_status_and_back_button_bind_to_live_routes() {
     );
     assert_eq!(
         ui.node("stack-status").text("text"),
-        Some("栈顶 review · 深度 3 · 导航 1 次")
+        Some("Top of stack review · Depth 3 · Navigation 1 times")
     );
     assert!(ui.node("details").children.is_empty());
     ui.click("review-home");
     assert_eq!(
         ui.node("stack-status").text("text"),
-        Some("栈顶 overview · 深度 1 · 导航 2 次")
+        Some("Top of stack overview · Depth 1 · Navigation 2 times")
     );
     assert_eq!(ui.focused(), Some("overview-deep-link"));
 }
@@ -12939,8 +12968,8 @@ fn menu_bar_skips_disabled_items_and_navigates_submenus() {
     assert_eq!(ui.focused(), Some("file-menu"));
     ui.menu_key(MenuKey::Down);
     assert_eq!(ui.menus().len(), 1);
-    assert!(!ui.click_menu_row("导入"));
-    assert_eq!(ui.node("status").text("text"), Some("请选择一条命令"));
+    assert!(!ui.click_menu_row("Import"));
+    assert_eq!(ui.node("status").text("text"), Some("Choose a command"));
     ui.menu_key(MenuKey::Down);
     ui.menu_key(MenuKey::Right);
     assert_eq!(ui.menus().len(), 2);
@@ -12949,25 +12978,25 @@ fn menu_bar_skips_disabled_items_and_navigates_submenus() {
     ui.menu_key(MenuKey::Right);
     ui.menu_key(MenuKey::End);
     ui.menu_key(MenuKey::Accept);
-    assert_eq!(ui.node("status").text("text"), Some("已导出图像"));
+    assert_eq!(ui.node("status").text("text"), Some("Image exported"));
     assert!(ui.menus().is_empty());
     assert_eq!(ui.focused(), Some("file-menu"));
 
     ui.click("view-menu");
-    assert!(ui.click_menu_row("显示网格"));
+    assert!(ui.click_menu_row("Show grid"));
     assert!(ui.node("grid-item").boolean("checked", false));
-    assert_eq!(ui.node("status").text("text"), Some("已显示网格"));
+    assert_eq!(ui.node("status").text("text"), Some("Grid shown"));
     ui.click("file-menu");
     ui.click("background-button");
     assert!(ui.menus().is_empty());
     assert_eq!(
         ui.node("background-button").text("text"),
-        Some("背景计数 · 0")
+        Some("Background count · 0")
     );
     ui.click("background-button");
     assert_eq!(
         ui.node("background-button").text("text"),
-        Some("背景计数 · 1")
+        Some("Background count · 1")
     );
 }
 
@@ -13085,28 +13114,28 @@ fn menu_shortcuts_dispatch_in_the_active_scope_and_ignore_conflicts() {
     let context = "Primary+R".parse().unwrap();
 
     assert!(ui.menu_shortcut(new));
-    assert_eq!(ui.node("status").text("text"), Some("已新建"));
+    assert_eq!(ui.node("status").text("text"), Some("Created"));
     assert!(!ui.menu_shortcut("Primary+I".parse().unwrap()));
     assert!(!ui.menu_shortcut("Primary+E".parse().unwrap()));
     assert!(ui.menu_shortcut("shift+primary+e".parse().unwrap()));
-    assert_eq!(ui.node("status").text("text"), Some("已导出图像"));
+    assert_eq!(ui.node("status").text("text"), Some("Image exported"));
     assert!(ui.menu_shortcut(grid));
     assert!(ui.node("grid-item").boolean("checked", false));
-    assert_eq!(ui.node("status").text("text"), Some("已显示网格"));
+    assert_eq!(ui.node("status").text("text"), Some("Grid shown"));
 
     assert!(!ui.menu_shortcut(context));
     assert!(ui.context_menu("workspace"));
     assert!(!ui.menu_shortcut(new));
     assert!(ui.menu_shortcut(context));
     assert!(ui.menus().is_empty());
-    assert_eq!(ui.node("status").text("text"), Some("已刷新工作区"));
+    assert_eq!(ui.node("status").text("text"), Some("Workspace refreshed"));
 
     ui.click("dialog-button");
     assert!(!ui.menu_shortcut(new));
     assert!(!ui.menu_shortcut(context));
     assert!(ui.keyboard_context_menu());
     assert!(ui.menu_shortcut(context));
-    assert_eq!(ui.node("status").text("text"), Some("已检查属性"));
+    assert_eq!(ui.node("status").text("text"), Some("Properties checked"));
     assert_eq!(ui.focused(), Some("inspector-area"));
     ui.escape();
     assert!(ui.menu_shortcut(new));
@@ -13117,7 +13146,10 @@ fn menu_shortcuts_dispatch_in_the_active_scope_and_ignore_conflicts() {
     assert!(!conflict.menu_shortcut(grid));
     assert!(!conflict.menu_shortcut(new));
     assert!(!conflict.node("grid-item").boolean("checked", false));
-    assert_eq!(conflict.node("status").text("text"), Some("请选择一条命令"));
+    assert_eq!(
+        conflict.node("status").text("text"),
+        Some("Choose a command")
+    );
 }
 
 #[test]
@@ -13141,7 +13173,7 @@ fn action_shares_state_across_presentations_and_rejects_stale_activation() {
     assert!(!ui.node("grid-button").boolean("checked", true));
     assert_eq!(ui.component().get_grid_activations(), 2);
     ui.click("view-menu");
-    assert!(ui.click_menu_row("显示网格"));
+    assert!(ui.click_menu_row("Show grid"));
     assert!(ui.node("grid-button").boolean("checked", false));
     assert_eq!(ui.component().get_grid_activations(), 3);
 
@@ -13284,7 +13316,7 @@ fn action_groups_share_exclusive_state_across_menu_toolbar_and_shortcuts() {
     assert_eq!(ui.component().get_mode_activations(), 2);
 
     ui.click("modes-menu");
-    assert!(ui.click_menu_row("详细"));
+    assert!(ui.click_menu_row("Detailed"));
     check(&ui, false);
     assert_eq!(ui.component().get_mode_at_action(), "detail");
     assert_eq!(ui.component().get_mode_activations(), 3);
@@ -13332,15 +13364,15 @@ fn action_groups_share_exclusive_state_across_menu_toolbar_and_shortcuts() {
 fn context_menu_respects_modal_scope_and_restores_focus() {
     let mut ui = UiDriver::new(MenuDemo::new(), FixedText, Size::new(620.0, 366.0));
     assert!(ui.context_menu("workspace"));
-    assert!(ui.click_menu_row("刷新"));
-    assert_eq!(ui.node("status").text("text"), Some("已刷新工作区"));
+    assert!(ui.click_menu_row("Refresh"));
+    assert_eq!(ui.node("status").text("text"), Some("Workspace refreshed"));
 
     ui.click("dialog-button");
     assert_eq!(ui.focused(), Some("inspector-area"));
     assert!(ui.keyboard_context_menu());
-    assert_eq!(ui.menus()[0].rows[0].label, "检查属性");
-    assert!(ui.click_menu_row("检查属性"));
-    assert_eq!(ui.node("status").text("text"), Some("已检查属性"));
+    assert_eq!(ui.menus()[0].rows[0].label, "Inspect properties");
+    assert!(ui.click_menu_row("Inspect properties"));
+    assert_eq!(ui.node("status").text("text"), Some("Properties checked"));
     assert!(ui.node("inspector").is_visible());
     assert_eq!(ui.focused(), Some("inspector-area"));
     ui.escape();

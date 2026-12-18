@@ -7,14 +7,14 @@ use xrack_game::terrain::{Brush, Surface, Terrain};
 impl Editor {
     pub(super) fn ground_point(&self, screen: [f64; 2]) -> io::Result<[f64; 2]> {
         if !screen.into_iter().all(f64::is_finite) {
-            return Err(invalid("无效视口坐标"));
+            return Err(invalid("Invalid viewport coordinates"));
         }
         let map = self.doc.current();
         let Some(t) = &map.scene.terrain else {
             return self
                 .camera
                 .intersect_plane(screen, 0.)
-                .ok_or_else(|| invalid("射线未命中地面"));
+                .ok_or_else(|| invalid("Ray missed ground"));
         };
         let (w, h, scale) = dimensions(map);
         let [nx, nz] = t.size().map(|n| n as f64 * t.spacing());
@@ -29,7 +29,7 @@ impl Editor {
         };
         let [x, _, z] = t
             .intersect_segment(at(0.01), at(1000.))
-            .ok_or_else(|| invalid("请在地形表面落笔"))?;
+            .ok_or_else(|| invalid("Start on the terrain"))?;
         Ok([x / sx, z / sz])
     }
 
@@ -47,7 +47,7 @@ impl Editor {
             || ui.get_player()
             || !ui.get_landscape()
         {
-            return Err(invalid("请进入本地 3D 地形模式"));
+            return Err(invalid("Open a local 3D Terrain mode"));
         }
         let (w, h, k) = dimensions(self.doc.current());
         let screen = self.world_view.take_path(first, last);
@@ -62,7 +62,7 @@ impl Editor {
         let mode = ui.get_ground_tool();
         let mirror = ui.get_mirror_brush();
         let mut prepared = None;
-        let changed = self.doc.transaction("地形笔画", |map| {
+        let changed = self.doc.transaction("Terrain stroke", |map| {
             if map.scene.terrain.is_none() {
                 let count = [w, h].map(|v| (v / k * 2.5).round().clamp(2., 96.) as usize);
                 map.scene.terrain = Some(Terrain::sample(count, 40, |_| 0, |_| Surface::Grass)?);
@@ -71,12 +71,12 @@ impl Editor {
                 .scene
                 .terrain
                 .as_mut()
-                .ok_or_else(|| invalid("缺少地形"))?;
+                .ok_or_else(|| invalid("Missing terrain"))?;
             let [nx, nz] = t.size().map(|n| n as f64 * t.spacing());
             let convert = |[x, z]: [f64; 2]| [x * k / w * nx, z * k / h * nz];
             for &[x, z] in &path {
                 if x.abs() * 2. * k > w + 1e-6 || z.abs() * 2. * k > h + 1e-6 {
-                    return Err(invalid("笔刷超出地图"));
+                    return Err(invalid("Brush outside map"));
                 }
             }
             let brush = if ui.get_paint_stack() {
@@ -107,7 +107,7 @@ impl Editor {
                         amplitude: strength as u16,
                         seed: ui.get_plant_seed() as u32,
                     },
-                    _ => return Err(invalid("未知地形工具")),
+                    _ => return Err(invalid("Unknown terrain tool")),
                 }
             };
             let path = path.iter().copied().map(convert).collect::<Vec<_>>();
@@ -117,7 +117,7 @@ impl Editor {
             Ok::<_, io::Error>(())
         })?;
         if !changed {
-            return Ok("笔画未改变地形");
+            return Ok("Stroke had no effect");
         }
         let terrain = self
             .doc
@@ -125,24 +125,24 @@ impl Editor {
             .scene
             .terrain
             .as_ref()
-            .ok_or_else(|| invalid("缺少地形"))?;
+            .ok_or_else(|| invalid("Missing terrain"))?;
         let [nx, nz] = terrain.size().map(|n| n as f64 * terrain.spacing());
         ui.set_ground_x(w / k / nx);
         ui.set_ground_z(h / k / nz);
         ui.set_has_terrain(true);
         self.forest.invalidate();
-        ui.set_terrain(prepared.ok_or_else(|| invalid("地形生成失败"))?);
-        Ok("地形笔画已应用，撤销可恢复本次笔画")
+        ui.set_terrain(prepared.ok_or_else(|| invalid("Terrain generation failed"))?);
+        Ok("Terrain stroke applied. Undo restores this stroke")
     }
 }
 
 const SURFACES: [(Surface, &str); 6] = [
-    (Surface::Grass, "草地"),
-    (Surface::Earth, "泥土"),
-    (Surface::Rock, "岩石"),
-    (Surface::Road, "道路"),
-    (Surface::Water, "水域"),
-    (Surface::Bridge, "桥面"),
+    (Surface::Grass, "Grass"),
+    (Surface::Earth, "Soil"),
+    (Surface::Rock, "Rock"),
+    (Surface::Road, "Road"),
+    (Surface::Water, "Water"),
+    (Surface::Bridge, "Bridge"),
 ];
 impl Editor {
     pub(super) fn draw_paint(&self, ui: &mut Studio) {
@@ -176,12 +176,12 @@ impl Editor {
                         key: k as i64,
                         chosen: k as i64 == slot,
                         label: format!(
-                            "{}  {}   {}%    {}格 {}",
+                            "{}  {}   {}%    {} cells {}",
                             if l.visible { "●" } else { "○" },
                             title,
                             (u16::from(l.opacity) * 100 + 127) / 255,
                             l.painted_cells(),
-                            if l.locked { "锁" } else { "" }
+                            if l.locked { "Lock" } else { "" }
                         ),
                     }
                 })
@@ -202,13 +202,13 @@ impl Editor {
             || ui.get_ground_mode() != 0
             || ui.get_player()
         {
-            return Err(invalid("请先进入地形模式"));
+            return Err(invalid("Enter terrain mode first"));
         }
         if verb == "paint-layer-open" {
-            return Ok("绘制层不改变底层通行规则");
+            return Ok("Paint layers do not change traversal");
         }
         if !ui.get_paint_stack() {
-            return Err(invalid("请打开绘制层"));
+            return Err(invalid("Open paint layers"));
         }
         if verb == "paint-layer-pick" {
             if self
@@ -219,13 +219,13 @@ impl Editor {
                 .as_ref()
                 .is_none_or(|t| t.layers().get(n as usize).is_none())
             {
-                return Err(invalid("无效的绘制层"));
+                return Err(invalid("Invalid paint layer"));
             }
             ui.set_paint_active(n);
-            return Ok("已选择绘制层");
+            return Ok("Paint layer selected");
         }
         let mut index = ui.get_paint_active() as usize;
-        self.doc.transaction("地表绘制层", |map| {
+        self.doc.transaction("Paint layer", |map| {
             if map.scene.terrain.is_none() && verb == "paint-layer-new" {
                 let (w, h, k) = dimensions(map);
                 let count = [w, h].map(|v| (v / k * 2.5).round().clamp(2., 96.) as usize);
@@ -235,13 +235,13 @@ impl Editor {
                 .scene
                 .terrain
                 .as_mut()
-                .ok_or_else(|| invalid("请添加绘制层"))?;
+                .ok_or_else(|| invalid("Add a paint layer"))?;
             match verb {
                 "paint-layer-new" => {
                     index = t.new_layer(
                         SURFACES
                             .get(n as usize)
-                            .ok_or_else(|| invalid("材质无效"))?
+                            .ok_or_else(|| invalid("Invalid material"))?
                             .0,
                     )?;
                 }
@@ -256,7 +256,7 @@ impl Editor {
                 "paint-layer-fade" => {
                     let layer = t.layer_mut(index)?;
                     if layer.locked {
-                        return Err(invalid("图层已锁定"));
+                        return Err(invalid("Layer locked"));
                     }
                     layer.opacity =
                         (i64::from(layer.opacity) + n.signum() * 26).clamp(0, 255) as u8;
@@ -264,7 +264,7 @@ impl Editor {
                 "paint-layer-move" => {
                     let to = index
                         .checked_add_signed(n.signum() as isize)
-                        .ok_or_else(|| invalid("已到图层边界"))?;
+                        .ok_or_else(|| invalid("Reached the layer boundary"))?;
                     t.reorder_layer(index, to)?;
                     index = to;
                 }
@@ -272,7 +272,7 @@ impl Editor {
                     t.remove_layer(index)?;
                     index = index.saturating_sub(1);
                 }
-                _ => return Err(invalid("未知绘制操作")),
+                _ => return Err(invalid("Unknown paint action")),
             }
             map.to_tiled()?;
             terrain_mesh(map)?;
@@ -280,6 +280,6 @@ impl Editor {
         })?;
         ui.set_paint_active(index as i64);
         self.set_terrain(ui)?;
-        Ok("已更新地表合成，撤销可恢复")
+        Ok("Surface composite updated. Undo to restore")
     }
 }

@@ -57,7 +57,10 @@ impl Battle {
             _ => self.picked = vec![id],
         }
         self.refresh_selection();
-        self.hint = format!("已选 {} 人  ·  右键下令", self.picked.len());
+        self.hint = format!(
+            "Selected {} players  ·  Right-click to order",
+            self.picked.len()
+        );
     }
 
     pub fn center(&mut self, at: Pos) {
@@ -121,7 +124,7 @@ impl Battle {
                 if !b.kind.friendly() {
                     if !extend && self.field_orders && self.blue.vision.sees(b.pos) {
                         self.inspected = Some(b.id);
-                        self.hint = "查看目标  ·  情报随视野更新".into();
+                        self.hint = "View target  ·  Intel updates with vision".into();
                         return;
                     }
                 } else if same {
@@ -159,9 +162,9 @@ impl Battle {
             }
         }
         self.hint = if self.picked.is_empty() {
-            "框选部队，或按 1 选择全军、按 2 选择工匠"
+            "Select units, or press 1 Select army. Press 2 Select worker"
         } else {
-            "右键移动、集火或采集。按住 Shift 追加指令。"
+            "Right-click to move, Focus or gather. Hold Shift Queue order."
         }
         .into();
     }
@@ -216,7 +219,7 @@ impl Battle {
             && !repair
             && !target.is_some_and(|b| b.kind.resource() || !b.complete)
         {
-            self.hint = "请点选树木、矿场或未完工建筑".into();
+            self.hint = "Select trees, mine or unfinished building".into();
             return;
         }
         if units.is_empty() {
@@ -231,18 +234,18 @@ impl Battle {
                         (
                             Order::Harvest(b.id),
                             if b.kind == Mine {
-                                "新工匠将自动采金"
+                                "New workers mine gold"
                             } else {
-                                "新工匠将自动伐木"
+                                "New workers gather wood"
                             },
                         )
                     }
                     Some(b) if b.kind.friendly() && b.kind.mobile() => {
-                        (Order::Follow(b.id), "新兵将跟随指定友军")
+                        (Order::Follow(b.id), "Recruits follow the chosen ally")
                     }
                     _ => (
                         Order::Move(self.surface.landing(p, 0.43)),
-                        "已设置新兵集结点",
+                        "Rally point set",
                     ),
                 };
                 if let Some(u) = self.edit(id) {
@@ -252,18 +255,18 @@ impl Battle {
                 self.marker = Some((p, self.tick + 30));
                 return;
             }
-            self.hint = "请先选择可移动的单位".into();
+            self.hint = "Select mobile units first".into();
             return;
         }
         let attack = std::mem::take(&mut self.assault);
-        let mut text = if attack { "进攻移动" } else { "移动" };
+        let mut text = if attack { "Attack move" } else { "Move" };
         let goals = if follow.is_some() || target.is_some_and(|b| b.kind.hostile()) {
             vec![p; units.len()]
         } else {
             formation(&units, p, &bodies, &self.surface, self.expedition)
         };
         if goals.is_empty() {
-            self.hint = "附近无法展开队形，请换一处空地".into();
+            self.hint = "No room to form up. Choose open ground".into();
             return;
         }
         let mut rejected = 0;
@@ -278,31 +281,31 @@ impl Battle {
             };
             let order = match target {
                 _ if intent == Intent::Patrol => {
-                    text = "巡逻";
+                    text = "Patrol";
                     Order::Patrol(body.pos, goal)
                 }
                 Some(b) if follow.is_some() => {
-                    text = "跟随";
+                    text = "Follow";
                     Order::Follow(b.id)
                 }
                 Some(b) if b.kind.hostile() => {
-                    text = "集中攻击";
+                    text = "Focus fire";
                     Order::Focus(b.id)
                 }
                 Some(b) if b.kind.resource() && u.kind == Worker => {
                     text = if b.kind == Mine {
-                        "开采赤金"
+                        "Mine gold"
                     } else {
-                        "采集铁木"
+                        "Gather wood"
                     };
                     Order::Harvest(b.id)
                 }
                 Some(b) if repair && u.kind == Worker => {
-                    text = "维修建筑";
+                    text = "Repair";
                     Order::Build(b.id)
                 }
                 Some(b) if !b.complete && u.kind == Worker => {
-                    text = "协助建造";
+                    text = "Help build";
                     Order::Build(b.id)
                 }
                 _ if attack => Order::AttackMove(goal),
@@ -318,21 +321,21 @@ impl Battle {
         }
         let accepted = units.len() - rejected - grounded;
         if grounded > 0 && accepted == 0 {
-            self.hint = "当前兵种无法对空，改用弓手、术师或巡卫".into();
+            self.hint = "Cannot attack air. Use archers, mages or sentinels.".into();
             return;
         }
         if accepted > 0 {
             self.marker = Some((p, self.tick + 15));
         }
         self.hint = match (accepted, rejected) {
-            (0, _) => "指令队列已满  ·  未追加，最多排队 16 条".into(),
+            (0, _) => "Order queue full  ·  Not queued, Queue limit 16 entries".into(),
             (_, 0) => format!(
-                "{}{}  ·  {} 人",
-                if queue { "追加指令 · " } else { "" },
+                "{}{}  ·  {} players",
+                if queue { "Queue order · " } else { "" },
                 text,
                 accepted
             ),
-            _ => format!("{} 人追加{}  ·  {} 人队列已满", accepted, text, rejected),
+            _ => format!("{} queued {}  ·  {} queues full", accepted, text, rejected),
         };
     }
 
@@ -349,7 +352,7 @@ impl Battle {
         {
             self.recover(d.id, false);
         } else {
-            self.hint = "还未发现战利品  ·  C 查看营地".into();
+            self.hint = "No loot found  ·  C View camp".into();
         }
     }
     pub fn reset_mode(&mut self) {
@@ -445,9 +448,9 @@ impl Battle {
             "f3" | "i" => {
                 self.debug = !self.debug;
                 self.hint = if self.debug {
-                    "碰撞范围  ·  [ / ] 调整选中半径  ·  0 重置  ·  I 关闭"
+                    "Collision bounds  ·  [ / ] Adjust radius  ·  0 Reset  ·  I Close"
                 } else {
-                    "已关闭调试"
+                    "Debug off"
                 }
                 .into();
                 return;
@@ -462,9 +465,9 @@ impl Battle {
                 if let Some(alert) = self.latest_alert() {
                     self.center(alert.at);
                     self.marker = Some((alert.at, self.tick + 30));
-                    self.hint = format!("已定位受袭位置 · {}", alert.kind.name());
+                    self.hint = format!("Attack site located · {}", alert.kind.name());
                 } else {
-                    self.hint = "没有近期警报".into();
+                    self.hint = "No recent alerts".into();
                 }
             }
             "f4" if !self.classic => self.journal = !self.journal,
@@ -483,17 +486,17 @@ impl Battle {
                     if locate {
                         self.center(hero.pos);
                     }
-                    self.hint = format!("{} · K 学习技能，连按两次定位", kind.name());
+                    self.hint = format!("{} · K Learn skill, double-tap to locate", kind.name());
                 } else {
                     self.hint = if self.blue.heroes[i].revival > 0 {
-                        format!("{}正在复苏", kind.name())
+                        format!("{} Reviving", kind.name())
                     } else {
                         if i == 2 {
-                            "升级要塞后在祭坛按 R 招募".into()
+                            "Upgrade to a fortress then at the altar press R Recruit".into()
                         } else if self.oracle_waiting() {
-                            "霜语者正在训练".into()
+                            "Training Frostcaller".into()
                         } else {
-                            "先选兵营研究符文学，再按 L 招募霜语者".into()
+                            "Research runecraft at the barracks, then press L to recruit a Frostcaller.".into()
                         }
                     };
                 }
@@ -508,7 +511,7 @@ impl Battle {
                 if let Some(i) = groups.iter().position(|&kind| Some(kind) == self.focused()) {
                     let kind = groups[(i + 1) % groups.len()];
                     self.focus_group(kind);
-                    self.hint = format!("当前分组 · {}  ·  Tab 切换", kind.name());
+                    self.hint = format!("Current group · {}  ·  Tab Switch", kind.name());
                 }
             }
             "hire" | "buy-veil" | "buy-bell" | "buy-red" | "buy-blue" | "buy-lens" | "buy-fang"
@@ -518,7 +521,7 @@ impl Battle {
                 self.training.open = false;
                 self.training.selling = false;
                 self.reset_mode();
-                self.hint = "已取消".into();
+                self.hint = "Canceled".into();
             }
             "member" | "remove-member" | "locate-member" | "isolate-kind" => {
                 self.pick_member(&code, a);
@@ -551,7 +554,7 @@ impl Battle {
             "order" | "append" | "map-order" | "map-append" => {
                 if self.pending.is_some() || self.blast || self.page != Page::Main {
                     self.reset_mode();
-                    self.hint = "已取消".into();
+                    self.hint = "Canceled".into();
                     return;
                 }
                 let target = if code.starts_with("map-") {
@@ -593,9 +596,9 @@ impl Battle {
                     .collect();
                 self.refresh_selection();
                 self.hint = if code == "1" || code == "all-army" {
-                    "全军待命  ·  按 A 后点击目的地，沿途迎敌"
+                    "Army ready  ·  Press A and click to attack move"
                 } else {
-                    "工匠待命  ·  右键采集，B 打开建造目录"
+                    "Worker ready  ·  Right-click to gather, B Open build menu"
                 }
                 .into();
             }
@@ -627,10 +630,14 @@ impl Battle {
                             self.groups[idx].push(id);
                         }
                     }
-                    self.hint = format!("已扩编第 {} 队  ·  {} 个单位", n, self.groups[idx].len());
+                    self.hint = format!(
+                        "Expanded group {} team  ·  {} units",
+                        n,
+                        self.groups[idx].len()
+                    );
                 } else if code.starts_with("save") {
                     self.groups[idx].clone_from(&self.picked);
-                    self.hint = format!("已保存第 {} 队  ·  {} 个单位", n, self.picked.len());
+                    self.hint = format!("Saved slot {} team  ·  {} units", n, self.picked.len());
                 } else {
                     self.inspected = None;
                     self.picked.clone_from(&self.groups[idx]);
@@ -650,7 +657,7 @@ impl Battle {
                         }
                     }
                     self.last_group = Some((idx, self.tick));
-                    self.hint = format!("第 {} 队  ·  {} 个单位", n, self.picked.len());
+                    self.hint = format!("No. {} team  ·  {} units", n, self.picked.len());
                 }
             }
             "backspace" => {
@@ -664,9 +671,9 @@ impl Battle {
                     }
                 }
                 self.hint = if undone == 0 {
-                    "没有待执行的指令".into()
+                    "No pending orders".into()
                 } else {
-                    format!("已撤回 {} 人的最后一条排队指令", undone)
+                    format!("Recalled {} last queued orders", undone)
                 };
             }
             "swap-slot" | "give-slot"
@@ -696,13 +703,13 @@ impl Battle {
                         self.center(camp.pos);
                         self.marker = Some((camp.pos, self.tick + 40));
                         self.hint = format!(
-                            "{}  ·  {}级营地  ·  A 后点击营地进攻，清剿后按 G 拾取",
+                            "{}  ·  Tier {} camp  ·  Press A and click to attack. Press G for loot.",
                             camp.name,
                             camp.tier + 1
                         );
                         break;
                     }
-                    self.hint = "营地已全部清剿".into();
+                    self.hint = "All camps cleared".into();
                 }
             }
             "map" => self.center(p),
@@ -723,11 +730,11 @@ impl Battle {
                         self.hint = if site.known {
                             format!("{}  ·  {}", site.name, site.benefit())
                         } else {
-                            "未知据点  ·  右键派遣部队，清敌后驻留 2 秒".into()
+                            "Unknown outpost. Right-click to dispatch and hold for 2 s after clearing.".into()
                         };
                         break;
                     }
-                    self.hint = "全部据点已控制  ·  集结部队攻破东堡".into();
+                    self.hint = "All outposts held  ·  Rally and destroy the east keep".into();
                 }
             }
             "pan" => {
@@ -850,11 +857,11 @@ mod command_tests {
         }
         let before = b.edit(hero).unwrap().orders.clone();
         issue(&mut b, "map-append", Pos(0., 0.));
-        assert!(b.hint.contains("未追加"));
+        assert!(b.hint.contains("Not queued"));
         assert_eq!(b.edit(hero).unwrap().orders, before);
         issue(&mut b, "1", Pos::default());
         issue(&mut b, "map-append", Pos(4., 0.));
-        assert!(b.hint.contains("3 人追加") && b.hint.contains("1 人队列已满"));
+        assert!(b.hint.contains("3 queued") && b.hint.contains("1 queues full"));
         assert_eq!(b.edit(hero).unwrap().orders, before);
         issue(&mut b, "backspace", Pos::default());
         assert_eq!(b.edit(hero).unwrap().orders.len(), 15);

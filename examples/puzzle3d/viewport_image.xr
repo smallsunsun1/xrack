@@ -7,7 +7,7 @@ struct ImageFeedActor {
 }
 
 export component ViewportImageDemo inherits Window {
-    title <- "XRack · 在图片中显示 3D 视口";
+    title <- "XRack · Show in image 3D Viewport";
     width <- 436px; height <- 222px; background <- #172638;
     in-out property <bool> orange: false;
     in-out property <bool> tinted: false;
@@ -40,8 +40,8 @@ export component ViewportImageDemo inherits Window {
             texture-input <- root.feedback ? "relay-panel" : "camera-feed";
         }
     }
-    Text { x <- 12px; y <- 14px; text <- "直接显示视口"; color <- #dcecff; }
-    Text { x <- 226px; y <- 14px; text <- "通过 2D 图层转发"; color <- #dcecff; }
+    Text { x <- 12px; y <- 14px; text <- "Show viewport"; color <- #dcecff; }
+    Text { x <- 226px; y <- 14px; text <- "Passed 2D Forward layer"; color <- #dcecff; }
     Rectangle { x <- 12px; y <- 42px; width <- 194px; height <- 116px; background <- #000; }
     Image {
         x <- 12px; y <- 42px; width <- 194px; height <- 116px;
@@ -65,14 +65,14 @@ export component ViewportImageDemo inherits Window {
     }
     tint-toggle := Button {
         x <- 12px; y <- 174px; width <- 140px; height <- 36px;
-        text <- "切换视口配色"; clicked => { root.orange = !root.orange; }
+        text <- "Viewport palette"; clicked => { root.orange = !root.orange; }
     }
     image-tint := CheckBox {
         x <- 178px; y <- 174px; width <- 126px; height <- 36px;
-        text <- "图片着色"; checked <-> root.tinted;
+        text <- "Image tint"; checked <-> root.tinted;
     }
     image-tile := CheckBox {
         x <- 314px; y <- 174px; width <- 106px; height <- 36px;
-        text <- "平铺"; checked <-> root.tiled;
+        text <- "Tiling"; checked <-> root.tiled;
     }
 }

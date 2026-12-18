@@ -446,7 +446,9 @@ impl Collaborator {
         resolve: impl FnMut(crate::map::EditConflict) -> io::Result<crate::map::EditChoice>,
     ) -> io::Result<WorldMap> {
         if !self.conflicted() || self.pending.is_some() || revision != self.revision {
-            return Err(invalid("共享版本已变化，请重新检查冲突"));
+            return Err(invalid(
+                "The shared revision changed, check for conflicts again",
+            ));
         }
         self.based_on
             .merge_resolving(local, &self.remote, reg, resolve)

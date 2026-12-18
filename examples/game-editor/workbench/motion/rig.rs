@@ -37,7 +37,7 @@ pub(super) fn frame(
 ) -> io::Result<JointFrame> {
     let n = mesh.animation_node(clip, time, &format!("#{source}"));
     if !n.valid() {
-        return Err(invalid("骨骼节点已移除"));
+        return Err(invalid("Bone removed"));
     }
     from_axes(n.origin, [n.axis_x, n.axis_y, n.axis_z])
 }
@@ -60,7 +60,9 @@ pub(super) fn from_axes(
             .iter()
             .any(|v| v.abs() > s * s * 1e-4)
     {
-        return Err(invalid("骨骼操纵需要正向、等比缩放的关节链"));
+        return Err(invalid(
+            "Bone editing requires positive, uniformly scaled chain",
+        ));
     }
     Ok(JointFrame {
         origin: [origin.x, origin.y, origin.z],
@@ -77,11 +79,11 @@ impl Editor {
         commit: bool,
     ) -> io::Result<&'static str> {
         if !dx.is_finite() || !dy.is_finite() {
-            return Err(invalid("无效拖动位置"));
+            return Err(invalid("Invalid drag position"));
         }
         if dx.hypot(dy) < 1. {
             self.publish_work(ui)?;
-            return Ok("拖动预览区调整已选关节");
+            return Ok("Drag preview to adjust selected joint");
         }
         let b = &self.bench;
         let ctrl = &b.rig;
@@ -92,19 +94,19 @@ impl Editor {
             .unwrap_or_default()
             .unpack()?;
         if !edits.keys.is_empty() && edits.model != *name {
-            return Err(invalid("动画模型已变化"));
+            return Err(invalid("Animated model changed"));
         }
         edits.model.clone_from(name);
         let mesh = edits.bake(base, name)?;
-        let skeleton = rig(&mesh).ok_or_else(|| invalid("模型没有骨骼"))?;
-        let original = rig(base).ok_or_else(|| invalid("模型没有骨骼"))?;
+        let skeleton = rig(&mesh).ok_or_else(|| invalid("No skeleton"))?;
+        let original = rig(base).ok_or_else(|| invalid("No skeleton"))?;
         let channels = skeleton
             .clips()
             .get(b.clip)
-            .ok_or_else(|| invalid("找不到片段"))?;
+            .ok_or_else(|| invalid("Clip not found"))?;
         let time = ui.get_work_seconds();
         if !time.is_finite() || time < 0. || time > data.duration {
-            return Err(invalid("游标超出片段"));
+            return Err(invalid("Playhead outside clip"));
         }
         let tip = ctrl
             .node
@@ -114,7 +116,7 @@ impl Editor {
                     .find(|m| m.selected)
                     .map(|m| m.node as usize)
             })
-            .ok_or_else(|| invalid("请先点击预览中的骨骼节点"))?;
+            .ok_or_else(|| invalid("Click a bone in the preview"))?;
         let nodes = skeleton.nodes();
         if tip >= nodes.len()
             || !skeleton
@@ -122,16 +124,18 @@ impl Editor {
                 .iter()
                 .any(|s| s.joints.iter().any(|j| j.node == tip))
         {
-            return Err(invalid("骨架已变更，请重新选择关节"));
+            return Err(invalid("Skeleton changed, Reselect the joint"));
         }
         let sample = |i: usize| frame(&mesh, &data.clip, time, nodes[i].source_node);
         let mut chain = vec![tip];
         if ctrl.mode == 2 {
             let mut index = tip;
             for _ in 0..ctrl.links {
-                index = nodes[index]
-                    .parent
-                    .ok_or_else(|| invalid("上级关节不足，请选择末端关节或缩短链长"))?;
+                index = nodes[index].parent.ok_or_else(|| {
+                    invalid(
+                        "Insufficient ancestor joints. Select an end joint or shorten the chain",
+                    )
+                })?;
                 chain.push(index);
             }
             chain.reverse();
@@ -164,9 +168,9 @@ impl Editor {
                     joints[0].origin[i] + up[i] * if ctrl.flip { -1. } else { 1. }
                 });
                 solve_chain(&joints, parent, target, pole)
-                    .ok_or_else(|| invalid("无效关节链，请检查骨长"))?
+                    .ok_or_else(|| invalid("Invalid joint chain. Check bone lengths"))?
             }
-            _ => return Err(invalid("请切换到 FK 或 IK")),
+            _ => return Err(invalid("Switch to FK or IK")),
         };
         for (&i, q) in chain.iter().zip(rotations) {
             let node = nodes[i].source_node;
@@ -202,15 +206,15 @@ impl Editor {
             });
         }
         if edits.keys.len() > Edits::CAPACITY {
-            return Err(invalid("此姿态超过当前对象的关键帧上限"));
+            return Err(invalid("Pose exceeds object keyframe limit"));
         }
         data.model = edits.bake(base, name)?;
         if !commit {
             ui.set_work_data(data);
             return Ok(if error > 0.001 {
-                "目标超过可达范围，已保留骨长"
+                "Target beyond reach, Bone lengths preserved"
             } else {
-                "姿态预览 · 松开写入，拖出预览区取消"
+                "Pose preview · Release to write. Drag outside to cancel"
             });
         }
         let mut components = self
@@ -240,9 +244,9 @@ impl Editor {
         ui.set_work_text(String::new());
         self.publish_work(ui)?;
         Ok(if error > 0.001 {
-            "已写入可达姿态，保留原骨长"
+            "Reachable pose written. Keep bone lengths"
         } else {
-            "已写入关节旋转，可一次撤销"
+            "Joint rotation saved. Undo in one step"
         })
     }
 }

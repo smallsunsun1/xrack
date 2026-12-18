@@ -15,7 +15,7 @@ struct TransmissionLamp {
 }
 
 export component TransmissionDemo inherits Window {
-    title <- "XRack · 薄壁透射";
+    title <- "XRack · Thin transmission";
     width <- 480px;
     height <- 294px;
     background <- #141d29;
@@ -71,9 +71,9 @@ export component TransmissionDemo inherits Window {
     }
     HorizontalLayout {
         x <- 14px; y <- 243px; width <- 452px; height <- 47px; spacing <- 12px;
-        clear-toggle := CheckBox { text <- "透射贴图"; width <- 106px; checked <-> root.clear-glass; }
-        frost-toggle := CheckBox { text <- "磨砂遮罩"; width <- 106px; checked <-> root.frost; }
-        overlay-toggle := CheckBox { text <- "透明层"; width <- 95px; checked <-> root.overlay; }
+        clear-toggle := CheckBox { text <- "Transmission map"; width <- 106px; checked <-> root.clear-glass; }
+        frost-toggle := CheckBox { text <- "Frosted mask"; width <- 106px; checked <-> root.frost; }
+        overlay-toggle := CheckBox { text <- "Transparent layer"; width <- 95px; checked <-> root.overlay; }
         hdr-toggle := CheckBox { text <- "HDR"; width <- 70px; checked <-> root.hdr; }
     }
 }

@@ -25,7 +25,7 @@ Item {
         }
         return -1
     }
-    readonly property string reviewChapter: reviewMarker < 0 ? "接近路口" : reviewEvents[reviewMarker].label
+    readonly property string reviewChapter: reviewMarker < 0 ? "Approaching junction" : reviewEvents[reviewMarker].label
 
     function replayTime(tick: int): string {
         return (tick * 0.05).toFixed(2) + " s"
@@ -144,23 +144,23 @@ Item {
             Rectangle { x: 19; y: 18; width: 11; height: 4; radius: 2; color: "#a8e0cc" }
         }
         Label { x: 86; y: 19; text: "Pilot"; font.pixelSize: 30; font.weight: Font.Bold }
-        Label { x: 88; y: 55; text: "驾驶模拟"; font.pixelSize: 12 }
+        Label { x: 88; y: 55; text: "Driving simulator"; font.pixelSize: 12 }
         Label {
             x: root.parkingCockpit ? 489 : 276; y: 37; width: 264
-            text: root.parkingCockpit ? "低速泊车" : "滨江大道 · 城市路口"
+            text: root.parkingCockpit ? "Low-speed parking" : "Riverside Ave · City junction"
             horizontalAlignment: Text.AlignHCenter
         }
-        Key { x: 548; y: 24; width: 96; text: "速率 1×"; visible: root.reviewCockpit }
-        Key { x: root.parkingCockpit ? 754 : 651; y: 24; width: 92; text: "单步"; enabled: !root.parkingCockpit }
-        Key { x: 750; y: 24; width: 96; text: "上一事件"; visible: root.reviewCockpit; opacity: root.review.tick > 0 ? 1 : 0.55 }
-        Key { x: 853; y: 24; width: 91; text: "下一事件"; visible: root.reviewCockpit }
-        Key { x: 950; y: 24; width: 90; text: "密集车流"; visible: root.reviewCockpit }
-        Key { x: 857; y: 24; width: 178; text: root.splitView ? "仅后视" : "恢复双视口"; visible: root.parkingCockpit }
+        Key { x: 548; y: 24; width: 96; text: "Rate 1×"; visible: root.reviewCockpit }
+        Key { x: root.parkingCockpit ? 754 : 651; y: 24; width: 92; text: "Step"; enabled: !root.parkingCockpit }
+        Key { x: 750; y: 24; width: 96; text: "Previous event"; visible: root.reviewCockpit; opacity: root.review.tick > 0 ? 1 : 0.55 }
+        Key { x: 853; y: 24; width: 91; text: "Next event"; visible: root.reviewCockpit }
+        Key { x: 950; y: 24; width: 90; text: "Heavy traffic"; visible: root.reviewCockpit }
+        Key { x: 857; y: 24; width: 178; text: root.splitView ? "Rear only" : "Dual view"; visible: root.parkingCockpit }
         Rectangle {
             x: 1052; y: 28; width: 156; height: 34; radius: 17; color: "#e5eee8"
             border.color: "#d4e3da"
             Rectangle { x: 12; y: 13; width: 8; height: 8; radius: 4; color: root.replayRunning ? "#328a68" : "#a77c48" }
-            Label { x: 28; anchors.verticalCenter: parent.verticalCenter; text: root.replayRunning ? "模拟运行中" : "模拟已暂停" }
+            Label { x: 28; anchors.verticalCenter: parent.verticalCenter; text: root.replayRunning ? "Simulating" : "Simulation paused" }
         }
         Item {
             x: 32; y: 86; width: 1176; height: 552
@@ -169,7 +169,7 @@ Item {
                 x: 16; y: 20; width: 258; height: 244; radius: 20
                 color: "#f0ecf6ef"; border.color: "#c8dbd1"
             }
-            Label { x: 28; y: 31; text: "当前车速"; font.pixelSize: 14; font.weight: Font.DemiBold }
+            Label { x: 28; y: 31; text: "Speed"; font.pixelSize: 14; font.weight: Font.DemiBold }
             Row {
                 x: 24; y: 49; spacing: 12
                 Label { text: root.review.speed; font.pixelSize: 86; font.weight: Font.Bold }
@@ -180,20 +180,20 @@ Item {
                 color: "#f9fbf6"; border.width: 2; border.color: "#c4675a"
                 Label { anchors.centerIn: parent; text: "30"; font.pixelSize: 17; font.weight: Font.Bold }
             }
-            Label { x: 84; y: 169; text: "限速" }
+            Label { x: 84; y: 169; text: "Speed limit" }
             Rectangle {
                 x: 28; y: 219; width: 164; height: 31; radius: 15
                 color: "#ede8f4ea"; border.color: "#bad4c6"
-                Label { anchors.centerIn: parent; text: root.review.red_light ? "红灯 · 路口演示" : "绿灯 · 路口演示" }
+                Label { anchors.centerIn: parent; text: root.review.red_light ? "Red light · Junction demo" : "Green light · Junction demo" }
             }
 
             Rectangle {
                 x: 895; y: 22; width: 253; height: 52; radius: 16; color: "#f5f6faf6"; border.color: "#c8dbd1"
                 Row {
                     x: 5; y: 5; spacing: 6
-                    Key { width: 77; height: 42; text: "跟车"; active: true }
-                    Key { width: 77; height: 42; text: "俯视" }
-                    Key { width: 77; height: 42; text: "自由" }
+                    Key { width: 77; height: 42; text: "Follow"; active: true }
+                    Key { width: 77; height: 42; text: "Top" }
+                    Key { width: 77; height: 42; text: "Free" }
                 }
             }
             Rectangle {
@@ -211,16 +211,16 @@ Item {
                 visible: root.review.last_seen_tag !== undefined
                 width: 140; height: 24; radius: 8
                 color: "#f1ede5"; border.color: "#ad977c"
-                Label { anchors.centerIn: parent; text: "C-01 · 上次位置"; color: "#654d34"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                Label { anchors.centerIn: parent; text: "C-01 · Last position"; color: "#654d34"; font.pixelSize: 12; font.weight: Font.DemiBold }
             }
             Rectangle {
                 x: 895; y: 96; width: 253; height: 338; radius: 22
                 color: "#f7f4faf6"; border.color: "#c6dbcf"
-                Label { x: 19; y: 19; text: "下一动作"; font.pixelSize: 12 }
-                Label { x: 18; y: 43; text: "直行通过·滨江路口"; font.pixelSize: 19; font.weight: Font.Bold }
-                Label { x: 19; y: 75; text: root.review.past_stop_line ? "已过停止线" : "距停止线 " + (root.review.stop_distance || 0) + " m" }
+                Label { x: 19; y: 19; text: "Next action"; font.pixelSize: 12 }
+                Label { x: 18; y: 43; text: "Go straight·Riverside junction"; font.pixelSize: 19; font.weight: Font.Bold }
+                Label { x: 19; y: 75; text: root.review.past_stop_line ? "Past stop line" : "To stop line " + (root.review.stop_distance || 0) + " m" }
                 Rectangle { x: 18; y: 107; width: 216; height: 1; color: "#d1e3d8" }
-                Label { x: 19; y: 120; text: "推荐车道" }
+                Label { x: 19; y: 120; text: "Suggested lane" }
                 Row {
                     x: 20; y: 147; spacing: 8
                     Repeater {
@@ -251,35 +251,35 @@ Item {
                     }
                 }
                 Label {
-                    x: 19; y: 211; text: root.review.red_light ? "红灯 · 等待" : "绿灯 · 通过路口"
+                    x: 19; y: 211; text: root.review.red_light ? "Red light · Wait" : "Green light · Cross junction"
                     color: root.review.red_light ? "#9e4032" : "#236c52"; font.pixelSize: 16; font.weight: Font.DemiBold
                 }
                 Rectangle { x: 18; y: 242; width: 216; height: 1; color: "#d1e3d8" }
                 Label { x: 19; y: 255; text: "C-01 · " + (root.review.tracking_label || ""); color: "#794c26"; font.pixelSize: 14 }
-                Label { x: 19; y: 279; text: root.review.tracking_state === "occluded" ? "距离暂不可用" : "前方 " + (root.review.target_range || 0) + " m"; font.pixelSize: 12 }
+                Label { x: 19; y: 279; text: root.review.tracking_state === "occluded" ? "Distance unavailable" : "Ahead " + (root.review.target_range || 0) + " m"; font.pixelSize: 12 }
                 Rectangle {
                     x: 18; y: 299; width: 116; height: 34; radius: 7; color: "#f2e7d8"
                     visible: root.review.report_age_ticks > 0
                     Label {
                         x: 7; y: 2; width: 102; height: 15; verticalAlignment: Text.AlignVCenter
                         font.pixelSize: 11; font.weight: Font.DemiBold; color: "#684a31"
-                        text: "上次前方 " + (root.review.observed_range || 0) + " m"
+                        text: "Last ahead " + (root.review.observed_range || 0) + " m"
                     }
                     Label {
                         x: 7; y: 17; width: 102; height: 15; verticalAlignment: Text.AlignVCenter
                         font.pixelSize: 11; color: "#684a31"
-                        text: root.replayTime(root.review.report_age_ticks || 0) + " 前"
+                        text: root.replayTime(root.review.report_age_ticks || 0) + " before"
                     }
                 }
-                Key { x: 147; y: 274; width: 90; text: "选中目标"; active: root.review.selected === "city-neighbor" }
+                Key { x: 147; y: 274; width: 90; text: "Selected target"; active: root.review.selected === "city-neighbor" }
             }
             Rectangle {
                 x: 244; y: 443; width: 627; height: 92; radius: 16
                 color: "#f7f4faf6"; border.color: "#c6dbcf"
-                Label { x: 12; y: 8; width: 215; text: "事件回放 · " + root.reviewChapter; font.weight: Font.DemiBold }
+                Label { x: 12; y: 8; width: 215; text: "Event replay · " + root.reviewChapter; font.weight: Font.DemiBold }
                 Label {
                     x: 220; y: 8; width: 198; height: 18
-                    text: "Ctrl+J/K/L · 上一/播放/下一"; font.pixelSize: 11
+                    text: "Ctrl+J/K/L · Previous/Play/Next"; font.pixelSize: 11
                     horizontalAlignment: Text.AlignHCenter; color: "#526f62"
                 }
                 Label { x: 425; y: 8; width: 190; horizontalAlignment: Text.AlignRight; text: root.replayTime(root.review.tick) + " / " + root.replayTime(root.review.end) }
@@ -337,7 +337,7 @@ Item {
             }
             Rectangle { x: 20; y: 498; width: 120; height: 31; radius: 10; color: "#ededf6f1" }
             Rectangle { x: 30; y: 513; width: 15; height: 3; radius: 2; color: "#21866b" }
-            Label { x: 51; y: 504; text: "推荐车道" }
+            Label { x: 51; y: 504; text: "Suggested lane" }
         }
         Item {
             x: 33; y: 87; width: 1174; height: 550
@@ -347,11 +347,11 @@ Item {
             }
             Rectangle {
                 x: 20; y: 20; width: 132; height: 38; radius: 12; color: "#ededf6f1"
-                Label { x: 13; anchors.verticalCenter: parent.verticalCenter; text: "后视模拟画面"; color: "#193d33"; font.pixelSize: 14 }
+                Label { x: 13; anchors.verticalCenter: parent.verticalCenter; text: "Rear view"; color: "#193d33"; font.pixelSize: 14 }
             }
             Rectangle {
                 x: 607; y: 20; width: 124; height: 38; radius: 12; color: "#ededf6f1"; visible: root.splitView
-                Label { x: 13; anchors.verticalCenter: parent.verticalCenter; text: "俯视模拟画面"; color: "#193d33"; font.pixelSize: 14 }
+                Label { x: 13; anchors.verticalCenter: parent.verticalCenter; text: "Top view"; color: "#193d33"; font.pixelSize: 14 }
             }
             Rectangle {
                 x: 20; y: 418; width: 322; height: 108; radius: 14; color: "#f7eaf3ef"
@@ -383,16 +383,16 @@ Item {
         }
         Rectangle {
             x: 32; y: 656; width: 1176; height: 55; radius: 16; color: "#e6eee8"
-            Label { x: 16; anchors.verticalCenter: parent.verticalCenter; text: "驾驶模式" }
-            Key { x: 96; y: 6; width: 104; text: "领航辅助"; active: true; enabled: !root.parkingCockpit }
-            Key { x: 208; y: 6; width: 104; text: "车道保持"; enabled: !root.parkingCockpit }
-            Key { x: 320; y: 6; width: 104; text: "手动视图"; enabled: !root.parkingCockpit }
-            Key { x: 443; y: 6; width: 94; text: "道路" }
-            Key { x: 543; y: 6; width: 94; text: "城市路口"; active: root.reviewCockpit }
-            Key { x: 643; y: 6; width: 94; text: "泊车"; active: root.parkingCockpit }
-            Key { x: 754; y: 6; width: 150; text: "切至暮色" }
-            Key { x: 916; y: 6; width: 94; text: "重置" }
-            Key { x: 1018; y: 6; width: 151; featured: true; text: root.parkingCockpit ? (root.parkingState.play || "") : root.replayRunning ? "暂停演示" : root.review.tick === root.review.end ? "重新演示" : "开始演示" }
+            Label { x: 16; anchors.verticalCenter: parent.verticalCenter; text: "Drive mode" }
+            Key { x: 96; y: 6; width: 104; text: "Pilot assist"; active: true; enabled: !root.parkingCockpit }
+            Key { x: 208; y: 6; width: 104; text: "Lane keeping"; enabled: !root.parkingCockpit }
+            Key { x: 320; y: 6; width: 104; text: "Manual view"; enabled: !root.parkingCockpit }
+            Key { x: 443; y: 6; width: 94; text: "Road" }
+            Key { x: 543; y: 6; width: 94; text: "City junction"; active: root.reviewCockpit }
+            Key { x: 643; y: 6; width: 94; text: "Parking"; active: root.parkingCockpit }
+            Key { x: 754; y: 6; width: 150; text: "Dusk" }
+            Key { x: 916; y: 6; width: 94; text: "Reset" }
+            Key { x: 1018; y: 6; width: 151; featured: true; text: root.parkingCockpit ? (root.parkingState.play || "") : root.replayRunning ? "Pause demo" : root.review.tick === root.review.end ? "Restart demo" : "Start demo" }
         }
     }
 }

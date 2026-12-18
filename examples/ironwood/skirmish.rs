@@ -24,10 +24,10 @@ impl Bot {
     pub const ALL: [Self; 4] = [Self::Passive, Self::Easy, Self::Normal, Self::Hard];
     pub fn name(self) -> &'static str {
         match self {
-            Self::Passive => "静态陪练",
-            Self::Easy => "简单",
-            Self::Normal => "普通",
-            Self::Hard => "困难",
+            Self::Passive => "Passive",
+            Self::Easy => "Easy",
+            Self::Normal => "Normal",
+            Self::Hard => "Hard",
         }
     }
 }
@@ -42,9 +42,9 @@ impl Arena {
     pub const ALL: [Self; 2] = [Self::Ford, Self::Forest];
     pub fn name(self) -> &'static str {
         match self {
-            Self::Ford => "三桥河谷",
-            Self::Forest => "雾松林道",
-            Self::Workshop => "工坊地图",
+            Self::Ford => "Three Bridges",
+            Self::Forest => "Mistpine Trail",
+            Self::Workshop => "Custom map",
         }
     }
 }

@@ -190,15 +190,19 @@ pub(crate) fn playback(
                 theta.sin(),
                 theta.cos(),
             ];
-            let (target, _) = index.db.find(
-                desired,
-                [1., 0.65, 0.18, 0.18, 0.22, 0.22],
-                0,
-                &index.last,
-                0.15,
-            )?;
-            let period = mesh.animation_duration(&target.clip).max(0.001);
             let old = index.time + clock.tick.saturating_sub(index.tick) as f64 * dt;
+            let support = lib.support_at(&index.last, old);
+            let lookup = |mask| {
+                index.db.find(
+                    desired,
+                    [1., 0.65, 0.18, 0.18, 0.22, 0.22],
+                    mask,
+                    &index.last,
+                    0.15,
+                )
+            };
+            let (target, _) = lookup(support).or_else(|| lookup(0))?;
+            let period = mesh.animation_duration(&target.clip).max(0.001);
             let time = if index.last == target.clip
                 && (old.rem_euclid(period) - target.time).abs() < period * 0.1
             {
@@ -330,7 +334,7 @@ fn crossfade(from: &mut SpaceMix, to: SpaceMix, fade: f64) {
 pub(crate) fn validate_states(map: &WorldMap, id: u32) -> io::Result<()> {
     if let Some(bindings) = play::read::<StateBlends>(map, id, "StateBlends") {
         let graph = play::read::<MotionGraph>(map, id, "MotionGraph")
-            .ok_or_else(|| invalid("状态混合需要动画图"))?;
+            .ok_or_else(|| invalid("State blending requires an animation graph"))?;
         bindings.validate(&graph).map_err(invalid)?;
     }
     Ok(())
@@ -360,7 +364,7 @@ pub(super) fn validate(space: &BlendSpace, mesh: &MeshAsset3D) -> io::Result<()>
             .iter()
             .any(|(i, _)| space.mask_root == format!("#{i}"))
     {
-        return Err(invalid("混合树遮罩骨骼不存在，请重新选择"));
+        return Err(invalid("Blend mask bone not found. Select again"));
     }
     let names = if !space.tree.is_empty() {
         space.contributions([0., 0.]).map_err(invalid)?;
@@ -386,7 +390,9 @@ pub(super) fn validate(space: &BlendSpace, mesh: &MeshAsset3D) -> io::Result<()>
         .into_iter()
         .find(|c| c.is_empty() || mesh.animation_duration(c) <= 0.)
     {
-        return Err(io::Error::other(format!("混合空间缺少有效片段 {name}")));
+        return Err(io::Error::other(format!(
+            "No valid clips for blend space {name}"
+        )));
     }
     Ok(())
 }
@@ -400,7 +406,7 @@ impl Editor {
     ) {
         let b = &self.bench;
         if let Some(id) = b.actor {
-            data.state_label = "默认移动".into();
+            data.state_label = "Default move".into();
             if let Some(graph) = play::read::<MotionGraph>(self.doc.current(), id, "MotionGraph") {
                 data.has_states = true;
                 data.state_bound = b.blend_state != 0;
@@ -413,7 +419,7 @@ impl Editor {
                             if saved { "●" } else { "○" },
                             id = b.blend_state
                         ),
-                        _ => "状态已删除".into(),
+                        _ => "State deleted".into(),
                     };
                 }
             }
@@ -433,7 +439,7 @@ impl Editor {
             data.mask = super::transfer::joints(&data.model)
                 .into_iter()
                 .find(|(i, _)| space.mask_root == format!("#{i}"))
-                .map_or_else(|| "全身".into(), |(_, name)| name);
+                .map_or_else(|| "Full body".into(), |(_, name)| name);
             let mut graph = Vec::new();
             let mut parents = Vec::<usize>::new();
             let mut leaf = 0;
@@ -491,10 +497,10 @@ impl Editor {
                 for (i, (node, p)) in space.tree.iter().zip(weights).enumerate() {
                     let text = match node.axis {
                         BlendAxis::Clip => node.clip.clone(),
-                        BlendAxis::Speed => "速度".into(),
-                        BlendAxis::Horizontal => "横向 X".into(),
-                        BlendAxis::Vertical => "纵向 Y".into(),
-                        BlendAxis::Weight => format!("固定 {}%", node.weight),
+                        BlendAxis::Speed => "Speed".into(),
+                        BlendAxis::Horizontal => "Horizontal X".into(),
+                        BlendAxis::Vertical => "Vertical Y".into(),
+                        BlendAxis::Weight => format!("Pin {}%", node.weight),
                     };
                     graph.push(studio_ui::BlendCard {
                         slot: i as i64,
@@ -518,11 +524,11 @@ impl Editor {
                     );
                     if i == b.direction && !data.warning {
                         data.info = if data.tree_leaf {
-                            "选择左侧片段或拆分叶节点".into()
+                            "Select a clip or split a leaf".into()
                         } else if data.tree_fixed {
-                            format!("B 比重 {}%", node.weight)
+                            format!("B Weight {}%", node.weight)
                         } else {
-                            format!("范围 {} … {}%", node.low, node.high)
+                            format!("Range {} … {}%", node.low, node.high)
                         };
                     }
                 }
@@ -545,7 +551,7 @@ impl Editor {
                 data.mix = mix;
                 data.duration = data.model.animation_duration(&space.center);
                 data.stats = format!(
-                    "混合树   ·   {} 个节点    /    {} 个活动片段",
+                    "Blend tree   ·   {} nodes    /    {} active clips",
                     space.tree.len(),
                     space.tree_clips(pos).map_or(0, |v| v.len())
                 );
@@ -610,7 +616,9 @@ impl Editor {
                 );
             }
         } else {
-            for (i, label) in ["中心", "左移", "右移", "前进", "后退"].iter().enumerate()
+            for (i, label) in ["Center", "Left", "Right", "Forward", "Back"]
+                .iter()
+                .enumerate()
             {
                 row(
                     lines,
@@ -637,11 +645,14 @@ impl Editor {
                 p.clips[0], p.clips[1], p.clips[2]
             )
         } else {
-            format!("中心  {a:.0}%      横向  {x:.0}%      纵向  {y:.0}%")
+            format!("Center  {a:.0}%      Horizontal  {x:.0}%      Vertical  {y:.0}%")
         };
         data.info = match validate(space, &data.model) {
-            Ok(()) if custom => "点选下方样本指定片段，拖动光标后可移动或添加。".into(),
-            Ok(()) => "选择方向和片段，拖动菱形预览。".into(),
+            Ok(()) if custom => {
+                "Choose a sample to assign a clip. Drag the playhead to move or insert a key."
+                    .into()
+            }
+            Ok(()) => "Choose direction and clip. Drag diamond to preview.".into(),
             Err(e) => {
                 data.warning = true;
                 e.to_string()
@@ -656,12 +667,12 @@ impl Editor {
         pos: [f64; 2],
     ) -> io::Result<&'static str> {
         let b = &mut self.bench;
-        let id = b.actor.ok_or_else(|| invalid("请选择对象"))?;
+        let id = b.actor.ok_or_else(|| invalid("Select an object"))?;
         let space = &mut b.space;
         match action {
             "wb-space-state" => {
                 let graph = play::read::<MotionGraph>(self.doc.current(), id, "MotionGraph")
-                    .ok_or_else(|| invalid("需要动画图"))?;
+                    .ok_or_else(|| invalid("Animation graph required"))?;
                 let nodes = std::iter::once(0)
                     .chain(graph.graph.nodes.iter().map(|n| n.id))
                     .collect::<Vec<_>>();
@@ -669,18 +680,18 @@ impl Editor {
                     .iter()
                     .position(|n| *n == b.blend_state)
                     .map_or(0, |i| nodes[(i + 1) % nodes.len()]);
-                return Ok("已切换目标，保留当前草稿 · 点击读取载入已保存配置");
+                return Ok("Target switched. Keep draft · Click Load for saved settings");
             }
             "wb-space-load" => {
                 *space = load_space(self.doc.current(), id, b.blend_state);
                 b.direction = 0;
-                return Ok("已读取目标设置 · 未绑定状态从默认移动开始");
+                return Ok("Target settings loaded · Unbound states start with default movement");
             }
             "wb-pick" => {
                 let rows = ui.get_work_rows();
                 let name = rows
                     .get(index as usize)
-                    .ok_or_else(|| invalid("请选择片段"))?
+                    .ok_or_else(|| invalid("Select a clip"))?
                     .label
                     .clone();
                 if !space.tree.is_empty() {
@@ -688,13 +699,13 @@ impl Editor {
                         .tree
                         .get_mut(b.direction)
                         .filter(|n| n.axis == BlendAxis::Clip)
-                        .ok_or_else(|| invalid("请先选择叶节点"))?;
+                        .ok_or_else(|| invalid("Select a leaf first"))?;
                     leaf.clip = name;
-                    return Ok("已替换混合树片段");
+                    return Ok("Blend clip replaced");
                 }
                 if let Some(point) = space.points.get_mut(b.direction) {
                     point.clip = name;
-                    return Ok("已更新采样片段");
+                    return Ok("Sample clip updated");
                 }
                 let dest = match b.direction {
                     0 => &mut space.center,
@@ -711,7 +722,7 @@ impl Editor {
             "wb-space-mask" if !space.tree.is_empty() => {
                 let joints = super::transfer::joints(&ui.get_work_data().model);
                 if joints.is_empty() && space.mask_root.is_empty() {
-                    return Err(invalid("此模型没有可用骨骼"));
+                    return Err(invalid("No available bones"));
                 }
                 let next = joints
                     .iter()
@@ -725,7 +736,7 @@ impl Editor {
                 let node = space
                     .tree
                     .get_mut(b.direction)
-                    .ok_or_else(|| invalid("请选择树节点"))?;
+                    .ok_or_else(|| invalid("Select a tree node"))?;
                 node.layout_x = (node.layout_x as f64 + pos[0]).round().clamp(-2400., 2400.) as i32;
                 node.layout_y = (node.layout_y as f64 + pos[1]).round().clamp(-2400., 2400.) as i32;
             }
@@ -764,7 +775,7 @@ impl Editor {
                 let n = next
                     .tree
                     .get_mut(slot)
-                    .ok_or_else(|| invalid("请选择树节点"))?;
+                    .ok_or_else(|| invalid("Select a tree node"))?;
                 match action {
                     "wb-space-split" if n.axis == BlendAxis::Clip => {
                         let leaf = n.clone();
@@ -792,7 +803,7 @@ impl Editor {
                         let leaf = space.tree[slot..end]
                             .iter()
                             .find(|n| n.axis == BlendAxis::Clip)
-                            .ok_or_else(|| invalid("缺少片段"))?
+                            .ok_or_else(|| invalid("Missing clip"))?
                             .clone();
                         next.tree.splice(slot..end, [leaf]);
                     }
@@ -815,7 +826,7 @@ impl Editor {
                     "wb-space-weight" if n.axis == BlendAxis::Weight => {
                         n.weight += 5 * index.signum() as i32
                     }
-                    _ => return Err(invalid("当前节点不支持这个操作")),
+                    _ => return Err(invalid("Operation unsupported on this node")),
                 }
                 next.contributions([0., 0.]).map_err(invalid)?;
                 *space = next;
@@ -840,7 +851,9 @@ impl Editor {
             "wb-space-move" | "wb-space-add" | "wb-space-delete" => {
                 let mut draft = space.points.clone();
                 let mut next = b.direction;
-                let p = draft.get_mut(next).ok_or_else(|| invalid("请选择采样点"))?;
+                let p = draft
+                    .get_mut(next)
+                    .ok_or_else(|| invalid("Select a sample"))?;
                 p.x = space.horizontal;
                 p.y = space.vertical;
                 if action == "wb-space-add" {
@@ -890,7 +903,7 @@ impl Editor {
                         });
                         states.entries.sort_by_key(|b| b.node);
                     } else if !existed {
-                        return Err(invalid("此状态尚未绑定"));
+                        return Err(invalid("State not bound"));
                     }
                     if states.entries.is_empty() {
                         data.remove("StateBlends");
@@ -904,9 +917,9 @@ impl Editor {
                     *space = load_space(self.doc.current(), id, node);
                     b.direction = 0;
                     return Ok(if action == "wb-space-apply" {
-                        "已将混合配置绑定到当前状态"
+                        "Blend bound to current state"
                     } else {
-                        "已解除当前状态绑定"
+                        "State binding removed"
                     });
                 }
                 if action == "wb-space-apply" {
@@ -917,7 +930,7 @@ impl Editor {
                         .map_err(io::Error::other)?;
                     data.insert(NAME.into(), Inspection::collect(space).stored);
                 } else if data.remove(NAME).is_none() {
-                    return Err(invalid("此对象还没有混合空间"));
+                    return Err(invalid("No blend space on this object"));
                 }
                 self.doc.edit(|m| {
                     m.set_components(id, data)?;
@@ -926,13 +939,13 @@ impl Editor {
                 b.space = initial(self.doc.current(), id);
                 b.direction = 0;
                 return Ok(if action == "wb-space-apply" {
-                    "已应用移动混合空间，可撤销"
+                    "Movement blend applied, Undoable"
                 } else {
-                    "已恢复 Animator 片段播放"
+                    "Restored Animator Clip playback"
                 });
             }
-            _ => return Err(invalid("无效的混合操作")),
+            _ => return Err(invalid("Invalid blend action")),
         }
-        Ok("混合预览 · 应用后写入当前对象")
+        Ok("Blend preview · Apply to current object")
     }
 }

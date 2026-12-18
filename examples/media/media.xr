@@ -3,20 +3,20 @@ export component MediaDemo inherits Window {
     property <image> landscape <- @image-url("assets/landscape.png");
     property <image> orbit <- @image-url("assets/orbit.svg");
 
-    title <- "XRack 图像与路径";
+    title <- "XRack Images and paths";
     width <- 660px;
     height <- 376px;
     background <- #101725;
 
     Text {
         x <- 28px; y <- 20px;
-        text <- "XRack 图像与路径";
+        text <- "XRack Images and paths";
         font-size <- 26px;
         color <- #f0f4ff;
     }
     Text {
         x <- 28px; y <- 58px;
-        text <- "PNG 纹理 · SVG 图像 · 矢量轮廓";
+        text <- "PNG Textures · SVG Image · Vector outline";
         font-size <- 15px;
         color <- #a7b6ce;
     }
@@ -55,9 +55,9 @@ export component MediaDemo inherits Window {
         }
     }
 
-    Text { x <- 28px; y <- 289px; text <- "PNG / 位图"; color <- #a7b6ce; font-size <- 15px; }
-    Text { x <- 235px; y <- 289px; text <- "SVG / 图像"; color <- #a7b6ce; font-size <- 15px; }
-    Text { x <- 442px; y <- 289px; text <- "Path / 填充和描边"; color <- #a7b6ce; font-size <- 15px; }
+    Text { x <- 28px; y <- 289px; text <- "PNG / Bitmap"; color <- #a7b6ce; font-size <- 15px; }
+    Text { x <- 235px; y <- 289px; text <- "SVG / Image"; color <- #a7b6ce; font-size <- 15px; }
+    Text { x <- 442px; y <- 289px; text <- "Path / Fill and stroke"; color <- #a7b6ce; font-size <- 15px; }
 
     toggle := Button {
         x <- 28px; y <- 322px; width <- 604px; height <- 36px;
@@ -65,13 +65,13 @@ export component MediaDemo inherits Window {
         background <- #314b80;
         color <- #f0f4ff;
         font-size <- 15px;
-        text <- root.crop ? "PNG: cover · 点击切换" : "PNG: contain · 点击切换";
+        text <- root.crop ? "PNG: cover · Click to toggle" : "PNG: contain · Click to toggle";
         clicked() => { root.crop = !root.crop; }
     }
 }
 
 export component NineSliceDemo inherits Window {
-    title <- "XRack · 九宫格图像";
+    title <- "XRack · Nine-slice image";
     width <- 460px; height <- 268px;
     background <- #101725;
     in-out property <length> panel-width: 203px;
@@ -81,7 +81,7 @@ export component NineSliceDemo inherits Window {
     in-out property <image> frame: @image-url("assets/nine-slice.svg", nine-slice(4 6 8 10));
 
     Label {
-        x <- 24px; y <- 24px; text <- "固定四角，独立平铺两条轴";
+        x <- 24px; y <- 24px; text <- "Fixed corners, Tile axes independently";
         font-size <- 20px; color <- #f0f4ff;
     }
     sliced := Image {
@@ -89,26 +89,26 @@ export component NineSliceDemo inherits Window {
         source <- root.frame;
         horizontal-tile-mode <- root.horizontal-mode;
         vertical-tile-mode <- root.vertical-mode;
-        accessible-name <- "九宫格边框";
+        accessible-name <- "Nine-slice border";
     }
     Image {
         x <- 253px; y <- 64px; width <- 183px; height <- 129px;
         source <- @image-url("assets/nine-slice.svg");
         image-fit <- fill;
-        accessible-name <- "整张图像拉伸对照";
+        accessible-name <- "Stretched image comparison";
     }
     Label {
-        x <- 24px; y <- 201px; text <- "九宫格";
+        x <- 24px; y <- 201px; text <- "Nine-slice";
         color <- #a7b6ce;
     }
     Label {
-        x <- 253px; y <- 201px; text <- "整张拉伸";
+        x <- 253px; y <- 201px; text <- "Stretch image";
         color <- #a7b6ce;
     }
     cycle-horizontal := Button {
         x <- 24px; y <- 226px; width <- 202px; height <- 30px;
-        text <- root.horizontal-mode == ImageTileMode.stretch ? "横向拉伸" :
-              root.horizontal-mode == ImageTileMode.repeat ? "横向重复" : "横向等分";
+        text <- root.horizontal-mode == ImageTileMode.stretch ? "Stretch X" :
+              root.horizontal-mode == ImageTileMode.repeat ? "Repeat X" : "Equal widths";
         clicked() => {
             root.horizontal-mode = root.horizontal-mode == ImageTileMode.stretch ? repeat :
                                    root.horizontal-mode == ImageTileMode.repeat ? round : stretch;
@@ -116,8 +116,8 @@ export component NineSliceDemo inherits Window {
     }
     cycle-vertical := Button {
         x <- 253px; y <- 226px; width <- 183px; height <- 30px;
-        text <- root.vertical-mode == ImageTileMode.stretch ? "纵向拉伸" :
-              root.vertical-mode == ImageTileMode.repeat ? "纵向重复" : "纵向等分";
+        text <- root.vertical-mode == ImageTileMode.stretch ? "Stretch Y" :
+              root.vertical-mode == ImageTileMode.repeat ? "Repeat Y" : "Equal heights";
         clicked() => {
             root.vertical-mode = root.vertical-mode == ImageTileMode.stretch ? repeat :
                                  root.vertical-mode == ImageTileMode.repeat ? round : stretch;
@@ -126,7 +126,7 @@ export component NineSliceDemo inherits Window {
 }
 
 export component AnimatedImageDemo inherits Window {
-    title <- "XRack · GIF 播放";
+    title <- "XRack · GIF Play";
     width <- 460px; height <- 258px;
     background <- #101725;
     in-out property <image> animation: @image-url("assets/pulse.gif");
@@ -141,7 +141,7 @@ export component AnimatedImageDemo inherits Window {
 
     Label {
         x <- 24px; y <- 20px;
-        text <- "当前帧 " + root.frame + " / " + root.frame-total + " · 完成 " + root.completions;
+        text <- "Current frame " + root.frame + " / " + root.frame-total + " · Done " + root.completions;
         font-size <- 19px; color <- #f0f4ff;
     }
     pulse := AnimatedImage {
@@ -149,34 +149,34 @@ export component AnimatedImageDemo inherits Window {
         source <- root.animation;
         playing <- root.running; paused <- root.pause; speed <- root.rate; loops <- root.passes;
         visible <- root.show;
-        accessible-name <- "GIF 动画";
+        accessible-name <- "GIF Animation";
         finished() => { root.completions = root.completions + 1; }
     }
     Image {
         x <- 266px; y <- 55px; width <- 170px; height <- 105px;
         source <- root.animation;
-        accessible-name <- "GIF 首帧";
+        accessible-name <- "GIF First frame";
     }
-    Label { x <- 266px; y <- 167px; text <- "静态 Image 的首帧"; color <- #a7b6ce; }
+    Label { x <- 266px; y <- 167px; text <- "Static Image first frame"; color <- #a7b6ce; }
     toggle := Button {
         x <- 24px; y <- 205px; width <- 126px; height <- 34px;
-        text <- root.running ? "停止" : "播放";
+        text <- root.running ? "Stop" : "Play";
         clicked() => { root.running = !root.running; }
     }
     pause-button := Button {
         x <- 165px; y <- 205px; width <- 126px; height <- 34px;
-        text <- root.pause ? "继续" : "暂停";
+        text <- root.pause ? "Resume" : "Pause";
         clicked() => { root.pause = !root.pause; }
     }
     speed-button := Button {
         x <- 310px; y <- 205px; width <- 126px; height <- 34px;
-        text <- root.rate == 1.0 ? "切换 2×" : "切换 1×";
+        text <- root.rate == 1.0 ? "Switch 2×" : "Switch 1×";
         clicked() => { root.rate = root.rate == 1.0 ? 2.0 : 1.0; }
     }
 }
 
 export component SpriteAtlasDemo inherits Window {
-    title <- "XRack · 精灵图";
+    title <- "XRack · Sprite sheet";
     width <- 460px; height <- 282px;
     background <- #101725;
     in-out property <image> atlas: @image-url("assets/sprite-atlas.png");
@@ -191,13 +191,13 @@ export component SpriteAtlasDemo inherits Window {
 
     Label {
         x <- 24px; y <- 20px; font-size <- 20px; color <- #f0f4ff;
-        text <- "精灵图 " + root.atlas-width + " × " + root.atlas-height;
+        text <- "Sprite sheet " + root.atlas-width + " × " + root.atlas-height;
     }
     Image {
         x <- 24px; y <- 62px; width <- 184px; height <- 184px;
         source <- root.atlas;
         image-rendering <- pixelated;
-        accessible-name <- "原始精灵图";
+        accessible-name <- "Original sprite";
     }
     Rectangle {
         x <- 250px; y <- 62px; width <- 150px; height <- 120px;
@@ -214,7 +214,7 @@ export component SpriteAtlasDemo inherits Window {
             vertical-alignment <- bottom;
             image-rendering <- root.sampling;
             horizontal-tile-mode <- root.tile-mode;
-            accessible-name <- "选中的图块";
+            accessible-name <- "Selected tile";
         }
     }
     natural := Image {
@@ -226,7 +226,7 @@ export component SpriteAtlasDemo inherits Window {
         image-rendering <- root.sampling;
     }
     next := Button {
-        x <- 250px; y <- 249px; width <- 91px; height <- 28px; text <- "下一格";
+        x <- 250px; y <- 249px; width <- 91px; height <- 28px; text <- "Next cell";
         clicked() => {
             root.row-index = root.column == 1 ? 1 - root.row-index : root.row-index;
             root.column = 1 - root.column;
@@ -234,13 +234,13 @@ export component SpriteAtlasDemo inherits Window {
     }
     filter := Button {
         x <- 345px; y <- 249px; width <- 91px; height <- 28px;
-        text <- root.sampling == ImageRendering.pixelated ? "像素采样" : "平滑采样";
+        text <- root.sampling == ImageRendering.pixelated ? "Pixel sampling" : "Smooth sampling";
         clicked() => { root.sampling = root.sampling == ImageRendering.pixelated ? smooth : pixelated; }
     }
 }
 
 export component ImageColorizeDemo inherits Window {
-    title <- "XRack · 图像着色";
+    title <- "XRack · Image tint";
     width <- 624px; height <- 266px;
     background <- #101725;
     in-out property <image> mask: @image-url("assets/color-mask.png");
@@ -252,12 +252,12 @@ export component ImageColorizeDemo inherits Window {
 
     Label {
         x <- 24px; y <- 20px; font-size <- 21px; color <- #f0f4ff;
-        text <- "同一份透明度，可以换不同画刷";
+        text <- "Shared opacity, Switch brushes";
     }
     Image {
         x <- 24px; y <- 61px; width <- 120px; height <- 120px;
         source <- root.mask;
-        accessible-name <- "原图";
+        accessible-name <- "Original";
     }
     accent-preview := Image {
         x <- 176px; y <- 61px; width <- 120px; height <- 120px;
@@ -265,7 +265,7 @@ export component ImageColorizeDemo inherits Window {
         source-clip-x <- root.clip-x; source-clip-width <- root.clip-width;
         horizontal-tile-mode <- root.tile-mode;
         colorize <- root.accent;
-        accessible-name <- "可切换画刷";
+        accessible-name <- "Switch brush";
     }
     Image {
         x <- 328px; y <- 61px; width <- 120px; height <- 120px;
@@ -273,22 +273,22 @@ export component ImageColorizeDemo inherits Window {
         source-clip-x <- root.clip-x; source-clip-width <- root.clip-width;
         horizontal-tile-mode <- root.tile-mode;
         colorize <- @linear-gradient(90deg, #f45f51, #3b5cf5);
-        accessible-name <- "线性渐变";
+        accessible-name <- "Linear gradient";
     }
     Image {
         x <- 480px; y <- 61px; width <- 120px; height <- 120px;
         source <- @image-url("assets/orbit.svg");
         colorize <- @radial-gradient(circle, #fff3ad, #956aff);
         image-fit <- contain;
-        accessible-name <- "SVG 径向渐变";
+        accessible-name <- "SVG Radial gradient";
     }
-    Label { x <- 24px; y <- 190px; text <- "原图"; color <- #a7b6ce; }
-    Label { x <- 176px; y <- 190px; text <- "纯色 / 渐变"; color <- #a7b6ce; }
-    Label { x <- 328px; y <- 190px; text <- "线性渐变"; color <- #a7b6ce; }
-    Label { x <- 480px; y <- 190px; text <- "SVG 径向渐变"; color <- #a7b6ce; }
+    Label { x <- 24px; y <- 190px; text <- "Original"; color <- #a7b6ce; }
+    Label { x <- 176px; y <- 190px; text <- "Solid / Gradient"; color <- #a7b6ce; }
+    Label { x <- 328px; y <- 190px; text <- "Linear gradient"; color <- #a7b6ce; }
+    Label { x <- 480px; y <- 190px; text <- "SVG Radial gradient"; color <- #a7b6ce; }
     toggle-brush := Button {
         x <- 24px; y <- 225px; width <- 576px; height <- 29px;
-        text <- root.alternate ? "换回纯色" : "把纯色换成纵向渐变";
+        text <- root.alternate ? "Solid fill" : "Use vertical gradient";
         clicked() => {
             root.alternate = !root.alternate;
             root.accent = root.alternate ? @linear-gradient(180deg, #ffd77d, #526dff) : #39d6bc;

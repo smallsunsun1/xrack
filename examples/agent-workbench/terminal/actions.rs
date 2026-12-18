@@ -82,25 +82,25 @@ impl Action {
 fn load(workspace: &Path) -> Result<Vec<Action>, String> {
     let root = workspace
         .canonicalize()
-        .map_err(|error| format!("无法访问工作目录（{error}）"))?;
+        .map_err(|error| format!("Cannot access working directory ({error})"))?;
     let path = match root.join(CONFIG_PATH).canonicalize() {
         Ok(path) if path.starts_with(&root) => path,
-        Ok(_) => return Err("操作清单须位于当前工作目录内".into()),
+        Ok(_) => return Err("Action list must reside in working directory".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("无法打开操作清单（{error}）")),
+        Err(error) => return Err(format!("Cannot open action list ({error})")),
     };
     if !path.is_file() {
-        return Err("操作清单须是普通文件".into());
+        return Err("Action list must be a regular file".into());
     }
-    let file = File::open(path).map_err(|error| format!("无法打开操作清单（{error}）"))?;
+    let file = File::open(path).map_err(|error| format!("Cannot open action list ({error})"))?;
     let (bytes, truncated) = crate::review::read_limited(file, CONFIG_LIMIT)
-        .map_err(|error| format!("无法读取操作清单（{error}）"))?;
+        .map_err(|error| format!("Cannot read action list ({error})"))?;
     if truncated {
-        return Err("操作清单超过 64 KiB".into());
+        return Err("Action list exceeds 64 KiB".into());
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| "操作清单须使用 UTF-8")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "Action list must use UTF-8")?;
     let catalog: Catalog =
-        toml::from_str(text).map_err(|error| format!("操作清单格式有误（{error}）"))?;
+        toml::from_str(text).map_err(|error| format!("Invalid action list format ({error})"))?;
     let mut ids = HashSet::new();
     catalog
         .entries
@@ -113,31 +113,31 @@ fn load(workspace: &Path) -> Result<Vec<Action>, String> {
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
                 || !ids.insert(entry.id.clone())
             {
-                return Err("每项操作须使用唯一 ID，允许字母、数字、横线和下划线".into());
+                return Err("Use a unique ID with letters, numbers, hyphens and underscores for each action".into());
             }
             let name = entry.name.trim();
             if name.is_empty() || name.chars().any(char::is_control) {
-                return Err(format!("操作 {} 的名称无效", entry.id));
+                return Err(format!("Action {} has an invalid name", entry.id));
             }
             if entry.argv.is_empty()
                 || entry.argv[0].trim().is_empty()
                 || entry.argv.iter().any(|arg| arg.contains('\0'))
             {
-                return Err(format!("操作 {} 的命令参数无效", entry.id));
+                return Err(format!("Action {} has invalid command arguments", entry.id));
             }
             let relative = entry.cwd.as_deref().unwrap_or_else(|| Path::new("."));
             if !relative
                 .components()
                 .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
             {
-                return Err(format!("操作 {} 的运行目录须位于当前工作目录内", entry.id));
+                return Err(format!("Action {} working directory must stay inside current directory", entry.id));
             }
             let cwd = root
                 .join(relative)
                 .canonicalize()
-                .map_err(|error| format!("操作 {} 的运行目录无法打开（{error}）", entry.id))?;
+                .map_err(|error| format!("Action {} working directory cannot be opened ({error})", entry.id))?;
             if !cwd.is_dir() || !cwd.starts_with(&root) {
-                return Err(format!("操作 {} 的运行目录须位于当前工作目录内", entry.id));
+                return Err(format!("Action {} working directory must stay inside current directory", entry.id));
             }
             Ok(Action {
                 id: entry.id,
@@ -240,7 +240,7 @@ pub(super) fn attach(ui: &mut AgentWorkbench, run: impl Fn(&mut AgentWorkbench, 
                         ui.set_project_actions_status(warning);
                     } else if state.items.is_empty() {
                         ui.set_project_actions_status(format!(
-                            "在 {CONFIG_PATH} 或 .codex/environments 下定义项目操作"
+                            "at {CONFIG_PATH} or .codex/environments define project actions under"
                         ));
                     }
                     let saved = state
@@ -355,9 +355,9 @@ cwd = "nested folder"
             Some(&root.join("nested folder").into_os_string())
         );
         fs::write(&config, format!("{fixture}{fixture}"))?;
-        assert!(load(&root).unwrap_err().contains("唯一 ID"));
+        assert!(load(&root).unwrap_err().contains("unique ID"));
         fs::write(&config, fixture.replace("nested folder", ".."))?;
-        assert!(load(&root).unwrap_err().contains("当前工作目录内"));
+        assert!(load(&root).unwrap_err().contains("current directory"));
         Ok(())
     }
 
@@ -399,7 +399,7 @@ cwd = "build"
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let frame = session.output.borrow();
-            if !frame.running && frame.status.contains("已退出") {
+            if !frame.running && frame.status.contains("exited") {
                 let text = frame.screen.text();
                 assert!(text.contains(expected.to_str().unwrap()));
                 assert!(text.contains("literal;$(false)"));

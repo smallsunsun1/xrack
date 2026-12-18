@@ -82,9 +82,9 @@ pub(super) fn project_root(workspace: &Path) -> Result<PathBuf, String> {
 pub(super) fn profiles(root: &Path) -> Result<Vec<Profile>, String> {
     let directory = match root.join(DIRECTORY).canonicalize() {
         Ok(path) if path.starts_with(root) => path,
-        Ok(_) => return Err("环境配置须位于项目目录内".into()),
+        Ok(_) => return Err("Environment must reside in project folder".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("无法读取环境配置目录（{error}）")),
+        Err(error) => return Err(format!("Cannot read environment directory ({error})")),
     };
     let mut files = Vec::new();
     for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
@@ -108,25 +108,31 @@ pub(super) fn profiles(root: &Path) -> Result<Vec<Profile>, String> {
 fn read_profile(root: &Path, file: &Path) -> Result<Profile, String> {
     let file = file.canonicalize().map_err(|error| error.to_string())?;
     if !file.starts_with(root) || !file.is_file() {
-        return Err("环境配置须是项目目录内的普通文件".into());
+        return Err("Environment file must be a regular file in the project".into());
     }
     let name = file
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or("环境配置路径必须是 UTF-8")?;
-    let input = File::open(&file).map_err(|error| format!("无法读取 {name}（{error}）"))?;
+        .ok_or("Environment path must be UTF-8")?;
+    let input = File::open(&file).map_err(|error| format!("Cannot read {name} ({error})"))?;
     let (bytes, truncated) = read_limited(input, LIMIT).map_err(|error| error.to_string())?;
     if truncated {
-        return Err(format!("环境配置 {name} 过长"));
+        return Err(format!("Environment settings {name} too long"));
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| "环境配置必须使用 UTF-8")?;
-    let manifest: Manifest = toml::from_str(text)
-        .map_err(|error| format!("环境配置 {name} 格式有误（{}）", error.message()))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "Environment settings must use UTF-8")?;
+    let manifest: Manifest = toml::from_str(text).map_err(|error| {
+        format!(
+            "Environment settings {name} Invalid format ({})",
+            error.message()
+        )
+    })?;
     if manifest.version != 1
         || manifest.name.trim().is_empty()
         || manifest.name.chars().any(char::is_control)
     {
-        return Err(format!("环境配置 {name} 需要版本 1 和有效的名称"));
+        return Err(format!(
+            "Environment settings {name} Requires version 1 and a valid name"
+        ));
     }
     let label = format!("{} · {name}", manifest.name.trim());
     let setup = manifest
@@ -134,7 +140,9 @@ fn read_profile(root: &Path, file: &Path) -> Result<Profile, String> {
         .selected()
         .map(|script| {
             if script.contains('\0') {
-                Err(format!("环境 {name} 的初始化命令包含无效字符"))
+                Err(format!(
+                    "Environment {name} setup command has invalid characters"
+                ))
             } else {
                 Ok(SetupSelection {
                     label: label.clone(),
@@ -158,7 +166,9 @@ fn read_profile(root: &Path, file: &Path) -> Result<Profile, String> {
             || action.command.trim().is_empty()
             || action.command.contains('\0')
         {
-            return Err(format!("环境 {name} 有无效的项目操作"));
+            return Err(format!(
+                "Environment {name} contains an invalid project action"
+            ));
         }
         if let Some(&index) = indices.get(&action.name) {
             if action.platform.is_some() {
@@ -242,7 +252,7 @@ pub(super) fn run_setup(
     output.seek(SeekFrom::Start(from))?;
     output.take(OUTPUT_LIMIT).read_to_end(&mut bytes)?;
     Err(SetupFailure {
-        message: format!("环境初始化失败（{status}）"),
+        message: format!("Environment setup failed ({status})"),
         output: String::from_utf8_lossy(&bytes).into_owned(),
     })
 }

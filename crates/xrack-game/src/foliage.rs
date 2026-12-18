@@ -168,7 +168,7 @@ impl Foliage {
             return self.validate_pages(extent);
         };
         if rows.len() > LIMIT {
-            return Err(invalid("植被实例超过 32768 个"));
+            return Err(invalid("Foliage exceeds 32,768 instances"));
         }
         let mut ids = BTreeSet::new();
         let mut cells = BTreeSet::new();
@@ -207,7 +207,7 @@ impl Foliage {
     ) -> io::Result<usize> {
         let rows = self
             .plants()
-            .ok_or_else(|| invalid("编辑前请载入植被分区"))?;
+            .ok_or_else(|| invalid("Load the foliage cell before editing"))?;
         let [w, h] = ground.extent;
         if !(2..=256).contains(&path.len())
             || path.iter().any(|p| p[0] >= w || p[1] >= h)
@@ -216,7 +216,7 @@ impl Foliage {
             || !(40..=180).contains(&brush.scale)
             || brush.max_slope > 90
         {
-            return Err(invalid("无效的植被笔画"));
+            return Err(invalid("Invalid foliage stroke"));
         }
         let mirror = |[x, z]: [u32; 2]| [w - 1 - x, h - 1 - z];
         let segments: Vec<_> = path
@@ -266,7 +266,7 @@ impl Foliage {
             let lines = range(1);
             let length = |r: &std::ops::RangeInclusive<u32>| u64::from(r.end() - r.start()) + 1;
             if length(&cols) * length(&lines) > 200_000 {
-                return Err(invalid("笔画过长，请分段绘制"));
+                return Err(invalid("Stroke too long, draw in shorter segments"));
             }
             let near = |a: [u32; 2], b: [u32; 2]| {
                 let [dx, dz] = [a[0].abs_diff(b[0]), a[1].abs_diff(b[1])].map(u64::from);
@@ -315,7 +315,7 @@ impl Foliage {
                     let size = (u32::from(brush.scale) * (82 + (n >> 12) % 39) / 100) as u8;
                     for &at in pair {
                         if next.len() >= LIMIT {
-                            return Err(invalid("植被已达到容量上限"));
+                            return Err(invalid("Foliage limit reached"));
                         }
                         occupied.entry(buckets(at)).or_default().push(at);
                         next.push(Plant(at, brush.species, size, (n >> 16) as u16));
@@ -352,7 +352,7 @@ impl Foliage {
             || palette.iter().copied().collect::<BTreeSet<_>>().len() != palette.len()
             || brush.density > 100
         {
-            return Err(invalid("无效的植被组合或海拔范围"));
+            return Err(invalid("Invalid foliage mix or elevation range"));
         }
         let mut draft = self.clone();
         let mut total = 0;
