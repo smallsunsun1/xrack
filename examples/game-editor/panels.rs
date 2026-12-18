@@ -384,42 +384,32 @@ impl Editor {
         let world = runtime.map(|s| &s.runtime.app.world);
         let player = runtime.and_then(|s| s.hero());
         let hero = world.zip(player);
-        ui.set_has_skill(hero.is_some_and(|(w, id)| w.has::<Skill>(id)));
-        let result = hero.and_then(|(w, id)| {
-            let skill = w.get::<Skill>(id)?;
-            if !w.get::<Vitals>(id)?.alive() {
-                return Some("Actor is down");
-            }
-            if skill.kind == xrack_game::combat::SkillKind::Damage
-                && let Some(target) = skill.target.id().and_then(|key| runtime?.entity(key))
-                && w.get::<Vitals>(target).is_some_and(|v| !v.alive())
-            {
-                return Some("Trial complete");
-            }
-            None
-        });
-        ui.set_result(result.unwrap_or("").into());
-        ui.set_hero_info(
-            hero.and_then(|(w, id)| {
-                let v = w.get::<Vitals>(id)?;
-                let stats = w.get::<Attributes>(id)?;
-                Some(format!(
-                    "Health {}/{}    Mana {}    Shield {}    {}",
-                    v.health,
-                    stats.health,
-                    v.mana,
-                    v.shield.amount,
-                    if !v.alive() {
-                        "Fallen · R Restart".into()
-                    } else if v.cooldown > 0 {
-                        format!("Cooldown {:.1}s", v.cooldown as f64 / 50.)
-                    } else {
-                        "Ability ready".into()
-                    }
-                ))
-            })
-            .unwrap_or_default(),
-        );
+        let skill = hero.and_then(|(world, id)| world.get::<Skill>(id));
+        let vitals = hero.and_then(|(world, id)| world.get::<Vitals>(id));
+        ui.set_has_skill(skill.is_some());
+        ui.set_hero_down(skill.is_some() && vitals.is_some_and(|v| !v.alive()));
+        ui.set_trial_complete(skill.is_some_and(|skill| {
+            skill.kind == xrack_game::combat::SkillKind::Damage
+                && skill
+                    .target
+                    .id()
+                    .and_then(|key| runtime?.entity(key))
+                    .and_then(|target| world?.get::<Vitals>(target))
+                    .is_some_and(|target| !target.alive())
+        }));
+        if let Some(vitals) = vitals
+            && let Some(stats) = hero.and_then(|(world, id)| world.get::<Attributes>(id))
+        {
+            ui.set_hero_health(vitals.health as i64);
+            ui.set_hero_max(stats.health as i64);
+            ui.set_hero_mana(vitals.mana as i64);
+            ui.set_hero_shield(vitals.shield.amount as i64);
+            ui.set_skill_seconds(if vitals.cooldown > 0 {
+                format!("{:.1}", vitals.cooldown as f64 / 50.)
+            } else {
+                String::new()
+            });
+        }
         ui.set_recent(
             runtime
                 .and_then(|s| s.log.front())

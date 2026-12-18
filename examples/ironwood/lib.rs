@@ -2385,6 +2385,104 @@ pub fn duel_play(
 
 pub use room::{Rules as RoomRules, Station};
 
+/// Four verified clients, two armies and one native player window.
+/// Wall time starts at the first game callback, after initial loading.
+pub fn battle_benchmark(
+    per_side: u16,
+    seconds: u32,
+    smooth: bool,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    battle_driver(
+        room::endurance::Match::start(per_side)?,
+        Some(seconds),
+        smooth,
+    )
+}
+
+/// Headless playback fixes the four command streams to simulation ticks.
+pub fn battle_replay(per_side: u16) -> std::io::Result<(Ironwood, SceneScope)> {
+    battle_driver(room::endurance::Replay::start(per_side)?, None, true)
+}
+
+fn battle_driver(
+    mut session: impl room::endurance::Source + 'static,
+    seconds: Option<u32>,
+    smooth: bool,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    use std::time::{Duration, Instant};
+    let mut ui = Ironwood::new();
+    let mut scope = SceneScope::new();
+    ui.set_uhd(true);
+    ui.set_smooth_motion(smooth);
+    ui.set_benchmark_ticks(i64::MAX);
+    ui.set_edit_allowed(false);
+    let projection = Rc::new(RefCell::new(PublishedFigures::default()));
+    let mut landscape = Landscape::default();
+    let publish =
+        |ui: &mut Ironwood, b: &Battle, landscape: &mut Landscape, poses: &mut PublishedFigures| {
+            landscape.update(b, ui);
+            b.draw_updates(ui, Some(poses));
+        };
+    publish(
+        &mut ui,
+        session.battle(),
+        &mut landscape,
+        &mut projection.borrow_mut(),
+    );
+    let sample = projection.clone();
+    scope.keep(
+        ui.sample_motion()
+            .connect_component(ui.as_weak(), move |ui, seconds| {
+                let ns = Duration::from_secs_f64(*seconds).as_nanos();
+                let phase = (ns % 50_000_000) as f64 / 50_000_000.;
+                let mut state = sample.borrow_mut();
+                if state.sample_phase != phase {
+                    state.sample(ui, phase);
+                }
+            }),
+    );
+    let mut start = None;
+    let mut report = 0;
+    let mut last = Duration::ZERO;
+    let update = RefCell::new(move |ui: &mut Ironwood| {
+        let elapsed = start.get_or_insert_with(Instant::now).elapsed();
+        let mut end = seconds.is_some_and(|s| elapsed >= Duration::from_secs(s.into()));
+        match session.advance() {
+            Ok(true) => {
+                publish(
+                    ui,
+                    session.battle(),
+                    &mut landscape,
+                    &mut projection.borrow_mut(),
+                );
+                last = elapsed;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("match_error,{e}");
+                end = true;
+            }
+        }
+        if elapsed.saturating_sub(last) > Duration::from_secs(10) {
+            eprintln!("match_error,no verified steps");
+            end = true;
+        }
+        if seconds.is_some() && (elapsed.as_secs() >= report || end) {
+            session.report(elapsed, ui.get_figures().len());
+            report = elapsed.as_secs() + 1;
+        }
+        if end {
+            ui.set_benchmark_ticks(1);
+        }
+    });
+    scope.keep(
+        ui.frame()
+            .connect_component(ui.as_weak(), move |ui, ()| update.borrow_mut()(ui)),
+    );
+    ui.set_playing(true);
+    Ok((ui, scope))
+}
+
 /// Play with a second commander per army or follow any connected commander.
 pub fn room_play(
     uhd: bool,

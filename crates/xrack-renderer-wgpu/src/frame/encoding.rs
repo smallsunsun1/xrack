@@ -41,7 +41,9 @@ impl std::fmt::Display for EncodingSample {
     }
 }
 
-fn cpu_time() -> Option<u64> {
+/// Current thread CPU time, when the host exposes a nanosecond clock.
+#[doc(hidden)]
+pub fn cpu_time() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {

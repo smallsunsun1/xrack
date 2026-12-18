@@ -392,7 +392,7 @@ impl Editor {
         Ok(if side < -1 && ui.get_tile_min_w() > 0. {
             "Choose active split by tab · Panels collapse into tabs when space is limited"
         } else {
-            "Drag tabs to reorder or move panels"
+            ""
         })
     }
 }

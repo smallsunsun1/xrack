@@ -215,6 +215,15 @@ impl PartialEq for LightSet {
     }
 }
 
+// Directional lights do not use distance attenuation. The remaining
+// coefficients must match exactly, including lights outside this pixel.
+fn inverse_square_only(lights: &[SceneLight]) -> bool {
+    lights.iter().all(|light| {
+        matches!(light.source, SceneLightSource::Directional { .. })
+            || light.falloff.coefficients() == [0., 0., 1.]
+    })
+}
+
 impl LightSet {
     pub(super) fn has_ambient(&self) -> bool {
         self.ambient != [0.0; 3] || self.has_light_ambient()
@@ -300,6 +309,10 @@ impl LightSet {
 
     fn encode(&self, gpu: bool) -> Vec<u8> {
         let lights = self.lights();
+        static SPECIALIZE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let inverse_square = *SPECIALIZE
+            .get_or_init(|| std::env::var_os("XRACK_LIGHT_FALLOFF").is_none_or(|v| v != "generic"))
+            && inverse_square_only(lights);
         // This stride matches Light in light_eval.wgsl.
         const LIGHT_STRIDE: usize = 5 * 16;
         let lights_end = 32 + MAX_SCENE_LIGHTS * LIGHT_STRIDE;
@@ -315,7 +328,7 @@ impl LightSet {
             [
                 lights.len() as f32,
                 if self.lights.is_some() { 1.0 } else { 0.0 },
-                0.0,
+                f32::from(u8::from(inverse_square)),
                 0.0,
             ],
         );
@@ -490,6 +503,31 @@ impl LightBuffers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_attenuation_keeps_the_general_shader_path() {
+        let sun = LightSet::from_node(&Node::new("SceneView3D", None), None, None, u64::MAX)
+            .fallback
+            .unwrap();
+        let mut point = sun;
+        point.source = SceneLightSource::Point {
+            position: [1., 2., 3.],
+            inverse_range_squared: 0.125,
+        };
+        point.falloff = Default::default();
+        assert!(inverse_square_only(&[sun, point]));
+        let mut custom = point;
+        for terms in [
+            [Some(0.1), None, None],
+            [None, Some(0.01), None],
+            [None, None, Some(1.25)],
+        ] {
+            custom.falloff = point.falloff.with_coefficients(terms);
+            assert!(!inverse_square_only(&[sun, point, custom]));
+        }
+        custom.source = sun.source;
+        assert!(inverse_square_only(&[custom, point]));
+    }
+
     #[test]
     fn dense_masks_preserve_light_order_at_every_borrowed_bit() {
         let sun = LightSet::from_node(&Node::new("SceneView3D", None), None, None, u64::MAX)

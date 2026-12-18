@@ -297,8 +297,21 @@ impl DisplayLeases {
     }
 }
 
+// A binding refers to the views, not their previous pixel contents. Keep
+// only the most recent full-effect set to avoid pinning a history of images.
+#[derive(PartialEq)]
+struct DisplayInputs {
+    slot: (usize, usize),
+    source: wgpu::TextureView,
+    glow: Option<wgpu::TextureView>,
+    lookup: Option<(wgpu::TextureView, wgpu::Sampler)>,
+    flare: Option<wgpu::TextureView>,
+    settings: Vec<u8>,
+}
+
 #[derive(Default)]
 pub(super) struct PostProcess {
+    display_inputs: Option<(DisplayInputs, wgpu::BindGroup)>,
     colors: [VecDeque<Attachment>; 4],
     supersampling: Option<Supersampling>,
     tone_maps: [[Option<ToneMap>; 16]; 5],
@@ -917,10 +930,31 @@ impl PostProcess {
                 0.0,
             ],
         );
+        let key = DisplayInputs {
+            slot: (format_slot, slot),
+            source: frame.color.clone(),
+            glow: frame.glow.clone(),
+            lookup: lut.as_ref().map(|l| (l.view.clone(), l.sampler.clone())),
+            flare: frame.flare.as_ref().map(|flare| flare.color.clone()),
+            settings: bytes,
+        };
+        let result = PostStats {
+            display_resolves: 1,
+            display_pipeline_builds,
+            lut_resolves: u64::from(lut.is_some()),
+            lut_uploads: u64::from(lut.as_ref().is_some_and(|lut| lut.uploaded)),
+            ..Default::default()
+        };
+        if let Some((old, bindings)) = &self.display_inputs
+            && *old == key
+        {
+            tone_map.draw(ctx, bindings);
+            return result;
+        }
         let uniform = buffer(
             ctx.device,
             "XRack 3D HDR resolve settings",
-            &bytes,
+            &key.settings,
             wgpu::BufferUsages::UNIFORM,
         );
         let mut inputs = vec![
@@ -973,13 +1007,8 @@ impl PostProcess {
             entries: &inputs,
         });
         tone_map.draw(ctx, &bindings);
-        PostStats {
-            display_resolves: 1,
-            display_pipeline_builds,
-            lut_resolves: u64::from(lut.is_some()),
-            lut_uploads: u64::from(lut.is_some_and(|lut| lut.uploaded)),
-            ..Default::default()
-        }
+        self.display_inputs = Some((key, bindings));
+        result
     }
 
     fn resolve_reinhard(
@@ -1052,7 +1081,7 @@ pub(super) fn color_target(
 // grade, coverage or resampling, the sRGB color attachment does the encode.
 pub(super) struct IdentityResolve {
     map: ToneMap,
-    last: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    bindings: VecDeque<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 impl IdentityResolve {
     pub(super) fn new(device: &wgpu::Device) -> Self {
@@ -1070,7 +1099,7 @@ impl IdentityResolve {
                     "fragment_identity",
                 ),
             ),
-            last: None,
+            bindings: VecDeque::new(),
         }
     }
     fn draw(
@@ -1079,7 +1108,9 @@ impl IdentityResolve {
         source: &wgpu::TextureView,
         region: Option<(super::CaptureRegion, wgpu::Color)>,
     ) {
-        if self.last.as_ref().is_none_or(|(old, _)| old != source) {
+        if let Some(index) = self.bindings.iter().position(|(view, _)| view == source) {
+            self.bindings.swap(0, index);
+        } else {
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Opaque HDR resolve input"),
                 layout: &self.map.layout,
@@ -1088,9 +1119,14 @@ impl IdentityResolve {
                     resource: wgpu::BindingResource::TextureView(source),
                 }],
             });
-            self.last = Some((source.clone(), group));
+            // Two alternating attachments are common for retained views.
+            // Evict old extents immediately on resize.
+            self.bindings
+                .retain(|(view, _)| view.texture().size() == source.texture().size());
+            self.bindings.truncate(1);
+            self.bindings.push_front((source.clone(), group));
         }
-        if let Some((_, group)) = &self.last {
+        if let Some((_, group)) = self.bindings.front() {
             self.map.draw_region(ctx, group, region);
         }
     }

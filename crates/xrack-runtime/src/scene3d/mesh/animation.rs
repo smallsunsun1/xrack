@@ -1979,6 +1979,29 @@ impl AnimatedMesh {
         (from, blend)
     }
 
+    /// Use the sampler's exact clip and time. In particular, never round
+    /// different phases into the same animation frame.
+    pub(crate) fn shared_sample_key(
+        &self,
+        motion: &MeshAnimationBlend,
+    ) -> Option<(Option<usize>, u32)> {
+        if !motion.layers.is_empty()
+            || !motion.node_overrides.is_empty()
+            || !self.lights.is_empty()
+            || !self.cameras.is_empty()
+        {
+            return None;
+        }
+        let (sample, blend) = self.motion_samples(motion);
+        if blend.is_some() {
+            return None;
+        }
+        Some((
+            sample.clip.map(|c| std::ptr::from_ref(c) as usize),
+            sample.time.to_bits(),
+        ))
+    }
+
     fn layer_samples<'a>(&'a self, motion: &MeshAnimationBlend) -> Vec<LayerSample<'a>> {
         motion
             .layers
@@ -2420,6 +2443,59 @@ impl AnimatedMesh {
 mod blend_layer_tests {
     use super::*;
 
+    #[test]
+    fn shared_animation_keys_use_sample_time_and_clip_without_phase_quantization() {
+        let node = MeshAnimationNode {
+            source_node: 0,
+            parent: None,
+            mesh: Some(0),
+            skin: None,
+            morph_weights: Default::default(),
+            instances: None,
+            transform: MeshNodeTransform::Trs {
+                translation: [0.; 3],
+                rotation: [0., 0., 0., 1.],
+                scale: [1.; 3],
+            },
+        };
+        let clip = MeshAnimationClip {
+            index: 4,
+            name: Some("Run".into()),
+            tracks: vec![MeshAnimationTrack {
+                node: 0,
+                property: MeshAnimationProperty::Translation,
+                interpolation: MeshInterpolation::Linear,
+                times: vec![0., 1.],
+                values: vec![[0.; 4], [0., 1., 0., 0.]],
+            }],
+            morph_tracks: vec![],
+        };
+        let rig = AnimatedMesh::new(
+            vec![Mesh3D::Box],
+            vec![node],
+            vec![clip],
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let mut state = MeshAnimationBlend {
+            from: MeshPlayback {
+                clip: "Run".into(),
+                time: 0.25,
+                looping: true,
+            },
+            ..Default::default()
+        };
+        let key = rig.shared_sample_key(&state).unwrap();
+        state.from.time = 1.25;
+        state.from.clip = "#4".into();
+        assert_eq!(rig.shared_sample_key(&state), Some(key));
+        state.from.time = 1.25001;
+        assert_ne!(rig.shared_sample_key(&state), Some(key));
+        state.weight = 0.5;
+        assert!(rig.shared_sample_key(&state).is_none());
+    }
     #[test]
     fn a_submilliradian_rotation_survives_interpolation_and_full_weight() {
         let identity = [0., 0., 0., 1.];

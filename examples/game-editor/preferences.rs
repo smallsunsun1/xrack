@@ -5,11 +5,80 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    io::Write,
+    io::{Read, Write},
+    path::Path,
 };
 use xrack_game::view::CameraPose;
+use xrack_runtime::{Component, LocaleContext};
 mod docks;
 mod track;
+
+const LANGUAGE_FILE: &str = "language.txt";
+
+fn language_id(tag: &str) -> io::Result<&str> {
+    match tag {
+        "en-US" | "zh-CN" => Ok(tag),
+        _ => Err(invalid("Unsupported editor language")),
+    }
+}
+
+fn read_language(dir: &Path) -> io::Result<Option<String>> {
+    let f = match fs::File::open(dir.join(LANGUAGE_FILE)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut value = String::new();
+    f.take(33).read_to_string(&mut value)?;
+    if value.len() > 32 {
+        return Err(invalid("Invalid editor language preference"));
+    }
+    Ok(Some(language_id(value.trim())?.to_owned()))
+}
+
+fn save_language(dir: &Path, language: &str) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    writeln!(temp, "{language}")?;
+    temp.persist(dir.join(LANGUAGE_FILE)).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Attach a reactive locale without opening a project or replacing its draft.
+/// Embedded editors can omit the directory for a session-only preference.
+pub fn configure_language(ui: &mut Studio, directory: Option<&Path>) {
+    let locale = LocaleContext::default();
+    if let Some(dir) = directory {
+        match read_language(dir) {
+            Ok(Some(tag)) => {
+                if let Err(e) = locale.set_locale(&tag) {
+                    ui.set_notice(e);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => ui.set_notice(format!("Could not restore the editor language · {e}")),
+        }
+    }
+    ui.set_locale_context(locale.clone());
+    let weak = ui.as_weak();
+    let folder = directory.map(Path::to_owned);
+    ui.on_select_language(move |tag| {
+        let Some(mut ui) = weak.upgrade() else {
+            return;
+        };
+        let result = language_id(&tag).and_then(|language| {
+            locale.set_locale(language).map_err(io::Error::other)?;
+            if let Some(dir) = &folder {
+                save_language(dir, language)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            ui.set_notice(format!("Could not save the editor language · {e}"));
+            ui.set_failed(true);
+        }
+    });
+}
 
 const LIMIT: usize = 256 * 1024;
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -288,7 +357,7 @@ impl Editor {
                 if ui.get_tabbed() {
                     "Default panels restored"
                 } else {
-                    "Drag tabs to reorder or move panels"
+                    ""
                 }
             }
             "reset" => {

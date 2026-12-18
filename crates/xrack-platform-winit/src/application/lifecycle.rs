@@ -436,6 +436,10 @@ impl<C: Component> HostedWindow for Application<C> {
     }
 
     fn tick(&mut self, now: Instant) {
+        let _tick = self
+            .frame_profiler
+            .as_ref()
+            .and_then(|p| p.phase(crate::frame_profiler::Phase::Tick));
         let _canvas = self.canvas_callback_scope();
         xrack_runtime::poll_mesh_loaders();
         let _scope = self.tasks.enter();

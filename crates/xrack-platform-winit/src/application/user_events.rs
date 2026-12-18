@@ -13,6 +13,16 @@ impl<C: Component> Application<C> {
                 }
                 return;
             }
+            #[cfg(target_os = "macos")]
+            UserEvent::DrawableReady(signal) => {
+                if let Some(state) = &self.state
+                    && let Some(wait) = state.game_pacer.as_ref().and_then(|p| p.drawable.as_ref())
+                    && wait.task.matches(&signal)
+                {
+                    state.window.request_redraw();
+                }
+                return;
+            }
             UserEvent::PollTasks => self.tasks.poll_ready(),
             UserEvent::WebView(command) => {
                 let window = self.state.as_ref().map(|state| state.window.as_ref());

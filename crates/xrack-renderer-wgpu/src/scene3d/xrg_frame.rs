@@ -134,9 +134,11 @@ impl Controller {
                     true,
                     (
                         (
-                            "forward-ui-v7",
+                            "forward-ui-v9",
                             (
+                                std::env::var("XRACK_LIGHT_FALLOFF").unwrap_or_default(),
                                 std::env::var("XRACK_LIGHT_TAIL").unwrap_or_default(),
+                                std::env::var("XRACK_LIGHT_PAIR").unwrap_or_default(),
                                 std::env::var("XRACK_VIEW_IMAGE").unwrap_or_default(),
                                 std::env::var("XRACK_UI_BIND_CACHE").unwrap_or_default(),
                                 std::env::var("XRACK_WINDOW_RESOLVE").unwrap_or_default(),

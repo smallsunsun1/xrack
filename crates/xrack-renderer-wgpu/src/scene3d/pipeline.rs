@@ -1071,6 +1071,101 @@ fn naga_mesh_links_both_real_shader_variants() -> Result<(), Box<dyn std::error:
 }
 
 #[test]
+fn clustered_receiver_visits_light_masks_in_order_on_gpu() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::render_world::receiver as naga_ir;
+    let wgpu::ShaderSource::Wgsl(text) = mesh_source(
+        &MaterialHooks::default().prepare(""),
+        (0, ShaderTextureKinds::PLANAR),
+        (false, None, false, false, None),
+        (None, 0),
+    ) else {
+        return Err("missing standard library".into());
+    };
+    // Call the production Naga function through a test-only compute entry.
+    // Probe starts on both sides of every word boundary and empty words.
+    let check = r#"
+        @group(0) @binding(31) var<storage,read_write> checks: array<atomic<u32>,2>;
+        @compute @workgroup_size(32)
+        fn probe_lights(@builtin(global_invocation_id) id: vec3u) {
+            let n = id.y;
+            let start = id.x;
+            if start > 128u { return; }
+            var bits = vec4u(0);
+            switch id.z {
+                case 1u: { bits = vec4u(0xffffffffu); }
+                case 2u: { bits = vec4u(0x80000000u,1u,0u,1u); }
+                case 3u: { bits.y = 0x80000000u; }
+                case 4u: { bits = vec4u(0x2468ace0u,0x13579bdfu,1u,0u); }
+                case 5u: { bits.w = 0x80000000u; }
+                default: {}
+            }
+            var wanted = start;
+            if n > 16u {
+                while wanted < n && (bits[wanted>>5u] & (1u<<(wanted&31u))) == 0u {
+                    wanted += 1u;
+                }
+            }
+            let got = next_light(bits, start, n);
+            atomicAdd(&checks[select(0u,1u,got!=wanted)],1u);
+        }
+    "#;
+    let module = naga_ir::specialize_material_receiver(
+        naga_ir::parse_wgsl(&format!("{text}\n{check}"))?,
+        16,
+        true,
+        true,
+    )?;
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Clustered light lookup test"),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+    });
+    let kernel = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &shader,
+        entry_point: Some("probe_lights"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let checks = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 8,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &kernel.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 31,
+            resource: checks.as_entire_binding(),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&kernel);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.dispatch_workgroups(5, 129, 6);
+    }
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    wgpu::util::DownloadBuffer::read_buffer(&device, &queue, &checks.slice(..), move |result| {
+        let _ = tx.send(result.map(|view| view.to_vec()));
+    });
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    let counts = rx.recv()??;
+    assert_eq!(&counts[4..], &0u32.to_ne_bytes());
+    assert_eq!(&counts[..4], &(129u32 * 129 * 6).to_ne_bytes());
+    Ok(())
+}
+
+#[test]
 fn receiver_reuses_the_real_shadow_helper() -> Result<(), String> {
     use super::render_world::receiver as naga_ir;
     let source = mesh_source(
@@ -1314,10 +1409,11 @@ pub(super) fn receiver_shader(
             | (u64::from(receiver.global) << 8)
             | (u64::from(receiver.single) << 9)
             | (u64::from(fixed) << 10)
-            | (u64::from(std::env::var_os("XRACK_LIGHT_TAIL").is_none_or(|v| v != "0")) << 11);
+            | (u64::from(std::env::var_os("XRACK_LIGHT_TAIL").is_none_or(|v| v != "0")) << 11)
+            | (u64::from(std::env::var_os("XRACK_LIGHT_PAIR").is_none_or(|v| v != "0")) << 12);
         xrack_painter::renderer::programs::ProgramCache::builtin_shader(
             device,
-            "xrack.single-projector.v2",
+            "xrack.single-projector.v5",
             key,
             || build_receiver(device, receiver),
         )

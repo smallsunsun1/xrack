@@ -23,7 +23,7 @@ struct AmbientFill {
 
 struct Lighting {
     ambient: vec4<f32>,
-    // Active light count and explicit light list flag.
+    // Active count, explicit list, inverse-square-only punctual lights, reserved.
     settings: vec4<f32>,
     lights: array<Light, 128>,
     // Strength, signed radius (negative for world units), taps and bias.
@@ -126,8 +126,13 @@ fn incident_light(light: Light, world: vec3<f32>) -> IncidentLight {
         }
         fade *= cone * cone;
     }
-    let denominator = light.falloff.x + light.falloff.y * sqrt(distance_squared)
-        + light.falloff.z * distance_squared;
+    // Uniform across the view. Keep the general expression for custom
+    // falloff and non-finite distances. Do not change the final division.
+    var denominator = distance_squared;
+    if lighting.settings.z == 0.0 || !(distance_squared <= 3.4028234663852886e38f) {
+        denominator = light.falloff.x + light.falloff.y * sqrt(distance_squared)
+            + light.falloff.z * distance_squared;
+    }
     let attenuation = fade / max(denominator, 0.0001);
     return IncidentLight(axis, min(light.radiance.xyz * attenuation, vec3<f32>(1000000.0)), attenuation);
 }

@@ -281,9 +281,9 @@ export component Ironwood inherits Window {
     // Warm the meshes that appear as fog lifts and units enter combat.
     // The renderer spreads geometry and material transfers across frames.
     private property <[string]> battle-meshes: [
-        @mesh-url("assets/Skeleton_Warrior.glb"), @mesh-url("assets/Skeleton_Mage.glb"),
-        @mesh-url("assets/Knight.glb"), @mesh-url("assets/Mage.glb"),
-        @mesh-url("assets/Barbarian.glb"), @mesh-url("assets/warden.glb"),
+        @mesh-url("assets/army_Skeleton_Warrior.glb"), @mesh-url("assets/army_Skeleton_Mage.glb"),
+        @mesh-url("assets/army_Knight.glb"), @mesh-url("assets/army_Mage.glb"),
+        @mesh-url("assets/army_Barbarian.glb"), @mesh-url("assets/warden.glb"),
         @mesh-url("assets/building_castle_red.glb"), @mesh-url("assets/building_tower_A_red.glb"),
         @mesh-url("assets/hearth.glb"), @mesh-url("assets/reliquary.glb"),
         @mesh-url("assets/spring.glb"), @mesh-url("assets/outpost.glb"),
@@ -651,11 +651,11 @@ export component Ironwood inherits Window {
                     orientation <- Quaternion3D.from-euler(Vector3D.new(0, prop.yaw, 0));
                 }
                 for remnant in root.fallen : Model3D {
-                    mesh <- remnant.kind == 33 || remnant.kind == 0 || remnant.kind == 11 ? @mesh-url("assets/Knight.glb")
-                        : remnant.kind == 1 || remnant.kind == 17 ? @mesh-url("assets/Barbarian.glb")
-                        : remnant.kind == 29 || remnant.kind == 31 || remnant.kind == 2 || remnant.kind == 25 || remnant.kind == 18 ? @mesh-url("assets/Mage.glb")
-                        : remnant.kind == 3 ? @mesh-url("assets/Skeleton_Warrior.glb")
-                        : remnant.kind == 4 ? @mesh-url("assets/Skeleton_Mage.glb")
+                    mesh <- remnant.kind == 33 || remnant.kind == 0 || remnant.kind == 11 ? @mesh-url("assets/army_Knight.glb")
+                        : remnant.kind == 1 || remnant.kind == 17 ? @mesh-url("assets/army_Barbarian.glb")
+                        : remnant.kind == 29 || remnant.kind == 31 || remnant.kind == 2 || remnant.kind == 25 || remnant.kind == 18 ? @mesh-url("assets/army_Mage.glb")
+                        : remnant.kind == 3 ? @mesh-url("assets/army_Skeleton_Warrior.glb")
+                        : remnant.kind == 4 ? @mesh-url("assets/army_Skeleton_Mage.glb")
                         : @mesh-url("assets/warden.glb");
                     position <- Point3D.new(remnant.x, remnant.floor, remnant.z);
                     scale <- Vector3D.new(remnant.size * 0.77, remnant.size, remnant.size * 0.77);
@@ -699,13 +699,13 @@ export component Ironwood inherits Window {
                 for f in root.figures : Model3D {
                     visible <- f.kind != 35;
                     mesh <- f.kind == 27 ? @mesh-url("assets/beacon.glb")
-                        : f.kind == 29 || f.kind == 31 ? @mesh-url("assets/Mage.glb")
-                        : f.kind == 33 ? @mesh-url("assets/Knight.glb")
-                        : f.kind == 0 || f.kind == 11 ? @mesh-url("assets/Knight.glb")
-                        : f.kind == 1 || f.kind == 17 ? @mesh-url("assets/Barbarian.glb")
-                        : f.kind == 2 || f.kind == 25 || f.kind == 18 ? @mesh-url("assets/Mage.glb")
-                        : f.kind == 3 ? @mesh-url("assets/Skeleton_Warrior.glb")
-                        : f.kind == 4 ? @mesh-url("assets/Skeleton_Mage.glb")
+                        : f.kind == 29 || f.kind == 31 ? @mesh-url("assets/army_Mage.glb")
+                        : f.kind == 33 ? @mesh-url("assets/army_Knight.glb")
+                        : f.kind == 0 || f.kind == 11 ? @mesh-url("assets/army_Knight.glb")
+                        : f.kind == 1 || f.kind == 17 ? @mesh-url("assets/army_Barbarian.glb")
+                        : f.kind == 2 || f.kind == 25 || f.kind == 18 ? @mesh-url("assets/army_Mage.glb")
+                        : f.kind == 3 ? @mesh-url("assets/army_Skeleton_Warrior.glb")
+                        : f.kind == 4 ? @mesh-url("assets/army_Skeleton_Mage.glb")
                         : f.kind == 5 ? @mesh-url("assets/building_castle_blue.glb")
                         : f.kind == 6 ? @mesh-url("assets/building_castle_red.glb")
                         : f.kind == 7 ? @mesh-url("assets/building_barracks_blue.glb")

@@ -46,11 +46,9 @@ impl<T: PartialEq, K: Copy + Eq + std::hash::Hash> SceneRows<T, K> {
         {
             return Err("stale entity order or invalid changed rows".into());
         }
-        let mut changed = 0;
-        for &i in indices {
-            changed += usize::from(self.rows.set_row(i, sample(i)));
-        }
-        Ok(changed)
+        // Sample before borrowing the model: callbacks may read the old frame.
+        let patch = indices.iter().map(|&i| (i, sample(i))).collect();
+        Ok(self.rows.set_sorted_rows(patch))
     }
 
     /// Reject malformed frames before making any changes. The common case
@@ -60,9 +58,8 @@ impl<T: PartialEq, K: Copy + Eq + std::hash::Hash> SceneRows<T, K> {
             return Err("different entity and scene row counts".into());
         }
         if self.ids == ids {
-            for (i, row) in rows.into_iter().enumerate() {
-                self.rows.set_row(i, row);
-            }
+            self.rows
+                .set_sorted_rows(rows.into_iter().enumerate().collect());
             return Ok(());
         }
         let present: std::collections::HashSet<_> = ids.iter().copied().collect();
@@ -382,6 +379,39 @@ mod tests {
         assert_eq!(view.snapshot(), [1, 0, 3]);
         assert_eq!(view.row_key(1), key);
     }
+    #[test]
+    fn a_scene_batch_notifies_one_revision_and_preserves_stable_rows() {
+        let mut state = super::SceneRows::<i32, u32>::default();
+        let ids = vec![1, 2, 3];
+        state.update(ids.clone(), vec![3, 4, 5]).unwrap();
+        let model = state.model();
+        let before = state.rows.edit_stamp();
+        let keys = [model.row_key(0), model.row_key(2)];
+        assert_eq!(
+            state
+                .update_changed(&ids, &[0, 2], |i| {
+                    assert_eq!(model.snapshot(), [3, 4, 5]);
+                    i as i32 + 7
+                })
+                .unwrap(),
+            2
+        );
+        assert_eq!(state.rows.edit_stamp().1, before.1 + 1);
+        assert_eq!(model.snapshot(), [7, 4, 9]);
+        assert_eq!(keys, [model.row_key(0), model.row_key(2)]);
+        let after = state.rows.edit_stamp();
+        state.update(ids, vec![7, 4, 9]).unwrap();
+        assert_eq!(state.rows.edit_stamp(), after);
+        for invalid in [
+            vec![(0, 1), (3, 3)],
+            vec![(0, 1), (0, 2)],
+            vec![(2, 3), (1, 4)],
+        ] {
+            assert_eq!(state.rows.set_sorted_rows(invalid), 0);
+            assert_eq!(model.snapshot(), [7, 4, 9]);
+        }
+    }
+
     #[test]
     fn cell_rows_keep_only_the_overlapping_scenery() {
         let mut state = super::SceneRows::default();

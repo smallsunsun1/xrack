@@ -379,6 +379,66 @@
       "origin": "Original Ironwood vector command glyphs for movement, unit abilities, rallying, technology and hero skills.",
       "sha256": "0fb27128b815d827c5ab9fb8d717a637464cac4ff0961632fc25b672a489bad3"
     },
+    "army_Barbarian.glb": {
+      "pack": "Adventures",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+          "git_blob": "66d312ab6dc02b35fb648e7585bfdddb4e02eeef"
+        }
+      ],
+      "derived_from": "Barbarian.glb",
+      "changes": "Derived by examples/ironwood/pack_characters.py from Barbarian.glb. Batched adjacent opaque pieces of the same skin and material, retaining vertex data, triangle order and animation channels.",
+      "sha256": "8cb848957b44dab1ca0cfb18f50fb62c56c63f0a88855158b1e2fc57318db29b"
+    },
+    "army_Knight.glb": {
+      "pack": "Adventures",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+          "git_blob": "717b56ca2b5ff5392679774725201ba03a3eefab"
+        }
+      ],
+      "derived_from": "Knight.glb",
+      "changes": "Derived by examples/ironwood/pack_characters.py from Knight.glb. Batched adjacent opaque pieces of the same skin and material, retaining vertex data, triangle order and animation channels.",
+      "sha256": "b79311cfc3f83f3a77e34208546fc7695f292235549804db38170a956d2998db"
+    },
+    "army_Mage.glb": {
+      "pack": "Adventures",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+          "git_blob": "c89f19f6e707f6e07e4632a08876bd6d0172b082"
+        }
+      ],
+      "derived_from": "Mage.glb",
+      "changes": "Derived by examples/ironwood/pack_characters.py from Mage.glb. Batched adjacent opaque pieces of the same skin and material, retaining vertex data, triangle order and animation channels.",
+      "sha256": "0603172b4ea7912184c7d4dcef06e2da9077ff7a2061c991f3b09fb21ce245ba"
+    },
+    "army_Skeleton_Mage.glb": {
+      "pack": "Skeletons",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Mage.glb",
+          "git_blob": "5f85aea26b4f33b88080d6eb57d25d1ae5d84d14"
+        }
+      ],
+      "derived_from": "Skeleton_Mage.glb",
+      "changes": "Derived by examples/ironwood/pack_characters.py from Skeleton_Mage.glb. Batched adjacent opaque pieces of the same skin and material, retaining vertex data, triangle order and animation channels.",
+      "sha256": "0c42a4acf106a1078b5e0e8d3b140a39c4a8bbbd2d7922497e783810e2fa77db"
+    },
+    "army_Skeleton_Warrior.glb": {
+      "pack": "Skeletons",
+      "sources": [
+        {
+          "path": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Warrior.glb",
+          "git_blob": "769e85c9e4cee8d1bd0952ddb3e9d26293144581"
+        }
+      ],
+      "derived_from": "Skeleton_Warrior.glb",
+      "changes": "Derived by examples/ironwood/pack_characters.py from Skeleton_Warrior.glb. Batched adjacent opaque pieces of the same skin and material, retaining vertex data, triangle order and animation channels.",
+      "sha256": "3b30461d912c1aac92c34b6ee49f283fadd743908ada37db87f968cb0974147b"
+    },
     "twin_crossings.glb": {
       "origin": "Derived with examples/ironwood/mirror.py from the original Ironwood crossings.glb. Rotated west-bank geometry, no external art.",
       "sha256": "75a04e3497a1b83585474c9240c506c938293b24867274cecb7bb04b23fdcc18"

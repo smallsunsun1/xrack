@@ -445,6 +445,7 @@ def xrack_test_suites():
             "//examples/game-editor/stage:stage_test",
             "//examples/game-editor:export_test",
             "//examples/ironwood:asset_licenses_test",
+            "//examples/ironwood:pack_characters_test",
             "//examples/ironwood:interaction_test",
             "//examples/ironwood:live_test",
             "//examples/ironwood:simulation_test",

@@ -280,19 +280,35 @@ impl Grid {
         }
         let (sx, sy) = (a % self.columns, a / self.columns);
         let (ex, ey) = (b % self.columns, b / self.columns);
-        let steps = sx.abs_diff(ex).max(sy.abs_diff(ey));
-        let coord = |start: usize, end: usize, k: usize| {
-            let offset = ((start.abs_diff(end) as u128 * k as u128 + (steps / 2) as u128)
-                / steps as u128) as usize;
-            if end >= start {
-                start + offset
-            } else {
-                start - offset
-            }
+        let dx = sx.abs_diff(ex);
+        let dy = sy.abs_diff(ey);
+        let steps = dx.max(dy);
+        let first = margin.saturating_add(1);
+        let end = steps.saturating_sub(margin);
+        if first >= end {
+            return true;
+        }
+
+        // At sample k, the minor coordinate is floor((minor*k+steps/2)/steps).
+        // Carry the remainder along the ray instead of doing two u128 divides
+        // per cell. Compare before adding so full-width grids cannot overflow.
+        let minor = dx.min(dy);
+        let (offset, mut remainder) = if steps <= u32::MAX as usize {
+            let n = minor as u64 * first as u64 + (steps / 2) as u64;
+            ((n / steps as u64) as usize, (n % steps as u64) as usize)
+        } else {
+            let n = minor as u128 * first as u128 + (steps / 2) as u128;
+            ((n / steps as u128) as usize, (n % steps as u128) as usize)
         };
-        for k in margin.saturating_add(1)..steps.saturating_sub(margin) {
-            let x = coord(sx, ex, k);
-            let y = coord(sy, ey, k);
+        let (ox, oy) = if dx >= dy {
+            (first, offset)
+        } else {
+            (offset, first)
+        };
+        let mut x = if sx <= ex { sx + ox } else { sx - ox };
+        let mut y = if sy <= ey { sy + oy } else { sy - oy };
+        let threshold = steps - minor;
+        for k in first..end {
             let Some(i) = y
                 .checked_mul(self.columns)
                 .and_then(|base| base.checked_add(x))
@@ -301,9 +317,22 @@ impl Grid {
                 return false;
             };
             let h = top(i);
+            // Preserve the exact floating-point evaluation at occlusion edges.
             let t = k as f64 / steps as f64;
             if !h.is_finite() || h > eye * (1. - t) + target * t {
                 return false;
+            }
+            let advance = remainder >= threshold;
+            if advance {
+                remainder -= threshold;
+            } else {
+                remainder += minor;
+            }
+            if dx >= dy || advance {
+                if sx <= ex { x += 1 } else { x -= 1 }
+            }
+            if dy > dx || advance {
+                if sy <= ey { y += 1 } else { y -= 1 }
             }
         }
         true
@@ -371,6 +400,63 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn height_rays_match_rounded_cells_in_both_directions() {
+        use std::cell::RefCell;
+        let check = |g: Grid, a: usize, b: usize, m: usize| {
+            let (ax, ay) = (a % g.columns, a / g.columns);
+            let (bx, by) = (b % g.columns, b / g.columns);
+            let len = ax.abs_diff(bx).max(ay.abs_diff(by));
+            let mut expected = Vec::new();
+            let mut valid = true;
+            for k in m.saturating_add(1)..len.saturating_sub(m) {
+                let pos = |i: usize, j: usize| {
+                    let delta = ((i.abs_diff(j) as u128 * k as u128 + (len / 2) as u128)
+                        / len as u128) as usize;
+                    if i <= j { i + delta } else { i - delta }
+                };
+                let cell = pos(ay, by) as u128 * g.columns as u128 + pos(ax, bx) as u128;
+                if cell >= g.count as u128 {
+                    valid = false;
+                    break;
+                }
+                expected.push(cell as usize);
+            }
+            let visited = RefCell::new(Vec::new());
+            let clear = g.height_line((a, 3.), (b, 4.), m, |index| {
+                visited.borrow_mut().push(index);
+                0.
+            });
+            assert_eq!(clear, valid);
+            assert_eq!(
+                visited.into_inner(),
+                expected,
+                "{g:?}, {a} to {b}, margin {m}"
+            );
+        };
+        for g in [Grid::new(1, 24), Grid::new(11, 86), Grid::new(29, 98)] {
+            for a in 0..g.count {
+                for b in 0..g.count {
+                    for m in [0, 1, 2, 5, usize::MAX] {
+                        check(g, a, b, m);
+                    }
+                }
+            }
+        }
+        check(
+            Grid::new(usize::MAX, usize::MAX),
+            usize::MAX - 1,
+            0,
+            usize::MAX / 2 - 3,
+        );
+        check(
+            Grid::new(usize::MAX / 3, usize::MAX),
+            usize::MAX - 1,
+            usize::MAX / 3 - 1,
+            usize::MAX / 6 - 4,
+        );
+    }
+
     #[test]
     fn elevation_interpolation_and_endpoint_margins() {
         let g = Grid::new(5, 25);

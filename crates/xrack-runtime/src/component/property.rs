@@ -403,7 +403,7 @@ impl DependencyNode {
         !self.evaluating.get() || self.sources.borrow().observes(source)
     }
 
-    fn push_dependents(&self, pending: &mut Vec<Rc<Self>>, invalidate: bool) {
+    fn push_dependents(&self, mut push: impl FnMut(Rc<Self>), invalidate: bool) {
         let mut downstream = self.dependents.borrow_mut();
         let links = match &mut *downstream {
             Dependents::Bindings(links) => links,
@@ -418,7 +418,7 @@ impl DependencyNode {
         links.retain(|weak| {
             if let Some(binding) = weak.upgrade() {
                 if binding.observes_source(source) {
-                    pending.push(binding);
+                    push(binding);
                 }
                 true
             } else {
@@ -445,11 +445,20 @@ impl DependencyNode {
     }
 
     fn invalidate_dependents(&self) {
+        // A changed property usually has one consumer. Keep the top of
+        // the existing LIFO walk inline, allocating only on fan-out.
+        let mut next = None;
         let mut pending = Vec::new();
-        self.push_dependents(&mut pending, false);
-        while let Some(binding) = pending.pop() {
+        let enqueue = |next: &mut Option<Rc<Self>>, pending: &mut Vec<Rc<Self>>, node: Rc<Self>| {
+            if let Some(prev) = next.replace(node) {
+                pending.push(prev);
+            }
+        };
+        self.push_dependents(|n| enqueue(&mut next, &mut pending, n), false);
+        while let Some(binding) = next.take() {
+            next = pending.pop();
             if !binding.dirty.replace(true) {
-                binding.push_dependents(&mut pending, true);
+                binding.push_dependents(|n| enqueue(&mut next, &mut pending, n), true);
             }
         }
     }
@@ -629,6 +638,7 @@ pub(crate) struct ItemOwner {
     pub(crate) area_2d_occupancy: OnceCell<Property<Rc<[crate::Area2DContact]>>>,
     pub(crate) scene_attachment:
         OnceCell<Box<RefCell<crate::scene3d::hierarchy::SceneAttachmentCache>>>,
+    pub(crate) spatial_samples: OnceCell<Box<crate::scene3d::hierarchy::SpatialSamples>>,
     pub(crate) spatial_panel: OnceCell<Box<RefCell<crate::scene3d::SpatialPanelSource>>>,
     pub(crate) window: OnceCell<Box<RefCell<Option<Rc<crate::WindowRegistrations>>>>>,
 }
@@ -687,6 +697,7 @@ impl ItemMounts {
             area_2d: OnceCell::new(),
             area_2d_occupancy: OnceCell::new(),
             scene_attachment: OnceCell::new(),
+            spatial_samples: OnceCell::new(),
             spatial_panel: OnceCell::new(),
             window: OnceCell::new(),
         });
@@ -915,13 +926,13 @@ impl<T> Property<T> {
         }
         let mut affected = HashMap::new();
         let mut pending = Vec::new();
-        self.dependency.push_dependents(&mut pending, false);
+        self.dependency.push_dependents(|n| pending.push(n), false);
         while let Some(node) = pending.pop() {
             if affected
                 .insert(Rc::as_ptr(&node), Rc::downgrade(&node))
                 .is_none()
             {
-                node.push_dependents(&mut pending, false);
+                node.push_dependents(|n| pending.push(n), false);
             }
         }
         EVALUATING.with(|context| context.borrow_mut().projections.push(affected));

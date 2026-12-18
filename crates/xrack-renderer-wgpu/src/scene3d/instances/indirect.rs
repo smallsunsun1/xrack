@@ -3,7 +3,7 @@
 use super::super::{MeshCache, instance_compact::Indirect};
 use super::*;
 use crate::scene3d::render_world::draws::{
-    DrawTable, PartCommands, Table, bounds as append_bounds, table,
+    DrawTable, PartCommands, Table, bounds as append_bounds,
 };
 use wgpu::BufferUsages as Use;
 use xrack_painter::renderer::programs::DevicePrograms as _;
@@ -151,9 +151,71 @@ struct Bindings {
     buffers: [wgpu::Buffer; 5],
     group: wgpu::BindGroup,
 }
+/// One descriptor per dispatched workgroup. The kernels index by group_id,
+/// never by arrayLength, so a dirty subset can reuse the full allocation.
+/// All writes happen before the visibility pass in the owning view's encoder.
+struct RunBuffer {
+    contents: Vec<u8>,
+    gpu: wgpu::Buffer,
+}
+impl RunBuffer {
+    fn update(
+        resident: &mut Option<Self>,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uploads: &mut super::super::SceneUploads,
+        data: &[u8],
+        stats: &mut super::super::SceneDrawStats,
+    ) -> Option<wgpu::Buffer> {
+        let len = wgpu::BufferSize::new(data.len() as u64)?;
+        debug_assert!(data.len().is_multiple_of(48));
+        if let Some(run) = resident
+            && let Some(prefix) = run.contents.get_mut(..data.len())
+        {
+            if prefix != data {
+                let (offset, end) = changed_span(prefix, data);
+                let size = wgpu::BufferSize::new((end - offset) as u64)?;
+                uploads.copy(
+                    device,
+                    encoder,
+                    &run.gpu,
+                    offset as u64,
+                    &data[offset..end],
+                    size,
+                );
+                prefix[offset..end].copy_from_slice(&data[offset..end]);
+                stats.xrg_table_bytes += size.get();
+                stats.visibility_run_updates += 1;
+            }
+            stats.xrg_reused_tables += 1;
+            return Some(run.gpu.clone());
+        }
+        let gpu = super::super::buffer(
+            device,
+            "Resident indirect visibility runs",
+            data,
+            Use::STORAGE | Use::COPY_DST,
+        );
+        stats.xrg_table_bytes += len.get();
+        stats.visibility_run_allocations += 1;
+        *resident = Some(Self {
+            contents: data.to_vec(),
+            gpu: gpu.clone(),
+        });
+        Some(gpu)
+    }
+}
+
+fn changed_span(old: &[u8], next: &[u8]) -> (usize, usize) {
+    let mut rows = old.chunks_exact(48).zip(next.chunks_exact(48));
+    let first = rows.clone().position(|(a, b)| a != b).unwrap_or(0);
+    let last = rows.rposition(|(a, b)| a != b).unwrap_or(0);
+    (first * 48, (last + 1) * 48)
+}
+
 #[derive(Default)]
 struct Slot {
-    runs: [Option<Table>; 2],
+    runs: [Option<RunBuffer>; 2],
     camera: super::super::instance_compact::ResidentCamera,
     groups: [Option<Bindings>; 2],
     args: Option<Table>,
@@ -305,6 +367,16 @@ impl Compiler {
         let camera = slot
             .camera
             .upload(device, encoder, uploads, clip, keep_casters, stats);
+        let runs: [Option<wgpu::Buffer>; 2] = std::array::from_fn(|i| {
+            RunBuffer::update(
+                &mut slot.runs[i],
+                device,
+                encoder,
+                uploads,
+                &descriptors[i],
+                stats,
+            )
+        });
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             encoder,
             &wgpu::ComputePassDescriptor {
@@ -313,13 +385,9 @@ impl Compiler {
             },
         );
         for i in order.into_iter().flatten() {
-            let desc = &descriptors[i];
-            if desc.is_empty() {
-                continue;
-            }
-            let groups = (desc.len() / 48) as u32;
-            let runs = table(&mut slot.runs[i], device, desc, None, stats);
-            let sources = [&set.buffer, vertices, &camera, &args, &runs];
+            let Some(runs) = &runs[i] else { continue };
+            let groups = (descriptors[i].len() / 48) as u32;
+            let sources = [&set.buffer, vertices, &camera, &args, runs];
             let key = &mut slot.groups[i];
             if key.as_ref().is_none_or(|b| b.buffers.each_ref() != sources) {
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

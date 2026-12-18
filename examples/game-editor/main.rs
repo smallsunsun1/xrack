@@ -113,6 +113,23 @@ struct Options {
     #[arg(long = "asset")]
     assets: Vec<PathBuf>,
 }
+// User preferences follow the editor across project and map switches. They
+// must never be saved to the authored scene or bundled into the player.
+fn settings_directory() -> Option<PathBuf> {
+    let root = |key| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(target_os = "macos")]
+    let dir = root("HOME")?.join("Library/Application Support");
+    #[cfg(target_os = "windows")]
+    let dir = root("APPDATA")?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let dir = root("XDG_CONFIG_HOME").or_else(|| root("HOME").map(|p| p.join(".config")))?;
+    Some(dir.join("xrack-studio"))
+}
+
 fn main() -> Result<(), String> {
     let options = Options::parse();
     if let (Some(root), Some(path), Some(count)) =
@@ -276,7 +293,7 @@ fn main() -> Result<(), String> {
                 .unwrap_or_else(std::env::temp_dir)
                 .join(format!("xrack-local-{}.tmj", std::process::id()))
         });
-        let (ui, _scope) = runtime
+        let (mut ui, _scope) = runtime
             .block_on(studio::join_scene(
                 addr,
                 path,
@@ -288,6 +305,7 @@ fn main() -> Result<(), String> {
                 options.scene.as_deref(),
             ))
             .map_err(|e| e.to_string())?;
+        studio::configure_language(&mut ui, settings_directory().as_deref());
         return xrack_platform_winit::run(ui);
     }
     if let Some(other) = &options.merge {
@@ -342,6 +360,9 @@ fn main() -> Result<(), String> {
         let (mut ui, _scope) =
             studio::open_project(&dir, player || options.play).map_err(|e| e.to_string())?;
         ui.set_player(player);
+        if !player {
+            studio::configure_language(&mut ui, settings_directory().as_deref());
+        }
         if !player && !options.play {
             ui.invoke_action("model".into());
         }
@@ -368,6 +389,7 @@ fn main() -> Result<(), String> {
         return studio::bundle_map(&path, &options.assets, &dir).map_err(|e| e.to_string());
     }
     let (mut ui, _scope) = studio::open(&path, &options.assets).map_err(|e| e.to_string())?;
+    studio::configure_language(&mut ui, settings_directory().as_deref());
     // A first launch has no project context yet. Keep recovery immediately
     // accessible when a draft of the default map already exists.
     if default_start && !path.exists() && !ui.get_recoverable() {

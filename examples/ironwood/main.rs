@@ -7,8 +7,11 @@ struct Options {
     quality: Option<xrack_platform_winit::RenderQuality>,
     /// Run a seeded, muted 4K skirmish in a native window, then close it.
     /// Set XRACK_FRAME_PROFILE_DIR to save Metal presentation timestamps.
-    #[arg(long, value_parser=clap::value_parser!(u32).range(8..=120),conflicts_with_all=["room_host","room_join","duel_host","join","bot","map","seed","house","opponent","record","replay","host","watch","resume","edit_map","map_file"])]
+    #[arg(long, value_parser=clap::value_parser!(u32).range(8..=7200),conflicts_with_all=["room_host","room_join","duel_host","join","bot","map","seed","house","opponent","record","replay","host","watch","resume","edit_map","map_file"])]
     window_bench: Option<u32>,
+    /// Loopback 2v2, verified room with replenishing armies. Target fighters per side.
+    #[arg(long,requires="window_bench",value_parser=clap::value_parser!(u16).range(8..=96))]
+    battle_size: Option<u16>,
     /// Add Metal completion markers to a separate diagnostic window run.
     #[arg(long, requires = "window_bench")]
     gpu_timing: bool,
@@ -87,12 +90,18 @@ fn main() -> Result<(), String> {
         frame_rate_limit: options.fps,
     };
     if let Some(seconds) = options.window_bench {
-        let (mut ui, _scope) =
-            ironwood_game::play(true, None, Some(33471), None).map_err(|e| e.to_string())?;
-        ui.set_smooth_motion(!options.fixed_poses);
+        let (mut ui, _scope) = if let Some(n) = options.battle_size {
+            ironwood_game::battle_benchmark(n, seconds, !options.fixed_poses)
+                .map_err(|e| e.to_string())?
+        } else {
+            let (mut ui, scope) =
+                ironwood_game::play(true, None, Some(33471), None).map_err(|e| e.to_string())?;
+            ui.set_smooth_motion(!options.fixed_poses);
+            ui.set_benchmark_ticks(i64::from(seconds) * 20);
+            ironwood_game::issue_benchmark_orders(&mut ui)?;
+            (ui, scope)
+        };
         ui.set_benchmark_windowed(!options.uhd);
-        ui.set_benchmark_ticks(i64::from(seconds) * 20);
-        ironwood_game::issue_benchmark_orders(&mut ui)?;
         let profile = FrameProfileOptions {
             presentation: if options.gpu_timing {
                 PresentationProfile::PresentedAndGpu

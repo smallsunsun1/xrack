@@ -56,6 +56,10 @@ impl<C: Component> Application<C> {
         follow_caret: bool,
         request_redraw: fn(&Window),
     ) -> bool {
+        let _refresh = self
+            .frame_profiler
+            .as_ref()
+            .and_then(|p| p.phase(crate::frame_profiler::Phase::Refresh));
         let needs_update = redraw_input
             || self.component.scene_dirty()
             || (self.state.is_some() && self.session.cache().is_dirty())

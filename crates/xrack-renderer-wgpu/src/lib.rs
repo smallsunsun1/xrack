@@ -5,6 +5,8 @@ mod frame;
 mod quality;
 use frame::encoding;
 #[doc(hidden)]
+pub use frame::encoding::cpu_time as thread_cpu_time_ns;
+#[doc(hidden)]
 pub use frame::encoding::{EncodingSample, measure_encoding};
 pub use frame::viewport_gpu_timing::GpuPassCapture;
 pub use quality::RenderQuality;

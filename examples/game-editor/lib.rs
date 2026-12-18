@@ -34,6 +34,7 @@ pub use plugins::{
 };
 use xrack_ecs::{FieldEdit, Fields, ListEdit, Registry};
 mod preferences;
+pub use preferences::configure_language;
 mod profiler;
 mod project;
 mod review;
@@ -1160,9 +1161,7 @@ impl Editor {
                         };
                         return Ok("Animation breakpoint hit, Frame complete");
                     }
-                    return Ok(
-                        "Click ground to move spawn  ·  P Pause  ·  R Restart  ·  Esc Back to draft",
-                    );
+                    return Ok("");
                 }
                 "model" | "flat" | "select" | "properties" | "next" | "prev" | "component"
                 | "field-page" | "colliders" => {}
@@ -1224,9 +1223,7 @@ impl Editor {
                 }
                 self.brush = None;
                 self.linking = false;
-                return Ok(
-                    "Click ground to move spawn  ·  P Pause  ·  R Restart  ·  Esc Back to draft",
-                );
+                return Ok("");
             }
             "component" => self.inspector.turn(a[0] as i32),
             "field-page" => self.inspector.turn_page(a[0] as i32),
@@ -1648,7 +1645,8 @@ impl Editor {
             }
         }
         self.reconcile_selection();
-        Ok("Done")
+        // An empty notice lets Studio display a localized hint for the active mode.
+        Ok("")
     }
     fn reconcile_selection(&mut self) {
         self.brush = None;
@@ -1939,24 +1937,17 @@ impl Editor {
                 .is_some_and(|s| s.runtime.app.paused()),
         );
         if let Some(session) = &self.session {
-            ui.set_status(format!(
-                "{}   /   Frame {}   /   50 Hz   /   {} rigid bodies",
-                if session.runtime.app.paused() {
-                    "Paused"
-                } else {
-                    "Playing"
-                },
-                session.runtime.app.time().tick,
-                session.runtime.app.host.body_count()
-            ));
+            ui.set_play_tick(session.runtime.app.time().tick as i64);
+            ui.set_rigid_count(session.runtime.app.host.body_count() as i64);
         } else {
-            ui.set_status(format!(
-                "{}×{}  ·  Object {}  ·  Model {}",
-                w,
-                h,
-                map.objects.len(),
-                self.assets.len()
-            ));
+            ui.set_map_w(w as i64);
+            ui.set_map_h(h as i64);
+            ui.set_object_total(map.objects.len() as i64);
+            ui.set_model_total(self.assets.len() as i64);
+            ui.set_linked_prefab(
+                self.selected
+                    .is_some_and(|id| map.scene.parent(id).is_some()),
+            );
         }
         if self.properties {
             if !simulation_only || self.session.as_ref().is_some_and(|s| s.live) {
@@ -2624,6 +2615,7 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     }
     let path = editor.file.path();
     let mut ui = Studio::new();
+    configure_language(&mut ui, None);
     editor.inspector.bind(&mut ui);
     ui.bind_model_tree(editor.tree_model.clone());
     ui.bind_model_projections(editor.projection_model.clone());
@@ -2634,14 +2626,6 @@ fn mount(mut editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     } else {
         name.into_owned()
     });
-    ui.set_notice(
-        if play {
-            "Click ground to move spawn  ·  P Pause  ·  R Restart  ·  Esc Back to draft"
-        } else {
-            "Select an asset to place, or drag a model into the 3D view. Edit motion, appearance and colliders in Components."
-        }
-        .into(),
-    );
     if !play && editor.peer.is_none() {
         editor.read_layout(&mut ui);
     }

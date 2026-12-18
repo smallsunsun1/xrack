@@ -20,6 +20,7 @@
 
 ### Ironwood 新美术
 
+- `army_Knight.glb`、`army_Mage.glb`、`army_Barbarian.glb`、`army_Skeleton_Mage.glb` 和 `army_Skeleton_Warrior.glb` 由 [pack_characters.py](pack_characters.py) 从上述 KayKit CC0 模型生成。仅合并相邻且共用蒙皮和材质的不透明部件。原始输入和生成物均在清单中记录归属与 SHA-256。
 - `twin_ridge.glb`、`twin_underbrush.glb`、`twin_scree.glb` 与 `twin_crossings.glb` 由 Bazel 运行 [mirror.py](mirror.py)，用原有地形、草丛、岩石和河道模型生成。两岸共享旋转配对的地形，桥面与河流保留一份。生成物与输入模型分别登记 SHA-256。
 
 - `tactics.svg` 是为四列三行指令卡绘制的原创矢量图标，包含移动、坚守、巡逻、学习、集结、重装和英雄技能等命令。霜语者使用本示例现有的法师骨骼，重装单位使用自制岩灵模型，阵营和状态通过着色区分。

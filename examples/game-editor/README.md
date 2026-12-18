@@ -1,5 +1,17 @@
 # XRack Game Editor
 
+## Language and toolbar
+
+Select **English** or **中文** in the upper-right corner of XRack Studio. The same
+switch is on the left of the **File** panel, including the first-launch screen.
+The choice takes effect immediately without reloading the scene, changing the
+selection, or discarding undo history. The desktop editor remembers it across
+projects. It leaves project data, asset names and packaged players unchanged.
+
+Hover over the undo, redo and transform icons for their localized names. Select
+a linked prefab to see its override, apply, reset and unlink actions. Use **File**
+for manual reload or automatic file watching.
+
 ## Scene authoring and multiplayer preview
 
 | Task | Workflow |
@@ -736,7 +748,7 @@ During preview, **实时调试** pauses the simulation and reads values from the
 
 **保存进度** or F5 writes a sibling `.xrsave` file. **读档** or F9 restores it paused. Saves include the patrol cursor, manual movement goal, pose and velocity. A different map revision, missing object, invalid payload or damaged save is rejected. Preserve or move an older save before using the same slot for a different map revision. A checkpoint does not replace the source map.
 
-**开启热重载** checks the map and existing declared model inputs twice per second while editing. Background model imports use the Tokio asset workers. The last valid model stays visible on failure. External map edits replace a clean draft only. The editor pauses monitoring during preview. Reopen with the updated asset list when a model introduces a new dependency.
+**File → Auto reload** checks the map and existing declared model inputs twice per second while editing. Background model imports use the Tokio asset workers. The last valid model stays visible on failure. External map edits replace a clean draft only. The editor pauses monitoring during preview. Reopen with the updated asset list when a model introduces a new dependency.
 
 ### Behavior example
 

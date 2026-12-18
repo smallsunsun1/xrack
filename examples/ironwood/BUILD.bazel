@@ -17,6 +17,37 @@ py_binary(
     python_version = "3.11",
 )
 
+_CHARACTERS = ["Barbarian", "Knight", "Mage", "Skeleton_Mage", "Skeleton_Warrior"]
+
+py_binary(
+    name = "pack_characters",
+    srcs = ["pack_characters.py"],
+    python_version = "3.11",
+)
+
+[
+    genrule(
+        name = "army_" + actor,
+        srcs = ["@ironwood_assets//:assets/" + actor + ".glb"],
+        outs = ["bundle/assets/army_" + actor + ".glb"],
+        cmd = "$(location :pack_characters) $(SRCS) $@",
+        tools = [":pack_characters"],
+    )
+    for actor in _CHARACTERS
+]
+
+py_test(
+    name = "pack_characters_test",
+    size = "small",
+    srcs = [
+        "pack_characters.py",
+        "pack_characters_test.py",
+    ],
+    data = ["bundle/assets/army_" + actor + ".glb" for actor in _CHARACTERS] +
+           ["bundle/assets/" + actor + ".glb" for actor in _CHARACTERS],
+    python_version = "3.11",
+)
+
 _TERRAIN = ["ridge", "underbrush", "crossings", "scree"]
 
 [
@@ -31,7 +62,8 @@ _TERRAIN = ["ridge", "underbrush", "crossings", "scree"]
 ]
 
 _BUNDLE = example_assets(
-    derived_meshes = ["bundle/assets/twin_" + part + ".glb" for part in _TERRAIN],
+    derived_meshes = ["bundle/assets/twin_" + part + ".glb" for part in _TERRAIN] +
+                     ["bundle/assets/army_" + actor + ".glb" for actor in _CHARACTERS],
     src = "ironwood.xr",
     images = [
         "assets/commands.png",

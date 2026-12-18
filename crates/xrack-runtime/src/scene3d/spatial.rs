@@ -25,7 +25,7 @@ use super::{
     hierarchy::{
         MAX_NODES, SceneAttachmentCache, SceneCollisionShape, SceneGeometryInput,
         SceneInspectionCollider, SceneInspectionDetails, SceneInspectionSource, SceneNode,
-        SceneNodeDefinition, prepare_spatial_nodes, record_instance_data,
+        SceneNodeDefinition, project_spatial_nodes, record_instance_data,
     },
     lighting::{SceneLightDefinition, ShadowProjectionSettings, SpatialLight},
     lightmap::{BakedLightmap, LightmapResolution},
@@ -750,7 +750,23 @@ impl Node {
             return;
         }
         let owner = self.mounted_item().map(crate::MountedItem::id);
-        let mut collected = SpatialChildren::default();
+        // Repeated rows otherwise cause multiple reallocations of large SceneNodes.
+        let capacity = self
+            .children
+            .iter()
+            .map(|n| {
+                if n.is_repeat_group() {
+                    n.children.len()
+                } else {
+                    1
+                }
+            })
+            .sum::<usize>()
+            .min(MAX_NODES);
+        let mut collected = SpatialChildren {
+            nodes: Vec::with_capacity(capacity),
+            ..Default::default()
+        };
         let has_items = collect(&mut self.children, "", owner, &imported, &mut collected);
         let SpatialChildren {
             nodes,
@@ -762,7 +778,11 @@ impl Node {
             self.properties.insert("__xr-spatial-ui", Value::Bool(true));
         }
         let declarations = PhysicsDeclarations::collect(self, &imported);
-        let mut spatial = prepare_spatial_nodes(nodes, declarations.clone());
+        let mount = self.mounted_item().and_then(MountedItem::owner);
+        let history = mount
+            .as_ref()
+            .map(|m| m.spatial_samples.get_or_init(Box::default).as_ref());
+        let mut spatial = project_spatial_nodes(nodes, declarations.clone(), history);
         SceneModel::set_model_bounds_targets(
             &mut spatial,
             model_bounds::collect(&self.children, &imported),
@@ -1242,6 +1262,60 @@ fn custom_spatial_camera_settings(node: &Node) -> Option<SceneCameraSettings> {
     )
 }
 
+// Moving model leaves typically have only pose, color and clip inputs.
+// Inspect their small property set once. Unknown fields, child colliders
+// and materials continue through the full authoring projection below.
+fn plain_model<'a>(child: &'a Node, name: &str, parent: &str) -> Option<SceneNodeDefinition<'a>> {
+    if child.kind != ItemKind::Model3D || !child.children.is_empty() {
+        return None;
+    }
+    let mut spec = SceneNodeDefinition {
+        scale: [1.; 3],
+        visible: true,
+        opacity: 1.,
+        color: Color(0xffffffff),
+        layers: u64::MAX,
+        pickable: true,
+        casts_shadow: true,
+        receives_shadow: true,
+        receives_reflections: true,
+        casts_reflections: true,
+        instance_count_override: -1,
+        lod_bias: 1.,
+        camera_lod_bias: 1.,
+        motion_vector_enabled: true,
+        motion_vector_scale: 1.,
+        instancing_lod_range: [0., -1.],
+        instancing_lod_factor: -1.,
+        lightmap_resolution: LightmapResolution::from_settings(0, 0.),
+        ..Default::default()
+    };
+    for (&key, value) in &child.properties {
+        match (key, value) {
+            ("visible", Value::Bool(true)) | ("__xr-spatial-name", Value::String(_)) => {}
+            ("mesh", Value::String(v)) => spec.mesh = v,
+            ("position", Value::Point3D(v)) => spec.position = [v.x, v.y, v.z],
+            ("scale", Value::Vector3D(v)) => spec.scale = [v.x, v.y, v.z],
+            ("pivot", Value::Point3D(v)) => spec.pivot = [v.x, v.y, v.z],
+            ("orientation", Value::Quaternion3D(v)) => spec.orientation = Some(*v),
+            ("animation", Value::String(v)) => spec.animation.from.clip.clone_from(v),
+            ("animation-time", Value::Float(v)) => spec.animation.from.time = *v,
+            ("animation-loop", Value::Bool(v)) => spec.animation.from.looping = *v,
+            ("casts-shadow", Value::Bool(v)) => spec.casts_shadow = *v,
+            ("receives-shadow", Value::Bool(v)) => spec.receives_shadow = *v,
+            ("pickable", Value::Bool(v)) => spec.pickable = *v,
+            ("color", Value::Color(v)) => spec.color = *v,
+            _ => return None,
+        }
+    }
+    if spec.mesh.is_empty() {
+        return None;
+    }
+    spec.id = name.to_owned();
+    spec.parent = parent.to_owned();
+    Some(spec)
+}
+
 fn spatial_node(
     child: &Node,
     name: &str,
@@ -1249,6 +1323,13 @@ fn spatial_node(
     physics_id: Option<&str>,
     imported: impl Fn(&str) -> Option<MeshAsset>,
 ) -> Option<SceneNode> {
+    if physics_id.is_none()
+        && let Some(spec) = plain_model(child, name, parent)
+    {
+        let mut node = spec.prepare(imported, true)?;
+        node.record_spatial_motion(child, None);
+        return Some(finish_node(node, child, Vec::new()));
+    }
     let point = |name| match child.properties.get(name) {
         Some(Value::Point3D(Point3D { x, y, z })) => [*x, *y, *z],
         _ => [0.0; 3],
@@ -1581,6 +1662,14 @@ fn spatial_node(
             },
         }));
     }
+    Some(finish_node(node, child, colliders))
+}
+
+fn finish_node(
+    mut node: SceneNode,
+    child: &Node,
+    colliders: Vec<SceneInspectionCollider>,
+) -> SceneNode {
     node.inspection_kind = Some(child.kind.name());
     node.spatial_row_key = child.mounted_item().map(|item| crate::RowKey {
         // Zero distinguishes authored spatial slots from allocated model IDs.
@@ -1592,7 +1681,35 @@ fn spatial_node(
     if source.is_some() || !colliders.is_empty() {
         node.inspection = Some(Arc::new(SceneInspectionDetails { source, colliders }));
     }
-    Some(node)
+    node
+}
+
+#[test]
+fn plain_model_matches_authoring_defaults_and_falls_back_before_import() {
+    let mut child = Node::new("Model3D", None);
+    child.set_property("mesh", Value::from("asset:actor.glb".to_owned()));
+    for (key, value) in [
+        ("position", Value::Point3D(Point3D::new(2., -1., 3.))),
+        ("scale", Value::Vector3D(Vector3D::new(0.8, 2., 1.))),
+        ("orientation", Value::Quaternion3D(Quaternion3D::IDENTITY)),
+        ("color", Value::Color(Color(0xAB12CDFF))),
+        ("animation", Value::String("Run".into())),
+        ("animation-loop", Value::Bool(true)),
+        ("animation-time", Value::Float(0.35)),
+        ("casts-shadow", Value::Bool(false)),
+    ] {
+        child.set_property(key, value);
+        assert!(plain_model(&child, "unit", "team").is_some());
+        let mut full = child.clone();
+        full.set_property("lod-bias", Value::Float(1.));
+        assert!(plain_model(&full, "unit", "team").is_none());
+        let load = |_: &str| Some(MeshAsset::Static(super::Mesh3D::Box));
+        let a = spatial_node(&child, "unit", "team", None, load).unwrap();
+        let b = spatial_node(&full, "unit", "team", None, load).unwrap();
+        assert_eq!(a, b);
+    }
+    child.set_property("collidable", Value::Bool(true));
+    assert!(plain_model(&child, "unit", "team").is_none());
 }
 
 #[test]

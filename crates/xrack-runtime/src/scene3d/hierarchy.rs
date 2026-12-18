@@ -710,8 +710,29 @@ fn lod_bias(value: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SharedSampleKey {
+    rig: usize,
+    clip: Option<usize>,
+    time: u32,
+    instances: InstanceRange,
+    retain_pose: bool,
+    orientations: bool,
+}
+
+type Samples = HashMap<SharedSampleKey, (Arc<AnimatedMesh>, SampledMesh)>;
+
+/// Retain exactly the last mounted viewport traversal, never world transforms,
+/// socket poses or live camera/lighting state. The pinned rig guards pointer IDs.
+#[derive(Debug, Default)]
+pub(crate) struct SpatialSamples(std::cell::RefCell<Samples>);
+
 #[derive(Debug, Default)]
 struct SceneMeshCache {
+    previous: Samples,
+    // Pin the rig so neither it nor the selected clip can reuse an address
+    // during this traversal. Only local-space placements are shared.
+    samples: Samples,
     styles: HashMap<(usize, usize, bool), Mesh3D>,
     poses: HashMap<(u32, usize, InstanceRange), SampledMesh>,
     // Cache local poses for the glTF assets referenced by child rows.
@@ -1091,20 +1112,52 @@ impl SceneNode {
                     .lights
                     .as_ref()
                     .is_some_and(|(lights, limit)| lights.len() < *limit);
+                let shared = if renderables
+                    && self.prototype_row.is_none()
+                    && pose.is_none()
+                    && mount.instance_space.is_none()
+                    && self.morph_weights.is_empty()
+                    && self.imported_camera_overrides.is_none()
+                    && self.imported_light_overrides.is_none()
+                {
+                    rig.shared_sample_key(&self.animation)
+                        .map(|(clip, time)| SharedSampleKey {
+                            rig: key.1,
+                            clip,
+                            time,
+                            instances: self.imported_instances,
+                            retain_pose,
+                            orientations: collect_lights || attachments.cameras.is_some(),
+                        })
+                } else {
+                    None
+                };
+                let lights = collect_lights.then_some(&mut positioned_lights);
+                let cameras = attachments
+                    .cameras
+                    .is_some()
+                    .then_some(&mut positioned_cameras);
                 let local_sample;
                 let sampled: &SampledMesh = if self.prototype_row.is_some() {
                     cache
                         .poses
                         .entry((key.0, key.1, self.imported_instances))
                         .or_insert_with(|| sample(None, None))
+                } else if let Some(key) = shared
+                    && (cache.samples.len() < 256 || cache.samples.contains_key(&key))
+                {
+                    &cache
+                        .samples
+                        .entry(key)
+                        .or_insert_with(|| {
+                            cache
+                                .previous
+                                .remove(&key)
+                                .unwrap_or_else(|| (rig.clone(), sample(lights, cameras)))
+                        })
+                        .1
                 } else {
-                    local_sample = sample(
-                        collect_lights.then_some(&mut positioned_lights),
-                        attachments
-                            .cameras
-                            .is_some()
-                            .then_some(&mut positioned_cameras),
-                    );
+                    local_sample = sample(lights, cameras);
                     &local_sample
                 };
                 if let Some((frame, matrices)) = attachments.nodes.zip(sampled.pose.as_ref()) {
@@ -5595,9 +5648,18 @@ pub(crate) fn prepare_model<T: Clone>(
     Arc::new(scene)
 }
 
+#[cfg(test)]
 pub(super) fn prepare_spatial_nodes(
+    nodes: Vec<SceneNode>,
+    declarations: Option<Arc<PhysicsDeclarations>>,
+) -> Arc<SceneModel> {
+    project_spatial_nodes(nodes, declarations, None)
+}
+
+pub(super) fn project_spatial_nodes(
     mut nodes: Vec<SceneNode>,
     declarations: Option<Arc<PhysicsDeclarations>>,
+    history: Option<&SpatialSamples>,
 ) -> Arc<SceneModel> {
     for (row, node) in nodes.iter_mut().enumerate() {
         node.row = row as u32;
@@ -5606,13 +5668,26 @@ pub(super) fn prepare_spatial_nodes(
     let keys = nodes.iter().map(|node| node.spatial_row_key).collect();
     let mut source = PlacementSource::authored(nodes.clone().into());
     source.physics = declarations;
-    let mut scene = prepare_scene_with_physics(
-        nodes,
-        count,
-        true,
-        &mut SceneMeshCache::default(),
-        BranchAppearance::default(),
-    );
+    let mut cache = SceneMeshCache::default();
+    if let Some(history) = history {
+        cache.previous = history.0.take();
+    }
+    let mut scene =
+        prepare_scene_with_physics(nodes, count, true, &mut cache, BranchAppearance::default());
+    if let Some(history) = history {
+        // A single imported model can contain many internal instances.
+        // Bound retention separately from the per-traversal entry limit.
+        let mut remaining = 4096usize;
+        cache.samples.retain(|_, (_, sample)| {
+            if let Some(left) = remaining.checked_sub(sample.placements.len()) {
+                remaining = left;
+                true
+            } else {
+                false
+            }
+        });
+        history.0.replace(cache.samples);
+    }
     scene.placement_source = Some(Box::new(source));
     scene.row_keys = keys;
     Arc::new(scene)
@@ -5652,6 +5727,7 @@ fn prepare_nodes(
     cache: &mut SceneMeshCache,
     appearance: BranchAppearance,
 ) -> SceneModel {
+    cache.samples.clear();
     let mut alternatives: HashMap<String, Vec<LodLevel>> = HashMap::new();
     let mut has_authored_skin = false;
     let mut has_subtree_lods = false;
@@ -6876,6 +6952,66 @@ pub(super) fn prepare_record_scene(
 #[cfg(test)]
 mod preparation_tests {
     use super::*;
+
+    #[test]
+    fn mounted_pose_history_reuses_local_samples_but_not_placements_or_reloaded_rigs() {
+        use crate::scene3d::mesh::animation::{MeshAnimationNode, MeshNodeTransform};
+        let asset = || {
+            Arc::new(
+                AnimatedMesh::new(
+                    vec![Mesh3D::Box],
+                    vec![MeshAnimationNode {
+                        source_node: 0,
+                        parent: None,
+                        mesh: Some(0),
+                        skin: None,
+                        morph_weights: Default::default(),
+                        instances: None,
+                        transform: MeshNodeTransform::Trs {
+                            translation: [0.; 3],
+                            rotation: [0., 0., 0., 1.],
+                            scale: [1.; 3],
+                        },
+                    }],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                )
+                .unwrap(),
+            )
+        };
+        let history = SpatialSamples::default();
+        let project = |rig: &Arc<AnimatedMesh>, x| {
+            let node = SceneNodeDefinition {
+                id: "actor".into(),
+                mesh: "asset:actor.glb",
+                position: [x, 0., 0.],
+                scale: [1.; 3],
+                layers: MAIN_LAYER,
+                visible: true,
+                opacity: 1.,
+                ..Default::default()
+            }
+            .prepare(|_| Some(MeshAsset::Animated(rig.clone())), true)
+            .unwrap();
+            let reference = prepare_spatial_nodes(vec![node.clone()], None);
+            let scene = project_spatial_nodes(vec![node], None, Some(&history));
+            assert_eq!(scene.objects(), reference.objects());
+            assert_eq!(scene.frames, reference.frames);
+            let entries = history.0.borrow();
+            assert_eq!(entries.len(), 1);
+            let (source, sample) = entries.values().next().unwrap();
+            assert!(Arc::ptr_eq(rig, source));
+            assert!(!sample.placements.is_empty());
+            sample.placements.as_ptr()
+        };
+        let rig = asset();
+        assert_eq!(project(&rig, 0.), project(&rig, 2.));
+        project(&asset(), 2.);
+        let _ = project_spatial_nodes(vec![], None, Some(&history));
+        assert!(history.0.borrow().is_empty());
+    }
 
     #[test]
     fn independent_roots_keep_the_same_frames_and_light_scopes_as_a_hierarchy() {

@@ -966,6 +966,8 @@ impl WindowState {
 pub(crate) enum UserEvent {
     #[cfg(target_os = "macos")]
     FrameRetired,
+    #[cfg(target_os = "macos")]
+    DrawableReady(std::sync::Arc<metal_presentation::DrawableSignal>),
     PollTasks,
     WebView(web_view::Command),
     #[cfg(any(target_os = "android", target_os = "ios"))]

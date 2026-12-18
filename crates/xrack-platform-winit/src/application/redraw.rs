@@ -1,4 +1,40 @@
 use super::*;
+use crate::frame_profiler::Phase;
+
+#[cfg(target_os = "macos")]
+fn prefetch(
+    state: &WindowState,
+    game: Option<GameWindowOptions>,
+    presentation: PresentationProfile,
+    events: Option<&WindowEvents>,
+) -> Option<metal_presentation::Pending> {
+    if game?.max_frames_in_flight != 2
+        || presentation == PresentationProfile::Disabled
+        || !metal_presentation::Pending::enabled(
+            state
+                .game_pacer
+                .as_ref()
+                .is_some_and(|p| p.overlap.active()),
+        )
+    {
+        return None;
+    }
+    let size = drawable_size(&state.window);
+    if (size.width, size.height) != (state.config.width, state.config.height)
+        || size.width == 0
+        || size.height == 0
+        || state.renderer.adapter.get_info().backend != wgpu::Backend::Metal
+    {
+        return None;
+    }
+    metal_presentation::Pending::start(
+        &state.surface,
+        &state.renderer.device,
+        presentation == PresentationProfile::PresentedAndGpu,
+        events?.clone(),
+        &state.game_pacer.as_ref()?.gate,
+    )
+}
 
 impl<C: Component> Application<C> {
     pub(super) fn prepare_canvases(&mut self) {
@@ -22,7 +58,17 @@ impl<C: Component> Application<C> {
         let mut ran = false;
         let mut redraw = false;
         for delivery in self.session.timers.frame_deliveries(Instant::now()) {
-            if self.session.timers.frame_delivery_is_current(&delivery) && delivery.fire() {
+            if !self.session.timers.frame_delivery_is_current(&delivery) {
+                continue;
+            }
+            let fired = {
+                let _callback = self
+                    .frame_profiler
+                    .as_ref()
+                    .and_then(|p| p.phase(Phase::Callback));
+                delivery.fire()
+            };
+            if fired {
                 ran = true;
                 redraw |= self.prepare_after_update(false, true, |_| {});
             }
@@ -106,22 +152,65 @@ impl<C: Component> Application<C> {
     }
 
     pub(crate) fn redraw(&mut self, display_tick: bool) -> Result<(), String> {
+        let mut span = self
+            .frame_profiler
+            .as_ref()
+            .and_then(|p| p.phase(Phase::Redraw));
+        if let Some(s) = &mut span {
+            s.resume_in(Phase::Events);
+        }
+        #[cfg(target_os = "macos")]
+        let mut completed = None;
+        #[cfg(target_os = "macos")]
+        let (resumed, prepare_ahead) = if let Some(state) = &mut self.state
+            && let Some(pacer) = state.game_pacer.as_mut()
+        {
+            let now = Instant::now();
+            let size = drawable_size(&state.window);
+            let visible = self.frame_presentation != PresentationProfile::Disabled
+                && size.width > 0
+                && size.height > 0
+                && (size.width, size.height) == (state.config.width, state.config.height);
+            if let Some(wait) = pacer.drawable.as_ref() {
+                // Capacity was already checked and no other frame may submit
+                // on this window until the pending request is consumed.
+                if wait.task.park() {
+                    if let Some(s) = &mut span {
+                        s.resume_in(Phase::Drawable);
+                    }
+                    return Ok(());
+                }
+                let ran = wait.sampled;
+                completed = pacer.drawable.take();
+                (Some(ran), false)
+            } else {
+                match pacer.gate.begin(now, visible) {
+                    Ok(turn) => turn,
+                    Err(retry) => {
+                        if let Some(profile) = &mut self.frame_profiler {
+                            profile.wait_for_gpu(now);
+                        }
+                        if let Some(s) = &mut span {
+                            s.resume_in(Phase::Gate);
+                        }
+                        self.animation_wake = Some(retry);
+                        return Ok(());
+                    }
+                }
+            }
+        } else {
+            (None, false)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let resumed: Option<bool> = None;
         if let Some(pacer) = self.state.as_mut().and_then(|s| s.game_pacer.as_mut()) {
             let now = Instant::now();
-            #[cfg(target_os = "macos")]
-            if let Some(retry) = pacer.gate.wait(now) {
-                // Return to native event processing instead of blocking in
-                // nextDrawable. A GPU completion re-arms the redraw.
-                if let Some(profile) = &mut self.frame_profiler {
-                    profile.wait_for_gpu(now);
-                }
-                self.animation_wake = Some(retry);
-                return Ok(());
-            }
             if let Some(profile) = &mut self.frame_profiler {
-                profile.start_game_frame(now);
+                profile.start_game_frame(now, resumed.is_some());
             }
-            pacer.sampled(now);
+            if resumed.is_none() {
+                pacer.sampled(now);
+            }
         }
         #[cfg(target_os = "ios")]
         if !self.ios_application_active {
@@ -134,32 +223,23 @@ impl<C: Component> Application<C> {
         // Overlap a possibly blocked nextDrawable with preparation on the UI
         // thread. The in-flight gate above still bounds actual submissions.
         #[cfg(target_os = "macos")]
-        let pending_drawable = self.state.as_ref().and_then(|state| {
-            if self.game_window?.max_frames_in_flight != 2
-                || self.frame_presentation == PresentationProfile::Disabled
-                || !metal_presentation::Pending::enabled(
-                    state
-                        .game_pacer
-                        .as_ref()
-                        .is_some_and(|p| p.overlap.active()),
+        if let Some(wait) = &completed
+            && let Some(profile) = &mut self.frame_profiler
+        {
+            profile.drawable_wait(wait.since.elapsed());
+        }
+        #[cfg(target_os = "macos")]
+        let mut pending_drawable = completed
+            .map(|wait| wait.task)
+            .or_else(|| self.state.as_mut()?.game_pacer.as_mut()?.scheduled.take())
+            .or_else(|| {
+                prefetch(
+                    self.state.as_ref()?,
+                    self.game_window,
+                    self.frame_presentation,
+                    self.events.as_ref(),
                 )
-            {
-                return None;
-            }
-            let size = drawable_size(&state.window);
-            if (size.width, size.height) != (state.config.width, state.config.height)
-                || size.width == 0
-                || size.height == 0
-                || state.renderer.adapter.get_info().backend != wgpu::Backend::Metal
-            {
-                return None;
-            }
-            metal_presentation::Pending::start(
-                &state.surface,
-                &state.renderer.device,
-                self.frame_presentation == PresentationProfile::PresentedAndGpu,
-            )
-        });
+            });
         let _canvas = self.canvas_callback_scope();
         let loader_redraw = std::mem::take(&mut self.loader_redraw);
         if loader_redraw
@@ -231,7 +311,7 @@ impl<C: Component> Application<C> {
             }) {
             // The previous GPU submission may still own the drawable. Run
             // the frame work in that interval, after draining input events.
-            Some(self.run_frame_animations().0)
+            Some(resumed.unwrap_or_else(|| self.run_frame_animations().0))
         } else {
             None
         };
@@ -239,13 +319,55 @@ impl<C: Component> Application<C> {
             return Ok(());
         };
         let size = drawable_size(&state.window);
+        // CPU work can hide a full GPU queue. If it did not cover the
+        // entire wait, resume on the completion event, without blocking
+        // the event loop, acquiring a drawable, or ticking twice.
+        #[cfg(target_os = "macos")]
+        if prepare_ahead && let Some(pacer) = state.game_pacer.as_mut() {
+            let now = Instant::now();
+            let retry = pacer
+                .gate
+                .after_prepare(now, early_callbacks.unwrap_or(false));
+            if let Some(profile) = &mut self.frame_profiler {
+                profile.prepared_ahead(retry.is_some());
+            }
+            if let Some(retry) = retry {
+                if let Some(profile) = &mut self.frame_profiler {
+                    profile.wait_for_gpu(now);
+                }
+                if let Some(s) = &mut span {
+                    s.resume_in(Phase::Gate);
+                }
+                // The completion starts this task even while the UI is
+                // processing input. Resume with the original request.
+                pacer.scheduled = pending_drawable;
+                self.animation_wake = Some(retry);
+                return Ok(());
+            }
+        }
+        // The worker may still own the layer lock. Never block the event
+        // loop in recv or resize the same layer before draining the request.
+        #[cfg(target_os = "macos")]
+        if pending_drawable
+            .as_ref()
+            .is_some_and(metal_presentation::Pending::park)
+            && let Some(pacer) = &mut state.game_pacer
+        {
+            if let Some(s) = &mut span {
+                s.resume_in(Phase::Drawable);
+            }
+            pacer.drawable = pending_drawable.map(|task| metal_presentation::Waiting {
+                task,
+                sampled: early_callbacks.unwrap_or(false),
+                since: Instant::now(),
+            });
+            return Ok(());
+        }
         if size.width == 0 || size.height == 0 {
             self.session.timers.reset_frame_baselines();
             return Ok(());
         }
         // Drain and release a prefetched texture before resizing its layer.
-        #[cfg(target_os = "macos")]
-        let mut pending_drawable = pending_drawable;
         if (state.config.width, state.config.height) != (size.width, size.height) {
             #[cfg(target_os = "macos")]
             if let Some(pending) = pending_drawable.take() {
@@ -261,6 +383,9 @@ impl<C: Component> Application<C> {
         state
             .renderer
             .set_viewport_statistics_enabled(profile.is_some());
+        if let Some(s) = &mut span {
+            s.next(Phase::Acquire);
+        }
         let acquire_start = self.frame_profiler.is_some().then(Instant::now);
         #[cfg(target_os = "macos")]
         let prefetched = pending_drawable.is_some();
@@ -339,6 +464,9 @@ impl<C: Component> Application<C> {
                 }
             }
         };
+        if let Some(s) = &mut span {
+            s.next(Phase::EncodeSetup);
+        }
         let acquire_us = acquire_start.map_or(0, |start| {
             xrack_runtime::frame_profile::micros(start.elapsed())
         });
@@ -430,6 +558,9 @@ impl<C: Component> Application<C> {
                 )
                 .map(|_| ())
         };
+        if let Some(s) = &mut span {
+            s.next(Phase::Encode);
+        }
         let render_sample = if profile.is_some() || self.frame_profiler.is_some() {
             let mut result = Ok(());
             let sample = xrack_runtime::update_profile::measure(|| {
@@ -445,6 +576,9 @@ impl<C: Component> Application<C> {
             draw()?;
             None
         };
+        if let Some(s) = &mut span {
+            s.next(Phase::Present);
+        }
         if animating {
             self.animation_wake = match self.transition.next_frame(elapsed) {
                 Some(next) if next > elapsed => self.transition_epoch.checked_add(next),
@@ -499,7 +633,7 @@ impl<C: Component> Application<C> {
                 (feedback, cadence),
                 self.frame_profiler
                     .as_ref()
-                    .map(|profiler| profiler.actions.presented_frame(profiler.next_frame().1)),
+                    .map(|profiler| profiler.presentation()),
                 self.profile_input_at,
                 self.timer_presentation.stamp(&self.base_scene),
                 state

@@ -104,29 +104,23 @@ impl Editor {
             } else {
                 1.
             };
-            let caption = if let Some(counts) = &usage
-                && kind == 1
-            {
-                counts.get(name).map_or_else(
-                    || "Unused".into(),
-                    |(refs, levels)| format!("{refs} References · {levels} Scene"),
-                )
-            } else {
-                match kind {
-                    1 if !mesh.animation_clip_selectors().snapshot().is_empty() => "Animated mesh",
-                    1 => "Static mesh",
-                    2 => "Scene objects",
-                    _ => "Prefab",
-                }
-                .to_owned()
-            };
+            let (refs, levels) = usage
+                .as_ref()
+                .and_then(|rows| rows.get(name))
+                .copied()
+                .unwrap_or_default();
             cards.push(studio_ui::ContentItem {
                 key: key as i64,
                 kind,
                 favorite,
                 marked: kind == 1 && self.marked_assets.contains(name),
                 name: name.clone(),
-                caption,
+                animated: kind == 1
+                    && usage.is_none()
+                    && !mesh.animation_clip_selectors().snapshot().is_empty(),
+                show_usage: usage.is_some(),
+                refs: refs as i64,
+                levels: levels as i64,
                 ox: -bounds.center().x * k,
                 oy: -bounds.center().y * k,
                 oz: -bounds.center().z * k,

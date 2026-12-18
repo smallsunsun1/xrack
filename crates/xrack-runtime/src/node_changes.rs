@@ -7,6 +7,37 @@ use xrack_syntax::item_schema::{PropertyEffect, UpdatePlan};
 type Key = PropertyKey<'static>;
 
 impl NodeStorage {
+    // Preserve copy-on-write identity only for self-contained values.
+    // Models, resources and user handles must replace their backing storage.
+    fn unchanged_value(&self, key: Key, value: &Value) -> bool {
+        let Some(old) = self.data.properties.get(key) else {
+            return false;
+        };
+        let bits = |xyz: [f64; 3]| xyz.map(f64::to_bits);
+        match (old, value) {
+            (Value::Point3D(a), Value::Point3D(b)) => {
+                bits([a.x, a.y, a.z]) == bits([b.x, b.y, b.z])
+            }
+            (Value::Vector3D(a), Value::Vector3D(b)) => {
+                bits([a.x, a.y, a.z]) == bits([b.x, b.y, b.z])
+            }
+            (Value::Quaternion3D(a), Value::Quaternion3D(b)) => {
+                a.components().map(f64::to_bits) == b.components().map(f64::to_bits)
+            }
+            (
+                _,
+                Value::Int(_)
+                | Value::Bool(_)
+                | Value::Float(_)
+                | Value::Length(_)
+                | Value::Percent(_)
+                | Value::Color(_)
+                | Value::String(_),
+            ) => old.same_property_value(value),
+            _ => false,
+        }
+    }
+
     // Dependencies of the lazy fields on NodeStorage. Structural edits through
     // DerefMut retain the conservative invalidation path, including child plans.
     #[inline]
@@ -63,22 +94,8 @@ impl Node {
     #[inline]
     pub fn set_property(&mut self, key: impl Into<Key>, value: Value) -> Option<Value> {
         let key = key.into();
-        // Preserve the storage identity of shared frames on a repeated scalar
-        // write. Models and handles must still replace their backing instance.
         if (Rc::strong_count(&self.0) > 1 || Rc::weak_count(&self.0) != 0)
-            && matches!(
-                value,
-                Value::Bool(_)
-                    | Value::Int(_)
-                    | Value::Length(_)
-                    | Value::Float(_)
-                    | Value::Percent(_)
-                    | Value::Color(_)
-            )
-            && self
-                .properties
-                .get(key)
-                .is_some_and(|old| old.same_property_value(&value))
+            && self.0.unchanged_value(key, &value)
         {
             return Some(value);
         }
@@ -87,13 +104,21 @@ impl Node {
 
     /// Apply writes in source order with at most one copy-on-write detachment.
     pub fn set_properties<K: Into<Key>>(&mut self, values: impl IntoIterator<Item = (K, Value)>) {
-        let mut values = values.into_iter().peekable();
-        if values.peek().is_none() {
-            return;
-        }
-        let storage = Rc::make_mut(&mut self.0);
-        for (key, value) in values {
-            storage.write_property(key.into(), value);
+        let mut values = values.into_iter();
+        let shared = Rc::strong_count(&self.0) > 1 || Rc::weak_count(&self.0) != 0;
+        // Scan only the unchanged prefix. After the first real edit keep
+        // source order, including repeated writes to the same key.
+        for (key, value) in values.by_ref() {
+            let key = key.into();
+            if shared && self.0.unchanged_value(key, &value) {
+                continue;
+            }
+            let storage = Rc::make_mut(&mut self.0);
+            storage.write_property(key, value);
+            for (key, value) in values {
+                storage.write_property(key.into(), value);
+            }
+            break;
         }
     }
 
@@ -380,6 +405,42 @@ impl Node {
 mod tests {
     use super::*;
     use crate::{Color, ItemKind, Length, Percent, SceneFeature, SceneIndex};
+
+    #[test]
+    fn unchanged_pose_batch_retains_identity_until_a_real_edit() {
+        let mut model = Node::new(ItemKind::Model3D, None);
+        let pose = |x| Value::Point3D(crate::Point3D::new(x, 1., 2.));
+        let props = || {
+            [
+                ("position", pose(0.)),
+                ("animation", Value::String("Stand".into())),
+                ("scale", Value::Vector3D(crate::Vector3D::new(1., 1., 1.))),
+                (
+                    "orientation",
+                    Value::Quaternion3D(crate::Quaternion3D::IDENTITY),
+                ),
+            ]
+        };
+        model.set_properties(props());
+        let snapshot = model.clone();
+        let id = model.snapshot_identity();
+        model.set_properties(props());
+        model.set_property("position", pose(0.));
+        assert!(id.matches(&model));
+        model.set_properties([
+            ("position", pose(0.)),
+            ("position", pose(3.)),
+            ("position", pose(-0.)),
+        ]);
+        assert!(!id.matches(&model) && id.matches(&snapshot));
+        let Some(Value::Point3D(pt)) = model.properties.get("position") else {
+            panic!()
+        };
+        assert_eq!(pt.x.to_bits(), (-0f64).to_bits());
+        let id = model.snapshot_identity();
+        model.set_properties([("position", pose(0.))]);
+        assert!(!id.matches(&model));
+    }
 
     #[test]
     fn property_edits_preserve_independent_caches_and_snapshot_plans() {

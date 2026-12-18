@@ -383,6 +383,10 @@ pub struct SceneDrawStats {
     pub gpu_visibility_binding_hits: u64,
     pub visibility_camera_allocations: u64,
     pub visibility_camera_updates: u64,
+    /// Resident run tables allocated for mixed direct and indirect views.
+    pub visibility_run_allocations: u64,
+    /// Ordered partial writes to an existing run table.
+    pub visibility_run_updates: u64,
     pub resident_batch_hits: u64,
     /// Neutral opaque views rendered directly into the sRGB target.
     pub tile_resolves: u64,

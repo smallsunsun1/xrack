@@ -10,6 +10,9 @@ fn scene(count: usize, moved: bool) -> Node {
     with_data(count, moved, false)
 }
 fn with_data(count: usize, moved: bool, custom: bool) -> Node {
+    with_moved_row(count, moved.then_some(7), custom)
+}
+fn with_moved_row(count: usize, moved: Option<usize>, custom: bool) -> Node {
     let records = (0..count)
         .map(|i| {
             // Different geometry and mirrored winding create both short and
@@ -21,7 +24,7 @@ fn with_data(count: usize, moved: bool, custom: bool) -> Node {
             } else {
                 (i % 67) as f64 * 0.118 - 3.8
             };
-            let x = if moved && i == 7 { x + 0.6 } else { x };
+            let x = if moved == Some(i) { x + 0.6 } else { x };
             let tint = if i % 5 == 0 {
                 Color(0xff3355ff)
             } else {
@@ -383,6 +386,16 @@ fn camera_depth_and_shadow_preserve_off_camera_casters() -> Result<()> {
 }
 
 #[test]
+fn changed_visibility_rows_cover_only_the_dirty_interval() {
+    let original = [0; 48 * 6];
+    let mut next = original;
+    next[49] = 1;
+    assert_eq!(super::changed_span(&original, &next), (48, 96));
+    next[48 * 4 + 47] = 2;
+    assert_eq!(super::changed_span(&original, &next), (48, 48 * 5));
+}
+
+#[test]
 fn mixed_visibility_only_recomputes_dirty_runs() -> Result<()> {
     let mut renderer = setup()?;
     if !supported(&renderer.device, 4096 * INSTANCE_STRIDE) {
@@ -392,9 +405,14 @@ fn mixed_visibility_only_recomputes_dirty_runs() -> Result<()> {
     let input = Interaction::default();
     // Row 41 forces one CPU lane. Moving row 7 only affects the first GPU run.
     let mut window = with_data(4096, false, true);
-    for (step, yaw) in [4., 4., 4., 4., 7.].into_iter().enumerate() {
+    for (step, yaw) in [4., 4., 4., 4., 7., 7., 7., 8.].into_iter().enumerate() {
         if step == 2 {
             window = with_data(4096, true, true);
+        }
+        if step == 5 {
+            // Moving a later run overwrites the resident prefix. Recheck both
+            // the following cache hit and the next full camera dispatch.
+            window = with_moved_row(4096, Some(3001), true);
         }
         window.children[0]
             .properties
@@ -405,8 +423,20 @@ fn mixed_visibility_only_recomputes_dirty_runs() -> Result<()> {
         let after = renderer.scene_draw_stats();
         let candidates = after.gpu_frustum_candidates - before.gpu_frustum_candidates;
         assert!(after.gpu_indirect_draws > before.gpu_indirect_draws);
+        if step == 0 {
+            assert!(after.visibility_run_allocations > 0);
+        } else {
+            assert_eq!(
+                after.visibility_run_allocations,
+                before.visibility_run_allocations
+            );
+        }
         match step {
-            1 | 3 => {
+            5 => {
+                assert!((1..3072).contains(&candidates));
+                assert!(after.visibility_run_updates > before.visibility_run_updates);
+            }
+            1 | 3 | 6 => {
                 assert_eq!(candidates, 0);
                 assert!(after.xrg_visibility_hits > before.xrg_visibility_hits);
             }

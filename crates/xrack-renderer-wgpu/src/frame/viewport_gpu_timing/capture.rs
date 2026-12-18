@@ -13,6 +13,10 @@ const HISTORY: usize = 4096;
 pub(super) struct Interval {
     view: usize,
     name: String,
+    // Keep the integer origin. Converting large absolute timestamps to
+    // floating point before subtracting loses short cross-frame intervals.
+    origin_ticks: u64,
+    tick_ns: f32,
     start: u64,
     end: u64,
 }
@@ -45,6 +49,8 @@ pub(super) fn timeline(entries: &[(usize, String)], bytes: &[u8], period: f32) -
             Interval {
                 view: *view,
                 name: name.clone(),
+                origin_ticks: base,
+                tick_ns: period,
                 start,
                 end,
             }
@@ -121,11 +127,12 @@ impl GpuPassCapture {
     }
 
     /// Raw measured pass intervals, relative to the first GPU timestamp
-    /// in each frame. Presentation is measured separately on the host clock.
+    /// in each frame. Subtract origin_ticks before multiplying by tick_ns
+    /// when comparing samples on the same device. Neither uses host time.
     pub fn write_timeline(&self, mut output: impl Write) -> std::io::Result<()> {
         writeln!(
             output,
-            "frame,renderer_frame,domain,pass,start_ns,end_ns,truncated"
+            "frame,renderer_frame,domain,pass,start_ns,end_ns,truncated,origin_ticks,tick_ns"
         )?;
         let samples = self.history.borrow();
         let mut rows: Vec<_> = samples.iter().collect();
@@ -138,14 +145,16 @@ impl GpuPassCapture {
                 if row.start <= row.end {
                     writeln!(
                         output,
-                        "{},{},{},\"{}\",{},{},{}",
+                        "{},{},{},\"{}\",{},{},{},{},{}",
                         sample.id,
                         sample.gpu.frame,
                         domain,
                         row.name.replace('"', "\"\""),
                         row.start,
                         row.end,
-                        u8::from(incomplete)
+                        u8::from(incomplete),
+                        row.origin_ticks,
+                        row.tick_ns
                     )?;
                 }
             }
@@ -207,6 +216,15 @@ mod tests {
         );
         assert_eq!(scene_span(&rows), Some(36));
         assert_eq!(rows[2].end, 52);
+        assert_eq!(rows[2].origin_ticks, origin + 2);
+        assert_eq!(rows[2].tick_ns, 2.);
+        let later: Vec<_> = [24, 42]
+            .into_iter()
+            .flat_map(|n| (origin + n).to_ne_bytes())
+            .collect();
+        let next = timeline(&[(0, "next".into())], &later, 2.);
+        let delta = next[0].origin_ticks - rows[0].origin_ticks;
+        assert_eq!(rows[2].end - delta * 2, 8);
         assert_eq!(scene_span(&rows[2..]), None);
     }
     #[test]

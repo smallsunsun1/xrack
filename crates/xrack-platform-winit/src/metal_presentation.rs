@@ -2,6 +2,10 @@
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
 use std::{
     rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
     time::Instant,
 };
 use wgpu::hal::{api::Metal, metal};
@@ -125,7 +129,40 @@ struct Acquired(Frame);
 // Retain/release and transfer to the submitting thread are thread safe.
 unsafe impl Send for Acquired {}
 
+// Only queue a wake if preparation finished before nextDrawable. The
+// completion and the park operation are linearized by a single atomic.
+#[derive(Default)]
+pub(crate) struct DrawableSignal(AtomicU8);
+impl DrawableSignal {
+    const WAITING: u8 = 1;
+    const DONE: u8 = 2;
+    fn park(&self) -> bool {
+        self.0
+            .compare_exchange(0, Self::WAITING, Ordering::AcqRel, Ordering::Acquire)
+            != Err(Self::DONE)
+    }
+    fn complete(&self) -> bool {
+        self.0.swap(Self::DONE, Ordering::AcqRel) == Self::WAITING
+    }
+}
+
+struct Notify(Arc<DrawableSignal>, super::WindowEvents);
+impl Drop for Notify {
+    fn drop(&mut self) {
+        if self.0.complete() {
+            self.1.post(super::UserEvent::DrawableReady(self.0.clone()));
+        }
+    }
+}
+
+pub(crate) struct Waiting {
+    pub(crate) task: Pending,
+    pub(crate) sampled: bool,
+    pub(crate) since: Instant,
+}
+
 pub(crate) struct Pending {
+    signal: Arc<DrawableSignal>,
     source: std::sync::Arc<wgpu::Surface<'static>>,
     result: std::sync::mpsc::Receiver<Option<Acquired>>,
 }
@@ -142,6 +179,8 @@ impl Pending {
         surface: &std::sync::Arc<wgpu::Surface<'static>>,
         device: &wgpu::Device,
         gpu_probe: bool,
+        events: super::WindowEvents,
+        gate: &super::game_pacing::Gate,
     ) -> Option<Self> {
         // Isolate blocking layer waits from application Tokio tasks. There
         // is at most one acquisition per actively redrawing game window.
@@ -159,18 +198,34 @@ impl Pending {
         let source = surface.clone();
         let device = device.clone();
         let (tx, result) = std::sync::mpsc::sync_channel(1);
-        runtime.spawn_blocking(move || {
-            let frame = objc2::rc::autoreleasepool(|_| acquire(&source, &device, gpu_probe));
-            let _ = tx.send(frame.map(Acquired));
-        });
+        let signal = Arc::new(DrawableSignal::default());
+        let notify = Notify(signal.clone(), events);
+        if !gate.when_available(move || {
+            runtime.spawn_blocking(move || {
+                let _notify = notify;
+                let frame = objc2::rc::autoreleasepool(|_| acquire(&source, &device, gpu_probe));
+                let _ = tx.send(frame.map(Acquired));
+            });
+        }) {
+            return None;
+        }
         Some(Self {
+            signal,
             source: surface.clone(),
             result,
         })
     }
 
+    pub(crate) fn matches(&self, signal: &Arc<DrawableSignal>) -> bool {
+        Arc::ptr_eq(&self.signal, signal)
+    }
+    pub(crate) fn park(&self) -> bool {
+        self.signal.park()
+    }
+
     pub(crate) fn finish(self, surface: &std::sync::Arc<wgpu::Surface<'static>>) -> Option<Frame> {
-        let result = self.result.recv().ok()??;
+        debug_assert_eq!(self.signal.0.load(Ordering::Acquire), DrawableSignal::DONE);
+        let result = self.result.try_recv().ok()??;
         std::sync::Arc::ptr_eq(surface, &self.source).then_some(result.0)
     }
 }
@@ -242,7 +297,10 @@ impl Frame {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         (feedback, cadence): (Option<PresentationFeedback>, PresentationCadenceFeedback),
-        timeline: Option<PresentedFrameTiming>,
+        timeline: Option<(
+            PresentedFrameTiming,
+            Option<crate::frame_profiler::Presented>,
+        )>,
         input: Option<Instant>,
         timer: Option<TimerStamp>,
         pending: Option<(super::game_pacing::Ticket, super::WindowEvents, u16)>,
@@ -250,9 +308,9 @@ impl Frame {
         // Both clocks are sampled together on the UI thread. The callback
         // contains only Send data and never accesses live UI state.
         let now = unsafe { CACurrentMediaTime() };
-        let timeline = timeline.map(|capture| {
+        let timeline = timeline.map(|(capture, stream)| {
             let anchor = capture.time_at(Instant::now());
-            (capture, anchor)
+            (capture, anchor, stream)
         });
         let input = input.map(|input| now - input.elapsed().as_secs_f64());
         let timer =
@@ -289,7 +347,10 @@ impl Frame {
                     );
                 }
                 cadence.record(host_micros);
-                if let Some((capture, anchor)) = &timeline {
+                if let Some((capture, anchor, stream)) = &timeline {
+                    if let Some(stream) = stream {
+                        stream.record(host_micros);
+                    }
                     let delta = ((presented - now) * 1_000_000.0).round();
                     if delta >= 0.0 {
                         capture.record(anchor.saturating_add(delta as u64));
@@ -387,6 +448,29 @@ impl Frame {
         }
         queue.submit(marker.into_iter().chain([encoder.finish()]));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn drawable_completion_wakes_once_only_after_parking() {
+    let ready = DrawableSignal::default();
+    assert!(!ready.complete());
+    assert!(!ready.park());
+    let late = DrawableSignal::default();
+    assert!(late.park());
+    assert!(late.park());
+    assert!(late.complete());
+    assert!(!late.complete());
+    assert!(!late.park());
+    for _ in 0..32 {
+        let race = DrawableSignal::default();
+        std::thread::scope(|s| {
+            let work = s.spawn(|| race.complete());
+            let parked = race.park();
+            assert_eq!(parked, work.join().unwrap());
+            assert!(!race.park());
+        });
     }
 }
 

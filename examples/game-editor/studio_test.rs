@@ -2,6 +2,12 @@ use studio_ui::{InspectorField, Studio};
 use xrack_runtime::{Component, Value};
 use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
 
+// Fluent isolates interpolated values with FSI/PDI. Compare the visible
+// words and numbers while preserving the directional controls in the UI.
+fn display_status(ui: &Studio) -> String {
+    ui.get_status().replace(['\u{2068}', '\u{2069}'], "")
+}
+
 fn field<C: Component>(ui: &mut UiDriver<C>, slot: usize, id: &str) {
     let path = element_path(ui, slot, id);
     ui.click_at_path(&path);
@@ -62,8 +68,12 @@ fn imports_and_subtree_moves_survive_save() -> Result<(), Box<dyn std::error::Er
         ui.component().get_inspector()
     );
     ui.click("cancel");
+    assert!(!ui.component().get_linked_prefab());
+    assert!(!ui.can_hit("compare-prefab"));
     ui.click("prefab");
     assert!(!ui.component().get_failed());
+    assert!(ui.component().get_linked_prefab());
+    assert!(ui.can_hit("compare-prefab"));
     assert!(
         ui.component()
             .get_library()
@@ -129,6 +139,44 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         assert_eq!(a.node("undo").text("text"), Some(expected));
         assert_eq!(b.node("undo").text("text"), Some(expected));
     }
+    // Use separate contexts: one successful click must not update the other backend.
+    let a_locale = xrack_runtime::LocaleContext::default();
+    let b_locale = xrack_runtime::LocaleContext::default();
+    a.update(|component| {
+        component.set_locale_context(a_locale.clone());
+        component.on_select_language(move |tag| a_locale.set_locale(&tag).unwrap());
+    });
+    b.update(|component| component.set_locale_context(b_locale.clone()));
+    live.on_mut("select-language", move |args| {
+        let [Value::String(language)] = args else {
+            return Err("missing locale".into());
+        };
+        b_locale.set_locale(language)?;
+        Ok(None)
+    })?;
+    for (id, tag, caption) in [
+        ("language-zh", "zh-CN", "撤销"),
+        ("language-en", "en-US", "Undo"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_ui_language(), tag);
+        assert_eq!(live.get("ui-language")?, Value::String(tag.into()));
+        assert_eq!(a.node("undo").text("text"), Some(caption));
+        assert_eq!(b.node("undo").text("text"), Some(caption));
+    }
+    a.update(|u| u.set_hub(true));
+    b.update(|u| u.set("hub", Value::Bool(true)).unwrap());
+    for (id, tag) in [("hub-zh", "zh-CN"), ("hub-en", "en-US")] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_ui_language(), tag);
+        assert_eq!(live.get("ui-language")?, Value::String(tag.into()));
+    }
+    a.click("hub-close");
+    b.click("hub-close");
+    a.update(|u| u.set_linked_prefab(true));
+    b.update(|u| u.set("linked-prefab", Value::Bool(true)).unwrap());
     for (id, cmd) in [
         ("districts-tool", "districts"),
         ("road-tool", "road"),
@@ -1446,7 +1494,7 @@ fn component_controls_and_visual_tools_round_trip() -> Result<(), Box<dyn std::e
     ui.click("play");
     ui.click("step-one");
     assert!(
-        ui.component().get_status().contains("2 rigid bodies"),
+        display_status(ui.component()).contains("2 rigid bodies"),
         "{}",
         ui.component().get_notice()
     );
@@ -1680,6 +1728,7 @@ fn old_collider_migrates_in_memory_and_future_reload_preserves_the_open_draft()
     )?;
     let future = map.to_tiled()?;
     std::fs::write(&path, &future)?;
+    ui.click("files");
     ui.click("reload");
     assert!(ui.component().get_failed());
     assert_eq!(ui.component().get_points()[0].collider_size, 1.6);
@@ -1759,7 +1808,7 @@ fn live_inspector_saves_restores_and_never_changes_the_draft()
         ui.component().get_notice()
     );
     assert_eq!(ui.component().get_points()[0].x, saved);
-    assert!(ui.component().get_status().contains("Frame 20"));
+    assert!(display_status(ui.component()).contains("Frame 20"));
     for _ in 0..30 {
         ui.click("step-one");
     }
@@ -1769,7 +1818,7 @@ fn live_inspector_saves_restores_and_never_changes_the_draft()
     ui.click("restore-game");
     assert!(ui.component().get_failed());
     assert_eq!(ui.component().get_points()[0].z, actual.z);
-    assert!(ui.component().get_status().contains("Frame 50"));
+    assert!(display_status(ui.component()).contains("Frame 50"));
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -1888,6 +1937,7 @@ fn watch_applies_complete_imports_and_keeps_dirty_maps() -> Result<(), Box<dyn s
     std::fs::write(&mesh, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")?;
     let (app, _scope) = studio::open(&file, std::slice::from_ref(&mesh))?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("files");
     ui.click("watch");
     let first = ui.component().get_points()[0].scale;
     let wait = |ui: &mut UiDriver<Studio>, ready: &dyn Fn(&Studio) -> bool| {
@@ -2083,7 +2133,7 @@ fn edit_rules_cast_checkpoint_and_profile_with_actual_controls()
         true,
     );
     assert!(!ui.component().get_has_skill());
-    assert!(ui.component().get_status().contains("Frame 0"));
+    assert!(display_status(ui.component()).contains("Frame 0"));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -2401,7 +2451,7 @@ fn reloading_logic_rejects_incomplete_batches_and_preserves_runtime_state()
     assert_eq!(ui.get_fields()[2].value, "48");
     assert_eq!(ui.get_points()[1].x, position);
     assert_eq!(ui.get_points()[1].health, first);
-    assert!(ui.get_status().contains("Frame 1"));
+    assert!(display_status(&ui).contains("Frame 1"));
     ui.invoke_action("cast".into());
     assert!(ui.get_failed(), "cooldown must survive the reload");
     for _ in 0..35 {
@@ -10478,5 +10528,98 @@ fn graph_duplicate_and_guard_are_checked_source_edits() -> Result<(), Box<dyn st
     next.invoke_send("select".into(), 1., 0., 0., 0.);
     next.invoke_action("xr-open".into());
     assert_eq!(next.get_xr_source(), app.get_xr_source());
+    Ok(())
+}
+
+#[test]
+fn language_switch_preserves_draft_and_follows_user_between_projects()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    let settings = temp.path().join("user-settings");
+    studio::create_project(&first, "arena")?;
+    studio::create_project(&second, "empty")?;
+    let scene = first.join("arena.tmj");
+    let saved = std::fs::read(&scene)?;
+    let (mut app, _scope) = studio::open_project(&first, false)?;
+    studio::configure_language(&mut app, Some(&settings));
+    app.invoke_action("model".into());
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    assert_eq!(ui.component().get_ui_language(), "en-US");
+    let before = ui.component().get_points()[0].x;
+    ui.update(|app| app.invoke_send("move".into(), 1., 0., 0., 0.));
+    let moved = ui.component().get_points()[0].x;
+    assert_ne!(moved, before);
+    assert!(ui.component().get_dirty());
+    ui.click("language-zh");
+    assert_eq!(ui.node("undo").text("text"), Some("撤销"));
+    assert!(display_status(ui.component()).contains("个模型"));
+    assert_eq!(ui.component().get_focus_id(), 1);
+    assert_eq!(ui.component().get_points()[0].x, moved);
+    assert!(ui.component().get_dirty());
+    assert_eq!(std::fs::read(&scene)?, saved);
+    assert_eq!(
+        std::fs::read_to_string(settings.join("language.txt"))?.trim(),
+        "zh-CN"
+    );
+    ui.click("undo");
+    assert_eq!(ui.component().get_points()[0].x, before);
+    ui.click("play");
+    assert!(display_status(ui.component()).contains("试玩中"));
+    assert!(ui.component().get_hint().contains("点击移动"));
+    ui.click("language-en");
+    assert!(ui.component().get_playing());
+    assert_eq!(ui.node("stop").text("text"), Some("Stop"));
+    ui.click("stop");
+    ui.update(|u| u.invoke_toggle_library_window());
+    let windows = ui.component().secondary_windows().unwrap();
+    let mut library = UiDriver::headless(windows[0].mount().unwrap(), Size::new(720., 460.));
+    assert_eq!(
+        library.node("place-here").text("text"),
+        Some("Place in main view")
+    );
+    ui.click("files");
+    ui.click("hub-zh");
+    library.update(|_| {});
+    assert_eq!(
+        library.node("place-here").text("text"),
+        Some("在主视图放置")
+    );
+    assert!(ui.component().get_hub());
+    assert_eq!(ui.component().get_ui_language(), "zh-CN");
+    let (mut other, _guard) = studio::open_project(&second, false)?;
+    studio::configure_language(&mut other, Some(&settings));
+    assert_eq!(other.get_ui_language(), "zh-CN");
+    assert!(!other.get_dirty());
+    other.invoke_select_language("xx-XX".into());
+    assert_eq!(other.get_ui_language(), "zh-CN");
+    assert_eq!(
+        std::fs::read_to_string(settings.join("language.txt"))?.trim(),
+        "zh-CN"
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_preferences_do_not_prevent_session_language_changes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let preference = temp.path().join("language.txt");
+    std::fs::write(&preference, "unsupported")?;
+    let mut editor = Studio::new();
+    studio::configure_language(&mut editor, Some(temp.path()));
+    assert_eq!(editor.get_ui_language(), "en-US");
+    editor.invoke_select_language("zh-CN".into());
+    assert_eq!(editor.get_ui_language(), "zh-CN");
+    assert_eq!(std::fs::read_to_string(&preference)?.trim(), "zh-CN");
+
+    // A regular file cannot be used as a settings directory.
+    studio::configure_language(&mut editor, Some(&preference));
+    editor.invoke_select_language("zh-CN".into());
+    assert!(editor.get_failed());
+    assert_eq!(editor.get_ui_language(), "zh-CN");
+    assert_eq!(std::fs::read_to_string(preference)?.trim(), "zh-CN");
     Ok(())
 }

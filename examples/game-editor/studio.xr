@@ -57,7 +57,7 @@ component TemplateCard inherits Rectangle {
         activate := TouchArea { width:100%;height:100%; accessible-name <- root.caption; clicked => {root.create.emit();} }
     }
 }
-export struct ContentItem { key:int, kind:int, name:string, caption:string, favorite:bool, marked:bool, mesh:meshasset3d, ox:float, oy:float, oz:float, scale:float }
+export struct ContentItem { key:int, kind:int, name:string, animated:bool, show-usage:bool, refs:int, levels:int, favorite:bool, marked:bool, mesh:meshasset3d, ox:float, oy:float, oz:float, scale:float }
 component ContentCard inherits Rectangle {
     in property <ContentItem> item;
     in property <bool> multi;
@@ -86,7 +86,11 @@ component ContentCard inherits Rectangle {
         Rectangle { x:0px; y:60px; height:2px; width:122px; background <- root.color-key; }
     }
     Text { x:8px; y:63px; width:109px; height:19px; color:#e3ecf9; font-size:12px; font-weight:620; text <- root.item.name; }
-    Text { x:8px; y:82px; color:#abb9cf; font-size:11px; text <- root.item.caption; }
+    Text { x:8px; y:82px; width:108px; max-lines:1; overflow <- elide; color:#abb9cf; font-size:11px;
+        text <- root.item.kind==2 ? @tr("scene-objects") : root.item.kind==3 ? @tr("prefab") :
+            root.item.show-usage ? (root.item.refs==0 ? @tr("mesh-unused") : @tr("mesh-usage", refs:root.item.refs, levels:root.item.levels)) :
+            root.item.animated ? @tr("mesh-animated") : @tr("mesh-static");
+    }
     Rectangle {visible <- root.multi && root.item.kind==1;x:5px;y:5px;width:18px;height:18px;border-radius:4px;border-width:1px;border-color:#89baf5;background <- root.item.marked?#2775ca:#101723d0;
         Text {width:100%;height:100%;horizontal-alignment:center;vertical-alignment:center;color:#ffffff;font-size:13px;text <- root.item.marked?"✓":"";}}
     Text {visible <- root.item.favorite; x:102px;y:5px;color:#ffce6b;font-size:14px;text:"★";}
@@ -131,6 +135,7 @@ component AxisEditor inherits Rectangle {
 }
 component Tool inherits Button {
     in property <string> title;
+    in property <string> description;
     in property <string> glyph;
     in property <bool> active: false;
     in property <bool> quiet: false;
@@ -140,8 +145,10 @@ component Tool inherits Button {
     signal run();
     width: 98px; height: 34px; border-radius: 6px; border-width <- root.quiet && !root.active ? 0px:1px;
     border-color <- self.pressed ? #72b9dc : root.play-action ? #49c69b : root.accent ? #629df1 : root.active ? #446b9c : highlight.hovered ? #4a627e:#303f53; padding: 0px;
-    background <- self.pressed ? #304d70 : root.play-action ? #1c624e : root.accent ? #2663b6 : root.active ? #253f61 : highlight.hovered ? #304155 : root.quiet ? #00000000 : #222f40;
-    text <- root.title; clicked => { root.run.emit(); }
+    background <- self.pressed ? #304d70 : root.play-action ? #176253 : root.accent ? #2663b6 : root.active ? #253f61 : highlight.hovered ? #304155 : root.quiet ? #00000000 : #222f40;
+    text <- root.title; accessible-name <- root.description=="" ? root.title : root.description;
+    clicked => { root.run.emit(); }
+    Tooltip { text <- root.description; delay: 320; timeout: 2400; }
     ButtonContent {
         highlight := HoverHandler { width:100%; height:100%; }
         Path { visible <- root.glyph != ""; x: 9px; y: 9px; width:16px; height:16px; stroke-width:1.6px; stroke <- root.play-action ? #84eec5 : root.accent ? #ffffff : root.active ? #95c5ff : #abb9cb; fill <- root.play-action ? #7deaba : #00000000; viewbox-width:20; viewbox-height:20; commands <- root.glyph; }
@@ -156,6 +163,43 @@ component Tool inherits Button {
         }
     }
 }
+// Compact, keyboard-focusable tools keep their names for screen readers.
+component IconTool inherits Button {
+    in property <string> title;
+    in property <string> glyph;
+    in property <bool> active;
+    signal run();
+    width: 36px; height: 34px; padding: 0px; border-radius: 5px; border-width: 0px;
+    text <- root.title; accessible-name <- root.title;
+    background <- self.pressed ? #344c66 : root.active ? #294565 : hover.hovered ? #2c3b4f : #00000000;
+    clicked => {root.run.emit();}
+    Tooltip {text <- root.title; delay:320; timeout:2400;}
+    ButtonContent {
+        hover := HoverHandler {width:100%;height:100%;}
+        Path {x:9px;y:8px;width:18px;height:18px;viewbox-width:20;viewbox-height:20;
+            commands <- root.glyph; stroke-width:1.6px;fill:#00000000;
+            stroke <- root.active ? #9bd4ff : hover.hovered ? #ffffff : #c0d0e3;
+        }
+    }
+}
+
+component LanguageChoice inherits Button {
+    in property <bool> selected;
+    in property <string> label;
+    signal choose();
+    text <- root.label; accessible-name <- root.label; checked <- root.selected;
+    padding:0px; height:30px; border-radius:5px; border-width:0px;
+    background <- self.pressed ? #34495c : root.selected ? #344858 : over.hovered ? #1c3043 : #00000000;
+    clicked => {root.choose.emit();}
+    ButtonContent {
+        over := HoverHandler {width:100%;height:100%;}
+        Text {width:100%; height:100%; horizontal-alignment:center; vertical-alignment:center;
+            text <- root.label; color <- root.selected ? #9df0dd : #c0cdde;
+            font-weight <- root.selected ? 670 : 500; font-size:13px;
+        }
+    }
+}
+
 component TreeItem inherits Rectangle {
     in property <Branch> node;
     in property <bool> editing;
@@ -1053,12 +1097,12 @@ component Workbench inherits Rectangle {
         work-shield := TouchArea {width:100%;height:100%;}
         Rectangle {visible <- !root.narrow;x:21px;y:18px;width:4px;height:26px;border-radius:2px;background:#6aa8ff;}
         document-menu := Tool {visible <- !root.narrow;x:31px;y:14px;width:114px;title <- @tr("documents");active <- root.doc-menu;run=>{root.doc-menu=!root.doc-menu;}}
-        work-home := Tool {glyph:"M15 9 A6 6 0 1 1 3 9 A6 6 0 1 1 15 9 M13 13 L18 18";x <- root.narrow ? 16px : 154px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("quick-find");active <- root.mode==1;run=>{root.tab(1);}}
-        work-prefabs := Tool {glyph:"M10 1 L18 5 V14 L10 19 L2 14 V5 Z M2 5 L10 10 L18 5 M10 10 V19";x <- root.narrow ? 117px : 277px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("prefab");active <- root.mode==2;run=>{root.tab(2);}}
-        work-assets := Tool {glyph:"M2 7 H8 V13 H2 Z M13 2 H18 V7 H13 Z M13 13 H18 V18 H13 Z M8 10 H10 V4 H13 M10 10 V16 H13";x <- root.narrow ? 218px : 400px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("dependencies");active <- root.mode==3;run=>{root.tab(3);}}
-        work-materials := Tool {glyph:"M18 10 A8 8 0 1 1 2 10 A8 8 0 1 1 18 10 M10 2 Q2 10 10 18 M10 2 Q18 10 10 18 M2 10 H18";x <- root.narrow ? 319px : 523px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("material");active <- root.mode==4 || root.mode==10;run=>{root.tab(4);}}
-        work-clips := Tool {glyph:"M2 14 L6 10 L10 14 L6 18 Z M10 6 L14 2 L18 6 L14 10 Z M8 12 L12 8";x <- root.narrow ? 420px : 646px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("animation");active <- root.mode==5;run=>{root.tab(5);}}
-        work-bodies := Tool {glyph:"M6 3 L10 7 L6 11 L2 7 Z M10 12 L14 8 L18 12 L14 16 Z M8 8 L12 11";x <- root.narrow ? 521px : 769px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("physics");active <- root.mode==6;run=>{root.tab(6);}}
+        work-home := Tool {quiet:true;x <- root.narrow ? 16px : 154px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("quick-find");active <- root.mode==1;run=>{root.tab(1);}}
+        work-prefabs := Tool {quiet:true;x <- root.narrow ? 117px : 277px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("prefab");active <- root.mode==2;run=>{root.tab(2);}}
+        work-assets := Tool {quiet:true;x <- root.narrow ? 218px : 400px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("dependencies");active <- root.mode==3;run=>{root.tab(3);}}
+        work-materials := Tool {quiet:true;x <- root.narrow ? 319px : 523px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("material");active <- root.mode==4 || root.mode==10;run=>{root.tab(4);}}
+        work-clips := Tool {quiet:true;x <- root.narrow ? 420px : 646px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("animation");active <- root.mode==5;run=>{root.tab(5);}}
+        work-bodies := Tool {quiet:true;x <- root.narrow ? 521px : 769px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("physics");active <- root.mode==6;run=>{root.tab(6);}}
         clip-undo := Tool {visible <- root.mode==5;x <- root.narrow ? 620px : 890px;y:14px;width:46px;quiet:true;title <- @tr("undo");run=>{root.playing=false;root.command.emit("wb-undo",0);}}
         clip-redo := Tool {visible <- root.mode==5;x <- root.narrow ? 669px : 939px;y:14px;width:46px;quiet:true;title <- @tr("redo");run=>{root.playing=false;root.command.emit("wb-redo",0);}}
         work-effects := Tool {visible <- root.mode!=5;x <- root.narrow ? 620px:890px;y:14px;width:94px;active <- root.mode==9;title <- @tr("particles");run=>{root.tab(9);}}
@@ -1908,6 +1952,8 @@ component SurfaceWindow inherits Window {
 export struct DockCell {x:float,y:float,w:float,h:float,shown:bool}
 component DockButton inherits Rectangle {
     in property <Entry> tab;
+    private property <string> caption <- root.tab.key==0 ? @tr("outliner") :
+        root.tab.key==1 ? @tr("content") : root.tab.key==2 ? @tr("details") : @tr("material");
     in property <length> cell;
     signal choose();
     width <- root.cell;height:34px;background:#00000000;
@@ -1915,9 +1961,9 @@ component DockButton inherits Rectangle {
             width <- root.cell;height:34px;drag-key:"studio-tab";data <- ""+root.tab.key;allow-move:true;allow-copy:false;
             Rectangle {x:1px;y:2px;width <- root.cell - 2px;height:32px;background <- root.tab.chosen ? #24364a : #121b26;border-radius:4px;
                 Rectangle {visible <- root.tab.chosen; width:100%;height:2px;background:#6caeff;}
-                Text {width:100%;height:32px; horizontal-alignment:center;vertical-alignment:center;color <- root.tab.chosen ? #e1efff : #9eafc5;font-weight:610;font-size:13px;text <- root.tab.label;}
+                Text {width:100%;height:32px; horizontal-alignment:center;vertical-alignment:center;color <- root.tab.chosen ? #e1efff : #9eafc5;font-weight:610;font-size:13px;max-lines:1;overflow <- elide;text <- root.caption;}
             }
-            choose-tab := TouchArea {width:100%;height:100%;accessible-name <- root.tab.label+@tr("panel");clicked=>{root.choose.emit();}}
+            choose-tab := TouchArea {width:100%;height:100%;accessible-name <- root.caption+" "+@tr("panel");clicked=>{root.choose.emit();}}
         }
 }
 component DockStrip inherits Rectangle {
@@ -2284,6 +2330,8 @@ export component Studio inherits Window {
     in property <[FxLayer]> effects;
     in property <float> effect-time;
     width: 1200px; height: 740px; background: #0e151e; title <- root.player ? "XRack Player" : (root.unsaved > 0 ? "● " : "") + root.file-name + "   —   XRack Studio";
+    out property <string> ui-language <- I18n.locale();
+    callback select-language(locale: string);
     in-out property <bool> hub;
     in-out property <bool> immersive;
     in-out property <bool> landscape;
@@ -3188,8 +3236,15 @@ export component Studio inherits Window {
     in property <float> motion-progress;
     in property <string> animation-status;
     in property <string> pose;
-    in property <string> hero-info;
-    in property <string> result;
+    in property <int> hero-health;
+    in property <int> hero-max;
+    in property <int> hero-mana;
+    in property <int> hero-shield;
+    in property <string> skill-seconds;
+    in property <bool> hero-down;
+    in property <bool> trial-complete;
+    out property <string> hero-info <- @tr("hero-stats", hp:root.hero-health, total:root.hero-max, mana:root.hero-mana, shield:root.hero-shield);
+    out property <string> result <- root.hero-down ? @tr("hero-fallen") : root.trial-complete ? @tr("hero-won") : "";
     in property <bool> has-skill;
     in property <string> recent;
     signal import-models(paths: [string]);
@@ -3207,6 +3262,9 @@ export component Studio inherits Window {
     }
     function import-files(paths: [string]){ root.import-models.emit(paths); }
     in-out property <string> notice;
+    out property <string> hint <- root.notice!="" ? root.notice :
+        root.playing ? @tr("play-tip") : root.use-tabs ? @tr("dock-tip") : @tr("edit-tip");
+    in property <bool> linked-prefab;
     in property <string> inspector;
     in property <[InspectorField]> fields;
     in property <string> component-name;
@@ -3235,7 +3293,15 @@ export component Studio inherits Window {
     signal reparent(source:string,target:int);
     in property <[Entry]> tabs;
     signal commit-field(object: int, component-name: string, key: string, value: string);
-    in property <string> status;
+    in property <int> play-tick;
+    in property <int> rigid-count;
+    in property <int> map-w;
+    in property <int> map-h;
+    in property <int> object-total;
+    in property <int> model-total;
+    out property <string> status <- root.playing ?
+        @tr("play-summary", mode: root.paused ? @tr("paused") : @tr("playing-now"), tick: root.play-tick, bodies: root.rigid-count) :
+        @tr("edit-summary", w: root.map-w, h: root.map-h, objects: root.object-total, models: root.model-total);
     in property <bool> failed;
     in property <bool> preview;
     in property <bool> player;
@@ -3489,53 +3555,51 @@ export component Studio inherits Window {
             transform <- Transform2D.compose(Transform2D.scale(root.fit,root.fit),Transform2D.translation(
                 (root.work-side==1 ? root.asset-width : 0px)+(root.scene-width - (root.alone ? 720px : root.workspace-width) * root.fit)/2,(root.work-side==4 ? root.asset-height : 0px)+(root.scene-height - (root.alone ? 480px : root.workspace-height) * root.fit)/2));
             Rectangle { x <- root.alone ? -240px : 0px; y <- root.alone ? -130px : 0px; width <- root.workspace-width; height <- root.workspace-height;
-            Rectangle { width: 100%; height: 66px; background: #141d29;
-                Rectangle {x:11px;y:13px;width:32px;height:40px;visible <- !root.playing && !root.online;background:#00000000;
-                    Path {x:1px;y:5px;width:30px;height:30px;viewbox-width:32;viewbox-height:32;stroke:#00000000;fill:#6ce1cc;
-                        commands:"M1 4 H10 L17 13 L13 18 Z M20 4 H30 L20 16 L30 28 H20 L14 20 L18 15 Z M8 20 L12 25 L10 28 H1 Z";}
-                }
-                Rectangle {visible <- !root.playing && !root.online;x:104px;y:11px;width:335px;height:44px;border-radius:8px;background:#1a2635;}
-                Rectangle {visible <- !root.playing && !root.online;x:710px;y:11px;width:319px;height:44px;border-radius:8px;background:#1a2635;}
-                Rectangle {visible <- !root.playing && !root.online;x:448px;y:56px;width:83px;height:2px;border-radius:1px;background:#376a61;}
-                Rectangle { x: 0px; y:65px; width:100%; height:1px; background:#323844; }
-                Rectangle { x: 440px; y:19px; width:1px; height:27px; background:#353a46; }
-                Rectangle { x: 704px; y:19px; width:1px; height:27px; background:#353a46; }
+            // Scene navigation, play controls and editor-wide actions are separate groups.
+            Rectangle { width:100%;height:66px;background:#141d29;
+                Rectangle {y:65px;width:100%;height:1px;background:#2c394a;}
+                Path {x:16px;y:20px;width:26px;height:26px;viewbox-width:32;viewbox-height:32;stroke:#00000000;fill:#6ce1cc;
+                    commands:"M1 4 H10 L17 13 L13 18 Z M20 4 H30 L20 16 L30 28 H20 L14 20 L18 15 Z M8 20 L12 25 L10 28 H1 Z";}
+                Rectangle {x:260px;y:22px;width:1px;height:22px;background:#364357;}
+                Rectangle {x <- root.workspace-width - 152px;y:22px;width:1px;height:22px;background:#364357;}
             }
-            files := Tool { quiet:true; visible <- !root.player && !root.playing && !root.online; x:43px; y:16px; width:59px; title <- @tr("file"); active <- root.hub; run => {root.leave-track();root.end-motion();root.hub=true;} }
-            Text { visible <- root.playing || root.online; x: 22px; y: 17px; text: "XRack"; font-size: 23px; font-weight: 800; color: #88eed0; }
-            project-tab := Tool { x: 105px; y: 16px; width: 111px; title <- (root.unsaved > 0 ? "● " : "") + root.scene-label + "  ▾"; active <- root.panel == 1; run => {root.send("panel",1,0,0,0);} }
-            logic-tab := Tool { glyph:"M2 7 H8 V13 H2 Z M13 2 H18 V7 H13 Z M13 13 H18 V18 H13 Z M8 10 H10 V5 H13 M10 10 V16 H13"; quiet:true; x: 218px; y: 16px; width: 54px; title <- @tr("behavior"); active <- root.panel == 2 || root.panel == 4 || root.panel == 5 || root.panel == 6; run => {root.send("panel",root.panel == 4 ? 4 : 2,0,0,0);} }
-            xr-tab := Tool {glyph:"M3 2 H17 V18 H3 Z M6 6 H14 M6 10 H11 M6 14 H14";x:274px;y:16px;width:96px;title <- @tr("blueprint");quiet:true;active <- root.panel==10;
-                run=>{root.reset-xr-view();root.xr-code=false;root.xr-palette=false;root.xr-query="";root.xr-mode=0;root.xr-last-caret=0;root.action("xr-open");} }
-            debug-tab := Tool { glyph:"M1 11 H5 L8 3 L12 17 L15 9 H19"; quiet:true; x: 372px; y: 16px; width: 71px; title <- @tr("diagnostics"); active <- root.panel == 3 || root.panel == 7; run => {root.send("panel",3,0,0,0);} }
-            play := Tool { play-action:true; glyph <- root.playing && !root.paused ? "M4 3 H7 V17 H4 Z M12 3 H15 V17 H12 Z" : "M5 3 L16 10 L5 17 Z"; x: 450px; y: 16px; width: 78px; active: true; title <- root.playing ? (root.paused ? @tr("resume-2") : @tr("pause")) : @tr("play-2"); run => {root.action(root.playing ? "pause" : "play");} }
-            resolve-review := Tool {visible <- root.online && root.conflict && !root.disconnected && !root.playing;x:536px;y:16px;width:156px;danger:true;title <- @tr("merge-changes");run=>{root.action("resolve-open");}}
-            peer-follow := Tool {visible <- root.online && !root.playing && !root.conflict;x:536px;y:16px;width:156px;height:34px;active <- root.follow-id>0;danger <- root.conflict || root.disconnected;title <- root.follow-id>0?@tr("follow-p")+root.follow-id+"  ›":root.room+"  ›";run=>{root.action("peer-follow");}}
-            terrain-mode := Tool { visible <- !root.playing && !root.online; x:534px; y:16px; width:77px;
-                quiet:true; glyph:"M1 16 L7 5 L11 12 L14 8 L19 16 Z M5 9 H9"; title <- @tr("world-2"); active <- root.landscape;
-                run => {root.toggle-landscape();} }
-            watch := Tool { glyph:"M3 8 A7 7 0 0 1 16 6 L18 3 M18 3 V9 H12 M17 12 A7 7 0 0 1 4 14 L2 17 M2 17 V11 H8"; quiet:true; visible <- !root.playing && !root.online; x: 612px; y: 16px; width: 88px; title <- root.watching ? @tr("watching") : @tr("hot-reload"); active <- root.watching; run => {root.action("watch");} }
-            step-one := Tool { x: 536px; y: 16px; width: 74px; title <- @tr("step"); visible <- root.playing; run => {root.action("step");} }
-            stop := Tool { x: 618px; y: 16px; width: 74px; title <- @tr("stop"); visible <- root.playing; run => {root.action("stop");} }
-            live-edit := Tool { visible <- root.playing; x: 715px; y: 16px; title <- @tr("debug"); active <- root.live; run => {root.action("live");} }
-            restart-game := Tool { visible <- root.playing; x: 822px; y: 16px; title <- @tr("restart"); run => {root.action("restart");} }
-            restore-game := Tool { visible <- root.playing; x: 929px; y: 16px; title <- @tr("load-2"); run => {root.action("restore-game");} }
-            save-game := Tool { visible <- root.playing; x: 1036px; y: 16px; width: 142px; title <- @tr("save-game"); active: true; run => {root.action("save-game");} }
-            layouts := Tool { visible <- !root.player && !root.playing && !root.online;
-                x:935px; y:16px; width:94px; glyph:"M2 3 H18 V17 H2 Z M7 3 V17 M13 3 V17";
-                title <- @tr("layout"); quiet:true; active <- root.layout-menu;
-                run => {root.leave-track();root.end-motion();root.layout-menu=true;root.drawer=false;} }
-            undo := Tool {quiet:true;visible <- !root.playing;x:711px;y:16px;width:51px;title <- @tr("undo");run=>{root.action("undo");}}
-            redo := Tool {quiet:true;visible <- !root.playing;x:764px;y:16px;width:51px;title <- @tr("redo");run=>{root.action("redo");}}
-            shared-layers := Tool {visible <- root.online && !root.playing;x:818px;y:16px;width:103px;title <- @tr("collaboration-area");run=>{root.action("layer-open");}}
-            edit-tools := Tool {visible <- !root.playing && !root.online;x:818px;y:16px;width:58px;title <- @tr("tools");active <- root.tools-open;run=>{root.action("tools-open");}}
-            accept-remote := Tool { visible <- root.online && root.conflict && !root.disconnected && !root.playing; x: 929px; y: 16px; title <- @tr("accept-remote"); run => {root.action("accept-remote");} }
-            reload := Tool { quiet:true; visible <- !root.playing && !root.online; x:878px; y:16px; width:54px;title <- @tr("reload"); run => {root.action("load");} }
-            all-save := Tool { visible <- !root.playing && !root.online; x: 1102px; y: 16px; width: 82px; title <- root.unsaved > 0 ? (@tr("save-all") + " ") + root.unsaved : @tr("save-all"); active <- root.unsaved > 0; run => { root.action("save-all"); } }
-            save := Tool { accent:true; visible <- !root.playing; x: 1036px; y: 16px; width <- root.online ? 142px : 60px; title <- root.online ? @tr("save-local-copy") : @tr("save"); active: true; run => {root.action(root.playing ? "save-game" : "save");} }
-            Rectangle {visible <- !root.playing && !root.online && root.workspace-width>1400px;x:1201px;y:14px;width <- Math.max(0px,root.workspace-width - 1217px);height:38px;background:#0f1721;border-radius:6px;
-                Rectangle {x:14px;y:15px;width:8px;height:8px;border-radius:4px;background <- root.unsaved>0 ? #f8ba71:#65dac0;}
-                Text {x:33px;y:12px;font-size:12px;color:#aec4da;text <- "XRack Studio     /     "+Model.count(root.points)+(" " + @tr("objects-2"));}
+            files := Tool {quiet:true;visible <- !root.player && !root.playing && !root.online;x:49px;y:16px;width:60px;title <- @tr("file");active <- root.hub;
+                run=>{root.leave-track();root.end-motion();root.hub=true;}}
+            Text {visible <- root.playing || root.online;x:49px;y:22px;text:"XRack";font-size:16px;font-weight:680;color:#d3e5ec;}
+            project-tab := Tool {x:116px;y:16px;width:132px;title <- (root.unsaved>0?"● ":"")+root.scene-label+"  ▾";active <- root.panel==1;run=>{root.send("panel",1,0,0,0);}}
+            logic-tab := Tool {quiet:true;x:274px;y:16px;width:45px;title <- @tr("behavior");active <- root.panel==2 || root.panel==4 || root.panel==5 || root.panel==6;
+                run=>{root.send("panel",root.panel==4?4:2,0,0,0);}}
+            xr-tab := Tool {quiet:true;x:322px;y:16px;width:88px;title <- @tr("blueprint");active <- root.panel==10;
+                run=>{root.reset-xr-view();root.xr-code=false;root.xr-palette=false;root.xr-query="";root.xr-mode=0;root.xr-last-caret=0;root.action("xr-open");}}
+            debug-tab := Tool {quiet:true;x:413px;y:16px;width:62px;title <- @tr("diagnostics");active <- root.panel==3 || root.panel==7;run=>{root.send("panel",3,0,0,0);}}
+            terrain-mode := Tool {quiet:true;visible <- !root.playing && !root.online;x:478px;y:16px;width:66px;title <- @tr("world-2");active <- root.landscape;run=>{root.toggle-landscape();}}
+            play := Tool {play-action:true;glyph <- root.playing && !root.paused ? "M4 3 H7 V17 H4 Z M12 3 H15 V17 H12 Z" : "M5 3 L16 10 L5 17 Z";
+                x <- root.workspace-width/2 - (root.playing ? 100px : 40px);y:15px;width <- root.playing ? 92px : 84px;height:36px;active:true;
+                title <- root.playing ? (root.paused ? @tr("resume-2") : @tr("pause")) : @tr("play-2");run=>{root.action(root.playing ? "pause" : "play");}}
+            step-one := Tool {x <- root.workspace-width/2 - 2px;y:16px;width:64px;title <- @tr("step");visible <- root.playing;run=>{root.action("step");}}
+            stop := Tool {x <- root.workspace-width/2 + 68px;y:16px;width:64px;title <- @tr("stop");visible <- root.playing;run=>{root.action("stop");}}
+            live-edit := Tool {visible <- root.playing;x <- root.workspace-width - 446px;y:16px;width:63px;title <- @tr("debug");active <- root.live;run=>{root.action("live");}}
+            restart-game := Tool {visible <- root.playing;x <- root.workspace-width - 378px;y:16px;width:67px;title <- @tr("restart");run=>{root.action("restart");}}
+            restore-game := Tool {visible <- root.playing;x <- root.workspace-width - 306px;y:16px;width:53px;title <- @tr("load-2");run=>{root.action("restore-game");}}
+            save-game := Tool {visible <- root.playing;x <- root.workspace-width - 248px;y:16px;width:86px;title <- @tr("save-game");active:true;run=>{root.action("save-game");}}
+
+            undo := IconTool {visible <- !root.playing;x <- root.workspace-width - 530px;y:16px;title <- @tr("undo");glyph:"M7 3 L2 8 L7 13 M3 8 H11 C15 8 17 10 17 14 V17";run=>{root.action("undo");}}
+            redo := IconTool {visible <- !root.playing;x <- root.workspace-width - 492px;y:16px;title <- @tr("redo");glyph:"M13 3 L18 8 L13 13 M17 8 H9 C5 8 3 10 3 14 V17";run=>{root.action("redo");}}
+            Rectangle {visible <- !root.playing;x <- root.workspace-width - 449px;y:22px;width:1px;height:22px;background:#364357;}
+            edit-tools := Tool {quiet:true;visible <- !root.playing && !root.online;x <- root.workspace-width - 442px;y:16px;width:61px;title <- @tr("tools");active <- root.tools-open;run=>{root.action("tools-open");}}
+            layouts := Tool {quiet:true;visible <- !root.player && !root.playing && !root.online;
+                x <- root.workspace-width - 379px;y:16px;width:78px;title <- @tr("layout");active <- root.layout-menu;
+                run=>{root.leave-track();root.end-motion();root.layout-menu=true;root.drawer=false;}}
+            save := Tool {accent:true;visible <- !root.playing;x <- root.workspace-width - (root.online ? 273px : 297px);y:16px;width <- root.online ? 111px : 57px;title <- root.online ? @tr("save-copy") : @tr("save");description <- root.online ? @tr("save-local-copy") : "";run=>{root.action("save");}}
+            all-save := Tool {quiet:true;visible <- !root.playing && !root.online;x <- root.workspace-width - 236px;y:16px;width:81px;title <- root.unsaved>0 ? @tr("save-all")+" "+root.unsaved : @tr("save-all");run=>{root.action("save-all");}}
+
+            resolve-review := Tool {visible <- root.online && root.conflict && !root.disconnected && !root.playing;x <- root.workspace-width - 443px;y:16px;width:92px;danger:true;title <- @tr("merge"); description <- @tr("merge-changes");run=>{root.action("resolve-open");}}
+            peer-follow := Tool {visible <- root.online && !root.playing && !root.conflict;x <- root.workspace-width - 443px;y:16px;width:164px;active <- root.follow-id>0;danger <- root.disconnected;title <- root.follow-id>0?@tr("follow-p")+root.follow-id+"  ›":root.room+"  ›";run=>{root.action("peer-follow");}}
+            shared-layers := Tool {visible <- root.online && !root.playing;x:478px;y:16px;width:77px;title <- @tr("shared-areas"); description <- @tr("collaboration-area");run=>{root.action("layer-open");}}
+            accept-remote := Tool {visible <- root.online && root.conflict && !root.disconnected && !root.playing;x <- root.workspace-width - 347px;y:16px;width:70px;title <- @tr("use-remote"); description <- @tr("accept-remote");run=>{root.action("accept-remote");}}
+            Rectangle {visible <- !root.alone; x <- root.workspace-width - 140px;y:15px;width:126px;height:36px;border-radius:7px;background:#0d1520;border-width:1px;border-color:#304052;
+                language-en := LanguageChoice {x:3px;y:3px;width:68px;label <- @tr("language-english");selected <- root.ui-language=="en-US";choose=>{root.select-language("en-US");}}
+                language-zh := LanguageChoice {x:73px;y:3px;width:50px;label <- @tr("language-chinese");selected <- root.ui-language=="zh-CN";choose=>{root.select-language("zh-CN");}}
             }
             docks := SplitView {
                 x: 0px; y: 78px; width: 100%; height <- 597px + root.spare;
@@ -3551,18 +3615,20 @@ export component Studio inherits Window {
                         width: 720px; height: 597px; transform <- Transform2D.compose(Transform2D.scale(root.zoom-view,root.zoom-view), Transform2D.translation(
                             (root.stage-width - 720px * root.zoom-view)/2,((597px + root.spare) - 597px * root.zoom-view)/2));
                     Rectangle { x: -240px; y: -78px; width: 1200px; height: 740px;
-            move-tool := Tool { glyph:"M10 1 V19 M1 10 H19 M6 5 L10 1 L14 5 M6 15 L10 19 L14 15 M5 6 L1 10 L5 14 M15 6 L19 10 L15 14"; quiet:true; visible <- root.preview && !root.playing; x: 245px; y: 83px; width: 78px; title <- @tr("shift"); active <- root.tool == 0; run => {root.send("tool",0,0,0,0);} }
-            rotate-tool := Tool { glyph:"M4 5 A7 7 0 1 1 3 12 M3 1 V7 H9"; quiet:true; visible <- root.preview && !root.playing; x: 331px; y: 83px; width: 78px; title <- @tr("rotation"); active <- root.tool == 1; run => {root.send("tool",1,0,0,0);} }
-            scale-tool := Tool { glyph:"M9 2 H18 V11 M18 2 L8 12 M3 9 H11 V17 H3 Z"; quiet:true; visible <- root.preview && !root.playing; x: 417px; y: 83px; width: 78px; title <- @tr("scale"); active <- root.tool == 2; run => {root.send("tool",2,0,0,0);} }
-            camera-tools := Tool { glyph:"M2 5 H12 V15 H2 Z M12 8 L18 5 V15 L12 12"; quiet:true; visible <- root.preview && !root.playing; x: 503px; y: 83px; width: 84px; title <- @tr("view"); active <- root.camera-tools; run => {root.camera-tools=!root.camera-tools;} }
-            quad-layout := Tool { visible <- root.preview && !root.playing && !root.landscape && root.panel==0; x:674px; y:83px; width:59px;
+            Rectangle {visible <- root.preview && !root.playing;x:249px;y:80px;width:122px;height:40px;border-radius:7px;background:#101925;}
+            move-tool := IconTool { glyph:"M10 1 V19 M1 10 H19 M6 5 L10 1 L14 5 M6 15 L10 19 L14 15 M5 6 L1 10 L5 14 M15 6 L19 10 L15 14"; visible <- root.preview && !root.playing; x: 252px; y: 83px;  title <- @tr("shift"); active <- root.tool == 0; run => {root.send("tool",0,0,0,0);} }
+            rotate-tool := IconTool { glyph:"M4 5 A7 7 0 1 1 3 12 M3 1 V7 H9"; visible <- root.preview && !root.playing; x: 292px; y: 83px;  title <- @tr("rotation"); active <- root.tool == 1; run => {root.send("tool",1,0,0,0);} }
+            scale-tool := IconTool { glyph:"M9 2 H18 V11 M18 2 L8 12 M3 9 H11 V17 H3 Z"; visible <- root.preview && !root.playing; x: 332px; y: 83px;  title <- @tr("scale"); active <- root.tool == 2; run => {root.send("tool",2,0,0,0);} }
+            camera-tools := Tool {  quiet:true; visible <- root.preview && !root.playing; x: 471px; y: 83px; width: 90px; title <- @tr("view"); active <- root.camera-tools; run => {root.camera-tools=!root.camera-tools;} }
+            quad-layout := Tool { visible <- root.preview && !root.playing && !root.landscape && root.panel==0; quiet:true; x:650px; y:83px; width:80px;
                 title <- root.quad ? @tr("single") : @tr("quad-view"); active <- root.quad; run => { root.toggle-quad(); } }
-            body-tool := Tool { visible <- root.preview; x: 595px; y: 83px; width: 73px; title <- @tr("collision"); active <- root.colliders; run => {root.action("colliders");} }
-            Rectangle { visible <- !root.preview || root.playing; x: 248px; y: 90px; width <- root.playing ? 361px : 254px; clip: true; height: 22px; background: #00000000; Text { width: 100%; height: 22px; text <- root.status; font-size: 14px; color: #aac0ce; } }
+            body-tool := Tool { visible <- root.preview; quiet:true; x <- root.playing ? 637px : 561px; y: 83px; width: 88px; title <- @tr("collision"); active <- root.colliders; run => {root.action("colliders");} }
+            Rectangle { visible <- !root.preview || root.playing; x: 248px; y: 90px; width <- root.playing ? 370px : 254px; clip: true; height: 22px; background: #00000000; Text { width: 100%; height: 22px; max-lines:1; overflow <- elide; text <- root.status; font-size: 13px; color: #aac0ce; } }
             districts-tool := Tool { visible <- !root.preview && !root.playing; x: 510px; y: 83px; width: 112px; title <- @tr("cells-and-roads"); active <- root.districts; run => {root.action("districts");} }
             road-tool := Tool { visible <- !root.preview && !root.playing; x: 630px; y: 83px; width: 100px; title <- root.connecting ? @tr("cancel-link") : @tr("link-lanes"); active <- root.connecting; run => {root.action("road");} }
-            flat := Tool { glyph:"M3 3 H17 V17 H3 Z M3 10 H17 M10 3 V17"; x: 740px; y: 83px; title <- @tr("label-2d-layout"); active <- !root.preview; run => {root.action("flat");} }
-            model := Tool { glyph:"M10 1 L18 5 V14 L10 19 L2 14 V5 Z M2 5 L10 10 L18 5 M10 10 V19"; x: 848px; y: 83px; title <- @tr("label-3d-edit"); active <- root.preview; run => {root.action("model");} }
+            Rectangle {x:746px;y:80px;width:202px;height:40px;border-radius:7px;background:#101925;}
+            flat := Tool { quiet:true; x: 749px; y: 83px; width:96px; title <- @tr("label-2d-layout"); active <- !root.preview; run => {root.action("flat");} }
+            model := Tool { quiet:true; x: 849px; y: 83px; width:96px; title <- @tr("label-3d-edit"); active <- root.preview; run => {root.action("model");} }
             Rectangle {x:240px;y:124px;width:720px;height:1px;background:#34465b;}
             Rectangle { x: 240px; y: 130px; width: 720px; height: 480px; background: #151920; clip: true;
                 Rectangle { width:720px;height:480px;clip:true;
@@ -3651,8 +3717,11 @@ export component Studio inherits Window {
                     Rectangle { x: 2px; y: 2px; width <- m.health * 74px; height: 4px; border-radius: 2px;
                         background <- m.guard > 0 ? #8fdfff : m.health < 0.35 ? #fe8369 : #7ce2a1; }
                 }
-                Rectangle { visible <- root.has-skill; x: 14px; y: 430px; width: 444px; height: 38px; background: #101b22e5; border-radius: 6px;
-                    Text { x: 12px; height: 38px; vertical-alignment: center; font-size: 13px; color: #dfefe7; text <- root.hero-info; }
+                Rectangle { visible <- root.has-skill; x: 14px; y: 430px; width: 520px; height: 38px; background: #101b22e5; border-radius: 6px;
+                    Text { x:12px; width:266px; height:38px; max-lines:1; overflow <- elide; vertical-alignment:center; font-size:13px; color:#dfefe7; text <- root.hero-info; }
+                    Text { visible <- root.result==""; x:283px; width:113px; height:38px; horizontal-alignment:right; vertical-alignment:center; font-size:12px;
+                        color <- root.skill-seconds=="" ? #84e8be : #edc98d;
+                        text <- root.skill-seconds=="" ? @tr("skill-ready") : @tr("skill-cooldown", time:root.skill-seconds); }
                 }
                 Text { visible <- root.player && root.remote-info=="" && root.many-scenes; x: 402px; y: 20px; color: #bfe9dc; font-size: 12px; text <- root.scene-label + ("   " + @tr("f6-switch-scene")); }
                 Rectangle { visible <- root.player; x: 14px; y: 12px; width <- root.remote-info!=""?445px:368px; height: 30px; border-radius: 5px; background: #0b111bce;
@@ -4177,7 +4246,7 @@ export component Studio inherits Window {
                     Text { y: 28px; width: 100%; horizontal-alignment: center; font-size: 24px; font-weight: 730; color: #f5daa2; text <- root.result; }
                     retry := Tool { x: 73px; y: 81px; width: 158px; active: true; title <- @tr("r-retry"); run => {root.action("restart");} }
                 }
-                cast := Tool { visible <- root.has-skill && root.panel == 0 && root.result == ""; x: 347px; y: 432px; width: 104px; active: true; title <- @tr("q-cast"); run => {root.action("cast");} }
+                cast := Tool { visible <- root.has-skill && root.panel == 0 && root.result == ""; x: 424px; y: 432px; width: 104px; active: true; title <- @tr("q-cast"); run => {root.action("cast");} }
                 }
                 for tile in root.projections : OrthoPanel {
                     visible <- root.mosaic;enabled-view <- root.mosaic;
@@ -4191,19 +4260,20 @@ export component Studio inherits Window {
                     Text {x:9px;y:4px;font-size:11px;color:#9fc8ff;text <- root.perspective ? @tr("main-view-perspective") : @tr("main-view-ortho");}
                 }
             }
-            compare-prefab := Tool {visible <- !root.properties && !root.playing;x:359px;y:623px;width:86px;title <- @tr("overrides");active:true;run=>{root.show-review("review-prefab");}}
-            arrange-group := Tool {visible <- !root.properties && !root.playing;x:686px;y:623px;width:75px;title <- @tr("arrange");active <- root.multi;run=>{root.show-review("review-arrange");}}
-            prefab := Tool { visible <- !root.properties && !root.playing; x: 245px; y: 623px; width: 109px; title <- @tr("new-prefab"); run=>{root.action("prefab");} }
-            apply-group := Tool { visible <- !root.properties && !root.playing; x: 450px; y: 623px;width:75px; title <- @tr("apply-shared"); run=>{root.action("apply");} }
-            revert := Tool { visible <- !root.properties && !root.playing; x: 530px; y: 623px;width:75px; title <- @tr("reset-5"); run=>{root.action("revert");} }
-            unlink := Tool { visible <- !root.properties && !root.playing; x: 610px; y: 623px;width:71px; title <- @tr("unlink"); run=>{root.action("unlink");} }
-            copy-component := Tool { visible <- root.properties && !root.patrol && !root.playing; x: 245px; y: 623px; width: 118px; title <- @tr("copy-component"); run => {root.action("copy-component");} }
-            paste-component := Tool { visible <- root.properties && !root.patrol && !root.playing; x: 373px; y: 623px; width: 118px; title <- @tr("paste-component"); run => {root.action("paste-component");} }
-            reload-logic := Tool { visible <- root.playing; x: 612px; y: 623px; width: 113px; title <- @tr("reload-logic"); run => {root.action("reload-logic");} }
-            spawn-instance := Tool { visible <- root.playing; x: 733px; y: 623px; width: 104px; title <- @tr("spawn-copy"); run => {root.action("spawn");} }
-            retire-instance := Tool { visible <- root.playing; x: 845px; y: 623px; width: 104px; title <- @tr("recycle"); run => {root.action("retire");} }
-            Text { visible <- root.playing; x: 245px; y: 632px; font-size: 14px; color: #9fe9d9; text <- root.recent != "" && !root.live ? root.recent : root.live ? @tr("debug-runtime-only") : @tr("play-world-pause-to-edit-live-components"); }
-            refresh-assets := Tool { visible <- !root.playing; x: 766px; y: 623px; width: 74px; title <- @tr("refresh-model"); run => {root.action("refresh-assets");} }
+            Rectangle {visible <- root.linked-prefab && !root.properties && !root.playing;x:636px;y:630px;width:1px;height:20px;background:#354557;}
+            compare-prefab := Tool {visible <- root.linked-prefab && !root.properties && !root.playing;x:245px;y:623px;width:104px;title <- @tr("overrides");run=>{root.show-review("review-prefab");}}
+            arrange-group := Tool {quiet:true;visible <- !root.properties && !root.playing;x <- root.linked-prefab ? 646px : 370px;y:623px;width:75px;title <- @tr("arrange");active <- root.multi;run=>{root.show-review("review-arrange");}}
+            prefab := Tool { visible <- !root.linked-prefab && !root.properties && !root.playing; x: 245px; y: 623px; width: 109px; title <- @tr("new-prefab"); run=>{root.action("prefab");} }
+            apply-group := Tool {quiet:true; visible <- root.linked-prefab && !root.properties && !root.playing; x:355px; y: 623px;width:84px; title <- @tr("apply"); description <- @tr("apply-shared"); run=>{root.action("apply");} }
+            revert := Tool {quiet:true; visible <- root.linked-prefab && !root.properties && !root.playing; x:445px; y: 623px;width:87px; title <- @tr("reset-5"); run=>{root.action("revert");} }
+            unlink := Tool {quiet:true; visible <- root.linked-prefab && !root.properties && !root.playing; x:538px; y: 623px;width:91px; title <- @tr("unlink"); run=>{root.action("unlink");} }
+            copy-component := Tool {quiet:true; visible <- root.properties && !root.patrol && !root.playing; x: 245px; y: 623px; width: 118px; title <- @tr("copy-component"); run => {root.action("copy-component");} }
+            paste-component := Tool {quiet:true; visible <- root.properties && !root.patrol && !root.playing; x: 373px; y: 623px; width: 118px; title <- @tr("paste-component"); run => {root.action("paste-component");} }
+            reload-logic := Tool {quiet:true; visible <- root.playing; x: 612px; y: 623px; width: 113px; title <- @tr("reload-logic"); run => {root.action("reload-logic");} }
+            spawn-instance := Tool {quiet:true; visible <- root.playing; x: 733px; y: 623px; width: 104px; title <- @tr("spawn-copy"); run => {root.action("spawn");} }
+            retire-instance := Tool {quiet:true; visible <- root.playing; x: 845px; y: 623px; width: 104px; title <- @tr("recycle"); run => {root.action("retire");} }
+            Text { visible <- root.playing; x: 245px; y: 632px; width:360px; max-lines:1; overflow <- elide; font-size: 14px; color: #9fe9d9; text <- root.recent != "" && !root.live ? root.recent : root.live ? @tr("debug-runtime-only") : @tr("play-world-pause-to-edit-live-components"); }
+            refresh-assets := Tool {quiet:true; visible <- !root.playing; x: 766px; y: 623px; width: 74px; title <- @tr("refresh-model"); run => {root.action("refresh-assets");} }
             waypoint := Tool { visible <- root.properties && root.patrol && !root.playing; x: 245px; y: 623px; width: 150px; active <- root.placing; title <- root.placing ? @tr("finish-esc") : @tr("click-to-add-waypoint"); run => {root.action("waypoint");} }
             earlier := Tool { visible <- root.properties && root.patrol && !root.playing && root.field-page > 0; x: 405px; y: 623px; title <- @tr("earlier"); run => {root.action("earlier");} }
             later := Tool { visible <- root.properties && root.patrol && !root.playing && root.field-page > 0; x: 513px; y: 623px; title <- @tr("later"); run => {root.action("later");} }
@@ -4270,7 +4340,7 @@ export component Studio inherits Window {
                 width <- root.panel-width(0); y <- root.panel-y(0); height <- root.panel-height(0);clip:true;background:#18222f;
                     Rectangle {width:100%;height:47px;background:#1d2a39;}
                     Rectangle {x:0px;y:46px;width:100%;height:1px;background:#324354;}
-                    Text { x: 12px; y: 15px; text <- @tr("outliner"); font-weight:650; font-size: 14px; color: #dae6ea; }
+                    Text { x: 12px; y: 15px; text <- root.use-tabs ? @tr("scene") : @tr("outliner"); font-weight:650; font-size: 14px; color: #dae6ea; }
             next-level := Tool { visible <- root.many-scenes && root.panel == 0 && !root.player; x: 82px; y: 9px; width: 29px; title: "›"; run => {root.send("scene-change",1,0,0,0);} }
                     multi := Tool { visible <- !root.playing; x: 115px; y: 9px; width <- root.hidden-count>0 ? 54px : 83px; active <- root.multi; title <- root.multi ? (@tr("multi") + " ") + root.selected-count : @tr("multi"); run => {root.action("multi");} }
                     show-all := Tool { visible <- root.hidden-count>0; x:173px; y:10px; width:34px; title <- "↺"+root.hidden-count; run => {root.action("show-all");} }
@@ -4294,9 +4364,9 @@ export component Studio inherits Window {
                     }
             shelf-body := Rectangle { visible <- !root.alone && (root.panel-on(1)); x <- root.panel-x(1);
                 width <- root.panel-width(1); y <- root.panel-y(1); height <- root.panel-height(1);clip:true;background:#18222f;
-                        Text { x:12px; y:16px; font-size:14px; color:#e2eafa; font-weight:640; text <- @tr("content"); }
-                        pop-library := Tool {x:76px;y:8px;width:51px;quiet:true;title <- @tr("float");active <- root.library-window;run=>{root.toggle-library-window();}}
-                        shelf-outline := Tool { x:129px;y:8px;width:76px; title <- @tr("outliner-2");run => {root.pin-content(false);} }
+                        Text { visible <- !root.use-tabs; x:12px; y:16px; font-size:14px; color:#e2eafa; font-weight:640; text <- @tr("content"); }
+                        pop-library := Tool {x <- root.use-tabs ? 10px : 76px;y:8px;width <- root.use-tabs ? 84px : 51px;quiet:true;title <- @tr("float");active <- root.library-window;run=>{root.toggle-library-window();}}
+                        shelf-outline := Tool { x <- root.use-tabs ? 100px : 129px;y:8px;width <- root.use-tabs ? 105px : 76px; title <- @tr("outliner-2");run => {root.pin-content(false);} }
                         shelf-search := LineEdit { x:10px;y:52px;width <- root.compact-shelf ? 133px : 194px;height:31px; placeholder-text <- @tr("search-content"); accessible-name <- @tr("search-sidebar-assets");text <-> root.content-search;
                             edited => {root.action("content-search");} }
                         shelf-all := Tool {visible <- !root.compact-shelf;x:10px;y:90px;width:94px; height:29px; active <- root.content-filter!=4; title <- @tr("all");run=>{root.content-filter=0;root.action("content-search");}}
@@ -4333,7 +4403,7 @@ export component Studio inherits Window {
                     }
                     Rectangle { visible <- !root.show-transform && root.panel!=9; width:100%; height:286px; background:#192431;
                     Text { x: 14px; y: 14px; font-size: 14px; font-weight:650; text <- @tr("quick-add"); color: #e3edf5; }
-                    find-asset := LineEdit { x: 84px; y: 9px; width: 134px; height: 34px; placeholder-text <- @tr("search-assets"); accessible-name <- @tr("filter-assets"); text <-> root.asset-query; edited => {root.action("filter-assets");} }
+                    find-asset := LineEdit { x: 92px; y: 9px; width: 119px; font-size: 13px; height: 34px; placeholder-text <- @tr("search-assets"); accessible-name <- @tr("filter-assets"); text <-> root.asset-query; edited => {root.action("filter-assets");} }
                     asset-list := ScrollView { y: 53px; width: 100%; height: 228px; content-height <- Model.count(root.library)*32px;
                         for asset in root.library : RowItem { y <- asset.slot*32px; width: 200px; entry <- asset; pick(inside,dx,dy) => {
                             if inside {root.send("asset",asset.key,0,0,0);}
@@ -4385,7 +4455,7 @@ export component Studio inherits Window {
                 }
                 }
                 }
-                find-field := LineEdit { visible <- root.properties; x: 12px; y: 369px; width: 200px; height: 30px; placeholder-text <- (@tr("filter") + " ") + root.inspector; font-size:12px; accessible-name <- @tr("filter-properties"); text <-> root.field-query; edited => {field-list.scroll-to(0px,0px); root.action("filter-fields");} }
+                find-field := LineEdit { visible <- root.properties; x: 12px; y: 369px; width: 200px; height: 30px; placeholder-text <- @tr("filter-properties"); font-size:12px; accessible-name <- @tr("filter-properties"); text <-> root.field-query; edited => {field-list.scroll-to(0px,0px); root.action("filter-fields");} }
                 prev-fields := Tool { visible <- root.properties && root.has-pages; x: 11px; y <- 548px + root.pane-spare; width: 40px; title: "↑"; run => {field-list.scroll-to(0px,0px);root.send("field-page",-1,0,0,0);} }
                 next-fields := Tool { visible <- root.properties && root.has-pages; x: 166px; y <- 548px + root.pane-spare; width: 40px; title: "↓"; run => {field-list.scroll-to(0px,0px);root.send("field-page",1,0,0,0);} }
                 toggle-component := Tool { visible <- root.properties && !root.playing; x <- root.has-pages ? 57px : 11px; y <- 548px + root.pane-spare; width <- root.has-pages ? 103px : 195px; title <- root.attached ? @tr("remove-component") : @tr("add-component"); run => {root.action("toggle-component");} }
@@ -4402,13 +4472,13 @@ export component Studio inherits Window {
                     }
                     Text { visible <- Model.count(root.attached-items)==0; x:4px; y:12px; font-size:12px; color:#8f9aab; text <- @tr("no-components-attached"); }
                 }
-                copy-item := Tool { glyph:"M3 13 V3 H13 M7 7 H17 V17 H7 Z"; visible <- !root.properties; x: 11px; y <- 502px + root.pane-spare; width: 94px; title <- @tr("copy"); run => {root.action("copy");} }
-                delete-item := Tool { glyph:"M3 5 H17 M8 5 V2 H12 V5 M5 5 L6 18 H14 L15 5 M8 8 V15 M12 8 V15"; danger:true; visible <- !root.properties; x: 112px; y <- 502px + root.pane-spare; width: 94px; title <- @tr("delete"); run => {root.action("delete");} }
+                copy-item := Tool { quiet:true; visible <- !root.properties; x: 11px; y <- 502px + root.pane-spare; width: 94px; title <- @tr("copy"); run => {root.action("copy");} }
+                delete-item := Tool { quiet:true; danger:true; visible <- !root.properties; x: 112px; y <- 502px + root.pane-spare; width: 94px; title <- @tr("delete"); run => {root.action("delete");} }
                 frame-selected := Tool { visible <- root.show-transform; x:11px; y:335px; width:94px; title <- @tr("focus-f"); run => {root.action("camera-focus");} }
                 change-view := Tool { visible <- root.show-transform; x:112px; y:335px; width:94px; title <- root.perspective ? @tr("perspective") : @tr("ortho"); active <- root.perspective; run => {root.action("projection");} }
-                box := Tool { visible <- !root.properties && !root.playing; x:10px; y:379px; width:62px; height:27px; title <- @tr("box-select"); active <- root.box-mode; run => {root.box-mode=!root.box-mode;} }
+                box := Tool { visible <- !root.properties && !root.playing; x:10px; y:379px; width:62px; height:27px; title <- @tr("pick-box"); description <- @tr("box-select"); active <- root.box-mode; run => {root.box-mode=!root.box-mode;} }
                 snap := Tool { visible <- !root.properties && !root.playing; x:77px; y:379px; width:62px; height:27px; title <- @tr("snap"); active <- root.snapping; run => {root.action("snap");} }
-                cell-focus := Tool { visible <- !root.properties && !root.playing; x:144px; y:379px; width:62px; height:27px; title <- @tr("neighbors"); active <- root.isolated; run => {root.action("cell-focus");} }
+                cell-focus := Tool { visible <- !root.properties && !root.playing; x:144px; y:379px; width:62px; height:27px; title <- @tr("nearby-cells"); description <- @tr("neighbors"); active <- root.isolated; run => {root.action("cell-focus");} }
                 cancel := Tool { visible <- !root.properties || root.playing; x <- root.properties && root.has-pages ? 57px : 11px; y <- 548px + root.pane-spare; width <- root.properties && root.has-pages ? 103px : 195px; title <- root.playing ? @tr("stop-play") : @tr("cancel-action"); run => {root.action("cancel");} }
                     Rectangle { visible <- root.landscape; width:100%; height:100%; background:#192431;
                         terrain-block := TouchArea {width:100%; height:100%;}
@@ -4588,11 +4658,11 @@ export component Studio inherits Window {
                 }
             }
             Rectangle { x: 12px; y <- 687px + root.spare; width <- root.workspace-width - 24px; height: 41px; background: #182332; border-radius: 6px;
-                content-drawer := Tool { visible <- !root.playing && !root.player; x:3px; y:4px; width:163px; title <- @tr("content-browser"); glyph:"M2 5 H8 L10 7 H18 V17 H2 Z M2 10 H18"; active <- root.drawer; run => {root.open-drawer();} }
+                content-drawer := Tool { visible <- !root.playing && !root.player; x:3px; y:4px; width:163px; title <- @tr("content-browser"); quiet:true; active <- root.drawer; run => {root.open-drawer();} }
                 work-launch := Tool {visible <- !root.playing && !root.player && !root.online && !root.import-busy;x:175px;y:4px;width:127px;title <- @tr("workbench-k");active:true;run=>{root.open-workbench();}}
                 exit-prefab := Tool {visible <- root.prefab-mode && !root.playing;x:310px;y:4px;width:128px;title <- @tr("exit-isolation-2");accent:true;run=>{root.action("wb-exit");}}
                 Rectangle {visible <- !root.recoverable && !root.online && !root.playing && !root.import-busy;x <- root.workspace-width - 492px;y:3px;width:190px;height:35px;background:#00000000;
-                    quick-fx := Tool {width:88px;glyph:"M9 2 L11 8 L17 10 L11 12 L9 18 L7 12 L1 10 L7 8 Z M16 1 V6 M13 3 H19";title <- @tr("fx");run=>{root.leave-track();root.drawer=false;root.send("wb-tab",9,0,0,0);}}
+                    quick-fx := Tool {width:88px;quiet:true;title <- @tr("fx");run=>{root.leave-track();root.drawer=false;root.send("wb-tab",9,0,0,0);}}
                     quick-mi := Tool {x:93px;width:93px;title <- @tr("material-instance");run=>{root.leave-track();root.drawer=false;root.send("wb-tab",10,0,0,0);}}
                 }
                 scene-tabs := ScrollView { visible <- root.many-scenes && !root.recoverable && !root.online; x <- root.workspace-width - 293px; y:3px; height:36px; width:270px;
@@ -4603,7 +4673,7 @@ export component Studio inherits Window {
                     Text {x:9px;y:7px;color:#8ec4ff;font-size:13px;text <- root.import-status;}
                     cancel-import := Tool {x:216px;width:98px;title <- @tr("cancel-import");run=>{root.action("cancel-import");}}
                 }
-                Text { visible <- !root.import-busy; x <- root.playing ? 16px : root.prefab-mode ? 453px : 318px; height: 41px; width <- root.many-scenes || !root.playing ? (root.prefab-mode ? 216px : 356px) : (root.prefab-mode ? 470px : 600px); vertical-alignment: center; font-size: 13px; color <- root.failed ? #ffa18a : #a6b3c7; text <- root.notice; }
+                Text { visible <- !root.import-busy; x <- root.playing ? 16px : root.prefab-mode ? 453px : 318px; height: 41px; width <- root.many-scenes || !root.playing ? (root.prefab-mode ? 216px : 356px) : (root.prefab-mode ? 470px : 600px); vertical-alignment: center; font-size: 13px; color <- root.failed ? #ffa18a : #a6b3c7; max-lines: 1; overflow <- elide; text <- root.hint; Tooltip {text <- root.hint;} }
                 recover := Tool { visible <- root.recoverable && !root.playing; x: 955px; y: 4px; title <- @tr("restore-draft"); active: true; run => { root.action("recover"); } }
                 discard-draft := Tool { visible <- root.recoverable && !root.playing; x: 1060px; y: 4px; title <- @tr("ignore-draft"); run => { discard-dialog.open(); } }
             }
@@ -4921,7 +4991,15 @@ export component Studio inherits Window {
                     open-standalone := Tool { x:22px; y:156px; width:200px; title <- @tr("open-map-2"); run => {open-map.open();} }
                     export-as := Tool { x:22px; y:198px; width:200px; title <- @tr("export-copy"); run => {root.template-name="export-as";create-folder.open();} }
                     plugins := Tool { visible <- root.plugin-count > 0; x:22px; y:240px; width:200px; title <- @tr("extensions-2"); run => {root.hub=false;root.action("plugin");} }
-                    Text { x:24px; y:392px; width:196px; height:54px; wrap:word-wrap; text <- root.file-name; color:#b5c2d9; font-size:13px; }
+                    watch := Tool { x:22px;y:282px;width:112px;title <- root.watching ? @tr("watching") : @tr("hot-reload");active <- root.watching;run=>{root.hub=false;root.action("watch");}}
+                    reload := Tool { x:140px;y:282px;width:82px;title <- @tr("reload");run=>{root.hub=false;root.action("load");}}
+                    Rectangle {x:23px;y:331px;width:198px;height:1px;background:#354251;}
+                    Text {x:24px;y:346px;text <- @tr("interface-language");color:#b4c8d9;font-size:13px;}
+                    Rectangle {x:22px;y:368px;width:200px;height:36px;border-radius:7px;background:#0d1520;border-width:1px;border-color:#304052;
+                        hub-en := LanguageChoice {x:3px;y:3px;width:96px;label <- @tr("language-english");selected <- root.ui-language=="en-US";choose=>{root.select-language("en-US");}}
+                        hub-zh := LanguageChoice {x:101px;y:3px;width:96px;label <- @tr("language-chinese");selected <- root.ui-language=="zh-CN";choose=>{root.select-language("zh-CN");}}
+                    }
+                    Text { x:24px; y:418px; width:196px; height:35px; max-lines:2; overflow <- elide; wrap:word-wrap; text <- root.file-name; color:#b5c2d9; font-size:13px; }
                     Text { x:270px; y:28px; text <- @tr("new-project"); color:#f5f7fc; font-size:18px; font-weight:650; }
                     hub-close := Tool { x:682px; y:20px; width:36px; title:"×"; run => {root.hub=false;} }
                     Text { x:270px; y:60px; text <- @tr("create-project-help"); color:#9eabbd; font-size:13px; }

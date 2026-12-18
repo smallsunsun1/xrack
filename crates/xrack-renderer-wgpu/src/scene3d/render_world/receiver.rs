@@ -224,6 +224,51 @@ pub fn specialize_material_receiver(
             });
         }
         b.when(b.binary(Bin::Greater, count, b.u(32)), || {
+            // Most lights are local. In a two-word grid neighbouring pixels
+            // often move into the upper word at different times. Compute the
+            // next index without a per-pixel branch between the words.
+            if std::env::var_os("XRACK_LIGHT_PAIR").is_none_or(|v| v != "0") {
+                b.when(b.binary(Bin::LessEqual, count, b.u(64)), || {
+                    let mask = b.binary(
+                        Bin::ShiftLeft,
+                        b.u(u32::MAX),
+                        b.binary(Bin::And, start, b.u(31)),
+                    );
+                    let first = b.binary(Bin::Less, start, b.u(32));
+                    let lo = b.expr(E::Select {
+                        condition: first,
+                        accept: b.binary(Bin::And, b.at(bits, 0), mask),
+                        reject: b.u(0),
+                    });
+                    let hi = b.binary(
+                        Bin::And,
+                        b.at(bits, 1),
+                        b.expr(E::Select {
+                            condition: first,
+                            accept: b.u(u32::MAX),
+                            reject: mask,
+                        }),
+                    );
+                    // Select the non-empty word before the bit scan. Computing
+                    // both scans and selecting their results doubles the work
+                    // for every visited light on targets without predication.
+                    let low = b.binary(Bin::NotEqual, lo, b.u(0));
+                    let word = b.expr(E::Select {
+                        condition: low,
+                        accept: lo,
+                        reject: hi,
+                    });
+                    let offset = b.expr(E::Select {
+                        condition: low,
+                        accept: b.u(0),
+                        reject: b.u(32),
+                    });
+                    let next = b.add(offset, b.math(Math::CountTrailingZeros, word, None, None));
+                    // countTrailingZeros(0) is 32, so an empty high word
+                    // yields 64, the exclusive end of this representation.
+                    b.ret(b.math(Math::Min, next, Some(count), None));
+                });
+            }
             for word in 0..4 {
                 if word == 2 {
                     // The two-word grid has no live bits above light 63.

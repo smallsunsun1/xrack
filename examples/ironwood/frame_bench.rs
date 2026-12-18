@@ -47,6 +47,9 @@ struct Args {
     /// Use the native benchmark orders, interpolated poses and single camera cut.
     #[arg(long)]
     window_replay: bool,
+    /// Repeat a four-seat fight on fixed ticks, with no network timing jitter.
+    #[arg(long,requires_all=["window_replay","uhd"],value_parser=clap::value_parser!(u16).range(8..=96))]
+    battle_size: Option<u16>,
     /// Reproduce the physical output surface and integer DPI scale, e.g. 3456x2168@2.
     #[arg(long, requires="window_replay", value_parser=parse_surface)]
     surface: Option<Surface>,
@@ -391,13 +394,19 @@ fn main() -> Result<()> {
     if args.samples_per_tick.is_some() && args.queue_depth == 0 {
         return Err("--samples-per-tick requires a positive --queue-depth".into());
     }
-    let (mut app, _session) = ironwood_game::play(args.uhd, None, Some(33471), None)?;
+    let (mut app, _session) = if let Some(n) = args.battle_size {
+        ironwood_game::battle_replay(n)?
+    } else {
+        ironwood_game::play(args.uhd, None, Some(33471), None)?
+    };
     if args.window_replay {
         app.set_smooth_motion(true);
         app.set_benchmark_windowed(true);
         // The GameClock owns the camera cut. The driver decides when to stop.
         app.set_benchmark_ticks(i64::MAX);
-        ironwood_game::issue_benchmark_orders(&mut app)?;
+        if args.battle_size.is_none() {
+            ironwood_game::issue_benchmark_orders(&mut app)?;
+        }
     }
     let scale = if args.uhd { 3 } else { 1 };
     let surface = args.surface.unwrap_or(Surface {

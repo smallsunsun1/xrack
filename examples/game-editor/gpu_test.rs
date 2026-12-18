@@ -10,6 +10,21 @@ fn scene_editor_renders_both_views() -> Result<(), Box<dyn std::error::Error>> {
         None,
     ))?;
     let a = scene.render(&mut renderer)?.to_vec();
+    {
+        let mut editor = weak.upgrade().ok_or("editor was released")?;
+        editor.set_hub(true);
+        let english = scene.render(&mut renderer)?.to_vec();
+        editor.invoke_select_language("zh-CN".into());
+        let chinese = scene.render(&mut renderer)?.to_vec();
+        assert_ne!(english, chinese);
+        editor.invoke_select_language("en-US".into());
+        assert_eq!(english, scene.render(&mut renderer)?);
+        if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+            std::fs::write(format!("{dir}/hub-en.png"), english)?;
+            std::fs::write(format!("{dir}/hub-zh.png"), chinese)?;
+        }
+        editor.set_hub(false);
+    }
     let (mut visual, _visual_scope) = studio::open(&path, &[])?;
     visual.invoke_send("select".into(), 1., 0., 0., 0.);
     visual.invoke_action("xr-open".into());
@@ -277,6 +292,9 @@ fn arena_renders_graph_clips_and_profile_from_the_running_world()
     };
     assert!(app.get_scene_label().starts_with("arena"));
     let level = record("level")?;
+    app.invoke_select_language("zh-CN".into());
+    assert_ne!(record("level-zh")?, level);
+    app.invoke_select_language("en-US".into());
     app.invoke_action("graph-material".into());
     app.invoke_action("graph-example".into());
     assert!(app.get_finish().valid, "{}", app.get_notice());
@@ -504,6 +522,10 @@ fn arena_renders_graph_clips_and_profile_from_the_running_world()
     assert!(points[0].blend > 0. && points[0].blend < 1.);
     assert_eq!(points[1].target_clip, "Hurt");
     assert_ne!(before, record("game")?);
+    app.invoke_select_language("zh-CN".into());
+    assert!(app.get_hero_info().contains("生命"));
+    record("game-zh")?;
+    app.invoke_select_language("en-US".into());
     app.invoke_send("panel".into(), 2., 0., 0., 0.);
     assert_eq!(app.get_rules().len(), 3);
     assert!(app.get_rules()[2].running);
@@ -1604,6 +1626,9 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     assert!(view.get_voxel_updates() > 0, "no voxel updates");
     assert_eq!(view.get_scene_lamps().len(), 1);
     frames.push(("workspace", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_select_language("zh-CN".into());
+    frames.push(("workspace-zh", scene.render(&mut renderer)?.to_vec()));
+    view.invoke_select_language("en-US".into());
     view.invoke_dock(3, 4, 1.);
     view.invoke_dock(1, 4, 1.);
     view.set_float_x(0.76);

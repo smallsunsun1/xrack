@@ -113,6 +113,10 @@ impl Rules {
 }
 
 struct Game {
+    // Only the opt-in, loopback endurance host enables reinforcements.
+    fighters_per_side: u16,
+    replacements: u64,
+    accepted: [u64; 4],
     duel: Duel,
     support: [Seat; 2],
 }
@@ -120,6 +124,9 @@ impl Clone for Game {
     fn clone(&self) -> Self {
         let (game, ids) = self.duel.game.fork();
         Self {
+            fighters_per_side: self.fighters_per_side,
+            replacements: self.replacements,
+            accepted: self.accepted,
             duel: Duel {
                 game,
                 side: self.duel.side,
@@ -131,13 +138,80 @@ impl Clone for Game {
 }
 impl Game {
     fn new(r: Rules) -> Self {
+        Self::scenario(r, 0)
+    }
+    fn scenario(r: Rules, fighters_per_side: u16) -> Self {
         let mut battle = Battle::skirmish(r.seed, r.arena, Bot::Passive);
         battle.set_houses(r.houses);
+        if fighters_per_side > 0 {
+            battle.pan = crate::battle::Pos(0., 0.);
+            battle.zoom = 0.90;
+            Self::reinforce(&mut battle, fighters_per_side);
+        }
         Self {
+            fighters_per_side,
+            replacements: 0,
+            accepted: [0; 4],
             support: Side::ALL.map(|s| Seat::assistant(&battle, s)),
             duel: Duel::new(battle, Side::West),
         }
     }
+    fn reinforce(battle: &mut Battle, target: u16) -> u64 {
+        use crate::battle::{Kind, Order, Pos};
+        let mut bodies = battle.bodies();
+        let mut added = 0;
+        for side in Side::ALL {
+            let mut active = bodies
+                .iter()
+                .filter(|u| {
+                    u.kind.side() == Some(side)
+                        && u.kind.mobile()
+                        && !matches!(u.kind, Kind::Worker | Kind::Forager)
+                })
+                .count();
+            // Identical world-space staging slots for all replicas. Honor
+            // occupied cells and terrain even when an entire rank is lost.
+            for slot in 0..160 {
+                if active >= usize::from(target) {
+                    break;
+                }
+                let origin = side.position(Pos(
+                    -2.6 - (slot / 12) as f64 * 0.86,
+                    (slot % 12) as f64 * 0.86 - 4.73,
+                ));
+                let base = match (slot + battle.tick as usize / 10) % 6 {
+                    2 | 5 => Kind::Archer,
+                    4 => Kind::Mystic,
+                    _ => Kind::Guard,
+                };
+                let kind = side.unit(base);
+                let radius = kind.radius();
+                if !battle.surface.land(origin, radius)
+                    || bodies
+                        .iter()
+                        .any(|u| !u.kind.air() && u.pos.dist(origin) < u.radius + radius + 0.035)
+                {
+                    continue;
+                }
+                let id = battle.spawn(kind, origin);
+                if let Some(unit) = battle.edit(id) {
+                    unit.command(Order::AttackMove(side.position(Pos(0.35, origin.1 * 0.28))));
+                }
+                bodies.push(crate::battle::Body {
+                    id,
+                    kind,
+                    pos: origin,
+                    radius,
+                    complete: true,
+                    stationary: false,
+                });
+                active += 1;
+                added += 1;
+            }
+        }
+        added
+    }
+
     fn enter(&mut self, index: usize) {
         let b = &mut self.duel.game;
         if index % 2 == 1 {
@@ -158,6 +232,9 @@ impl Game {
     }
     fn step(&mut self, orders: &Commands) -> u64 {
         for (index, events) in orders.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+            if self.fighters_per_side > 0 {
+                self.accepted[index] += events.len() as u64;
+            }
             self.enter(index);
             for event in events {
                 event.apply(&mut self.duel.game);
@@ -165,6 +242,9 @@ impl Game {
             self.leave(index);
         }
         let b = &mut self.duel.game;
+        if self.fighters_per_side > 0 && b.tick.is_multiple_of(10) {
+            self.replacements += Self::reinforce(b, self.fighters_per_side);
+        }
         b.step();
         self.duel.other.observe(b);
         for (seat, side) in self.support.iter_mut().zip(Side::ALL) {
@@ -250,6 +330,7 @@ impl Stream {
     }
 }
 struct Hub {
+    fighters_per_side: u16,
     rules: Rules,
     id: u64,
     stopped: AtomicBool,
@@ -308,7 +389,7 @@ impl Hub {
         Ok(())
     }
     fn run(self: Arc<Self>, listener: TcpListener) -> io::Result<()> {
-        let mut game = Game::new(self.rules);
+        let mut game = Game::scenario(self.rules, self.fighters_per_side);
         let mut next = Instant::now() + STEP;
         while !self.stopped.load(Ordering::Relaxed) {
             if let Ok((peer, _)) = listener.accept()
@@ -359,6 +440,13 @@ impl Drop for Host {
 }
 impl Host {
     fn start(addr: SocketAddr, rules: Rules) -> io::Result<(Self, SocketAddr)> {
+        Self::start_scenario(addr, rules, 0)
+    }
+    fn start_scenario(
+        addr: SocketAddr,
+        rules: Rules,
+        fighters_per_side: u16,
+    ) -> io::Result<(Self, SocketAddr)> {
         if rules.arena == Arena::Workshop {
             return Err(invalid("Rooms require a built-in map"));
         }
@@ -373,6 +461,7 @@ impl Host {
             });
         }
         let hub = Arc::new(Hub {
+            fighters_per_side,
             rules,
             id: token(),
             stopped: AtomicBool::new(false),
@@ -537,6 +626,14 @@ impl Room {
         } else {
             (None, addr)
         };
+        Self::join(host, addr, station, 0)
+    }
+    fn join(
+        host: Option<Host>,
+        addr: SocketAddr,
+        station: Station,
+        fighters_per_side: u16,
+    ) -> io::Result<Self> {
         let mut link = Connection {
             legacy: false,
             addr,
@@ -609,7 +706,11 @@ impl Room {
                     }
                 }
             })?;
-        let game = Game::new(rules);
+        let game = if fighters_per_side == 0 {
+            Game::new(rules)
+        } else {
+            Game::scenario(rules, fighters_per_side)
+        };
         Ok(Self {
             _host: host,
             verified: VerifiedSteps::new(&game, 32),
@@ -745,6 +846,232 @@ impl Room {
     }
 }
 
+// A separate, process-local load driver. The network protocol stays unchanged:
+// the same fixed scenario is installed independently in the authority and all
+// replicas. Never expose these rules on the LAN.
+#[allow(
+    dead_code,
+    reason = "native window bench, shared module with headless tests"
+)]
+pub(crate) mod endurance {
+    use super::*;
+    use crate::battle::{Kind, Pos};
+    use std::sync::atomic::AtomicU32;
+
+    #[derive(Default)]
+    struct Peers {
+        done: AtomicBool,
+        failed: AtomicBool,
+        ticks: [AtomicU32; 3],
+        repairs: [AtomicU32; 3],
+    }
+    pub(crate) struct Match {
+        west: Room,
+        peers: Arc<Peers>,
+        drivers: Vec<thread::JoinHandle<()>>,
+        next: u32,
+    }
+    impl Drop for Match {
+        fn drop(&mut self) {
+            self.peers.done.store(true, Ordering::Release);
+            for driver in self.drivers.drain(..) {
+                let _ = driver.join();
+            }
+        }
+    }
+    fn orders(client: &mut Room, next: &mut u32) -> io::Result<()> {
+        let tick = client.game.duel.game.tick;
+        if tick < *next || client.mask != 15 {
+            return Ok(());
+        }
+        let index = client.station as u32;
+        *next = tick + 80 + index * 7;
+        for command in commands(index, tick)? {
+            if !client.input(command) {
+                return Err(invalid("Benchmark input could not be queued"));
+            }
+        }
+        Ok(())
+    }
+
+    fn commands(index: u32, tick: u32) -> io::Result<Vec<Event>> {
+        let p = Pos(0., if tick / 100 % 2 == 0 { 0.85 } else { -0.85 });
+        let keys: &[&str] = if index < 2 {
+            if tick < 60 {
+                &["f1", "k", "q", "map"]
+            } else {
+                &["f1", "q", "map"]
+            }
+        } else {
+            &["all-army", "a", "map-order", "map"]
+        };
+        keys.iter()
+            .map(|key| {
+                Event::input(key, Pos::default(), p)
+                    .ok_or_else(|| invalid("Unknown benchmark command"))
+            })
+            .collect()
+    }
+    fn rules(n: u16) -> io::Result<Rules> {
+        if !(8..=96).contains(&n) {
+            return Err(invalid("Expected 8 to 96 fighters per side"));
+        }
+        Ok(Rules {
+            seed: 33471,
+            arena: Arena::Ford,
+            houses: [House::Grove, House::Ember],
+        })
+    }
+
+    pub(crate) trait Source {
+        fn advance(&mut self) -> io::Result<bool>;
+        fn battle(&self) -> &Battle;
+        fn report(&self, _elapsed: Duration, _visible: usize) {}
+    }
+
+    /// Same simulation as the room, with deterministic arrival steps for pixel tests.
+    pub(crate) struct Replay {
+        game: Game,
+        next: [u32; 4],
+    }
+    impl Replay {
+        pub(crate) fn start(n: u16) -> io::Result<Self> {
+            Ok(Self {
+                game: Game::scenario(rules(n)?, n),
+                next: [0, 0, 10, 20],
+            })
+        }
+    }
+    impl Source for Replay {
+        fn battle(&self) -> &Battle {
+            &self.game.duel.game
+        }
+        fn advance(&mut self) -> io::Result<bool> {
+            let tick = self.battle().tick;
+            let mut batch = Commands::default();
+            for (index, next) in self.next.iter_mut().enumerate() {
+                if tick >= *next {
+                    batch[index] = commands(index as u32, tick)?;
+                    *next = tick + 80 + index as u32 * 7;
+                }
+            }
+            self.game.step(&batch);
+            Ok(true)
+        }
+    }
+    impl Match {
+        pub(crate) fn start(n: u16) -> io::Result<Self> {
+            let rules = rules(n)?;
+            let (host, addr) =
+                Host::start_scenario(SocketAddr::from(([127, 0, 0, 1], 0)), rules, n)?;
+            let west = Room::join(Some(host), addr, Station::West, n)?;
+            let mut m = Self {
+                west,
+                peers: Arc::default(),
+                drivers: Vec::new(),
+                next: 0,
+            };
+            for (index, station) in [Station::East, Station::WestSupport, Station::EastSupport]
+                .into_iter()
+                .enumerate()
+            {
+                let peers = m.peers.clone();
+                let worker = thread::Builder::new()
+                    .name(format!("ironwood-{station:?}"))
+                    .spawn(move || {
+                        let run = || -> io::Result<()> {
+                            let mut client = Room::join(None, addr, station, n)?;
+                            let mut next = 10 * index as u32;
+                            while !peers.done.load(Ordering::Acquire) {
+                                client.poll()?;
+                                orders(&mut client, &mut next)?;
+                                peers.ticks[index]
+                                    .store(client.game.duel.game.tick, Ordering::Relaxed);
+                                peers.repairs[index]
+                                    .store(client.verified.repairs() as u32, Ordering::Relaxed);
+                                thread::sleep(Duration::from_millis(8));
+                            }
+                            Ok(())
+                        };
+                        if let Err(e) = run() {
+                            if !peers.done.load(Ordering::Acquire) {
+                                eprintln!("ironwood peer {station:?} failed: {e}");
+                                peers.failed.store(true, Ordering::Release);
+                            }
+                        }
+                    })?;
+                m.drivers.push(worker);
+            }
+            Ok(m)
+        }
+    }
+    impl Source for Match {
+        fn advance(&mut self) -> io::Result<bool> {
+            if self.peers.failed.load(Ordering::Acquire)
+                || self.drivers.iter().any(thread::JoinHandle::is_finished)
+            {
+                return Err(invalid("A benchmark peer stopped"));
+            }
+            let before = self.west.game.duel.game.tick;
+            self.west.poll()?;
+            orders(&mut self.west, &mut self.next)?;
+            if !self.battle().result.is_empty() {
+                return Err(invalid("Benchmark match ended before deadline"));
+            }
+            Ok(self.battle().tick != before)
+        }
+        fn battle(&self) -> &Battle {
+            &self.west.game.duel.game
+        }
+        fn report(&self, elapsed: Duration, visible: usize) {
+            let b = self.battle();
+            let mut fighters = [0; 2];
+            for (_, u) in b.units() {
+                if let Some(side) = u.kind.side()
+                    && u.kind.mobile()
+                    && !matches!(u.kind, Kind::Worker | Kind::Forager)
+                {
+                    fighters[usize::from(side == Side::East)] += 1;
+                }
+            }
+            let ticks = self
+                .peers
+                .ticks
+                .each_ref()
+                .map(|v| v.load(Ordering::Relaxed));
+            let repairs = self
+                .peers
+                .repairs
+                .iter()
+                .map(|v| u64::from(v.load(Ordering::Relaxed)))
+                .sum::<u64>()
+                + self.west.verified.repairs() as u64;
+            let orders = self.west.game.accepted;
+            eprintln!(
+                "match,{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                elapsed.as_millis(),
+                b.tick,
+                self.west.mask,
+                ticks[0],
+                ticks[1],
+                ticks[2],
+                repairs,
+                fighters[0],
+                fighters[1],
+                visible,
+                b.bolts.len(),
+                b.numbers.len(),
+                self.west.game.replacements,
+                orders[0],
+                orders[1],
+                orders[2],
+                orders[3],
+                self.west.digest()
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,6 +1085,33 @@ mod tests {
             arena: Arena::Ford,
             houses: [House::Grove, House::Ember],
         }
+    }
+    #[test]
+    fn reinforcement_scenario_keeps_replicas_and_normal_rooms_separate() {
+        let mut standard = Game::new(rules());
+        let count = standard.duel.game.bodies().len();
+        let mut exercise = Game::scenario(rules(), 32);
+        let mut replica = Game::scenario(rules(), 32);
+        assert!(exercise.duel.game.bodies().len() > count);
+        for t in 0..130 {
+            let mut inputs = Commands::default();
+            if t == 2 {
+                for commands in &mut inputs {
+                    commands.push(event("map"));
+                }
+            }
+            assert_eq!(exercise.step(&inputs), replica.step(&inputs));
+            if t == 61 {
+                replica = exercise.clone();
+            }
+            standard.step(&inputs);
+        }
+        assert_eq!(exercise.accepted, [1; 4]);
+        assert!(exercise.replacements > 0);
+        assert_eq!(standard.replacements, 0);
+        assert_eq!(standard.accepted, [0; 4]);
+        assert!(endurance::Match::start(7).is_err());
+        assert!(endurance::Match::start(97).is_err());
     }
     #[test]
     fn assistants_share_the_army_but_not_selection_camera_or_control_groups() {

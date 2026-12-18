@@ -1628,20 +1628,35 @@ impl<T: PartialEq> VecModel<T> {
         changed
     }
 
+    /// Publish a sorted, duplicate-free batch. Invalid indices do not mutate
+    /// any rows. Per-field dependencies still use the original row identities,
+    /// while whole-model subscribers see one edit revision for the batch.
+    #[doc(hidden)]
+    pub fn set_sorted_rows(&self, values: Vec<(usize, T)>) -> usize {
+        if values.is_empty() || values.windows(2).any(|p| p[0].0 >= p[1].0) {
+            return 0;
+        }
+        self.write_rows(self.edit_stamp(), values)
+    }
+
     pub(crate) fn replace_rows_if_current(
         &self,
         stamp: (u64, u64),
-        mut values: Vec<(usize, T)>,
+        values: Vec<(usize, T)>,
     ) -> bool {
+        self.write_rows(stamp, values) != 0
+    }
+
+    fn write_rows(&self, stamp: (u64, u64), mut values: Vec<(usize, T)>) -> usize {
         if self.is_read_only() {
-            return false;
+            return 0;
         }
         if self.edit_stamp() != stamp {
-            return false;
+            return 0;
         }
         let mut rows = self.0.rows.borrow_mut();
         if values.iter().any(|(index, _)| *index >= rows.len()) {
-            return false;
+            return 0;
         }
         if let ModelRows::Packed(packed) = &mut *rows
             && values
@@ -1649,15 +1664,15 @@ impl<T: PartialEq> VecModel<T> {
                 .any(|(index, value)| packed.needs_byte_write(*index, value))
             && packed.make_writable().is_none()
         {
-            return false;
+            return 0;
         }
-        let mut changed = false;
+        let mut changed = 0;
         let mut retired = Vec::new();
         for (index, value) in &mut values {
-            changed |= self.swap_row(*index, &mut rows, value, &mut retired);
+            changed += usize::from(self.swap_row(*index, &mut rows, value, &mut retired));
         }
         drop(rows);
-        if changed {
+        if changed != 0 {
             self.values_changed();
         }
         changed
