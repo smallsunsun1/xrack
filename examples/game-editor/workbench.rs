@@ -7,19 +7,26 @@ use xrack_ecs::{EntityRef, FieldEdit, Inspection};
 use xrack_game::{map::WorldMap, view::OrbitRig};
 pub(crate) mod blend;
 pub(crate) mod effects;
+mod geometry;
 mod inspect;
 pub(crate) mod motion;
+mod search;
+mod surface;
 mod tabs;
+pub(crate) use tabs::Pin;
 pub(crate) mod transfer;
 mod windows;
 
 #[derive(Default)]
 pub(super) struct Bench {
+    study: Option<geometry::Study>,
     tabs: tabs::Tabs,
     rig: motion::Controls,
     space: xrack_game::animation::BlendSpace,
+    blend_state: u32,
     direction: usize,
-    effect:effects::Draft,
+    effect: effects::Draft,
+    surface: surface::Draft,
     mapping: transfer::Mapping,
     joint_slot: usize,
     level: usize,
@@ -160,11 +167,20 @@ impl Editor {
         self.drag = None;
         Ok(())
     }
+    pub(super) fn batch_reimport(&mut self, ui: &mut Studio) -> io::Result<&'static str> {
+        let selected = self.marked_assets.clone();
+        let key = selected.first().ok_or_else(|| invalid("请选择模型"))?;
+        self.review_models(key, selected.iter().map(String::as_str))?;
+        self.open_page(ui, 3, Some(key.clone()))?;
+        self.publish_work(ui)?;
+        ui.set_drawer(false);
+        Ok("已汇总所选模型及共享输入 · 确认后点击后台重导入")
+    }
     fn bench_tab(&mut self, ui: &mut Studio, mode: i64) -> io::Result<()> {
         self.open_page(ui, mode, None)
     }
     fn open_page(&mut self, ui: &mut Studio, mode: i64, model: Option<String>) -> io::Result<()> {
-        if !(1..=9).contains(&mode) {
+        if !(1..=10).contains(&mode) {
             return Err(invalid("未知工作台页面"));
         }
         if self.selected.is_none() && !matches!(mode, 1 | 3) {
@@ -205,9 +221,13 @@ impl Editor {
                 )
             });
         }
-        if mode==9 {self.bench.effect=effects::Draft::new(map,id);}
+        if mode == 9 {
+            self.bench.effect = effects::Draft::new(map, id);
+        }
+        if mode == 10 {
+            self.bench.surface = surface::Draft::new(map, id);
+        }
         self.enter_asset(ui);
-        if mode==9 {ui.set_work_seconds(0.85);}
         ui.set_work_query(String::new());
         ui.set_work_text(String::new());
         Ok(())
@@ -332,6 +352,12 @@ impl Editor {
         self.preview = true;
         Ok(())
     }
+    pub(super) fn refresh_asset_panel(&mut self, ui: &mut Studio) -> io::Result<()> {
+        if self.bench.mode == 3 {
+            self.publish_work(ui)?;
+        }
+        Ok(())
+    }
     fn bench_relink(&mut self, ui: &Studio) -> io::Result<()> {
         if self.pending_import.is_some() || self.peer.is_some() || self.levels.directory.is_none() {
             return Err(invalid("请在本地项目中完成其他导入后再重新关联"));
@@ -385,6 +411,7 @@ impl Editor {
                     | "refresh-assets"
                     | "recover"
                     | "bind-asset"
+                    | "history-jump"
                     | "plugin-run"
             )
         {
@@ -468,7 +495,12 @@ impl Editor {
         ) {
             self.bench.remember(ui);
         }
+        if action == "wb-shortcut" || (self.bench.mode == 1 && action.starts_with("wb-bind-")) {
+            return self.shortcut(ui, index, action);
+        }
         if action == "wb-close" {
+            self.bench.study = None;
+            self.save_pins()?;
             self.bench.mode = 0;
             ui.set_work_mode(0);
             return Ok("已关闭工作台");
@@ -481,7 +513,7 @@ impl Editor {
         }
         let id = self.selected.unwrap_or_default();
         let mode = self.bench.mode;
-        if !matches!(action, "wb-tab" | "wb-open")
+        if !matches!(action, "wb-tab" | "wb-open" | "wb-state-open")
             && (mode == 0 || self.selected != self.bench.actor)
         {
             return Err(invalid("目标已改变，请重新打开工作台"));
@@ -514,6 +546,25 @@ impl Editor {
                 self.bench_tab(ui, 1)?;
                 message = "搜索工具或场景对象，按 Esc 返回场景";
             }
+            (_, "wb-state-open") => {
+                let node = self.panels.graph.node;
+                let graph = play::read::<xrack_game::graph::MotionGraph>(
+                    self.doc.current(),
+                    id,
+                    "MotionGraph",
+                )
+                .ok_or_else(|| invalid("请先启用动画图"))?;
+                let node =
+                    if graph.graph.node(node).is_some() && self.panels.graph.object == Some(id) {
+                        node
+                    } else {
+                        graph.graph.entry
+                    };
+                self.bench_tab(ui, 7)?;
+                self.bench.blend_state = node;
+                self.bench.direction = 0;
+                self.bench.space = blend::load_space(self.doc.current(), id, node);
+            }
             (_, "wb-tab") => self.bench_tab(ui, index)?,
             (_, "wb-search") => {}
             (5, "wb-undo" | "wb-redo") => {
@@ -528,16 +579,27 @@ impl Editor {
                     self.bench_tab(ui, 1)?;
                 }
             }
+            (_, verb) if verb.starts_with("wb-doc-") => {
+                message = self.asset_command(ui, verb)?;
+            }
             (_, "wb-focus" | "wb-drop") => {
                 self.select_asset(ui, index as usize, action == "wb-drop")?
             }
-            (9,verb) if verb=="wb-pick" || verb.starts_with("wb-fx-") =>message=self.change_effect(ui,id,verb,index)?,
+            (9, verb) if verb == "wb-pick" || verb.starts_with("wb-fx-") => {
+                message = self.change_effect(ui, id, verb, index)?
+            }
+            (10, verb) if verb == "wb-pick" || verb.starts_with("wb-mi-") => {
+                message = self.change_instance(ui, id, verb, index)?
+            }
             (8, verb) if verb == "wb-pick" || verb.starts_with("wb-map-") => {
                 message = self.transfer_action(ui, id, verb, index)?
             }
-            (7, "wb-pick") => message = self.change_space(ui, index, action, pointer)?,
+            (7, "wb-tree-undo" | "wb-tree-redo") => {
+                message = self.tree_history(action == "wb-tree-redo")?;
+            }
+            (7, "wb-pick") => message = self.record_asset_edit(ui, index, action, pointer)?,
             (7, verb) if verb.starts_with("wb-space-") => {
-                message = self.change_space(ui, index, verb, pointer)?
+                message = self.record_asset_edit(ui, index, verb, pointer)?
             }
             (_, "wb-pick") => {
                 let rows = ui.get_work_rows();
@@ -545,6 +607,7 @@ impl Editor {
                     .get(index as usize)
                     .ok_or_else(|| invalid("选项已改变"))?;
                 match mode {
+                    1 if item.key <= -100 => return self.visit_match(ui, item),
                     1 if item.key < 0 => self.bench_tab(ui, -item.key)?,
                     1 => {
                         self.pick_actor(item.key as u32)?;
@@ -628,6 +691,36 @@ impl Editor {
                 self.bench.mode = 0;
                 ui.set_work_mode(0);
                 return Ok(result);
+            }
+            (3, verb) if verb.starts_with("wb-geometry") => return self.geometry_action(ui, verb),
+            (3, "wb-impact") => {
+                let key = self
+                    .bench
+                    .model
+                    .clone()
+                    .ok_or_else(|| invalid("请选择模型"))?;
+                self.review_import(&key)?;
+                message = "已分析共享依赖，重导入会保留模型键";
+            }
+            (3, "wb-reimport") => {
+                let key = self
+                    .bench
+                    .model
+                    .as_deref()
+                    .ok_or_else(|| invalid("请选择模型"))?;
+                if self.impact.as_ref().is_none_or(|p| p.key != key) {
+                    return Err(invalid("请先检查当前模型的依赖"));
+                }
+                let path = self
+                    .sources
+                    .source(key)
+                    .ok_or_else(|| invalid("模型已经移除"))?
+                    .file
+                    .clone();
+                self.start_import(vec![path], super::imports::Kind::Reimport)?;
+                ui.set_import_busy(true);
+                ui.set_import_status("正在重导入共享依赖".into());
+                message = "正在后台重导入，全部校验通过后生效";
             }
             (3, "wb-relink") => {
                 self.bench_relink(ui)?;
@@ -747,6 +840,16 @@ impl Editor {
             }
             _ => return Err(invalid("无效工作台操作")),
         }
+        self.bench.sync_draft(matches!(
+            action,
+            "wb-apply"
+                | "wb-space-apply"
+                | "wb-space-remove"
+                | "wb-map-reset"
+                | "wb-map-apply"
+                | "wb-fx-apply"
+                | "wb-mi-apply"
+        ));
         self.publish_work(ui)?;
         Ok(message)
     }

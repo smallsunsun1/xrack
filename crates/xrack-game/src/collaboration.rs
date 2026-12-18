@@ -21,6 +21,8 @@ const CURSOR: u8 = 37;
 const PRESENCE: u8 = 38;
 const GONE: u8 = 39;
 const INITIAL: u8 = 32;
+const RESERVE_CELL: u8 = 51;
+const CELL_STATUS: u8 = 52;
 const EDIT: u8 = 33;
 const COMMITTED: u8 = 34;
 const CHANGED: u8 = 35;
@@ -37,6 +39,46 @@ fn decode(bytes: &[u8]) -> io::Result<(u64, WorldMap)> {
         .ok_or_else(|| invalid("truncated revision"))?;
     let revision = u64::from_le_bytes(prefix.try_into().map_err(|_| invalid("invalid revision"))?);
     Ok((revision, WorldMap::from_tiled(data)?))
+}
+type Cell = [u32; 2];
+fn cell(at: [u32; 2]) -> Cell {
+    at.map(|v| v / 128)
+}
+fn check_reservations(
+    before: &WorldMap,
+    after: &WorldMap,
+    blocked: &std::collections::BTreeSet<Cell>,
+) -> io::Result<()> {
+    if blocked.is_empty() {
+        return Ok(());
+    }
+    let index = |m: &WorldMap| {
+        m.objects
+            .iter()
+            .filter(|p| blocked.contains(&cell(p.at)))
+            .map(|p| (p.id, p.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let old = index(before);
+    if old != index(after)
+        || old.keys().any(|&id| {
+            let memberships = |map: &WorldMap| {
+                map.scene
+                    .layers
+                    .iter()
+                    .filter(|(_, l)| l.members.contains(&id))
+                    .map(|(k, _)| k.clone())
+                    .collect::<Vec<_>>()
+            };
+            before.label(id) != after.label(id)
+                || before.scene.parent_id(id) != after.scene.parent_id(id)
+                || before.scene.components(id) != after.scene.components(id)
+                || memberships(before) != memberships(after)
+        })
+    {
+        return Err(invalid("region reserved by another editor"));
+    }
+    Ok(())
 }
 struct Document {
     revision: u64,
@@ -61,6 +103,7 @@ impl Document {
         &mut self,
         reg: &Registry,
         bytes: &[u8],
+        blocked: &std::collections::BTreeSet<Cell>,
         check: &mut impl FnMut(&WorldMap) -> io::Result<()>,
     ) -> io::Result<Vec<u8>> {
         let (base, mut draft) = decode(bytes)?;
@@ -76,6 +119,7 @@ impl Document {
             old.merge_edits(&self.map, &draft, reg)?
         };
         map.validate()?;
+        check_reservations(&self.map, &map, blocked)?;
         map.instantiate_world(reg)?;
         check(&map)?;
         let rev = self
@@ -96,6 +140,7 @@ impl Document {
 }
 pub struct DocumentServer {
     listener: Listener,
+    reservations: BTreeMap<NetId, (usize, Cell, std::time::Instant)>,
     docs: Vec<Document>,
     entry: usize,
     active: BTreeMap<NetId, (usize, Option<[u32; 2]>)>,
@@ -116,6 +161,7 @@ impl DocumentServer {
             docs: vec![doc],
             entry: 0,
             active: Default::default(),
+            reservations: Default::default(),
             publication: None,
             boot: Default::default(),
             uploads: None,
@@ -154,6 +200,9 @@ impl DocumentServer {
             }
         }
         self.active.insert(id, (index, None));
+        if self.reservations.values().any(|r| r.0 == index) {
+            self.send_cells(index)?;
+        }
         Ok(())
     }
     fn broadcast(&mut self, room: usize, except: NetId, kind: u8, bytes: &[u8]) {
@@ -163,12 +212,39 @@ impl DocumentServer {
             }
         }
     }
+    fn send_cells(&mut self, index: usize) -> io::Result<()> {
+        let cells = self
+            .reservations
+            .iter()
+            .filter_map(|(&id, &(scene, at, _))| (scene == index).then_some((id, at)))
+            .collect::<Vec<_>>();
+        for (&peer, &(scene, _)) in &self.active {
+            if scene == index {
+                self.listener
+                    .send(peer, CELL_STATUS, &serde_json::to_vec(&(peer, &cells))?);
+            }
+        }
+        Ok(())
+    }
     pub fn poll(
         &mut self,
         reg: &Registry,
         mut check: impl FnMut(&WorldMap) -> io::Result<()>,
     ) -> io::Result<usize> {
         let mut edits = 0;
+        let now = std::time::Instant::now();
+        let mut expired = std::collections::BTreeSet::new();
+        self.reservations.retain(|_, (room, _, until)| {
+            if *until <= now {
+                expired.insert(*room);
+                false
+            } else {
+                true
+            }
+        });
+        for room in expired {
+            self.send_cells(room)?;
+        }
         let mut seen = std::collections::BTreeSet::new();
         for event in self.listener.poll()? {
             match event {
@@ -182,6 +258,9 @@ impl DocumentServer {
                 }
                 Event::Leave(id) => {
                     self.abandon_asset(id);
+                    if let Some((room, _, _)) = self.reservations.remove(&id) {
+                        self.send_cells(room)?;
+                    }
                     self.boot.remove(&id);
                     if let Some((room, _)) = self.active.remove(&id) {
                         self.broadcast(room, id, GONE, &id.0.to_le_bytes())
@@ -206,6 +285,31 @@ impl DocumentServer {
                         }
                         continue;
                     };
+                    if msg.kind == RESERVE_CELL {
+                        let Ok(request) = serde_json::from_slice::<Option<Cell>>(&msg.bytes) else {
+                            self.listener.close(id);
+                            continue;
+                        };
+                        if let Some(pos) = request {
+                            let in_map = self.docs[index]
+                                .map
+                                .extent()
+                                .is_some_and(|size| (0..2).all(|i| pos[i] < size[i].div_ceil(128)));
+                            if self.listener.can_edit(id)
+                                && in_map
+                                && !self.reservations.iter().any(|(&owner, &(room, at, _))| {
+                                    owner != id && room == index && at == pos
+                                })
+                            {
+                                self.reservations
+                                    .insert(id, (index, pos, now + Duration::from_secs(60)));
+                            }
+                        } else {
+                            self.reservations.remove(&id);
+                        }
+                        self.send_cells(index)?;
+                        continue;
+                    }
                     if msg.kind == upload::LEASE {
                         self.reserve_asset(id, &msg.bytes);
                         continue;
@@ -251,7 +355,14 @@ impl DocumentServer {
                         self.listener.send(id, REJECTED, b"read-only account");
                         continue;
                     }
-                    match self.docs[index].commit(reg, &msg.bytes, &mut check) {
+                    let blocked = self
+                        .reservations
+                        .iter()
+                        .filter_map(|(&owner, &(room, at, _))| {
+                            (owner != id && room == index).then_some(at)
+                        })
+                        .collect();
+                    match self.docs[index].commit(reg, &msg.bytes, &blocked, &mut check) {
                         Ok(bytes) => {
                             edits += 1;
                             self.listener.send(id, COMMITTED, &bytes);
@@ -268,6 +379,8 @@ impl DocumentServer {
 }
 
 pub struct Collaborator {
+    cells: Vec<(NetId, Cell)>,
+    own: Option<NetId>,
     assets: project::AssetStore,
     scene: Option<String>,
     cursors: BTreeMap<NetId, Option<[u32; 2]>>,
@@ -299,6 +412,16 @@ impl Collaborator {
     ) -> io::Result<Self> {
         Self::subscribe(Channel::connect_tls(addr, identity, name).await?, None).await
     }
+    /// Reserve one 128-unit editing cell for 60 seconds, or release it.
+    /// The authoritative result arrives via sync; an occupied cell is not stolen.
+    pub fn reserve_cell(&mut self, at: Option<Cell>) -> io::Result<()> {
+        self.channel.send(RESERVE_CELL, &serde_json::to_vec(&at)?)
+    }
+    pub fn reserved_cells(&self) -> impl Iterator<Item = (Cell, NetId, bool)> + '_ {
+        self.cells
+            .iter()
+            .map(|&(id, pos)| (pos, id, Some(id) == self.own))
+    }
     pub fn set_cursor(&mut self, point: Option<[u32; 2]>) -> io::Result<()> {
         if self.cursor != point {
             self.channel.send(CURSOR, &serde_json::to_vec(&point)?)?;
@@ -314,6 +437,19 @@ impl Collaborator {
     }
     pub fn document(&self) -> &WorldMap {
         &self.remote
+    }
+    pub fn review_edits(
+        &self,
+        local: &WorldMap,
+        revision: u64,
+        reg: &xrack_ecs::Registry,
+        resolve: impl FnMut(crate::map::EditConflict) -> io::Result<crate::map::EditChoice>,
+    ) -> io::Result<WorldMap> {
+        if !self.conflicted() || self.pending.is_some() || revision != self.revision {
+            return Err(invalid("共享版本已变化，请重新检查冲突"));
+        }
+        self.based_on
+            .merge_resolving(local, &self.remote, reg, resolve)
     }
     pub fn conflicted(&self) -> bool {
         self.conflict.is_some()
@@ -335,6 +471,12 @@ impl Collaborator {
                 break;
             };
             match msg.kind {
+                CELL_STATUS => {
+                    let (me, list): (NetId, Vec<(NetId, Cell)>) =
+                        serde_json::from_slice(&msg.bytes)?;
+                    self.own = Some(me);
+                    self.cells = list;
+                }
                 upload::SAVED | upload::DENIED => self.assets.acknowledge(msg.kind, &msg.bytes)?,
                 project::REVISION | project::PART => {
                     self.assets

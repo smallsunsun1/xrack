@@ -12,7 +12,7 @@ use xrack_ecs::{Entity, Registry, World};
 use xrack_game::{
     map::Placement,
     partition::{
-        Cell, CellPlan, PersistentId, StreamingSource,
+        Cell, CellPlan, PersistentId,
         scenery::{Actor, Index, TEXELS, cache_for},
     },
     terrain::Terrain,
@@ -96,12 +96,18 @@ struct Stream {
     terrain: Option<Arc<Terrain>>,
     cache: TerrainStream<Result<Chunk, String>>,
     distant: BTreeMap<Cell, MeshAsset3D>,
+    hulls: BTreeMap<Cell, Vec<studio_ui::DistantBatch>>,
+    middle: BTreeMap<Cell, MeshAsset3D>,
     groups: BTreeMap<Cell, Group>,
     center: Option<Cell>,
     pending: usize,
 }
 #[derive(Default)]
 pub(crate) struct Resident(Option<Stream>);
+
+fn distance(a: Cell, b: Cell) -> u64 {
+    a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1]))
+}
 
 fn proxies(scene: &WorldMap, stream: &Stream) -> io::Result<Vec<studio_ui::DistantBatch>> {
     use xrack_game::{foliage::Ground, partition::scenery::Hint};
@@ -112,11 +118,28 @@ fn proxies(scene: &WorldMap, stream: &Stream) -> io::Result<Vec<studio_ui::Dista
     };
     let (w, h, unit) = super::dimensions(scene);
     let mut batches = BTreeMap::<u8, Vec<[[f32; 4]; 5]>>::new();
+    let mut result = Vec::new();
+    let radius = u64::from(scene.scene.stream_quality.radius());
     for page in stream.directory.pages() {
         if stream.groups.contains_key(&page.cell) {
             continue;
         }
-        for &Hint(_, at, kind, scale) in &page.actors {
+        // Limit aggregation to a small spatial bucket within one page.
+        // Crossing a page boundary replaces the entire proxy set atomically.
+        let merge = stream
+            .center
+            .is_some_and(|c| distance(c, page.cell) > radius + 1);
+        let mut represented = BTreeSet::new();
+        if merge && let Some(batches) = stream.hulls.get(&page.cell) {
+            result.extend(batches.iter().cloned());
+            represented.extend(page.hulls.iter().flat_map(|h| h.members()).copied());
+        }
+        let bucket = if radius == 1 { 64 } else { 32 };
+        let mut clusters = BTreeMap::<(u8, u32, u32), ([f32; 3], [f32; 3])>::new();
+        for &Hint(id, at, kind, scale) in &page.actors {
+            if represented.contains(&id) {
+                continue;
+            }
             let k = f32::from(scale) * 0.01;
             let x = ((f64::from(at[0]) - w * 0.5) / unit) as f32;
             let z = ((f64::from(at[1]) - h * 0.5) / unit) as f32;
@@ -126,6 +149,18 @@ fn proxies(scene: &WorldMap, stream: &Stream) -> io::Result<Vec<studio_ui::Dista
                 2 => (2.65, 1.62, 2., 0.82),
                 _ => (0.54, 1.22, 0.54, 0.61),
             };
+            if merge && page.hulls.is_empty() {
+                let (lo, hi) = clusters
+                    .entry((kind, at[0] / bucket, at[1] / bucket))
+                    .or_insert(([f32::MAX; 3], [f32::MIN; 3]));
+                let center = [x, y + cy * k, z];
+                for (axis, length) in [sx, sy, sz].into_iter().enumerate() {
+                    let half = 0.5 * length * k;
+                    lo[axis] = lo[axis].min(center[axis] - half);
+                    hi[axis] = hi[axis].max(center[axis] + half);
+                }
+                continue;
+            }
             batches.entry(kind).or_default().push([
                 [sx * k, 0., 0., x],
                 [0., sy * k, 0., y + cy * k],
@@ -134,14 +169,24 @@ fn proxies(scene: &WorldMap, stream: &Stream) -> io::Result<Vec<studio_ui::Dista
                 [0.; 4],
             ]);
         }
+        for ((kind, _, _), (lo, hi)) in clusters {
+            let mut rows = [[0.; 4]; 5];
+            for i in 0..3 {
+                rows[i][i] = hi[i] - lo[i];
+                rows[i][3] = (hi[i] + lo[i]) * 0.5;
+            }
+            rows[3] = [1.; 4];
+            batches.entry(kind).or_default().push(rows);
+        }
     }
-    let mut result = Vec::new();
     for (kind, rows) in batches {
         for group in rows.chunks(MAX_MESH_INSTANCES) {
             let table = InstanceTable3D::from_rows(group.iter().copied())
                 .ok_or_else(|| invalid("无效的远景位置"))?;
             result.push(studio_ui::DistantBatch {
                 kind: kind.into(),
+                model: Default::default(),
+                cooked: false,
                 table,
             });
         }
@@ -177,19 +222,43 @@ impl Resident {
                 for page in dir.pages() {
                     if let Some(patch) = page.patch {
                         let [x, z, u, v] = patch;
-                        let mesh = t.distant_patch(
+                        let mesh = t.lod_patch(
                             patch,
+                            scene.scene.stream_quality.far_stride(),
                             terrain_pixels(t, patch, [(u - x) * 2, (v - z) * 2]),
                         )?;
                         distant.insert(page.cell, mesh);
                     }
                 }
             }
+            let identity = xrack_runtime::InstanceTable3D::from_rows(std::iter::once([
+                [1., 0., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.],
+                [1.; 4],
+                [0.; 4],
+            ]))
+            .ok_or_else(|| invalid("无效的远景矩阵"))?;
+            let mut hulls = BTreeMap::new();
+            for page in dir.pages().iter().filter(|p| !p.hulls.is_empty()) {
+                let mut meshes = vec![];
+                for h in &page.hulls {
+                    meshes.push(studio_ui::DistantBatch {
+                        kind: h.kind.into(),
+                        model: h.mesh()?,
+                        table: identity.clone(),
+                        cooked: true,
+                    });
+                }
+                hulls.insert(page.cell, meshes);
+            }
             self.0 = Some(Stream {
+                hulls,
                 directory: Arc::new(dir.clone()),
                 terrain,
                 distant,
-                cache: TerrainStream::with_workers(48 << 20, 3),
+                middle: Default::default(),
+                cache: TerrainStream::with_workers(scene.scene.detail_budget.kib() * 1024, 3),
                 groups: Default::default(),
                 center: None,
                 pending: 0,
@@ -202,21 +271,38 @@ impl Resident {
             return Ok(());
         }
         let plan = CellPlan::build(
-            &[StreamingSource {
-                center: source,
-                full: 1,
-                reduced: 2,
-                background: 2,
-                retain: 3,
-            }],
+            &[super::source_for(scene, source)],
             stream.groups.keys().copied(),
         )?;
-        let wanted = plan
+        let mut candidates = plan
             .cells()
             .iter()
-            .filter(|&&cell| stream.directory.page(cell).is_some())
-            .map(|&[x, z]| TerrainCell { x, z, lod: 0 })
+            .filter_map(|cell| stream.directory.page(*cell))
             .collect::<Vec<_>>();
+        candidates.sort_by_key(|p| {
+            (
+                distance(p.cell, source),
+                !stream.groups.contains_key(&p.cell),
+                p.cell,
+            )
+        });
+        let mut available = scene.scene.detail_budget.kib() * 1024;
+        let mut wanted = vec![];
+        let mut deferred = 0;
+        for page in candidates {
+            let estimate = page.detail_bytes();
+            if estimate > available {
+                deferred += 1;
+                continue;
+            }
+            available -= estimate;
+            wanted.push(TerrainCell {
+                x: page.cell[0],
+                z: page.cell[1],
+                lod: 0,
+            });
+        }
+        ui.set_deferred_cells(deferred);
         let index = stream.directory.clone();
         let heights = stream.terrain.clone();
         let cache = cache_for(path);
@@ -230,7 +316,7 @@ impl Resident {
                     stream
                         .directory
                         .page([key.x, key.z])
-                        .map_or(0, |p| p.bytes())
+                        .map_or(0, |p| p.detail_bytes())
                 },
                 move |key, token| {
                     let read = || -> io::Result<Chunk> {
@@ -259,6 +345,8 @@ impl Resident {
             )
             .map_err(io::Error::other)?;
         stream.pending = wanted.len().saturating_sub(stream.cache.cells().count());
+        let usage = stream.cache.usage();
+        ui.set_resident_kib((usage.resident_bytes + usage.loading_bytes).div_ceil(1024) as i64);
         ui.set_scenery_pending(stream.pending as i64);
         if !changed && stream.center == Some(source) {
             return Ok(());
@@ -297,6 +385,36 @@ impl Resident {
             }
         }
         runtime.app.propagate();
+        let radius = u64::from(scene.scene.stream_quality.radius()) + 1;
+        stream.middle.retain(|&cell, _| {
+            distance(source, cell) <= radius
+                && !stream.groups.get(&cell).is_some_and(|g| g.detail.is_some())
+        });
+        if let Some(t) = stream.terrain.as_ref() {
+            for page in stream.directory.pages() {
+                let Some(patch @ [x, z, u, v]) = page.patch else {
+                    continue;
+                };
+                if distance(page.cell, source) > radius
+                    || stream
+                        .groups
+                        .get(&page.cell)
+                        .is_some_and(|g| g.detail.is_some())
+                {
+                    continue;
+                }
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    stream.middle.entry(page.cell)
+                {
+                    slot.insert(t.lod_patch(
+                        patch,
+                        2,
+                        terrain_pixels(t, patch, [(u - x) * 2, (v - z) * 2]),
+                    )?);
+                }
+            }
+        }
+        ui.set_middle_tiles(stream.middle.len() as i64);
         let mut count = 0;
         ui.set_terrain_tiles(
             stream
@@ -308,14 +426,26 @@ impl Resident {
                         count += 1;
                     }
                     studio_ui::GroundTile {
-                        model: detail.unwrap_or(low).clone(),
+                        model: detail
+                            .or_else(|| stream.middle.get(key))
+                            .unwrap_or(low)
+                            .clone(),
                     }
                 })
                 .collect(),
         );
         ui.set_high_tiles(count);
         let far = proxies(scene, stream)?;
+        let originals = stream
+            .directory
+            .pages()
+            .iter()
+            .filter(|p| !stream.groups.contains_key(&p.cell))
+            .map(|p| p.actors.len() as i64)
+            .sum::<i64>();
+        ui.set_hlod_saved(originals - far.iter().map(|b| b.table.count()).sum::<i64>());
         ui.set_distant_count(far.iter().map(|b| b.table.count()).sum());
+        ui.set_cooked_proxies(far.iter().filter(|b| b.cooked).count() as i64);
         ui.set_distant_batches(far);
         ui.set_static_ids(self.items().map(|(_, p, _)| p.id.into()).collect());
         Ok(())

@@ -65,11 +65,11 @@ pub(super) struct Demand {
 }
 impl Demand {
     pub fn new(d: &wgpu::Device) -> Self {
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Directional shadow page requests"),
             source: wgpu::ShaderSource::Wgsl(include_str!("receivers.wgsl").into()),
         });
-        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Visible receiver histogram"),
             layout: None,
             module: &module,

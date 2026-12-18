@@ -17,15 +17,22 @@ struct FilterChains : PassWrapper<FilterChains, OperationPass<ModuleOp>> {
     for (auto head : getOperation().getOps<TaskOp>()) {
       if (head.getKind() != 5)
         continue;
-      if (head.getPhase() || head.getInputs().size() > 1)
+      if (head.getPhase() || head.getInputs().size() > 1 ||
+          head.getParameter() > 1)
         return signalPassFailure();
+      // Parameter 1 is a dyadic min/max interval reduction. Its 8x8
+      // workgroup writes every intermediate mip before the local merge.
+      // Exported levels and fan-out are therefore legal up to 8 -> 4 -> 2 -> 1.
+      bool intervals = head.getParameter() == 1;
       auto current = head;
       unsigned length = 1;
-      // Only the first image can be exported alongside the final result.
-      // Every other intermediate must be private, including graph exits.
-      while (length < 7 && (length == 1 || current.getToken().hasOneUse())) {
+      // Other filters can export only the first and last images.
+      while (length < (intervals ? 4u : 7u) &&
+             (intervals || length == 1 || current.getToken().hasOneUse())) {
         auto next = dyn_cast_or_null<TaskOp>(current->getNextNode());
-        if (!next || next.getKind() != 5 || next.getInputs().size() != 1 ||
+        if (!next || next.getKind() != 5 ||
+            next.getParameter() != head.getParameter() ||
+            next.getInputs().size() != 1 ||
             next.getInputs()[0] != current.getToken())
           break;
         current = next;
@@ -33,6 +40,8 @@ struct FilterChains : PassWrapper<FilterChains, OperationPass<ModuleOp>> {
       }
       if (length > 1) {
         head->setAttr("xrg.filter_depth", b.getI32IntegerAttr(length));
+        if (intervals)
+          head->setAttr("xrg.retain_mips", b.getUnitAttr());
         head->setAttr("xrg.keep_first",
                       b.getBoolAttr(!head.getToken().hasOneUse()));
       }

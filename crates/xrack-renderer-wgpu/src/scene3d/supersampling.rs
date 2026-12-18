@@ -1,5 +1,6 @@
 //! Offscreen supersampling and a linear-light area resolve.
 use std::collections::HashMap;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::Node;
 
@@ -96,7 +97,7 @@ pub(super) struct Supersampling {
 impl Supersampling {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
-            shader: device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            shader: device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack 3D supersampling"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("supersampling.wgsl").into()),
             }),
@@ -209,7 +210,7 @@ impl Supersampling {
         filter: Filter,
     ) -> &wgpu::RenderPipeline {
         let create = || {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("XRack 3D supersampling resolve"),
                 layout: None,
                 vertex: wgpu::VertexState {

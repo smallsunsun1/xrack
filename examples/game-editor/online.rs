@@ -541,6 +541,172 @@ impl Editor {
         }
         Ok(())
     }
+    pub(super) fn conflict_action(&mut self, ui: &mut Studio, action: &str) -> io::Result<String> {
+        use xrack_game::map::EditChoice;
+        if action == "resolve-close" {
+            self.review_edits = None;
+            ui.set_resolve_open(false);
+            return Ok("本地与远端版本均未修改".into());
+        }
+        let peer = self
+            .peer
+            .as_mut()
+            .ok_or_else(|| invalid("请先连接共享场景"))?;
+        if self.offline || self.session.is_some() {
+            return Err(invalid("需要保持在线并停止试玩"));
+        }
+        if action == "resolve-open" {
+            let mut rows = vec![];
+            let revision = peer.revision();
+            peer.review_edits(
+                self.doc.current(),
+                revision,
+                self.inspector.registry(),
+                |row| {
+                    rows.push((row, None));
+                    Ok(EditChoice::Remote)
+                },
+            )?;
+            if rows.is_empty() {
+                return Err(invalid(
+                    "当前没有可逐项选择的冲突，请检查区域锁、权限与服务器提示",
+                ));
+            }
+            self.review_edits = Some(Box::new(Review {
+                revision,
+                original: self.doc.current().clone(),
+                rows,
+                selected: 0,
+            }));
+        }
+        let state = self
+            .review_edits
+            .as_mut()
+            .ok_or_else(|| invalid("请重新打开冲突检查"))?;
+        if peer.revision() != state.revision || self.doc.current() != &state.original {
+            self.review_edits = None;
+            ui.set_resolve_open(false);
+            return Err(invalid("场景已变化，旧选择已失效，请重新检查"));
+        }
+        let count = state.rows.len();
+        match action {
+            "resolve-local" => state.rows[state.selected].1 = Some(EditChoice::Local),
+            "resolve-remote" => state.rows[state.selected].1 = Some(EditChoice::Remote),
+            "resolve-next" => state.selected = (state.selected + 1) % count,
+            "resolve-prev" => state.selected = state.selected.checked_sub(1).unwrap_or(count - 1),
+            "resolve-apply" => {
+                let mut rows = state.rows.iter();
+                let merged = peer.review_edits(
+                    self.doc.current(),
+                    state.revision,
+                    self.inspector.registry(),
+                    |row| {
+                        rows.next()
+                            .filter(|(item, _)| item == &row)
+                            .and_then(|(_, choice)| *choice)
+                            .ok_or_else(|| invalid("请为每一处冲突选择保留版本"))
+                    },
+                )?;
+                if rows.next().is_some() {
+                    return Err(invalid("冲突集合已变化"));
+                }
+                self.inspector.validate(&merged)?;
+                super::workbench::motion::validate(&merged, &self.assets)?;
+                merged.to_tiled()?;
+                let copy = backup(self.file.path(), state.revision, self.doc.current())?;
+                let saved = merged == *peer.document();
+                peer.accept_remote()?;
+                self.accept_map(merged, saved)?;
+                self.set_terrain(ui)?;
+                self.review_edits = None;
+                ui.set_resolve_open(false);
+                self.sync_label(ui);
+                return Ok(format!("已合并 · 本地副本 {}", copy.display()));
+            }
+            "resolve-open" => {}
+            _ => return Err(invalid("未知冲突操作")),
+        }
+        let (row, choice) = &state.rows[state.selected];
+        let remaining = state.rows.iter().filter(|(_, c)| c.is_none()).count();
+        ui.set_resolve_title(format!(
+            "r{}   ·   {} / {}    #{}    {}",
+            state.revision,
+            state.selected + 1,
+            count,
+            row.actor,
+            row.path
+        ));
+        ui.set_resolve_choice(match choice {
+            None => 0,
+            Some(EditChoice::Local) => 1,
+            Some(EditChoice::Remote) => 2,
+        });
+        ui.set_resolve_base(row.base.clone());
+        ui.set_resolve_local(row.local.clone());
+        ui.set_resolve_remote(row.remote.clone());
+        ui.set_resolve_left(remaining as i64);
+        ui.set_resolve_open(true);
+        Ok("未冲突的改动自动保留 · 确认后保留本地副本".into())
+    }
+    pub(super) fn next_peer(&mut self, ui: &mut Studio) {
+        let Some(peer) = &self.peer else {
+            return;
+        };
+        let current = ui.get_follow_id() as u64;
+        let next = peer
+            .cursors()
+            .iter()
+            .find(|(id, p)| id.0 > current && p.is_some())
+            .map_or(0, |(id, _)| id.0);
+        ui.set_follow_id(next as i64);
+        if next != 0 {
+            self.preview = true;
+        }
+        ui.set_notice(if next != 0 {
+            format!("正在跟随 P{next} · 点击房间状态切换或退出")
+        } else {
+            "跟随已关闭 · 需要在线同伴移动场景光标".into()
+        });
+        self.follow_peer(ui);
+        self.draw(ui, false);
+        self.show_peers(ui);
+    }
+    pub(super) fn follow_peer(&mut self, ui: &mut Studio) -> bool {
+        let id = ui.get_follow_id();
+        if id <= 0 {
+            return false;
+        }
+        let Some(p) = self.peer.as_ref().and_then(|peer| {
+            peer.cursors()
+                .iter()
+                .find(|(key, _)| key.0 == id as u64)
+                .map(|(_, p)| p)
+        }) else {
+            ui.set_follow_id(0);
+            return false;
+        };
+        let Some([u, v]) = *p else {
+            return false;
+        };
+        if !self.preview
+            || self.drag.is_some()
+            || self.camera_drag.is_some()
+            || self.panels.mode != 0
+        {
+            return false;
+        }
+        let (w, h, s) = super::dimensions(self.doc.current());
+        let center = [
+            (f64::from(u) - w * 0.5) / s,
+            0.,
+            (f64::from(v) - h * 0.5) / s,
+        ];
+        if self.camera.center() == center {
+            return false;
+        }
+        self.camera.focus(center);
+        true
+    }
     pub(super) fn show_peers(&self, ui: &mut Studio) {
         let Some(peer) = &self.peer else { return };
         let (w, h, s) = super::dimensions(self.doc.current());
@@ -562,6 +728,7 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         ui.set_peers(rows);
+        self.draw_reservations(ui);
         self.sync_label(ui);
     }
     pub(super) fn sync_tick(
@@ -579,16 +746,9 @@ impl Editor {
             if !peer.conflicted() {
                 return Err(invalid("没有待处理的冲突"));
             }
-            // Keep a fresh copy for every conflict, even after repeated resolutions.
-            let revision = peer.revision();
-            let copy = self.file.path().with_extension(format!(
-                "r{revision}-{}.tmj",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(io::Error::other)?
-                    .as_nanos()
-            ));
-            MapFile::new(&copy).save(self.doc.current())?;
+            let copy = backup(self.file.path(), peer.revision(), self.doc.current())?;
+            self.review_edits = None;
+            ui.set_resolve_open(false);
             let map = peer.accept_remote()?;
             self.accept_map(map, true)?;
             self.set_terrain(ui)?;
@@ -686,4 +846,25 @@ impl Editor {
             }
         }
     }
+}
+
+pub(super) struct Review {
+    revision: u64,
+    original: WorldMap,
+    rows: Vec<(
+        xrack_game::map::EditConflict,
+        Option<xrack_game::map::EditChoice>,
+    )>,
+    selected: usize,
+}
+fn backup(path: &std::path::Path, revision: u64, map: &WorldMap) -> io::Result<std::path::PathBuf> {
+    let copy = path.with_extension(format!(
+        "r{revision}-{}.tmj",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos()
+    ));
+    MapFile::new(&copy).save(map)?;
+    Ok(copy)
 }

@@ -1,5 +1,6 @@
 //! Shared opaque data, tracing and composition for screen-space lighting.
 use crate::viewport_gpu_timing::RecordedRenderPass;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::{
     Node,
     scene3d::{Mesh3D, MeshDepthDraw, SceneCamera},
@@ -520,7 +521,7 @@ fn make_shader(device: &wgpu::Device, multisampled: bool, packed: bool) -> wgpu:
         indirect,
     ]
     .join("\n");
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack screen-space lighting"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     })
@@ -631,7 +632,7 @@ impl PassPipeline {
                 write_mask: wgpu::ColorWrites::ALL,
             }),
         ];
-        let render = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let render = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack screen-space reflection pass"),
             layout: None,
             vertex: wgpu::VertexState {

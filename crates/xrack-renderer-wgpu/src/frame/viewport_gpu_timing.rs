@@ -7,19 +7,33 @@ use super::viewport_commands::{PassCommands, ViewportCommands};
 
 use crate::scene3d::RenderSampleTarget;
 
-#[cfg(xrg_experiment)]
 pub(crate) mod profile;
 
+mod capture;
+pub use capture::GpuPassCapture;
+use capture::Request;
+const UI: usize = usize::MAX;
 const MAX_PASSES: usize = 512;
 const QUERY_COUNT: u32 = 2 * MAX_PASSES as u32;
 
 #[derive(Default)]
 pub(crate) struct ViewportGpuTimer {
+    trace: Option<FrameTrace>,
+    resolve_after_ui: bool,
+    frame_feedback: Option<mpsc::SyncSender<(u64, u64)>>,
+    capture: Option<Request>,
     feedback: Option<Feedback>,
     slots: [Option<Slot>; 3],
     recording: Option<Recording>,
     frame: Option<u64>,
     epoch: u64,
+}
+
+/// Independent of command inspection, so profiling can observe bundle hits.
+struct FrameTrace {
+    serial: u64,
+    start: std::time::Instant,
+    scene_us: u128,
 }
 
 struct Feedback {
@@ -75,6 +89,8 @@ struct Recording {
 }
 
 struct Pending {
+    frame_feedback: Option<mpsc::SyncSender<(u64, u64)>>,
+    capture: Option<Request>,
     feedback: Option<Feedback>,
     private: bool,
     frame: u64,
@@ -84,7 +100,6 @@ struct Pending {
 }
 
 struct Passes {
-    #[cfg(xrg_experiment)]
     spans: Vec<profile::Span>,
     queries: wgpu::QuerySet,
     viewports: Vec<Viewport>,
@@ -151,12 +166,63 @@ impl Slot {
 }
 
 impl ViewportGpuTimer {
+    pub(crate) fn start_render(&mut self, frame: Option<u64>) {
+        self.start_frame(frame);
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if let Some(serial) = frame
+            && *ENABLED.get_or_init(|| std::env::var("XRACK_VIEWPORT_TRACE").as_deref() == Ok("1"))
+        {
+            self.trace = Some(FrameTrace {
+                serial,
+                start: std::time::Instant::now(),
+                scene_us: 0,
+            });
+        }
+    }
+
+    pub(crate) fn submitted_scene(&mut self) {
+        if let Some(t) = &mut self.trace {
+            t.scene_us = t.start.elapsed().as_micros();
+        }
+    }
+
+    pub(crate) fn submitted_canvas(&self, early: bool, groups: u64) {
+        if let Some(t) = &self.trace {
+            eprintln!(
+                "viewport cpu frame={} early={} scene_us={} record_us={} atlas_groups={groups}",
+                t.serial,
+                u8::from(early),
+                t.scene_us,
+                t.start.elapsed().as_micros()
+            );
+        }
+    }
+
     pub fn start_frame(&mut self, frame: Option<u64>) {
+        self.trace = None;
         self.recording = None;
+        self.resolve_after_ui = false;
+        self.frame_feedback = None;
         self.feedback = None;
         self.frame = frame;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn measure_budget(&mut self, tx: mpsc::SyncSender<Option<u64>>) {
+        self.feedback.get_or_insert(Feedback {
+            tx,
+            single_view: false,
+        });
+    }
+
+    /// Independent from the optional per-viewport calibration channel.
+    /// Includes the painter passes without triggering command inspection.
+    pub(crate) fn measure_frame(&mut self, tx: mpsc::SyncSender<(u64, u64)>) {
+        self.frame_feedback = Some(tx);
+    }
+    fn include_ui(&self) -> bool {
+        self.capture.is_some() || self.frame_feedback.is_some()
+    }
     pub(crate) fn measure_geometry(&mut self, tx: mpsc::SyncSender<Option<u64>>) {
         if self.feedback.is_none() {
             self.feedback = Some(Feedback {
@@ -173,6 +239,7 @@ impl ViewportGpuTimer {
         });
     }
     pub fn invalidate(&mut self) {
+        self.capture = None;
         self.start_frame(None);
         self.epoch = self.epoch.wrapping_add(1);
     }
@@ -202,7 +269,9 @@ impl ViewportGpuTimer {
         path: &[usize],
         id: Option<&str>,
     ) -> Option<ViewportScope> {
-        self.feedback.as_ref()?;
+        if self.trace.is_none() && !self.include_ui() {
+            self.feedback.as_ref()?;
+        }
         let timing = self.timed_view(d, path, id, &[])?;
         Some(ViewportScope(ACTIVE.with(|active| {
             active.replace(Some(ActiveViewport {
@@ -219,29 +288,7 @@ impl ViewportGpuTimer {
         id: Option<&str>,
         samples: &[RenderSampleTarget],
     ) -> Option<ActiveTiming> {
-        let frame = self.frame;
-        let frame = frame.or_else(|| self.feedback.as_ref().map(|_| 0));
-        let frame = frame?;
-        if self.recording.is_none() {
-            let index = self
-                .slots
-                .iter()
-                .position(|slot| slot.as_ref().is_none_or(|slot| slot.pending.is_none()))?;
-            let slot = self.slots[index].get_or_insert_with(|| Slot::new(device));
-            self.recording = Some(Recording {
-                slot: index,
-                frame,
-                passes: Rc::new(RefCell::new(Passes {
-                    #[cfg(xrg_experiment)]
-                    spans: Vec::new(),
-                    queries: slot.queries.clone(),
-                    viewports: Vec::new(),
-                    entries: Vec::new(),
-                    truncated: false,
-                })),
-            });
-        }
-        let passes = self.recording.as_ref()?.passes.clone();
+        let passes = self.allocate(device)?;
         let mut collection = passes.borrow_mut();
         let view = collection.viewports.len();
         collection.viewports.push(Viewport {
@@ -253,7 +300,79 @@ impl ViewportGpuTimer {
         Some(ActiveTiming { view, passes })
     }
 
+    fn allocate(&mut self, device: &wgpu::Device) -> Option<Rc<RefCell<Passes>>> {
+        let frame = self
+            .frame
+            .or_else(|| (self.feedback.is_some() || self.include_ui()).then_some(0))?;
+        if self.recording.is_none() {
+            let index = self
+                .slots
+                .iter()
+                .position(|slot| slot.as_ref().is_none_or(|slot| slot.pending.is_none()))?;
+            let slot = self.slots[index].get_or_insert_with(|| Slot::new(device));
+            self.recording = Some(Recording {
+                slot: index,
+                frame,
+                passes: Rc::new(RefCell::new(Passes {
+                    spans: Vec::new(),
+                    queries: slot.queries.clone(),
+                    viewports: Vec::new(),
+                    entries: Vec::new(),
+                    truncated: false,
+                })),
+            });
+        }
+        Some(self.recording.as_ref()?.passes.clone())
+    }
+    pub(crate) fn ui_scope(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> xrack_painter::renderer::timing::Scope {
+        use xrack_painter::renderer::timing;
+        if !self.include_ui() {
+            return timing::scope(None);
+        }
+        let Some(passes) = self.allocate(device) else {
+            return timing::scope(None);
+        };
+        let weak = Rc::downgrade(&passes);
+        timing::scope(Some(Rc::new(move |label| {
+            let entries = weak.upgrade()?;
+            let mut passes = entries.borrow_mut();
+            if passes.entries.len() >= MAX_PASSES {
+                passes.truncated = true;
+                return None;
+            }
+            let index = passes.entries.len() as u32 * 2;
+            passes.entries.push((UI, label.to_string()));
+            Some((passes.queries.clone(), index))
+        })))
+    }
+    // Only the last canvas flush can resolve UI markers. The readback buffer
+    // shares the queue submission and comes after the canvas and transfer.
+    pub fn finish_scene(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut Option<wgpu::CommandEncoder>,
+    ) {
+        if self.include_ui() {
+            self.resolve_after_ui = true;
+        } else {
+            self.finish(device, encoder);
+        }
+    }
+    pub fn finish_ui(&mut self, device: &wgpu::Device) -> Option<wgpu::CommandBuffer> {
+        if !std::mem::take(&mut self.resolve_after_ui) {
+            return None;
+        }
+        let mut encoder = None;
+        self.finish(device, &mut encoder);
+        encoder.map(wgpu::CommandEncoder::finish)
+    }
+
     pub fn finish(&mut self, device: &wgpu::Device, encoder: &mut Option<wgpu::CommandEncoder>) {
+        let capture = self.capture.take();
+        let frame_feedback = self.frame_feedback.take();
         let feedback = self.feedback.take();
         let Some(recording) = self.recording.take() else {
             return;
@@ -286,7 +405,9 @@ impl ViewportGpuTimer {
             },
         );
         slot.pending = Some(Pending {
+            frame_feedback,
             feedback,
+            capture,
             private: self.frame.is_none(),
             frame: recording.frame,
             epoch: self.epoch,
@@ -347,15 +468,45 @@ impl ViewportGpuTimer {
             if pending.epoch == self.epoch {
                 let bytes = pending.passes.entries.len() as u64 * 2 * u64::from(wgpu::QUERY_SIZE);
                 if let Ok(mapped) = slot.readback.slice(0..bytes).get_mapped_range() {
+                    let period = queue.get_timestamp_period();
+                    // Scale against the elapsed span, never the sum of
+                    // overlapping vertex, fragment and compute intervals.
+                    if let Some(tx) = &pending.frame_feedback
+                        && !pending.passes.truncated
+                        && pending.passes.viewports.len() == 1
+                        && let Some(ns) = gpu_span(&mapped, period)
+                    {
+                        let _ = tx.try_send((pending.frame, ns));
+                    }
+                    let timeline = (pending.capture.is_some()
+                        || pending.frame_feedback.is_some()
+                            && (pending.feedback.is_some() || self.trace.is_some()))
+                    .then(|| capture::timeline(&pending.passes.entries, &mapped, period));
+                    let span = if let Some(rows) = &timeline {
+                        capture::scene_span(rows)
+                    } else {
+                        gpu_span(&mapped, period)
+                    };
                     if let Some(Feedback { tx, single_view }) = pending.feedback {
                         let ns = if pending.passes.truncated
                             || single_view && pending.passes.viewports.len() != 1
                         {
                             None
                         } else {
-                            gpu_span(&mapped, queue.get_timestamp_period())
+                            span
                         };
                         let _ = tx.try_send(ns);
+                    }
+                    if self.trace.is_some()
+                        && !pending.passes.truncated
+                        && let Some(ns) = span
+                    {
+                        eprintln!(
+                            "viewport gpu frame={} span_ns={} passes={}",
+                            pending.frame,
+                            ns,
+                            pending.passes.entries.len()
+                        );
                     }
                     let (frame, published) = sum_passes(
                         pending.frame,
@@ -363,6 +514,9 @@ impl ViewportGpuTimer {
                         &mapped,
                         queue.get_timestamp_period(),
                     );
+                    if let Some(capture) = pending.capture {
+                        capture.publish(&frame, span, timeline.unwrap_or_default());
+                    }
                     sampled |= published;
                     if !pending.private
                         && latest
@@ -380,7 +534,6 @@ impl ViewportGpuTimer {
 }
 
 fn sum_passes(frame: u64, passes: Passes, bytes: &[u8], period: f32) -> (ViewportGpuFrame, bool) {
-    #[cfg(xrg_experiment)]
     for span in passes.spans {
         span.resolve(bytes, period);
     }
@@ -389,6 +542,9 @@ fn sum_passes(frame: u64, passes: Passes, bytes: &[u8], period: f32) -> (Viewpor
         .collect();
     let mut truncated = passes.truncated;
     for ((index, label), pair) in passes.entries.into_iter().zip(bytes.as_chunks::<16>().0) {
+        if index == UI {
+            continue;
+        }
         let [begin, end] = pair.as_chunks::<8>().0 else {
             continue;
         };
@@ -496,6 +652,7 @@ enum BundleCommand {
     Index(wgpu::Buffer, Range<u64>, wgpu::IndexFormat),
     Draw(Range<u32>, Range<u32>),
     Indexed(Range<u32>, i32, Range<u32>),
+    Indirect(wgpu::Buffer, u64, bool),
 }
 
 impl BundleCommand {
@@ -509,6 +666,8 @@ impl BundleCommand {
             Self::Index(buffer, range, format) => {
                 encoder.set_index_buffer(buffer.slice(range.clone()), *format)
             }
+            Self::Indirect(args, offset, false) => encoder.draw_indirect(args, *offset),
+            Self::Indirect(args, offset, true) => encoder.draw_indexed_indirect(args, *offset),
             Self::Draw(vertices, instances) => encoder.draw(vertices.clone(), instances.clone()),
             Self::Indexed(indices, base, instances) => {
                 encoder.draw_indexed(indices.clone(), *base, instances.clone())
@@ -693,6 +852,21 @@ impl<'a> RecordedRenderPass<'a> {
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 
+    pub(crate) fn indirect(&mut self, args: &wgpu::Buffer, offset: u64, indexed: bool) {
+        // Querying actual GPU instance counts here would serialize the frame.
+        if let Some(counts) = &mut self.counts {
+            counts.mark_incomplete();
+        }
+        if let Some(commands) = &mut self.bundle_commands {
+            commands.push(BundleCommand::Indirect(args.clone(), offset, indexed));
+        }
+        if indexed {
+            self.pass.draw_indexed_indirect(args, offset);
+        } else {
+            self.pass.draw_indirect(args, offset);
+        }
+    }
+
     fn record_draw(&mut self, elements: &Range<u32>, instances: &Range<u32>) {
         if let Some(counts) = &mut self.counts {
             counts.draw(
@@ -743,7 +917,6 @@ pub(crate) fn render_pass<'a>(
         descriptor.label,
         descriptor.timestamp_writes.is_none(),
     );
-    #[cfg(xrg_experiment)]
     let query = query.or_else(|| {
         if descriptor.timestamp_writes.is_none() {
             profile::next()
@@ -778,7 +951,6 @@ pub(crate) fn compute_pass<'a>(
         descriptor.label,
         descriptor.timestamp_writes.is_none(),
     );
-    #[cfg(xrg_experiment)]
     let query = query.or_else(|| {
         if descriptor.timestamp_writes.is_none() {
             profile::next()

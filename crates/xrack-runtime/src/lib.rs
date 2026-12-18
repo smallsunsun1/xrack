@@ -2132,6 +2132,7 @@ struct NodeStorage {
     opacity: OnceCell<f32>,
     clipped_layout_group: OnceCell<bool>,
     height_independent_metrics: OnceCell<bool>,
+    spatial_leaf: scene3d::SpatialLeafCache,
 }
 
 /// A storage identity for caches that should not keep a scene node alive.
@@ -2724,6 +2725,7 @@ impl Node {
             opacity: OnceCell::new(),
             clipped_layout_group: OnceCell::new(),
             height_independent_metrics: OnceCell::new(),
+            spatial_leaf: Default::default(),
         }))
     }
 

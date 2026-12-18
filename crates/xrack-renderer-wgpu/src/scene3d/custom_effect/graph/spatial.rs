@@ -3,6 +3,7 @@
 use super::*;
 use crate::scene3d::xrs_profile;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use crate::viewport_gpu_timing::profile::{Meter, Probe};
 use xrg_plans::graph::{
@@ -117,11 +118,11 @@ fn compute(
     shared_bytes: u32,
 ) -> Result<KernelProgram, String> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRS neighborhood"),
         source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("XRS neighborhood"),
         layout: None,
         module: &shader,

@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Weak},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene3d::{Mesh3D, MeshVertex, MeshVertexStreams, ModelBlendPose};
 
@@ -162,11 +163,11 @@ impl ModelBlendBuffers {
         let affine = pose.has_affine_destination();
         let slot = usize::from(tangents) + 2 * usize::from(affine);
         let pipeline = self.pipelines[slot].get_or_insert_with(|| {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack triangle particle shader"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("model_blend.wgsl").into()),
             });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("XRack model particles"),
                 layout: None,
                 module: &shader,

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use crate::{GpuPaintContext, transient_textures::create_render_texture};
 use xrack_runtime::Node;
@@ -84,7 +85,7 @@ impl Fxaa {
     ) {
         let shader = self.shader.get_or_insert_with(|| {
             ctx.device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                .cached_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("XRack 3D FXAA"),
                     source: wgpu::ShaderSource::Wgsl(
                         concat!(
@@ -102,7 +103,7 @@ impl Fxaa {
             .unwrap_or(0);
         let pipeline = self.pipelines[slot].get_or_insert_with(|| {
             ctx.device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                .cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("XRack 3D FXAA"),
                     layout: None,
                     vertex: wgpu::VertexState {

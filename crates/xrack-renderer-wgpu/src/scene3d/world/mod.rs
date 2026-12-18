@@ -17,9 +17,9 @@ pub use paging::{
     Cluster, ClusterOcclusion, GeometryBudget, GeometryDetail, GeometryRequest, GeometryStream,
     PAGE_VERTICES,
 };
-mod gpu;
+pub(super) mod gpu;
 pub(crate) use gpu::lighting::{Participant, finish_lighting};
-pub(crate) use gpu::meshlet::{DepthBatch, ViewDepth, finish_depth};
+pub(crate) use gpu::meshlet::{DepthBatch, ScenePyramid, ViewDepth, finish_depth};
 pub use gpu::pick::{WorldHit, WorldPick};
 pub use gpu::resolve;
 pub(crate) use gpu::shadow::ShadowBatch;
@@ -270,6 +270,11 @@ pub struct Statistics {
     pub meshlet_unbinned_slots: u32,
     /// Physical reductions. A shared pyramid is charged to the first batch.
     pub depth_builds: u64,
+    /// Physical compute dispatches for all depth intervals.
+    pub depth_dispatches: u64,
+    /// Recent GPU medians in ns, [tiled, single level], and completed comparisons.
+    pub depth_profile_ns: [u64; 2],
+    pub depth_profile_decisions: u64,
     pub viewport_depth_tests: u64,
     pub occupied_voxels: u32,
     pub view_triangles: u64,

@@ -116,7 +116,7 @@ impl Resources {
                 usage: Use::COPY_SRC | Use::STORAGE,
                 mapped_at_creation: false,
             });
-            let test = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let test = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("Pick world geometry"),
                 layout: None,
                 module: &module,

@@ -3,6 +3,96 @@
 use super::super::GpuPart;
 use wgpu::{Buffer, RenderPass};
 
+// Single-part ranges fit in the padding of the two bounding vectors.
+// Both visibility kernels can therefore write the full indirect record
+// without uploading a separate template. Only multipart draws need one.
+#[derive(Default, PartialEq)]
+pub(in crate::scene3d) struct PartCommands {
+    bytes: usize,
+    template: Vec<u8>,
+}
+impl PartCommands {
+    pub fn len(&self) -> usize {
+        self.bytes
+    }
+    pub fn append(&mut self, parts: &[GpuPart]) {
+        let before = self.bytes;
+        self.bytes += parts.len() * DrawTable::PARTS.stride as usize;
+        if parts.len() == 1 {
+            if !self.template.is_empty() {
+                self.template.resize(self.bytes, 0);
+            }
+        } else {
+            self.template.resize(before, 0);
+            DrawTable::append_parts(&mut self.template, parts);
+        }
+    }
+    pub fn allocate(
+        &self,
+        slot: &mut Option<Table>,
+        device: &wgpu::Device,
+        stats: &mut super::super::SceneDrawStats,
+    ) -> Buffer {
+        table(slot, device, &self.template, Some(self.bytes), stats)
+    }
+}
+pub(in crate::scene3d) fn bounds(
+    bytes: &mut Vec<u8>,
+    bounds: ([f32; 3], [f32; 3]),
+    parts: &[GpuPart],
+) {
+    let (len, first) = match parts {
+        [p] => (p.vertices.len() as u32, p.vertices.start),
+        _ => (0, 0),
+    };
+    super::super::append_floats(bytes, bounds.0);
+    bytes.extend(len.to_ne_bytes());
+    super::super::append_floats(bytes, bounds.1);
+    bytes.extend(first.to_ne_bytes());
+}
+
+// The first viewport can retain its allocation across frames. Other views
+// receive a separate slot to prevent clobbering commands before submission.
+pub(in crate::scene3d) struct Table {
+    data: Vec<u8>,
+    gpu: wgpu::Buffer,
+}
+pub(in crate::scene3d) fn table(
+    slot: &mut Option<Table>,
+    device: &wgpu::Device,
+    bytes: &[u8],
+    indirect: Option<usize>,
+    stats: &mut super::super::SceneDrawStats,
+) -> wgpu::Buffer {
+    if let Some(old) = slot
+        && old.data == bytes
+        && old.gpu.size() == indirect.unwrap_or(bytes.len()) as u64
+    {
+        stats.xrg_reused_tables += 1;
+        return old.gpu.clone();
+    }
+    stats.xrg_table_bytes += bytes.len() as u64;
+    let flags = if indirect.is_some() {
+        wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE
+    } else {
+        wgpu::BufferUsages::STORAGE
+    };
+    let gpu = match indirect {
+        Some(size) if bytes.is_empty() => device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("GPU generated draw commands"),
+            size: size as u64,
+            usage: flags,
+            mapped_at_creation: false,
+        }),
+        _ => super::super::buffer(device, "XRG material batch table", bytes, flags),
+    };
+    *slot = Some(Table {
+        data: bytes.to_vec(),
+        gpu: gpu.clone(),
+    });
+    gpu
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::scene3d) struct DrawTable {
     first: u64,
@@ -45,14 +135,36 @@ impl DrawTable {
         (bytes / Self::PARTS.stride as usize) as u32
     }
     pub fn append_parts(bytes: &mut Vec<u8>, parts: &[GpuPart]) {
-        for part in parts {
+        // Keep the native ABI and all subsequent offsets stable. A joined
+        // record is never submitted, even by the shared camera depth pass.
+        for (i, part) in parts.iter().enumerate() {
             let range = &part.vertices;
-            for value in [range.len() as u32, 0, range.start, 0, 0] {
+            let count = if part.joined {
+                0
+            } else {
+                let end = parts[i + 1..]
+                    .iter()
+                    .take_while(|p| p.joined)
+                    .last()
+                    .map_or(range.end, |p| p.vertices.end);
+                end - range.start
+            };
+            for value in [count, 0, range.start, 0, 0] {
                 bytes.extend(value.to_ne_bytes());
             }
         }
     }
     pub fn draw(self, pass: &mut RenderPass<'_>, args: &Buffer, count: u32, indexed: bool) {
+        // Only tightly packed streams can be submitted as a single range.
+        // Indexed world LODs and shadow records have explicit padding.
+        if count > 1 && self.stride == if indexed { 20 } else { 16 } {
+            if indexed {
+                pass.multi_draw_indexed_indirect(args, self.first, count);
+            } else {
+                pass.multi_draw_indirect(args, self.first, count);
+            }
+            return;
+        }
         for i in 0..count {
             submit(pass, args, self.offset(i.into()), indexed);
         }

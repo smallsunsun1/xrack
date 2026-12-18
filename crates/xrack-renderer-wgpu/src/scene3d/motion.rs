@@ -1,5 +1,6 @@
 //! Capture previous-frame coordinates for the visible 3D surfaces.
 use std::{collections::HashMap, num::NonZeroU64, sync::Arc};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene3d::{Mesh3D, MeshCullMode, MeshTopology, SceneCamera, SceneObject};
 
@@ -23,6 +24,9 @@ const USAGE: wgpu::TextureUsages =
 pub(super) struct MotionHistory {
     last: Option<MotionFrame>,
     spare: Option<wgpu::TextureView>,
+    // Reconstruction keeps the previous log-depth channel. Classic TAA
+    // already carries it in the color history and shares a single scratch view.
+    tracked: Option<[Option<Attachment>; 2]>,
 }
 
 struct MotionFrame {
@@ -36,6 +40,12 @@ struct MotionFrame {
 }
 
 impl MotionHistory {
+    pub(super) fn tracking_depth() -> Self {
+        Self {
+            tracked: Some([None, None]),
+            ..Default::default()
+        }
+    }
     pub fn cached_ids(&self) -> impl Iterator<Item = &wgpu::TextureView> {
         self.last
             .iter()
@@ -46,6 +56,7 @@ impl MotionHistory {
 
 pub(super) struct MotionInputs {
     pub vectors: wgpu::TextureView,
+    pub previous_vectors: Option<wgpu::TextureView>,
     pub ids: wgpu::TextureView,
     pub previous_ids: wgpu::TextureView,
     pub instances: wgpu::Buffer,
@@ -84,16 +95,20 @@ impl MotionPass {
                 && frame.region == region
                 && frame.camera.sections().same_clip(camera.sections())
         });
-        let ids = history.spare.take().unwrap_or_else(|| {
-            attachment_view(
-                device,
-                size,
-                ID_FORMAT,
-                1,
-                USAGE,
-                "XRack motion surface IDs",
-            )
-        });
+        let ids = history
+            .spare
+            .take()
+            .filter(|v| [v.texture().width(), v.texture().height()] == size)
+            .unwrap_or_else(|| {
+                attachment_view(
+                    device,
+                    size,
+                    ID_FORMAT,
+                    1,
+                    USAGE,
+                    "XRack motion surface IDs",
+                )
+            });
         history.spare = previous.as_ref().map(|frame| frame.ids.clone());
         let correspondences =
             correspondences(objects, previous.as_ref().map(|frame| &frame.objects));
@@ -173,7 +188,17 @@ impl MotionPass {
                 },
             ],
         });
-        let vectors = Attachment::get(&mut self.vectors, device, size, HDR_FORMAT, 1, true);
+        let (slot, previous_vectors) = if let Some(pair) = &mut history.tracked {
+            pair.swap(0, 1);
+            let old = previous
+                .as_ref()
+                .and_then(|_| pair[1].as_ref())
+                .map(|a| a.view.clone());
+            (&mut pair[0], old)
+        } else {
+            (&mut self.vectors, None)
+        };
+        let vectors = Attachment::get(slot, device, size, HDR_FORMAT, 1, true);
         let depth = Attachment::get(&mut self.depth, device, size, DEPTH_FORMAT, 1, false);
         let colors = [vectors, &ids].map(|view| {
             Some(wgpu::RenderPassColorAttachment {
@@ -312,6 +337,7 @@ impl MotionPass {
         (
             MotionInputs {
                 vectors: vectors.clone(),
+                previous_vectors,
                 ids,
                 previous_ids,
                 instances,
@@ -480,7 +506,7 @@ impl MotionPipelines {
             },
             count: None,
         };
-        let globals = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let globals = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack motion layout"),
             entries: &[
                 layout_buffer(
@@ -510,7 +536,7 @@ impl MotionPipelines {
             let previous = deformations.get(mode);
             let current = deformations.get_for_line(mode, wide);
             let groups = [Some(&globals), Some(materials), previous, current];
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack motion pipeline layout"),
                 bind_group_layouts: &groups[..if current.is_some() { 4 } else { 2 }],
                 immediate_size: 0,
@@ -560,7 +586,7 @@ impl MotionPipelines {
                     write_mask: wgpu::ColorWrites::ALL,
                 })
             });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("XRack motion vector pipeline"),
                 layout: Some(&self.layouts[variant.mode.pipeline_index(variant.wide_lines)]),
                 vertex: wgpu::VertexState {

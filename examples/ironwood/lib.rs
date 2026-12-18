@@ -39,6 +39,10 @@ use xrack_runtime::SceneScope;
 
 const CELL_SIZE: f64 = 5.;
 
+fn pulse_radius(phase: f64, extent: f64) -> f64 {
+    (1. - (1. - phase).powi(5) * 0.6) * extent
+}
+
 // Replacing a VecModel changes its row identities even when every value is
 // equal. Only reuse interactive rows while their owning selection is stable.
 fn publish_rows<T: PartialEq>(
@@ -313,34 +317,33 @@ impl Landscape {
     }
 }
 
-fn scenery(cell: TerrainCell, surface: &terrain::Ground) -> Vec<Figure> {
-    let mut props = Vec::new();
+// Static placement is independent of the match. Only height and the
+// terrain mask depend on the current map. Keep the original insertion
+// order inside each cell so the (cell, slot) keys survive camera cuts.
+#[derive(Clone, Copy)]
+struct Prop {
+    kind: i64,
+    x: f64,
+    z: f64,
+    size: f64,
+    yaw: f64,
+}
+type Scenery = std::collections::BTreeMap<(i64, i64), Vec<Prop>>;
+
+fn placements() -> Scenery {
+    let mut by_cell = Scenery::new();
     let mut add = |kind, x: f64, z: f64, size, yaw| {
-        if (x / CELL_SIZE).floor() as i64 != cell.x || (z / CELL_SIZE).floor() as i64 != cell.z {
-            return;
-        }
-        if surface.0.is_some() && !surface.land(Pos(x, z), 0.) {
-            return;
-        }
-        props.push(Figure {
+        let key = (
+            (x / CELL_SIZE).floor() as i64,
+            (z / CELL_SIZE).floor() as i64,
+        );
+        by_cell.entry(key).or_default().push(Prop {
             kind,
             x,
             z,
-            altitude: surface.height(Pos(x, z)),
             size,
             yaw,
-            clip: String::new(),
-            phase: 0.,
-            radius: 0.,
-            health: 0.,
-            height: 0.,
-            chosen: false,
-            enemy: false,
-            flash: false,
-            warded: false,
-            chilled: false,
-            inspired: false,
-        })
+        });
     };
     for i in 0..44 {
         let f = i as f64;
@@ -422,7 +425,46 @@ fn scenery(cell: TerrainCell, surface: &terrain::Ground) -> Vec<Figure> {
             );
         }
     }
-    props
+    by_cell
+}
+
+fn scenery(cell: TerrainCell, surface: &terrain::Ground) -> Vec<Figure> {
+    static CELLS: std::sync::OnceLock<Scenery> = std::sync::OnceLock::new();
+    let Some(rows) = CELLS.get_or_init(placements).get(&(cell.x, cell.z)) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter(|p| surface.0.is_none() || surface.land(Pos(p.x, p.z), 0.))
+        .map(
+            |&Prop {
+                 kind,
+                 x,
+                 z,
+                 size,
+                 yaw,
+             }| {
+                Figure {
+                    kind,
+                    x,
+                    z,
+                    altitude: surface.height(Pos(x, z)),
+                    size,
+                    yaw,
+                    clip: String::new(),
+                    phase: 0.,
+                    radius: 0.,
+                    health: 0.,
+                    height: 0.,
+                    chosen: false,
+                    enemy: false,
+                    flash: false,
+                    warded: false,
+                    chilled: false,
+                    inspired: false,
+                }
+            },
+        )
+        .collect()
 }
 
 impl Battle {
@@ -642,6 +684,69 @@ impl Battle {
                 })
                 .collect(),
         );
+    }
+
+    fn draw_treasures(&self, ui: &mut Ironwood) {
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_treasures,
+            Ironwood::set_treasures,
+            self.wilds
+                .drops
+                .iter()
+                .filter(|d| d.known || self.blue.vision.sees(d.pos))
+                .map(|d| Treasure {
+                    x: d.pos.0,
+                    z: d.pos.1,
+                    altitude: self.surface.height(d.pos),
+                    left: self.screen(d.pos).0 - 33.,
+                    top: self.screen(d.pos).1 + 11.,
+                    serial: i64::from(d.id),
+                    tier: i64::from(d.item.tier),
+                    name: d.item.relic.name().into(),
+                    icon: d.item.relic as i64,
+                })
+                .collect(),
+        );
+    }
+
+    fn draw_rally(&self, ui: &mut Ironwood, primary: Option<&battle::Unit>) {
+        let rally = primary
+            .and_then(|u| self.order_position(u.rally?))
+            .map(|p| self.screen(p))
+            .unwrap_or(Pos(-500., -500.));
+        ui.set_rally_x(rally.0);
+        ui.set_rally_y(rally.1);
+    }
+
+    fn draw_ping(&self, ui: &mut Ironwood) {
+        let ping = self
+            .marker
+            .filter(|(_, end)| *end > self.tick)
+            .map(|(p, _)| self.screen(p))
+            .unwrap_or(Pos(-100., -100.));
+        ui.set_beacon_x(ping.0);
+        ui.set_beacon_y(ping.1);
+    }
+
+    // Panning changes the projection, not the simulation snapshot. Native
+    // hit testing and HUD overlays still need the same updated coordinates.
+    fn draw_view(&self, ui: &mut Ironwood) {
+        self.draw_orders(ui);
+        ui.set_pan_x(self.pan.0);
+        ui.set_pan_z(self.pan.1);
+        ui.set_zoom(self.zoom);
+        self.draw_treasures(ui);
+        let focus = self.focused();
+        let mut selected = self.picked.iter().filter_map(|&id| self.unit(id));
+        let primary = selected
+            .clone()
+            .find(|u| Some(u.kind) == focus)
+            .or_else(|| selected.next());
+        self.draw_rally(ui, primary);
+        self.draw_ping(ui);
+        ui.set_hint(self.hint.clone());
     }
 
     fn draw(&self, ui: &mut Ironwood) {
@@ -905,28 +1010,7 @@ impl Battle {
                 })
                 .collect(),
         );
-        publish_rows(
-            ui,
-            true,
-            Ironwood::get_treasures,
-            Ironwood::set_treasures,
-            self.wilds
-                .drops
-                .iter()
-                .filter(|d| d.known || self.blue.vision.sees(d.pos))
-                .map(|d| Treasure {
-                    x: d.pos.0,
-                    z: d.pos.1,
-                    altitude: self.surface.height(d.pos),
-                    left: self.screen(d.pos).0 - 33.,
-                    top: self.screen(d.pos).1 + 11.,
-                    serial: i64::from(d.id),
-                    tier: i64::from(d.item.tier),
-                    name: d.item.relic.name().into(),
-                    icon: d.item.relic as i64,
-                })
-                .collect(),
-        );
+        self.draw_treasures(ui);
         ui.set_altitude_label(
             self.hero()
                 .filter(|h| self.picked.contains(&h.id) && self.focused() == Some(h.kind))
@@ -1336,12 +1420,7 @@ impl Battle {
         let inspired = lead
             .and_then(|(id, _)| self.world.get::<Status>(id))
             .is_some_and(|s| s.inspiration > 0);
-        let rally = primary
-            .and_then(|u| self.order_position(u.rally?))
-            .map(|p| self.screen(p))
-            .unwrap_or(Pos(-500., -500.));
-        ui.set_rally_x(rally.0);
-        ui.set_rally_y(rally.1);
+        self.draw_rally(ui, primary);
         ui.set_portrait(primary.map_or(-1, |u| u.kind as i64));
         ui.set_selection(match primary {
             Some(u) if selected.len() == 1 && u.kind.air() => self.blue.realm.house.wing().0.into(),
@@ -1549,14 +1628,16 @@ impl Battle {
                         x: fx.at.0,
                         z: fx.at.1,
                         altitude: self.surface.height(fx.at),
-                        radius: (1. - (1. - phase).powi(5) * 0.6)
-                            * if fx.ultimate {
+                        radius: pulse_radius(
+                            phase,
+                            if fx.ultimate {
                                 4.8
                             } else if fx.heal {
                                 3.6
                             } else {
                                 2.4
                             },
+                        ),
                         kind: if fx.frost {
                             4
                         } else if fx.heal {
@@ -1606,13 +1687,7 @@ impl Battle {
                 })
                 .collect(),
         );
-        let ping = self
-            .marker
-            .filter(|(_, end)| *end > self.tick)
-            .map(|(p, _)| self.screen(p))
-            .unwrap_or(Pos(-100., -100.));
-        ui.set_beacon_x(ping.0);
-        ui.set_beacon_y(ping.1);
+        self.draw_ping(ui);
         ui.set_glow(1.1 + (self.tick as f64 * 0.23).sin() * 0.35);
         let frame = self.scene_frame();
         let unit = self.world.lookup::<battle::Unit>();
@@ -1761,6 +1836,26 @@ impl Battle {
             ui.set_figures(figures);
         }
     }
+}
+
+/// Start the same seeded battle in both the native and fixed-clock benchmarks.
+pub fn issue_benchmark_orders(ui: &mut Ironwood) -> Result<(), String> {
+    for slot in [7, 0, 3] {
+        if slot == 3 {
+            ui.invoke_action(if ui.get_modern() { "all-army" } else { "1" }.into());
+        }
+        let key = ui
+            .get_commands()
+            .into_iter()
+            .find(|c| c.slot == slot)
+            .ok_or_else(|| format!("missing slot {slot}"))?
+            .key;
+        eprintln!("ironwood slot={slot} key={key}");
+        ui.invoke_action(key);
+    }
+    let scale = ui.get_map_scale();
+    ui.invoke_send("map-order".into(), 0., 0., 61. / scale, -10. / scale);
+    Ok(())
 }
 
 /// The owner must outlive the event loop. Dropping it releases both signal slots.
@@ -1962,6 +2057,22 @@ fn launch_player(
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
     ui.set_uhd(uhd);
+    if std::env::var("XRACK_IRONWOOD_PREFETCH").as_deref() != Ok("0") {
+        let zoom = game.zoom;
+        let sizes = [2.4, 3.6, 4.8]
+            .into_iter()
+            .flat_map(|extent| {
+                (0..14).map(move |age| {
+                    let radius = pulse_radius(f64::from(age) / 14., extent) * zoom;
+                    [(radius * 90.) as f32, (radius * orders::DEPTH * 2.) as f32]
+                })
+            })
+            .collect();
+        xrack_assets::register_svg_sequence(&mut scope, ui.get_pulse_art(), sizes);
+    }
+    // Offscreen composition may round color channels differently. Keep it
+    // opt-in while comparing the retained HUD to direct painting.
+    ui.set_retain_hud(std::env::var_os("XRACK_IRONWOOD_RETAIN_HUD").is_some_and(|v| v == "1"));
     // Resolve loose PCM files both in a signed .app and in Bazel runfiles.
     let app_assets = std::env::current_exe()
         .ok()
@@ -2006,8 +2117,12 @@ fn launch_player(
             }),
     );
     let mut feed = feed;
+    let mut last_hero = None;
     let apply = Rc::new(RefCell::new(
         move |ui: &mut Ironwood, input: Option<(&str, Pos, Pos)>| {
+            // Only a consecutive repeat of the same hero key with no
+            // intervening tick, command or workshop event is a pure recenter.
+            let prior = last_hero.take();
             let event = match input {
                 None if workshop.active() => return,
                 None => Event::Step,
@@ -2064,12 +2179,37 @@ fn launch_player(
                 feed = None;
                 eprintln!("Spectator disconnected. Continuing locally.");
             }
+            let view_only = input.is_some_and(|(code, _, _)| {
+                if game.setup || workshop.active() || ui.get_system_open() {
+                    return false;
+                }
+                last_hero = ["f1", "f2", "f3"]
+                    .iter()
+                    .position(|v| code.eq_ignore_ascii_case(v));
+                (last_hero.is_some() && last_hero == prior)
+                    || [
+                        "pan",
+                        "map",
+                        "wheel",
+                        "z",
+                        "arrowleft",
+                        "arrowright",
+                        "arrowup",
+                        "arrowdown",
+                    ]
+                    .iter()
+                    .any(|v| code.eq_ignore_ascii_case(v))
+            });
             event.apply(&mut game);
             if ui.get_system_open() {
                 game.simulation.set_profiling(true);
                 game.publish_profile(ui, false);
             }
-            game.draw_updates(ui, published.borrow_mut().as_mut());
+            if view_only {
+                game.draw_view(ui);
+            } else {
+                game.draw_updates(ui, published.borrow_mut().as_mut());
+            }
             landscape.update(&game, ui);
         },
     ));

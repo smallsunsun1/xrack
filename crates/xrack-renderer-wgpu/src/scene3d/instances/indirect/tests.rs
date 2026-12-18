@@ -92,6 +92,51 @@ fn camera(node: &mut Node, yaw: f64, cull: bool) {
 }
 
 #[test]
+fn reconstruction_uses_motion_and_discards_old_depth_on_cuts_and_preset_changes() -> Result<()> {
+    use crate::RenderQuality;
+    let mut renderer = setup()?;
+    let mut window = scene(256, false);
+    let mut draw = |quality, moved, yaw| {
+        let model = scene(256, moved);
+        window.children[0] = model.children[0].clone();
+        let props = &mut window.children[0].properties;
+        props.insert("width", Length(1280.).into());
+        props.insert("height", Length(720.).into());
+        props.insert("scene-background", Value::Color(Color(0x131f26ff)));
+        props.insert(
+            "scene-tone-map",
+            Value::SceneToneMap(xrack_runtime::SceneToneMap::None),
+        );
+        camera(&mut window, yaw, true);
+        renderer.set_render_quality(quality);
+        let before = renderer.scene_draw_stats();
+        let rgba = renderer
+            .snapshot(&window, 1280, 720, 1., &Interaction::default())?
+            .rgba;
+        let after = renderer.scene_draw_stats();
+        assert!(rgba.chunks_exact(4).any(|px| px != &rgba[..4]));
+        Ok::<_, Box<dyn std::error::Error>>((
+            after.last_raster_size,
+            after.motion_vector_draws - before.motion_vector_draws,
+            after.motion_reconstruction_frames - before.motion_reconstruction_frames,
+        ))
+    };
+    let first = draw(RenderQuality::Balanced, false, 1.)?;
+    assert_eq!(first.0, [960, 540]);
+    assert!(first.1 > 0);
+    assert_eq!(first.2, 0);
+    assert_eq!(draw(RenderQuality::Balanced, true, 1.)?.2, 1);
+    assert_eq!(draw(RenderQuality::Balanced, true, 52.)?.2, 0);
+    assert_eq!(draw(RenderQuality::Quality, true, 52.)?.0, [1088, 612]);
+    assert_eq!(
+        draw(RenderQuality::Performance, true, 52.)?,
+        ([768, 432], 0, 0)
+    );
+    assert_eq!(draw(RenderQuality::Native, true, 52.)?, ([1280, 720], 0, 0));
+    Ok(())
+}
+
+#[test]
 fn split_visibility_handles_odd_runs_and_layout_changes() -> Result<()> {
     let mut renderer = setup()?;
     if !supported(&renderer.device, 2048 * INSTANCE_STRIDE) {
@@ -171,6 +216,162 @@ fn relighting_reuses_only_valid_visibility() -> Result<()> {
         camera(&mut window, yaw, false);
         let reference = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
         assert!(reference == actual, "stale draw after edit {i}");
+    }
+    Ok(())
+}
+
+#[test]
+fn indirect_material_runs_preserve_order_offsets_and_boundaries() -> Result<()> {
+    let mut renderer = setup()?;
+    let window = scene(4, false);
+    renderer.snapshot(&window, 640, 360, 1., &Interaction::default())?;
+    let base = renderer
+        .scene3d
+        .scene
+        .as_ref()
+        .unwrap()
+        .meshes
+        .box_mesh
+        .parts[0]
+        .clone();
+    let mut parts = vec![base; 5];
+    for (i, part) in parts.iter_mut().enumerate() {
+        let start = i as u32 * 3;
+        part.vertices = start..start + 3;
+    }
+    parts[2].material_slot += 1;
+    parts[4].visible = false;
+    crate::scene3d::mark_material_batches(&mut parts);
+    let mut bytes = Vec::new();
+    DrawTable::append_parts(&mut bytes, &parts);
+    let counts: Vec<_> = bytes
+        .as_chunks::<20>()
+        .0
+        .iter()
+        .map(|cmd| u32::from_ne_bytes(cmd[0..4].try_into().unwrap()))
+        .collect();
+    assert_eq!(counts, [6, 0, 3, 3, 3]);
+    assert_eq!(bytes.len(), 100);
+    parts[1].vertices = 6..9;
+    crate::scene3d::mark_material_batches(&mut parts);
+    assert!(!parts[1].joined, "must not cover a gap");
+    Ok(())
+}
+
+#[test]
+fn native_indirect_reuses_commands_across_camera_changes() -> Result<()> {
+    let mut renderer = setup()?;
+    if !supported(&renderer.device, 4096 * INSTANCE_STRIDE)
+        || !super::super::SceneUploads::supported(&renderer.device)
+    {
+        return Ok(());
+    }
+    let mut reference = setup()?;
+    let mut view = scene(4096, false);
+    let input = Interaction::default();
+    let mut total = 0;
+    for yaw in [2., 5., -2., 7., 12.] {
+        camera(&mut view, yaw, true);
+        let before = renderer.scene_draw_stats();
+        let image = renderer.snapshot(&view, 640, 360, 1., &input)?.rgba;
+        let after = renderer.scene_draw_stats();
+        assert!(after.gpu_indirect_draws > before.gpu_indirect_draws);
+        total += after.viewport_bundle_hits - before.viewport_bundle_hits;
+        if yaw != 2. {
+            assert_eq!(
+                after.visibility_camera_allocations,
+                before.visibility_camera_allocations
+            );
+            assert!(after.visibility_camera_updates > before.visibility_camera_updates);
+            assert!(after.gpu_visibility_binding_hits >= before.gpu_visibility_binding_hits + 3);
+            assert!(after.resident_batch_hits > before.resident_batch_hits);
+            assert!(after.xrg_reused_tables >= before.xrg_reused_tables + 2);
+            assert_eq!(after.xrg_table_bytes, before.xrg_table_bytes);
+        } else {
+            // Boxes and spheres have one part each. Only 48-byte run
+            // descriptors and the end sentinel go over the bus.
+            let runs = after.gpu_frustum_batches - before.gpu_frustum_batches;
+            assert_eq!(
+                after.xrg_table_bytes - before.xrg_table_bytes,
+                (runs + 1) * 48
+            );
+        }
+        camera(&mut view, yaw, false);
+        assert!(
+            image == reference.snapshot(&view, 640, 360, 1., &input)?.rgba,
+            "stale commands at {yaw}"
+        );
+    }
+    assert!(
+        total > 0,
+        "a moving camera must not recreate its draw arguments"
+    );
+    Ok(())
+}
+
+#[test]
+fn camera_depth_and_shadow_preserve_off_camera_casters() -> Result<()> {
+    let mut gpu = setup()?;
+    if !supported(&gpu.device, 4096 * INSTANCE_STRIDE) {
+        return Ok(());
+    }
+    let mut direct = setup()?;
+    let mut window = scene(4096, false);
+    let input = Interaction::default();
+    for (yaw, shadows) in [(3., false), (3., true), (12., true), (-9., false)] {
+        camera(&mut window, yaw, true);
+        let values = &mut window.children[0].properties;
+        values.insert("depth-prepass", Value::Bool(true));
+        values.insert("ambient-occlusion", Value::Bool(true));
+        values.insert("shadows", Value::Bool(shadows));
+        let before = gpu.scene_draw_stats();
+        let actual = gpu.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let after = gpu.scene_draw_stats();
+        assert!(after.shared_depth_draws > before.shared_depth_draws);
+        camera(&mut window, yaw, false);
+        let expected = direct.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        assert!(
+            actual == expected,
+            "caster or depth changed for {yaw} {shadows}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_visibility_only_recomputes_dirty_runs() -> Result<()> {
+    let mut renderer = setup()?;
+    if !supported(&renderer.device, 4096 * INSTANCE_STRIDE) {
+        return Ok(());
+    }
+    let mut direct = setup()?;
+    let input = Interaction::default();
+    // Row 41 forces one CPU lane. Moving row 7 only affects the first GPU run.
+    let mut window = with_data(4096, false, true);
+    for (step, yaw) in [4., 4., 4., 4., 7.].into_iter().enumerate() {
+        if step == 2 {
+            window = with_data(4096, true, true);
+        }
+        window.children[0]
+            .properties
+            .insert("ambient-intensity", Value::Float(0.3 + step as f64 * 0.09));
+        camera(&mut window, yaw, true);
+        let before = renderer.scene_draw_stats();
+        let actual = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let after = renderer.scene_draw_stats();
+        let candidates = after.gpu_frustum_candidates - before.gpu_frustum_candidates;
+        assert!(after.gpu_indirect_draws > before.gpu_indirect_draws);
+        match step {
+            1 | 3 => {
+                assert_eq!(candidates, 0);
+                assert!(after.xrg_visibility_hits > before.xrg_visibility_hits);
+            }
+            2 => assert!((1..=32).contains(&candidates), "tested {candidates}"),
+            _ => assert!(candidates >= 3072),
+        }
+        camera(&mut window, yaw, false);
+        let reference = direct.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        assert!(reference == actual, "mixed visibility at step {step}");
     }
     Ok(())
 }
@@ -261,6 +462,7 @@ fn benchmark_native_batches() -> Result<()> {
         ("512", 512),
         ("2048", 2048),
         ("8192", 8192),
+        ("32768", 32768),
         ("lights", 8192),
     ] {
         let mut window = scene(count, false);
@@ -284,6 +486,13 @@ fn benchmark_native_batches() -> Result<()> {
             drop(image);
             let after = renderer.scene_draw_stats();
             if frame >= 16 {
+                println!(
+                    "resident,{case},{frame},{},{},{},{}",
+                    after.visibility_camera_allocations - before.visibility_camera_allocations,
+                    after.visibility_camera_updates - before.visibility_camera_updates,
+                    after.gpu_visibility_binding_hits - before.gpu_visibility_binding_hits,
+                    after.resident_batch_hits - before.resident_batch_hits,
+                );
                 println!(
                     "batch,{case},{frame},{},{},{},{},{},{},{},{}",
                     (queued - start).as_nanos(),

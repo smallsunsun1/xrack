@@ -49,11 +49,16 @@ impl Output {
 pub(super) struct Stop {
     pub line: usize,
     pub column: usize,
+    pub frames: Vec<String>,
+    pub callers: Vec<(usize, usize)>,
     pub locals: Vec<(String, String)>,
 }
 impl Stop {
     pub fn matches(&self, node: &super::source::Node) -> bool {
         self.line == node.span.line && self.column == node.span.column
+    }
+    pub fn highlights(&self, node: &super::source::Node) -> bool {
+        self.matches(node) || self.callers.contains(&(node.span.line, node.span.column))
     }
 }
 #[derive(Default)]
@@ -89,6 +94,22 @@ impl Binding {
                     log.borrow_mut().steps.push(Stop {
                         line: loc.line,
                         column: loc.column,
+                        callers: stop
+                            .frames
+                            .iter()
+                            .skip(1)
+                            .take(31)
+                            .filter_map(|f| f.location.as_ref().map(|l| (l.line, l.column)))
+                            .collect(),
+                        frames: stop
+                            .frames
+                            .iter()
+                            .take(32)
+                            .map(|frame| match &frame.location {
+                                Some(l) => format!("{}  L{}:{}", frame.name, l.line, l.column),
+                                None => frame.name.clone(),
+                            })
+                            .collect(),
                         locals: stop.locals,
                     });
                 }

@@ -22,6 +22,14 @@ mod image;
 pub use image::*;
 
 #[cfg(feature = "render")]
+mod svg_sequence;
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub use svg_sequence::prepare_svg_draws;
+#[cfg(feature = "render")]
+pub use svg_sequence::{prepared_svg, register_svg_sequence};
+
+#[cfg(feature = "render")]
 mod pool;
 #[cfg(feature = "render")]
 mod terrain;

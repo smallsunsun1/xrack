@@ -1,5 +1,6 @@
 //! GPU generation of the regular mesh instance stream from particle ages.
 use std::num::NonZeroU64;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use super::{
     INSTANCE_STRIDE,
@@ -85,7 +86,7 @@ impl ModelInstanceGenerator {
             .into_owned();
             source.push_str("\n");
             source.push_str(include_str!("particle_instances.wgsl"));
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack model particle compute"),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             })
@@ -113,7 +114,7 @@ impl ModelInstanceGenerator {
             "compute_mesh_affected_tinted",
         ];
         let pipeline = self.pipelines[shader_variant][variant].get_or_insert_with(|| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("XRack model particle transforms"),
                 layout: None,
                 module: shader,

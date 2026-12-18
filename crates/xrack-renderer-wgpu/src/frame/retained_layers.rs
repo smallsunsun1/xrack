@@ -1118,6 +1118,8 @@ impl OpacityDemand {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OpacityAtlasStats {
+    pub instanced_tiles: u64,
+    pub instance_draws: u64,
     pub groups: u64,
     pub submissions: u64,
     pub reused_tiles: u64,
@@ -1160,6 +1162,7 @@ impl LayerPlacement {
 
 pub(crate) enum OpacitySource<'a> {
     Transient(Option<&'a (shadow::OuterShadow, Rect)>),
+    ScaledLeaf(f32),
     MovingLayer,
     Composited,
 }
@@ -3232,21 +3235,80 @@ impl Renderer {
         in_layout: bool,
         source: OpacitySource<'_>,
     ) -> Result<bool, String> {
-        if !has_device_scale(canvas_transform(&self.canvas), frame.scale) {
-            return Ok(false);
-        }
+        let transform = canvas_transform(&self.canvas);
+        let source = if has_device_scale(transform, frame.scale) {
+            source
+        } else {
+            // A letterboxed HUD can have a different scale from the window.
+            // Integral translations preserve the device phase of the capture.
+            static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let Some([scale, _]) = transform.axis_scales() else {
+                return Ok(false);
+            };
+            if !matches!(source, OpacitySource::Transient(None))
+                || !scale.is_finite()
+                || scale < 1.0
+                || !crate::transform::has_pixel_aligned_scale(transform, scale)
+                || !*ENABLED.get_or_init(|| {
+                    std::env::var_os("XRACK_SCALED_OPACITY").is_none_or(|v| v != "0")
+                })
+                || node.boolean("__canvas-device-coverage", false)
+                || !layout.local_transform().is_identity()
+                || layout.table_pane_clip().is_some()
+                || !(crate::rectangle::single_fill(node, layout)
+                    && node.color("background").is_some()
+                    || Self::plain_label_content(node))
+            {
+                return Ok(false);
+            }
+            OpacitySource::ScaledLeaf(scale)
+        };
         let moving_layer = matches!(source, OpacitySource::MovingLayer);
+        let device_space = matches!(source, OpacitySource::ScaledLeaf(_));
         let Some((tile, clip)) =
             self.capture_opacity_tile(node, layout, path, frame, in_layout, source)?
         else {
             return Ok(false);
         };
-        self.draw_opacity_tile(
-            tile,
-            clip,
-            node.opacity(),
-            moving_layer && !crate::pixel_aligned(clip, frame.scale),
-        );
+        if device_space {
+            self.canvas.save();
+            self.canvas.reset_transform();
+            static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let drawn = if *BATCH
+                .get_or_init(|| std::env::var_os("XRACK_PARTICLE_BATCH").is_none_or(|v| v != "0"))
+            {
+                self.canvas.save();
+                self.canvas
+                    .intersect_scissor(clip.x, clip.y, clip.width, clip.height);
+                let r = tile.raster;
+                let batch = self.canvas.draw_atlas_instance(
+                    tile.image,
+                    [r.x, r.y, r.width, r.height],
+                    [tile.offset.x, tile.offset.y],
+                    node.opacity(),
+                );
+                self.canvas.restore();
+                batch
+            } else {
+                None
+            };
+            if let Some(new_draw) = drawn {
+                let stats = &mut self.retained_layers.opacity_atlas_stats;
+                stats.groups += 1;
+                stats.instanced_tiles += 1;
+                stats.instance_draws += u64::from(new_draw);
+            } else {
+                self.draw_opacity_tile(tile, clip, node.opacity(), false);
+            }
+            self.canvas.restore();
+        } else {
+            self.draw_opacity_tile(
+                tile,
+                clip,
+                node.opacity(),
+                moving_layer && !crate::pixel_aligned(clip, frame.scale),
+            );
+        }
         Ok(true)
     }
 
@@ -3558,6 +3620,7 @@ impl Renderer {
     ) -> Result<Option<(OpacityTilePlacement, Rect)>, String> {
         let (shadow, moving_layer) = match source {
             OpacitySource::Transient(shadow) => (shadow, false),
+            OpacitySource::ScaledLeaf(_) => (None, false),
             OpacitySource::MovingLayer | OpacitySource::Composited => (None, true),
         };
         if cfg!(any(target_os = "ios", target_os = "android"))
@@ -3571,19 +3634,33 @@ impl Renderer {
         // The retained painter handles the cache hint before this fallback.
         // Capture live content at its current phase and apply the ancestor's
         // shaped clip on the main canvas during replay.
-        let clipped_transient = matches!(source, OpacitySource::Transient(None))
-            && Self::can_capture_clipped_group(node, layout, frame.scale);
-        let Some((clip, device)) = transient_opacity_bounds(
-            node,
-            layout,
-            frame.scale,
-            limit,
-            shadow,
-            moving_layer || clipped_transient,
-        ) else {
+        let scaled_leaf = matches!(source, OpacitySource::ScaledLeaf(_));
+        let tile_scale = if let OpacitySource::ScaledLeaf(scale) = source {
+            scale
+        } else {
+            frame.scale
+        };
+        let clipped_transient = scaled_leaf
+            || matches!(source, OpacitySource::Transient(None))
+                && Self::can_capture_clipped_group(node, layout, frame.scale);
+        let bounds = if scaled_leaf {
+            // The leaf was checked before switching coordinate spaces. Keep
+            // the ancestor clip in the destination canvas, as for begin_layer.
+            opacity_bounds(layout, tile_scale, limit, None)
+        } else {
+            transient_opacity_bounds(
+                node,
+                layout,
+                tile_scale,
+                limit,
+                shadow,
+                moving_layer || clipped_transient,
+            )
+        };
+        let Some((clip, device)) = bounds else {
             return Ok(None);
         };
-        let raster = logical_bounds(device, frame.scale);
+        let raster = logical_bounds(device, tile_scale);
         let [width, height] = [device.width as u32, device.height as u32];
         self.retained_layers.opacity_demand.record(width, height);
         let demand = self.retained_layers.previous_opacity_demand;
@@ -3596,7 +3673,7 @@ impl Renderer {
         {
             return Ok(None);
         }
-        let mask = self.prepare_shadow_mask(shadow, layout, frame.scale, true)?;
+        let mask = self.prepare_shadow_mask(shadow, layout, tile_scale, true)?;
         if shadow.is_some() && mask.is_none() {
             return Ok(None);
         }
@@ -3609,9 +3686,10 @@ impl Renderer {
         {
             self.create_opacity_atlas(desired_edge);
         }
-        let share_tiles = self.retained_layers.opacity_tile_sharing && frame.scale >= 1.0;
+        let share_tiles =
+            !scaled_leaf && self.retained_layers.opacity_tile_sharing && tile_scale >= 1.0;
         let style = OpacityTileStyle {
-            scale: frame.scale,
+            scale: tile_scale,
             palette: frame.theme,
             in_layout,
         };
@@ -3644,7 +3722,34 @@ impl Renderer {
             [x as u32, y as u32]
         };
         atlas.last_frame = self.retained_layers.frame_number;
-        let tile = OpacityTilePlacement::new(image, edge, frame.scale, raster, position);
+        if scaled_leaf {
+            // Match the isolated painter's device-space scissor, integer
+            // origin and DPI. A second logical scaling would soften edges.
+            let transform = canvas_transform(&self.canvas);
+            let [tx, ty] = transform.translation();
+            let dst = Rect::new(device.x + tx, device.y + ty, device.width, device.height);
+            let tile = OpacityTilePlacement::new(image, edge, 1.0, dst, position);
+            let [x, y] = position.map(|n| n as f32);
+            if !self.record_opacity_tiles(
+                OpacityTilePlacement {
+                    scale: frame.scale,
+                    ..tile
+                },
+                |renderer| {
+                    renderer.canvas.reset();
+                    renderer.canvas.scissor(x, y, device.width, device.height);
+                    renderer.canvas.translate(x - device.x, y - device.y);
+                    renderer.canvas.scale(tile_scale, tile_scale);
+                    renderer.with_canvas_pixel_offset([dst.x - x, dst.y - y], |r| {
+                        r.paint_element(node, layout, path, frame, in_layout)
+                    })
+                },
+            )? {
+                return Ok(None);
+            }
+            return Ok(Some((tile, transform.map_rect(clip))));
+        }
+        let tile = OpacityTilePlacement::new(image, edge, tile_scale, raster, position);
         if shared.is_none() {
             let paint = shadow.map(|(source, clip)| shadow::ShadowPaint {
                 source,
@@ -4859,6 +4964,15 @@ fn transient_opacity_bounds(
     {
         return None;
     }
+    opacity_bounds(layout, scale, limit, shadow)
+}
+
+fn opacity_bounds(
+    layout: &LayoutNode,
+    scale: f32,
+    limit: u32,
+    shadow: Option<&(shadow::OuterShadow, Rect)>,
+) -> Option<(Rect, Rect)> {
     let content = layout.clip.intersect(layout.bounds);
     let clip = shadow.map_or(content, |(_, effect)| shadow::union(content, *effect));
     if !shadow::nonempty(clip) {

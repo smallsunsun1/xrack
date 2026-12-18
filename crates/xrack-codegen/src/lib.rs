@@ -389,16 +389,48 @@ impl<'a> VisualScope<'a> {
         }
     }
 
+    // Box::default can still construct its whole value on the stack in
+    // unoptimized builds. Bound that temporary independently of the number
+    // of bindings, especially while nested Loader children are being built.
+    const BLOCK_SIZE: usize = 128;
+    fn split_visuals(&self) -> bool {
+        self.row_index.is_none() && self.binding_types.len() >= 512
+    }
+    fn binding_owner(&self, component: &TokenStream, id: usize) -> TokenStream {
+        let owner = self.receiver_in(component);
+        if self.split_visuals() {
+            let block = format_ident!("__cache_{}", id / Self::BLOCK_SIZE);
+            quote!(#owner.#block)
+        } else {
+            owner
+        }
+    }
+
     fn declare(&self, component: &str, declarations: &mut TokenStream) {
         let name = self.state_name(component);
         let mut fields = TokenStream::new();
         if self.mounted_row {
             fields.extend(quote!(__item_mounts: ::xrack_runtime::ItemMounts,));
         }
-        for (id, value_type) in self.binding_types.iter().enumerate() {
-            let field = visual_field(id);
-            let rust_type = ty(value_type);
-            fields.extend(quote!(#field: ::xrack_runtime::Property<#rust_type>,));
+        for (i, chunk) in self.binding_types.chunks(Self::BLOCK_SIZE).enumerate() {
+            let mut members = TokenStream::new();
+            for (offset, value_type) in chunk.iter().enumerate() {
+                let field = visual_field(i * Self::BLOCK_SIZE + offset);
+                let rust_type = ty(value_type);
+                members.extend(quote!(#field: ::xrack_runtime::Property<#rust_type>,));
+            }
+            if self.split_visuals() {
+                let block = format_ident!("__cache_{i}");
+                let storage = format_ident!("__VisualBlock_{component}_{i}");
+                declarations.extend(quote! {
+                    #[allow(non_camel_case_types, non_snake_case)]
+                    #[derive(::core::default::Default)]
+                    struct #storage { #members }
+                });
+                fields.extend(quote!(#block: ::std::boxed::Box<#storage>,));
+            } else {
+                fields.extend(members);
+            }
         }
         for (&key, &element) in &self.row_checks {
             if control_link(element, "checked").is_some() {

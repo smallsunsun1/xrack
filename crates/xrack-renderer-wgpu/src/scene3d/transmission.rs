@@ -1,5 +1,6 @@
 //! Resolved opaque radiance shared by the thin transmission draws of a viewport.
 use std::collections::VecDeque;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use super::{pipeline::ColorOutput, supersampling::Supersampling};
 
@@ -150,14 +151,14 @@ impl OpaqueDepth {
         (multisampled, reverse_depth): (bool, bool),
     ) {
         let shader = self.shader.get_or_insert_with(|| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack 3D opaque depth sampling"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("transmission_depth.wgsl").into()),
             })
         });
         let slot = usize::from(multisampled) + usize::from(multisampled && reverse_depth);
         let pipeline = self.pipelines[slot].get_or_insert_with(|| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("XRack 3D opaque depth capture"),
                 layout: None,
                 module: shader,

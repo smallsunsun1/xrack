@@ -98,7 +98,7 @@ impl View {
             cache.dirty = cache.rebuild || cache.resident != cache.faces;
             return Ok(());
         }
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Mesh field and hybrid directional shadows"),
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
@@ -166,7 +166,7 @@ impl View {
             "raster_micro",
             &[&[(9, &source), (10, &info), (12, &coverage)]],
         );
-        let large = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let large = d.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Large sun triangles"),
             layout: None,
             vertex: wgpu::VertexState {

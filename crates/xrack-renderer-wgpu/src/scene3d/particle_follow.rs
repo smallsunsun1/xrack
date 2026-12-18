@@ -5,6 +5,7 @@ use super::{
     particle_affectors::AffectorBindings,
     particle_tracks::{TRACK_BINDING, particles_shader},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 pub(super) const FOLLOW_BINDING: u32 = PARTICLE_TRAIL_BINDING + 1;
 pub(super) const JOB_BINDING: u32 = FOLLOW_BINDING + 1;
@@ -127,11 +128,11 @@ impl FollowGenerator {
                         },
                     ),
             );
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack particle follow sampling"),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("XRack compute child particle birth anchors"),
                 layout: None,
                 module: &shader,

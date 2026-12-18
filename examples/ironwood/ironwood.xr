@@ -315,6 +315,7 @@ export component Ironwood inherits Window {
     in property <int> bot-choice: 2;
     in property <int> arena-choice: 0;
     in property <image> briefing;
+    out property <image> pulse-art: @image-url("assets/starfall.svg");
     in property <bool> system-open: false;
     in property <string> system-summary: "";
     in property <[SystemLine]> system-lines: [];
@@ -347,6 +348,7 @@ export component Ironwood inherits Window {
     in property <int> benchmark-ticks: 0;
     in property <bool> benchmark-windowed: false;
     in property <bool> smooth-motion: false;
+    in property <bool> retain-hud: false;
     signal sample-motion(seconds: float);
     in property <bool> playing: false;
     in property <bool> spectator: false;
@@ -747,8 +749,8 @@ export component Ironwood inherits Window {
             }
             for f in root.figures : Rectangle {
                 visible <- f.kind == 12;
-                x <- 602px + (f.x - root.pan-x) * root.zoom * 45px;
-                y <- 335px + ((f.z - root.pan-z) * root.ground-px * 1px - (2 + f.altitude) * 1px * root.height-px) * root.zoom;
+                x <- f.kind == 12 ? 602px + (f.x - root.pan-x) * root.zoom * 45px : 0px;
+                y <- f.kind == 12 ? 335px + ((f.z - root.pan-z) * root.ground-px * 1px - (2 + f.altitude) * 1px * root.height-px) * root.zoom : 0px;
                 width: 76px; height: 22px; border-color: #a18246; border-width: 1px;
                 background: #231f13e0; border-radius: 3px;
                 Image { x: 3px; y: 1px; width: 20px; height: 20px; source: @image-url("assets/commands.png"); source-clip-x: 633; source-clip-y: 946; source-clip-width: 301; source-clip-height: 301; image-fit: fill; }
@@ -769,7 +771,7 @@ export component Ironwood inherits Window {
                 x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
                 y <- 360px + (fx.z - root.pan-z - fx.altitude * root.height-px / root.ground-px - fx.radius) * root.zoom * root.ground-px * 1px;
                 width <- fx.radius * root.zoom * 90px; height <- fx.radius * root.zoom * root.ground-px * 2px;
-                source: @image-url("assets/starfall.svg"); image-fit: fill;
+                source <- root.pulse-art; image-fit: fill;
                 colorize <- fx.kind == 5 ? #ff593c : fx.kind == 4 ? #91c6ff : fx.kind == 2 ? #a2eaff : #86ffac;
                 opacity <- 0.76 * (1 - fx.phase * fx.phase);
             }
@@ -827,16 +829,16 @@ export component Ironwood inherits Window {
 
             for f in root.figures : Rectangle {
                 visible <- f.chosen || root.debug;
-                x <- 640px + (f.x - root.pan-x - f.radius) * root.zoom * 45px;
-                y <- 360px + (f.z - root.pan-z - f.radius - f.altitude * root.height-px / root.ground-px) * root.zoom * root.ground-px * 1px;
+                x <- f.chosen || root.debug ? 640px + (f.x - root.pan-x - f.radius) * root.zoom * 45px : 0px;
+                y <- f.chosen || root.debug ? 360px + (f.z - root.pan-z - f.radius - f.altitude * root.height-px / root.ground-px) * root.zoom * root.ground-px * 1px : 0px;
                 width <- f.radius * root.zoom * 90px; height <- f.radius * root.zoom * root.ground-px * 2px;
                 border-width: 2px; border-radius: 100px;
                 border-color <- root.debug || f.kind == 11 || f.kind == 18 || f.kind == 29 ? #fbd278 : #99eab4; background: #ffe99d0d;
             }
             for f in root.figures : Rectangle {
                 visible <- f.kind != 10 && f.kind != 12;
-                x <- (f.kind >= 14 && f.kind <= 16 ? 626px : 621px) + (f.x - root.pan-x) * root.zoom * 45px;
-                y <- 344px + ((f.z - root.pan-z) * root.ground-px * 1px - (f.altitude + f.height) * root.height-px * 1px) * root.zoom;
+                x <- f.kind != 10 && f.kind != 12 ? (f.kind >= 14 && f.kind <= 16 ? 626px : 621px) + (f.x - root.pan-x) * root.zoom * 45px : 0px;
+                y <- f.kind != 10 && f.kind != 12 ? 344px + ((f.z - root.pan-z) * root.ground-px * 1px - (f.altitude + f.height) * root.height-px * 1px) * root.zoom : 0px;
                 width <- f.kind >= 14 && f.kind <= 16 ? 28px : 38px; height: 6px; background: #120e0b; border-radius: 1px;
                 Rectangle { visible <- f.warded || f.inspired || f.chilled; y: -4px; width: 100%; height: 3px;
                     background <- f.warded ? #88eaff : f.inspired ? #fac65c : #539bef; }
@@ -901,7 +903,10 @@ export component Ironwood inherits Window {
                 entry <- loot;
                 take => { root.send("take", loot.serial, 0, 0, 0); }
             }
+            // The resource bar is opaque. Retain its complete paint between
+            // counter, clock, pointer and theme changes.
             Rectangle {
+                cache-rendering-hint <- root.retain-hud;
                 width: 1280px; height: 49px; background: #171514;
                 Image { width: 1280px; height: 49px; image-fit: cover; source: @image-url("assets/iron.png"); }
                 Rectangle { width: 1280px; height: 49px; background: @linear-gradient(180deg,#100e0caf,#21161135,#181413de); }
@@ -1081,9 +1086,14 @@ export component Ironwood inherits Window {
             }
             Rectangle {
                 y: 544px; width: 1280px; height: 176px;
-                background: #120f0f;
-                Image { width: 1280px; height: 176px; image-fit: cover; source: @image-url("assets/iron.png"); }
-                Rectangle { x: 13px; y: 15px; width: 241px; height: 149px; background: #07090c; }
+                // Keep the changing minimap, selection and hover tips out
+                // of the opaque backing layer.
+                Rectangle {
+                    width: 1280px; height: 176px; cache-rendering-hint <- root.retain-hud;
+                    background: #120f0f;
+                    Image { width: 1280px; height: 176px; image-fit: cover; source: @image-url("assets/iron.png"); }
+                    Rectangle { x: 13px; y: 15px; width: 241px; height: 149px; background: #07090c; }
+                }
                 Rectangle { x: 18px; y: 20px; width: 230px; height: 138px; background: #212c26; clip: true;
                     Image { width: 230px; height: 138px; source <- root.mini; image-fit: fill; }
                     Rectangle { x: 172px; y: 63px; width: 9px; height: 9px; border-width: 2px; border-color: #f28066; }

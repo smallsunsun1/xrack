@@ -20,6 +20,17 @@ impl<'a> Generator<'a> {
         } = parts;
         let globals =
             (!self.globals.is_empty()).then(|| quote!(__globals: __inputs.__globals.clone(),));
+        // With many siblings rustc at opt-level=0 can reserve stack slots
+        // for every child input struct in the same Rc::new_cyclic closure.
+        // Construct one child per call so those temporaries do not coexist
+        // while descending into another subtree. Preserve declaration order.
+        let isolate = self.instances.len() >= 32;
+        if isolate {
+            parts.methods.extend(quote! {
+                #[inline(never)]
+                fn __xr_build_child<T>(init:impl ::core::ops::FnOnce()->T)->T{init()}
+            });
+        }
         let mut instance_routes = TokenStream::new();
         let locale = self
             .with_locale
@@ -34,8 +45,8 @@ impl<'a> Generator<'a> {
             let child_inputs = format_ident!("__Inputs_{}", rust_name(component_name));
             let bindings = self.instance_inputs(instance, None, None)?;
             fields.extend(quote!(#field: ::xrack_runtime::LoaderChild<#component>,));
-            defaults.extend(quote! {
-                #field: {
+            let initializer = quote! {
+                {
                     let __xr_child_inputs = #child_inputs {
                         #bindings
                         #locale
@@ -44,8 +55,14 @@ impl<'a> Generator<'a> {
                         ..::core::default::Default::default()
                     };
                     ::xrack_runtime::LoaderChild::new(move || #component::#allocate(__xr_child_inputs))
-                },
-            });
+                }
+            };
+            let initializer = if isolate {
+                quote!(Self::__xr_build_child(|| #initializer))
+            } else {
+                initializer
+            };
+            defaults.extend(quote!(#field:#initializer,));
             if self.initialize_once {
                 once_initializers.extend(quote!(self.__state.#field.__initialize_once();));
             }

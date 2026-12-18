@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, io, path::Path};
 use xrack_assets::{TerrainCell, TerrainStream};
 use xrack_game::{
     foliage::{Foliage, Ground, PageFile, Plant, Proxy, Species, cell, mesh},
-    partition::{Cell, CellPlan, SimulationTier, StreamingSource},
+    partition::{Cell, CellPlan, SimulationTier},
 };
 use xrack_runtime::{InstanceTable3D, MeshAsset3D, scene3d::MAX_MESH_INSTANCES};
 
@@ -21,6 +21,7 @@ struct ViewKey {
     overrides: BTreeMap<Species, MeshAsset3D>,
     region: Region,
     player: Option<Cell>,
+    radius: u8,
     proxies: bool,
 }
 
@@ -163,6 +164,7 @@ impl Forest {
                 .collect(),
             region: frame.region,
             player: frame.playing.then_some(frame.source),
+            radius: map.scene.stream_quality.radius(),
             proxies: frame.proxies || frame.playing,
         };
         let same = self.shown.as_ref() == Some(&key);
@@ -171,7 +173,7 @@ impl Forest {
         }
         let plan = if let Some(center) = key.player {
             Some(CellPlan::build(
-                &[StreamingSource::near(center)],
+                &[super::source_for(map, center)],
                 std::iter::empty(),
             )?)
         } else {

@@ -1,6 +1,7 @@
 use crate::{Paint, Path, Renderer, canvas_transform, has_device_scale, rectangle::Solid};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_painter::{ImageFlags, ImageInfo, PixelFormat};
 use xrack_runtime::RowKey;
 
@@ -188,19 +189,22 @@ impl Renderer {
                 })
         });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("XRack retained geometry"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+            let mut pass = xrack_painter::renderer::timing::render(
+                encoder,
+                &wgpu::RenderPassDescriptor {
+                    label: Some("XRack retained geometry"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                },
+            );
             pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.draw(0..rectangles.len() as u32 * 6, 0..1);
@@ -224,12 +228,12 @@ impl Renderer {
 }
 
 fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack rectangle shader"),
         source: wgpu::ShaderSource::Wgsl(SHADER.into()),
     });
     let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("XRack retained rectangles"),
         layout: None,
         vertex: wgpu::VertexState {

@@ -39,6 +39,12 @@ pub struct BlendSpace {
     pub vertical: i32,
     #[inspect(label = "自定义采样")]
     pub points: Vec<BlendPoint>,
+    /// A prefix-ordered full binary tree. Empty selects the existing blend space.
+    #[inspect(label = "混合树")]
+    pub tree: Vec<BlendNode>,
+    /// Optional imported skeleton selector. The unmasked pose is the center clip.
+    #[inspect(label = "遮罩根骨骼")]
+    pub mask_root: String,
 }
 impl Default for BlendSpace {
     fn default() -> Self {
@@ -53,6 +59,8 @@ impl Default for BlendSpace {
             horizontal: 0,
             vertical: 0,
             points: Vec::new(),
+            tree: Vec::new(),
+            mask_root: String::new(),
         }
     }
 }
@@ -143,5 +151,225 @@ fn diamond_preserves_normalized_weights_and_clamps_speed() {
                     .all(|(a, b)| (a - b).abs() < 1e-12)
             );
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Reflect, PartialEq, Eq)]
+pub enum BlendAxis {
+    #[default]
+    Clip,
+    Speed,
+    Horizontal,
+    Vertical,
+    Weight,
+}
+#[derive(Clone, Debug, Reflect, PartialEq, Eq)]
+pub struct BlendNode {
+    pub axis: BlendAxis,
+    pub clip: String,
+    #[inspect(min=-100,max=100)]
+    pub low: i32,
+    #[inspect(min=-100,max=100)]
+    pub high: i32,
+    #[inspect(min = 0, max = 100)]
+    pub weight: i32,
+    #[inspect(min=-2400,max=2400)]
+    pub layout_x: i32,
+    #[inspect(min=-2400,max=2400)]
+    pub layout_y: i32,
+}
+impl Default for BlendNode {
+    fn default() -> Self {
+        Self {
+            axis: BlendAxis::Clip,
+            clip: String::new(),
+            low: 0,
+            high: 100,
+            weight: 50,
+            layout_x: 0,
+            layout_y: 0,
+        }
+    }
+}
+impl BlendNode {
+    pub fn clip(name: impl Into<String>) -> Self {
+        Self {
+            clip: name.into(),
+            ..Default::default()
+        }
+    }
+    pub fn ratio(&self, input: [f64; 2]) -> f64 {
+        let [x, y] = input;
+        let v = match self.axis {
+            BlendAxis::Clip => return 0.,
+            BlendAxis::Weight => return f64::from(self.weight) / 100.,
+            BlendAxis::Speed => x.hypot(y),
+            BlendAxis::Horizontal => x,
+            BlendAxis::Vertical => y,
+        };
+        ((v * 100. - f64::from(self.low)) / (f64::from(self.high) - f64::from(self.low)))
+            .clamp(0., 1.)
+    }
+}
+/// Per-node contribution and depth, in the authored order. The same
+/// evaluator drives the editor meters and runtime clip weights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contribution {
+    pub depth: usize,
+    pub weight: f64,
+}
+impl BlendSpace {
+    pub const MAX_TREE_NODES: usize = 15;
+    pub fn branch_range(&self, slot: usize) -> Result<std::ops::Range<usize>, &'static str> {
+        let nodes = self.contributions([0., 0.])?;
+        let depth = nodes.get(slot).ok_or("节点不存在")?.depth;
+        let end = nodes
+            .iter()
+            .enumerate()
+            .skip(slot + 1)
+            .find(|(_, p)| p.depth <= depth)
+            .map_or(nodes.len(), |(i, _)| i);
+        Ok(slot..end)
+    }
+    /// Rewire two independent child ports without invalidating the prefix tree.
+    pub fn swap_branches(&mut self, first: usize, second: usize) -> Result<(), &'static str> {
+        let a = self.branch_range(first.min(second))?;
+        let b = self.branch_range(first.max(second))?;
+        if a.end > b.start {
+            return Err("不能交换自身或包含祖先的子树");
+        }
+        let mut nodes = self.tree.clone();
+        let x = nodes[a.clone()].to_vec();
+        let y = nodes[b.clone()].to_vec();
+        nodes.splice(b, x);
+        nodes.splice(a, y);
+        self.tree = nodes;
+        Ok(())
+    }
+    pub fn contributions(&self, input: [f64; 2]) -> Result<Vec<Contribution>, &'static str> {
+        if self.tree.is_empty()
+            || self.tree.len() > Self::MAX_TREE_NODES
+            || !input.iter().all(|x| x.is_finite())
+        {
+            return Err("混合树需要 1 至 15 个节点和有限的输入值");
+        }
+        let mut todo = vec![Contribution {
+            depth: 0,
+            weight: 1.,
+        }];
+        let mut out = Vec::with_capacity(self.tree.len());
+        for node in &self.tree {
+            let p = todo.pop().ok_or("混合树存在未连接的节点")?;
+            out.push(p);
+            if node.axis == BlendAxis::Clip {
+                if node.clip.trim().is_empty() {
+                    return Err("混合树缺少动画片段");
+                }
+            } else {
+                if node.low >= node.high
+                    || node.low < -100
+                    || node.high > 100
+                    || !(0..=100).contains(&node.weight)
+                {
+                    return Err("混合范围无效");
+                }
+                let b = node.ratio(input);
+                for k in [b, 1. - b] {
+                    todo.push(Contribution {
+                        depth: p.depth + 1,
+                        weight: p.weight * k,
+                    });
+                }
+            }
+        }
+        if !todo.is_empty() {
+            return Err("混合节点需要两个子节点");
+        }
+        Ok(out)
+    }
+    /// Collect duplicate clips before converting normalized weights into
+    /// sequential full-body blend factors.
+    pub fn tree_clips(&self, input: [f64; 2]) -> Result<Vec<(&str, f64)>, &'static str> {
+        let mut clips: Vec<(&str, f64)> = Vec::new();
+        for (node, p) in self.tree.iter().zip(self.contributions(input)?) {
+            if node.axis != BlendAxis::Clip || p.weight <= 0. {
+                continue;
+            }
+            if let Some(entry) = clips.iter_mut().find(|(name, _)| *name == node.clip) {
+                entry.1 += p.weight;
+            } else {
+                clips.push((&node.clip, p.weight));
+            }
+        }
+        Ok(clips)
+    }
+}
+#[test]
+fn nested_weights_conserve_motion_and_reject_partial_trees() {
+    use BlendAxis::*;
+    let mut s = BlendSpace {
+        tree: vec![
+            BlendNode {
+                axis: Speed,
+                ..Default::default()
+            },
+            BlendNode::clip("Idle"),
+            BlendNode {
+                axis: Horizontal,
+                low: -100,
+                ..Default::default()
+            },
+            BlendNode::clip("Left"),
+            BlendNode::clip("Right"),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        s.tree_clips([0.5, 0.]).unwrap(),
+        [("Idle", 0.5), ("Left", 0.125), ("Right", 0.375)]
+    );
+    s.tree[4].clip = "Left".to_owned();
+    assert_eq!(
+        s.tree_clips([0.5, 0.]).unwrap(),
+        [("Idle", 0.5), ("Left", 0.5)]
+    );
+    s.tree.pop();
+    assert!(s.tree_clips([0., 0.]).is_err());
+    assert!(s.tree_clips([f64::NAN, 0.]).is_err());
+}
+
+/// Optional blend overrides keyed by stable MotionGraph node IDs.
+#[derive(Component, Reflect, Clone, Default, Debug, PartialEq, Eq)]
+pub struct StateBlends {
+    pub entries: Vec<StateBlend>,
+}
+#[derive(Reflect, Clone, Default, Debug, PartialEq, Eq)]
+pub struct StateBlend {
+    pub node: u32,
+    pub space: BlendSpace,
+}
+impl StateBlends {
+    pub fn get(&self, node: u32) -> Option<&BlendSpace> {
+        self.entries
+            .iter()
+            .find(|b| b.node == node)
+            .map(|b| &b.space)
+    }
+    pub fn validate(&self, graph: &crate::graph::MotionGraph) -> Result<(), &'static str> {
+        let mut used = std::collections::BTreeSet::new();
+        for b in &self.entries {
+            if !used.insert(b.node)
+                || !matches!(
+                    graph.graph.node(b.node).map(|n| &n.kind),
+                    Some(crate::graph::NodeKind::State { .. })
+                )
+            {
+                return Err("动画混合引用了不存在或重复的状态");
+            }
+            if !b.space.tree.is_empty() {
+                b.space.contributions([0., 0.])?;
+            }
+        }
+        Ok(())
     }
 }

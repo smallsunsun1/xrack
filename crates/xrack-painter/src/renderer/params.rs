@@ -9,6 +9,7 @@ use super::ShaderType;
 
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Params {
+    pub(crate) atlas_instances: bool,
     pub(crate) scissor_mat: [f32; 12],
     pub(crate) paint_mat: [f32; 12],
     pub(crate) inner_col: [f32; 4],

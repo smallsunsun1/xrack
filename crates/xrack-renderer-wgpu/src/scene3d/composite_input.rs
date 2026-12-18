@@ -1,5 +1,6 @@
 use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::{HashMap, VecDeque};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
     Node, Value,
@@ -184,7 +185,7 @@ impl CompositeInputs {
                 },
                 count: None,
             };
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("XRack scene capture inputs"),
                 entries: &[
                     texture(0),
@@ -204,7 +205,7 @@ impl CompositeInputs {
         });
         let pipeline = self.pipelines.entry(key).or_insert_with(|| {
             let shader = self.shader.get_or_insert_with(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("XRack capture composite"),
                     source: wgpu::ShaderSource::Wgsl(
                         format!(
@@ -215,7 +216,7 @@ impl CompositeInputs {
                     ),
                 })
             });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack scene capture composite"),
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
@@ -264,7 +265,7 @@ impl CompositeInputs {
             for target in targets[1..].iter_mut().flatten() {
                 target.write_mask = wgpu::ColorWrites::empty();
             }
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("XRack scene capture composite"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {

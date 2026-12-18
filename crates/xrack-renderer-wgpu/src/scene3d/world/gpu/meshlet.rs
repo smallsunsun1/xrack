@@ -54,6 +54,115 @@ pub(super) struct Inputs<'a> {
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+// A level records the first output extent of one dispatch. The shader
+// emits one to four adjacent levels, preserving every packed offset.
+struct ReductionPlan {
+    steps: Vec<usize>,
+    split: Option<Vec<usize>>,
+    values: u64,
+}
+
+impl ReductionPlan {
+    fn new(d: &Device, size: [u32; 2]) -> Result<Self> {
+        let mut dim = size;
+        let mut values = 0;
+        let mut count = 0;
+        loop {
+            dim = dim.map(|n| n.div_ceil(2));
+            count += 1;
+            values += u64::from(dim[0]) * u64::from(dim[1]);
+            if dim == [1, 1] {
+                break;
+            }
+        }
+        if values > u64::from(u32::MAX) {
+            return Err("depth pyramid overflow".into());
+        }
+        let mode = std::env::var("XRACK_HIZ_REDUCTION").ok();
+        let steps = if count == 1 || mode.as_deref() == Some("split") {
+            vec![1; count]
+        } else {
+            depth_steps(count)?
+        };
+        let tune = mode.as_deref() == Some("auto")
+            && steps.len() < count
+            && count <= 16
+            && d.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        Ok(Self {
+            steps,
+            split: tune.then(|| vec![1; count]),
+            values,
+        })
+    }
+
+    fn bytes(&self, shared: bool) -> u64 {
+        let tables = self.steps.len() + self.split.as_ref().map_or(0, Vec::len);
+        let intervals = if shared { 0 } else { self.values * 8 };
+        // At most three private measurement slots (resolve, readback).
+        intervals + 32 * tables as u64 + if self.split.is_some() { 3 * 512 } else { 0 }
+    }
+}
+
+fn depth_steps(count: usize) -> Result<Vec<usize>> {
+    #[cfg(xrg_experiment)]
+    {
+        use xrg_plans::graph::{Backend, RenderGraph};
+        let backend = Backend::selected();
+        #[cfg(xrg_live)]
+        let backend =
+            backend.or_else(|| crate::scene3d::render_world::use_mlir().then_some(Backend::Mlir));
+        if let Some(backend) = backend {
+            let dump = std::env::var_os("XRACK_XRG_DUMP").is_some();
+            let (steps, timing) = RenderGraph::depth_reductions(backend, count, dump)?;
+            if dump {
+                eprintln!("xrg-hiz {backend:?} {steps:?}\n{}", timing.dump);
+            }
+            return Ok(steps);
+        }
+    }
+    Ok((0..count).step_by(4).map(|i| (count - i).min(4)).collect())
+}
+
+fn levels(
+    d: &Device,
+    size: [u32; 2],
+    reverse: bool,
+    steps: &[usize],
+    reduce: &wgpu::ComputePipeline,
+    data: &Buffer,
+) -> Vec<Level> {
+    let mut dim = size;
+    let (mut read, mut write) = (0u32, 0u32);
+    let mut result = Vec::with_capacity(steps.len());
+    for &n in steps {
+        let [w, h] = dim;
+        let mut bytes = Vec::with_capacity(32);
+        words(
+            &mut bytes,
+            [w, h, read, write, u32::from(reverse), n as u32, 0, 0],
+        );
+        let parameters = buffer(d, "Hi-Z levels", &bytes, Use::UNIFORM);
+        let group = (!result.is_empty()).then(|| {
+            bind(
+                d,
+                &reduce.get_bind_group_layout(0),
+                &[(0, &parameters), (1, data)],
+            )
+        });
+        result.push(Level {
+            parameters,
+            size: dim.map(|v| v.div_ceil(2)),
+            group,
+        });
+        for _ in 0..n {
+            dim = dim.map(|v| v.div_ceil(2));
+            read = write;
+            write += dim[0] * dim[1];
+        }
+    }
+    result
+}
+
 struct Level {
     parameters: Buffer,
     size: [u32; 2],
@@ -63,8 +172,11 @@ struct Pyramid {
     size: [u32; 2],
     reverse: bool,
     data: Buffer,
-    scratch: Option<Rc<budget::DepthScratch>>,
+    _scratch: Option<Rc<budget::DepthScratch>>,
     levels: Vec<Level>,
+    split: Option<Vec<Level>>,
+    schedule: crate::viewport_gpu_timing::profile::Pair,
+    charged: u64,
     test: wgpu::BindGroup,
     select: wgpu::BindGroup,
     cut: Option<wgpu::BindGroup>,
@@ -76,31 +188,10 @@ impl Pyramid {
         reverse: bool,
         pass: &Meshlets,
         lease: &budget::Lease,
+        plan: ReductionPlan,
     ) -> Result<Self> {
-        let mut input = size;
-        let mut read = 0u32;
-        let mut write = 0u32;
-        let mut levels = vec![];
-        loop {
-            let [w, h] = input;
-            let mut bytes = vec![];
-            words(&mut bytes, [w, h, read, write, u32::from(reverse), 0, 0, 0]);
-            let parameters = buffer(d, "Hi-Z level", &bytes, Use::UNIFORM);
-            input = input.map(|v| v.div_ceil(2));
-            levels.push(Level {
-                parameters,
-                size: input,
-                group: None,
-            });
-            read = write;
-            write = write
-                .checked_add(input[0] * input[1])
-                .ok_or("depth pyramid overflow")?;
-            if input == [1, 1] {
-                break;
-            }
-        }
-        let bytes = 8 * u64::from(write);
+        let charged = plan.bytes(pass.cut.is_some() && size != [1, 1]);
+        let bytes = 8 * plan.values;
         if bytes
             > d.limits()
                 .max_storage_buffer_binding_size
@@ -117,13 +208,11 @@ impl Pyramid {
             || storage(d, "Depth interval pyramid", bytes, Use::empty()),
             |v| v.buffer.clone(),
         );
-        for level in levels.iter_mut().skip(1) {
-            level.group = Some(bind(
-                d,
-                &pass.reduce.get_bind_group_layout(0),
-                &[(0, &level.parameters), (1, &data)],
-            ));
-        }
+        let split = plan
+            .split
+            .as_ref()
+            .map(|steps| levels(d, size, reverse, steps, &pass.reduce, &data));
+        let levels = levels(d, size, reverse, &plan.steps, &pass.reduce, &data);
         let mut resources = pass.inputs.iter().map(|(k, b)| (*k, b)).collect::<Vec<_>>();
         resources.push((7, &data));
         let test = bind(d, &pass.test.get_bind_group_layout(0), &resources);
@@ -145,9 +234,94 @@ impl Pyramid {
             size,
             reverse,
             data,
-            scratch,
+            _scratch: scratch,
             levels,
+            split,
+            charged,
+            schedule: Default::default(),
             test,
+        })
+    }
+}
+
+// Ordinary geometry can reuse the native prepass attachment. Only the
+// packed reduction buffers persist; depth itself is always from this frame.
+pub(crate) struct ScenePyramid {
+    size: [u32; 2],
+    reverse: bool,
+    samples: u32,
+    intervals: Buffer,
+    seed: wgpu::ComputePipeline,
+    reduce: wgpu::ComputePipeline,
+    levels: Vec<Level>,
+}
+
+impl ScenePyramid {
+    pub(crate) fn record(
+        slot: &mut Option<Self>,
+        d: &Device,
+        enc: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+        reverse: bool,
+    ) -> Option<ViewDepth> {
+        let tex = view.texture();
+        let samples = tex.sample_count();
+        if [tex.width(), tex.height()] != size
+            || size.contains(&0)
+            || !tex.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
+            || tex.format() != crate::scene3d::DEPTH_FORMAT
+            || d.limits().max_compute_workgroup_size_y < 8
+            || d.limits().max_compute_workgroup_storage_size < 512
+        {
+            return None;
+        }
+        if slot
+            .as_ref()
+            .is_none_or(|s| s.size != size || s.reverse != reverse || s.samples != samples)
+        {
+            let plan = ReductionPlan::new(d, size).ok()?;
+            let bytes = plan.values * 8;
+            if bytes
+                > (32u64 << 20)
+                    .min(d.limits().max_storage_buffer_binding_size)
+                    .min(d.limits().max_buffer_size)
+            {
+                return None;
+            }
+            let module = shader(d, "Scene Hi-Z", include_str!("../hiz.wgsl"));
+            let make = |name| {
+                d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            };
+            let seed = make(if samples > 1 { "seed_ms" } else { "seed" });
+            let reduce = make("reduce_depth");
+            let intervals = storage(d, "Scene depth intervals", bytes, Use::empty());
+            let levels = levels(d, size, reverse, &plan.steps, &reduce, &intervals);
+            *slot = Some(Self {
+                size,
+                samples,
+                reverse,
+                intervals,
+                seed,
+                reduce,
+                levels,
+            });
+        }
+        let p = slot.as_ref()?;
+        record_levels(d, enc, &p.seed, &p.reduce, view, &p.intervals, &p.levels);
+        Some(ViewDepth {
+            view: view.clone(),
+            intervals: p.intervals.clone(),
+            size,
+            reverse,
+            dirty: true,
         })
     }
 }
@@ -280,7 +454,7 @@ fn combined_depth(
     let (intervals, size, reverse) = (p.data.clone(), p.size, p.reverse);
     mesh.depth(d, enc, targets, &resources.indirect, &draws)?;
     let surface = mesh.view.as_ref().ok_or("missing receiver depth")?.clone();
-    mesh.reduce(d, enc)?;
+    mesh.reduce(d, enc, stats)?;
     stats.depth_builds += 1;
     Ok(ViewDepth {
         view: surface,
@@ -292,6 +466,7 @@ fn combined_depth(
 }
 
 pub(super) struct Meshlets {
+    period: f32,
     pub stride: u32,
     pub clusters: Buffer,
     pub order: Buffer,
@@ -355,7 +530,13 @@ fn dispatch(
     pass.dispatch_workgroups(x, y, 1);
 }
 impl Meshlets {
-    pub fn new(device: &Device, catalog: &Catalog, capacity: u32, i: Inputs<'_>) -> Result<Self> {
+    pub fn new(
+        device: &Device,
+        period: f32,
+        catalog: &Catalog,
+        capacity: u32,
+        i: Inputs<'_>,
+    ) -> Result<Self> {
         let stride = catalog.max_triangles.div_ceil(64);
         let count = u64::from(stride) * u64::from(capacity);
         let limits = device.limits();
@@ -409,7 +590,7 @@ impl Meshlets {
         let clustered =
             !occluders.is_empty() && catalog.stream.as_ref().is_some_and(|s| s.tree.is_some());
         let depth = [false, true].map(|reverse| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Occluder depth"),
                 layout: None,
                 vertex: wgpu::VertexState {
@@ -457,7 +638,7 @@ impl Meshlets {
         });
         let hz = shader(device, "Hi-Z reduction", include_str!("../hiz.wgsl"));
         let make = |module: &wgpu::ShaderModule, name: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: None,
                 module,
@@ -532,6 +713,7 @@ impl Meshlets {
             raster,
             seed,
             reduce,
+            period,
             test,
             pack,
             inputs,
@@ -553,27 +735,11 @@ impl Meshlets {
             .as_ref()
             .is_none_or(|p| p.size != size || p.reverse != reverse)
         {
-            let mut dims = size;
-            let mut bytes = 0u64;
-            loop {
-                dims = dims.map(|n| n.div_ceil(2));
-                if self.cut.is_none() || size == [1, 1] {
-                    bytes += u64::from(dims[0]) * u64::from(dims[1]) * 8;
-                }
-                bytes += 32;
-                if dims == [1, 1] {
-                    break;
-                }
-            }
-            let old = self.pyramid.as_ref().map_or(0, |p| {
-                (if p.scratch.is_none() {
-                    p.data.size()
-                } else {
-                    0
-                }) + 32 * p.levels.len() as u64
-            });
+            let plan = ReductionPlan::new(d, size)?;
+            let bytes = plan.bytes(self.cut.is_some() && size != [1, 1]);
+            let old = self.pyramid.as_ref().map_or(0, |p| p.charged);
             lease.charge(budget::Storage::Depth, bytes)?;
-            match Pyramid::new(d, size, reverse, self, lease) {
+            match Pyramid::new(d, size, reverse, self, lease, plan) {
                 Ok(p) => self.pyramid = Some(p),
                 Err(e) => {
                     lease.charge(budget::Storage::Depth, old)?;
@@ -630,42 +796,34 @@ impl Meshlets {
         self.view = Some(view);
         Ok(())
     }
-    pub fn reduce(&mut self, d: &Device, enc: &mut wgpu::CommandEncoder) -> Result<()> {
-        let p = self.pyramid.as_ref().ok_or("missing depth levels")?;
+    pub fn reduce(
+        &mut self,
+        d: &Device,
+        enc: &mut wgpu::CommandEncoder,
+        stats: &mut Statistics,
+    ) -> Result<()> {
+        let p = self.pyramid.as_mut().ok_or("missing depth levels")?;
         let view = self.view.take().ok_or("missing occluder pass")?;
-        let seed = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Hi-Z input"),
-            layout: &self.seed.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: p.levels[0].parameters.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: p.data.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-            ],
-        });
-        for l in &p.levels {
-            let (pipeline, group) = l
-                .group
-                .as_ref()
-                .map_or((&self.seed, &seed), |g| (&self.reduce, g));
-            dispatch(
-                enc,
-                pipeline,
-                group,
-                "Hi-Z reduce",
-                l.size.map(|n| n.div_ceil(8)),
-            );
+        let (stages, probe) = if let Some(split) = &p.split {
+            let (choice, probe, medians) =
+                p.schedule
+                    .choose(d, self.period, [p.levels.len(), split.len()]);
+            if let Some(times) = medians {
+                stats.depth_profile_ns = times;
+                stats.depth_profile_decisions += 1;
+            }
+            (if choice == 0 { &p.levels } else { split }, probe)
+        } else {
+            (&p.levels, None)
+        };
+        record_levels(d, enc, &self.seed, &self.reduce, &view, &p.data, stages);
+        if let Some(probe) = probe {
+            probe.finish(enc);
         }
+        stats.depth_dispatches += stages.len() as u64;
         Ok(())
     }
+
     pub(super) fn occlude_cut(&self, enc: &mut wgpu::CommandEncoder, count: u32) -> Result<()> {
         let (Some(kernel), Some(group)) = (
             &self.cut,
@@ -718,4 +876,168 @@ impl Meshlets {
         self.pack.dispatch(enc, 0, [1; 3]);
         Ok(())
     }
+}
+
+fn record_levels(
+    d: &Device,
+    enc: &mut wgpu::CommandEncoder,
+    seed_pipeline: &wgpu::ComputePipeline,
+    reduce: &wgpu::ComputePipeline,
+    view: &wgpu::TextureView,
+    data: &Buffer,
+    stages: &[Level],
+) {
+    let seed = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Hi-Z input"),
+        layout: &seed_pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: stages[0].parameters.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: data.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: if view.texture().sample_count() > 1 {
+                    3
+                } else {
+                    2
+                },
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+        ],
+    });
+    for l in stages {
+        let (pipeline, group) = l
+            .group
+            .as_ref()
+            .map_or((seed_pipeline, &seed), |g| (reduce, g));
+        dispatch(
+            enc,
+            pipeline,
+            group,
+            "Hi-Z reduce",
+            l.size.map(|n| n.div_ceil(8)),
+        );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn fused_depth_preserves_every_interval() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+            @vertex fn plane(@builtin(vertex_index) vertex:u32)->@builtin(position) vec4f{
+              let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
+              return vec4f(p[vertex],select(0.25,0.75,vertex==1u),1.);
+            }
+        "#
+            .into(),
+        ),
+    });
+    let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("plane"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: None,
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let module = super::shader(&device, "intervals", include_str!("../hiz.wgsl"));
+    let [seed, reduce] = ["seed", "reduce_depth"].map(|name| {
+        device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(name),
+            layout: None,
+            module: &module,
+            entry_point: Some(name),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    });
+    for size in [[1, 1], [17, 1], [1, 67], [258, 515], [1025, 511]] {
+        let depth = crate::scene3d::attachment_view(
+            &device,
+            size,
+            DEPTH,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            "test interval depth",
+        );
+        let plan = ReductionPlan::new(&device, size)?;
+        let n = plan.steps.iter().sum();
+        let bytes = plan.values * 8;
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 2 * bytes,
+            usage: Use::COPY_DST | Use::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let out = storage(&device, "test pyramid", bytes, Use::COPY_SRC);
+        for reverse in [false, true] {
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(if reverse { 0. } else { 1. }),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&pipeline);
+                pass.set_scissor_rect(0, 0, (size[0] - size[0] / 7).max(1), size[1]);
+                pass.draw(0..3, 0..1);
+            }
+            for (i, steps) in [depth_steps(n)?, vec![1; n]].iter().enumerate() {
+                let batch = levels(&device, size, reverse, steps, &reduce, &out);
+                record_levels(&device, &mut enc, &seed, &reduce, &depth, &out, &batch);
+                enc.copy_buffer_to_buffer(&out, 0, &read, bytes * i as u64, bytes);
+            }
+            queue.submit([enc.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            read.slice(..)
+                .map_async(wgpu::MapMode::Read, move |s| tx.send(s).unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely())?;
+            rx.recv()??;
+            let data = read.slice(..).get_mapped_range()?;
+            let (a, b) = data.split_at(bytes as usize);
+            assert!(
+                a == b,
+                "mismatched {size:?}, reverse={reverse}, first byte {:?}",
+                a.iter().zip(b).position(|(a, b)| a != b)
+            );
+            assert!(a.iter().any(|&v| v != 0));
+            drop(data);
+            read.unmap();
+        }
+    }
+    Ok(())
 }

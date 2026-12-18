@@ -195,6 +195,10 @@ pub fn specialize_material_receiver(
     if single {
         b.when(b.binary(Bin::Greater, count, b.u(32)), || {
             for word in 0..4 {
+                if word == 2 {
+                    // The two-word grid has no live bits above light 63.
+                    b.when(b.binary(Bin::LessEqual, count, b.u(64)), || b.ret(count));
+                }
                 let base = b.u(32 * word);
                 b.when(b.binary(Bin::Less, start, b.u(32 * (word + 1))), || {
                     let shift = b.binary(
@@ -260,19 +264,28 @@ pub fn specialize_material_receiver(
         .ok_or("missing PCF offsets")?;
     let coords = helper(&m, "shadow_coordinate")?;
     let compare = helper(&m, "compare_filtered")?;
-    let coordinate = b.call(
-        coords,
-        vec![
-            map,
-            world,
-            face,
-            b.expr(E::Literal(Literal::Bool(false))),
-            b.at(sampling, 3),
-        ],
-    );
+    let fixed = single && std::env::var_os("XRACK_SINGLE_PROJECTOR").is_none_or(|v| v != "0");
+    let planar = b.expr(E::Literal(Literal::Bool(false)));
+    let coordinate = if fixed {
+        b.call(
+            helper(&m, "project_shadow")?,
+            vec![
+                world,
+                b.i(0),
+                b.at(sampling, 3),
+                planar,
+                b.splat(VectorSize::Bi, b.f(0.0)),
+            ],
+        )
+    } else {
+        b.call(coords, vec![map, world, face, planar, b.at(sampling, 3)])
+    };
     let layer = b.at(coordinate, 2);
     b.when(b.binary(Bin::Less, layer, b.i(0)), || b.ret(b.f(1.)));
-    let tile = b.load(b.index(b.at(b.global(shadows), tiles as u32), layer));
+    let tile = b.load(b.index(
+        b.at(b.global(shadows), tiles as u32),
+        if fixed { b.i(0) } else { layer },
+    ));
     let radius = b.splat(
         VectorSize::Bi,
         b.binary(

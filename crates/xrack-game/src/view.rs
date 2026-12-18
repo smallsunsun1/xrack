@@ -371,7 +371,20 @@ impl OrbitRig {
         self.along_axis_at([0.; 3], index, delta)
     }
     pub fn along_axis_at(&self, at: [f64; 3], index: usize, delta: [f64; 2]) -> f64 {
-        let [x, y] = self.axis_at(at, index);
+        if index >= 3 {
+            return 0.;
+        }
+        let mut dir = [0.; 3];
+        dir[index] = 1.;
+        self.along_direction(at, dir, delta)
+    }
+    /// Differential screen projection of a world direction at a specific pivot.
+    fn projected_direction(&self, at: [f64; 3], dir: [f64; 3]) -> [f64; 2] {
+        let axes: [[_; 2]; 3] = std::array::from_fn(|i| self.axis_at(at, i));
+        std::array::from_fn(|j| (0..3).map(|i| dir[i] * axes[i][j]).sum())
+    }
+    pub fn along_direction(&self, at: [f64; 3], dir: [f64; 3], delta: [f64; 2]) -> f64 {
+        let [x, y] = self.projected_direction(at, dir);
         let len = x * x + y * y;
         if len < 1e-8 {
             return 0.;
@@ -380,14 +393,29 @@ impl OrbitRig {
         if !self.perspective {
             return shift;
         }
-        let denom = 1. - shift * self.basis()[2][index] / self.depth(at).max(0.01);
+        let denom = 1.
+            - shift
+                * self.basis()[2]
+                    .into_iter()
+                    .zip(dir)
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>()
+                / self.depth(at).max(0.01);
         if denom < 1e-6 { 0. } else { shift / denom }
     }
     pub fn handle(&self, index: usize) -> [f64; 2] {
         self.handle_at([0.; 3], index)
     }
     pub fn handle_at(&self, at: [f64; 3], index: usize) -> [f64; 2] {
-        let [x, y] = self.axis_at(at, index);
+        if index >= 3 {
+            return [0.; 2];
+        }
+        let mut dir = [0.; 3];
+        dir[index] = 1.;
+        self.direction_handle(at, dir)
+    }
+    pub fn direction_handle(&self, at: [f64; 3], dir: [f64; 3]) -> [f64; 2] {
+        let [x, y] = self.projected_direction(at, dir);
         if x.hypot(y) < 1e-4 {
             return [0.; 2];
         }
@@ -521,4 +549,21 @@ fn camera_curves_preserve_eye_or_target_and_cut_between_projections() {
             .sample(b.pose(), f64::NAN, CameraCurve::Linear)
             .is_none()
     );
+}
+
+#[test]
+fn directed_handles_invert_perspective_motion() {
+    let mut camera = OrbitRig::default();
+    camera.orbit([58., 30.]);
+    let pos = [1., 0.5, 2.];
+    for perspective in [false, true] {
+        camera.perspective = perspective;
+        let dir = [0.6, 0., -0.8];
+        let p = camera.project(pos);
+        let q = camera.project(std::array::from_fn(|i| pos[i] + dir[i] * 1.75));
+        let distance = camera.along_direction(pos, dir, [q[0] - p[0], q[1] - p[1]]);
+        assert!((distance - 1.75).abs() < 1e-6, "{distance}");
+        let [x, y] = camera.direction_handle(pos, dir);
+        assert!((x.hypot(y) - 36.).abs() < 1e-6);
+    }
 }

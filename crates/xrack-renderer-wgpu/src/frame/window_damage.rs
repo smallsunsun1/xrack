@@ -8,6 +8,7 @@ use std::{
 use web_time::Instant;
 use xrack_layout::PaintPath;
 use xrack_layout::item::{ButtonStyle, ContainerPaint, ItemPaint, paint as item_paint};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{CAPTURE_TEXTURE_PREFIX, ItemKind, SceneFeature};
 
@@ -2476,11 +2477,11 @@ impl WindowSolidFill {
         } else {
             shader.into()
         };
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack solid window damage"),
             source: wgpu::ShaderSource::Wgsl(source),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("XRack solid window damage"),
             layout: None,
             module: &shader,
@@ -2583,7 +2584,7 @@ struct WindowBlitter {
 
 impl WindowBlitter {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack window image input"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -2596,16 +2597,16 @@ impl WindowBlitter {
                 count: None,
             }],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("XRack window image transfer"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack window image transfer"),
             source: wgpu::ShaderSource::Wgsl(include_str!("pixel_blit.wgsl").into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack window image transfer"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -2656,20 +2657,23 @@ impl WindowBlitter {
         target: &wgpu::Texture,
     ) {
         let view = target.create_view(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("XRack transfer window image"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    // The full-screen triangle replaces the previous image.
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let mut pass = xrack_painter::renderer::timing::render(
+            encoder,
+            &wgpu::RenderPassDescriptor {
+                label: Some("XRack transfer window image"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        // The full-screen triangle replaces the previous image.
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, source, &[]);
         pass.draw(0..3, 0..1);

@@ -77,7 +77,7 @@ pub(crate) struct ShadowBatch {
     pub detail_revision: u64,
     pub focus: Option<Float3>,
     pub(super) fine_draws: Rc<std::cell::Cell<u64>>,
-    pub receiver_pages:Rc<std::cell::Cell<u64>>,
+    pub receiver_pages: Rc<std::cell::Cell<u64>>,
     pub count: u32,
     buffers: [Buffer; 5],
     actor_count: u32,
@@ -165,7 +165,7 @@ impl ShadowBatch {
                         include_str!("../caster.wgsl")
                     ),
                 );
-                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("World native shadow caster"),
                     layout: None,
                     vertex: wgpu::VertexState {
@@ -272,7 +272,11 @@ impl Resources {
         self.shadow = Some(ShadowBatch {
             revision: SERIAL.fetch_add(1, Ordering::Relaxed),
             detail_revision: 0,
-            receiver_pages:self.shadow.as_ref().map(|s|s.receiver_pages.clone()).unwrap_or_default(),
+            receiver_pages: self
+                .shadow
+                .as_ref()
+                .map(|s| s.receiver_pages.clone())
+                .unwrap_or_default(),
             focus: None,
             fine_draws: self
                 .shadow

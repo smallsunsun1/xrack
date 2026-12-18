@@ -88,6 +88,38 @@ impl Canvas {
                 i = key;
                 pick = true
             }
+            "xr-watch-back" => {
+                let value = history[i]
+                    .watches
+                    .get(key)
+                    .ok_or_else(|| invalid("请选择有效的监视字段"))?;
+                let (label, _) = value
+                    .split_once("  ")
+                    .ok_or_else(|| invalid("监视字段不可用"))?;
+                i = (0..i)
+                    .rev()
+                    .find(|&j| {
+                        history[j].watches.iter().any(|old| {
+                            old.split_once("  ")
+                                .is_some_and(|(k, _)| k == label && old != value)
+                        })
+                    })
+                    .ok_or_else(|| invalid("更早记录中没有不同的监视值"))?;
+                pick = true;
+            }
+            "xr-over" | "xr-out" => {
+                let steps = &history[i].trace.steps;
+                let depth = steps[step].frames.len();
+                step = (step + 1..steps.len())
+                    .find(|&s| {
+                        if action == "xr-over" {
+                            steps[s].frames.len() <= depth
+                        } else {
+                            steps[s].frames.len() < depth
+                        }
+                    })
+                    .ok_or_else(|| invalid("本次调用中没有可跳转的后续语句"))?;
+            }
             "xr-goto" => step = key,
             "xr-step" => step = (step + 1) % history[i].keys.len(),
             "xr-prev" => step = step.checked_sub(1).unwrap_or(history[i].keys.len() - 1),
@@ -119,6 +151,11 @@ impl Canvas {
         let breaks: Vec<_> = (0..doc.nodes.len()).filter(|&i| marked(i)).collect();
         ui.set_xr_break_count(breaks.len() as i64);
         ui.set_xr_marked(marked(self.selected));
+        let rule = marks.and_then(|m| m.rules.get(&doc.anchors[self.selected]));
+        ui.set_xr_rule_summary(rule.map_or_else(String::new, |r| {
+            let hits = session.map_or(0, |s| s.actors.monitor.matched(id, self.selected));
+            format!("{}   ·   已匹配 {hits}", r.label())
+        }));
         ui.set_xr_hit(false);
         ui.set_xr_watch_count(0);
         if !ui.get_xr_debug() {
@@ -167,6 +204,7 @@ impl Canvas {
         let sample = &history[i];
         let trace = &sample.trace;
         ui.set_xr_watch_count(sample.watches.len() as i64);
+        let previous = i.checked_sub(1).and_then(|i| history.get(i));
         ui.set_xr_watches(
             sample
                 .watches
@@ -176,7 +214,13 @@ impl Canvas {
                     key: i as i64,
                     slot: i as i64,
                     label: value.clone(),
-                    chosen: false,
+                    chosen: previous.is_some_and(|p| {
+                        p.watches.get(i).is_some_and(|old| {
+                            old != value
+                                && old.split_once("  ").map(|v| v.0)
+                                    == value.split_once("  ").map(|v| v.0)
+                        })
+                    }),
                 })
                 .collect(),
         );
@@ -212,7 +256,17 @@ impl Canvas {
                 .map(|(idx, &key)| Entry {
                     key: key as i64,
                     slot: idx as i64,
-                    label: label(doc, key, marked(key)),
+                    label: if trace.steps[idx].matches(&doc.nodes[key]) {
+                        label(doc, key, marked(key))
+                    } else {
+                        format!(
+                            "  ↳ {}",
+                            trace.steps[idx]
+                                .frames
+                                .first()
+                                .map_or("函数", String::as_str)
+                        )
+                    },
                     chosen: step == idx,
                 })
                 .collect(),
@@ -226,7 +280,11 @@ impl Canvas {
         let stop = &trace.steps[step];
         let mut lines = vec![format!("L{}:{}   ·   语句执行前", stop.line, stop.column)];
         let node = &doc.nodes[sample.keys[step]];
-        if node.parent.is_some() {
+        if !stop.matches(node) {
+            if let Some(line) = doc.text.lines().nth(stop.line.saturating_sub(1)) {
+                lines.push(line.trim().chars().take(140).collect());
+            }
+        } else if node.parent.is_some() {
             let line = doc.text[node.range.clone()]
                 .lines()
                 .next()
@@ -238,6 +296,10 @@ impl Canvas {
         }
         if stop.locals.is_empty() {
             lines.push("暂无局部变量".into());
+        }
+        lines.push(format!("调用栈  ·  {} 层", stop.frames.len()));
+        for (depth, frame) in stop.frames.iter().enumerate() {
+            lines.push(format!("  #{depth}   {frame}"));
         }
         if !trace.fields.is_empty() {
             lines.push("本次调用".into());

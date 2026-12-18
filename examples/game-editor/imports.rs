@@ -23,6 +23,7 @@ pub(super) enum Kind {
     Models,
     Directory,
     Textures,
+    Reimport,
 }
 #[derive(Default)]
 struct Progress {
@@ -31,6 +32,7 @@ struct Progress {
 }
 pub(super) struct Pending {
     _owner: SceneScope,
+    impact: Option<watch::Impact>,
     pool: AssetPool<u8, Imported>,
     progress: Arc<Progress>,
 }
@@ -92,6 +94,17 @@ impl Editor {
                 .map(|p| self.import_source(p))
                 .collect::<io::Result<_>>()?
         };
+        let impact = if kind == Kind::Reimport {
+            let review = self
+                .impact
+                .clone()
+                .filter(|plan| plan.current(&self.sources))
+                .ok_or_else(|| invalid("输入文件已改变，请重新检查依赖"))?;
+            Some(review)
+        } else {
+            None
+        };
+        let request = impact.clone();
         let mut pool = AssetPool::new(usize::MAX, 1);
         let scope = SceneScope::new();
         let progress = Arc::new(Progress::default());
@@ -99,6 +112,24 @@ impl Editor {
         let existing = self.sources.clone();
         pool.preload(0, 1, scope.token(), move |owner| {
             let decode = || -> io::Result<Imported> {
+                if let Some(review) = request {
+                    let mut models = BTreeMap::new();
+                    let mut sources = AssetDatabase::default();
+                    stats.total.store(review.models.len(), Ordering::Relaxed);
+                    for (i, key) in review.models.iter().enumerate() {
+                        check(&owner)?;
+                        let path = &existing
+                            .source(key)
+                            .ok_or_else(|| invalid("待更新模型失效"))?
+                            .file;
+                        models.insert(
+                            key.clone(),
+                            project::load_replacement(&mut sources, key, path)?,
+                        );
+                        stats.done.store(i + 1, Ordering::Relaxed);
+                    }
+                    return Ok((sources, models, Default::default()));
+                }
                 let mut files = if folder {
                     scan(&paths[0].canonicalize()?, &owner)?
                 } else {
@@ -130,6 +161,7 @@ impl Editor {
         .map_err(io::Error::other)?;
         self.pending_import = Some(Pending {
             _owner: scope,
+            impact,
             pool,
             progress,
         });
@@ -154,9 +186,36 @@ impl Editor {
             });
             return Ok(false);
         };
+        let impact = pending.impact.take();
         self.pending_import = None;
         let (db, assets, images) = batch.as_ref();
         let mut sources = self.sources.clone();
+        if let Some(review) = impact {
+            if !review.current(&self.sources) {
+                return Err(invalid("后台处理时依赖已改变，旧模型仍有效"));
+            }
+            let mut next = self.assets.clone();
+            for (key, s) in db.iter() {
+                sources.register(key, s.file.clone(), s.inputs.clone())?;
+            }
+            next.extend(assets.clone());
+            for (_, map) in self.documents() {
+                super::workbench::motion::validate(map, &next)?;
+            }
+            self.levels.remapped.extend(review.models.iter().cloned());
+            self.levels.imported = true;
+            self.assets = next;
+            self.sources = sources;
+            if let Some(w) = self.watch.as_mut() {
+                w.refreshed(&self.sources, &review.models);
+            }
+            self.forest = Default::default();
+            self.edited_models = Default::default();
+            self.surfaces = Default::default();
+            self.impact = None;
+            self.refresh_asset_panel(ui)?;
+            return Ok(true);
+        }
         for (key, s) in db.iter() {
             if sources.source(key).is_some() {
                 return Err(invalid("导入期间资源已改变，请重试"));

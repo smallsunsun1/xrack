@@ -165,9 +165,19 @@ impl VertexTransfers {
         }
         let output = if stage_uploads && let Some(size) = wgpu::BufferSize::new(bytes.len() as u64)
         {
+            // Keep a small tail for changing populations. Draw and compute
+            // counts still describe only initialized rows.
+            let allocation = stream_capacity(
+                size.get(),
+                T::STRIDE,
+                device
+                    .limits()
+                    .max_buffer_size
+                    .min(device.limits().max_storage_buffer_binding_size),
+            );
             let target = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: size.get(),
+                size: allocation,
                 usage: usage | wgpu::BufferUsages::MAP_WRITE,
                 mapped_at_creation: false,
             });
@@ -187,12 +197,30 @@ impl VertexTransfers {
         candidates: impl Iterator<Item = &'a InstanceData>,
     ) -> (InstanceData, Upload) {
         let previous = candidates
-            .filter(|data| data.rows.len() == rows.len())
-            .find(|data| data.rows == rows || !self.protected.contains(&data.buffer))
+            .filter(|data| data.buffer.size() >= rows.len() as u64 * INSTANCE_DATA_STRIDE)
+            .filter(|data| data.rows == rows || !self.protected.contains(&data.buffer))
+            .min_by_key(|data| (data.rows.len() != rows.len(), data.buffer.size()))
             .map(|data| (&data.buffer, data.rows.iter().copied()));
         let (buffer, update) = self.upload(gpu, label, rows.iter().copied(), previous);
         (InstanceData { buffer, rows }, update)
     }
+}
+
+fn stream_capacity(required: u64, stride: u64, limit: u64) -> u64 {
+    // Round only medium/large tables, at most 63 additional rows.
+    if required < 128 * stride {
+        return required;
+    }
+    let padded = required.div_ceil(stride * 64) * (stride * 64);
+    if padded <= limit { padded } else { required }
+}
+
+#[test]
+fn population_slack_keeps_logical_rows_within_the_device_limit() {
+    assert_eq!(stream_capacity(127 * 72, 72, 100000), 127 * 72);
+    assert_eq!(stream_capacity(141 * 72, 72, 100000), 192 * 72);
+    assert_eq!(stream_capacity(141 * 72, 72, 150 * 72), 141 * 72);
+    assert_eq!(stream_capacity(192 * 16, 16, 192 * 16), 192 * 16);
 }
 
 fn changed_rows<T: PartialEq>(
@@ -248,7 +276,9 @@ pub(super) struct InstanceBuffers {
     transfers: VertexTransfers,
     compactor: super::instance_compact::Compactor,
     frustum: super::instance_compact::Frustum,
+    resident_batches: Option<(Weak<InstanceSet>, super::instance_compact::Batches)>,
     mixed: indirect::Compiler,
+    keep_casters: bool,
     recorded: Option<([[u32; 4]; 4], Arc<ColorPlan>)>,
     pub(super) hit: bool,
     pub color_uploads: u64,
@@ -278,7 +308,9 @@ impl InstanceBuffers {
             },
             compactor: Default::default(),
             frustum: Default::default(),
+            resident_batches: None,
             mixed: Default::default(),
+            keep_casters: false,
             recorded: None,
             hit: false,
             color_uploads: 0,
@@ -301,11 +333,25 @@ impl InstanceBuffers {
         self.transfers.protected.clear();
     }
 
+    // A camera-only compacted stream leaves the tail undefined. Changing
+    // the consumer set must invalidate both cached compute paths.
+    pub fn retain_shadow_rows(&mut self, keep: bool) {
+        if self.keep_casters != keep {
+            self.keep_casters = keep;
+            self.cancel_visibility();
+        }
+    }
+
     pub fn cancel_visibility(&mut self) {
         self.recorded = None;
+        self.mixed.invalidate();
     }
 
     pub fn discard_staged_uploads(&mut self) {
+        self.frustum.discard_camera();
+        self.mixed.discard_camera();
+        self.resident_batches = None;
+        self.cancel_visibility();
         self.sets.clear();
         self.visibility.clear();
         self.color_plans.clear();
@@ -385,12 +431,12 @@ impl InstanceBuffers {
 
     pub fn frustum_plan(
         &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        (device, queue, encoder, uploads): InstanceGpu<'_>,
         set: &Arc<InstanceSet>,
         objects: &[SceneObject],
-        meshes: (&mut super::MeshCache, &wgpu::Queue),
+        meshes: &mut super::MeshCache,
         camera: &SceneCamera,
+        stats: &mut super::SceneDrawStats,
     ) -> Option<Arc<ColorPlan>> {
         // A light-only edit can redraw the same opaque view. Reuse its
         // exact GPU argument buffer only with the original live instance
@@ -410,19 +456,32 @@ impl InstanceBuffers {
             self.recorded = None;
         }
         let count = set.vertices.len();
-        let mut batches = super::instance_compact::Batches::default();
-        for range in set.draw_ranges() {
-            let object = &objects[range.start as usize];
-            let mesh = meshes.0.get(device, meshes.1, &object.mesh);
-            batches.push(range, object, mesh)?;
-        }
+        // Camera-only changes keep the exact same immutable source. A weak
+        // key prevents retention of a level's vertex stream after unloading.
+        let batches = if let Some((_, batch)) = self
+            .resident_batches
+            .as_ref()
+            .filter(|(key, _)| key.as_ptr() == Arc::as_ptr(set))
+        {
+            stats.resident_batch_hits += 1;
+            batch
+        } else {
+            let mut batch = super::instance_compact::Batches::default();
+            for range in set.draw_ranges() {
+                let object = &objects[range.start as usize];
+                let mesh = meshes.get(device, queue, &object.mesh);
+                batch.push(range, object, mesh)?;
+            }
+            batch.finish(count as u32);
+            &self.resident_batches.insert((Arc::downgrade(set), batch)).1
+        };
         let (compact, indirect) = self.frustum.encode(
-            device,
-            encoder,
+            (device, encoder, uploads),
             &set.buffer,
             count as u32,
-            camera.clip_rows(),
+            (camera.clip_rows(), self.keep_casters),
             batches,
+            stats,
         )?;
         let plan = Arc::new(ColorPlan {
             source: Arc::downgrade(set),
@@ -767,6 +826,23 @@ pub(super) struct ColorDraw {
 }
 
 impl ColorPlan {
+    // A light's rows are not the camera's visible set. Only a complete
+    // source run can use the two partitions together. A clipped run must
+    // continue using the original (unpermuted) stream.
+    pub(super) fn caster_stream(&self, range: &Range<u32>) -> Option<&wgpu::Buffer> {
+        self.indirect.as_ref()?;
+        let i = self
+            .draws
+            .binary_search_by_key(&range.start, |draw| draw.source)
+            .ok()?;
+        let draw = &self.draws[i];
+        if draw.compacted && draw.instances == *range {
+            self.compact.as_ref()
+        } else {
+            None
+        }
+    }
+
     fn new(
         device: &wgpu::Device,
         set: &Arc<InstanceSet>,

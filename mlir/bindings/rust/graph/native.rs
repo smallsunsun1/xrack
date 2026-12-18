@@ -69,6 +69,7 @@ fn compile_in(
                     view::Role::Forward => (8, 0),
                 },
                 Op::Filter => (5, 0),
+                Op::DepthInterval => (5, 1),
                 Op::Grid(n) => (1, u32::from(n)),
                 Op::Inject => (2, 0),
                 Op::Bounce(i) => (3, i),
@@ -102,7 +103,7 @@ fn compile_in(
     let mut filters = g
         .nodes
         .iter()
-        .any(|n| n.op == Op::Filter)
+        .any(|n| matches!(n.op, Op::Filter | Op::DepthInterval))
         .then(|| vec![0u8; capacity]);
     t.build_ops_ns = start.elapsed().as_nanos() as u64;
     // SAFETY: the pipeline and module share a context, no Rust SSA values

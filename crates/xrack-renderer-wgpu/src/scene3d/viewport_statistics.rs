@@ -106,6 +106,10 @@ impl ViewportCollector {
         self.enabled || self.submission_epoch.is_some()
     }
 
+    pub(super) fn display_interval(&self) -> Option<(u64, u64)> {
+        let sample = self.presentation.as_ref()?.sample(Instant::now())?;
+        Some((sample.frame, sample.interval_micros?))
+    }
     pub fn presentation_cadence_feedback(&mut self) -> PresentationCadenceFeedback {
         self.presentation
             .get_or_insert_with(PresentationTiming::default)

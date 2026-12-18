@@ -3,6 +3,7 @@
 use super::super::*;
 use std::{collections::HashMap, sync::Arc};
 use wgpu::{Buffer, BufferUsages as Use, Device};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrianglePath {
@@ -54,12 +55,12 @@ impl Pipelines {
                 include_str!("triangles.wgsl")
             )
         };
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Scene triangle visibility"),
             source: wgpu::ShaderSource::Wgsl(code.into()),
         });
         let make = |name| {
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: None,
                 module: &module,
@@ -203,10 +204,12 @@ impl Native {
         use xrack_runtime::scene3d::MeshTopology;
         let (camera, size, [x, y, w, h], samples) = view;
         let depth = depth.filter(|p| {
-            samples == 1 && p.size == size && p.reverse == (camera.depth_clear() != 1.)
+            p.view.texture().sample_count() == samples
+                && p.size == size
+                && p.reverse == (camera.depth_clear() != 1.)
         });
         let mode = if let Some(p) = depth {
-            2 + u32::from(p.reverse)
+            2 + u32::from(p.reverse) + 16 * u32::from(samples > 1)
         } else {
             u32::from(samples == 1)
         };

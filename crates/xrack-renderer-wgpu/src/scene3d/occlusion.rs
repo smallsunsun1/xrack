@@ -3,6 +3,7 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
     Node,
@@ -68,8 +69,18 @@ impl OcclusionSettings {
     }
 }
 
+struct Comparison {
+    period: f32,
+    key: Option<([u32; 2], [u32; 4], usize, [u32; 4])>,
+    schedule: crate::viewport_gpu_timing::profile::Pair,
+}
+
 pub(super) struct AmbientOcclusion {
+    comparison: Option<Box<Comparison>>,
+    pub decisions: u64,
+    pub medians: [u64; 2],
     entries: VecDeque<Entry>,
+    incremental: Option<incremental::History>,
     evaluators: [Option<Evaluator>; screen_depth::MODES],
     softener: Option<Evaluator>,
     #[cfg(all(xrg_experiment, xrg_live))]
@@ -138,6 +149,8 @@ fn same_depth_inputs(
                     && before.mesh.has_opaque_parts() == after.mesh.has_opaque_parts()
                     && before.mesh.same_shadow_mesh(&after.mesh)
                     && before.transform_rows() == after.transform_rows()
+                    && before.skin_palette() == after.skin_palette()
+                    && before.morph_weights() == after.morph_weights()
                     && before.lod_coverage() == after.lod_coverage()
                     && before.same_vertex_program_instance(after)
                     && before.color.0 as u8 == after.color.0 as u8
@@ -164,11 +177,32 @@ struct Entry {
 impl AmbientOcclusion {
     pub fn discard_recorded_maps(&mut self) {
         self.entries.clear();
+        if let Some(c) = self.comparison.as_mut() {
+            c.key = None;
+            c.schedule = Default::default();
+        }
+        if let Some(history) = &mut self.incremental {
+            history.invalidate();
+        }
     }
 
     pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
         Self {
+            comparison: (std::env::var("XRACK_INCREMENTAL_AO").as_deref() == Ok("auto")
+                && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
+            .then(|| {
+                Box::new(Comparison {
+                    period: _queue.get_timestamp_period(),
+                    key: None,
+                    schedule: Default::default(),
+                })
+            }),
+            decisions: 0,
+            medians: [0; 2],
             entries: VecDeque::new(),
+            incremental: std::env::var_os("XRACK_INCREMENTAL_AO")
+                .is_none_or(|value| value != "0")
+                .then(incremental::History::default),
             evaluators: [const { None }; screen_depth::MODES],
             softener: None,
             #[cfg(all(xrg_experiment, xrg_live))]
@@ -224,7 +258,9 @@ impl AmbientOcclusion {
                 && entry.shader_constants == *source.shader_constants
                 && entry.camera.same_frustum(&camera)
                 && entry.visibility.as_deref() == source.visibility.map(Arc::as_ref)
-                && (entry.source.as_ptr() == Arc::as_ptr(source.instances)
+                && (Arc::ptr_eq(&entry.objects, source.objects)
+                    || (entry.pose_groups.is_empty()
+                        && entry.source.as_ptr() == Arc::as_ptr(source.instances))
                     || same_depth_inputs(
                         &entry.objects,
                         source.objects,
@@ -239,9 +275,20 @@ impl AmbientOcclusion {
         let cached = hit.and_then(|index| self.entries.remove(index));
         let depth_dirty = cached.is_none();
         let mut entry = cached.unwrap_or_else(|| {
-            let evicted = (self.entries.len() == MAX_RESIDENT_VIEWS)
-                .then(|| self.entries.pop_back())
-                .flatten();
+            let reusable = self.incremental.as_ref().and_then(|_| {
+                self.entries.iter().position(|e| {
+                    e.size == size
+                        && e.camera.same_frustum(&camera)
+                        && incremental::eligible(device, size, settings)
+                })
+            });
+            let evicted = reusable
+                .and_then(|index| self.entries.remove(index))
+                .or_else(|| {
+                    (self.entries.len() == MAX_RESIDENT_VIEWS)
+                        .then(|| self.entries.pop_back())
+                        .flatten()
+                });
             let (depth, map) = evicted.filter(|entry| entry.size == size).map_or_else(
                 || {
                     let depth = attachment_view(
@@ -342,6 +389,51 @@ impl AmbientOcclusion {
                 0.0,
             ],
         );
+        let mut probe = None;
+        if let Some(history) = self.incremental.as_mut() {
+            if incremental::eligible(device, frame.size, settings) && !frame.softening_dirty {
+                if !frame.occlusion_dirty {
+                    return;
+                }
+                let mode = screen_depth::mode(camera);
+                let mut path = 0;
+                if let Some(c) = self.comparison.as_mut() {
+                    let key = (
+                        frame.size,
+                        frame.area,
+                        mode as usize,
+                        settings.parameters().map(f32::to_bits),
+                    );
+                    if c.key != Some(key) {
+                        c.schedule = Default::default();
+                        c.key = Some(key);
+                    }
+                    let delta_passes = if history.ready(frame, mode, &bytes) {
+                        2
+                    } else {
+                        0
+                    };
+                    let (choice, timer, result) =
+                        c.schedule.choose(device, c.period, [delta_passes, 1]);
+                    if let Some(times) = result {
+                        self.medians = times;
+                        self.decisions += 1;
+                    }
+                    probe = timer;
+                    path = choice;
+                }
+                if path == 0 {
+                    history.run(device, encoder, frame, mode, bytes);
+                    if let Some(probe) = probe {
+                        probe.finish(encoder);
+                    }
+                    return;
+                }
+                history.forget_samples();
+            } else {
+                history.invalidate();
+            }
+        }
         let uniform = buffer(
             device,
             "XRack ambient occlusion settings",
@@ -373,6 +465,9 @@ impl AmbientOcclusion {
                 [frame.area[2], frame.area[3]],
                 "XRack screen-space ambient occlusion",
             );
+            if let Some(probe) = probe {
+                probe.finish(encoder);
+            }
         }
         if frame.softening_dirty {
             #[cfg(all(xrg_experiment, xrg_live))]
@@ -444,6 +539,7 @@ fn occlusion_buffer(device: &wgpu::Device, bytes: u64, label: &str) -> wgpu::Buf
     })
 }
 
+mod incremental;
 fn occlusion_source() -> String {
     [screen_depth::SHADER, include_str!("occlusion.wgsl")].join("\n")
 }
@@ -453,14 +549,18 @@ mod windows;
 #[cfg(all(xrg_experiment, xrg_live))]
 use windows::Windows;
 
-struct Evaluator {
+pub(super) struct Evaluator {
     group: [u32; 2],
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
 }
 
 impl Evaluator {
-    fn new(device: &wgpu::Device, mode: screen_depth::Mode, entry: &'static str) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        mode: screen_depth::Mode,
+        entry: &'static str,
+    ) -> Self {
         Self::from_source(
             device,
             mode,
@@ -475,11 +575,11 @@ impl Evaluator {
         entry: &'static str,
         source: wgpu::ShaderSource<'_>,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack screen-space ambient occlusion"),
             source,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("XRack screen-space ambient occlusion"),
             layout: None,
             module: &shader,

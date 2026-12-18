@@ -19,12 +19,12 @@ use xrack_runtime::{
 };
 
 pub(crate) const NAME: &str = "Retarget";
-#[derive(Clone, Default, Reflect)]
+#[derive(Clone, Default, Reflect, PartialEq)]
 pub(crate) struct Pair {
     pub from: u32,
     pub to: u32,
 }
-#[derive(Clone, Default, Component, Reflect)]
+#[derive(Clone, Default, Component, Reflect, PartialEq)]
 pub(crate) struct Mapping {
     pub source: AssetRef,
     pub input: String,
@@ -32,10 +32,11 @@ pub(crate) struct Mapping {
     pub target: String,
     #[inspect(min = 0, max = 100)]
     pub weight: i32,
+    pub transfer_root: bool,
     pub pairs: Vec<Pair>,
 }
 
-fn joints(mesh: &MeshAsset3D) -> Vec<(u32, String)> {
+pub(super) fn joints(mesh: &MeshAsset3D) -> Vec<(u32, String)> {
     let mut seen = BTreeSet::new();
     let mut rows = vec![];
     if let Some(rig) = rig(mesh) {
@@ -136,6 +137,63 @@ impl Mapping {
         if duration <= 0. || end <= 0. || !(1..=100).contains(&self.weight) {
             return Err(invalid("请选择非空动画，权重需要在 1 到 100 之间"));
         }
+        if self.transfer_root {
+            let roots = |rig: &AnimatedMesh, tracks: &[MeshAnimationTrack]| -> io::Result<usize> {
+                let mut sources = tracks.iter().enumerate().filter(|(_, t)| {
+                    t.property == Property::Translation && rig.nodes()[t.node].parent.is_none()
+                });
+                let (i, _) = sources
+                    .next()
+                    .ok_or_else(|| invalid("源与目标均需包含根位移轨道"))?;
+                if sources.next().is_some() {
+                    return Err(invalid("存在多个根位移轨道"));
+                }
+                Ok(i)
+            };
+            let source = &input.tracks[roots(a, &input.tracks)?];
+            let k = roots(b, &clips[output].tracks)?;
+            let target = &clips[output].tracks[k];
+            let from = source
+                .sample_at(0.)
+                .ok_or_else(|| invalid("源根位移为空"))?;
+            let to = target
+                .sample_at(0.)
+                .ok_or_else(|| invalid("目标根位移为空"))?;
+            let span = |mesh: &MeshAsset3D| {
+                let s = mesh.bounds().size();
+                s.x.max(s.y).max(s.z).max(0.0001) as f32
+            };
+            let ratio = span(dst) / span(src);
+            let n = ((end * 30.).ceil() as usize).clamp(1, 2048);
+            let mut times = (0..=n)
+                .map(|f| f as f32 / n as f32 * end)
+                .collect::<Vec<_>>();
+            times.extend(target.times.iter().copied());
+            times.extend(source.times.iter().map(|t| t / duration * end));
+            times.sort_by(f32::total_cmp);
+            times.dedup();
+            let mut values = Vec::with_capacity(times.len());
+            for &t in &times {
+                let input = source
+                    .sample_at(t / end * duration)
+                    .ok_or_else(|| invalid("源根位移采样失败"))?;
+                let mut v = target
+                    .sample_at(t)
+                    .ok_or_else(|| invalid("目标根位移采样失败"))?;
+                for i in 0..3 {
+                    v[i] +=
+                        (to[i] + (input[i] - from[i]) * ratio - v[i]) * self.weight as f32 * 0.01;
+                }
+                values.push(v);
+            }
+            clips[output].tracks[k] = MeshAnimationTrack {
+                node: target.node,
+                property: Property::Translation,
+                times,
+                values,
+                interpolation: MeshInterpolation::Linear,
+            };
+        }
         let mut seen = BTreeSet::new();
         let mut count = 0;
         for pair in &self.pairs {
@@ -210,7 +268,7 @@ impl Mapping {
             });
             count += 1;
         }
-        if count == 0 {
+        if count == 0 && !self.transfer_root {
             return Err(invalid("没有映射到有效的旋转轨道"));
         }
         let copy = b.with_clips(clips).map_err(invalid)?;
@@ -265,6 +323,7 @@ pub(super) fn initial(assets: &BTreeMap<String, MeshAsset3D>, name: &str) -> Map
         return Mapping::default();
     };
     let mut mapping = Mapping {
+        transfer_root: false,
         target: name.to_owned(),
         source: AssetRef::new(key).unwrap_or_default(),
         weight: 100,
@@ -336,6 +395,7 @@ impl Editor {
         data.clip = m.output.clone();
         data.duration = dst.animation_duration(&m.output);
         data.mapping_weight = m.weight.into();
+        data.transfer_root = m.transfer_root;
         let preview = m.bake(src, dst, &data.asset_name).and_then(|mesh| {
             let local = play::read::<super::motion::Edits>(
                 self.doc.current(),
@@ -348,7 +408,12 @@ impl Editor {
         match preview {
             Ok(mesh) => {
                 data.model = mesh;
-                data.info = "预览旋转映射。保留目标骨长、位移和已有的本地关键帧覆盖。".into();
+                data.info = if m.transfer_root {
+                    "映射旋转和根位移，按模型尺寸缩放。保留目标骨长与本地覆盖。"
+                } else {
+                    "预览旋转映射。保留目标骨长、位移和已有的本地关键帧覆盖。"
+                }
+                .into();
             }
             Err(e) => {
                 data.warning = true;
@@ -416,6 +481,7 @@ impl Editor {
             }
             "wb-map-input" => m.input = cycle(m.input_mesh(&self.assets)?, &m.input)?,
             "wb-map-output" => m.output = cycle(dst, &m.output)?,
+            "wb-map-root" => m.transfer_root = !m.transfer_root,
             "wb-map-weight" => m.weight = index.clamp(1, 100) as i32,
             "wb-map-auto" => m.automatic(m.input_mesh(&self.assets)?, dst),
             "wb-map-select" if (index as usize) < joints(dst).len() => {
@@ -456,7 +522,11 @@ impl Editor {
                     self.inspector.validate(map)?;
                     super::motion::validate(map, &self.assets)
                 })?;
-                return Ok("已应用骨骼旋转映射，源资产保持不变");
+                return Ok(if m.transfer_root {
+                    "已应用旋转与根位移映射，源资产保持不变"
+                } else {
+                    "已应用骨骼旋转映射，源资产保持不变"
+                });
             }
             _ => return Err(invalid("无效的重定向命令")),
         }

@@ -44,7 +44,8 @@ impl Inspector {
             "Patrol" => 3,
             "Behavior" => 4,
             super::logic::NAME | "JointLink" => 7,
-            "ParticleEffect" | "Retarget" | "ControlRig" | "ClipEdits" | "BlendSpace" => 6,
+            "ParticleEffect" | "Retarget" | "ControlRig" | "ClipEdits" | "BlendSpace"
+            | "StateBlends" => 6,
             "Visual" => 8,
             "DecisionGraph" | "MotionGraph" | "EffectChain" | "StatSheet" => 6,
             _ => 5,
@@ -78,6 +79,9 @@ impl Inspector {
     pub fn validate(&self, map: &WorldMap) -> io::Result<()> {
         super::materials::validate(map)?;
         super::workbench::effects::validate(map)?;
+        for p in &map.objects {
+            super::workbench::blend::validate_states(map, p.id)?;
+        }
         map.validate_assets(&self.registry, |key| {
             self.assets.iter().chain(&self.textures).any(|k| k == key)
         })

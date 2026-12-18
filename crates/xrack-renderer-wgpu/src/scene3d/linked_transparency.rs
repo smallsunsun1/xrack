@@ -2,6 +2,7 @@
 //! result on devices with insufficient capacity and for overflowing pixels.
 use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::HashMap;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use super::{buffer, pipeline::PACKED_SHADOW_BINDING};
 
@@ -355,7 +356,7 @@ impl LinkedFrame<'_> {
 fn resolve_layout(device: &wgpu::Device, multisampled: bool) -> wgpu::BindGroupLayout {
     let mut entries: Vec<_> = super::transparency::composite_textures(multisampled).collect();
     entries.extend([storage_slot(5, true), storage_slot(6, true), region_slot(7)]);
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("XRack transparent fragment list resolve layout"),
         entries: &entries,
     })

@@ -10,7 +10,7 @@ fn target_size()->vec2f{return vec2f(data.screen.xy);}
 fn scissor_bounds()->vec4f{return data.scissor;}
 @group(0) @binding(9) var<storage,read> pyramid:array<vec2f>;
 fn depth_extent()->vec2u{return data.screen.xy;}
-fn one_sample()->bool{return (data.screen.w&3u)!=0u;}
+fn one_sample()->bool{return (data.screen.w&3u)!=0u && (data.screen.w&16u)==0u;}
 fn hidden(lo:vec3f,hi:vec3f)->bool{
     if (data.screen.w&3u)<2u || lo.z<=0. || hi.z>=1. {return false;}
     let z=select(lo.z,1.-hi.z,(data.screen.w&3u)==3u);
@@ -23,7 +23,7 @@ fn clip_vertex(block:u32,k:u32)->vec4f {
 }
 fn color_index(block:u32,k:u32)->u32{
     let i=96u*block+k;
-    let format=data.screen.w>>2u;
+    let format=(data.screen.w>>2u)&3u;
     if format==1u{return (remap[i>>1u]>>((i&1u)*16u))&65535u;}
     if format==2u{return remap[i];}
     return i;

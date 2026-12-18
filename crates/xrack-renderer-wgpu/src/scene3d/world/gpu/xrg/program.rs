@@ -85,7 +85,7 @@ impl Engine {
             .get_or_init(|| probes::compile(LIBRARY, aligned, live))
             .as_ref()
             .map_err(Clone::clone)?;
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRS probe kernels"),
             source: wgpu::ShaderSource::Naga(std::borrow::Cow::Borrowed(&program.module)),
         });

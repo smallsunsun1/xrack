@@ -25,10 +25,18 @@ pub enum Brush<'a> {
     Raise(i16),
     Ramp,
     Terrace(u16),
-    Noise { amplitude: u16, seed: u32 },
+    Noise {
+        amplitude: u16,
+        seed: u32,
+    },
     Flatten(i16),
     Smooth,
     Paint(Surface),
+    /// Signed opacity delta in the selected non-destructive paint layer.
+    Layer {
+        index: usize,
+        amount: i16,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,8 +46,26 @@ struct Samples {
     spacing: u16,
     heights: Vec<i16>,
     surfaces: Vec<Surface>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paint: Vec<PaintLayer>,
 }
 
+/// The base surface remains the navigation and placement material. The
+/// overlay masks affect appearance, including both near and distant patches.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PaintLayer {
+    pub material: Surface,
+    pub opacity: u8,
+    pub visible: bool,
+    pub locked: bool,
+    mask: Vec<u8>,
+}
+impl PaintLayer {
+    pub fn painted_cells(&self) -> usize {
+        self.mask.iter().filter(|&&v| v > 0).count()
+    }
+}
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
@@ -60,6 +86,11 @@ impl TryFrom<Samples> for Terrain {
         let [w, h] = samples.size;
         if cells(samples.size, samples.spacing)? != samples.surfaces.len()
             || (w + 1) * (h + 1) != samples.heights.len()
+            || samples.paint.len() > 8
+            || samples
+                .paint
+                .iter()
+                .any(|layer| layer.mask.len() != samples.surfaces.len())
         {
             return Err(invalid("incorrect terrain sample count"));
         }
@@ -88,6 +119,7 @@ impl Terrain {
             spacing: spacing_cm,
             heights: Vec::with_capacity((w + 1) * (h + 1)),
             surfaces: Vec::with_capacity(count),
+            paint: Vec::new(),
         });
         for row in 0..=h {
             for col in 0..=w {
@@ -100,6 +132,61 @@ impl Terrain {
             }
         }
         Ok(terrain)
+    }
+    pub fn layers(&self) -> &[PaintLayer] {
+        &self.0.paint
+    }
+    pub fn new_layer(&mut self, material: Surface) -> io::Result<usize> {
+        if self.0.paint.len() >= 8 {
+            return Err(invalid("最多八个绘制层"));
+        }
+        let i = self.0.paint.len();
+        self.0.paint.push(PaintLayer {
+            material,
+            opacity: 255,
+            visible: true,
+            locked: false,
+            mask: vec![0; self.0.surfaces.len()],
+        });
+        Ok(i)
+    }
+    pub fn layer_mut(&mut self, i: usize) -> io::Result<&mut PaintLayer> {
+        self.0
+            .paint
+            .get_mut(i)
+            .ok_or_else(|| invalid("请选择地表层"))
+    }
+    pub fn reorder_layer(&mut self, i: usize, j: usize) -> io::Result<()> {
+        if i >= self.layers().len() || j >= self.layers().len() {
+            return Err(invalid("已到图层边界"));
+        }
+        if self.layers()[i].locked || self.layers()[j].locked {
+            return Err(invalid("请先解锁图层"));
+        }
+        self.0.paint.swap(i, j);
+        Ok(())
+    }
+    pub fn remove_layer(&mut self, i: usize) -> io::Result<()> {
+        if self.layer_mut(i)?.locked {
+            return Err(invalid("请先解锁图层"));
+        }
+        self.0.paint.remove(i);
+        Ok(())
+    }
+    pub fn paint_color(
+        &self,
+        index: usize,
+        color: impl Fn(Surface) -> [f32; 3],
+    ) -> Option<[f32; 3]> {
+        let mut rgb = color(*self.0.surfaces.get(index)?);
+        for layer in self.layers().iter().filter(|l| l.visible) {
+            let alpha = f32::from(*layer.mask.get(index)?) * f32::from(layer.opacity) / 65025.;
+            let other = color(layer.material);
+            for i in 0..3 {
+                rgb[i] += (other[i] - rgb[i]) * alpha;
+            }
+        }
+        Some(rgb)
     }
     pub fn size(&self) -> [usize; 2] {
         self.0.size
@@ -322,6 +409,21 @@ impl Terrain {
                 }
             }
         }
+        if let Brush::Layer { index, amount } = brush {
+            if self.layer_mut(index)?.locked || amount.unsigned_abs() > 255 {
+                return Err(invalid("绘制层已锁定或强度无效"));
+            }
+            for z in 0..h {
+                for x in 0..w {
+                    let t = nearest(self.world(x as f64 + 0.5, z as f64 + 0.5)).0;
+                    let value = &mut self.0.paint[index].mask[z * w + x];
+                    *value = (f64::from(*value) + t * t * (3. - 2. * t) * f64::from(amount))
+                        .round()
+                        .clamp(0., 255.) as u8;
+                }
+            }
+            return Ok(());
+        }
         if let Brush::Paint(surface) = brush {
             for z in 0..h {
                 for x in 0..w {
@@ -370,7 +472,7 @@ impl Terrain {
                         }
                         f64::from(total) / f64::from(count)
                     }
-                    Brush::Paint(_) => unreachable!(),
+                    Brush::Paint(_) | Brush::Layer { .. } => unreachable!(),
                 };
                 self.0.heights[i] = (old + (target - old) * weight).round() as i16;
             }
@@ -477,9 +579,15 @@ impl Terrain {
 
     /// Decimate patch interiors while keeping every boundary vertex. Tile
     /// boundaries match the full mesh even with a finer neighbor.
-    pub fn distant_patch(
+    pub fn distant_patch(&self, rect: [usize; 4], rgba: Vec<u8>) -> io::Result<MeshAsset3D> {
+        self.lod_patch(rect, 4, rgba)
+    }
+    /// Decimate only interior vertices. All levels retain the same edge
+    /// samples so adjoining pages can change detail independently.
+    pub fn lod_patch(
         &self,
         [x0, z0, x1, z1]: [usize; 4],
+        stride: usize,
         rgba: Vec<u8>,
     ) -> io::Result<MeshAsset3D> {
         let [w, h] = self.size();
@@ -505,10 +613,13 @@ impl Terrain {
             }
         };
         let mut vertices = Vec::new();
-        for z in (z0..z1).step_by(4) {
-            for x in (x0..x1).step_by(4) {
-                let u = (x + 4).min(x1);
-                let v = (z + 4).min(z1);
+        if !matches!(stride, 2 | 4 | 8) {
+            return Err(invalid("unsupported terrain LOD stride"));
+        }
+        for z in (z0..z1).step_by(stride) {
+            for x in (x0..x1).step_by(stride) {
+                let u = (x + stride).min(x1);
+                let v = (z + stride).min(z1);
                 let mid = vertex((x + u) as f64 / 2., (z + v) as f64 / 2.);
                 let mut edge = |a: [usize; 2], b: [usize; 2], outer: bool| {
                     let n = if outer {
@@ -667,5 +778,56 @@ fn polyline_visits_overlap_once_and_follows_bends_and_ramps() -> io::Result<()> 
         0.2,
     )?;
     assert!(noise.symmetric());
+    Ok(())
+}
+
+#[test]
+fn terrain_masks_composite_erase_and_preserve_base_surface() -> io::Result<()> {
+    let mut t = Terrain::sample([4, 4], 100, |_| 0, |_| Surface::Grass)?;
+    let colors = |s| match s {
+        Surface::Earth => [1., 0., 0.],
+        Surface::Rock => [0., 0., 1.],
+        _ => [0., 1., 0.],
+    };
+    let path = [[0.5, 0.5]; 2];
+    for material in [Surface::Earth, Surface::Rock] {
+        let index = t.new_layer(material)?;
+        t.stroke_path(&path, 0.9, Brush::Layer { index, amount: 255 }, false, 1.)?;
+    }
+    assert_eq!(t.paint_color(10, colors), Some([0., 0., 1.]));
+    assert_eq!(t.surface(path[0]), Surface::Grass);
+    t.layer_mut(1)?.opacity = 128;
+    assert!((t.paint_color(10, colors).unwrap()[0] - 0.498).abs() < 0.01);
+    t.reorder_layer(0, 1)?;
+    assert_eq!(t.paint_color(10, colors), Some([1., 0., 0.]));
+    t.layer_mut(1)?.locked = true;
+    let before = t.clone();
+    assert!(
+        t.stroke_path(
+            &path,
+            0.9,
+            Brush::Layer {
+                index: 1,
+                amount: -255
+            },
+            false,
+            1.
+        )
+        .is_err()
+    );
+    assert_eq!(t, before);
+    t.layer_mut(1)?.locked = false;
+    t.stroke_path(
+        &path,
+        0.9,
+        Brush::Layer {
+            index: 1,
+            amount: -255,
+        },
+        false,
+        1.,
+    )?;
+    assert_eq!(t.layers()[1].painted_cells(), 0);
+    assert_eq!(t, serde_json::from_slice(&serde_json::to_vec(&t)?)?);
     Ok(())
 }

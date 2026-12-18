@@ -4,6 +4,7 @@ use crate::{
     frame::{viewport_commands::ViewportCommands, viewport_gpu_timing::ViewportGpuTimer},
 };
 use std::time::{Duration, Instant};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::{
     VecModel, Vector3D,
     scene_effect::{BufferInputDefinition, Pass, model_passes},
@@ -286,7 +287,7 @@ impl Rig {
     // renderer attachments. Compare all four float components before display.
     fn pixels(&self, a: &Attachment) -> TestResult<Vec<u8>> {
         let d = &self.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(
                 r#"
@@ -300,7 +301,7 @@ impl Rig {
                 .into(),
             ),
         });
-        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
             layout: None,
             module: &shader,

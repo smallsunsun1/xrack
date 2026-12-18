@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
     ops::Deref,
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene_effect::{CapturePipelineState, CaptureRenderables};
 use xrack_runtime::{
@@ -1618,7 +1619,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                 } else {
                     source
                 };
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("XRack 3D sprites"),
                     source: wgpu::ShaderSource::Wgsl(source),
                 })
@@ -1684,7 +1685,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                     ),
                     write_mask: super::pipeline::color_writes(output.pipeline_state),
                 })];
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("XRack 3D particle sprites"),
                     layout: None,
                     vertex: wgpu::VertexState {

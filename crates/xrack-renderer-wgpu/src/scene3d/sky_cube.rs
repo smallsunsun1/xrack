@@ -1,4 +1,5 @@
 use std::ops::Range;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene3d::{SkyProgram, SkySettings};
 
@@ -122,7 +123,7 @@ pub(super) struct SkyGenerator {
 
 impl SkyGenerator {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack procedural sky"),
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
@@ -317,7 +318,7 @@ fn pipeline(
     shader: &wgpu::ShaderModule,
     entry: &str,
 ) -> wgpu::ComputePipeline {
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("XRack environment filtering"),
         layout: None,
         module: shader,

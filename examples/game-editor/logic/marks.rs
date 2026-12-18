@@ -17,7 +17,54 @@ pub(crate) struct Watch {
 pub(crate) struct Marks {
     pub positions: BTreeMap<String, (i64, i64)>,
     pub stops: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<String, Rule>,
     pub watches: Vec<Watch>,
+}
+/// A debugger filter on captured values. Never evaluate user expressions here.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Rule {
+    pub source: String,
+    pub comparison: u8,
+    pub threshold: i32,
+    pub every: u32,
+}
+impl Rule {
+    pub fn label(&self) -> String {
+        if let Some(change) = self
+            .comparison
+            .checked_sub(6)
+            .and_then(|i| ["变化", "增大", "减小"].get(i as usize))
+        {
+            return format!("{} {}   ·   每 {} 次", self.source, change, self.every);
+        }
+        let op = [">=", "<=", "=", "≠", ">", "<"]
+            .get(self.comparison as usize)
+            .copied()
+            .unwrap_or("?");
+        format!(
+            "{} {op} {}   ·   每 {} 次",
+            self.source, self.threshold, self.every
+        )
+    }
+    pub fn test(&self, value: f64, previous: Option<f64>) -> bool {
+        if !value.is_finite() || self.every == 0 {
+            return false;
+        }
+        let n = f64::from(self.threshold);
+        match self.comparison {
+            0 => value >= n,
+            1 => value <= n,
+            2 => value == n,
+            3 => value != n,
+            4 => value > n,
+            5 => value < n,
+            6 => previous.is_some_and(|v| v != value),
+            7 => previous.is_some_and(|v| v < value),
+            8 => previous.is_some_and(|v| v > value),
+            _ => false,
+        }
+    }
 }
 pub(crate) type SceneMarks = BTreeMap<u32, Marks>;
 
@@ -106,6 +153,13 @@ impl Editor {
                     path: row.path.clone(),
                 };
                 if let Some(i) = marks.watches.iter().position(|w| w == &watch) {
+                    if marks
+                        .rules
+                        .values()
+                        .any(|rule| rule.source == format!("{}.{}", watch.owner, watch.path))
+                    {
+                        return Err(invalid("该字段正用于条件断点，请先清除条件"));
+                    }
                     marks.watches.remove(i);
                     "已取消字段监视"
                 } else {
@@ -135,7 +189,64 @@ impl Editor {
             }
             "xr-clear-breaks" => {
                 marks.stops.clear();
+                marks.rules.clear();
                 "已清除此对象的断点"
+            }
+            "xr-rule-apply" | "xr-rule-reset" => {
+                if !ui.get_xr_attached() {
+                    return Err(invalid("请先添加蓝图到对象"));
+                }
+                let anchor = &doc.anchors[canvas.selected];
+                if action == "xr-rule-reset" {
+                    marks.rules.remove(anchor);
+                    "已恢复无条件断点"
+                } else {
+                    let source = ui.get_xr_rule_source().trim().to_owned();
+                    if source.is_empty()
+                        || source.len() > 128
+                        || source.chars().any(char::is_whitespace)
+                    {
+                        return Err(invalid("填写 tick、局部变量名或已监视的组件.字段"));
+                    }
+                    if source.contains('.')
+                        && !marks
+                            .watches
+                            .iter()
+                            .any(|w| format!("{}.{}", w.owner, w.path) == source)
+                    {
+                        return Err(invalid("请先在组件接口中监视该字段"));
+                    }
+                    let comparison = u8::try_from(ui.get_xr_rule_op())
+                        .ok()
+                        .filter(|&n| n < 9)
+                        .ok_or_else(|| invalid("比较方式无效"))?;
+                    let threshold = if comparison >= 6 {
+                        0
+                    } else {
+                        ui.get_xr_rule_limit()
+                            .trim()
+                            .parse::<i32>()
+                            .map_err(|_| invalid("阈值必须为整数"))?
+                    };
+                    let every = ui
+                        .get_xr_rule_every()
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=1000000).contains(n))
+                        .ok_or_else(|| invalid("匹配间隔应为 1 至 1000000"))?;
+                    marks.stops.insert(anchor.clone());
+                    marks.rules.insert(
+                        anchor.clone(),
+                        Rule {
+                            source,
+                            comparison,
+                            threshold,
+                            every,
+                        },
+                    );
+                    "条件断点已启用，每次试玩重新计数"
+                }
             }
             "xr-break" => {
                 if !ui.get_xr_attached() {
@@ -143,6 +254,7 @@ impl Editor {
                 }
                 let anchor = &doc.anchors[canvas.selected];
                 if marks.stops.remove(anchor) {
+                    marks.rules.remove(anchor);
                     "已移除断点"
                 } else {
                     marks.stops.insert(anchor.clone());

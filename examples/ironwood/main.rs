@@ -2,6 +2,9 @@ use clap::Parser;
 
 #[derive(Parser)]
 struct Options {
+    /// 3D rendering preset: native, quality, balanced, performance, auto, or 50–100.
+    #[arg(long)]
+    quality: Option<xrack_platform_winit::RenderQuality>,
     /// Run a seeded, muted 4K skirmish in a native window, then close it.
     /// Set XRACK_FRAME_PROFILE_DIR to save Metal presentation timestamps.
     #[arg(long, value_parser=clap::value_parser!(u32).range(8..=120),conflicts_with_all=["room_host","room_join","duel_host","join","bot","map","seed","house","opponent","record","replay","host","watch","resume","edit_map","map_file"])]
@@ -76,7 +79,7 @@ struct Options {
 
 fn main() -> Result<(), String> {
     use xrack_platform_winit::{
-        FrameProfileOptions, GameWindowOptions, PresentationProfile, run_game_window,
+        FrameProfileOptions, GameWindowOptions, PresentationProfile, run_game_window_with_quality,
     };
     let options = Options::parse();
     let pacing = GameWindowOptions {
@@ -89,22 +92,7 @@ fn main() -> Result<(), String> {
         ui.set_smooth_motion(!options.fixed_poses);
         ui.set_benchmark_windowed(!options.uhd);
         ui.set_benchmark_ticks(i64::from(seconds) * 20);
-        // Match frame_bench's command cards, selection and secondary minimap order.
-        for slot in [7, 0, 3] {
-            if slot == 3 {
-                ui.invoke_action(if ui.get_modern() { "all-army" } else { "1" }.into());
-            }
-            let key = ui
-                .get_commands()
-                .into_iter()
-                .find(|c| c.slot == slot)
-                .ok_or_else(|| format!("missing slot {slot}"))?
-                .key;
-            eprintln!("ironwood slot={slot} key={key}");
-            ui.invoke_action(key);
-        }
-        let scale = ui.get_map_scale();
-        ui.invoke_send("map-order".into(), 0., 0., 61. / scale, -10. / scale);
+        ironwood_game::issue_benchmark_orders(&mut ui)?;
         let profile = FrameProfileOptions {
             presentation: if options.gpu_timing {
                 PresentationProfile::PresentedAndGpu
@@ -117,7 +105,7 @@ fn main() -> Result<(), String> {
             "ironwood pacing={pacing:?} fixed_poses={}",
             options.fixed_poses
         );
-        return run_game_window(ui, pacing, profile);
+        return run_game_window_with_quality(ui, pacing, profile, options.quality);
     }
     let arena = if options.map.as_deref() == Some("forest") {
         ironwood_game::Arena::Forest
@@ -208,5 +196,5 @@ fn main() -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
     ui.set_smooth_motion(local_motion && !options.fixed_poses);
-    run_game_window(ui, pacing, FrameProfileOptions::default())
+    run_game_window_with_quality(ui, pacing, FrameProfileOptions::default(), options.quality)
 }

@@ -43,7 +43,7 @@ impl<'a> Generator<'a> {
                 },
             )?;
             let field = visual_field(id);
-            let receiver = self.visuals.receiver_in(context.receiver);
+            let receiver = self.visuals.binding_owner(context.receiver, id);
             return Ok(quote!(#receiver.#field.get(|| #value)));
         }
         let receiver = context.receiver;

@@ -17,7 +17,8 @@ pub(super) struct Panels {
     pub detached: bool,
     selected_frame: Option<u64>,
     render_stage: usize,
-    last_view: Option<xrack_runtime::RenderStats3D>,
+    pub last_view: Option<xrack_runtime::RenderStats3D>,
+    pub capture: crate::profiler::Capture,
     pub graph: super::nodes::Selection,
     pub xr: super::logic::Canvas,
     pub rule: usize,
@@ -252,8 +253,8 @@ impl Editor {
         let state = &mut self.panels;
         let levels = &self.levels;
         let count = levels.catalog.names().len();
-        if state.detached != ui.get_detached() {
-            state.detached = ui.get_detached();
+        if state.detached != (ui.get_detached() || ui.get_profile_open()) {
+            state.detached = ui.get_detached() || ui.get_profile_open();
             if let Some(session) = self.session.as_mut() {
                 session
                     .runtime
@@ -268,7 +269,13 @@ impl Editor {
         }
         ui.set_panel(state.mode as i64);
         let latest = self.session.as_ref().and_then(|s| s.sample.as_ref());
-        ui.set_sample_revision(latest.map_or(0, |s| 1 + (s.time.tick / 30) as i64));
+        let detailed = ui.get_profile_open();
+        if detailed || state.mode == 3 || state.detached {
+            state.capture.collect(ui, latest, state.last_view.as_ref());
+        }
+        ui.set_sample_revision(latest.map_or(0, |s| {
+            1 + (s.time.tick / if detailed { 1 } else { 30 }) as i64
+        }));
         let mut sample = latest;
         if state.mode == 3 || state.detached {
             let history: Vec<_> = self

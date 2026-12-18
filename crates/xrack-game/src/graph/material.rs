@@ -15,7 +15,9 @@ impl NodeKind {
     pub fn material_inputs(&self) -> Option<usize> {
         match self {
             Self::Color(_) | Self::Texture { .. } | Self::NormalMap { .. } => Some(0),
-            Self::Finish { .. } => Some(2),
+            Self::Fresnel => Some(0),
+            Self::Invert | Self::Emission | Self::PackedOrm => Some(1),
+            Self::Finish { .. } => Some(4),
             Self::Mix(_) | Self::Multiply | Self::Add | Self::Checker(_) | Self::Stripes(_) => {
                 Some(2)
             }
@@ -28,6 +30,8 @@ impl NodeKind {
 pub struct SurfaceProgram {
     pub source: Arc<str>,
     pub active_nodes: usize,
+    /// One-based lines of emitted expressions, independent of pipeline cache keys.
+    pub node_lines: std::collections::BTreeMap<u32, usize>,
     pub roughness: u8,
     pub metal: u8,
     pub glow: u8,
@@ -115,7 +119,12 @@ impl MaterialGraph {
             let arg = |k: usize| {
                 plan.next[i]
                     .iter()
-                    .filter(|&&n| !matches!(plan.nodes[n].kind, NodeKind::NormalMap { .. }))
+                    .filter(|&&n| {
+                        !matches!(
+                            plan.nodes[n].kind,
+                            NodeKind::NormalMap { .. } | NodeKind::PackedOrm | NodeKind::Emission
+                        )
+                    })
                     .nth(k)
                     .map_or(base, |&n| values[n])
             };
@@ -131,7 +140,13 @@ impl MaterialGraph {
                     std::array::from_fn(|c| ((u32::from(a[c]) * u32::from(b[c]) + 127) / 255) as u8)
                 }
                 NodeKind::Add => std::array::from_fn(|c| a[c].saturating_add(b[c])),
-                NodeKind::Checker(_) | NodeKind::Stripes(_) | NodeKind::Finish { .. } => a,
+                NodeKind::Fresnel => [0; 3],
+                NodeKind::Invert => a.map(|c| 255 - c),
+                NodeKind::PackedOrm
+                | NodeKind::Emission
+                | NodeKind::Checker(_)
+                | NodeKind::Stripes(_)
+                | NodeKind::Finish { .. } => a,
                 _ => return Err("材质节点无效"),
             };
         }
@@ -164,13 +179,19 @@ impl MaterialGraph {
         let mut textures = Vec::<String>::new();
         let mut normal = None;
         let mut normal_uv = TextureTransform::IDENTITY;
+        let mut node_lines = std::collections::BTreeMap::new();
         let mut names = [0; 64];
         let mut count = 0;
         for &i in plan.order.iter().rev().filter(|i| used.contains(*i)) {
             let arg = |k: usize| {
                 plan.next[i]
                     .iter()
-                    .filter(|&&n| !matches!(plan.nodes[n].kind, NodeKind::NormalMap { .. }))
+                    .filter(|&&n| {
+                        !matches!(
+                            plan.nodes[n].kind,
+                            NodeKind::NormalMap { .. } | NodeKind::PackedOrm | NodeKind::Emission
+                        )
+                    })
                     .nth(k)
                     .map_or_else(
                         || "input.parameters".to_owned(),
@@ -237,9 +258,12 @@ impl MaterialGraph {
                 NodeKind::Stripes(k) => {
                     format!("select({a}, {b}, fract(uv.x * {}.0) >= 0.5)", k.max(1))
                 }
-                NodeKind::Finish { .. } => a,
+                NodeKind::Invert=>format!("vec3<f32>(1.0) - {a}"),
+                NodeKind::Fresnel=>"vec3<f32>(pow(1.0 - clamp(abs(dot(surface.normal, input.view_direction)), 0.0, 1.0), 5.0))".into(),
+                NodeKind::Emission|NodeKind::PackedOrm|NodeKind::Finish { .. } => a,
                 _ => return Err("材质节点无效"),
             };
+            node_lines.insert(plan.nodes[i].id, source.lines().count() + 1);
             names[i] = count;
             writeln!(source, "    let v{count} = {expr};").map_err(|_| "无法生成材质")?;
             count += 1;
@@ -253,10 +277,20 @@ impl MaterialGraph {
             _ => (148, 0, 0),
         };
         let out = names[plan.root];
-        writeln!(source,"    let rgb = v{out};\n    result.base_color = select(rgb / 12.92, pow((rgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), rgb > vec3<f32>(0.04045));\n    result.roughness = max(0.04, {roughness}.0 / 255.0);\n    result.metallic = {metal}.0 / 255.0;\n    result.emissive = result.base_color * ({glow}.0 / 255.0);\n    return result;\n}}").map_err(|_|"无法生成材质")?;
+        writeln!(source,"    let rgb = v{out};\n    result.base_color = select(rgb / 12.92, pow((rgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), rgb > vec3<f32>(0.04045));\n    result.roughness = max(0.04, {roughness}.0 / 255.0);\n    result.metallic = {metal}.0 / 255.0;\n    result.emissive = result.base_color * ({glow}.0 / 255.0);").map_err(|_|"无法生成材质")?;
+        for &i in &plan.next[plan.root] {
+            let n = names[i];
+            match plan.nodes[i].kind{
+                NodeKind::PackedOrm=>write!(source,"\n    xr_set_graph_occlusion(v{n}.r);\n    result.roughness = clamp(v{n}.g, 0.04, 1.0);\n    result.metallic = clamp(v{n}.b, 0.0, 1.0);"),
+                NodeKind::Emission=>write!(source,"\n    result.emissive = v{n};"),
+                _=>continue,
+            }.map_err(|_|"无法写入表面通道")?;
+        }
+        source.push_str("\n    return result;\n}");
         Ok(SurfaceProgram {
             source: source.into(),
             active_nodes: used.len(),
+            node_lines,
             textures,
             normal,
             normal_uv,
@@ -368,5 +402,240 @@ fn texture_graph_limits_and_normal_inputs_are_checked() -> Result<(), &'static s
     let p = m.surface_program()?;
     assert_eq!(p.textures.len(), 4);
     assert_eq!(p.normal_uv.rows, [[0., -3., 3.], [2., 0., 0.]]);
+    Ok(())
+}
+
+impl super::Graph {
+    /// Dependency closure of a material expression, including the requested output.
+    pub fn dependencies(&self, output: u32) -> BTreeSet<u32> {
+        let mut stack = vec![output];
+        let mut used = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if used.insert(id) {
+                stack.extend(self.wires.iter().filter(|e| e.from == id).map(|e| e.to));
+            }
+        }
+        used
+    }
+}
+
+impl MaterialGraph {
+    /// Extract only reachable dependencies. The first two distinct constant
+    /// colors in stable ID order are optional parameters A and B.
+    pub fn function(&self, output: u32) -> Result<Self, &'static str> {
+        self.graph.validate(Domain::Material)?;
+        let node = self.graph.node(output).ok_or("找不到函数输出")?;
+        if matches!(
+            node.kind,
+            NodeKind::NormalMap { .. }
+                | NodeKind::Finish { .. }
+                | NodeKind::PackedOrm
+                | NodeKind::Emission
+        ) {
+            return Err("函数输出需要是颜色表达式");
+        }
+        let used = self.graph.dependencies(output);
+        let mut body = self.clone();
+        body.graph.entry = output;
+        body.graph.nodes.retain(|n| used.contains(&n.id));
+        body.graph.wires.retain(|w| used.contains(&w.from));
+        body.surface_program()?;
+        Ok(body)
+    }
+    pub fn parameters(&self) -> Vec<u32> {
+        let mut inputs = self
+            .graph
+            .nodes
+            .iter()
+            .filter_map(|n| matches!(n.kind, NodeKind::Color(_)).then_some(n.id))
+            .collect::<Vec<_>>();
+        inputs.sort_unstable();
+        inputs.truncate(2);
+        inputs
+    }
+    /// Specialize an expression with existing caller nodes. Rewrite only
+    /// pre-existing consumers when wrapping. No library is required at runtime.
+    pub fn inline_function(
+        &mut self,
+        body: &Self,
+        arguments: [Option<u32>; 2],
+        replace: Option<u32>,
+    ) -> Result<u32, &'static str> {
+        self.specialize(body, arguments, replace)
+            .map(|(output, _)| output)
+    }
+    pub fn specialize(
+        &mut self,
+        body: &Self,
+        arguments: [Option<u32>; 2],
+        replace: Option<u32>,
+    ) -> Result<(u32, std::collections::BTreeMap<u32, u32>), &'static str> {
+        let body = body.function(body.graph.entry)?;
+        let mut next = self.clone();
+        let g = &mut next.graph;
+        let color = |id| {
+            g.node(id).is_some_and(|n| {
+                !matches!(n.kind, NodeKind::NormalMap { .. } | NodeKind::Finish { .. })
+            })
+        };
+        let mut ids = std::collections::BTreeMap::new();
+        let inputs = body.parameters();
+        for (i, arg) in arguments.into_iter().enumerate() {
+            if let Some(id) = arg {
+                if !color(id) {
+                    return Err("参数必须绑定到现有颜色节点");
+                }
+                ids.insert(*inputs.get(i).ok_or("函数没有这个参数")?, id);
+            }
+        }
+        if replace.is_some_and(|id| !color(id)) {
+            return Err("请选择要替换的颜色节点");
+        }
+        for node in &body.graph.nodes {
+            if ids.contains_key(&node.id) {
+                continue;
+            }
+            let (x, y) = (0..256)
+                .map(|k| (24 + (k / 16) * 158, 22 + (k % 16) * 78))
+                .find(|&(x, y)| {
+                    g.nodes
+                        .iter()
+                        .all(|n| n.x.abs_diff(x) >= 120 || n.y.abs_diff(y) >= 57)
+                })
+                .ok_or("没有空余节点位置")?;
+            ids.insert(node.id, g.add(node.kind.clone(), x, y)?);
+        }
+        let result = ids[&body.graph.entry];
+        if let Some(old) = replace {
+            if old == g.entry {
+                g.entry = result;
+            }
+            for w in &mut g.wires {
+                if w.to == old {
+                    w.to = result;
+                }
+            }
+        }
+        for w in &body.graph.wires {
+            let mut wire = w.clone();
+            wire.from = ids[&w.from];
+            wire.to = ids[&w.to];
+            g.wires.push(wire);
+        }
+        next.surface_program()?;
+        *self = next;
+        Ok((result, ids))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialCall {
+    pub name: String,
+    pub version: u32,
+    pub arguments: [Option<u32>; 2],
+    pub nodes: std::collections::BTreeMap<u32, u32>,
+}
+
+impl MaterialCall {
+    /// Publish only over an intact expansion. Preserve caller slots and layout.
+    /// Replacing a function with an incompatible signature is a separate edit.
+    pub fn update(
+        &self,
+        caller: &mut MaterialGraph,
+        old: &MaterialGraph,
+        new: &MaterialGraph,
+    ) -> Result<(), &'static str> {
+        let mut draft = caller.clone();
+        let g = &mut draft.graph;
+        if old.graph.entry != new.graph.entry
+            || old.parameters() != new.parameters()
+            || old.graph.nodes.len() != new.graph.nodes.len()
+            || self.nodes.len() != old.graph.nodes.len()
+        {
+            return Err("函数签名发生变化，请先分离旧引用或另存函数");
+        }
+        let map = |id: &u32| self.nodes.get(id).copied().ok_or("材质函数映射已过期");
+        let inputs = old.parameters();
+        let mut owned = BTreeSet::new();
+        for node in &old.graph.nodes {
+            let key = map(&node.id)?;
+            let next = new
+                .graph
+                .node(node.id)
+                .ok_or("函数拓扑改变，请先分离引用")?;
+            if let Some(slot) = inputs.iter().position(|&k| k == node.id)
+                && let Some(bound) = self.arguments[slot]
+            {
+                if bound != key || g.node(bound).is_none() {
+                    return Err("参数绑定已改变");
+                }
+                continue;
+            }
+            if !owned.insert(key) || self.arguments.contains(&Some(key)) {
+                return Err("节点映射冲突");
+            }
+            let actual = g
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == key)
+                .ok_or("引用的节点已删除，请分离后重试")?;
+            if actual.kind != node.kind {
+                return Err("引用节点有本地修改，请先分离或还原");
+            }
+            let wanted = old
+                .graph
+                .wires
+                .iter()
+                .filter(|w| w.from == node.id)
+                .map(|w| map(&w.to))
+                .collect::<Result<Vec<_>, _>>()?;
+            if g.wires
+                .iter()
+                .filter(|w| w.from == key)
+                .map(|w| w.to)
+                .ne(wanted)
+            {
+                return Err("引用连线有本地修改");
+            }
+            actual.kind = next.kind.clone();
+        }
+        g.wires.retain(|w| !owned.contains(&w.from));
+        for w in &new.graph.wires {
+            let mut edge = w.clone();
+            edge.from = map(&edge.from)?;
+            edge.to = map(&edge.to)?;
+            g.wires.push(edge);
+        }
+        draft.surface_program()?;
+        *caller = draft;
+        Ok(())
+    }
+}
+
+#[test]
+fn reusable_expression_inlines_without_caller_id_collisions_and_rejects_cycles()
+-> Result<(), &'static str> {
+    use super::Wire;
+    let mut m = MaterialGraph::default();
+    for i in 0..2 {
+        let to = m.graph.add(NodeKind::Color([100 + i, 15, 0]), 100, 0)?;
+        m.graph.wires.push(Wire {
+            from: 1,
+            to,
+            ..Default::default()
+        });
+    }
+    let f = m.function(1)?;
+    assert_eq!(f.parameters(), [2, 3]);
+    let mut dst = m.clone();
+    let n = dst.inline_function(&f, [Some(2), None], Some(2))?;
+    assert_eq!(dst.graph.nodes.len(), 5);
+    assert_eq!(dst.graph.wires[0].to, n);
+    assert_eq!(dst.graph.wires[2].to, 2);
+    let before = dst.clone();
+    assert!(dst.inline_function(&f, [Some(1), None], Some(n)).is_err());
+    assert_eq!(dst, before);
+    assert!(dst.inline_function(&f, [Some(999), None], None).is_err());
     Ok(())
 }

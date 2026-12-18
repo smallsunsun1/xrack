@@ -196,6 +196,7 @@ impl Editor {
                 fs::write(target, bytes)?;
             }
             self.levels.blueprints.export(output)?;
+            self.levels.materials.export(output)?;
             fs::write(output.join("scenes.json"), self.levels.catalog.encode()?)?;
             fs::write(output.join("assets.json"), manifest)?;
             Ok(())
@@ -428,6 +429,9 @@ pub fn cook(root: &Path, profile: &str, previous: Option<&Path>, out: &Path) -> 
         db.register(&key, file.into(), Default::default())
     };
     add("assets.json")?;
+    if root.join(crate::materials::catalog::FILE).try_exists()? {
+        add(crate::materials::catalog::FILE)?;
+    }
     if root.join(crate::logic::assets::FILE).try_exists()? {
         add(crate::logic::assets::FILE)?;
     }

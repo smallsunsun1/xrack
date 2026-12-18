@@ -199,12 +199,15 @@ impl Channel {
         }
     }
 }
-pub(crate) enum Event {
+/// Events observed by a game room during a nonblocking poll.
+pub enum Event {
     Join(NetId),
     Message(NetId, Packet),
     Leave(NetId),
 }
-pub(crate) struct Listener {
+/// Framed connections for game rooms. The byte limit applies to received
+/// packets. Configure authentication before polling a network listener.
+pub struct Listener {
     listener: TcpListener,
     runtime: tokio::runtime::Handle,
     acceptor: Option<tokio_rustls::TlsAcceptor>,

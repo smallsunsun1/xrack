@@ -3,6 +3,12 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Options {
+    /// Serve an authoritative multiplayer preview of the project's active scene.
+    #[arg(long,requires="project",conflicts_with_all=["join_play","serve_project","serve_map","join","accounts","check","play","export","cook","install","bundle","repair_model","map"])]
+    serve_play: Option<std::net::SocketAddr>,
+    /// Join a multiplayer preview with the same local project. Use --check for headless playback.
+    #[arg(long,requires="project",conflicts_with_all=["serve_project","serve_map","join","accounts","play","export","cook","install","bundle","repair_model","map"])]
+    join_play: Option<std::net::SocketAddr>,
     /// Certificate to account mapping. Only editor accounts may commit.
     #[arg(long, requires = "tls_dir", conflicts_with = "join")]
     accounts: Option<PathBuf>,
@@ -32,7 +38,7 @@ struct Options {
     #[arg(long)]
     tls_dir: Option<PathBuf>,
     /// DNS server identity when the certificate does not use the socket IP.
-    #[arg(long,requires_all=["tls_dir","join"])]
+    #[arg(long, requires = "tls_dir")]
     server_name: Option<String>,
     /// Serve an existing --map on a trusted interface. Accepted edits persist immediately.
     #[arg(long,requires="map",conflicts_with_all=["join","export","assets","project","check","merge"])]
@@ -97,6 +103,45 @@ struct Options {
 }
 fn main() -> Result<(), String> {
     let options = Options::parse();
+    if options.server_name.is_some() && options.join.is_none() && options.join_play.is_none() {
+        return Err("--server-name 需要 --join 或 --join-play".into());
+    }
+    if let Some(addr) = options.serve_play.or(options.join_play) {
+        let root = options.project.as_deref().ok_or("联调需要 --project")?;
+        let tls = options.tls_dir.as_deref();
+        let name = options.server_name.as_deref();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        if options.serve_play.is_some() {
+            return runtime.block_on(async {
+                let server = studio::PlayServer::bind(root, addr, tls)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "XRack Play {}",
+                    server.address().map_err(|e| e.to_string())?
+                );
+                std::io::Write::flush(&mut std::io::stdout()).map_err(|e| e.to_string())?;
+                server.run().await.map_err(|e| e.to_string())
+            });
+        }
+        if let Some(count) = options.check {
+            println!(
+                "{}",
+                runtime
+                    .block_on(studio::check_play(root, addr, tls, name, count))
+                    .map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        let (ui, _scope) = runtime
+            .block_on(studio::join_play(root, addr, tls, name))
+            .map_err(|e| e.to_string())?;
+        return xrack_platform_winit::run(ui);
+    }
     if let (Some(root), Some(key), Some(file)) = (
         &options.project,
         &options.repair_model,

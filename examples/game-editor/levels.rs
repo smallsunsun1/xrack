@@ -30,6 +30,7 @@ pub(super) struct ViewState {
 #[derive(Default)]
 pub(super) struct Levels {
     pub blueprints: crate::logic::assets::Catalog,
+    pub materials: crate::materials::catalog::Library,
     pub catalog: SceneCatalog,
     pub index: usize,
     pub parked: BTreeMap<usize, Parked>,
@@ -103,6 +104,7 @@ impl Editor {
             );
         }
         editor.levels = Levels {
+            materials: crate::materials::catalog::Library::load(&root)?,
             blueprints: crate::logic::assets::Catalog::load(&root, editor.inspector.registry())?,
             index,
             catalog,
@@ -266,6 +268,7 @@ impl Editor {
         if disk != self.levels.original {
             return Err(invalid("场景目录已被外部修改，保留本地草稿"));
         }
+        self.levels.materials.migrate(root)?;
         if self.levels.imported {
             self.sources = project::save_imports(
                 root,

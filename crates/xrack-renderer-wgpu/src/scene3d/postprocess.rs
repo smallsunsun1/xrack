@@ -3,6 +3,7 @@ use std::{
     collections::VecDeque,
     rc::{Rc, Weak},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use crate::{GpuPaintContext, transient_textures::create_render_texture};
 use xrack_runtime::{
@@ -31,6 +32,7 @@ use super::{
 
 pub(super) struct PostSettings<'a> {
     pub hdr: bool,
+    pub identity_region: Option<(super::CaptureRegion, wgpu::Color)>,
     linear_intermediate: bool,
     composite_alpha: bool,
     pub focus: Option<FocusSettings>,
@@ -113,6 +115,7 @@ impl<'a> PostSettings<'a> {
             .map(|name| node.float(name).unwrap_or(1.0).clamp(0.0, 4.0));
         let effects = EffectList::from_node(node);
         Self {
+            identity_region: None,
             hdr: environment
                 || node.boolean("scene-hdr", false)
                 || bloom.is_some()
@@ -144,6 +147,7 @@ impl<'a> PostSettings<'a> {
 
     pub fn unprocessed(composite_alpha: bool) -> Self {
         Self {
+            identity_region: None,
             hdr: false,
             linear_intermediate: false,
             composite_alpha,
@@ -187,6 +191,38 @@ impl<'a> PostSettings<'a> {
 
     pub fn needs_effect_surface(&self) -> bool {
         self.effects.needs_surface()
+    }
+
+    /// A neutral opaque display transform. Never absorb a custom grade,
+    /// retained HDR reader or a later screen-space filter into a direct draw.
+    pub(super) fn neutral(&self) -> bool {
+        self.simple_display() && self.tone_map == SceneToneMap::None && self.exposure == 1.
+    }
+    pub(super) fn reconstructible(&self, region: super::CaptureRegion) -> bool {
+        self.neutral()
+            || (region == super::CaptureRegion::Full
+                && self.simple_display()
+                && self.tone_map == SceneToneMap::Reinhard)
+    }
+    pub(super) fn reconstruction_exposure(&self) -> Option<f32> {
+        (self.tone_map == SceneToneMap::Reinhard).then_some(self.exposure)
+    }
+    fn simple_display(&self) -> bool {
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if authored_grade().is_some() {
+            return false;
+        }
+        self.hdr
+            && !self.composite_alpha
+            && !self.linear_intermediate
+            && self.adjustments.is_none()
+            && self.focus.is_none()
+            && self.bloom.is_none()
+            && self.flare.is_none()
+            && self.fxaa.is_none()
+            && self.lut.is_none()
+            && !self.finish.active()
+            && self.effects.is_empty()
     }
 
     pub fn needs_target(&self) -> bool {
@@ -731,7 +767,11 @@ impl PostProcess {
                 let resolve = self
                     .identity
                     .get_or_insert_with(|| IdentityResolve::new(ctx.device));
-                resolve.draw(ctx, &frame.color);
+                resolve.draw(
+                    ctx,
+                    &frame.color,
+                    settings.identity_region.filter(|_| settings.fxaa.is_none()),
+                );
                 return PostStats {
                     display_resolves: 1,
                     display_pipeline_builds: builds,
@@ -972,12 +1012,12 @@ pub(super) fn color_target(
 
 // The source is already a single-sample, linear HDR image. With no curve,
 // grade, coverage or resampling, the sRGB color attachment does the encode.
-struct IdentityResolve {
+pub(super) struct IdentityResolve {
     map: ToneMap,
     last: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 impl IdentityResolve {
-    fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
         if std::env::var_os("XRACK_XRG_DUMP").is_some() {
             eprintln!("xrg-display exact opaque linear resolve");
         }
@@ -995,7 +1035,12 @@ impl IdentityResolve {
             last: None,
         }
     }
-    fn draw(&mut self, ctx: &mut GpuPaintContext<'_>, source: &wgpu::TextureView) {
+    fn draw(
+        &mut self,
+        ctx: &mut GpuPaintContext<'_>,
+        source: &wgpu::TextureView,
+        region: Option<(super::CaptureRegion, wgpu::Color)>,
+    ) {
         if self.last.as_ref().is_none_or(|(old, _)| old != source) {
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Opaque HDR resolve input"),
@@ -1008,7 +1053,7 @@ impl IdentityResolve {
             self.last = Some((source.clone(), group));
         }
         if let Some((_, group)) = &self.last {
-            self.map.draw(ctx, group);
+            self.map.draw_region(ctx, group, region);
         }
     }
 }
@@ -1196,11 +1241,11 @@ impl ToneMap {
     ) -> Self {
         let linear_output =
             !packed && matches!(format, HDR_FORMAT | wgpu::TextureFormat::Rgba32Float);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 3D tone mapping"),
             source,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack 3D tone mapping"),
             layout: None,
             vertex: wgpu::VertexState {
@@ -1238,6 +1283,15 @@ impl ToneMap {
         }
     }
     fn draw(&self, ctx: &mut GpuPaintContext<'_>, bindings: &wgpu::BindGroup) {
+        self.draw_region(ctx, bindings, None)
+    }
+    fn draw_region(
+        &self,
+        ctx: &mut GpuPaintContext<'_>,
+        bindings: &wgpu::BindGroup,
+        region: Option<(super::CaptureRegion, wgpu::Color)>,
+    ) {
+        let (region, clear) = region.unwrap_or((super::CaptureRegion::Full, wgpu::Color::BLACK));
         let mut pass = crate::viewport_gpu_timing::render_pass(
             ctx.encoder,
             &wgpu::RenderPassDescriptor {
@@ -1247,15 +1301,22 @@ impl ToneMap {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
             },
         );
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, bindings, &[]);
-        pass.draw(0..3, 0..1);
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var("XRACK_VIEWPORT_TRACE").as_deref() == Ok("1")) {
+            let [_, _, w, h] = region.pixels(ctx.size).unwrap_or([0; 4]);
+            eprintln!("display width={w} height={h}");
+        }
+        if region.clip(&mut pass) {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, bindings, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }

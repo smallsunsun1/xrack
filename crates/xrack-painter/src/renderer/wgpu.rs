@@ -1,3 +1,4 @@
+use crate::renderer::programs::DevicePrograms as _;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -415,6 +416,13 @@ struct CachedPipeline {
     last_used: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct OverlayWarmup {
+    format: wgpu::TextureFormat,
+    rx: Option<std::sync::mpsc::Receiver<(PipelineState, wgpu::RenderPipeline)>>,
+}
+
 /// Evicts the entries whose `last_used` flush is oldest until at most `capacity` remain, but none used within the
 /// last `recent_flushes` flushes: a frame that binds more states than that keeps them all.
 fn evict_least_recently_used<K: Clone + Eq + std::hash::Hash, V>(
@@ -467,6 +475,8 @@ pub struct WGPURenderer {
     /// Without and with a coverage mask.
     draw_layouts: [DrawLayout; 2],
     pipeline_cache: Rc<RefCell<HashMap<PipelineState, CachedPipeline>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    overlay_warmup: Option<OverlayWarmup>,
     slicing: Option<SubmissionSlicing>,
     last_frame_slices: Vec<u32>,
     /// Built on the first upload of an image with `GENERATE_MIPMAPS`.
@@ -605,6 +615,113 @@ impl WGPURenderer {
         Ok(())
     }
 
+    /// Return at most one background job per output format. Only immutable
+    /// device objects cross the thread boundary. The render thread remains
+    /// the sole owner of the pipeline cache and never waits for this job.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn prepare_overlay_pipelines(
+        &mut self,
+        format: wgpu::TextureFormat,
+    ) -> Option<impl FnOnce() + Send + 'static + use<>> {
+        if self
+            .overlay_warmup
+            .as_ref()
+            .is_some_and(|p| p.format == format)
+        {
+            return None;
+        }
+        let mut keys = Vec::new();
+        for stencil in [true, false] {
+            for (program, topology) in [
+                (
+                    DrawProgram::AtlasInstances,
+                    wgpu::PrimitiveTopology::TriangleList,
+                ),
+                (
+                    DrawProgram::MaskLayer,
+                    wgpu::PrimitiveTopology::TriangleList,
+                ),
+                (
+                    DrawProgram::MaskLayer,
+                    wgpu::PrimitiveTopology::TriangleStrip,
+                ),
+            ] {
+                let mut key = PipelineState::new(
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    StencilTest::Disabled,
+                    format,
+                    false,
+                    topology,
+                    Some(wgpu::Face::Back),
+                    stencil,
+                );
+                key.program = program;
+                if !self.pipeline_cache.borrow().contains_key(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.overlay_warmup = Some(OverlayWarmup {
+            format,
+            rx: Some(rx),
+        });
+        if keys.is_empty() {
+            return None;
+        }
+        let device = self.device.clone();
+        let shader = self.shader_module.as_ref().clone();
+        let layout = self.draw_layouts[0].pipeline.clone();
+        Some(move || {
+            let trace = std::env::var_os("XRACK_PIPELINE_TRACE").is_some();
+            for key in keys {
+                let start = trace.then(std::time::Instant::now);
+                let pipeline = key.materialize(&device, &layout, &shader);
+                if let Some(start) = start {
+                    eprintln!(
+                        "painter prewarm format={format:?} program={:?} us={}",
+                        key.program,
+                        start.elapsed().as_micros()
+                    );
+                }
+                if tx.send((key, pipeline)).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn publish_overlay_pipelines(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(warmup) = &mut self.overlay_warmup else {
+            return;
+        };
+        let Some(rx) = &warmup.rx else {
+            return;
+        };
+        loop {
+            match rx.try_recv() {
+                Ok((key, pipeline)) => {
+                    // First use can race the worker. Keep the in-use object.
+                    self.pipeline_cache
+                        .borrow_mut()
+                        .entry(key)
+                        .or_insert(CachedPipeline {
+                            pipeline,
+                            last_used: self.flush_count,
+                        });
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    warmup.rx = None;
+                    break;
+                }
+            }
+        }
+    }
+
     /// Creates a new renderer for the device.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let module = wgpu::ShaderModuleDescriptor {
@@ -618,7 +735,7 @@ impl WGPURenderer {
                 .into(),
             ),
         };
-        let shader_module = Rc::new(device.create_shader_module(module));
+        let shader_module = Rc::new(device.cached_shader_module(module));
 
         let texture_descriptor = wgpu::TextureDescriptor {
             size: wgpu::Extent3d::default(),
@@ -665,7 +782,7 @@ impl WGPURenderer {
         );
 
         let viewport_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Bind Group Layout for Viewport uniform"),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -711,6 +828,8 @@ impl WGPURenderer {
             viewport_bind_groups: ViewportBindGroups::new(viewport_bind_group_layout),
             draw_layouts,
             pipeline_cache: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            overlay_warmup: None,
             slicing: None,
             last_frame_slices: Vec::new(),
             mipmaps: None,
@@ -851,8 +970,8 @@ struct MipmapGenerator {
 
 impl MipmapGenerator {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::include_wgsl!("wgpu/mipmap.wgsl"));
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let module = device.cached_shader_module(wgpu::include_wgsl!("wgpu/mipmap.wgsl"));
+        let bind_group_layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack painter mipmap"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -873,7 +992,7 @@ impl MipmapGenerator {
                 },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("XRack painter mipmap"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
@@ -902,7 +1021,7 @@ impl MipmapGenerator {
             pipelines,
         } = self;
         let pipeline = pipelines.entry(texture.format()).or_insert_with(|| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("XRack painter mipmap"),
                 layout: Some(pipeline_layout),
                 vertex: wgpu::VertexState {
@@ -1141,6 +1260,9 @@ impl Renderer for WGPURenderer {
         );
 
         let output = output.into();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        self.publish_overlay_pipelines();
 
         self.screen_view[0] = output.width as f32;
         self.screen_view[1] = output.height as f32;
@@ -2239,6 +2361,123 @@ fn single_pass_filter(
     pass.restore_target(previous_render_target);
 }
 
+impl crate::Canvas<WGPURenderer> {
+    /// Draw a single tinted image with the intermediate RGBA8 rounding
+    /// of an isolated opacity layer. Keep the scissor outside the quantizer.
+    #[doc(hidden)]
+    pub fn fill_mask_layer(&mut self, path: &crate::Path, paint: &crate::Paint, opacity: f32) {
+        let start = self.commands.len();
+        let alpha = self.state().alpha;
+        // A small or masked shape can use a coverage path instead of a
+        // convex fill. Keep opacity on that path too.
+        self.set_global_alpha(alpha * opacity);
+        self.fill_path(path, paint);
+        self.set_global_alpha(alpha);
+        // Zero marks ordinary image draws. Retain their transparent tint
+        // when a parent has already suppressed this layer.
+        if alpha * opacity > 0.0
+            && let [command] = &mut self.commands[start..]
+            && let super::CommandType::ConvexFill { params } = &mut command.cmd_type
+            && matches!(params.shader_type, ShaderType::FillImage)
+            && params.clip.is_none()
+            && params.clip_mask.is_none()
+            && let crate::PaintFlavor::Image { tint, .. } = &paint.flavor
+        {
+            params.inner_col = tint.premultiplied().to_array();
+            // The final w component is padding for image transforms.
+            params.paint_mat[11] = alpha * opacity;
+        }
+    }
+
+    /// Append a pixel-aligned, premultiplied opacity tile to an ordered
+    /// sprite run. Returns whether a new draw was needed, or None for the
+    /// ordinary path painter when the current state cannot be represented.
+    #[doc(hidden)]
+    pub fn draw_atlas_instance(
+        &mut self,
+        image: ImageId,
+        [x, y, w, h]: [f32; 4],
+        [u, v]: [f32; 2],
+        opacity: f32,
+    ) -> Option<bool> {
+        use super::{Command, CommandType};
+        let state = self.state();
+        if self.current_render_target != RenderTarget::Screen
+            || !self.clip_stack.is_empty()
+            || self.commands_suppressed()
+            || state.shadow_color.a != 0.0
+            || state.transform != Transform2D::identity()
+            || state.composite_operation != crate::CompositeOperationState::default()
+            || !(0.0..=1.0).contains(&opacity)
+            || ![x, y, w, h, u, v].into_iter().all(|n| n.fract() == 0.0)
+        {
+            return None;
+        }
+        let info = self.image_info(image).ok()?;
+        if info.flags() != (crate::ImageFlags::PREMULTIPLIED | crate::ImageFlags::NEAREST)
+            || info.format() != crate::PixelFormat::Rgba8
+            || u < 0.
+            || v < 0.
+            || w <= 0.
+            || h <= 0.
+            || u + w > info.width() as f32
+            || v + h > info.height() as f32
+        {
+            return None;
+        }
+        let scissor = state.scissor;
+        let clip = scissor.as_rect(self.width as f32, self.height as f32)?;
+        // Match fill_path_internal's pixel-centre blit at 1x. At other
+        // scales, keep the entire texel and modulate its coverage below.
+        let hard_clip = !self.device_pixel_coverage && self.device_px_ratio <= 1.0;
+        let mut rect = crate::geometry::Rect::new(x, y, w, h);
+        if hard_clip {
+            rect = rect.intersection(&clip)?;
+        }
+        let [cx, cy, ex, ey] = if let Some([ex, ey]) = scissor.extent.filter(|_| !hard_clip) {
+            [scissor.transform.0[4], scissor.transform.0[5], ex, ey]
+        } else {
+            [x + w * 0.5, y + h * 0.5, w * 0.5 + 1., h * 0.5 + 1.]
+        };
+        // Instances share the frame's existing vertex upload. Align once
+        // per run so first_instance indexes a whole three-vector record.
+        let data = [
+            Vertex::new(rect.x, rect.y, rect.w, rect.h),
+            Vertex::new(
+                u - x,
+                v - y,
+                opacity * state.alpha,
+                self.coverage_fringe().recip(),
+            ),
+            Vertex::new(cx, cy, ex, ey),
+        ];
+        if let Some(previous) = self.commands.last_mut()
+            && previous.image == Some(image)
+            && let CommandType::Triangles { params } = &previous.cmd_type
+            && params.atlas_instances
+            && let Some((start, count)) = &mut previous.triangles_verts
+            && *start + *count == self.verts.len()
+        {
+            self.verts.extend(data);
+            *count += data.len();
+            return Some(false);
+        }
+        self.verts
+            .resize(self.verts.len().next_multiple_of(3), Vertex::default());
+        let mut cmd = Command::new(CommandType::Triangles {
+            params: Params {
+                atlas_instances: true,
+                ..Default::default()
+            },
+        });
+        cmd.image = Some(image);
+        cmd.triangles_verts = Some((self.verts.len(), data.len()));
+        self.append_cmd(cmd);
+        self.verts.extend(data);
+        Some(true)
+    }
+}
+
 fn triangles(
     command: &super::Command,
     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
@@ -2260,7 +2499,11 @@ fn triangles(
         command.image,
         command.glyph_texture,
     );
-    render_pass_builder.draw(start as u32..(start + count) as u32);
+    if params.atlas_instances {
+        render_pass_builder.draw_instances((start / 3) as u32..((start + count) / 3) as u32);
+    } else {
+        render_pass_builder.draw(start as u32..(start + count) as u32);
+    }
 }
 
 fn stencil_stroke(
@@ -2926,6 +3169,7 @@ fn clip_guard(active: bool) -> StencilTest {
 // Only what materialize() reads belongs in the key; anything else would split the cache for nothing.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct PipelineState {
+    program: DrawProgram,
     render_to_texture: bool,
     color_target_state: wgpu::ColorTargetState,
     primitive_topology: wgpu::PrimitiveTopology,
@@ -2935,6 +3179,13 @@ struct PipelineState {
     clip_shape: bool,
     /// The draw is under a coverage mask, which only its fragment entry point reads.
     clip_mask: bool,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum DrawProgram {
+    Paint,
+    AtlasInstances,
+    MaskLayer,
 }
 
 impl PipelineState {
@@ -2975,6 +3226,7 @@ impl PipelineState {
             ),
         };
         Self {
+            program: DrawProgram::Paint,
             render_to_texture,
             color_target_state,
             primitive_topology,
@@ -2994,6 +3246,7 @@ impl PipelineState {
     ) -> wgpu::RenderPipeline {
         // Exhaustively bind the key so adding a field or leaving one unused here is a compile error.
         let Self {
+            program,
             render_to_texture,
             color_target_state,
             primitive_topology,
@@ -3002,28 +3255,44 @@ impl PipelineState {
             clip_shape,
             clip_mask,
         } = self;
-        let vertex_entry_point = if *render_to_texture {
+        let geometry_attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
+        let quad_attributes =
+            wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let atlas_instances = *program == DrawProgram::AtlasInstances;
+        let vertex_entry_point = if atlas_instances {
+            "vs_atlas_instances"
+        } else if *render_to_texture {
             "vs_main_texture"
         } else {
             "vs_main"
         };
         let fragment_entry_point = match (*clip_shape, *clip_mask) {
+            (false, false) if atlas_instances => "fs_atlas_instances",
+            (false, false) if *program == DrawProgram::MaskLayer => "fs_mask_layer",
             (false, false) => "fs_main",
             (true, false) => "fs_main_clip",
             (false, true) => "fs_main_mask",
             (true, true) => "fs_main_clip_mask",
         };
 
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: Some(pipeline_layout),
             vertex: wgpu::VertexState {
                 module: shader_module,
                 entry_point: Some(vertex_entry_point),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+                buffers: &[Some(if atlas_instances {
+                    wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<[Vertex; 3]>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &quad_attributes,
+                    }
+                } else {
+                    wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &geometry_attributes,
+                    }
                 })],
                 compilation_options: Default::default(),
             },
@@ -3129,11 +3398,11 @@ impl DrawLayout {
                 count: None,
             },
         ];
-        let bind_group = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bind_group = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &entries[..if mask { 6 } else { 5 }],
         });
-        let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(viewport_bind_group_layout), Some(&bind_group)],
             immediate_size: 0,
@@ -3770,11 +4039,14 @@ impl<'a> RenderPassBuilder<'a> {
             .as_ref()
             .map(|(texture, ops)| (texture.create_view(&Default::default()), *ops));
 
-        let mut rpass = self
-            .frame
-            .encoder
-            .begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
+        let mut rpass = super::timing::render(
+            &mut self.frame.encoder,
+            &wgpu::RenderPassDescriptor {
+                label: Some(if self.surface_view == self.texture_view {
+                    "UI canvas"
+                } else {
+                    "UI offscreen layer"
+                }),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.texture_view,
                     resolve_target: None,
@@ -3794,7 +4066,8 @@ impl<'a> RenderPassBuilder<'a> {
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
-            });
+            },
+        );
         rpass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         rpass.set_index_buffer(self.fan_indices.slice(..), wgpu::IndexFormat::Uint32);
         rpass.set_viewport(0., 0., self.viewport[0], self.viewport[1], 0., 0.);
@@ -3865,6 +4138,17 @@ impl<'a> RenderPassBuilder<'a> {
             .as_mut()
             .expect("A draw is recorded after the GPU render pass has begun.")
             .draw(vertices, 0..1);
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "The atlas pipeline is bound inside a render pass."
+    )]
+    fn draw_instances(&mut self, range: std::ops::Range<u32>) {
+        self.rpass
+            .as_mut()
+            .expect("atlas render pass")
+            .draw(0..6, range);
     }
 
     /// Draws the fan of `count` vertices whose triangles start at `first` in
@@ -4067,6 +4351,14 @@ impl CommandToPipelineAndBindGroupMapper {
         );
         // Set in place: a copy of the state with the flags changed was slower
         // to hash, by 1.3 % of the time 600 unclipped fills take to encode.
+        pipeline_state.program = if params.atlas_instances {
+            DrawProgram::AtlasInstances
+        } else if matches!(params.shader_type, ShaderType::FillImage) && params.paint_mat[11] > 0.0
+        {
+            DrawProgram::MaskLayer
+        } else {
+            DrawProgram::Paint
+        };
         pipeline_state.clip_shape = params.clip.is_some();
         pipeline_state.clip_mask = params.clip_mask.is_some();
 
@@ -4079,8 +4371,26 @@ impl CommandToPipelineAndBindGroupMapper {
                     .or_insert_with(|| {
                         let layout =
                             &self.draw_layouts[usize::from(pipeline_state.clip_mask)].pipeline;
+                        let trace = std::env::var_os("XRACK_PIPELINE_TRACE")
+                            .is_some()
+                            .then(std::time::Instant::now);
                         let pipeline =
                             pipeline_state.materialize(&self.device, layout, &self.shader_module);
+                        if let Some(start) = trace {
+                            eprintln!(
+                                "painter pipeline flush={} us={} {:?} target={:?} offscreen={} topo={:?} stencil={} cull={:?} clip={} mask={}",
+                                self.flush_count,
+                                start.elapsed().as_micros(),
+                                pipeline_state.program,
+                                pipeline_state.color_target_state.format,
+                                pipeline_state.render_to_texture,
+                                pipeline_state.primitive_topology,
+                                pipeline_state.stencil_state.is_some(),
+                                pipeline_state.cull_mode,
+                                pipeline_state.clip_shape,
+                                pipeline_state.clip_mask
+                            );
+                        }
                         CachedPipeline {
                             pipeline,
                             last_used: self.flush_count,

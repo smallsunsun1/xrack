@@ -2,7 +2,7 @@ use super::{BenchData, Editor, Entry, Studio, WorldMap, invalid, materials, play
 use std::{fmt::Write, io};
 use xrack_game::animation::Animator;
 use xrack_runtime::scene3d::{MeshAsset3D, MeshInterpolation};
-const COMMANDS: [(i64, &str); 8] = [
+const COMMANDS: [(i64, &str); 9] = [
     (2, "预制体    隔离与变体"),
     (3, "资源    依赖与重新关联"),
     (4, "材质    预览与诊断"),
@@ -10,7 +10,8 @@ const COMMANDS: [(i64, &str); 8] = [
     (6, "物理    碰撞体与关节"),
     (7, "动画    移动混合空间"),
     (8, "动画    骨骼重定向"),
-    (9,"粒子    发射层与拖尾"),
+    (9, "粒子    发射层与拖尾"),
+    (10, "材质    实例参数与父材质对比"),
 ];
 
 pub(super) fn geometry(
@@ -314,6 +315,7 @@ impl Editor {
         let mut bones = Vec::new();
         match state.mode {
             1 => {
+                data.shortcuts = self.shortcut_rows().into();
                 for (key, name) in COMMANDS {
                     row(&mut rows, -key, name.into(), false)
                 }
@@ -331,7 +333,7 @@ impl Editor {
                     map.scene.prefabs().len(),
                     self.assets.len()
                 );
-                data.info = "选择左侧工具或搜索对象名称。点击场景对象可返回视口并聚焦。".into();
+                data.info = "用 .Animator 查找组件，用 @ 查找模型。点击结果可跳到所在场景。".into();
             }
             2 => {
                 if let Some(instance) = map.scene.parent(id) {
@@ -385,6 +387,22 @@ impl Editor {
                     let asset = self.assets.get(key).ok_or_else(|| invalid("未找到模型"))?;
                     geometry(map, id, key, Some(asset), &mut data);
                     data.title = key.clone();
+                    if let Some(study) = state.study.as_ref().filter(|s| s.matches(asset)) {
+                        data.study_open = true;
+                        data.study_pending = study.pending;
+                        data.study_rows = study
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .map(|(i, label)| Entry {
+                                slot: i as i64,
+                                key: i as i64,
+                                chosen: !label.contains("未通过"),
+                                label: label.clone(),
+                            })
+                            .collect::<Vec<_>>()
+                            .into();
+                    }
                     let source = self
                         .sources
                         .source(key)
@@ -451,6 +469,10 @@ impl Editor {
                         bad
                     );
                     data.info = source.file.to_string_lossy().into_owned();
+                    if let Some(review) = self.impact.as_ref().filter(|p| p.key == *key) {
+                        data.info = review.summary.clone();
+                        data.review_import = true;
+                    }
                 } else {
                     data.info = "项目内没有模型，请先通过内容浏览器导入。".into();
                 }
@@ -515,6 +537,13 @@ impl Editor {
                 {
                     data.limit = l.degrees.into();
                 }
+                let library =
+                    play::read::<xrack_game::motion::MotionMatching>(map, id, "MotionMatching")
+                        .unwrap_or_default();
+                data.gait_count = library.clips.len() as i64;
+                data.gait_member = library.clips.iter().any(|p| p.clip == data.clip);
+                data.driving =
+                    play::read::<xrack_game::motion::RootMotion>(map, id, "RootMotion").is_some();
                 data.rig_mode = control.mode;
                 data.rig_axis = control.axis as i64;
                 data.rig_links = control.links as i64;
@@ -535,7 +564,13 @@ impl Editor {
                     );
                 }
             }
-            9 => state.effect.publish(&mut data,&mut rows,&mut lines),
+            10 => {
+                if let Err(e) = self.instance_preview(id, &mut data, &mut rows, &mut lines) {
+                    data.info = e.to_string();
+                    data.warning = true;
+                }
+            }
+            9 => state.effect.publish(&mut data, &mut rows, &mut lines),
             8 => self.publish_transfer(&mut data, &mut rows, &mut lines),
             7 => self.publish_space(&mut data, &mut rows, &mut lines),
             6 => {
@@ -582,6 +617,12 @@ impl Editor {
         }
         let query = ui.get_work_query().trim().to_lowercase();
         rows.retain(|r| r.label.to_lowercase().contains(&query));
+        if state.mode == 1 {
+            if query.starts_with(['#', '@', '.', '/', '!']) {
+                rows.clear();
+            }
+            self.append_matches(&query, &mut rows);
+        }
         for (i, r) in rows.iter_mut().enumerate() {
             r.slot = i as i64;
         }

@@ -2,10 +2,45 @@
 use super::{Editor, Studio, WorldMap, dimensions, invalid, project};
 use std::io;
 
+type Counts = std::collections::BTreeMap<String, (usize, usize)>;
+#[derive(Default)]
+pub(super) struct UsageIndex {
+    revisions: Vec<u64>,
+    counts: std::rc::Rc<Counts>,
+}
 impl Editor {
+    fn catalog_counts(&self) -> io::Result<std::rc::Rc<Counts>> {
+        let revisions = std::iter::once(self.doc.cursor())
+            .chain(self.levels.parked.values().map(|p| p.doc.cursor()))
+            .collect::<Vec<_>>();
+        {
+            let index = self.usage_index.borrow();
+            if revisions == index.revisions {
+                return Ok(index.counts.clone());
+            }
+        }
+        let mut results = std::collections::BTreeMap::new();
+        for (_, map) in self.documents() {
+            for (name, count) in map.asset_usage(self.inspector.registry(), ("Visual", "model"))? {
+                let row = results.entry(name).or_insert((0, 0));
+                row.0 += count;
+                row.1 += 1;
+            }
+        }
+        let counts = std::rc::Rc::new(results);
+        self.usage_index.replace(UsageIndex {
+            revisions,
+            counts: counts.clone(),
+        });
+        Ok(counts)
+    }
     pub(super) fn draw_content(&self, ui: &mut Studio, map: &WorldMap) {
         let shelf = if ui.get_tabbed() {
-            ui.get_left_active() == 1 || ui.get_right_active() == 1
+            ui.get_float_active() == 1
+                || ui.get_left_active() == 1
+                || ui.get_right_active() == 1
+                || ui.get_lower_left() == 1
+                || ui.get_lower_right() == 1
         } else {
             ui.get_shelf()
         };
@@ -15,6 +50,24 @@ impl Editor {
         let filter = ui.get_content_filter();
         let query = ui.get_content_search().trim().to_lowercase();
         let mut cards = Vec::new();
+        let usage = if ui.get_batch_mode() && ui.get_drawer() {
+            match self.catalog_counts() {
+                Ok(counts) => Some(counts),
+                Err(e) => {
+                    ui.set_batch_unused(false);
+                    ui.set_notice(format!("项目引用统计不可用 · {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        ui.set_unused_count(usage.as_ref().map_or(0, |rows| {
+            self.assets
+                .keys()
+                .filter(|k| !rows.contains_key(*k))
+                .count() as i64
+        }));
         for (key, name) in self
             .palette
             .iter()
@@ -29,6 +82,13 @@ impl Editor {
                 2
             };
             let favorite = self.is_starred(kind, name);
+            if ui.get_batch_unused()
+                && usage
+                    .as_ref()
+                    .is_some_and(|u| kind != 1 || u.contains_key(name))
+            {
+                continue;
+            }
             if (filter == 4 && !favorite)
                 || (filter != 4 && filter != 0 && kind != filter)
                 || !name.to_lowercase().contains(&query)
@@ -43,17 +103,27 @@ impl Editor {
             } else {
                 1.
             };
-            let caption = match kind {
-                1 if !mesh.animation_clip_selectors().snapshot().is_empty() => "动画网格",
-                1 => "静态网格",
-                2 => "场景对象",
-                _ => "预制体",
-            }
-            .to_owned();
+            let caption = if let Some(counts) = &usage
+                && kind == 1
+            {
+                counts.get(name).map_or_else(
+                    || "未引用".into(),
+                    |(refs, levels)| format!("{refs} 引用 · {levels} 场景"),
+                )
+            } else {
+                match kind {
+                    1 if !mesh.animation_clip_selectors().snapshot().is_empty() => "动画网格",
+                    1 => "静态网格",
+                    2 => "场景对象",
+                    _ => "预制体",
+                }
+                .to_owned()
+            };
             cards.push(studio_ui::ContentItem {
                 key: key as i64,
                 kind,
                 favorite,
+                marked: kind == 1 && self.marked_assets.contains(name),
                 name: name.clone(),
                 caption,
                 ox: -bounds.center().x * k,
@@ -63,6 +133,7 @@ impl Editor {
                 mesh,
             });
         }
+        ui.set_batch_count(self.marked_assets.len() as i64);
         let current = ui.get_content_key();
         let selected = cards
             .iter()
@@ -98,6 +169,110 @@ impl Editor {
         }
         if ui.get_content_items() != cards {
             ui.set_content_items(cards);
+        }
+    }
+    pub(super) fn batch_content(
+        &mut self,
+        ui: &mut Studio,
+        verb: &str,
+        key: i64,
+    ) -> io::Result<&'static str> {
+        if self.session.is_some() || self.peer.is_some() || !ui.get_drawer() {
+            return Err(invalid("请在本地内容浏览器操作"));
+        }
+        let cards = ui.get_content_items();
+        match verb {
+            "batch-clear" => {
+                self.marked_assets.clear();
+                return Ok("已清空模型选择");
+            }
+            "batch-all" | "batch-mark" => {
+                let names = cards
+                    .iter()
+                    .filter(|item| item.kind == 1 && (verb == "batch-all" || item.key == key))
+                    .map(|item| item.name.clone())
+                    .collect::<Vec<_>>();
+                if names.is_empty() {
+                    return Err(invalid("当前筛选中没有模型"));
+                }
+                if verb == "batch-mark" && self.marked_assets.remove(&names[0]) {
+                    return Ok("已取消选择");
+                }
+                if self
+                    .marked_assets
+                    .iter()
+                    .chain(&names)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    > 64
+                {
+                    return Err(invalid("单批最多 64 个模型，请缩小筛选范围"));
+                }
+                self.marked_assets.extend(names);
+                return Ok("已添加模型 · 切换筛选保留多选");
+            }
+            _ => {}
+        }
+        if self.marked_assets.is_empty() {
+            return Err(invalid("先勾选模型"));
+        }
+        if self
+            .marked_assets
+            .iter()
+            .any(|key| !self.assets.contains_key(key))
+        {
+            return Err(invalid("选择中的模型已移除，请清空后重新选择"));
+        }
+        match verb {
+            "batch-star" | "batch-unstar" => {
+                let mut next = self.prefs.clone();
+                for name in &self.marked_assets {
+                    let key = self.star_key(1, name);
+                    if verb == "batch-star" {
+                        next.stars.insert(key);
+                    } else {
+                        next.stars.remove(&key);
+                    }
+                }
+                self.persist(next)?;
+                Ok("已更新所有勾选模型的本地收藏")
+            }
+            "batch-review" => self.batch_reimport(ui),
+            "batch-place" => {
+                let count = self.marked_assets.len();
+                let cols = (count as f64).sqrt().ceil() as usize;
+                let rows = count.div_ceil(cols);
+                let map = self.doc.current();
+                let size = map.extent().ok_or_else(|| invalid("地图尺寸无效"))?;
+                let center = self.ground_at([360., 240.])?;
+                let mut ids = Vec::new();
+                self.doc.edit(|map| {
+                    for (i, name) in self.marked_assets.iter().enumerate() {
+                        let mut at = [0; 2];
+                        for axis in 0..2 {
+                            let span = [cols, rows][axis] as u32;
+                            let step = map.tile_size[axis].max(1);
+                            let width = (span - 1).saturating_mul(step);
+                            let last = size[axis]
+                                .checked_sub(1)
+                                .and_then(|n| n.checked_sub(width))
+                                .ok_or_else(|| invalid("地图过小，无法排下所选模型"))?;
+                            let start = center[axis].saturating_sub(width / 2).min(last);
+                            at[axis] = start + [i % cols, i / cols][axis] as u32 * step;
+                        }
+                        ids.push(map.place(name, at)?);
+                    }
+                    self.inspector.validate(map)
+                })?;
+                self.selected = ids.first().copied();
+                self.multiple = ids.len() > 1;
+                self.selected_set = ids.into_iter().collect();
+                self.brush = None;
+                self.panels.mode = 0;
+                ui.set_drawer(false);
+                Ok("已在视口中心排列模型 · 撤销可移除整批")
+            }
+            _ => Err(invalid("未知批量操作")),
         }
     }
     pub(super) fn users_of(&self, map: &WorldMap, key: usize) -> Vec<u32> {
@@ -282,6 +457,7 @@ impl Editor {
         };
         if self.work.snap {
             for (value, step) in at.iter_mut().zip(map.tile_size) {
+                let step = self.gizmo().step(step);
                 *value = ((*value as f64 / step as f64).round() as u32).saturating_mul(step);
             }
         }

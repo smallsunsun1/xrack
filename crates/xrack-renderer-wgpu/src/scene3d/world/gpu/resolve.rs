@@ -2,6 +2,7 @@
 //! Inputs may be written directly by a G-buffer pass. No CPU visibility or
 //! history readback. Each view owns a separate table and temporal history.
 use super::{Buffer, Compute, Device, Use, buffer, floats, words};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
@@ -147,7 +148,7 @@ impl View {
         let atlas = alloc("Directional shadow pages", atlas_bytes, storage);
         let color = alloc("Shaded samples", src * 16, storage);
         let output = std::array::from_fn(|_| alloc("Temporal output", dst * 16, storage));
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack world lighting"),
             source: wgpu::ShaderSource::Wgsl(
                 concat!(

@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, fmt::Write};
 use wgpu::{Features, TextureFormat, TextureFormatFeatureFlags as FormatFlags};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::{Node, scene_effect::CaptureAttachment};
 
 use super::{
@@ -227,7 +228,7 @@ impl ColorReload {
         samples: SampleCount,
     ) {
         let layout = self.layout.get_or_insert_with(|| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("XRack capture color reload"),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -244,7 +245,7 @@ impl ColorReload {
         let format = target.texture().format();
         let pipeline = self.pipelines.entry((format, samples)).or_insert_with(|| {
             let shader = self.shader.get_or_insert_with(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("XRack capture color reload"),
                     source: wgpu::ShaderSource::Wgsl(
                         r#"
@@ -261,12 +262,12 @@ impl ColorReload {
                     ),
                 })
             });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let pipeline_layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack capture color reload"),
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
             });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("XRack reload multisampled capture color"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
@@ -381,20 +382,20 @@ fn fragment(@builtin(position) position: vec4<f32>) -> ResolvedGeometry {{
     return ResolvedGeometry({values});
 }}"
         );
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack capture geometry resolve inputs"),
             entries: &bindings,
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("XRack capture geometry resolve"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack capture geometry resolve"),
             source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack capture geometry resolve"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {

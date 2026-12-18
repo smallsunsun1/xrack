@@ -125,6 +125,37 @@ var glyph_sampler: sampler;
 var clip_mask_texture: texture_2d<f32>;
 
 
+// One instance per premultiplied tile. Reconstruct the quad on the
+// GPU and preserve the original soft scissor at device pixel centres.
+struct AtlasVertex {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) source: vec4<f32>,
+    @location(1) @interpolate(flat) clip: vec4<f32>,
+}
+@vertex
+fn vs_atlas_instances(@builtin(vertex_index) i: u32, @location(0) rect: vec4<f32>,
+                     @location(1) source: vec4<f32>, @location(2) clip: vec4<f32>) -> AtlasVertex {
+    let corners = array(vec2(0.,0.),vec2(1.,1.),vec2(1.,0.),vec2(0.,0.),vec2(0.,1.),vec2(1.,1.));
+    let p = rect.xy + rect.zw * corners[i];
+    return AtlasVertex(vec4(2.0 * p.x / viewSize.x - 1., 1. - 2.0 * p.y / viewSize.y, 0., 1.),source,clip);
+}
+@fragment
+fn fs_atlas_instances(in: AtlasVertex) -> @location(0) vec4<f32> {
+    let distance = abs(in.pos.xy - in.clip.xy) - in.clip.zw;
+    let coverage = clamp(vec2(0.5) - distance * in.source.w, vec2(0.), vec2(1.));
+    let texel = textureLoad(image_texture, vec2<i32>(in.pos.xy + in.source.xy), 0);
+    return texel * in.source.z * (coverage.x * coverage.y);
+}
+
+// Keep mask rounding out of the shared UI shader. Even a uniform branch
+// here affects fullscreen blits and unrelated canvas geometry on Metal.
+@fragment
+fn fs_mask_layer(vertex: VertexOutput) -> @location(0) vec4<f32> {
+    let color = renderImage(vertex, params) * strokeMask(vertex, params);
+    let layer = round(clamp(color, vec4(0.), vec4(1.)) * 255.0) / 255.0;
+    return layer * params.paint_mat[2].w * scissorMask(vertex.fpos, params);
+}
+
 @fragment
 fn fs_main(vertex: VertexOutput) -> @location(0) vec4<f32> {
     return shade(vertex, 1.0);

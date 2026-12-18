@@ -1389,6 +1389,8 @@ impl Renderer {
             adapter: self.adapter.clone(),
             device: self.device.clone(),
             queue: self.queue.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            programs: self.programs.clone(),
             system_fonts: self.system_fonts.clone(),
         };
         let cached = self.canvas_pixel_renderer.clone();
@@ -2608,6 +2610,8 @@ impl Renderer {
                 adapter: self.adapter.clone(),
                 device: self.device.clone(),
                 queue: self.queue.clone(),
+                #[cfg(not(target_arch = "wasm32"))]
+                programs: self.programs.clone(),
                 system_fonts: self.system_fonts.clone(),
             })?;
             renderer.set_layer_budget(budget);

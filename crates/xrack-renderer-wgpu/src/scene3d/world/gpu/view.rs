@@ -146,7 +146,7 @@ impl ViewGeometryCache {
                             include_str!("../voxel_view.wgsl")
                         ),
                     );
-                    d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                         label: Some("View geometry voxels"),
                         layout: None,
                         module: &module,

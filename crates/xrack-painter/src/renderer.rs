@@ -9,6 +9,9 @@ use crate::{
 };
 
 pub mod graph;
+pub mod programs;
+#[doc(hidden)]
+pub mod timing;
 mod wgpu;
 pub use wgpu::{SubmissionSlicing, WGPURenderOutput, WGPURenderer};
 

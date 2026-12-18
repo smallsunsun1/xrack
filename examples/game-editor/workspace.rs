@@ -13,6 +13,7 @@ pub(super) struct Workspace {
     pub recoverable: bool,
     pub helpers_hidden: bool,
     pub snap: bool,
+    pub extension: usize,
     pub isolate: bool,
     pub hidden: std::collections::BTreeSet<u32>,
     owned: Option<Vec<u8>>,

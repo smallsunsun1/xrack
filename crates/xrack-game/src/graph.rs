@@ -49,6 +49,14 @@ pub enum NodeKind {
     Checker(#[inspect(label = "密度", min = 1)] u8),
     #[inspect(label = "条纹")]
     Stripes(#[inspect(label = "密度", min = 1)] u8),
+    #[inspect(label = "遮蔽 · 粗糙度 · 金属度")]
+    PackedOrm,
+    #[inspect(label = "发光颜色")]
+    Emission,
+    #[inspect(label = "边缘反射")]
+    Fresnel,
+    #[inspect(label = "颜色反相")]
+    Invert,
     #[inspect(label = "表面输出")]
     Finish {
         #[inspect(label = "粗糙度", step = 5)]
@@ -253,7 +261,7 @@ impl Default for MaterialGraph {
     }
 }
 mod material;
-pub use material::SurfaceProgram;
+pub use material::{MaterialCall, SurfaceProgram};
 
 impl Default for DecisionGraph {
     fn default() -> Self {
@@ -441,6 +449,12 @@ impl Graph {
             }
         }
         let root = *slots.get(&self.entry).ok_or("找不到入口节点")?;
+        if matches!(
+            self.nodes[root].kind,
+            NodeKind::PackedOrm | NodeKind::Emission
+        ) {
+            return Err("通道需要连接到表面输出");
+        }
         if matches!(self.nodes[root].kind, NodeKind::NormalMap { .. }) {
             return Err("法线贴图不能作为材质输出");
         }
@@ -457,16 +471,18 @@ impl Graph {
                 if next[a].len() >= inputs {
                     return Err("材质节点的输入已满");
                 }
-                let is_normal = |i: usize| matches!(self.nodes[i].kind, NodeKind::NormalMap { .. });
+                let channel = |i: usize| match self.nodes[i].kind {
+                    NodeKind::NormalMap { .. } => 1,
+                    NodeKind::PackedOrm => 2,
+                    NodeKind::Emission => 3,
+                    _ => 0,
+                };
                 if matches!(self.nodes[a].kind, NodeKind::Finish { .. }) {
-                    if next[a]
-                        .iter()
-                        .any(|&other| is_normal(other) == is_normal(b))
-                    {
-                        return Err("表面仅接受一个颜色输入和一个法线输入");
+                    if next[a].iter().any(|&other| channel(other) == channel(b)) {
+                        return Err("表面的颜色、法线、ORM 和自发光各允许一个输入");
                     }
-                } else if is_normal(b) {
-                    return Err("法线贴图只能连接到表面输出");
+                } else if channel(b) != 0 {
+                    return Err("专用通道只能连接到表面输出");
                 }
                 if matches!(self.nodes[b].kind, NodeKind::Finish { .. }) {
                     return Err("表面输出不能作为颜色输入");
@@ -607,19 +623,32 @@ impl Graph {
         graph
     }
     pub fn transition(&self, from: u32, input: Pose, elapsed: u32) -> Option<&Wire> {
-        self.wires.iter().filter(|w| w.from == from).find(|w| {
-            let Some(Node {
-                kind: NodeKind::State { pose, .. },
-                ..
-            }) = self.node(w.to)
-            else {
-                return false;
-            };
-            match w.guard {
-                Guard::Match => *pose == input,
-                Guard::On(p) => p == input,
-                Guard::After(n) => elapsed >= n,
-            }
-        })
+        self.matching_transitions(from, input, elapsed).next()
+    }
+    /// Edges whose guards pass, in the same priority order used by the player.
+    /// Editors can show shadowed edges without duplicating the runtime rules.
+    pub fn matching_transitions(
+        &self,
+        from: u32,
+        input: Pose,
+        elapsed: u32,
+    ) -> impl Iterator<Item = &Wire> {
+        self.wires
+            .iter()
+            .filter(move |w| w.from == from)
+            .filter(move |w| {
+                let Some(Node {
+                    kind: NodeKind::State { pose, .. },
+                    ..
+                }) = self.node(w.to)
+                else {
+                    return false;
+                };
+                match w.guard {
+                    Guard::Match => *pose == input,
+                    Guard::On(p) => p == input,
+                    Guard::After(n) => elapsed >= n,
+                }
+            })
     }
 }

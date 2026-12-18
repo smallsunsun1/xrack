@@ -17,6 +17,7 @@ pub(super) struct Selection {
     pub node: u32,
     pub source: Option<u32>,
     pub wire: Option<usize>,
+    pub(super) probe: Option<(Pose, u32)>,
 }
 fn domain(mode: u8) -> Domain {
     if mode == 9 {
@@ -90,6 +91,7 @@ pub(super) fn validate(map: &WorldMap, id: u32, component: &str) -> io::Result<(
         super::materials::validate(map)?;
     }
     match component {
+        super::workbench::effects::NAME => super::workbench::effects::validate(map),
         "MaterialGraph" => graph(map, id, 9)
             .0
             .validate(Domain::Material)
@@ -106,10 +108,22 @@ pub(super) fn validate(map: &WorldMap, id: u32, component: &str) -> io::Result<(
     }
 }
 pub(super) fn locked(name: &str, path: &str) -> bool {
-    if name == "Retarget" {
+    if matches!(name, "RootMotion" | "MotionMatching") {
         return true;
     }
-    if name == "BlendSpace" && path.starts_with("points") {
+    if name == "ClipEdits" && path.starts_with("pages") {
+        return true;
+    }
+    if name == "ParticleEffect" && path.contains(".modules") {
+        return true;
+    }
+    if matches!(name, "Retarget" | "StateBlends") {
+        return true;
+    }
+    if name == "MaterialInstance" && path.starts_with("overrides") {
+        return true;
+    }
+    if name == "BlendSpace" && (path.starts_with("points") || path.starts_with("tree")) {
         return true;
     }
     if name == "ControlRig" {
@@ -146,10 +160,27 @@ fn caption(kind: &NodeKind) -> String {
         NodeKind::Mix(w) => format!("{w} / 255"),
         NodeKind::Multiply => "相乘".into(),
         NodeKind::Add => "相加".into(),
+        NodeKind::PackedOrm => "R / G / B".into(),
+        NodeKind::Emission => "发光颜色".into(),
+        NodeKind::Fresnel => "视角边缘".into(),
+        NodeKind::Invert => "1 − RGB".into(),
         NodeKind::Checker(k) | NodeKind::Stripes(k) => format!("密度  {k}"),
         NodeKind::Finish { roughness, .. } => format!("粗糙度 {roughness}"),
         NodeKind::State { clip, .. } => clip.chars().take(12).collect(),
     }
+}
+const POSES: [Pose; 5] = [
+    Pose::Idle,
+    Pose::Travel,
+    Pose::Cast,
+    Pose::Hurt,
+    Pose::Fallen,
+];
+fn input_number(v: f64, max: u32) -> io::Result<u32> {
+    if !v.is_finite() || v.fract() != 0. || !(0.0..=f64::from(max)).contains(&v) {
+        return Err(invalid("数值超出范围，请检查帧数与条件"));
+    }
+    Ok(v as u32)
 }
 fn guard_text(w: &Wire) -> String {
     match w.guard {
@@ -188,6 +219,61 @@ pub(super) fn draw(
     } else {
         None
     };
+    let mut predicted = None;
+    if mode == 6 {
+        if let Some(NodeKind::State { pose, clip, repeat }) =
+            g.node(selection.node).map(|node| &node.kind)
+        {
+            ui.set_state_pose(format!("{pose:?}"));
+            ui.set_state_clip(clip.clone());
+            ui.set_state_loop(*repeat);
+        }
+        let edge = selection.wire.and_then(|i| g.wires.get(i));
+        ui.set_edge_selected(edge.is_some());
+        ui.set_edge_name(edge.map_or_else(
+            || "点击连线编号或「切换连线」".to_owned(),
+            |w| format!("#{} → #{}   ·   {}", w.from, w.to, guard_text(w)),
+        ));
+        ui.set_edge_blend(edge.map_or(0, |w| i64::from(w.blend)));
+        ui.set_edge_after(
+            edge.and_then(|w| {
+                if let Guard::After(n) = w.guard {
+                    Some(i64::from(n))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(-1),
+        );
+        let probe = selection.probe.filter(|_| session.is_none());
+        ui.set_probe_active(probe.is_some());
+        ui.set_probe_info(if let Some((pose, ticks)) = probe {
+            let mut matches = g.matching_transitions(selection.node, pose, ticks);
+            if let Some(w) = matches.next() {
+                predicted = Some(w.to);
+                let count = matches.count();
+                let extra = if count > 0 {
+                    format!("    ·    另有 {count} 条满足条件，优先级较低")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "试算  {pose:?}  /  {ticks} 帧   ·   #{} → #{}    {}    混合 {} 帧{extra}",
+                    w.from,
+                    w.to,
+                    guard_text(w),
+                    w.blend
+                )
+            } else {
+                format!(
+                    "试算  {pose:?}  /  {ticks} 帧   ·   没有匹配，保持在 #{}",
+                    selection.node
+                )
+            }
+        } else {
+            String::new()
+        });
+    }
     let current = session.and_then(|s| {
         let e = s.entity(id)?;
         if mode == 6 {
@@ -264,6 +350,10 @@ pub(super) fn draw(
             }
             NodeKind::Multiply => "相乘",
             NodeKind::Add => "相加",
+            NodeKind::PackedOrm => "ORM",
+            NodeKind::Emission => "自发光",
+            NodeKind::Fresnel => "菲涅尔",
+            NodeKind::Invert => "反相",
             _ => "未知",
         };
         ui.set_node_caption(format!("{title}   #{}", node.id));
@@ -275,10 +365,19 @@ pub(super) fn draw(
             if node.id == g.entry {
                 "最终输出"
             } else {
-                "颜色节点"
+                match node.kind {
+                    NodeKind::PackedOrm => "遮罩 / 粗糙 / 金属",
+                    NodeKind::Emission => "独立自发光",
+                    _ => "颜色节点",
+                }
             }
         ));
     }
+    let live = (mode == 9 && attached).then(|| g.dependencies(g.entry));
+    ui.set_unused_nodes(
+        live.as_ref()
+            .map_or(0, |ids| (g.nodes.len() - ids.len()) as i64),
+    );
     ui.set_graph_scope(scope);
     ui.set_graph_attached(attached);
     ui.set_link_from(i64::from(selection.source.unwrap_or(0)));
@@ -292,7 +391,13 @@ pub(super) fn draw(
                 title: caption(&n.kind),
                 tag: format!(
                     "{}#{}  {}",
-                    if n.id == g.entry { "★ " } else { "" },
+                    if n.id == g.entry {
+                        "★ "
+                    } else if live.as_ref().is_some_and(|ids| !ids.contains(&n.id)) {
+                        "闲置 "
+                    } else {
+                        ""
+                    },
                     n.id,
                     match n.kind {
                         NodeKind::Color(_) => "颜色",
@@ -302,6 +407,10 @@ pub(super) fn draw(
                         NodeKind::Add | NodeKind::Multiply => "颜色运算",
                         NodeKind::Checker(_) => "棋盘",
                         NodeKind::Stripes(_) => "条纹",
+                        NodeKind::PackedOrm => "ORM",
+                        NodeKind::Emission => "自发光",
+                        NodeKind::Fresnel => "菲涅尔",
+                        NodeKind::Invert => "反相",
                         NodeKind::Finish { .. } => "表面输出",
                         NodeKind::Select | NodeKind::Sequence => "组合",
                         NodeKind::Check(_) => "条件",
@@ -315,7 +424,7 @@ pub(super) fn draw(
                     xrack_runtime::Color(0)
                 },
                 chosen: selection.node == n.id,
-                running: attached && current == Some(n.id),
+                running: attached && current.or(predicted) == Some(n.id),
                 output: !matches!(n.kind, NodeKind::Act(_)) && n.kind.material_inputs() != Some(0),
             })
             .collect(),
@@ -363,13 +472,37 @@ pub(super) fn draw(
                 ty + 5
             ),
             chosen: selection.wire == Some(i),
-            lit: if mode == 6 && session.is_some() {
+            lit: if mode == 6 && session.is_none() && selection.probe.is_some() {
+                w.from == selection.node && Some(w.to) == predicted
+            } else if mode == 6 && session.is_some() {
                 traversed
             } else {
                 w.from == selection.node
             },
             label: if w.from == selection.node {
-                rank.to_string()
+                if mode == 9 {
+                    if matches!(g.node(w.to).map(|n| &n.kind), Some(NodeKind::PackedOrm)) {
+                        "ORM".into()
+                    } else if matches!(g.node(w.to).map(|n| &n.kind), Some(NodeKind::Emission)) {
+                        "E".into()
+                    } else if matches!(
+                        g.node(w.to).map(|v| &v.kind),
+                        Some(NodeKind::NormalMap { .. })
+                    ) {
+                        "N".to_owned()
+                    } else if rank == 1
+                        || matches!(
+                            g.node(w.from).map(|v| &v.kind),
+                            Some(NodeKind::Finish { .. })
+                        )
+                    {
+                        "A".to_owned()
+                    } else {
+                        "B".to_owned()
+                    }
+                } else {
+                    rank.to_string()
+                }
             } else {
                 String::new()
             },
@@ -465,6 +598,7 @@ impl Editor {
         let key = a[0] as u32;
         let readonly = self.session.is_some();
         let mut link = selection.source;
+        let mut probe = selection.probe;
         if mode == 9 && !readonly && action == "graph-instance" && !attached {
             let (_, source) = self
                 .copied_parent
@@ -545,6 +679,132 @@ impl Editor {
         match action {
             "graph-open" | "graph-material" => {
                 selected = g.entry;
+                wire = None;
+                link = None;
+            }
+            "graph-pose" | "graph-clip" | "graph-loop" if mode == 6 && attached && !readonly => {
+                let Some(NodeKind::State { pose, clip, repeat }) = g
+                    .nodes
+                    .iter_mut()
+                    .find(|node| node.id == start)
+                    .map(|n| &mut n.kind)
+                else {
+                    return Err(invalid("请先选择状态"));
+                };
+                match action {
+                    "graph-pose" => {
+                        *pose = POSES[(POSES.iter().position(|v| v == pose).unwrap_or_default()
+                            + 1)
+                            % POSES.len()];
+                        *clip = play::read::<Animator>(map, id, "Animator")
+                            .unwrap_or_default()
+                            .clip(*pose)
+                            .to_owned();
+                        *repeat = matches!(pose, Pose::Idle | Pose::Travel);
+                    }
+                    "graph-clip" => {
+                        let visual = play::visual(map, id).unwrap_or_default();
+                        let model = visual
+                            .model
+                            .key()
+                            .or_else(|| {
+                                map.objects
+                                    .iter()
+                                    .find(|v| v.id == id)
+                                    .map(|v| v.kind.as_str())
+                            })
+                            .and_then(|k| self.assets.get(k))
+                            .ok_or_else(|| invalid("请先绑定带有动画的模型"))?;
+                        let names = model.animation_clip_selectors().snapshot();
+                        if names.is_empty() {
+                            return Err(invalid("当前模型没有动画片段"));
+                        }
+                        let next = names
+                            .iter()
+                            .position(|name| name == clip)
+                            .map_or(0, |i| (i + 1) % names.len());
+                        *clip = names[next].clone();
+                    }
+                    _ => *repeat = !*repeat,
+                }
+                wire = None;
+                link = None;
+                changed = true;
+            }
+            "graph-probe" if mode == 6 && attached && !readonly => {
+                probe = Some((
+                    POSES[input_number(a[0], 4)? as usize],
+                    input_number(a[1], 60000)?,
+                ));
+            }
+            "graph-probe-clear" if mode == 6 => {
+                probe = None;
+            }
+            "graph-guard" | "graph-blend" | "graph-after" if mode == 6 && attached && !readonly => {
+                let w = wire
+                    .and_then(|i| g.wires.get_mut(i))
+                    .filter(|w| w.from == start)
+                    .ok_or_else(|| invalid("请先选择转场连线"))?;
+                match action {
+                    "graph-blend" => w.blend = input_number(a[0], 500)?,
+                    "graph-after" => w.guard = Guard::After(input_number(a[0], 60000)?),
+                    _ => {
+                        w.guard = match w.guard {
+                            Guard::Match => Guard::On(Pose::Idle),
+                            Guard::On(p) => POSES
+                                .iter()
+                                .skip_while(|&&v| v != p)
+                                .nth(1)
+                                .copied()
+                                .map_or(Guard::After(15), Guard::On),
+                            Guard::After(_) => Guard::Match,
+                        }
+                    }
+                }
+                changed = true;
+                link = None;
+            }
+            "graph-preview-node" if mode == 9 && attached => {
+                return Ok("预览使用独立输出，场景材质保持不变");
+            }
+            "graph-prune" if mode == 9 && attached && !readonly => {
+                let used = g.dependencies(g.entry);
+                if used.len() == g.nodes.len() {
+                    return Ok("没有闲置节点");
+                }
+                g.nodes.retain(|n| used.contains(&n.id));
+                g.wires.retain(|w| used.contains(&w.from));
+                if !used.contains(&selected) {
+                    selected = g.entry;
+                }
+                changed = true;
+                wire = None;
+                link = None;
+            }
+            "graph-swap" if mode == 9 && attached && !readonly => {
+                if !matches!(
+                    g.node(start).map(|n| &n.kind),
+                    Some(
+                        NodeKind::Checker(_)
+                            | NodeKind::Stripes(_)
+                            | NodeKind::Add
+                            | NodeKind::Mix(_)
+                            | NodeKind::Multiply
+                    )
+                ) {
+                    return Err(invalid("请选择有两个颜色输入的节点"));
+                }
+                let inputs = g
+                    .wires
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, w)| (w.from == start).then_some(i))
+                    .collect::<Vec<_>>();
+                let [a, b] = inputs.as_slice() else {
+                    return Err(invalid("请先连接 A 和 B 两个输入"));
+                };
+                g.wires.swap(*a, *b);
+                changed = true;
                 wire = None;
                 link = None;
             }
@@ -878,6 +1138,10 @@ impl Editor {
                                 }
                             }
                         }
+                        9 => NodeKind::PackedOrm,
+                        10 => NodeKind::Emission,
+                        11 => NodeKind::Fresnel,
+                        12 => NodeKind::Invert,
                         _ => return Err(invalid("无效的材质节点")),
                     }
                 } else if mode == 6 {
@@ -928,7 +1192,7 @@ impl Editor {
                 link = None;
                 changed = true;
             }
-            "graph-unlink" | "graph-promote" if !readonly && attached => {
+            "graph-unlink" | "graph-promote" | "graph-demote" if !readonly && attached => {
                 let i = wire
                     .filter(|i| g.wires.get(*i).is_some_and(|w| w.from == start))
                     .ok_or_else(|| invalid("先点击切换连线"))?;
@@ -936,10 +1200,16 @@ impl Editor {
                     g.wires.remove(i);
                     wire = None;
                 } else {
-                    let j = (0..i)
-                        .rev()
-                        .find(|&j| g.wires[j].from == start)
-                        .ok_or_else(|| invalid("已是首条连线"))?;
+                    let j = if action == "graph-demote" {
+                        (i + 1..g.wires.len())
+                            .find(|&j| g.wires[j].from == start)
+                            .ok_or_else(|| invalid("已是最后一条连线"))?
+                    } else {
+                        (0..i)
+                            .rev()
+                            .find(|&j| g.wires[j].from == start)
+                            .ok_or_else(|| invalid("已是首条连线"))?
+                    };
                     g.wires.swap(i, j);
                     wire = Some(j);
                 }
@@ -978,6 +1248,9 @@ impl Editor {
                     .map_err(io::Error::other)?;
                 fields.insert(name(mode).into(), data.stored);
                 map.set_components(id, fields)?;
+                if mode == 6 {
+                    super::workbench::blend::validate_states(map, id)?;
+                }
                 if mode == 9 {
                     super::materials::validate(map)?;
                 }
@@ -989,6 +1262,7 @@ impl Editor {
             node: selected,
             wire,
             source: link,
+            probe,
         };
         self.inspector.select_page(field_index / 3);
         Ok("已更新节点图")

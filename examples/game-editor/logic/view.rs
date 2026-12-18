@@ -148,6 +148,7 @@ impl Canvas {
         let mut exec = String::new();
         let mut data = String::new();
         let mut hot = String::new();
+        let mut active_edge = String::new();
         // A narrow card must distinguish two calls on the same route.
         // Keep the full alias in the source and selection inspector.
         let title = |n: &Node, limit| {
@@ -173,7 +174,10 @@ impl Canvas {
                 if node.parent.is_none() {
                     t.entry == node.port
                 } else {
-                    t.steps.iter().any(|s| s.matches(node))
+                    t.steps
+                        .iter()
+                        .take(cursor.map_or(usize::MAX, |i| i + 1))
+                        .any(|s| s.highlights(node))
                 }
             })
         };
@@ -182,7 +186,9 @@ impl Canvas {
             if let Some((from, pin)) = n.parent {
                 let parent = &doc.nodes[from];
                 let (a, b) = self.position(from, parent);
-                let path = if seen(n) && seen(parent) {
+                let path = if step.is_some_and(|s| s.highlights(n)) {
+                    &mut active_edge
+                } else if seen(n) && seen(parent) {
                     &mut hot
                 } else {
                     &mut exec
@@ -191,6 +197,11 @@ impl Canvas {
             }
             for (i, input) in n.inputs.iter().enumerate() {
                 for &(from, index) in &input.links {
+                    let data = if step.is_some_and(|s| s.highlights(n)) {
+                        &mut active_edge
+                    } else {
+                        &mut data
+                    };
                     let (a, b) = self.position(from, &doc.nodes[from]);
                     let from_y = b + if doc.nodes[from].parent.is_none() && index == 0 {
                         77
@@ -200,11 +211,11 @@ impl Canvas {
                     let to_y = y + 77 + i as i64 * 28;
                     if x - a > 250 {
                         let track = b + 155 + index as i64 * 12;
-                        wire(&mut data, (a + 162, from_y), (a + 214, track));
+                        wire(data, (a + 162, from_y), (a + 214, track));
                         let _ = write!(data, "L{} {track} ", x - 31);
-                        wire(&mut data, (x - 31, track), (x + 14, to_y));
+                        wire(data, (x - 31, track), (x + 14, to_y));
                     } else {
-                        wire(&mut data, (a + 162, from_y), (x + 14, to_y));
+                        wire(data, (a + 162, from_y), (x + 14, to_y));
                     }
                 }
             }
@@ -249,7 +260,7 @@ impl Canvas {
                 branch: n.branch(),
                 chosen: self.selected == key,
                 visited: seen(n),
-                current: step.is_some_and(|s| s.matches(n)),
+                current: step.is_some_and(|s| s.highlights(n)),
                 pin,
                 first: input(0),
                 second: input(1),
@@ -261,6 +272,7 @@ impl Canvas {
         ui.set_xr_exec(exec);
         ui.set_xr_values(data);
         ui.set_xr_hot(hot);
+        ui.set_xr_active_edge(active_edge);
         let n = &doc.nodes[self.selected];
         let port = n.port.as_ref().and_then(|name| doc.ports.get(name));
         ui.set_xr_field_detail(if let Some(p) = port {

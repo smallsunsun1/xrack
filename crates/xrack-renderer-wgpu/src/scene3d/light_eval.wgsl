@@ -45,12 +45,26 @@ fn cluster_mask(world: vec3<f32>, count: u32) -> vec4<u32> {
         let index = cell.x + 20u * (cell.y + 3u * cell.z);
         return vec4<u32>(lighting.cells[index >> 2u][index & 3u], 0u, 0u, 0u);
     }
+    if lighting.cluster_origin.w == 2.0 {
+        let cell = vec3<u32>(clamp(p, vec3<f32>(0.0), vec3<f32>(15.0, 2.0, 9.0)));
+        let index = cell.x + 16u * (cell.y + 3u * cell.z);
+        let pair = lighting.cells[index >> 1u];
+        return vec4<u32>(select(pair.xy, pair.zw, (index & 1u) != 0u), 0u, 0u);
+    }
     let cell = vec3<u32>(clamp(p, vec3<f32>(0.0), vec3<f32>(9.0, 2.0, 7.0)));
     return lighting.cells[cell.x + 10u * (cell.y + 3u * cell.z)];
 }
 
 fn next_light(bits: vec4<u32>, start: u32, count: u32) -> u32 {
     if count <= 16u || start >= count { return start; }
+    if count <= 64u {
+        if start < 32u {
+            let lo = bits.x & (0xffffffffu << start);
+            if lo != 0u { return firstTrailingBit(lo); }
+        }
+        let hi = bits.y & (0xffffffffu << (max(start,32u) - 32u));
+        return select(count, 32u + firstTrailingBit(hi), hi != 0u);
+    }
     var word = start >> 5u;
     var remaining = bits[word] & (0xffffffffu << (start & 31u));
     while remaining == 0u {

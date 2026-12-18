@@ -1,5 +1,6 @@
 use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::{HashMap, VecDeque};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{Color, Node, scene3d::SceneCamera};
 
@@ -64,11 +65,11 @@ pub(super) struct GridPass {
 
 impl GridPass {
     pub(super) fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack ground grid"),
             source: wgpu::ShaderSource::Wgsl(include_str!("grid.wgsl").into()),
         });
-        let inputs = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let inputs = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack ground grid inputs"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -81,7 +82,7 @@ impl GridPass {
                 count: None,
             }],
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("XRack ground grid pipeline layout"),
             bind_group_layouts: &[Some(&inputs)],
             immediate_size: 0,
@@ -203,7 +204,7 @@ fn grid_pipeline(
     for target in surface[1..].iter_mut().flatten() {
         target.write_mask = wgpu::ColorWrites::empty();
     }
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("XRack ground grid"),
         layout: Some(layout),
         vertex: wgpu::VertexState {

@@ -1,4 +1,4 @@
-//! Sample a contiguous range of up to eight real passes. Reuse viewport
+//! Sample a contiguous range of up to sixteen real passes. Reuse viewport
 //! timestamps when present. Standalone probes never wait or submit work.
 use super::{ACTIVE, Passes};
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
@@ -71,7 +71,7 @@ impl Buffers {
         let buffer = |usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("XRS adaptive timing"),
-                size: 128,
+                size: 256,
                 usage,
                 mapped_at_creation: false,
             })
@@ -80,7 +80,7 @@ impl Buffers {
             query: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("XRS adaptive timing"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 16,
+                count: 32,
             }),
             resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
             read: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
@@ -177,7 +177,8 @@ impl Meter {
         ticket: u64,
         count: usize,
     ) -> Option<Probe> {
-        if !(1..=8).contains(&count) || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+        if !(1..=16).contains(&count)
+            || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
         {
             return None;
         }
@@ -285,4 +286,131 @@ fn span_times_include_gaps_and_reject_invalid_ticks() {
     assert_eq!(interval(&bytes([1, 6, 13, 12]), 1.), None);
     assert_eq!(interval(&bytes([0, 1, 2, 3]), 1.), None);
     assert_eq!(interval(&bytes([1, 1, 1, 1]), 1.), None);
+}
+
+// Compare two equivalent implementations of the same pass sequence. One
+// outstanding ticket per workload avoids mixing results from different
+// frames. The owner resets the comparison when the workload changes.
+#[derive(Default)]
+pub(crate) struct Pair {
+    meter: Meter,
+    trial: Trial,
+    waiting: Option<u64>,
+    serial: u64,
+}
+
+#[derive(Default)]
+struct Trial {
+    samples: [[u64; 6]; 2],
+    cursor: usize,
+    incumbent: usize,
+    cool: u16,
+    failed: u8,
+}
+impl Trial {
+    // Warm each path once. Reverse each consecutive pair to cancel drift.
+    fn choice(&self) -> usize {
+        if self.cursor < 2 {
+            self.cursor
+        } else {
+            let i = self.cursor - 2;
+            (i ^ (i / 2)) & 1
+        }
+    }
+    fn accept(&mut self, ns: Option<u64>) -> Option<[u64; 2]> {
+        let Some(ns) = ns.filter(|v| (1..=1_000_000_000).contains(v)) else {
+            self.failed += 1;
+            if self.failed >= 4 {
+                self.cool = 240;
+                self.cursor = 0;
+                self.failed = 0;
+            }
+            return None;
+        };
+        self.failed = 0;
+        if self.cursor >= 2 {
+            let path = self.choice();
+            self.samples[path][(self.cursor - 2) / 2] = ns;
+        }
+        self.cursor += 1;
+        if self.cursor < 14 {
+            return None;
+        }
+        let medians = self.samples.map(|mut row| {
+            row.sort_unstable();
+            (row[2] + row[3]) / 2
+        });
+        let other = 1 - self.incumbent;
+        let wins = (0..6)
+            .filter(|&i| self.samples[other][i] < self.samples[self.incumbent][i])
+            .count();
+        if wins >= 5 && medians[other] * 100 <= medians[self.incumbent] * 95 {
+            self.incumbent = other;
+        }
+        self.cursor = 0;
+        self.cool = 240;
+        Some(medians)
+    }
+}
+
+impl Pair {
+    pub(crate) fn choose(
+        &mut self,
+        d: &wgpu::Device,
+        period: f32,
+        counts: [usize; 2],
+    ) -> (usize, Option<Probe>, Option<[u64; 2]>) {
+        let mut medians = None;
+        self.meter.poll(d, |ticket, ns| {
+            if self.waiting == Some(ticket) {
+                self.waiting = None;
+                medians = self.trial.accept(ns);
+            }
+        });
+        let preferred = self.trial.incumbent;
+        if self.waiting.is_some() || self.trial.cool != 0 || !self.meter.available() {
+            self.trial.cool = self.trial.cool.saturating_sub(1);
+            return (preferred, None, medians);
+        }
+        let choice = self.trial.choice();
+        // A zero count asks for a warm-up frame without advancing the
+        // experiment (e.g. a delta kernel has no matching depth history).
+        if counts[choice] == 0 {
+            return (choice, None, medians);
+        }
+        self.serial = self.serial.wrapping_add(1);
+        if let Some(probe) = self.meter.begin(d, period, self.serial, counts[choice]) {
+            self.waiting = Some(self.serial);
+            (choice, Some(probe), medians)
+        } else {
+            self.trial.accept(None);
+            (preferred, None, medians)
+        }
+    }
+}
+
+#[test]
+fn pair_requires_consistent_benefit_and_recovers_from_missing_timestamps() {
+    let mut trial = Trial::default();
+    for _ in 0..4 {
+        trial.accept(None);
+    }
+    assert_eq!((trial.cursor, trial.cool, trial.incumbent), (0, 240, 0));
+    trial.cool = 0;
+    for (candidate, want) in [(98, 0), (70, 1), (101, 1), (150, 0)] {
+        let mut medians = None;
+        for _ in 0..14 {
+            let ns = if trial.choice() == 0 {
+                100
+            } else if trial.cursor == 3 {
+                500
+            } else {
+                candidate
+            };
+            medians = trial.accept(Some(ns));
+        }
+        assert_eq!(medians, Some([100, candidate]));
+        assert_eq!(trial.incumbent, want);
+        trial.cool = 0;
+    }
 }

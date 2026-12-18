@@ -1,5 +1,6 @@
 //! Depth-guided half-resolution blur and full-resolution composition.
 use std::collections::VecDeque;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{Node, scene3d::SceneCamera};
 
@@ -64,7 +65,7 @@ pub(super) struct DepthOfField {
 
 impl DepthOfField {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 3D depth of field"),
             source: wgpu::ShaderSource::Wgsl(
                 [screen_depth::SHADER, include_str!("depth_of_field.wgsl")]
@@ -262,7 +263,7 @@ impl Pass {
                 })
             })
             .collect();
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack 3D depth of field pass"),
             layout: None,
             vertex: wgpu::VertexState {

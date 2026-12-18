@@ -657,7 +657,7 @@ impl<'a> Generator<'a> {
         };
         if let Some(&id) = cache.bindings.get(&key) {
             let field = visual_field(id);
-            let receiver = cache.receiver_in(receiver);
+            let receiver = cache.binding_owner(receiver, id);
             if matches!(key, VisualCacheKey::Initializer(_)) {
                 Ok(quote!(#receiver.#field.get_once(|| #value)))
             } else {

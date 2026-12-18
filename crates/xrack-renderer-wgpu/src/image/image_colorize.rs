@@ -13,6 +13,7 @@ use xrack_runtime::{Brush, Value};
 pub(crate) enum Colorize<'a> {
     Original,
     Solid(Color),
+    MaskLayer(Color, f32),
     Gradient(&'a Brush),
 }
 
@@ -37,7 +38,7 @@ impl<'a> Colorize<'a> {
 
     pub(crate) fn paint(self, texture: ImageId, pattern: Rect) -> Paint {
         let tint = match self {
-            Self::Solid(tint) => tint,
+            Self::Solid(tint) | Self::MaskLayer(tint, _) => tint,
             _ => Color::white(),
         };
         Paint::image_tint(

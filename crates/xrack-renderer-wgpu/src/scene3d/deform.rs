@@ -3,6 +3,7 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene_effect::CaptureShaderConstants;
 use xrack_runtime::scene3d::{
@@ -87,7 +88,7 @@ impl DeformationLayouts {
                     wgpu::BufferBindingType::Storage { read_only: true },
                 ));
             }
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("XRack glTF deformation layout"),
                 entries: &entries,
             })
@@ -255,7 +256,8 @@ pub(super) struct DeformationBuffers {
     layouts: DeformationLayouts,
     palettes: VecDeque<(JointPalette, wgpu::Buffer)>,
     morphs: VecDeque<(([u32; 3], MorphWeights), wgpu::Buffer)>,
-    live_morphs: UniformUploads,
+    live_morphs: UniformUploads<128>,
+    live_skins: UniformUploads<128>,
     bindings: VecDeque<(BindingKey, DeformationBinding)>,
     pub skin_uploads: u64,
     pub morph_uploads: u64,
@@ -268,6 +270,7 @@ impl DeformationBuffers {
             palettes: VecDeque::new(),
             morphs: VecDeque::new(),
             live_morphs: UniformUploads::default(),
+            live_skins: Default::default(),
             bindings: VecDeque::new(),
             skin_uploads: 0,
             morph_uploads: 0,
@@ -276,10 +279,12 @@ impl DeformationBuffers {
 
     pub fn begin_frame(&mut self) {
         self.live_morphs.next = 0;
+        self.live_skins.next = 0;
     }
 
     pub fn discard_staged_morphs(&mut self) {
         self.live_morphs = UniformUploads::default();
+        self.live_skins = Default::default();
     }
 
     pub fn prepare(
@@ -287,7 +292,7 @@ impl DeformationBuffers {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         (meshes, raster): (&mut MeshCache, RasterMode),
-        uploads: Option<(&mut wgpu::CommandEncoder, &mut SceneUploads)>,
+        uploads: Option<(&mut wgpu::CommandEncoder, &mut SceneUploads, bool)>,
         objects: &[SceneObject],
         eligible: impl Fn(u32, &SceneObject) -> bool,
     ) -> Vec<Option<DeformationBinding>> {
@@ -305,7 +310,10 @@ impl DeformationBuffers {
         }
         // An isolated animated mesh can keep the same bind group while its
         // weights change. Shared poses continue to use the immutable cache.
-        let mut uploads = uploads.filter(|_| {
+        let mut uploads = uploads.filter(|(_, _, live)| {
+            if *live {
+                return true;
+            }
             SceneUploads::supported(device)
                 && objects
                     .iter()
@@ -317,6 +325,7 @@ impl DeformationBuffers {
                     .count()
                     == 1
         });
+        let mut poses: Vec<(&JointPalette, wgpu::Buffer)> = Vec::new();
         objects
             .iter()
             .enumerate()
@@ -324,9 +333,35 @@ impl DeformationBuffers {
                 if !eligible(index as u32, object) {
                     return None;
                 }
-                let palette = object
-                    .skin_palette()
-                    .map(|pose| self.palette_buffer(device, pose));
+                let palette = object.skin_palette().map(|pose| {
+                    if let Some((encoder, uploads, true)) = uploads.as_mut() {
+                        // Multiple material subsets and actors sharing a pose
+                        // use a single upload slot for this viewport.
+                        if let Some((_, buffer)) = poses
+                            .iter()
+                            .find(|(p, _)| Arc::ptr_eq(p, pose) || *p == pose)
+                        {
+                            return buffer.clone();
+                        }
+                        let mut bytes = Vec::with_capacity(MAX_SKIN_JOINTS * 48);
+                        append_floats(&mut bytes, pose.iter().flatten().flatten().copied());
+                        bytes.resize(MAX_SKIN_JOINTS * 48, 0);
+                        let (buffer, changed) = self.live_skins.upload(
+                            device,
+                            encoder,
+                            uploads,
+                            "XRack live joint palette",
+                            &bytes,
+                        );
+                        self.skin_uploads += u64::from(changed);
+                        if poses.len() < 128 {
+                            poses.push((pose, buffer.clone()));
+                        }
+                        buffer
+                    } else {
+                        self.palette_buffer(device, pose)
+                    }
+                });
                 let mut geometry_source = None;
                 let morph = if let Some(weights) = object.morph_weights() {
                     let Mesh3D::Imported(source) = &object.mesh else {
@@ -336,7 +371,7 @@ impl DeformationBuffers {
                     let mesh = meshes.get_for_raster(device, queue, &object.mesh, raster);
                     let morph = mesh.morph.as_ref()?;
                     Some((
-                        if let Some((encoder, uploads)) = uploads.as_mut() {
+                        if let Some((encoder, uploads, _)) = uploads.as_mut() {
                             let bytes = morph_uniforms(morph.table_layout, weights);
                             let (buffer, changed) = self.live_morphs.upload(
                                 device,
@@ -492,7 +527,7 @@ fn cached<K: PartialEq, V: Clone>(
     key: K,
     create: impl FnOnce(&K) -> V,
 ) -> V {
-    const CACHE_SIZE: usize = 32;
+    const CACHE_SIZE: usize = 128;
     let index = entries.iter().position(|(old, _)| *old == key);
     let entry = index
         .and_then(|index| entries.remove(index))

@@ -2,6 +2,7 @@ use crate::{CanvasTransform, canvas_transform};
 use std::rc::Rc;
 use xrack_layout::{Rect, RoundedClip};
 use xrack_painter::renderer::WGPURenderer;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_painter::{Atlas, Canvas, ImageFlags, ImageId, ImageInfo, PixelFormat, Quad};
 
 const EDGE: usize = 1024;
@@ -403,19 +404,22 @@ impl CoverageAtlas {
             label: Some("XRack rasterize antialiased image tiles"),
         });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("XRack rasterize antialiased image tiles"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+            let mut pass = xrack_painter::renderer::timing::render(
+                &mut encoder,
+                &wgpu::RenderPassDescriptor {
+                    label: Some("XRack rasterize antialiased image tiles"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                },
+            );
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -429,7 +433,7 @@ impl CoverageAtlas {
 }
 
 fn pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack antialiased image shader"),
         source: wgpu::ShaderSource::Wgsl(
             format!("{SHADER}{}", super::ISOLATED_IMAGE_SHADER).into(),
@@ -439,7 +443,7 @@ fn pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
         0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32,
         5 => Float32x4, 6 => Float32, 7 => Float32,
     ];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("XRack antialiased image pipeline"),
         layout: None,
         vertex: wgpu::VertexState {

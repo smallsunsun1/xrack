@@ -112,8 +112,67 @@ impl TimerPresentation {
 pub(crate) struct Frame {
     pub(crate) texture: wgpu::Texture,
     drawable: Retained<AnyObject>,
-    acquire_us: Option<u64>,
+    pub(crate) acquire_us: u64,
     gpu_probe: bool,
+}
+
+// A retained CAMetalDrawable and its device texture may move between
+// threads, just as in wgpu-hal's Metal SurfaceTexture. Only the acquisition
+// worker constructs this private envelope. It never contains a view, window,
+// layer or UI callback, and only one thread owns the drawable at a time.
+struct Acquired(Frame);
+// SAFETY: Frame.drawable comes exclusively from CAMetalLayer.nextDrawable.
+// Retain/release and transfer to the submitting thread are thread safe.
+unsafe impl Send for Acquired {}
+
+pub(crate) struct Pending {
+    source: std::sync::Arc<wgpu::Surface<'static>>,
+    result: std::sync::mpsc::Receiver<Option<Acquired>>,
+}
+
+impl Pending {
+    pub(crate) fn enabled(automatic: bool) -> bool {
+        static ENABLED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        ENABLED
+            .get_or_init(|| std::env::var_os("XRACK_METAL_PREFETCH").map(|v| v == "1"))
+            .unwrap_or(automatic)
+    }
+
+    pub(crate) fn start(
+        surface: &std::sync::Arc<wgpu::Surface<'static>>,
+        device: &wgpu::Device,
+        gpu_probe: bool,
+    ) -> Option<Self> {
+        // Isolate blocking layer waits from application Tokio tasks. There
+        // is at most one acquisition per actively redrawing game window.
+        static POOL: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =
+            std::sync::OnceLock::new();
+        let runtime = POOL
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .thread_name("xrack-drawable")
+                    .max_blocking_threads(2)
+                    .build()
+                    .ok()
+            })
+            .as_ref()?;
+        let source = surface.clone();
+        let device = device.clone();
+        let (tx, result) = std::sync::mpsc::sync_channel(1);
+        runtime.spawn_blocking(move || {
+            let frame = objc2::rc::autoreleasepool(|_| acquire(&source, &device, gpu_probe));
+            let _ = tx.send(frame.map(Acquired));
+        });
+        Some(Self {
+            source: surface.clone(),
+            result,
+        })
+    }
+
+    pub(crate) fn finish(self, surface: &std::sync::Arc<wgpu::Surface<'static>>) -> Option<Frame> {
+        let result = self.result.recv().ok()??;
+        std::sync::Arc::ptr_eq(surface, &self.source).then_some(result.0)
+    }
 }
 
 pub(crate) fn acquire(
@@ -130,9 +189,9 @@ pub(crate) fn acquire(
     if layer.presentsWithTransaction() {
         return None;
     }
-    let acquiring = gpu_probe.then(Instant::now);
+    let acquiring = Instant::now();
     let drawable: Option<Retained<AnyObject>> = unsafe { msg_send![&**layer, nextDrawable] };
-    let acquire_us = acquiring.map(|start| start.elapsed().as_micros() as u64);
+    let acquire_us = acquiring.elapsed().as_micros() as u64;
     let drawable = drawable?;
     drop(layer);
     drop(surface);
@@ -200,9 +259,14 @@ impl Frame {
             timer.map(|stamp| (stamp.sequence, now - stamp.started.elapsed().as_secs_f64()));
         let extent = [self.texture.width(), self.texture.height()];
         let gpu_frame = gpu_probe(&self.texture, self.gpu_probe);
-        if let Some((frame, elapsed)) = gpu_frame.zip(self.acquire_us) {
+        if let Some(frame) = gpu_frame {
+            let elapsed = self.acquire_us;
             eprintln!("xrack_metal event=acquire frame={frame} elapsed_us={elapsed}");
         }
+        let pacing = pending
+            .as_ref()
+            .and_then(|(ticket, _, _)| ticket.presentation())
+            .map(|sample| (sample, Instant::now()));
         let handler = block2::RcBlock::new(move |drawable: *mut AnyObject| {
             let Some(drawable) = (unsafe { drawable.as_ref() }) else {
                 return;
@@ -215,6 +279,14 @@ impl Frame {
                 let host_micros = (presented * 1_000_000.0) as u64;
                 if let Some(frame) = gpu_frame {
                     eprintln!("xrack_metal event=presented frame={frame} time_us={host_micros}");
+                }
+                if let Some((sample, submitted)) = &pacing
+                    && (0.0..=1.0).contains(&(presented - now))
+                {
+                    sample.record(
+                        *submitted,
+                        *submitted + std::time::Duration::from_secs_f64(presented - now),
+                    );
                 }
                 cadence.record(host_micros);
                 if let Some((capture, anchor)) = &timeline {
@@ -289,7 +361,7 @@ impl Frame {
                     // short frames followed by a missed display interval.
                     if rate > 0 && 60u16.is_multiple_of(rate) && objc2::available!(macos = 10.15.4) {
                         let interval = 1.0 / f64::from(rate);
-                        let _: () = msg_send![buffer, presentDrawable: &*self.drawable afterMinimumDuration: interval];
+                        let _: () = msg_send![buffer, presentDrawable: &*self.drawable, afterMinimumDuration: interval];
                         return true;
                     }
                 }

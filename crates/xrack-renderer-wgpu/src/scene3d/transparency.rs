@@ -1,6 +1,7 @@
 //! Weighted blended transparency with per-sample composition when MSAA is active.
 use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::HashMap;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use super::multisampling::SampleCount;
 use super::{
@@ -200,7 +201,7 @@ impl Transparency {
 impl Mode {
     fn new(device: &wgpu::Device, multisampled: bool) -> Self {
         let entries: Vec<_> = composite_textures(multisampled).collect();
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack 3D transparency composite layout"),
             entries: &entries,
         });
@@ -316,12 +317,12 @@ pub(super) fn composite_pipeline(
     multisampling: bool,
     linked: bool,
 ) -> wgpu::RenderPipeline {
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("XRack 3D transparency composite pipeline layout"),
         bind_group_layouts: &[Some(inputs)],
         immediate_size: 0,
     });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack 3D transparency composite"),
         source: wgpu::ShaderSource::Wgsl(if linked {
             concat!(
@@ -334,7 +335,7 @@ pub(super) fn composite_pipeline(
             include_str!("transparency.wgsl").into()
         }),
     });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("XRack 3D transparency composite"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {

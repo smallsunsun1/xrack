@@ -80,7 +80,7 @@ impl<'a> Generator<'a> {
         // copies of its return value while recursively creating children.
         // Keep large visual caches out of that aggregate, and leave small
         // components and repeated rows free of extra allocations.
-        let visuals = if self.visuals.binding_types.len() >= 512 {
+        let visuals = if self.visuals.split_visuals() {
             quote!(::std::boxed::Box<#visuals>)
         } else {
             quote!(#visuals)

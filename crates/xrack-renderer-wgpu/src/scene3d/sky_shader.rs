@@ -4,6 +4,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
     material_shader::MAX_TEXTURES,
@@ -298,7 +299,7 @@ fn create_pipeline(
             wgpu::TextureViewDimension::D2,
         ),
     };
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack programmable sky"),
         source: wgpu::ShaderSource::Wgsl(
             format!(
@@ -344,7 +345,7 @@ fn create_pipeline(
             count: None,
         });
     }
-    let output_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let output_layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("XRack sky shader output"),
         entries: &output,
     });
@@ -379,7 +380,7 @@ fn create_pipeline(
         .flatten()
         .collect();
     let textures = (!entries.is_empty()).then(|| {
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack sky shader inputs"),
             entries: &entries,
         })
@@ -388,12 +389,12 @@ fn create_pipeline(
     if let Some(layout) = &textures {
         groups.push(Some(layout));
     }
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("XRack sky shader pipeline layout"),
         bind_group_layouts: &groups,
         immediate_size: 0,
     });
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("XRack sky shader pipeline"),
         layout: Some(&layout),
         module: &shader,

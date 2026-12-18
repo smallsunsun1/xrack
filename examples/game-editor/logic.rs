@@ -260,7 +260,29 @@ impl Editor {
             ui.set_xr_palette(true);
             return Ok(message);
         }
-        if matches!(action, "xr-line" | "xr-break" | "xr-clear-breaks") {
+        if action == "xr-rule-edit" {
+            let key = canvas
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.anchors.get(canvas.selected))
+                .cloned()
+                .ok_or_else(|| invalid("请先选择节点"))?;
+            let rule = self
+                .session
+                .as_ref()
+                .and_then(|s| s.transient_marks.get(&id))
+                .or_else(|| self.scene_marks(self.levels.index).and_then(|m| m.get(&id)))
+                .and_then(|m| m.rules.get(&key));
+            ui.set_xr_rule_source(rule.map_or_else(|| "tick".to_owned(), |r| r.source.clone()));
+            ui.set_xr_rule_limit(rule.map_or(1, |r| r.threshold).to_string());
+            ui.set_xr_rule_every(rule.map_or(1, |r| r.every).to_string());
+            ui.set_xr_rule_op(rule.map_or(0, |r| i64::from(r.comparison)));
+            return Ok("条件只读取调试快照，不执行额外脚本");
+        }
+        if matches!(
+            action,
+            "xr-line" | "xr-break" | "xr-clear-breaks" | "xr-rule-apply" | "xr-rule-reset"
+        ) {
             if action == "xr-line" {
                 canvas
                     .doc
@@ -288,6 +310,9 @@ impl Editor {
                 | "xr-older"
                 | "xr-newer"
                 | "xr-history"
+                | "xr-watch-back"
+                | "xr-over"
+                | "xr-out"
                 | "xr-latest"
                 | "xr-prev"
                 | "xr-step"

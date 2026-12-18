@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fmt::Write, io};
 use studio_ui::FilmLane;
 use xrack_game::view::{
     CameraCurve, OrbitRig,
-    cinematic::{ActorTrack, Cinematic, ClipKey, MAX_FRAME, Shot, TransformKey},
+    cinematic::{ActorTrack, Cinematic, ClipKey, Lane, MAX_FRAME, RangeEdit, Shot, TransformKey},
 };
 
 #[derive(Default)]
@@ -14,6 +14,26 @@ pub(super) struct Preview {
     frame: u32,
     actor: u32,
     lane: i64,
+    batch: bool,
+    lanes: std::collections::BTreeSet<Lane>,
+    selection: Option<[u32; 2]>,
+    loop_range: bool,
+}
+fn lane_key(id: u32, kind: i64) -> Lane {
+    match kind {
+        1 => Lane::Transform(id),
+        2 => Lane::Animation(id),
+        3 => Lane::Event(id),
+        _ => Lane::Camera,
+    }
+}
+fn exists(film: &Cinematic, lane: Lane) -> bool {
+    match lane {
+        Lane::Camera => true,
+        Lane::Transform(id) | Lane::Animation(id) | Lane::Event(id) => {
+            film.actors.contains_key(&id)
+        }
+    }
 }
 fn keys(film: &Cinematic, id: u32, lane: i64) -> Vec<u32> {
     if lane == 0 {
@@ -154,7 +174,17 @@ impl Editor {
         let at = preview.frame;
         let id = preview.actor;
         let t = film.actors.get(&id);
+        let [first, last] = preview
+            .selection
+            .unwrap_or([0, film.end])
+            .map(|n| n.min(film.end));
+        ui.set_film_batch(preview.batch);
+        ui.set_film_first(first.into());
+        ui.set_film_last(last.into());
+        ui.set_film_range_loop(preview.loop_range);
         if refresh_lanes {
+            preview.lanes.retain(|&key| exists(film, key));
+            ui.set_film_lane_count(preview.lanes.len() as i64);
             let mut rows = Vec::new();
             let mut add = |key: u32, kind: i64, label: String, muted: bool| {
                 let mut dots = String::new();
@@ -170,7 +200,11 @@ impl Editor {
                     label,
                     dots,
                     muted,
-                    chosen: kind == preview.lane && id == key,
+                    chosen: if preview.batch {
+                        preview.lanes.contains(&lane_key(key, kind))
+                    } else {
+                        kind == preview.lane && id == key
+                    },
                     count: frames.len() as i64,
                 });
             };
@@ -278,6 +312,101 @@ impl Editor {
         }
         // Scrub and playback only touch the cursor. Replacing all rows on
         // every pointer move can lose capture and would copy off-screen tracks.
+        if verb.starts_with("film-range-") {
+            let mut film = self
+                .doc
+                .current()
+                .scene
+                .cinematic
+                .clone()
+                .unwrap_or_default();
+            let state = &mut self.film;
+            let [first, last] = state
+                .selection
+                .unwrap_or([0, film.end])
+                .map(|f| f.min(film.end));
+            let mut result = "已更新轨道选区";
+            match verb {
+                "film-range-toggle" => {
+                    state.batch = !state.batch;
+                    if state.batch && state.lanes.is_empty() {
+                        state.lanes.insert(lane_key(state.actor, state.lane));
+                    }
+                    if !state.batch {
+                        state.loop_range = false;
+                    }
+                }
+                "film-range-lane" if state.batch => {
+                    let lane = lane_key(values[0] as u32, values[1] as i64);
+                    if !exists(&film, lane) {
+                        return Err(invalid("请选择有效轨道"));
+                    }
+                    if !state.lanes.remove(&lane) {
+                        state.lanes.insert(lane);
+                    }
+                }
+                "film-range-all" if state.batch => {
+                    state.lanes.clear();
+                    state.lanes.insert(Lane::Camera);
+                    for &id in film.actors.keys() {
+                        for k in 1..=3 {
+                            state.lanes.insert(lane_key(id, k));
+                        }
+                    }
+                }
+                "film-range-none" => {
+                    state.lanes.clear();
+                }
+                "film-range-mark" if state.batch => {
+                    let a = values[0].round().clamp(0., film.end as f64) as u32;
+                    let b = values[1].round().clamp(0., film.end as f64) as u32;
+                    state.selection = Some([a.min(b), a.max(b)]);
+                    state.frame = a.min(b);
+                }
+                "film-range-in" => state.selection = Some([state.frame, last.max(state.frame)]),
+                "film-range-out" => state.selection = Some([first.min(state.frame), state.frame]),
+                "film-range-loop" => state.loop_range = !state.loop_range,
+                _ if state.batch => {
+                    let number = || {
+                        ui.get_film_delta()
+                            .trim()
+                            .parse::<i32>()
+                            .map_err(|_| invalid("请输入整数帧数"))
+                    };
+                    let op = match verb {
+                        "film-range-move" => RangeEdit::Move(number()?),
+                        "film-range-copy" => RangeEdit::Copy(number()?),
+                        "film-range-stretch" => RangeEdit::Stretch(
+                            u32::try_from(number()?).map_err(|_| invalid("结束帧无效"))?,
+                        ),
+                        "film-range-delete" => RangeEdit::Delete,
+                        "film-range-reverse" => RangeEdit::Reverse,
+                        _ => return Err(invalid("未知多轨编辑操作")),
+                    };
+                    film.edit_range(&state.lanes, [first, last], op)?;
+                    let after = match op {
+                        RangeEdit::Move(d) | RangeEdit::Copy(d) => {
+                            [first, last].map(|k| k.saturating_add_signed(d).min(film.end))
+                        }
+                        RangeEdit::Stretch(end) => [first, end],
+                        _ => [first, last],
+                    };
+                    self.doc.transaction("多轨关键帧编辑", |map| {
+                        map.scene.cinematic = Some(film);
+                        validate(map, &self.assets)?;
+                        map.to_tiled()?;
+                        Ok::<_, io::Error>(())
+                    })?;
+                    state.selection = Some(after);
+                    state.frame = after[0];
+                    result = "已批量更新所选轨道，一次撤销可还原";
+                }
+                _ => return Err(invalid("请先开启多轨选择")),
+            }
+            self.seek_camera();
+            self.publish_film(ui, true);
+            return Ok(result);
+        }
         if matches!(
             verb,
             "film-play" | "film-step" | "film-select" | "film-seek" | "film-prev" | "film-next"
@@ -291,6 +420,15 @@ impl Editor {
                 .as_ref()
                 .unwrap_or(&default);
             let frame = |v: f64| v.round().clamp(0., f64::from(film.end)) as u32;
+            let looping = self.film.batch && self.film.loop_range;
+            let [start, end] = if looping {
+                self.film
+                    .selection
+                    .unwrap_or([0, film.end])
+                    .map(|n| n.min(film.end))
+            } else {
+                [0, film.end]
+            };
             let f = &mut self.film.frame;
             let mut refresh = false;
             match verb {
@@ -324,8 +462,8 @@ impl Editor {
                     if running {
                         return Ok("已暂停过场预览");
                     }
-                    if *f >= film.end {
-                        *f = 0;
+                    if *f >= end || *f < start {
+                        *f = start;
                     }
                     ui.set_film_running(true);
                 }
@@ -333,12 +471,12 @@ impl Editor {
                     if !running {
                         return Ok("已暂停");
                     }
-                    *f = if *f == film.end && film.repeat {
-                        0
+                    *f = if (*f >= end || *f < start) && (film.repeat || looping) {
+                        start
                     } else {
                         (*f + 1).min(film.end)
                     };
-                    if *f == film.end && !film.repeat {
+                    if *f == film.end && !film.repeat && !looping {
                         ui.set_film_running(false);
                     }
                 }

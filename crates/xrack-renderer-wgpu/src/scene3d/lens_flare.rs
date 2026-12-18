@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{ImageAsset, Node, Value};
 
@@ -171,11 +172,11 @@ pub(super) struct LensFlare {
 
 impl LensFlare {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 3D lens flare"),
             source: wgpu::ShaderSource::Wgsl(include_str!("lens_flare.wgsl").into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack 3D lens flare"),
             layout: None,
             vertex: wgpu::VertexState {

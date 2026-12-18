@@ -48,17 +48,31 @@ pub(crate) struct WindowProfiler {
     // Keep the native event, submission and drawable clocks joinable over
     // a full profile without changing the ordinary slow-frame CSV format.
     rendered: std::collections::VecDeque<WindowFrame>,
+    gate_start: Option<Instant>,
+    overlap: Scheduling,
+    pass_capture: Option<(u64, xrack_renderer_wgpu::GpuPassCapture)>,
     draws: u64,
+    replay: [u64; 8],
     pub(crate) preparation: Preparation,
     pub(crate) actions: Recorder,
 }
 
+#[derive(Default)]
+struct Scheduling {
+    redraw_at_us: Option<u64>,
+    gate_us: u64,
+    drawable_us: Option<u64>,
+    prefetched: bool,
+}
 struct WindowFrame {
+    scheduling: Scheduling,
+    adaptation: [u64; 5],
     frame: Frame,
     surface: [u32; 2],
     raster: [u32; 2],
     samples: u32,
     draws: u64,
+    replay: [u64; 8],
 }
 impl WindowProfiler {
     pub(crate) fn new(options: FrameProfileOptions) -> Option<Self> {
@@ -78,11 +92,41 @@ impl WindowProfiler {
             actions: Recorder::new(window_id, started),
             capture: Capture::new(budget_us),
             rendered: Default::default(),
+            overlap: Scheduling::default(),
+            gate_start: None,
+            pass_capture: std::env::var("XRACK_GPU_PASS_INTERVAL")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|v| *v > 0)
+                .map(|n| (n, Default::default())),
             draws: 0,
+            replay: [0; 8],
             preparation: Preparation::default(),
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn wait_for_gpu(&mut self, now: Instant) {
+        self.gate_start.get_or_insert(now);
+    }
+    pub(crate) fn start_game_frame(&mut self, now: Instant) {
+        self.overlap.redraw_at_us = Some(frame_profile::micros(
+            now.saturating_duration_since(self.started),
+        ));
+        if let Some(since) = self.gate_start.take() {
+            self.overlap.gate_us = frame_profile::micros(now.saturating_duration_since(since));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn drawable(&mut self, time_us: u64, prefetched: bool) {
+        self.overlap.drawable_us = Some(time_us);
+        self.overlap.prefetched = prefetched;
+    }
+    pub(crate) fn arm_pass_capture(&self, renderer: &mut xrack_renderer_wgpu::Renderer) {
+        if let Some((every, capture)) = &self.pass_capture {
+            capture.sample(renderer, self.next_frame().1, *every);
+        }
+    }
     pub(crate) fn next_frame(&self) -> (u64, u64) {
         (self.window_id, self.capture.next_number())
     }
@@ -100,7 +144,28 @@ impl WindowProfiler {
         if self.rendered.len() == 4096 {
             self.rendered.pop_front();
         }
+        // Reading existing host counters does not enable command inspection,
+        // which would itself turn off Render Bundle replay.
+        let replay = [
+            stats.shaded_bundle_candidates,
+            stats.shaded_bundle_hits,
+            stats.animated_bundle_hits,
+            stats.bundled_shaded_draws,
+            stats.shared_depth_draws,
+            stats.shared_shadow_ranges,
+            stats.gpu_material_ranges_saved,
+            stats.scene_depth_pyramids,
+        ];
         self.rendered.push_back(WindowFrame {
+            scheduling: std::mem::take(&mut self.overlap),
+            adaptation: [
+                stats.scale_samples,
+                stats.scale_feedback_ns,
+                stats.scale_presentations,
+                stats.scale_switches,
+                stats.motion_reconstruction_frames,
+            ],
+            replay: std::array::from_fn(|i| replay[i].saturating_sub(self.replay[i])),
             frame,
             surface,
             raster: stats.last_raster_size,
@@ -108,6 +173,7 @@ impl WindowProfiler {
             draws: stats.color_draws.saturating_sub(self.draws),
         });
         self.draws = stats.color_draws;
+        self.replay = replay;
         self.actions.submit(frame.number);
         frame_profile::submitted(self.window_id, frame);
     }
@@ -134,11 +200,11 @@ impl Drop for WindowProfiler {
             let mut renders = BufWriter::new(File::create(path.with_extension("render.csv"))?);
             writeln!(
                 renders,
-                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us"
+                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us,shaded_candidates,shaded_hits,animated_hits,bundled_draws,shared_depth_draws,shared_shadow_ranges,merged_ranges,depth_pyramids,redraw_at_us,gate_us,drawable_us,prefetched,scale_samples,scale_feedback_ns,scale_presentations,scale_switches,motion_reconstruction_frames"
             )?;
             for r in &self.rendered {
                 let f = r.frame;
-                writeln!(
+                write!(
                     renders,
                     "{},{},{},{},{},{},{},{},{},{},{},{},{}",
                     f.number,
@@ -156,11 +222,37 @@ impl Drop for WindowProfiler {
                     f.input_to_submit_us
                         .map_or_else(String::new, |v| v.to_string())
                 )?;
+                for value in r.replay {
+                    write!(renders, ",{}", value)?;
+                }
+                let s = &r.scheduling;
+                let optional = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
+                write!(
+                    renders,
+                    ",{},{},{},{}",
+                    optional(s.redraw_at_us),
+                    s.gate_us,
+                    optional(s.drawable_us),
+                    u8::from(s.prefetched)
+                )?;
+                for value in r.adaptation {
+                    write!(renders, ",{}", value)?;
+                }
+                writeln!(renders)?;
             }
             renders.flush()?;
             let mut timeline = BufWriter::new(File::create(path.with_extension("timeline.csv"))?);
             self.actions.write_timeline_csv(&mut timeline)?;
-            timeline.flush()
+            timeline.flush()?;
+            if let Some((_, capture)) = &self.pass_capture {
+                capture.write_timeline(BufWriter::new(File::create(
+                    path.with_extension("gpu.csv"),
+                )?))?;
+                capture.write_csv(BufWriter::new(File::create(
+                    path.with_extension("passes.csv"),
+                )?))?;
+            }
+            std::io::Result::Ok(())
         };
         if let Err(error) = save() {
             eprintln!("XRack frame profile {}: {error}", path.display());

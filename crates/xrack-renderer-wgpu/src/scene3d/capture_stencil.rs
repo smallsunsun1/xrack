@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use super::{Attachment, HDR_FORMAT, attachment_view, pipeline::stencil_state};
 use crate::viewport_gpu_timing::RecordedRenderPass;
@@ -284,7 +285,7 @@ impl StencilBuffers {
 
 impl SampledStencil {
     fn new(device: &wgpu::Device, multisampled: bool) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack sampled stencil"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -308,7 +309,7 @@ impl SampledStencil {
                 "textureLoad(source, vec2<i32>(at.xy), 0).r",
             )
         };
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack stencil sample transfer"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
@@ -342,7 +343,7 @@ fn sampled_stencil_pipelines(
     shader: &wgpu::ShaderModule,
     samples: u32,
 ) -> [wgpu::RenderPipeline; 8] {
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("XRack stencil sample transfer"),
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
@@ -355,7 +356,7 @@ fn sampled_stencil_pipelines(
     };
     std::array::from_fn(|index| {
         let bit = 1u32 << index;
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack copy one stencil bit"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {

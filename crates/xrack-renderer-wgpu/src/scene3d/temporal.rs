@@ -1,5 +1,6 @@
 //! Scene-linear temporal filtering with raw or motion-reprojected history.
 use std::{cell::RefCell, rc::Rc};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use super::{
     Attachment, HDR_FORMAT, attachment_view,
@@ -183,7 +184,7 @@ impl TemporalPipeline {
     }
 
     fn new(device: &wgpu::Device, mode: TemporalVariant) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack temporal AA"),
             source: wgpu::ShaderSource::Wgsl(include_str!("temporal.wgsl").into()),
         });
@@ -194,7 +195,7 @@ impl TemporalPipeline {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         });
-        let render = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let render = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack temporal AA"),
             layout: None,
             vertex: wgpu::VertexState {

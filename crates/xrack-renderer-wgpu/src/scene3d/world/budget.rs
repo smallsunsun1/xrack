@@ -73,15 +73,32 @@ impl Default for TextureLimits {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct TextureUsage {
     pub limits: TextureLimits,
     pub resident_bytes: u64,
     pub peak_bytes: u64,
     pub active_atlases: u64,
     pub uploaded_this_frame: u64,
+    /// Current soft upload allowance. The hard limit is unchanged.
+    pub frame_upload_allowance: u64,
     pub uploads_deferred: u64,
     pub denied_atlases: u64,
+}
+impl Default for TextureUsage {
+    fn default() -> Self {
+        let limits = TextureLimits::default();
+        Self {
+            limits,
+            resident_bytes: 0,
+            peak_bytes: 0,
+            active_atlases: 0,
+            uploaded_this_frame: 0,
+            frame_upload_allowance: limits.upload_bytes_per_frame,
+            uploads_deferred: 0,
+            denied_atlases: 0,
+        }
+    }
 }
 struct SharedGeometry {
     key: u64,
@@ -126,7 +143,20 @@ impl Pool {
             let mut entries = devices.borrow_mut();
             entries.retain(|weak| weak.strong_count() > 0);
             for book in entries.iter().filter_map(std::rc::Weak::upgrade) {
-                if book.borrow().device.as_ref() == Some(device) {
+                let same = book.borrow().device.as_ref().is_some_and(|d| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        use crate::compilation::device_identity;
+                        d == device
+                            && device_identity(d)
+                                .is_some_and(|key| Some(key) == device_identity(device))
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        d == device
+                    }
+                });
+                if same {
                     return Self(book);
                 }
             }
@@ -163,6 +193,7 @@ impl Pool {
             return Err("release live atlas leases before reducing their budgets".into());
         }
         book.usage.limits = limits;
+        book.usage.frame_upload_allowance = limits.upload_bytes_per_frame;
         Ok(())
     }
     pub fn begin_frame(&self) {
@@ -170,7 +201,13 @@ impl Pool {
         let previous = book.tick;
         book.tick = previous.wrapping_add(1);
         book.usage.uploaded_this_frame = 0;
+        book.usage.frame_upload_allowance = book.usage.limits.upload_bytes_per_frame;
         book.waiting.retain(|(_, seen)| *seen == previous);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn limit_frame_uploads(&self, divisor: u64) {
+        let mut b = self.0.borrow_mut();
+        b.usage.frame_upload_allowance = b.usage.limits.upload_bytes_per_frame / divisor.max(1);
     }
     pub(super) fn reserve(&self, owner: u64, vt: &VirtualTexture) -> Result<Option<Lease>, String> {
         let bytes = vt.root.len() as u64;
@@ -209,8 +246,12 @@ impl Pool {
             .waiting
             .front()
             .is_some_and(|&(id, seen)| id != owner && seen != tick);
+        // An oversized first page may consume the soft allowance. Existing
+        // hard limits and the previous frame's fair ordering always apply.
+        let used = b.usage.uploaded_this_frame;
         let ok = !blocked
-            && bytes <= b.usage.limits.upload_bytes_per_frame - b.usage.uploaded_this_frame;
+            && bytes <= b.usage.limits.upload_bytes_per_frame.saturating_sub(used)
+            && (used == 0 || bytes <= b.usage.frame_upload_allowance.saturating_sub(used));
         if let Some(index) = b.waiting.iter().position(|&(id, _)| id == owner) {
             if ok {
                 b.waiting.remove(index);
@@ -437,6 +478,27 @@ impl Drop for Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn throttled_uploads_keep_progress_and_restore_the_hard_limit() {
+        let p = Pool::default();
+        p.configure(TextureLimits {
+            atlas_bytes: 512,
+            upload_bytes_per_frame: 32,
+        })
+        .unwrap();
+        p.begin_frame();
+        p.limit_frame_uploads(4);
+        assert!(p.admit(1, 16));
+        p.0.borrow_mut().usage.uploaded_this_frame = 16;
+        assert!(!p.admit(2, 16));
+        p.begin_frame();
+        assert!(!p.admit(1, 16));
+        assert!(p.admit(2, 16));
+        p.0.borrow_mut().usage.uploaded_this_frame = 16;
+        assert!(p.admit(1, 16));
+        assert_eq!(p.usage().limits.upload_bytes_per_frame, 32);
+    }
     #[test]
     fn atlas_leases_shrink_charge_rotate_and_release() {
         let pool = Pool::default();

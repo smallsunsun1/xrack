@@ -26,6 +26,7 @@ mod frame;
 mod frame_profiler;
 mod game_pacing;
 pub use game_pacing::GameWindowOptions;
+pub use xrack_renderer_wgpu::RenderQuality;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod haptics;
 #[cfg(target_os = "ios")]
@@ -399,7 +400,7 @@ struct WindowState {
     game_pacer: Option<game_pacing::Pacer>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     animation_rate: mobile_frame_rate::MobileFrameRate,
-    surface: wgpu::Surface<'static>,
+    surface: Arc<wgpu::Surface<'static>>,
     renderer: Renderer,
     config: wgpu::SurfaceConfiguration,
     accessibility: WindowAccessibility,
@@ -752,7 +753,7 @@ impl WindowState {
         let owner = WindowOwner::new(&window, owner)?;
         Ok(Self {
             game_pacer: game_window.map(game_pacing::Pacer::new),
-            surface,
+            surface: Arc::new(surface),
             renderer,
             config,
             accessibility,
@@ -1459,6 +1460,7 @@ struct Application<C> {
     input_batch_started_at: Option<Instant>,
     profile_input_at: Option<Instant>,
     game_window: Option<GameWindowOptions>,
+    render_quality: Option<RenderQuality>,
     frame_profiler: Option<Box<frame_profiler::WindowProfiler>>,
     #[cfg(target_os = "macos")]
     frame_presentation: PresentationProfile,
@@ -1571,6 +1573,7 @@ impl<C: Component> Application<C> {
             input_batch_started_at: None,
             profile_input_at: None,
             game_window: None,
+            render_quality: None,
             frame_profiler: None,
             #[cfg(target_os = "macos")]
             frame_presentation: PresentationProfile::Disabled,
@@ -1641,7 +1644,25 @@ pub fn run_game_window<C: Component + 'static>(
     options: GameWindowOptions,
     profile: FrameProfileOptions,
 ) -> Result<(), String> {
-    desktop::run_paced_window(component, None, None, profile, Some(options.validate()?))
+    run_game_window_with_quality(component, options, profile, None)
+}
+
+/// Run a game with an optional 3D quality override for this window.
+/// With no override, the renderer reads its normal environment settings.
+pub fn run_game_window_with_quality<C: Component + 'static>(
+    component: C,
+    options: GameWindowOptions,
+    profile: FrameProfileOptions,
+    quality: Option<RenderQuality>,
+) -> Result<(), String> {
+    desktop::run_paced_window(
+        component,
+        None,
+        None,
+        profile,
+        Some(options.validate()?),
+        quality,
+    )
 }
 
 /// Run a native window with explicit profiling settings.

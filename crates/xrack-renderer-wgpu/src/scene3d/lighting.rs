@@ -41,16 +41,35 @@ fn influence(source: SceneLightSource) -> Option<([f32; 3], f32)> {
         .then_some((position, radius))
 }
 
+// Lights 33 through 64 need two mask words. Pack two cells in each
+// vec4 before falling back to one cell for 65 through 128 lights.
+const PAIR_GRID: [usize; 3] = [16, 3, 10];
+const _: () = assert!(PAIR_GRID[0] * PAIR_GRID[1] * PAIR_GRID[2] == 2 * CELLS);
+
 fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let compact =
+        *ENABLED.get_or_init(|| std::env::var_os("XRACK_LOCAL_CLUSTERS").is_none_or(|v| v != "0"));
+    static TIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let tight =
+        *TIGHT.get_or_init(|| std::env::var_os("XRACK_TIGHT_LIGHTS").is_none_or(|v| v != "0"));
+    encode_grid(bytes, lights, compact, tight)
+}
+
+fn encode_grid(bytes: &mut Vec<u8>, lights: &[SceneLight], compact: bool, tight: bool) {
     if lights.len() <= 16 {
         bytes.resize(UNIFORM_BYTES, 0);
         return;
     }
-    let (grid, words) = if lights.len() <= 32 {
-        (DENSE_GRID, 1)
-    } else {
-        (GRID, 4)
+    let (grid, words) = match lights.len() {
+        ..=32 => (DENSE_GRID, 1),
+        ..=64 if compact => (PAIR_GRID, 2),
+        _ => (GRID, 4),
     };
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var("XRACK_VIEWPORT_TRACE").as_deref() == Ok("1")) {
+        eprintln!("lighting lights={} mask_words={words}", lights.len());
+    }
     let mut lower = [f32::INFINITY; 3];
     let mut upper = [f32::NEG_INFINITY; 3];
     for (p, r) in lights.iter().filter_map(|l| influence(l.source)) {
@@ -70,12 +89,17 @@ fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
     }
     append_floats(
         bytes,
-        lower.into_iter().chain([0.0]).chain(scale).chain([0.0]),
+        lower
+            .into_iter()
+            .chain([words as f32])
+            .chain(scale)
+            .chain([0.0]),
     );
     let mut cells = [0u32; CELLS * 4];
     for (i, light) in lights.iter().enumerate() {
         let mut lo = [0; 3];
         let mut hi = grid.map(|n| n - 1);
+        let mut distance = [[0.0_f32; DENSE_GRID[0]]; 3];
         if let Some((p, radius)) = influence(light.source) {
             for a in 0..3 {
                 // Expand outwards for cancellation near boundaries. Out-of-grid
@@ -84,16 +108,33 @@ fn encode_clusters(bytes: &mut Vec<u8>, lights: &[SceneLight]) {
                 let r = radius * scale[a] + 0.0001;
                 lo[a] = ((c - r) as usize).min(hi[a]);
                 hi[a] = ((c + r) as usize).min(hi[a]);
+                // Conservative sphere / cell overlap in normalized space.
+                // Keep boundary cells: the fragment shader clamps outside
+                // the grid and performs its own exact range test.
+                if tight && scale[a] > 0.0 && r.is_finite() {
+                    for i in lo[a]..=hi[a] {
+                        let gap = ((i as f32 + 0.5 - c).abs() - 0.5001).max(0.0);
+                        distance[a][i] = (gap / r) * (gap / r);
+                    }
+                }
             }
         }
         for z in lo[2]..=hi[2] {
             for y in lo[1]..=hi[1] {
                 for x in lo[0]..=hi[0] {
+                    if distance[0][x] + distance[1][y] + distance[2][z] > 1.0001 {
+                        continue;
+                    }
                     let index = x + grid[0] * (y + grid[1] * z);
                     cells[index * words + i / 32] |= 1 << (i % 32);
                 }
             }
         }
+    }
+    if TRACE.get().copied().unwrap_or(false) {
+        let active = grid.into_iter().product::<usize>();
+        let total = cells.iter().map(|word| word.count_ones()).sum::<u32>();
+        eprintln!("clusters cells={active} assignments={total}");
     }
     for word in cells {
         bytes.extend_from_slice(&word.to_ne_bytes());
@@ -322,11 +363,44 @@ impl LightSet {
 /// Keep light uniforms resident while cameras, objects or different viewports move.
 #[derive(Default)]
 pub(super) struct LightBuffers {
+    resident: super::UniformUploads,
+    encoded: Option<(LightSet, Vec<u8>)>,
     entries: VecDeque<(LightSet, wgpu::Buffer)>,
     pub uploads: u64,
 }
 
 impl LightBuffers {
+    pub(super) fn reset_live(&mut self, discard: bool) {
+        if discard {
+            self.resident = Default::default();
+        }
+        self.resident.next = 0;
+    }
+    pub(super) fn live(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uploads: &mut super::SceneUploads,
+        mut state: LightSet,
+        slots: [u8; MAX_SCENE_LIGHTS],
+    ) -> wgpu::Buffer {
+        state.shadow_slots = slots;
+        let current = self
+            .encoded
+            .take()
+            .filter(|(old, _)| *old == state)
+            .unwrap_or_else(|| {
+                let bytes = state.encode();
+                (state, bytes)
+            });
+        let (buffer, changed) =
+            self.resident
+                .upload(device, encoder, uploads, "XRack live lights", &current.1);
+        self.uploads += u64::from(changed);
+        self.encoded = Some(current);
+        buffer
+    }
+
     pub(super) fn get(
         &mut self,
         device: &wgpu::Device,
@@ -359,6 +433,65 @@ impl LightBuffers {
 mod tests {
     use super::*;
     #[test]
+    fn spherical_culling_preserves_receivers_on_anisotropic_cluster_boundaries() {
+        let sun = LightSet::from_node(&Node::new("SceneView3D", None), None, None, u64::MAX)
+            .fallback
+            .unwrap();
+        for (count, grid, words) in [
+            (32, DENSE_GRID, 1),
+            (33, PAIR_GRID, 2),
+            (64, PAIR_GRID, 2),
+            (65, GRID, 4),
+            (128, GRID, 4),
+        ] {
+            let mut lights = vec![sun; count];
+            // The two end lamps define a wide, shallow grid. Exercise the
+            // final mask bit and require a reduction over box-only coverage.
+            for (i, position, inv) in [
+                (0, [-12., 0., -6.], 1.),
+                (1, [12., 0., 6.], 1.),
+                (count - 1, [1., 0., 0.25], 0.0625),
+            ] {
+                lights[i].source = SceneLightSource::Point {
+                    position,
+                    inverse_range_squared: inv,
+                };
+            }
+            let encode = |tight| {
+                let mut bytes = Vec::new();
+                encode_grid(&mut bytes, &lights, true, tight);
+                bytes
+                    .chunks_exact(4)
+                    .map(|x| u32::from_ne_bytes(x.try_into().unwrap()))
+                    .collect::<Vec<_>>()
+            };
+            let old = encode(false);
+            let new = encode(true);
+            let last = count - 1;
+            let contains =
+                |data: &[u32], i: usize| data[8 + i * words + last / 32] & (1 << (last % 32)) != 0;
+            let cells = grid.iter().product::<usize>();
+            assert!((0..cells).any(|i| contains(&old, i) && !contains(&new, i)));
+            for i in 0..cells {
+                assert!(!contains(&new, i) || contains(&old, i));
+                let cell = [i % grid[0], i / grid[0] % grid[1], i / (grid[0] * grid[1])];
+                // Independent closest-point test in world coordinates.
+                let mut distance = 0.;
+                for a in 0..3 {
+                    let origin = f32::from_bits(new[a]) as f64;
+                    let inv_scale = 1. / f64::from(f32::from_bits(new[a + 4]));
+                    let lo = origin + cell[a] as f64 * inv_scale;
+                    let p = [1.0_f64, 0., 0.25][a];
+                    distance += (p - p.clamp(lo, lo + inv_scale)).powi(2);
+                }
+                if distance <= 16.0 {
+                    assert!(contains(&new, i), "lost lamp {last} in cell {cell:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cluster_masks_preserve_the_last_light_at_each_word_boundary() {
         let node = Node::new("SceneView3D", None);
         let sun = LightSet::from_node(&node, None, None, u64::MAX)
@@ -374,13 +507,19 @@ mod tests {
                 };
             }
             let mut bytes = Vec::new();
-            encode_clusters(&mut bytes, &lights);
+            encode_grid(&mut bytes, &lights, true, true);
             assert_eq!(bytes.len(), 32 + CELLS * 16);
             let masks: Vec<_> = bytes[32..]
                 .chunks_exact(4)
                 .map(|v| u32::from_ne_bytes(v.try_into().unwrap()))
                 .collect();
-            let stride = if n <= 32 { 1 } else { 4 };
+            let stride = if n <= 32 {
+                1
+            } else if n <= 64 {
+                2
+            } else {
+                4
+            };
             let last = masks.len() - stride;
             let contains = |cell: usize, i: usize| masks[cell + i / 32] & (1 << (i % 32)) != 0;
             for i in 0..n {

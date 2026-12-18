@@ -39,7 +39,7 @@ const NAME: &str = "Motion";
 #[derive(Component, Reflect, Default, Clone, Copy)]
 pub(super) struct Motion {
     #[inspect(label="速度",min=-8,max=8)]
-    speed: i32,
+    pub(super) speed: i32,
     #[inspect(label = "高度", min = 0, max = 10)]
     height: i32,
     #[inspect(label = "重力")]
@@ -76,7 +76,7 @@ pub enum Geometry {
     #[inspect(name = "box", label = "方盒")]
     Box,
 }
-#[derive(Component, Reflect, Clone, Copy)]
+#[derive(Component, Reflect, Clone, Copy, PartialEq)]
 pub struct Collider {
     #[inspect(label = "形状")]
     pub shape: Geometry,
@@ -85,7 +85,7 @@ pub struct Collider {
     #[inspect(label = "回弹 %", min = 0, max = 100, step = 10)]
     pub bounce: i32,
 }
-#[derive(Component, Reflect, Clone, Default)]
+#[derive(Component, Reflect, Clone, Default, PartialEq)]
 pub struct JointLink {
     #[inspect(label = "刚体目标")]
     pub target: EntityRef,
@@ -372,6 +372,10 @@ pub fn registry() -> io::Result<Registry> {
         .map_err(io::Error::other)?;
     r.register::<Traveler>("Traveler")
         .map_err(io::Error::other)?;
+    r.register::<xrack_game::motion::RootMotion>("RootMotion")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::motion::MotionMatching>("MotionMatching")
+        .map_err(io::Error::other)?;
     r.register::<CharacterMotor>("CharacterMotor")
         .map_err(io::Error::other)?;
     r.register::<Vehicle>("Vehicle").map_err(io::Error::other)?;
@@ -386,7 +390,8 @@ pub fn registry() -> io::Result<Registry> {
         .map_err(io::Error::other)?;
     r.register::<crate::workbench::transfer::Mapping>(crate::workbench::transfer::NAME)
         .map_err(io::Error::other)?;
-    r.register::<xrack_game::effects::ParticleEffect>("ParticleEffect").map_err(io::Error::other)?;
+    r.register::<xrack_game::effects::ParticleEffect>("ParticleEffect")
+        .map_err(io::Error::other)?;
     r.register::<JointLink>("JointLink")
         .map_err(io::Error::other)?;
     r.require("JointLink", "Collider")
@@ -402,6 +407,12 @@ pub fn registry() -> io::Result<Registry> {
     r.register::<Animator>("Animator")
         .map_err(io::Error::other)?;
     r.register::<xrack_game::motion::ControlRig>("ControlRig")
+        .map_err(io::Error::other)?;
+    r.require("RootMotion", "CharacterMotor")
+        .map_err(io::Error::other)?;
+    r.require("RootMotion", "Animator")
+        .map_err(io::Error::other)?;
+    r.require("MotionMatching", "Animator")
         .map_err(io::Error::other)?;
     r.require("ControlRig", "Animator")
         .map_err(io::Error::other)?;
@@ -426,6 +437,10 @@ pub fn registry() -> io::Result<Registry> {
     r.require("EffectChain", "Skill")
         .map_err(io::Error::other)?;
     r.require("DecisionGraph", "Brain")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::animation::StateBlends>("StateBlends")
+        .map_err(io::Error::other)?;
+    r.require("StateBlends", "MotionGraph")
         .map_err(io::Error::other)?;
     r.require("MotionGraph", "Animator")
         .map_err(io::Error::other)?;
@@ -631,6 +646,16 @@ struct Destination([f64; 2]);
 // Rebuilt on load. Only the Rust slot writes this transient velocity.
 #[derive(Component, Default)]
 pub(super) struct Drive(pub [i32; 2]);
+pub(super) fn walk_step([x, z]: [f64; 2], target: [f64; 2]) -> [f64; 2] {
+    let dx = target[0] - x;
+    let dz = target[1] - z;
+    let distance = dx.hypot(dz);
+    if distance <= 1e-8 {
+        return [x, z];
+    }
+    let fraction = (6. * STEP.as_secs_f64() / distance).min(1.);
+    [x + fraction * dx, z + fraction * dz]
+}
 struct Movement;
 impl Plugin for Movement {
     fn build(self, _: &mut World, plan: &mut Schedule) {
@@ -697,21 +722,58 @@ impl Plugin for Movement {
         plan.system(
             "studio.destination",
             &["studio.behavior"],
-            System::each::<(Write<LocalTransform>, Read<Destination>, Optional<Vitals>)>(
-                |_, (mut pose, dest, life), _| {
-                    if life.is_some_and(|v| !v.alive()) {
-                        return;
-                    }
-                    let p = pose.0.origin();
-                    let dx = dest.0[0] - p.x;
-                    let dz = dest.0[1] - p.z;
-                    let distance = dx.hypot(dz);
-                    if distance > 1e-8 {
-                        let fraction = (6. * STEP.as_secs_f64() / distance).min(1.);
-                        *pose = LocalTransform::at(p.x + fraction * dx, p.y, p.z + fraction * dz);
-                    }
-                },
-            ),
+            System::each::<(
+                Write<LocalTransform>,
+                Read<Destination>,
+                Optional<Vitals>,
+                Optional<xrack_game::motion::RootMotion>,
+            )>(|_, (mut pose, dest, life, root), _| {
+                if root.is_some() {
+                    return;
+                }
+                if life.is_some_and(|v| !v.alive()) {
+                    return;
+                }
+                let p = pose.0.origin();
+                let [x, z] = walk_step([p.x, p.z], dest.0);
+                *pose = LocalTransform::at(x, p.y, z);
+            }),
+        );
+        plan.system(
+            "studio.root-motion",
+            &["studio.destination"],
+            System::each::<(
+                Write<xrack_game::motion::RootMotion>,
+                Write<CharacterMotor>,
+                Read<LocalTransform>,
+                Optional<Destination>,
+                Optional<Appearance>,
+                Optional<Vitals>,
+            )>(|_, (mut drive, mut motor, pose, target, style, life), _| {
+                motor.velocity = [0.; 3];
+                if life.is_some_and(|v| !v.alive() || v.casting > 0 || v.hurt > 0) {
+                    return;
+                }
+                let style = style.copied().unwrap_or_default();
+                let p = pose.0.origin();
+                let (dx, dz) = target.map_or((0., 0.), |d| (d.0[0] - p.x, d.0[1] - p.z));
+                let remaining = dx.hypot(dz);
+                if target.is_some() && remaining < 0.005 {
+                    return;
+                }
+                let [vx, vz] = drive.advance(
+                    STEP.as_millis() as u32,
+                    style.yaw.into(),
+                    f64::from(style.scale) * 0.01,
+                );
+                let [vx, vz] = if target.is_some() {
+                    let speed = vx.hypot(vz).min(remaining / STEP.as_secs_f64());
+                    [speed * dx / remaining, speed * dz / remaining]
+                } else {
+                    [vx, vz]
+                };
+                motor.velocity = [vx, 0., vz];
+            }),
         );
     }
 }
@@ -739,6 +801,12 @@ fn configure_actor(
     }
     if world.get::<Sequence>(e).is_some_and(|s| !s.valid()) {
         return Err(invalid("时间线分支只能指向后续节点"));
+    }
+    if let Some(drive) = world.get::<xrack_game::motion::RootMotion>(e) {
+        drive.validate().map_err(invalid)?;
+    }
+    if let Some(matching) = world.get::<xrack_game::motion::MotionMatching>(e) {
+        matching.database().map_err(invalid)?;
     }
     let special = [
         world.has::<Traveler>(e),
@@ -915,6 +983,9 @@ impl Session {
         Self::build(map, world, layer, reg, None, plan)
     }
     pub fn save(&self, source: &WorldMap, path: &Path) -> io::Result<()> {
+        self.checkpoint(source)?.write(path)
+    }
+    pub(super) fn checkpoint(&self, source: &WorldMap) -> io::Result<SceneSave> {
         let mut save = SceneSave::capture_live(
             source,
             &self.scene,
@@ -925,10 +996,21 @@ impl Session {
         )?;
         save.capture_resource::<SessionStats>(&self.runtime.app.world, "session")?;
         save.capture_resource::<Facts>(&self.runtime.app.world, "facts")?;
-        save.write(path)
+        Ok(save)
+    }
+    pub(super) fn fork(&self, source: &WorldMap, reg: &Registry) -> io::Result<Self> {
+        Self::restore_checkpoint(source, reg, &self.checkpoint(source)?, Plan::default())
     }
     pub fn load(source: &WorldMap, reg: &Registry, path: &Path, plan: Plan) -> io::Result<Self> {
-        let mut data = SceneSave::read(path)?.restore(source, &runtime_registry(reg)?)?;
+        Self::restore_checkpoint(source, reg, &SceneSave::read(path)?, plan)
+    }
+    pub(super) fn restore_checkpoint(
+        source: &WorldMap,
+        reg: &Registry,
+        save: &SceneSave,
+        plan: Plan,
+    ) -> io::Result<Self> {
+        let mut data = save.restore(source, &runtime_registry(reg)?)?;
         data.restore_resource::<Facts>("facts")?;
         data.restore_resource::<SessionStats>("session")?;
         if data.time.delta != STEP {
@@ -1289,6 +1371,15 @@ impl Session {
         view: Option<xrack_game::view::OrbitRig>,
         [px, py]: [f64; 2],
     ) -> io::Result<()> {
+        self.direct_actor(map, view, [px, py], None)
+    }
+    pub(super) fn direct_actor(
+        &mut self,
+        map: &WorldMap,
+        view: Option<xrack_game::view::OrbitRig>,
+        [px, py]: [f64; 2],
+        actor: Option<u32>,
+    ) -> io::Result<()> {
         let target = if let Some(rig) = view {
             rig.intersect_plane([px, py], 0.)
                 .ok_or_else(|| invalid("请点击地面"))?
@@ -1305,7 +1396,10 @@ impl Session {
         let e = map
             .objects
             .iter()
-            .filter(|o| o.kind == "spawn" && map.scene.parent_id(o.id).is_none())
+            .filter(|o| {
+                actor.map_or_else(|| o.kind == "spawn", |key| key == o.id)
+                    && map.scene.parent_id(o.id).is_none()
+            })
             .filter_map(|o| self.layer.entity(o.id))
             .find(|&id| {
                 !self
@@ -1392,7 +1486,12 @@ impl Session {
             .and_then(|p| self.entity(p.id))
     }
     pub fn cast(&mut self) -> io::Result<()> {
-        let id = self.hero().ok_or_else(|| invalid("需要出生点"))?;
+        self.cast_actor(None)
+    }
+    pub(super) fn cast_actor(&mut self, actor: Option<u32>) -> io::Result<()> {
+        let id = actor
+            .map_or_else(|| self.hero(), |key| self.entity(key))
+            .ok_or_else(|| invalid("缺少施法对象"))?;
         let skill = self
             .runtime
             .app
@@ -1450,6 +1549,7 @@ impl Session {
             "Animator",
             "MotionGraph",
             "BlendSpace",
+            "StateBlends",
             "ControlRig",
             "StatSheet",
             "EffectChain",
@@ -1568,10 +1668,13 @@ impl Session {
             logic::NAME
             | "Retarget"
             | "ClipEdits"
+            | "RootMotion"
+            | "MotionMatching"
             | "Collider"
             | "JointLink"
             | "DecisionGraph"
-            | "MotionGraph" => false,
+            | "MotionGraph"
+            | "StateBlends" => false,
             "Brain" if self.runtime.app.world.has::<Destination>(entity) => false,
             "Attributes" if matches!(path, "health" | "mana") => false,
             "Motion" => {

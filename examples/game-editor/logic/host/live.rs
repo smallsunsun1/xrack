@@ -1,7 +1,10 @@
 //! Observe one actual execution, never replay game code to discover the path.
 //! A frame's records become visible only after the ECS batch commits.
 use super::{ActorSource, Binding, Frame, NAME, Projection, Registry, Trace, Value, WorldMap};
-use crate::logic::{SceneMarks, marks::Watch};
+use crate::logic::{
+    SceneMarks,
+    marks::{Rule, Watch},
+};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -16,6 +19,7 @@ pub(crate) struct Plan {
     pub focus: Option<u32>,
     pub stops: BTreeMap<u32, BTreeSet<String>>,
     watches: BTreeMap<u32, Vec<Watch>>,
+    rules: BTreeMap<u32, BTreeMap<String, Rule>>,
 }
 impl Plan {
     pub fn new(marks: Option<&SceneMarks>, focus: Option<u32>) -> Self {
@@ -32,6 +36,12 @@ impl Plan {
             .map(|(&id, m)| (id, m.watches.clone()))
             .collect();
         Self {
+            rules: marks
+                .into_iter()
+                .flatten()
+                .filter(|(_, m)| !m.rules.is_empty())
+                .map(|(&id, m)| (id, m.rules.clone()))
+                .collect(),
             focus,
             stops,
             watches,
@@ -39,6 +49,7 @@ impl Plan {
     }
     pub(in crate::logic) fn temporary(&mut self, marks: &SceneMarks) {
         let extra = Self::new(Some(marks), None);
+        self.rules.extend(extra.rules);
         self.stops.extend(extra.stops);
         self.watches.extend(extra.watches);
     }
@@ -72,6 +83,7 @@ impl Program {
 pub(super) struct Track {
     pub program: Rc<Program>,
     stops: BTreeSet<usize>,
+    filters: BTreeMap<usize, (Rule, u64, Option<f64>)>,
     history: VecDeque<Rc<Sample>>,
     watches: Vec<Watch>,
 }
@@ -105,6 +117,13 @@ impl Track {
                 .nodes
                 .iter()
                 .position(|n| n.parent.is_some() && s.matches(n))
+                .or_else(|| {
+                    s.callers.iter().find_map(|&loc| {
+                        doc.nodes
+                            .iter()
+                            .position(|n| n.parent.is_some() && (n.span.line, n.span.column) == loc)
+                    })
+                })
             {
                 keys.push(key);
                 true
@@ -118,18 +137,20 @@ impl Track {
             super::Stop {
                 line: root.span.line,
                 column: root.span.column,
+                frames: vec![name.to_owned()],
+                callers: vec![],
                 locals: vec![],
             },
         );
         trace.fields = self.program.binding.fields.borrow_mut().take_log();
         trace.output = self.program.binding.signals.get();
-        let hit = keys.iter().position(|k| self.stops.contains(k));
+
         Sample {
             tick,
             watches: Vec::new(),
             args,
             trace,
-            hit,
+            hit: None,
             keys,
         }
     }
@@ -187,6 +208,20 @@ impl Monitor {
                     }
                 }
             }
+            let mut filters = BTreeMap::new();
+            for &key in &stops {
+                if let Some(rule) = plan
+                    .rules
+                    .get(&id)
+                    .and_then(|r| r.get(&program.doc.anchors[key]))
+                {
+                    let (total, previous) = old
+                        .and_then(|t| t.filters.get(&key))
+                        .filter(|(r, ..)| r == rule)
+                        .map_or((0, None), |(_, n, last)| (*n, *last));
+                    filters.insert(key, (rule.clone(), total, previous));
+                }
+            }
             let history = old.map(|old| old.history.clone()).unwrap_or_default();
             tracks.insert(
                 id,
@@ -194,6 +229,7 @@ impl Monitor {
                     program,
                     watches,
                     stops,
+                    filters,
                     history,
                 },
             );
@@ -202,6 +238,12 @@ impl Monitor {
         self.tracks = tracks;
         self.hit = None;
         Ok(())
+    }
+    pub(in crate::logic) fn matched(&self, id: u32, key: usize) -> u64 {
+        self.tracks
+            .get(&id)
+            .and_then(|t| t.filters.get(&key))
+            .map_or(0, |(_, n, _)| *n)
     }
     pub(super) fn track(&self, id: u32) -> Option<&Track> {
         self.tracks.get(&id)
@@ -220,13 +262,60 @@ impl Monitor {
             let Some(track) = self.tracks.get_mut(&id) else {
                 continue;
             };
+            let mut values = BTreeMap::new();
             for watch in &track.watches {
                 let value = reg
                     .read(world, entity, &watch.owner, &watch.path)
                     .unwrap_or_else(|| "—".into());
+                values.insert(format!("{}.{}", watch.owner, watch.path), value.clone());
                 sample
                     .watches
                     .push(format!("{}.{}  {}", watch.owner, watch.path, value));
+            }
+            // Count every matching occurrence, even when an earlier node already
+            // requested a pause. Only committed ECS batches reach this point.
+            for (step, &key) in sample.keys.iter().enumerate() {
+                // A nested function can be shown on its caller's card, but
+                // that card's condition must only run on its own statement.
+                if !track.stops.contains(&key)
+                    || (step != 0
+                        && !sample.trace.steps[step].matches(&track.program.doc.nodes[key]))
+                {
+                    continue;
+                }
+                if let Some((rule, count, previous)) = track.filters.get_mut(&key) {
+                    let value = if rule.source == "tick" {
+                        Some(sample.tick as f64)
+                    } else {
+                        values
+                            .get(&rule.source)
+                            .or_else(|| {
+                                sample.trace.steps[step]
+                                    .locals
+                                    .iter()
+                                    .rev()
+                                    .find(|(k, _)| k == &rule.source)
+                                    .map(|(_, v)| v)
+                            })
+                            .and_then(|v| match v.as_str() {
+                                "true" => Some(1.),
+                                "false" => Some(0.),
+                                _ => v.parse::<f64>().ok(),
+                            })
+                    };
+                    let Some(value) = value.filter(|v| v.is_finite()) else {
+                        continue;
+                    };
+                    let last = previous.replace(value);
+                    if !rule.test(value, last) {
+                        continue;
+                    }
+                    *count = count.saturating_add(1);
+                    if !count.is_multiple_of(u64::from(rule.every)) {
+                        continue;
+                    }
+                }
+                sample.hit.get_or_insert(step);
             }
             let sample = Rc::new(sample);
             if let Some(step) = sample.hit

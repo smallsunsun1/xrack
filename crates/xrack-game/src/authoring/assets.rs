@@ -16,6 +16,39 @@ impl ModelChanges {
     }
 }
 impl WorldMap {
+    /// Count typed asset slots including unplaced prefab parts and foliage.
+    /// A missing visual override falls back to the placement class. A class
+    /// without an asset is harmless and can be filtered by the host catalog.
+    pub fn asset_usage(
+        &self,
+        registry: &Registry,
+        visual: (&str, &str),
+    ) -> io::Result<std::collections::BTreeMap<String, usize>> {
+        let mut counts = std::collections::BTreeMap::new();
+        self.validate_assets(registry, |key| {
+            *counts.entry(key.to_owned()).or_default() += 1;
+            true
+        })?;
+        let mut implicit = |kind: &str, components: Option<&ComponentData>| {
+            if !components
+                .and_then(|c| c.get(visual.0))
+                .and_then(|fields| fields.get(visual.1))
+                .is_some_and(|s| !s.is_empty())
+            {
+                *counts.entry(kind.to_owned()).or_default() += 1;
+            }
+        };
+        for actor in &self.objects {
+            implicit(&actor.kind, self.scene.components(actor.id));
+        }
+        for prefab in &self.scene.prefabs {
+            for part in &prefab.parts {
+                implicit(&part.kind, Some(&part.components));
+            }
+        }
+        Ok(counts)
+    }
+
     /// Update one explicit model slot, including implicit class-name bindings.
     /// Callers must resolve both asset keys against the project before publishing.
     pub fn replace_model(

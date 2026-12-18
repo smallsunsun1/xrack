@@ -1,3 +1,4 @@
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::{
     scene_effect::CapturePipelineState,
     scene3d::{MeshBlendMode, MeshCullMode, MeshDepthDraw, MeshTopology},
@@ -146,7 +147,7 @@ impl CompactPipelineKey {
         } else {
             self.depth_draw.writes_color_depth(self.blend)
         };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(if self.blend {
                 "XRack 3D blended meshes"
             } else {

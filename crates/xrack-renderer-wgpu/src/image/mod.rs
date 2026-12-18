@@ -484,6 +484,50 @@ pub(super) struct PlainImage<'a> {
     vertical: Option<ImageVerticalAlignment>,
 }
 
+pub(super) fn faded_mask(node: &Node, layout: &LayoutNode) -> Option<(ImageAsset, Color)> {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if node.kind != ItemKind::Image
+        || !node.children.is_empty()
+        || layout.table_pane_clip().is_some()
+        || !layout.local_transform().is_identity()
+        || layout.bounds.width.min(layout.bounds.height) < 32.
+        || !*ENABLED.get_or_init(|| std::env::var_os("XRACK_FX_IMAGES").is_none_or(|v| v != "0"))
+        || !matches!(
+            node.properties.get("image-fit"),
+            Some(Value::ImageFit(ImageFit::Fill))
+        )
+        || !node.properties.keys().all(|&k| {
+            matches!(
+                k,
+                "x" | "y"
+                    | "z"
+                    | "width"
+                    | "height"
+                    | "visible"
+                    | "enabled"
+                    | "source"
+                    | "colorize"
+                    | "opacity"
+                    | "image-fit"
+            )
+        })
+    {
+        return None;
+    }
+    let Colorize::Solid(color) = Colorize::from_value(node.properties.get("colorize")) else {
+        return None;
+    };
+    let image = node.image_asset("source")?;
+    let pixels = image.pixels()?;
+    if pixels.format != ImageFormat::Svg
+        || pixels.edges.is_some()
+        || image.sampling_region().is_some()
+    {
+        return None;
+    }
+    Some((image, color))
+}
+
 impl<'a> PlainImage<'a> {
     pub(super) fn from_node(
         node: &'a Node,
@@ -803,12 +847,53 @@ impl Key {
     }
 }
 
+// The nearest nonzero texel in Manhattan distance to *any* corner
+// bounds all four cuts. Inspect only the remaining candidate triangles.
+fn transparent_corners(alpha: &[Gray<u8>], [width, height]: [u32; 2]) -> u32 {
+    let mut cut = width.min(height) / 2;
+    for (y, row) in alpha.chunks_exact(width as usize).enumerate() {
+        let y = y as u32;
+        let edge = y.min(height - 1 - y);
+        if edge >= cut {
+            continue;
+        }
+        for x in 0..(cut - edge) {
+            if row[x as usize] != Gray(0) || row[(width - 1 - x) as usize] != Gray(0) {
+                cut = x + edge;
+                break;
+            }
+        }
+        if cut <= 6 {
+            return 0;
+        }
+    }
+    let safe = cut.saturating_sub(6);
+    if safe < width.min(height) / 8 {
+        0
+    } else {
+        safe
+    }
+}
+
+#[test]
+fn mask_corners_preserve_nonzero_alpha_and_filter_guard() {
+    let mut a = vec![Gray(0); 256 * 128];
+    for (x, y) in [(42, 5), (213, 5), (42, 122), (213, 122)] {
+        a.fill(Gray(0));
+        a[y * 256 + x] = Gray(1);
+        assert_eq!(transparent_corners(&a, [256, 128]), 41);
+    }
+    a[0] = Gray(255);
+    assert_eq!(transparent_corners(&a, [256, 128]), 0);
+}
+
 struct Texture {
     id: ImageId,
     size: [u32; 2],
     used: bool,
     last_frame: u64,
     gradient: Option<GradientTexture>,
+    mask_cut: u32,
 }
 
 struct Atlas {
@@ -1181,7 +1266,14 @@ impl Images {
                 return true;
             }
             let age = self.image_frame.wrapping_sub(texture.last_frame);
-            if key.keep_recent && age <= RECENT_FRAMES {
+            // Immutable sprite-sheet regions are reused when a HUD card
+            // returns. Keep small crops under the same aggregate byte cap.
+            let sprite = matches!(key.raster.identity, ImageIdentity::Embedded(_))
+                && key.region.is_some()
+                && !key.alpha_mask
+                && key.repeat == [false; 2]
+                && texture.size.iter().all(|&n| n <= 512);
+            if key.keep_recent && age <= RECENT_FRAMES || sprite && age <= 240 {
                 let [width, height] = texture.size.map(u64::from);
                 let bytes = width * height * 4;
                 recent.push((key, age, bytes));
@@ -1379,6 +1471,18 @@ impl Images {
                 }
             }
         } else {
+            // Only a full scalable SVG has the size sequence supplied by its owner.
+            if format == ImageFormat::Svg
+                && !nearest
+                && region.is_none()
+                && !self.textures.contains_key(&key)
+                && let Some(frame) = xrack_assets::prepared_svg(identity, raster_size, scale)
+            {
+                scratch = Some(Raster {
+                    size: frame.size,
+                    rgba: frame.rgba.clone(),
+                });
+            }
             let texture = self.texture(canvas, key, bytes, &mut scratch, source, colorize)?;
             let pattern = if shared_sprite_atlas {
                 atlas_pattern(placement.pattern, clip, source)
@@ -1388,7 +1492,54 @@ impl Images {
             let paint = colorize
                 .paint(texture, pattern)
                 .with_anti_alias(presentation.antialiasing);
-            fill_sprite(canvas, placement, &paint, presentation.flip);
+            if let Colorize::MaskLayer(_, opacity) = colorize {
+                let bounds = placement.visible;
+                let mut path = Path::new();
+                let cut = self.textures.get(&key).map_or(0, |t| t.mask_cut);
+                let [w, h] = raster_size;
+                let [sx, b, c, sy, _, _] = canvas.transform().0;
+                if cut > 0
+                    // Intersecting the full image with itself can change the
+                    // last bits of the extent. Only admit sub-texel drift.
+                    && bounds.x == pattern.x
+                    && bounds.y == pattern.y
+                    && (bounds.width - pattern.width).abs() * sx <= 0.25
+                    && (bounds.height - pattern.height).abs() * sy <= 0.25
+                    && !nearest
+                    && placement.repeat == [false; 2]
+                    && b == 0.
+                    && c == 0.
+                    && (sx * pattern.width - w as f32).abs() <= 1.001
+                    && (sy * pattern.height - h as f32).abs() <= 1.001
+                {
+                    // Geometry only. Preserve the original image transform, filtering
+                    // and outer scissor, leaving at least a texel plus the AA fringe.
+                    let dx = pattern.width * cut as f32 / w as f32;
+                    let dy = pattern.height * cut as f32 / h as f32;
+                    let (l, t) = (bounds.x, bounds.y);
+                    let (r, bottom) = (l + bounds.width, t + bounds.height);
+                    path.move_to(l, t + dy);
+                    path.line_to(l, bottom - dy);
+                    path.line_to(l + dx, bottom);
+                    path.line_to(r - dx, bottom);
+                    path.line_to(r, bottom - dy);
+                    path.line_to(r, t + dy);
+                    path.line_to(r - dx, t);
+                    path.line_to(l + dx, t);
+                    path.close();
+                    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    if *TRACE
+                        .get_or_init(|| std::env::var("XRACK_VIEWPORT_TRACE").as_deref() == Ok("1"))
+                    {
+                        eprintln!("mask width={w} height={h} skipped={}", 2 * cut * cut);
+                    }
+                } else {
+                    path.rect(bounds.x, bounds.y, bounds.width, bounds.height);
+                }
+                canvas.fill_mask_layer(&path, &paint, opacity);
+            } else {
+                fill_sprite(canvas, placement, &paint, presentation.flip);
+            }
         }
         Ok(())
     }
@@ -2123,12 +2274,23 @@ impl Images {
                 );
                 let alpha;
                 let packed;
+                let mut mask_cut = 0;
                 let image = if key.alpha_mask {
                     // Gray8 samples as (a, a, a, a) in the painter's image shader.
                     alpha = pixels
                         .pixels()
                         .map(|pixel| Gray(pixel.a))
                         .collect::<Vec<_>>();
+                    static CROP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    if format == ImageFormat::Svg
+                        && key.region.is_none()
+                        && size[0].min(size[1]) >= 128
+                        && *CROP.get_or_init(|| {
+                            std::env::var_os("XRACK_ALPHA_CROP").is_none_or(|v| v != "0")
+                        })
+                    {
+                        mask_cut = transparent_corners(&alpha, size);
+                    }
                     ImageSource::Gray(imgref::Img::new(
                         alpha.as_slice(),
                         pixels.width(),
@@ -2167,6 +2329,7 @@ impl Images {
                     used: true,
                     last_frame: self.image_frame,
                     gradient: None,
+                    mask_cut,
                 })
             }
         };
@@ -2528,6 +2691,10 @@ fn raster_live_region(
     let tint = match colorize {
         Colorize::Original => None,
         Colorize::Solid(color) => Some(Paint::color(color)),
+        Colorize::MaskLayer(mut color, opacity) => {
+            color.a *= opacity;
+            Some(Paint::color(color))
+        }
         Colorize::Gradient(brush) => Some(crate::paint_brush(brush, source_bounds, 0.0)),
     };
     canvas.save();

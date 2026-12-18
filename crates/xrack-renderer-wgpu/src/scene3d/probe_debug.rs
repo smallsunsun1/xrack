@@ -1,5 +1,6 @@
 //! Depth-aware reflection probe guides drawn over the resolved viewport.
 use std::collections::HashMap;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene3d::{ReflectionProbe, SceneCamera};
 
@@ -100,7 +101,7 @@ impl ProbeDebug {
             .or_insert_with(|| {
                 let shader = self.shader.get_or_insert_with(|| {
                     ctx.device
-                        .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        .cached_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some("XRack reflection probe guides"),
                             source: wgpu::ShaderSource::Wgsl(
                                 include_str!("probe_debug.wgsl").into(),
@@ -108,7 +109,7 @@ impl ProbeDebug {
                         })
                 });
                 ctx.device
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    .cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                         label: Some("XRack reflection probe guides"),
                         layout: None,
                         vertex: wgpu::VertexState {

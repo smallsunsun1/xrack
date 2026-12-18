@@ -16307,6 +16307,40 @@ fn large_visual_state_is_boxed_without_adding_an_allocation_to_small_components(
             .split_whitespace()
             .collect::<String>()
     };
-    assert!(generate(1).contains("__visuals:__Visuals_Wide,"));
-    assert!(generate(180).contains("__visuals:::std::boxed::Box<__Visuals_Wide>,"));
+    let small = generate(1);
+    assert!(small.contains("__visuals:__Visuals_Wide,"));
+    assert!(!small.contains("__VisualBlock_Wide_"));
+    let large = generate(180);
+    assert!(large.contains("__visuals:::std::boxed::Box<__Visuals_Wide>,"));
+    assert!(large.contains("__cache_0:::std::boxed::Box<__VisualBlock_Wide_0>"));
+    assert!(large.contains("__visuals.__cache_0.__visual_127.get("));
+    assert!(large.contains("__visuals.__cache_1.__visual_128.get("));
+    assert!(large.contains("__visuals.__cache_5.__visual_719.get("));
+}
+
+#[test]
+fn wide_aot_components_construct_child_inputs_in_independent_calls() {
+    use std::fmt::Write;
+    let emit = |count: usize| {
+        let mut text = String::from(
+            "component Child inherits Rectangle { in property <int> value; width <- root.value*1px; }\nexport component Many inherits Window { in property <int> offset;\n",
+        );
+        for index in 0..count {
+            writeln!(
+                text,
+                "item{index} := Child {{ value <- root.offset+{index}; }}"
+            )
+            .unwrap();
+        }
+        text.push('}');
+        compile(&text, "many.xr")
+            .unwrap()
+            .rust
+            .to_string()
+            .split_whitespace()
+            .collect::<String>()
+    };
+    assert!(!emit(1).contains("fn__xr_build_child"));
+    let generated = emit(40);
+    assert_eq!(generated.matches("Self::__xr_build_child(").count(), 40);
 }

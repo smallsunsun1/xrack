@@ -112,8 +112,14 @@ impl<C: Component> Application<C> {
             if let Some(retry) = pacer.gate.wait(now) {
                 // Return to native event processing instead of blocking in
                 // nextDrawable. A GPU completion re-arms the redraw.
+                if let Some(profile) = &mut self.frame_profiler {
+                    profile.wait_for_gpu(now);
+                }
                 self.animation_wake = Some(retry);
                 return Ok(());
+            }
+            if let Some(profile) = &mut self.frame_profiler {
+                profile.start_game_frame(now);
             }
             pacer.sampled(now);
         }
@@ -125,6 +131,35 @@ impl<C: Component> Application<C> {
         if let Some(state) = &self.state {
             state.animation_rate.sampled(Instant::now());
         }
+        // Overlap a possibly blocked nextDrawable with preparation on the UI
+        // thread. The in-flight gate above still bounds actual submissions.
+        #[cfg(target_os = "macos")]
+        let pending_drawable = self.state.as_ref().and_then(|state| {
+            if self.game_window?.max_frames_in_flight != 2
+                || self.frame_presentation == PresentationProfile::Disabled
+                || !metal_presentation::Pending::enabled(
+                    state
+                        .game_pacer
+                        .as_ref()
+                        .is_some_and(|p| p.overlap.active()),
+                )
+            {
+                return None;
+            }
+            let size = drawable_size(&state.window);
+            if (size.width, size.height) != (state.config.width, state.config.height)
+                || size.width == 0
+                || size.height == 0
+                || state.renderer.adapter.get_info().backend != wgpu::Backend::Metal
+            {
+                return None;
+            }
+            metal_presentation::Pending::start(
+                &state.surface,
+                &state.renderer.device,
+                self.frame_presentation == PresentationProfile::PresentedAndGpu,
+            )
+        });
         let _canvas = self.canvas_callback_scope();
         let loader_redraw = std::mem::take(&mut self.loader_redraw);
         if loader_redraw
@@ -208,8 +243,14 @@ impl<C: Component> Application<C> {
             self.session.timers.reset_frame_baselines();
             return Ok(());
         }
-        // Configuring waits for GPU work. Apply the latest size once before acquiring a drawable.
+        // Drain and release a prefetched texture before resizing its layer.
+        #[cfg(target_os = "macos")]
+        let mut pending_drawable = pending_drawable;
         if (state.config.width, state.config.height) != (size.width, size.height) {
+            #[cfg(target_os = "macos")]
+            if let Some(pending) = pending_drawable.take() {
+                drop(pending.finish(&state.surface));
+            }
             state.configure_surface(size)?;
         }
         let inspector = self.component.window_inspector(&self.base_scene);
@@ -222,7 +263,11 @@ impl<C: Component> Application<C> {
             .set_viewport_statistics_enabled(profile.is_some());
         let acquire_start = self.frame_profiler.is_some().then(Instant::now);
         #[cfg(target_os = "macos")]
-        let metal_frame = if self.frame_presentation != PresentationProfile::Disabled {
+        let prefetched = pending_drawable.is_some();
+        #[cfg(target_os = "macos")]
+        let metal_frame = if let Some(pending) = pending_drawable {
+            pending.finish(&state.surface)
+        } else if self.frame_presentation != PresentationProfile::Disabled {
             metal_presentation::acquire(
                 &state.surface,
                 &state.renderer.device,
@@ -233,6 +278,15 @@ impl<C: Component> Application<C> {
         };
         #[cfg(target_os = "macos")]
         let native = metal_frame.is_some();
+        #[cfg(target_os = "macos")]
+        if let Some(frame) = &metal_frame {
+            if let Some(pacer) = &mut state.game_pacer {
+                pacer.overlap.observe(frame.acquire_us);
+            }
+            if let Some(profile) = &mut self.frame_profiler {
+                profile.drawable(frame.acquire_us, prefetched);
+            }
+        }
         #[cfg(not(target_os = "macos"))]
         let native = false;
         let (frame, suboptimal) = if native {
@@ -274,6 +328,7 @@ impl<C: Component> Application<C> {
                         .renderer
                         .instance
                         .create_surface(state.window.clone())
+                        .map(Arc::new)
                         .map_err(|e| e.to_string())?;
                     state.configure_surface(size)?;
                     self.relayout();
@@ -356,6 +411,12 @@ impl<C: Component> Application<C> {
             Some(item.visible_window_bounds(item.bounds))
         });
         state.renderer.set_inspection_outline(outline);
+        if let Some(profiler) = &self.frame_profiler {
+            profiler.arm_pass_capture(&mut state.renderer);
+        }
+        if let Some(quality) = self.render_quality {
+            state.renderer.set_render_quality(quality);
+        }
         let mut draw = || {
             state
                 .renderer

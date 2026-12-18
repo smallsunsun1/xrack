@@ -122,6 +122,7 @@ impl DocumentServer {
             listener: Listener::bind(addr, limit, MAP_PACKET).await?,
             docs,
             active: Default::default(),
+            reservations: Default::default(),
             boot: Default::default(),
             uploads: None,
             publication: Some(Arc::new(publication)),
@@ -199,6 +200,8 @@ impl Collaborator {
             assets,
             scene: name,
             cursors: BTreeMap::new(),
+            cells: Vec::new(),
+            own: None,
             cursor: None,
         })
     }

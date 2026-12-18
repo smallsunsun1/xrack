@@ -1,4 +1,5 @@
 use std::ops::Range;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use super::buffer;
 
@@ -70,11 +71,11 @@ pub(super) struct DepthPacker {
 
 impl DepthPacker {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 16-bit shadow packing"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shadow_compact.wgsl").into()),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("XRack 16-bit shadow packing"),
             layout: None,
             module: &shader,

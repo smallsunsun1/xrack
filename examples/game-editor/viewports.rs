@@ -190,15 +190,15 @@ impl Editor {
                 .ok_or_else(|| invalid("未找到对象"))?
                 .at;
             let shift = std::array::from_fn(|axis| {
-                let units = ([x, z][axis] * scale).round();
+                let units = ([x, z][axis] * scale * self.gizmo().gain()).round();
                 if !self.work.snap || units == 0. {
                     return units as i64;
                 }
-                let step = f64::from(map.tile_size[axis]);
+                let step = f64::from(self.gizmo().step(map.tile_size[axis]));
                 let p = f64::from(pos[axis]);
                 (((p + units) / step).round() * step - p) as i64
             });
-            let lift = y.round() as i32;
+            let lift = (y * self.gizmo().gain()).round() as i32;
             let move_all = |m: &mut WorldMap| {
                 if shift != [0; 2] {
                     m.move_subtrees(&group, shift)?;

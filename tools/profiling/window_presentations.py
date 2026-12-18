@@ -35,7 +35,9 @@ def percentile(values: list[int], q: float) -> float | None:
     return sorted(values)[math.ceil(len(values) * q) - 1] / 1000
 
 
-def summarize(rows: list[Row], warmup: float, seconds: float) -> dict[str, object]:
+def summarize(
+    rows: list[Row], warmup: float, seconds: float, target_fps: int | None = None
+) -> dict[str, object]:
     if not rows:
         raise ValueError("empty native frame profile")
     start = rows[0]["at_us"] + round(warmup * 1e6)
@@ -69,7 +71,7 @@ def summarize(rows: list[Row], warmup: float, seconds: float) -> dict[str, objec
     ]
     lag = [r["presented_us"] - r["at_us"] for r in frames]
     interval = (times[-1] - times[0]) / 1e6
-    return dict(
+    result: dict[str, object] = dict(
         submitted=len(submitted),
         presented=len(times),
         unmatched=len(submitted) - len(frames),
@@ -101,6 +103,152 @@ def summarize(rows: list[Row], warmup: float, seconds: float) -> dict[str, objec
         event_to_display_p95_ms=percentile(latency, 0.95),
         event_to_display_p99_ms=percentile(latency, 0.99),
     )
+    if target_fps is not None:
+        if target_fps <= 0:
+            raise ValueError("target FPS must be positive")
+        misses = sum(delta * target_fps > 1_000_000 for delta in dt)
+        result.update(
+            target_fps=target_fps,
+            budget_ms=1000 / target_fps,
+            over_budget=misses,
+            over_budget_pct=100 * misses / len(dt),
+        )
+    return result
+
+
+def gpu_passes(path: Path, selected: set[int]) -> dict[str, object]:
+    """Aggregate valid passes within a frame before comparing frames."""
+    spans: dict[int, int] = {}
+    totals: dict[str, dict[int, int]] = {}
+    dropped: set[int] = set()
+    with path.open() as stream:
+        for row in csv.DictReader(stream):
+            frame = int(row["frame"])
+            if frame not in selected:
+                continue
+            if int(row["truncated"]) or not row["span_ns"]:
+                dropped.add(frame)
+                continue
+            span = int(row["span_ns"])
+            if span <= 0 or spans.setdefault(frame, span) != span:
+                dropped.add(frame)
+                continue
+            group = totals.setdefault(row["pass"], {})
+            group[frame] = group.get(frame, 0) + int(row["gpu_ns"])
+
+    def timings(values: dict[int, int]) -> dict[str, object]:
+        nanos = sorted(t for f, t in values.items() if f not in dropped)
+        if not nanos:
+            return {"samples": 0}
+        return {
+            "samples": len(nanos),
+            "p50_ms": median(nanos) / 1e6,
+            "p95_ms": nanos[math.ceil(0.95 * len(nanos)) - 1] / 1e6,
+            "max_ms": nanos[-1] / 1e6,
+        }
+
+    return {
+        "viewport_span": timings(spans),
+        "incomplete_frames": len(dropped),
+        "passes": {name: timings(times) for name, times in sorted(totals.items())},
+    }
+
+
+def interval_union(intervals: list[tuple[int, int]]) -> int:
+    """Measure covered ticks once even when different pipelines overlap."""
+    covered = 0
+    last = 0
+    for begin, end in sorted(intervals):
+        covered += max(0, end - max(begin, last))
+        last = max(last, end)
+    return covered
+
+
+def gpu_timeline(path: Path, selected: set[int]) -> dict[int, Row]:
+    """Group recorded intervals by host frame, ignoring invalid captures."""
+    good: dict[int, dict[str, list[tuple[int, int]]]] = {}
+    bad: set[int] = set()
+    with path.open() as stream:
+        for row in csv.DictReader(stream):
+            frame = int(row["frame"])
+            if frame not in selected:
+                continue
+            begin, end = int(row["start_ns"]), int(row["end_ns"])
+            domain = row["domain"]
+            if (
+                int(row["truncated"])
+                or begin < 0
+                or end < begin
+                or domain not in {"scene", "ui"}
+            ):
+                bad.add(frame)
+                continue
+            good.setdefault(frame, {}).setdefault(domain, []).append((begin, end))
+    result: dict[int, Row] = {}
+    for frame, stages in good.items():
+        if frame in bad:
+            continue
+        scene = stages.get("scene", [])
+        ui = stages.get("ui", [])
+        intervals = scene + ui
+        covered = interval_union(intervals)
+        span = max(end for _, end in intervals) - min(begin for begin, _ in intervals)
+        if not 0 < span <= 1_000_000_000:
+            continue
+        values: Row = {"span_ns": span, "covered_ns": covered}
+        if ui:
+            values["ui_ns"] = interval_union(ui)
+        if scene:
+            values["scene_ns"] = interval_union(scene)
+        if ui and scene:
+            values["overlap_ns"] = values["ui_ns"] + values["scene_ns"] - covered
+        result[frame] = values
+    return result
+
+
+def report(
+    directory: Path, warmup: float, seconds: float, target_fps: int | None
+) -> dict[str, object]:
+    rows = read(directory)
+    result = summarize(rows, warmup, seconds, target_fps)
+    start = rows[0]["at_us"] + round(warmup * 1e6)
+    stop = start + round(seconds * 1e6)
+    frames = [r for r in rows if start <= r["at_us"] < stop]
+    if any("redraw_at_us" in r for r in frames):
+        previous = {b["frame"]: a["at_us"] for a, b in zip(rows, rows[1:])}
+        before_redraw = [
+            r["redraw_at_us"] - previous[r["frame"]]
+            for r in frames
+            if r["frame"] in previous and "redraw_at_us" in r
+        ]
+        result.update(
+            prefetched=sum(r.get("prefetched", 0) for r in frames),
+            gate_stalls=sum(r.get("gate_us", 0) > 0 for r in frames),
+            gate_p95_ms=percentile([r.get("gate_us", 0) for r in frames], 0.95),
+            submit_to_redraw_p95_ms=percentile(before_redraw, 0.95),
+            drawable_p95_ms=percentile(
+                [r["drawable_us"] for r in frames if "drawable_us" in r], 0.95
+            ),
+            acquire_p95_ms=percentile([r["acquire_us"] for r in frames], 0.95),
+        )
+    (render,) = directory.glob("window-*.render.csv")
+    passes = render.with_name(render.name.removesuffix(".render.csv") + ".passes.csv")
+    if passes.exists():
+        result["gpu"] = gpu_passes(passes, {r["frame"] for r in frames})
+    gpu = render.with_name(render.name.removesuffix(".render.csv") + ".gpu.csv")
+    if gpu.exists():
+        intervals = gpu_timeline(gpu, {r["frame"] for r in frames})
+        stats: dict[str, object] = {}
+        for key in ("span_ns", "covered_ns", "scene_ns", "ui_ns", "overlap_ns"):
+            samples = sorted(row[key] for row in intervals.values() if key in row)
+            if samples:
+                stats[key.removesuffix("_ns")] = {
+                    "samples": len(samples),
+                    "p50_ms": median(samples) / 1e6,
+                    "p95_ms": samples[math.ceil(0.95 * len(samples)) - 1] / 1e6,
+                }
+        result["timed_passes"] = stats
+    return result
 
 
 def main() -> None:
@@ -108,13 +256,20 @@ def main() -> None:
     parser.add_argument("directories", nargs="+", type=Path)
     parser.add_argument("--warmup", type=float, default=3)
     parser.add_argument("--seconds", type=float, default=9)
+    parser.add_argument(
+        "--target-fps",
+        type=int,
+        help="count actual display intervals above this frame budget",
+    )
     args = parser.parse_args()
+    if args.target_fps is not None and args.target_fps <= 0:
+        parser.error("target FPS must be positive")
     if args.warmup < 0 or args.seconds <= 0:
         parser.error("choose a nonnegative warmup and a positive duration")
     print(
         json.dumps(
             {
-                str(p): summarize(read(p), args.warmup, args.seconds)
+                str(p): report(p, args.warmup, args.seconds, args.target_fps)
                 for p in args.directories
             },
             indent=2,

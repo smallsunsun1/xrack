@@ -11,6 +11,8 @@ use std::{
 };
 use xrack_ecs::ComponentData;
 
+mod layers;
+pub use layers::DataLayer;
 mod arrange;
 pub use arrange::PlacementEdit;
 mod assets;
@@ -21,9 +23,83 @@ mod variant;
 pub use overrides::{OverrideKey, PrefabOverride};
 const KEY: &str = "xrack.scene.v1";
 
+/// Screen-space lighting is optional and belongs to the scene, so editor,
+/// player and exported builds use the same sampling policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IndirectLighting {
+    #[default]
+    Off,
+    Balanced,
+    High,
+}
+impl IndirectLighting {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+/// Bounds asynchronous detail reservations. Low resolution fallbacks and
+/// shared model assets are independent of this pool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DetailBudget {
+    Small,
+    Medium,
+    Large,
+    #[default]
+    Standard,
+}
+impl DetailBudget {
+    pub fn kib(self) -> usize {
+        match self {
+            Self::Small => 512,
+            Self::Medium => 4096,
+            Self::Large => 16384,
+            Self::Standard => 49152,
+        }
+    }
+    fn is_default(&self) -> bool {
+        *self == Self::Standard
+    }
+}
+/// Shared by cooked scenery, terrain and vegetation. Omitted on older maps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StreamQuality {
+    Economy,
+    #[default]
+    Balanced,
+    High,
+}
+impl StreamQuality {
+    pub fn radius(self) -> u8 {
+        match self {
+            Self::Economy => 1,
+            Self::Balanced => 2,
+            Self::High => 3,
+        }
+    }
+    pub fn far_stride(self) -> usize {
+        match self {
+            Self::Economy => 8,
+            Self::Balanced => 4,
+            Self::High => 4,
+        }
+    }
+    fn is_default(&self) -> bool {
+        *self == Self::Balanced
+    }
+}
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    #[serde(default, skip_serializing_if = "IndirectLighting::is_off")]
+    pub indirect_light: IndirectLighting,
+    #[serde(default, skip_serializing_if = "DetailBudget::is_default")]
+    pub detail_budget: DetailBudget,
+    #[serde(default, skip_serializing_if = "StreamQuality::is_default")]
+    pub stream_quality: StreamQuality,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub material_calls: BTreeMap<u32, Vec<crate::graph::MaterialCall>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layers: BTreeMap<String, DataLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cinematic: Option<crate::view::cinematic::Cinematic>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -196,6 +272,9 @@ impl Scene {
         self.components.get(&id)
     }
     pub(crate) fn assign(&mut self, id: u32, data: ComponentData) {
+        if !data.contains_key("MaterialGraph") {
+            self.material_calls.remove(&id);
+        }
         if data.is_empty() {
             self.components.remove(&id);
         } else {
@@ -236,6 +315,23 @@ impl Scene {
         old != self.instances.len()
     }
     pub(crate) fn validate(&self, map: &WorldMap) -> io::Result<()> {
+        self.validate_layers(map)?;
+        for (&id, calls) in &self.material_calls {
+            if calls.len() > 64
+                || !self
+                    .components(id)
+                    .is_some_and(|c| c.contains_key("MaterialGraph"))
+                || calls.iter().any(|c| {
+                    c.name.is_empty()
+                        || c.name.len() > 144
+                        || c.nodes.is_empty()
+                        || c.nodes.len() > 64
+                        || c.version == 0
+                })
+            {
+                return Err(invalid("无效的材质函数引用"));
+            }
+        }
         if let Some(film) = &self.cinematic {
             film.validate(|id| map.objects.iter().any(|p| p.id == id))?;
         }
@@ -437,14 +533,14 @@ impl WorldMap {
     pub fn validate_assets(
         &self,
         registry: &xrack_ecs::Registry,
-        exists: impl Fn(&str) -> bool,
+        mut exists: impl FnMut(&str) -> bool,
     ) -> io::Result<()> {
         for (kind, key) in &self.scene.foliage_meshes {
             if !exists(key) {
                 return Err(invalid(&format!("foliage {kind:?} · missing asset {key}")));
             }
         }
-        let check = |data: &ComponentData, owner: &str| -> io::Result<()> {
+        let mut check = |data: &ComponentData, owner: &str| -> io::Result<()> {
             for (component, fields) in data {
                 if registry.version(component).is_none() {
                     continue;
@@ -815,6 +911,8 @@ impl Scene {
         self.parents.get(&id).copied()
     }
     pub(crate) fn unlink(&mut self, id: u32) {
+        self.forget_layer_member(id);
+        self.material_calls.remove(&id);
         self.components.remove(&id);
         self.parents.remove(&id);
         self.parents.retain(|_, parent| *parent != id);

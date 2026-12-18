@@ -85,6 +85,8 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         Value::RecordList(xrack_runtime::RecordList::new("PackSlot", records)),
     )?;
     generated.set_pack(slots);
+    live.set("retain-hud", Value::Bool(true))?;
+    generated.set_retain_hud(true);
     generated.set_hero_selected(true);
     live.set("hero-selected", Value::Bool(true))?;
     generated.set_modern(true);

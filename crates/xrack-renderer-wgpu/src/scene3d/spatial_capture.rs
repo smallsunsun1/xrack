@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_layout::{LayoutNode, spatial_items_for_layers};
 use xrack_runtime::{
@@ -304,11 +305,11 @@ impl PanelDraws {
 
 impl PanelGpu {
     fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack spatial 2D capture"),
             source: wgpu::ShaderSource::Wgsl(include_str!("spatial_capture.wgsl").into()),
         });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack spatial 2D capture inputs"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -359,7 +360,7 @@ impl PanelGpu {
             .position(|(cached, _)| *cached == key)
             .and_then(|index| self.pipelines.remove(index))
             .unwrap_or_else(|| {
-                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                let layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: None,
                     bind_group_layouts: &[Some(&self.layout)],
                     immediate_size: 0,
@@ -367,7 +368,7 @@ impl PanelGpu {
                 let mut stencil = super::pipeline::stencil_state(key.state);
                 // A panel consumes the capture stencil and leaves it available to later passes.
                 stencil.write_mask = 0;
-                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("XRack spatial 2D capture"),
                     layout: Some(&layout),
                     vertex: wgpu::VertexState {

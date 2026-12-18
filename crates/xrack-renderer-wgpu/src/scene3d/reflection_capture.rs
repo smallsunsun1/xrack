@@ -4,6 +4,7 @@ use std::{
     ops::Range,
     sync::{Arc, OnceLock},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
     Node, RowKey, Value,
@@ -1862,7 +1863,7 @@ struct Filter {
 
 impl Filter {
     fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack cubemap GGX prefilter"),
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
@@ -1873,7 +1874,7 @@ impl Filter {
                 .into(),
             ),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack cubemap GGX prefilter"),
             layout: None,
             vertex: wgpu::VertexState {

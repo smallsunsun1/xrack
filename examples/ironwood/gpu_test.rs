@@ -69,6 +69,180 @@ fn resident_triangle_path_keeps_the_battle_pixels_and_preloads_hidden_units()
 }
 
 #[test]
+fn shaded_bundles_track_battle_poses_shadow_ao_and_cuts() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::time::Duration;
+    use xrack_testing::{Size, UiDriver};
+    let (game, _session) = ironwood_game::play(false, None, Some(33471), None)?;
+    let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
+    let make = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let mut gpu = make()?;
+    let mut observed = make()?;
+    // Command-level inspection bypasses bundle replay.
+    observed.set_viewport_statistics_enabled(true);
+    let mut moving = false;
+    let mut prev = None;
+    for i in 0..19 {
+        if i == 11 {
+            driver.click("hero-select");
+            driver.click("hero-select");
+        }
+        driver.advance_frame(Duration::from_millis(16));
+        let capture = |renderer: &mut Renderer| {
+            renderer.snapshot_prepared(
+                driver.scene(),
+                driver.layout().clone(),
+                1280,
+                720,
+                1.,
+                driver.input(),
+            )
+        };
+        let pixels = capture(&mut gpu)?.rgba;
+        let reference = capture(&mut observed)?.rgba;
+        assert!(pixels == reference, "replay changed frame {i}");
+        moving |= prev.as_ref().is_some_and(|previous| previous != &pixels);
+        prev = Some(pixels);
+    }
+    let stats = gpu.scene_draw_stats();
+    assert!(moving && stats.occlusion_evaluations > 1 && gpu.scene_shadow_passes() > 1);
+    if gpu
+        .device
+        .features()
+        .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+        && std::env::var_os("XRACK_SHADED_BUNDLES").is_none_or(|v| v != "0")
+    {
+        assert!(
+            stats.animated_bundle_hits > 0,
+            "no animated replay in {} candidates",
+            stats.shaded_bundle_candidates
+        );
+        assert!(stats.bundled_shaded_draws > stats.animated_bundle_hits);
+    }
+    Ok(())
+}
+
+#[test]
+fn scaled_particles_and_marks_preserve_isolated_opacity() -> Result<(), Box<dyn std::error::Error>>
+{
+    use ironwood_ui::{Effect, Mark};
+    use xrack_testing::{Size, UiDriver};
+    let (mut game, _scope) = ironwood_game::play(false, None, Some(33471), None)?;
+    let (x, z) = (game.get_pan_x(), game.get_pan_z());
+    // Overlap particles with different phase, size and tint. The letterbox
+    // has a uniform 1.35 scale and an integral device-space translation.
+    game.set_sparks(
+        (0..24)
+            .map(|i| Effect {
+                x: x + f64::from(i) * 0.053,
+                z: z + f64::from(i % 3) * 0.018,
+                altitude: 0.65,
+                kind: i64::from(i % 2),
+                radius: if i % 2 == 0 { 3.2 } else { 2.2 },
+                phase: 0.1 + f64::from(i) * 0.03,
+            })
+            .collect(),
+    );
+    game.set_marks(vec![Mark {
+        x,
+        z,
+        heal: false,
+        text: "-37".into(),
+        phase: 0.3,
+    }]);
+    let driver = UiDriver::headless(game, Size::new(1728., 1084.));
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let draw = |gpu: &mut Renderer| {
+        gpu.snapshot_prepared(
+            driver.scene(),
+            driver.layout().clone(),
+            1728,
+            1084,
+            1.,
+            driver.input(),
+        )
+    };
+    gpu.set_opacity_atlas_enabled(false);
+    let reference = draw(&mut gpu)?.rgba;
+    gpu.set_opacity_atlas_enabled(true);
+    draw(&mut gpu)?;
+    let before = gpu.opacity_atlas_stats();
+    let actual = draw(&mut gpu)?.rgba;
+    let after = gpu.opacity_atlas_stats();
+    assert!(after.groups - before.groups >= 24);
+    if std::env::var_os("XRACK_PARTICLE_BATCH").is_none_or(|v| v != "0") {
+        assert!(after.instanced_tiles - before.instanced_tiles >= 24);
+        assert!((1..=2).contains(&(after.instance_draws - before.instance_draws)));
+    }
+    assert_eq!(after.submissions - before.submissions, 1);
+    let max = actual
+        .iter()
+        .zip(&reference)
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or_default();
+    assert!(max <= 1, "scaled opacity changed a channel by {max}");
+    Ok(())
+}
+
+#[test]
+fn ordinary_scene_depth_prepass_reuses_hiz_with_msaa() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_renderer_wgpu::gpu_world::TrianglePath;
+    use xrack_testing::{Size, UiDriver};
+    let (game, _session) = ironwood_game::play(false, None, Some(33471), None)?;
+    let driver = UiDriver::headless(game, Size::new(1280., 720.));
+    let mut root = driver.scene().clone();
+    let mut pending = vec![&mut root];
+    let mut found = false;
+    while let Some(node) = pending.pop() {
+        if node.element_id() == Some("stage") || node.properties.get("shadow-map-size").is_some() {
+            node.properties.insert("depth-prepass", true.into());
+            found = true;
+        }
+        pending.extend(node.children.iter_mut());
+    }
+    assert!(found);
+    let make = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let mut reference = make()?;
+    reference.set_triangle_path(TrianglePath::Hardware);
+    let mut candidate = make()?;
+    candidate.set_triangle_path(TrianglePath::Hybrid);
+    let draw = |r: &mut Renderer| {
+        r.snapshot_prepared(
+            &root,
+            driver.layout().clone(),
+            1280,
+            720,
+            1.,
+            driver.input(),
+        )
+    };
+    let expected = draw(&mut reference)?.rgba;
+    let actual = draw(&mut candidate)?.rgba;
+    assert!(expected == actual, "Hi-Z occluded a visible MSAA sample");
+    let stats = candidate.scene_draw_stats();
+    if std::env::var_os("XRACK_SCENE_HIZ").is_none_or(|v| v != "0")
+        && std::env::var("XRACK_XRG_CULL").as_deref() != Ok("hybrid")
+    {
+        assert!(stats.scene_depth_pyramids > 0 && stats.gpu_triangle_depth_tests > 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn dynamic_last_light_and_uhd_scene() -> Result<(), Box<dyn std::error::Error>> {
     let (mut ui, _session) = ironwood_game::launch(false);
     ui.set_playing(false);

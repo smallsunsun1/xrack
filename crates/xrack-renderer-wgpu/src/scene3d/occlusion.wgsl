@@ -158,3 +158,49 @@ fn soften(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     output_samples.samples[index] = vec2<f32>(mix(center.x, sum / weights, amount), center.y);
 }
+
+// The AO kernel clamps the radius to 64 pixels. Expand every changed 16x16
+// tile by four tiles per side, including changes outside the visible scissor.
+@group(0) @binding(4) var<storage,read_write> previous_depth:array<u32>;
+@group(0) @binding(5) var<storage,read_write> affected:array<atomic<u32>>;
+var<workgroup> tile_changed:atomic<u32>;
+@compute @workgroup_size(8,8)
+fn mark_depth(@builtin(global_invocation_id) gid:vec3u,@builtin(local_invocation_index) lane:u32){
+    let size=textureDimensions(depth_buffer);
+    let valid=settings.softening.w>0.;
+    if all(gid.xy<size){
+        let i=gid.y*size.x+gid.x;
+        let bits=bitcast<u32>(textureLoad(depth_buffer,vec2i(gid.xy),0));
+        if valid && previous_depth[i]!=bits {atomicOr(&tile_changed,1u);}
+        previous_depth[i]=bits;
+    }
+    workgroupBarrier();
+    if lane!=0u || atomicLoad(&tile_changed)==0u {return;}
+    let tile=gid.xy/16u;
+    let lo=max(tile,vec2u(4))-4u;
+    let hi=min(tile+4u,(size-1u)/16u);
+    let stride=(size.x+511u)/512u;
+    let start=lo.x>>5u;
+    let end=hi.x>>5u;
+    let left=0xffffffffu<<(lo.x&31u);
+    let right=0xffffffffu>>(31u-(hi.x&31u));
+    for(var y=lo.y;y<=hi.y;y+=1u){
+        if start==end {atomicOr(&affected[y*stride+start],left&right);}
+        else {
+            atomicOr(&affected[y*stride+start],left);
+            atomicOr(&affected[y*stride+end],right);
+        }
+    }
+}
+
+@compute @workgroup_size(8,8)
+fn update_occlusion(@builtin(global_invocation_id) gid:vec3u){
+    let size=textureDimensions(depth_buffer);
+    let pixel=gid.xy+vec2u(settings.softening.yz);
+    if any(pixel>=size){return;}
+    if all(gid.xy==vec2u(0u)){output_samples.size=size;}
+    let tile=pixel/16u;
+    let word=tile.y*((size.x+511u)/512u)+(tile.x>>5u);
+    if settings.softening.w>0. && (atomicLoad(&affected[word])&(1u<<(tile.x&31u)))==0u {return;}
+    output_samples.samples[pixel.y*size.x+pixel.x]=evaluate(vec2i(pixel),vec2i(size));
+}

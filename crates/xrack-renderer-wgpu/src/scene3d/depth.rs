@@ -1,5 +1,6 @@
 use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::{collections::VecDeque, ops::Range, sync::Arc};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
     scene_effect::{CaptureRenderables, CaptureShaderConstants},
@@ -90,7 +91,7 @@ impl DepthPipelines {
         bias: wgpu::DepthBiasState,
         format: wgpu::TextureFormat,
     ) -> Self {
-        let camera = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let camera = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack 3D depth camera layout"),
             entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -111,7 +112,7 @@ impl DepthPipelines {
             let (mode, wide) = Deformation::at_pipeline(index);
             let extras = deformations.get_for_line(mode, wide);
             let groups = [Some(&camera), Some(materials), None, extras];
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack 3D depth pipeline layout"),
                 bind_group_layouts: &groups[..if extras.is_some() { 4 } else { 2 }],
                 immediate_size: 0,
@@ -173,11 +174,12 @@ impl DepthPipelines {
         pass: &mut RecordedRenderPass<'_>,
         active: &mut Option<DepthPipelineKey>,
         mesh: &MeshBuffer,
-        (range, deformation, reflected, stage): (
+        (range, deformation, reflected, stage, indirect): (
             Range<u32>,
             Option<&DeformationBinding>,
             bool,
             DepthPass,
+            Option<(&wgpu::Buffer, u64)>,
         ),
         shader_constants: &CaptureShaderConstants,
     ) -> u64 {
@@ -198,7 +200,10 @@ impl DepthPipelines {
             | DepthPass::Particles { section } => section,
         };
         let mut draws = 0;
-        for part in &mesh.parts {
+        for (part_index, part) in mesh.parts.iter().enumerate() {
+            if indirect.is_some() && part.joined {
+                continue;
+            }
             if !renderables.includes(part.surface.blend) {
                 continue;
             }
@@ -288,7 +293,20 @@ impl DepthPipelines {
             }
             mesh.bind_deformation(pass, deformation, part.surface.wide_lines);
             part.material.base(device).bind(pass);
-            mesh.draw_range(pass, part.vertices.clone(), range.clone());
+            if let Some((args, first)) = indirect {
+                pass.observe_mesh(
+                    mesh.label,
+                    &mesh.vertices,
+                    mesh.index.as_ref().map(|(b, _)| b),
+                );
+                pass.indirect(
+                    args,
+                    first + super::render_world::draws::DrawTable::PARTS.offset(part_index as u64),
+                    mesh.index.is_some(),
+                );
+            } else {
+                mesh.draw_range(pass, part.vertices.clone(), range.clone());
+            }
             draws += 1;
         }
         draws
@@ -374,7 +392,7 @@ impl DepthPipelines {
                         .collect::<Vec<_>>();
                     &specialized_fragment
                 };
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("XRack 3D depth-only mesh pipeline"),
                     layout: Some(&self.layouts[mode.pipeline_index(wide_lines)]),
                     vertex: wgpu::VertexState {

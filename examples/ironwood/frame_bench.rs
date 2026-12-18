@@ -29,6 +29,9 @@ impl From<Triangles> for xrack_renderer_wgpu::gpu_world::TrianglePath {
 }
 #[derive(Parser)]
 struct Args {
+    /// Select the same rendering preset as the native game window.
+    #[arg(long)]
+    quality: Option<xrack_renderer_wgpu::RenderQuality>,
     /// Compare the shared primary geometry path without changing the game.
     #[arg(long, value_enum, default_value = "auto")]
     triangles: Triangles,
@@ -41,6 +44,29 @@ struct Args {
     frames: u32,
     #[arg(long)]
     uhd: bool,
+    /// Use the native benchmark orders, interpolated poses and single camera cut.
+    #[arg(long)]
+    window_replay: bool,
+    /// Reproduce the physical output surface and integer DPI scale, e.g. 3456x2168@2.
+    #[arg(long, requires="window_replay", value_parser=parse_surface)]
+    surface: Option<Surface>,
+    /// Compare with individually isolated opacity layers.
+    #[arg(long)]
+    isolate_opacity: bool,
+    /// Draw interpolated frames between 20 Hz simulation steps. The skip,
+    /// warmup and measurement lengths remain simulation steps.
+    #[arg(long, requires="window_replay",value_parser=clap::value_parser!(u8).range(1..=12))]
+    samples_per_tick: Option<u8>,
+    /// Report successive CPU observations of completed offscreen fences.
+    /// Buffer timestamps until the timed run has drained.
+    #[arg(long, conflicts_with_all=["capture","profile"])]
+    retire_trace: bool,
+    /// Record 3D pass timestamps in a queued replay without inspecting draw commands.
+    #[arg(long, requires="queue_depth", conflicts_with_all=["capture","profile"])]
+    pass_csv: Option<PathBuf>,
+    /// Record one of every N measured frames.
+    #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u64).range(1..))]
+    pass_interval: u64,
     /// Collect diagnostic per-pass timings in a separate run.
     #[arg(long)]
     profile: bool,
@@ -53,6 +79,25 @@ struct Args {
     #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u8).range(0..=3),conflicts_with="profile")]
     queue_depth: u8,
 }
+#[derive(Clone, Copy)]
+struct Surface {
+    size: [u32; 2],
+    scale: u32,
+}
+
+fn parse_surface(s: &str) -> std::result::Result<Surface, Box<dyn Error + Send + Sync>> {
+    let (size, scale) = s.split_once('@').ok_or("expected WIDTHxHEIGHT@SCALE")?;
+    let (width, height) = size.split_once('x').ok_or("expected WIDTHxHEIGHT@SCALE")?;
+    let surface = Surface {
+        size: [width.parse()?, height.parse()?],
+        scale: scale.parse()?,
+    };
+    if !(1..=8).contains(&surface.scale) || !surface.size.iter().all(|n| (1..=8192).contains(n)) {
+        return Err("surface dimensions must be 1..=8192 and scale 1..=8".into());
+    }
+    Ok(surface)
+}
+
 fn click(game: &mut Game, button: ContactButton, at: [f32; 2]) -> Result<()> {
     for phase in [ContactPhase::Down, ContactPhase::Up] {
         game.dispatch_pointer_event(PointerStep {
@@ -137,14 +182,29 @@ fn save(
     Ok(())
 }
 
-fn throughput(gpu: &mut Renderer, game: &mut Game, args: &Args, scale: u32) -> Result<()> {
+fn throughput(
+    gpu: &mut Renderer,
+    game: &mut Game,
+    args: &Args,
+    Surface { size, scale }: Surface,
+) -> Result<()> {
     use xrack_renderer_wgpu::OffscreenQueue;
     if args.frames == 0 {
         return Err("at least one frame is required".into());
     }
-    let mut ring = OffscreenQueue::new(gpu, [1280 * scale, 720 * scale], args.queue_depth.into())?;
-    let first = args.skip.checked_add(args.warmup).ok_or("step overflow")?;
-    let stop = first.checked_add(args.frames).ok_or("step overflow")?;
+    let mut ring = OffscreenQueue::new(gpu, size, args.queue_depth.into())?;
+    let samples = u32::from(args.samples_per_tick.unwrap_or(1));
+    let warmup = args.warmup.checked_mul(samples).ok_or("warmup overflow")?;
+    let frames = args
+        .frames
+        .checked_mul(samples)
+        .ok_or("frame count overflow")?;
+    let first = args.skip.checked_add(warmup).ok_or("step overflow")?;
+    let stop = first.checked_add(frames).ok_or("step overflow")?;
+    let mut retired = Vec::new();
+    if args.retire_trace {
+        retired.try_reserve_exact(frames as usize)?;
+    }
     let mut last = args.skip;
     let mut retire =
         |ring: &mut OffscreenQueue<u32>, game: &Game, renderer: &Renderer| -> Result<()> {
@@ -153,6 +213,9 @@ fn throughput(gpu: &mut Renderer, game: &mut Game, args: &Args, scale: u32) -> R
                     return Err("out-of-order presentation".into());
                 }
                 last = tick;
+                if args.retire_trace && tick > first {
+                    retired.push(Instant::now());
+                }
                 if tick > first
                     && let Some(dir) = &args.capture
                 {
@@ -168,18 +231,37 @@ fn throughput(gpu: &mut Renderer, game: &mut Game, args: &Args, scale: u32) -> R
             .ok_or("empty queue")??;
             Ok(())
         };
+    let passes = args
+        .pass_csv
+        .as_ref()
+        .map(|_| xrack_renderer_wgpu::GpuPassCapture::default());
     let mut begin = None;
     for tick in 1..=stop {
         if tick == first + 1 {
             begin = Some(Instant::now());
         }
-        replay_input(game, tick);
-        game.advance_frame(Duration::from_millis(50));
+        replay_input(game, tick, args);
+        let dt = if tick <= args.skip {
+            Duration::from_millis(50)
+        } else {
+            // Difference of adjacent boundaries avoids 120 Hz clock drift.
+            let part = (tick - args.skip - 1) % samples;
+            let at = |i: u32| 50_000_000 * u64::from(i) / u64::from(samples);
+            Duration::from_nanos(at(part + 1) - at(part))
+        };
+        game.advance_frame(dt);
         if tick <= args.skip {
             continue;
         }
         if ring.is_full() {
             retire(&mut ring, game, gpu)?;
+        }
+        if let Some(passes) = &passes {
+            passes.sample(
+                gpu,
+                u64::from(tick.saturating_sub(first)),
+                args.pass_interval,
+            );
         }
         ring.submit_with_layout(
             gpu,
@@ -196,23 +278,43 @@ fn throughput(gpu: &mut Renderer, game: &mut Game, args: &Args, scale: u32) -> R
         }
     }
     let elapsed = begin.ok_or("empty run")?.elapsed();
+    if let Some((passes, path)) = passes.zip(args.pass_csv.as_ref()) {
+        gpu.poll_viewport_gpu_timing();
+        let mut timeline = path.as_os_str().to_os_string();
+        timeline.push(".gpu.csv");
+        passes.write_timeline(std::io::BufWriter::new(std::fs::File::create(timeline)?))?;
+        passes.write_csv(std::io::BufWriter::new(std::fs::File::create(path)?))?;
+    }
     if last != stop {
         return Err("missing frames".into());
+    }
+    // No predecessor for the first measured frame. Never mix warmup
+    // or readback into the interval distribution.
+    for (i, pair) in retired.windows(2).enumerate() {
+        let frame = i as u32 + 1;
+        let step = args.skip + args.warmup + frame / samples + 1;
+        eprintln!(
+            "retire,{},{},{},{}",
+            frame + 1,
+            step,
+            frame % samples,
+            (pair[1] - pair[0]).as_nanos()
+        );
     }
     if args.capture.is_none() {
         println!("depth,frames,elapsed_ns,fps");
         println!(
             "{},{},{},{}",
             args.queue_depth,
-            args.frames,
+            frames,
             elapsed.as_nanos(),
-            f64::from(args.frames) / elapsed.as_secs_f64()
+            f64::from(frames) / elapsed.as_secs_f64()
         );
     }
     Ok(())
 }
-fn replay_input(game: &mut Game, tick: u32) {
-    if tick == 134 || tick == 183 {
+fn replay_input(game: &mut Game, tick: u32, args: &Args) {
+    if !args.window_replay && (tick == 134 || tick == 183) {
         game.click("hero-select");
         game.click("hero-select");
     }
@@ -220,14 +322,47 @@ fn replay_input(game: &mut Game, tick: u32) {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let (app, _session) = ironwood_game::play(args.uhd, None, Some(33471), None)?;
-    let mut game = UiDriver::headless(app, Size::new(1280., 720.));
-    replay(&mut game)?;
+    if args.retire_trace && args.queue_depth == 0 {
+        return Err("--retire-trace requires a positive --queue-depth".into());
+    }
+    if args.samples_per_tick.is_some() && args.queue_depth == 0 {
+        return Err("--samples-per-tick requires a positive --queue-depth".into());
+    }
+    let (mut app, _session) = ironwood_game::play(args.uhd, None, Some(33471), None)?;
+    if args.window_replay {
+        app.set_smooth_motion(true);
+        app.set_benchmark_windowed(true);
+        // The GameClock owns the camera cut. The driver decides when to stop.
+        app.set_benchmark_ticks(i64::MAX);
+        ironwood_game::issue_benchmark_orders(&mut app)?;
+    }
+    let scale = if args.uhd { 3 } else { 1 };
+    let surface = args.surface.unwrap_or(Surface {
+        size: [1280 * scale, 720 * scale],
+        scale,
+    });
+    let Surface {
+        size: [width, height],
+        scale,
+    } = surface;
+    let mut game = UiDriver::headless(
+        app,
+        Size::new(width as f32 / scale as f32, height as f32 / scale as f32),
+    );
+    if !args.window_replay {
+        replay(&mut game)?;
+    }
     let mut gpu = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
+    if let Some(quality) = args.quality {
+        gpu.set_render_quality(quality);
+    }
     gpu.set_triangle_path(args.triangles.into());
+    if args.isolate_opacity {
+        gpu.set_opacity_atlas_enabled(false);
+    }
     if args.calibrate_triangles && !gpu.set_triangle_calibration(true) {
         return Err(
             "triangle calibration requires auto, GPU timestamps and no concurrent XRG tuning"
@@ -235,9 +370,11 @@ fn main() -> Result<()> {
         );
     }
     gpu.set_viewport_statistics_enabled(args.profile);
-    let scale = if args.uhd { 3 } else { 1 };
     if let Some(dir) = &args.capture {
         std::fs::create_dir_all(dir)?;
+    }
+    if args.pass_csv.is_some() && args.queue_depth == 0 {
+        return Err("--pass-csv requires a non-zero --queue-depth".into());
     }
     if args.queue_depth != 0 {
         eprintln!(
@@ -246,15 +383,15 @@ fn main() -> Result<()> {
             args.queue_depth,
             scale
         );
-        throughput(&mut gpu, &mut game, &args, scale)?;
+        throughput(&mut gpu, &mut game, &args, surface)?;
         geometry_stats(&gpu, &args);
         return Ok(());
     }
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Ironwood full frame"),
         size: wgpu::Extent3d {
-            width: 1280 * scale,
-            height: 720 * scale,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -283,7 +420,7 @@ fn main() -> Result<()> {
         .ok_or("frame range overflow")?;
     for tick in 1..=stop {
         let begin = Instant::now();
-        replay_input(&mut game, tick);
+        replay_input(&mut game, tick, &args);
         let input_done = Instant::now();
         game.advance_frame(Duration::from_millis(50));
         if tick <= start {
@@ -336,6 +473,14 @@ fn main() -> Result<()> {
             gpu.scene_shadow_passes().saturating_sub(shadow)
         );
         if args.profile {
+            let ui = game.component();
+            eprintln!(
+                "combat,{tick},{},{},{},{}",
+                ui.get_effects().len(),
+                ui.get_marks().len(),
+                ui.get_sparks().len(),
+                ui.get_guides().len()
+            );
             eprintln!(
                 "triangles,{tick},{},{},{},{}",
                 after
@@ -362,7 +507,20 @@ fn main() -> Result<()> {
                 "materials,{tick},{}",
                 after.xrg_material_reuses - before.xrg_material_reuses
             );
-            #[cfg(xrg_frame_bench)]
+            let atlas = gpu.opacity_atlas_stats();
+            eprintln!(
+                "sprites,{tick},{},{}",
+                atlas.instanced_tiles, atlas.instance_draws
+            );
+            eprintln!(
+                "opacity,{tick},{},{},{}",
+                atlas.groups, atlas.submissions, atlas.reused_tiles
+            );
+            let layers = gpu.opacity_layer_stats();
+            eprintln!(
+                "hud,{tick},{},{},{}",
+                layers.rasterized, layers.reused, layers.direct
+            );
             eprintln!(
                 "cull,{tick},{},{},{},{},{},{},{},{}",
                 after.gpu_frustum_dispatches - before.gpu_frustum_dispatches,
@@ -431,8 +589,77 @@ fn main() -> Result<()> {
 }
 
 fn geometry_stats(gpu: &Renderer, args: &Args) {
+    let stats = gpu.scene_draw_stats();
+    let atlas = gpu.opacity_atlas_stats();
+    eprintln!(
+        "atlas tiles={} instances={} instance_draws={} submissions={}",
+        atlas.groups, atlas.instanced_tiles, atlas.instance_draws, atlas.submissions
+    );
+    if args.profile || std::env::var_os("XRACK_DRAW_TRACE").is_some() {
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!(
+            "programs {:?} jobs {:?}",
+            gpu.program_cache_stats(),
+            gpu.compilation_stats()
+        );
+        eprintln!(
+            "quality={:?} motion_draws={} motion_frames={} scale_samples={} last_gpu_ns={} scale_presentations={} switches={}",
+            gpu.render_quality(),
+            stats.motion_vector_draws,
+            stats.motion_reconstruction_frames,
+            stats.scale_samples,
+            stats.scale_feedback_ns,
+            stats.scale_presentations,
+            stats.scale_switches
+        );
+        eprintln!(
+            "resident_batches={} camera_allocations={} camera_updates={}",
+            stats.resident_batch_hits,
+            stats.visibility_camera_allocations,
+            stats.visibility_camera_updates
+        );
+        eprintln!(
+            "raster={}x{} samples={} tile={} reconstructed={} history={} hdr={} bindings={} frustum={} candidates={}",
+            stats.last_raster_size[0],
+            stats.last_raster_size[1],
+            stats.last_sample_count,
+            stats.tile_resolves,
+            stats.reconstructed_frames,
+            stats.history_frames,
+            stats.hdr_resolves,
+            stats.gpu_visibility_binding_hits,
+            stats.gpu_frustum_dispatches,
+            stats.gpu_frustum_candidates
+        );
+        eprintln!(
+            "visibility merged={} shared_depth={} shared_shadow={} pyramids={} hiz_tests={} visible_triangles={}",
+            stats.gpu_material_ranges_saved,
+            stats.shared_depth_draws,
+            stats.shared_shadow_ranges,
+            stats.scene_depth_pyramids,
+            stats.gpu_triangle_depth_tests,
+            stats.gpu_triangle_batches
+        );
+        eprintln!(
+            "replay candidates={} hits={} animated={} draws={} skins={} ao={} shadows={}",
+            stats.shaded_bundle_candidates,
+            stats.shaded_bundle_hits,
+            stats.animated_bundle_hits,
+            stats.bundled_shaded_draws,
+            gpu.scene_skin_uploads(),
+            stats.occlusion_evaluations,
+            gpu.scene_shadow_passes()
+        );
+        eprintln!(
+            "draw_stats bundles={} indirect={} tables={} ao_decisions={} ao_medians_ns={:?}",
+            stats.viewport_bundle_hits,
+            stats.gpu_indirect_draws,
+            stats.xrg_reused_tables,
+            stats.occlusion_profile_decisions,
+            stats.occlusion_profile_ns
+        );
+    }
     if args.calibrate_triangles || args.profile {
-        let stats = gpu.scene_draw_stats();
         eprintln!(
             "geometry calibration samples={} decisions={} medians_ns={:?} threshold={} saved_source_bytes={}",
             stats.triangle_profile_samples,

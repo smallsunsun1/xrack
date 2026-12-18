@@ -10,6 +10,16 @@ use xrack_game::{
     foliage::{Brush, Ground, Species, cell},
     partition::{CELL_METERS, Cell},
 };
+fn source_for(map: &WorldMap, center: Cell) -> xrack_game::partition::StreamingSource {
+    let radius = map.scene.stream_quality.radius();
+    xrack_game::partition::StreamingSource {
+        center,
+        full: radius - 1,
+        reduced: radius,
+        background: radius,
+        retain: radius + 1,
+    }
+}
 mod cells;
 mod stream;
 pub(super) use cells::{Resident, eligible};
@@ -83,9 +93,12 @@ impl Board {
     }
 }
 impl View {
-    pub fn take_path(&mut self,first:[f64;2],last:[f64;2])->Vec<[f64;2]>{
-        let mut points=std::mem::take(&mut self.trace);
-        if points.first()!=Some(&first){points.clear();points.push(first);}
+    pub fn take_path(&mut self, first: [f64; 2], last: [f64; 2]) -> Vec<[f64; 2]> {
+        let mut points = std::mem::take(&mut self.trace);
+        if points.first() != Some(&first) {
+            points.clear();
+            points.push(first);
+        }
         points.push(last);
         points
     }
@@ -177,6 +190,21 @@ impl View {
             },
         ));
         ui.set_world_stride(grid.stride);
+        let radius = map.scene.stream_quality.radius();
+        ui.set_stream_quality(
+            match radius {
+                1 => "节省    3 × 3",
+                2 => "均衡    5 × 5",
+                _ => "精细    7 × 7",
+            }
+            .into(),
+        );
+        let kib = map.scene.detail_budget.kib();
+        ui.set_budget_name(if kib < 1024 {
+            format!("{kib} KiB")
+        } else {
+            format!("{} MiB", kib / 1024)
+        });
         ui.set_world_radius(self.radius);
         ui.set_world_proxies(self.proxies);
         ui.set_world_filter(match region {
@@ -185,6 +213,8 @@ impl View {
             Region::Except(_) => 2,
             Region::Camera(..) => 3,
             Region::Neighbors(_) => 4,
+            Region::Group { exclude: false, .. } => 5,
+            Region::Group { exclude: true, .. } => 6,
         });
     }
 }
@@ -203,6 +233,43 @@ impl Editor {
             || self.panels.mode != 0
         {
             return Err(invalid("请进入本地地形编辑模式"));
+        }
+        if verb == "world-light" && ui.get_ground_mode() == 2 {
+            use xrack_game::authoring::IndirectLighting::*;
+            self.doc.transaction("屏幕空间间接光", |map| {
+                map.scene.indirect_light = match map.scene.indirect_light {
+                    Off => Balanced,
+                    Balanced => High,
+                    High => Off,
+                };
+                map.validate()
+            })?;
+            return Ok("间接光预设已更新 · 编辑视口和播放器共用");
+        }
+        if verb == "world-budget" && ui.get_ground_mode() == 2 {
+            use xrack_game::authoring::DetailBudget::*;
+            self.doc.transaction("分区驻留预算", |map| {
+                map.scene.detail_budget = match map.scene.detail_budget {
+                    Standard => Small,
+                    Small => Medium,
+                    Medium => Large,
+                    Large => Standard,
+                };
+                map.validate()
+            })?;
+            return Ok("高精度地表和静态对象共享预算 · 超出范围时保留代理");
+        }
+        if verb == "world-quality" && ui.get_ground_mode() == 2 {
+            use xrack_game::authoring::StreamQuality::*;
+            self.doc.transaction("分区画质", |map| {
+                map.scene.stream_quality = match map.scene.stream_quality {
+                    Economy => Balanced,
+                    Balanced => High,
+                    High => Economy,
+                };
+                map.validate()
+            })?;
+            return Ok("分区画质已更新 · 试玩与发布时生效");
         }
         if verb == "paint-foliage" || verb == "world-erase" {
             if ui.get_ground_mode() != 1 {
@@ -261,6 +328,9 @@ impl Editor {
         }
         if ui.get_ground_mode() != 2 && verb != "world-all" {
             return Err(invalid("请打开世界分区"));
+        }
+        if verb.starts_with("world-set-") {
+            return self.edit_bookmarks(ui, verb, a[0] as usize);
         }
         let source = self.source_cell();
         let selection = self.world_view.selection;
@@ -323,7 +393,7 @@ impl Editor {
         b: [f64; 2],
         erase: bool,
     ) -> io::Result<&'static str> {
-        let points = self.world_view.take_path(a,b);
+        let points = self.world_view.take_path(a, b);
         let map = self.doc.current();
         let extent = map.extent().ok_or_else(|| invalid("无效地图"))?;
         let (w, h, k) = dimensions(map);
@@ -335,7 +405,10 @@ impl Editor {
             }
             Ok([x as u32, z as u32])
         };
-        let path=points.into_iter().map(convert).collect::<io::Result<Vec<_>>>()?;
+        let path = points
+            .into_iter()
+            .map(convert)
+            .collect::<io::Result<Vec<_>>>()?;
         let region = self.region();
         let species = *Species::ALL
             .get(ui.get_species() as usize)
@@ -350,22 +423,27 @@ impl Editor {
             mirror: ui.get_mirror_brush(),
             erase: erase || ui.get_erasing(),
         };
-        let palette=match ui.get_biome(){
-            1=>vec![Species::Fir,Species::Oak,Species::Grass],
-            2=>vec![Species::Rock,Species::Grass],
-            3=>Species::ALL.to_vec(),
-            _=>vec![species],
+        let palette = match ui.get_biome() {
+            1 => vec![Species::Fir, Species::Oak, Species::Grass],
+            2 => vec![Species::Rock, Species::Grass],
+            3 => Species::ALL.to_vec(),
+            _ => vec![species],
         };
-        let height=[ui.get_low_altitude(),ui.get_high_altitude()].map(|h|h.clamp(-32768,32767) as i32);
-        let changed = self.doc.edit(|draft| {
+        let height =
+            [ui.get_low_altitude(), ui.get_high_altitude()].map(|h| h.clamp(-32768, 32767) as i32);
+        let changed = self.doc.transaction("植被笔画", |draft| {
             let ground = Ground {
                 extent,
                 terrain: draft.scene.terrain.as_ref(),
             };
-            let n = draft
-                .scene
-                .foliage
-                .paint_palette(ground,&path,brush,&palette,height, |at| region.contains(at))?;
+            let n = draft.scene.foliage.paint_palette(
+                ground,
+                &path,
+                brush,
+                &palette,
+                height,
+                |at| region.contains(at),
+            )?;
             if n != 0 {
                 draft.to_tiled()?;
             }
@@ -378,5 +456,153 @@ impl Editor {
         } else {
             "已绘制植被，撤销可恢复整笔"
         })
+    }
+}
+
+// Workspace-only filters. Copying a filter into a view must not retain the
+// current document or put editor metadata in exported maps.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Bookmark {
+    name: String,
+    rect: CellRect,
+    enabled: bool,
+}
+fn combined(rows: &[Bookmark], exclude: bool, max: Cell) -> io::Result<Region> {
+    let mut areas = [None; 4];
+    for (slot, row) in rows.iter().enumerate().filter(|(_, r)| r.enabled) {
+        if slot >= areas.len()
+            || (0..2).any(|i| {
+                row.rect.min[i] < 0 || row.rect.min[i] > row.rect.max[i] || row.rect.max[i] > max[i]
+            })
+        {
+            return Err(invalid("保存的区域超出了当前地图，请更新或移除该区域"));
+        }
+        areas[slot] = Some(row.rect);
+    }
+    if areas.iter().all(Option::is_none) {
+        return Err(invalid("请至少启用一个区域"));
+    }
+    Ok(Region::Group { areas, exclude })
+}
+impl Editor {
+    pub(super) fn show_bookmarks(&self, ui: &mut Studio, map: &WorldMap) {
+        let name = &self.levels.catalog.names()[self.levels.index];
+        let rows = self.prefs.regions.get(name).map_or(&[][..], Vec::as_slice);
+        ui.set_world_sets(
+            rows.iter()
+                .take(4)
+                .enumerate()
+                .map(|(i, r)| studio_ui::Entry {
+                    key: i as i64,
+                    slot: i as i64,
+                    chosen: r.enabled,
+                    label: format!(
+                        "{}    X{}–{}   Z{}–{}",
+                        r.name, r.rect.min[0], r.rect.max[0], r.rect.min[1], r.rect.max[1]
+                    ),
+                })
+                .collect(),
+        );
+        let stats = combined(rows, false, Board::new(map).max).map_or_else(
+            |e| e.to_string(),
+            |filter| {
+                let actors = map.objects.iter().filter(|p| filter.contains(p.at)).count();
+                let plants = map
+                    .scene
+                    .foliage
+                    .plants()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|p| filter.contains(p.0))
+                    .count();
+                format!("合并后   {actors} 个对象   /   {plants} 个植被实例")
+            },
+        );
+        ui.set_world_group_info(stats);
+    }
+    fn edit_bookmarks(
+        &mut self,
+        ui: &mut Studio,
+        action: &str,
+        slot: usize,
+    ) -> io::Result<&'static str> {
+        let key = self.levels.catalog.names()[self.levels.index].clone();
+        let max = Board::new(self.doc.current()).max;
+        let mut next = self.prefs.clone();
+        let rows = next.regions.entry(key.clone()).or_default();
+        let current = self.world_view.selection;
+        let selection = || current.ok_or_else(|| invalid("请先在地图中框选区域"));
+        let message = match action {
+            "world-set-save" => {
+                let name = ui.get_world_set_name().trim().to_string();
+                if rows.len() >= 4 {
+                    return Err(invalid("每个场景可保存四个区域"));
+                }
+                if name.is_empty()
+                    || name.chars().count() > 12
+                    || rows.iter().any(|r| r.name == name)
+                {
+                    return Err(invalid("区域名称应为 1 至 12 个字符且不可重复"));
+                }
+                rows.push(Bookmark {
+                    name,
+                    rect: selection()?,
+                    enabled: true,
+                });
+                "已将选区保存到当前场景的本地工作区"
+            }
+            "world-set-toggle" | "world-set-pick" | "world-set-update" | "world-set-remove" => {
+                let row = rows.get_mut(slot).ok_or_else(|| invalid("区域不存在"))?;
+                match action {
+                    "world-set-pick" => {
+                        if (0..2).any(|i| {
+                            row.rect.min[i] < 0
+                                || row.rect.min[i] > row.rect.max[i]
+                                || row.rect.max[i] > max[i]
+                        }) {
+                            return Err(invalid("区域已超出当前地图"));
+                        }
+                        self.world_view.selection = Some(row.rect);
+                        return Ok("已恢复选区，可聚焦或继续编辑");
+                    }
+                    "world-set-toggle" => {
+                        row.enabled = !row.enabled;
+                        "已更新区域组合"
+                    }
+                    "world-set-update" => {
+                        row.rect = selection()?;
+                        "已用当前选区更新范围"
+                    }
+                    _ => {
+                        rows.remove(slot);
+                        "已移除区域书签，地图内容不变"
+                    }
+                }
+            }
+            "world-set-load" | "world-set-exclude" => {
+                self.world_view.region = combined(rows, action == "world-set-exclude", max)?;
+                self.work.isolate = false;
+                self.brush = None;
+                self.drag = None;
+                return Ok("已更新分区组合，试玩仍使用完整地图");
+            }
+            _ => return Err(invalid("未知区域操作")),
+        };
+        let refreshed = if let Region::Group { exclude, .. } = self.world_view.region {
+            Some(combined(rows, exclude, max).unwrap_or(Region::All))
+        } else {
+            None
+        };
+        if rows.is_empty() {
+            next.regions.remove(&key);
+        }
+        self.persist(next)?;
+        if action == "world-set-save" {
+            ui.set_world_set_name(String::new());
+        }
+        if let Some(region) = refreshed {
+            self.world_view.region = region;
+        }
+        Ok(message)
     }
 }

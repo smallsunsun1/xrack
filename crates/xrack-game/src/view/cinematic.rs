@@ -294,3 +294,136 @@ fn cutscene_blends_turns_sections_and_orders_crossed_cues() {
     assert_eq!(scene.frame_at(200), None);
     assert_eq!(scene.cues_between(Some(100), 200).unwrap(), vec![(3, 3)]);
 }
+
+/// Stable lane identities survive scrolling and reordering the actor list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lane {
+    Camera,
+    Transform(u32),
+    Animation(u32),
+    Event(u32),
+}
+#[derive(Clone, Copy, Debug)]
+pub enum RangeEdit {
+    Move(i32),
+    Copy(i32),
+    Reverse,
+    Delete,
+    /// Map the selected span to a new inclusive end, keeping its first frame.
+    Stretch(u32),
+}
+impl Cinematic {
+    /// Stage every selected lane before publication. Destination collisions
+    /// reject the entire edit, including collisions caused by rounding.
+    pub fn edit_range(
+        &mut self,
+        lanes: &std::collections::BTreeSet<Lane>,
+        range: [u32; 2],
+        edit: RangeEdit,
+    ) -> io::Result<usize> {
+        let [first, last] = range;
+        if first > last || last > self.end || lanes.is_empty() {
+            return Err(io::Error::other("请选择有效帧区间和轨道"));
+        }
+        let target = |at: u32| -> io::Result<Option<u32>> {
+            let new = match edit {
+                RangeEdit::Move(d) | RangeEdit::Copy(d) => at.checked_add_signed(d),
+                RangeEdit::Delete => return Ok(None),
+                RangeEdit::Reverse => last.checked_sub(at - first),
+                RangeEdit::Stretch(end) if last > first && end >= first && end <= self.end => {
+                    let width = u64::from(last - first);
+                    Some(
+                        first
+                            + ((u64::from(at - first) * u64::from(end - first) + width / 2) / width)
+                                as u32,
+                    )
+                }
+                _ => None,
+            };
+            new.filter(|n| *n <= self.end)
+                .map(Some)
+                .ok_or_else(|| io::Error::other("关键帧目标超出时间轴"))
+        };
+        fn retime<T: Clone>(
+            track: &mut BTreeMap<u32, T>,
+            range: [u32; 2],
+            copy: bool,
+            target: impl Fn(u32) -> io::Result<Option<u32>>,
+        ) -> io::Result<usize> {
+            let batch = track
+                .range(range[0]..=range[1])
+                .map(|(&key, v)| (key, v.clone()))
+                .collect::<Vec<_>>();
+            let count = batch.len();
+            if !copy {
+                for (key, _) in &batch {
+                    track.remove(key);
+                }
+            }
+            for (key, v) in batch {
+                if let Some(dest) = target(key)?
+                    && track.insert(dest, v).is_some()
+                {
+                    return Err(io::Error::other("目标位置存在关键帧，未修改任何轨道"));
+                }
+            }
+            Ok(count)
+        }
+        let mut next = self.clone();
+        let mut n = 0;
+        let copy = matches!(edit, RangeEdit::Copy(_));
+        for lane in lanes {
+            fn actor(film: &mut Cinematic, key: u32) -> io::Result<&mut ActorTrack> {
+                film.actors
+                    .get_mut(&key)
+                    .ok_or_else(|| io::Error::other("轨道已移除"))
+            }
+            n += match *lane {
+                Lane::Camera => retime(&mut next.camera, range, copy, target)?,
+                Lane::Transform(id) => {
+                    retime(&mut actor(&mut next, id)?.poses, range, copy, target)?
+                }
+                Lane::Animation(id) => {
+                    retime(&mut actor(&mut next, id)?.clips, range, copy, target)?
+                }
+                Lane::Event(id) => retime(&mut actor(&mut next, id)?.cues, range, copy, target)?,
+            };
+        }
+        if n == 0 {
+            return Err(io::Error::other("所选范围内没有关键帧"));
+        }
+        next.validate(|_| true)?;
+        *self = next;
+        Ok(n)
+    }
+}
+
+#[test]
+fn range_edit_preserves_other_tracks_and_rolls_back_collisions() -> io::Result<()> {
+    let mut film = Cinematic::default();
+    for id in 1..=3 {
+        film.actors
+            .entry(id)
+            .or_default()
+            .cues
+            .extend([(5, 1), (9, 2)]);
+    }
+    film.actors.get_mut(&2).unwrap().cues.insert(15, 8);
+    let before = film.clone();
+    let lanes = [Lane::Event(1), Lane::Event(2)].into_iter().collect();
+    assert!(
+        film.edit_range(&lanes, [5, 9], RangeEdit::Copy(10))
+            .is_err()
+    );
+    assert!(
+        film.edit_range(&lanes, [5, 9], RangeEdit::Stretch(5))
+            .is_err()
+    );
+    assert_eq!(film, before);
+    assert_eq!(film.edit_range(&lanes, [5, 9], RangeEdit::Move(4))?, 4);
+    assert_eq!(film.actors[&1].cues[&9], 1);
+    film.edit_range(&lanes, [9, 13], RangeEdit::Reverse)?;
+    assert_eq!(film.actors[&2].cues[&9], 2);
+    assert_eq!(film.actors[&3], before.actors[&3]);
+    Ok(())
+}

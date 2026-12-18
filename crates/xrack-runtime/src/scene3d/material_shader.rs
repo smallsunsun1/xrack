@@ -209,6 +209,13 @@ struct XrMaterialInput {
     instance_color: vec4<f32>,
 }
 
+// Per-invocation graph output, separate from the five-argument public
+// surface constructor. A shader without a packed map leaves visibility at 1.
+var<private> xr_graph_occlusion: f32 = 1.0;
+fn xr_set_graph_occlusion(visibility: f32) {
+    xr_graph_occlusion = clamp(visibility, 0.0, 1.0);
+}
+
 struct XrMaterialSurface {
     base_color: vec3<f32>,
     emissive: vec3<f32>,

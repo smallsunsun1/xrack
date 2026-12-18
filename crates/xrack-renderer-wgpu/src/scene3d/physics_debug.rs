@@ -4,6 +4,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Weak},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{PhysicsDebugVertex, scene3d::SceneCamera};
 
@@ -91,13 +92,13 @@ impl DebugLineRenderer {
         let pipeline = self.pipelines.entry(ctx.format).or_insert_with(|| {
             let shader = self.shader.get_or_insert_with(|| {
                 ctx.device
-                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    .cached_shader_module(wgpu::ShaderModuleDescriptor {
                         label: Some("XRack 3D debug lines"),
                         source: wgpu::ShaderSource::Wgsl(include_str!("physics_debug.wgsl").into()),
                     })
             });
             ctx.device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                .cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("XRack 3D debug lines"),
                     layout: None,
                     vertex: wgpu::VertexState {

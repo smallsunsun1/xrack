@@ -1,7 +1,8 @@
 //! Keep large fragmented color batches resident. The host sends a visibility
 //! bit and a block prefix instead of uploading a second full vertex stream.
 use super::{INSTANCE_STRIDE, buffer};
-use crate::scene3d::render_world::draws::DrawTable;
+use crate::scene3d::render_world::draws::{DrawTable, PartCommands, Table, bounds, table};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 const MIN_SOURCE: u64 = 1024;
 const MIN_VISIBLE: usize = 256;
@@ -58,11 +59,11 @@ impl Compactor {
             prefix += mask.count_ones();
         }
         let pipeline = self.pipeline.get_or_insert_with(|| {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack instance compaction"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
             });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("XRack ordered instance compaction"),
                 layout: None,
                 module: &module,
@@ -120,11 +121,68 @@ impl Compactor {
     }
 }
 
+// The same 80-byte query is used by the native and mixed visibility paths.
+// An ordered copy, rather than an immediate queue write, keeps previous
+// scene submissions and independently encoded views isolated.
+#[derive(Default)]
+pub(super) struct ResidentCamera(Option<([u8; 80], wgpu::Buffer)>);
+impl ResidentCamera {
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uploads: &mut super::SceneUploads,
+        clip: [[f32; 4]; 4],
+        casters: bool,
+        stats: &mut super::SceneDrawStats,
+    ) -> wgpu::Buffer {
+        let mut bytes = [0; 80];
+        for (dst, word) in bytes
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(clip.into_iter().flatten())
+        {
+            *dst = word.to_ne_bytes();
+        }
+        bytes[64..68].copy_from_slice(&u32::from(casters).to_ne_bytes());
+        if let Some((prior, buf)) = &mut self.0 {
+            if *prior != bytes
+                && let Some(size) = wgpu::BufferSize::new(80)
+            {
+                uploads.copy(device, encoder, buf, 0, &bytes, size);
+                *prior = bytes;
+                stats.visibility_camera_updates += 1;
+            }
+            return buf.clone();
+        }
+        let buf = buffer(
+            device,
+            "Resident visibility camera",
+            &bytes,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        self.0 = Some((bytes, buf.clone()));
+        stats.visibility_camera_allocations += 1;
+        buf
+    }
+}
 #[derive(Default)]
 pub(super) struct Frustum {
     kernels: Option<[wgpu::ComputePipeline; 3]>,
-    scratch: Option<(wgpu::Buffer, wgpu::Buffer)>,
     pub used: bool,
+    resident: Slot,
+}
+#[derive(Default)]
+struct Slot {
+    scratch: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    tables: [Option<Table>; 2],
+    camera: ResidentCamera,
+    bindings: [Option<Bindings>; 3],
+}
+struct Bindings {
+    buffers: Vec<wgpu::Buffer>,
+    group: wgpu::BindGroup,
 }
 
 pub(super) struct Indirect {
@@ -136,11 +194,15 @@ pub(super) struct Indirect {
 #[derive(Default)]
 pub(super) struct Batches {
     descriptors: Vec<u8>,
-    commands: Vec<u8>,
+    commands: PartCommands,
     starts: Vec<u64>,
     groups: u32,
 }
 impl Batches {
+    pub fn finish(&mut self, rows: u32) {
+        self.descriptors.extend([0; 32]);
+        self.range(rows, rows);
+    }
     pub fn push(
         &mut self,
         rows: &std::ops::Range<u32>,
@@ -159,13 +221,11 @@ impl Batches {
         {
             return None;
         }
-        for [x, y, z] in [low, high] {
-            super::append_floats(&mut self.descriptors, [x, y, z, 0.]);
-        }
+        bounds(&mut self.descriptors, (low, high), &mesh.parts);
         self.starts.push(self.commands.len() as u64);
         self.range(rows.start, rows.end);
         self.groups += rows.len().div_ceil(32) as u32;
-        DrawTable::append_parts(&mut self.commands, &mesh.parts);
+        self.commands.append(&mesh.parts);
         Some(())
     }
     fn range(&mut self, first: u32, end: u32) {
@@ -181,22 +241,27 @@ impl Batches {
 }
 
 impl Frustum {
+    pub fn discard_camera(&mut self) {
+        self.resident.camera = Default::default();
+    }
     pub fn encode(
         &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        (device, encoder, uploads): (
+            &wgpu::Device,
+            &mut wgpu::CommandEncoder,
+            &mut super::SceneUploads,
+        ),
         source: &wgpu::Buffer,
         rows: u32,
-        clip: [[f32; 4]; 4],
-        mut batches: Batches,
+        (clip, keep_casters): ([[f32; 4]; 4], bool),
+        batches: &Batches,
+        stats: &mut super::SceneDrawStats,
     ) -> Option<(wgpu::Buffer, Indirect)> {
         use wgpu::BufferUsages as Use;
         let size = u64::from(rows) * INSTANCE_STRIDE;
         let groups = batches.groups;
         let count = batches.starts.len() as u32;
         let limits = device.limits();
-        batches.descriptors.extend([0; 32]);
-        batches.range(rows, rows);
         if !eligible(device, size)
             || count == 0
             || size > source.size()
@@ -210,12 +275,12 @@ impl Frustum {
             return None;
         }
         let kernels = self.kernels.get_or_insert_with(|| {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack native instance visibility"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
             });
             ["classify_rows", "prefix_rows", "gather_rows"].map(|entry| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(entry),
                     layout: None,
                     module: &module,
@@ -227,9 +292,13 @@ impl Frustum {
         });
         // Encoders within a frame may submit in a different order. Never
         // alias the output of another viewport in this frame.
-        if std::mem::replace(&mut self.used, true) {
-            self.scratch = None;
-        }
+        let additional_view = std::mem::replace(&mut self.used, true);
+        let mut extra = Slot::default();
+        let slot = if additional_view {
+            &mut extra
+        } else {
+            &mut self.resident
+        };
         let allocate = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -238,53 +307,58 @@ impl Frustum {
                 mapped_at_creation: false,
             })
         };
-        if self.scratch.as_ref().is_none_or(|(blocks, vertices)| {
-            vertices.size() < size || blocks.size() < u64::from(groups) * 12
+        if slot.scratch.as_ref().is_none_or(|(blocks, vertices)| {
+            vertices.size() < size || blocks.size() < u64::from(groups) * 16
         }) {
-            self.scratch = Some((
+            slot.scratch = Some((
                 allocate(
                     "Native visibility blocks",
-                    u64::from(groups) * 12,
+                    u64::from(groups) * 16,
                     Use::empty(),
                 ),
                 allocate("Native compacted instances", size, Use::VERTEX),
             ));
         }
-        let (blocks, vertices) = self.scratch.as_ref()?;
-        let mut camera = Vec::with_capacity(64);
-        super::append_floats(&mut camera, clip.into_iter().flatten());
-        let params = buffer(device, "Native frustum query", &camera, Use::UNIFORM);
-        let runs = buffer(
-            device,
-            "Native material ranges",
-            &batches.descriptors,
-            Use::STORAGE,
-        );
-        let args = buffer(
-            device,
-            "Native indirect part commands",
-            &batches.commands,
-            Use::INDIRECT | Use::STORAGE,
-        );
+        let (blocks, vertices) = slot.scratch.as_ref()?;
+        let params = slot
+            .camera
+            .upload(device, encoder, uploads, clip, keep_casters, stats);
+        let [descriptors, commands] = &mut slot.tables;
+        let runs = table(descriptors, device, &batches.descriptors, None, stats);
+        let args = batches.commands.allocate(commands, device, stats);
         let classify = [(0, source), (3, &params), (5, &runs), (6, blocks)];
         let scan = [(4, &args), (5, &runs), (6, blocks)];
         let gather = [(0, source), (2, vertices), (6, blocks)];
-        for (kernel, (label, bindings, n)) in kernels.iter().zip([
-            ("Native instance frustum", classify.as_slice(), groups),
-            ("Native instance prefix", scan.as_slice(), count),
-            ("Native instance gather", gather.as_slice(), groups),
-        ]) {
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &kernel.get_bind_group_layout(0),
-                entries: &bindings
-                    .iter()
-                    .map(|&(binding, b)| wgpu::BindGroupEntry {
-                        binding,
-                        resource: b.as_entire_binding(),
-                    })
-                    .collect::<Vec<_>>(),
-            });
+        for (cached, (kernel, (label, bindings, n))) in
+            slot.bindings.iter_mut().zip(kernels.iter().zip([
+                ("Native instance frustum", classify.as_slice(), groups),
+                ("Native instance prefix", scan.as_slice(), count),
+                ("Native instance gather", gather.as_slice(), groups),
+            ]))
+        {
+            let matches = cached
+                .as_ref()
+                .is_some_and(|old| old.buffers.iter().eq(bindings.iter().map(|(_, b)| *b)));
+            if matches {
+                stats.gpu_visibility_binding_hits += 1;
+            } else {
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &kernel.get_bind_group_layout(0),
+                    entries: &bindings
+                        .iter()
+                        .map(|&(binding, b)| wgpu::BindGroupEntry {
+                            binding,
+                            resource: b.as_entire_binding(),
+                        })
+                        .collect::<Vec<_>>(),
+                });
+                *cached = Some(Bindings {
+                    buffers: bindings.iter().map(|(_, b)| (*b).clone()).collect(),
+                    group,
+                });
+            }
+            let group = &cached.as_ref()?.group;
             let mut pass = crate::viewport_gpu_timing::compute_pass(
                 encoder,
                 &wgpu::ComputePassDescriptor {
@@ -293,14 +367,14 @@ impl Frustum {
                 },
             );
             pass.set_pipeline(kernel);
-            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(n, 1, 1);
         }
         Some((
             vertices.clone(),
             Indirect {
                 args,
-                starts: batches.starts,
+                starts: batches.starts.clone(),
             },
         ))
     }

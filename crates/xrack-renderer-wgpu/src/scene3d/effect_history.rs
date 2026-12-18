@@ -49,7 +49,7 @@ impl Version {
     }
 }
 
-struct ViewKey {
+pub(super) struct ViewKey {
     path: Vec<usize>,
     generation: u64,
     scope: [Option<RowKey>; 2],
@@ -58,7 +58,7 @@ struct ViewKey {
 }
 
 impl ViewKey {
-    fn new(owner: Owner<'_>) -> Self {
+    pub(super) fn new(owner: Owner<'_>) -> Self {
         Self {
             path: owner.path.to_vec(),
             generation: owner.generation,
@@ -68,7 +68,7 @@ impl ViewKey {
         }
     }
 
-    fn matches(&self, owner: Owner<'_>) -> bool {
+    pub(super) fn matches(&self, owner: Owner<'_>) -> bool {
         self.path == owner.path
             && self.generation == owner.generation
             && self.scope == owner.scope

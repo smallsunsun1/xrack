@@ -1012,6 +1012,117 @@ fn collect(
     has_items
 }
 
+/// Cache only repeatedly observed immutable leaves. A clone-on-write
+/// detaches the weak identity even when there is just one strong reference.
+/// Nothing is retained after the owning snapshot leaves the scene.
+#[derive(Default)]
+pub(crate) struct SpatialLeafCache {
+    seen: std::cell::Cell<bool>,
+    cached: std::cell::OnceCell<Box<PreparedLeaf>>,
+}
+
+impl Clone for SpatialLeafCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for SpatialLeafCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpatialLeafCache")
+            .field("ready", &self.cached.get().is_some())
+            .finish()
+    }
+}
+
+struct PreparedLeaf {
+    source: crate::SharedNodeIdentity,
+    name: String,
+    parent: String,
+    mesh: MeshAsset,
+    node: SceneNode,
+    published: Node,
+}
+
+fn same_asset(old: &MeshAsset, new: &MeshAsset) -> bool {
+    match (old, new) {
+        (
+            MeshAsset::Static(super::Mesh3D::Imported(a)),
+            MeshAsset::Static(super::Mesh3D::Imported(b)),
+        ) => Arc::ptr_eq(a, b),
+        _ => old == new,
+    }
+}
+
+fn cached_model(
+    child: &mut Node,
+    name: &str,
+    parent: &str,
+    imported: &impl Fn(&str) -> Option<MeshAsset>,
+) -> Option<SceneNode> {
+    if child.kind != ItemKind::Model3D
+        || !child.has_shared_storage()
+        || !child.children.is_empty()
+        || !child.0.spatial_leaf.seen.replace(true)
+    {
+        return None;
+    }
+    let mesh = child.text("mesh").filter(|v| !v.is_empty())?;
+    let entry = &child.0.spatial_leaf.cached;
+    if let Some(last) = entry.get() {
+        if last.source.matches(child) && last.name == name && last.parent == parent {
+            // Re-resolve a live asset even when its authored path is stable.
+            let resolved = MeshAsset::resolve(mesh, imported)?;
+            if same_asset(&last.mesh, &resolved) {
+                let node = last.node.clone();
+                *child = last.published.clone();
+                return Some(node);
+            }
+        }
+        return None;
+    }
+    // Only leaf models with inert inputs can bypass collection. Animated
+    // bindings, attachments, observers and live nested models take the full path.
+    if !child.animations.is_empty()
+        || child.state_timings.is_some()
+        || child.geometry_targets().next().is_some()
+        || child.text("lod-of").is_some_and(|v| !v.is_empty())
+        || child.text("instance-of").is_some_and(|v| !v.is_empty())
+        || child.properties.iter().any(|(_, v)| {
+            !matches!(
+                v,
+                Value::Int(_)
+                    | Value::Float(_)
+                    | Value::Bool(_)
+                    | Value::Length(_)
+                    | Value::String(_)
+                    | Value::Color(_)
+                    | Value::Point3D(_)
+                    | Value::Vector3D(_)
+                    | Value::Quaternion3D(_)
+            )
+        })
+    {
+        return None;
+    }
+    let asset = MeshAsset::resolve(mesh, imported)?;
+    let node = spatial_node(child, name, parent, None, |_| Some(asset.clone()))?;
+    let mut published = child.clone();
+    published
+        .properties
+        .insert("__xr-spatial-name", Value::from(name.to_owned()));
+    let _ = entry.set(Box::new(PreparedLeaf {
+        source: child.snapshot_identity(),
+        name: name.into(),
+        parent: parent.into(),
+        mesh: asset,
+        node: node.clone(),
+        published: published.clone(),
+    }));
+    *child = published;
+    Some(node)
+}
+
 fn collect_child(
     child: &mut Node,
     (slot, repeat_row): (usize, Option<usize>),
@@ -1036,12 +1147,25 @@ fn collect_child(
         child.properties.insert("__xr-spatial-name", name.into());
         return false;
     }
+    // A changed or missing live import must use the new value exactly
+    // once. Other mesh references (e.g. collision shapes) are independent.
+    let sampled = std::cell::OnceCell::new();
+    if let Some(node) = cached_model(child, &name, parent, &|key| {
+        sampled.get_or_init(|| imported(key)).clone()
+    }) {
+        collected.nodes.push(node);
+        return false;
+    }
     let physics_id = matches!(
         child.kind,
         ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D
     )
     .then(|| owner.map_or_else(|| name.clone(), |owner| scoped_id(owner, &name)));
-    let Some(node) = spatial_node(child, &name, parent, physics_id.as_deref(), imported) else {
+    let resolve = |key: &str| match sampled.get() {
+        Some(asset) if child.text("mesh") == Some(key) => asset.clone(),
+        _ => imported(key),
+    };
+    let Some(node) = spatial_node(child, &name, parent, physics_id.as_deref(), resolve) else {
         return false;
     };
     let scope = child.text("scope").unwrap_or("scene");
@@ -1469,4 +1593,47 @@ fn spatial_node(
         node.inspection = Some(Arc::new(SceneInspectionDetails { source, colliders }));
     }
     Some(node)
+}
+
+#[test]
+fn frozen_model_projection_tracks_source_placement_and_live_asset() {
+    use super::Mesh3D;
+    let mut original = Node::new(ItemKind::Model3D, None);
+    original
+        .properties
+        .insert("mesh", "live.glb".to_string().into());
+    let mut original = original.into_shared();
+    let draw = |source: &Node, slot, asset: Option<MeshAsset>| {
+        let mut rows = SpatialChildren::default();
+        let mut child = source.clone();
+        let calls = std::cell::Cell::new(0);
+        collect_child(
+            &mut child,
+            (slot, None),
+            "root",
+            None,
+            &|_| {
+                calls.set(calls.get() + 1);
+                asset.clone()
+            },
+            &mut rows,
+        );
+        assert_eq!(calls.get(), 1);
+        (child, rows.nodes)
+    };
+    let cube = Some(MeshAsset::Static(Mesh3D::Box));
+    let (_, initial) = draw(&original, 0, cube.clone());
+    let (second, repeat) = draw(&original, 0, cube.clone());
+    let (third, hit) = draw(&original, 0, cube.clone());
+    assert_eq!(initial, repeat);
+    assert_eq!(initial, hit);
+    assert!(second.shares_storage_with(&third));
+    assert_ne!(initial, draw(&original, 1, cube.clone()).1);
+    assert_ne!(
+        initial,
+        draw(&original, 0, Some(MeshAsset::Static(Mesh3D::Sphere))).1
+    );
+    assert!(draw(&original, 0, None).1.is_empty());
+    original.set_property("position", Value::Point3D(Point3D::new(2., 0., 0.)));
+    assert_ne!(initial, draw(&original, 0, cube).1);
 }

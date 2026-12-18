@@ -809,6 +809,12 @@ fn shadow_coordinate(map: ShadowLight, world: vec3<f32>, face: u32, point: bool,
     if layer < 0 {
         return NO_SHADOW;
     }
+    return project_shadow(world, layer, bias, point, map.parameters.xy);
+}
+
+// The single-projector Naga variant calls this helper with a literal layer.
+// It can skip the indirect matrix index and the point-light bias calculation.
+fn project_shadow(world: vec3f, layer: i32, bias: f32, point: bool, planes: vec2f) -> ShadowCoordinate {
     // The matrix is encoded as rows. A row vector times its columns takes
     // the dot products with these four rows in the original projection.
     let clip = vec4<f32>(world, 1.0) * shadows.rows[layer];
@@ -824,8 +830,8 @@ fn shadow_coordinate(map: ShadowLight, world: vec3<f32>, face: u32, point: bool,
     if point {
         // Bias the world-space receiver depth before the perspective divide.
         // A constant normalized depth subtraction would erase distant shadows.
-        let near = map.parameters.x;
-        let far = map.parameters.y;
+        let near = planes.x;
+        let far = planes.y;
         let biased_depth = clip.w - bias * far;
         if biased_depth <= near {
             return NO_SHADOW;
@@ -1660,6 +1666,7 @@ fn material_input(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, view
 
 fn apply_surface_program(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, surface: XrMaterialSurface) -> XrMaterialSurface {
     let input = material_input(vertex, uv, front_facing, material_view_direction(vertex.world_and_lightmap_v.xyz));
+    xr_graph_occlusion = 1.0;
     var result = scene_material(input, surface);
     let length_squared = dot(result.normal, result.normal);
     if length_squared > 1e-12 && length_squared <= 1e20 {
@@ -1902,7 +1909,7 @@ fn shade_pbr(
     if (!CAPTURE_EFFECT_SURFACE || CAPTURE_MATERIAL_OCCLUSION)
         && (!DEBUG_MATERIAL || globals.material_debug == DEBUG_AMBIENT_OCCLUSION
             || globals.material_debug == DEBUG_DIFFUSE || globals.material_debug == DEBUG_SPECULAR) {
-        occlusion = surface_occlusion(vertex, uv);
+        occlusion = surface_occlusion(vertex, uv) * xr_graph_occlusion;
     }
     if CAPTURE_EFFECT_SURFACE || CAPTURE_LIT_SURFACE || CAPTURE_AUGMENT_COLOR {
         _ = capture_surface(vertex, uv, front_facing, XrMaterialSurface(albedo, emissive, n, roughness, metallic), occlusion);
@@ -2234,6 +2241,13 @@ fn shade_builtin(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
 // Surface helpers return a defined color for rejected coverage. The entry
 // points discard the fragment before any attachment or transparency writes.
 const REJECTED_SURFACE: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+
+// No cutouts, transitions, clip planes, or programmable coverage. This
+// entry keeps opaque HSR available even when the general shader discards.
+@fragment
+fn fragment_solid(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    return plain_surface(vertex, front_facing);
+}
 
 @fragment
 fn fragment_main(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
@@ -2818,13 +2832,13 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
                 surface = apply_surface_program(vertex, uv, front_facing, surface);
             }
             if CAPTURE_EFFECT_SURFACE || CAPTURE_LIT_SURFACE || CAPTURE_AUGMENT_COLOR {
-                let captured = capture_surface(vertex, uv, front_facing, surface, 1.0);
+                let captured = capture_surface(vertex, uv, front_facing, surface, xr_graph_occlusion);
                 if CAPTURE_EFFECT_SURFACE {
                     return captured;
                 }
             }
             if DEBUG_MATERIAL {
-                let color = debug_property(surface, 1.0);
+                let color = debug_property(surface, xr_graph_occlusion);
                 return vec4(color * alpha, alpha);
             }
             base = surface.base_color + surface.emissive;

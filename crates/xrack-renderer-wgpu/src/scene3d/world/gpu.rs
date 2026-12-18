@@ -2,6 +2,7 @@ use super::graph::{Plan, Work};
 use super::*;
 use crate::scene3d::render_world::draws::DrawTable;
 use crate::scene3d::render_world::triangles;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 mod index;
 pub(crate) mod lighting;
 pub(crate) mod meshlet;
@@ -61,33 +62,58 @@ pub(super) fn xyz(out: &mut Vec<u8>, [x, y, z]: Float3, w: f32) {
     floats(out, [x, y, z, w])
 }
 fn shader(device: &Device, label: &str, body: &str) -> wgpu::ShaderModule {
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(
             format!("{}\n{}", include_str!("shared.wgsl"), body).into(),
         ),
     })
 }
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::scene3d) fn precompile(device: &Device, particles: bool) {
+    let (module, entries) = if particles {
+        (
+            shader(device, "World particles", include_str!("particle.wgsl")),
+            ["simulate", "pack_particles"],
+        )
+    } else {
+        (
+            shader(device, "Crowd", include_str!("pose.wgsl")),
+            ["classify", "classify_streamed"],
+        )
+    };
+    for entry in entries {
+        let _ = Compute::pipeline(device, &module, entry);
+    }
+}
+
 struct Compute {
     pipeline: wgpu::ComputePipeline,
     groups: Vec<wgpu::BindGroup>,
     label: &'static str,
 }
 impl Compute {
-    fn new(
+    fn pipeline(
         device: &Device,
         module: &wgpu::ShaderModule,
         label: &'static str,
-        sets: &[&[(u32, &Buffer)]],
-    ) -> Self {
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    ) -> wgpu::ComputePipeline {
+        device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: None,
             module,
             entry_point: Some(label),
             compilation_options: Default::default(),
             cache: None,
-        });
+        })
+    }
+    fn new(
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &'static str,
+        sets: &[&[(u32, &Buffer)]],
+    ) -> Self {
+        let pipeline = Self::pipeline(device, module, label);
         let layout = pipeline.get_bind_group_layout(0);
         let groups = sets
             .iter()
@@ -513,6 +539,7 @@ impl Resources {
         let meshlets = if catalog.scene.meshlets {
             Some(meshlet::Meshlets::new(
                 d,
+                q.get_timestamp_period(),
                 catalog,
                 b.capacity,
                 meshlet::Inputs {
@@ -1762,11 +1789,11 @@ impl Resources {
                         .depth(&self.device, enc, ctx.targets, &self.indirect, &[])?;
                     stats.depth_builds += 1;
                 }
-                DepthPyramid => self
-                    .meshlets
-                    .as_mut()
-                    .ok_or("missing Hi-Z")?
-                    .reduce(&self.device, enc)?,
+                DepthPyramid => self.meshlets.as_mut().ok_or("missing Hi-Z")?.reduce(
+                    &self.device,
+                    enc,
+                    stats,
+                )?,
                 MeshletCull => {
                     let m = self.meshlets.as_ref().ok_or("missing meshlet culling")?;
                     if let Some(stream) = self.paging.as_mut().filter(|p| p.clustered()) {
@@ -2228,7 +2255,7 @@ fn opaque_pipeline(
             })
         })
         .collect::<Vec<_>>();
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("GPU world indirect"),
         layout: None,
         vertex: wgpu::VertexState {

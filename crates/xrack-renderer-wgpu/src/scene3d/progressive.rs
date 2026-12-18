@@ -1,5 +1,6 @@
 //! Blend stationary subpixel samples in scene-linear space.
 use super::HDR_FORMAT;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 pub(crate) struct ProgressiveSample {
     pub history: wgpu::TextureView,
@@ -49,7 +50,7 @@ pub(super) struct Accumulator {
 
 impl Accumulator {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack progressive 3D AA"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../frame/pixel_blit.wgsl").into()),
         });
@@ -58,7 +59,7 @@ impl Accumulator {
             dst_factor: wgpu::BlendFactor::OneMinusConstant,
             operation: wgpu::BlendOperation::Add,
         };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack progressive 3D AA"),
             layout: None,
             vertex: wgpu::VertexState {

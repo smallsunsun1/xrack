@@ -183,6 +183,393 @@ XRACK_FRAME_PROFILE_DIR="$out" "$bin/play" --window-bench 8
 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --queue-depth 2
 ```
 
+### 4K 战场的实际呈现与增量渲染
+
+在 Apple M1 Max、32 GB、Metal 上，以前一节 UI 增量版的二进制为基线，用同一台机器交替运行两版。均保留 3840 × 2160 光栅、4× MSAA、PCF16 阴影、动态单位插值和两帧在途上限，使用默认 Rust 渲染器。改动和回退条件见[逐帧复用模型与屏幕空间结果](../../docs/engine-production.md#逐帧复用模型与屏幕空间结果)。
+
+| 指标 | 上一版 | 本轮 |
+| --- | ---: | ---: |
+| 全屏呈现，三轮平均 | 79.93 FPS | 99.87 FPS |
+| 全屏呈现间隔中位数 | 12.50 ms | 8.33 ms |
+| 全屏呈现间隔 P95 | 16.67 ms | 16.67 ms |
+| 全屏呈现间隔 P99 | 20.83 ms | 25.00 ms |
+| 全屏超出 90 FPS 帧预算的间隔占比 | 52.7% | 18.1% |
+| 普通窗口呈现，两轮平均 | 75.08 FPS | 108.09 FPS |
+| 普通窗口呈现间隔 P99 | 25.00 ms | 16.67 ms |
+| 4K 离屏双缓冲完成速率，四轮平均 | 73.45 FPS | 91.17 FPS |
+
+全屏的 Metal 表面为 3456 × 2168，普通窗口为 2560 × 1440。每轮运行 14 秒，取第 3 至 12 秒。全屏两版分别取得 2,158 和 2,695 条完整的呈现回执，均无重复时间戳。按轮次平均帧率，汇总轮内相邻呈现间隔计算分位数。没有测试原生 3840 × 2160 外接显示器。
+
+新版三轮全屏为 102.32、87.05、110.26 FPS。前两轮第 10 至 12 秒约为 60 FPS，第三轮同一段约 86 FPS。三轮 CPU 平均准备时间均在 2.03 至 2.05 ms，获取显示表面平均花费分别为 1.71、4.78、0.91 ms。另一次全屏启用 `--gpu-timing`，测得 Metal 完成标记 109.41 Hz、实际呈现 109.49 FPS。该轮独立计时，无法据此确定前两轮降速的原因。平均性能超过 90 FPS，仍有慢帧，尤其要关注全屏 P99。
+
+离屏沿用前一节的 4K 队列命令，按正向和逆向顺序交替运行上一版、本轮默认、本轮设置 `XRACK_INCREMENTAL_AO=0`。关闭增量计算时仍绘制全量 AO，均值为 85.89 FPS。开启后吞吐增加 6.1%。独立的 `--profile` 串行诊断中，3D 视口 GPU 耗时中位数从 10.33 ms 降到 6.84 ms。全量 AO 中位数为 1.18 ms，新版深度比较和分块更新分别为 0.08、0.15 ms。不同阶段可能重叠，其他改动的收益未单独拆分。
+
+逐帧对照第 41–47、131–137、180–186、217–223、261–267 步，两版全部 35 帧的离屏 RGBA 和绘制计数一致。单独的 8 秒窗口诊断中，新版第 702、703、704 帧的绑定求值分别为 158、3,469、159 次，第 703 帧准备和绘制分别耗时 10.78、10.35 ms，提交间隔 27.00 ms，实际呈现间隔 16.67 ms。切换镜头时仍需检查重复行和视图可见性变化触发的工作。
+
+```sh
+bazel build //examples/ironwood:play //examples/ironwood:frame_bench
+bin="$(bazel info bazel-bin)/examples/ironwood"
+fullscreen="$(mktemp -d)"
+XRACK_FRAME_PROFILE_DIR="$fullscreen" "$bin/play" --window-bench 14 --4k
+python3 -B tools/profiling/window_presentations.py "$fullscreen" --warmup 3 --seconds 9
+XRACK_INCREMENTAL_AO=0 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --queue-depth 2
+"$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --profile
+```
+
+### 取帧、切镜、可见性与 HUD 缓存
+
+本轮沿用上一节的最终版程序作为基线，在 Apple M1 Max 上用相同的 Ironwood 对局交替回放。窗口运行 14 秒，统计第 3 至 12 秒。只有同编号两版均未检测到并发编译或测试、Metal 呈现回执完整的轮次才计入呈现对照。两版都使用 3840 × 2160 光栅、4× MSAA 和 PCF16 阴影。全屏与窗口的实际呈现表面分别为 3456 × 2168 和 2560 × 1440。测试期间工作区也有生成器改动，跨版本数字衡量整版表现。
+
+| 默认配置 | 上一版 | 本轮 |
+| --- | ---: | ---: |
+| 全屏实际呈现，2 组配对 | 110.31 FPS | 110.51 FPS |
+| 全屏呈现间隔 P95 | 16.67 ms | 16.67 ms |
+| 全屏呈现间隔 P99 | 16.67 ms | 16.67 ms |
+| 全屏用时超过 11.11 ms 的间隔占比 | 9.1% | 8.8% |
+| 普通窗口实际呈现，2 组配对 | 107.98 FPS | 111.21 FPS |
+| 普通窗口呈现间隔 P95 | 16.67 ms | 16.67 ms |
+| 普通窗口呈现间隔 P99 | 16.67 ms | 16.67 ms |
+| 普通窗口用时超过 11.11 ms 的间隔占比 | 11.0% | 7.8% |
+| 4K 离屏双缓冲，每轮 100 帧 | 93.60 FPS | 92.93 FPS |
+
+切镜时，隐藏的金矿标记、选择圈和生命条通过条件表达式跳过屏幕坐标计算。地表装饰物的初始分布按地形单元预先索引。换地图后，仍按新地形过滤水域、计算高度，并保持单元内对象的顺序。短回放中切镜附近的最高绑定求值次数从 3,469 降至 3,070。新版第 681、682、683 帧分别求值 146、3,070、138 次。中间一帧 CPU 准备和绘制分别耗时 10.07 和 10.70 ms。
+
+三种单独实验可通过启动环境变量控制，均无需启用 MLIR。详细约束见[游戏窗口的并行取帧与混合剔除](../../docs/engine-production.md#游戏窗口的并行取帧与混合剔除)。
+
+| 开关 | 用途 | 验证结果 |
+| --- | --- | --- |
+| `XRACK_METAL_PREFETCH=1` | 双帧队列中让 Metal 获取下一张可绘制表面与当前 UI 准备重叠 | 早期预取版与上一版三组全屏配对均值分别为 101.27 和 107.90 FPS，P99 分别为 25.00 和 16.67 ms。最终版默认使用同步取帧。 |
+| `XRACK_XRG_CULL=hybrid` | 强制让小场景也尝试 GPU 混合剔除 | 强制混合组离屏平均 93.69 FPS。100 帧诊断累计调度 118 次，实际检查 8,134 行。保留默认门槛。 |
+| `XRACK_IRONWOOD_RETAIN_HUD=1` | 缓存资源条与下方面板底板，动态小地图、选中状态和浮层继续单独绘制 | 离屏平均 91.42 FPS。诊断首尾累计复用次数相差 188，14 帧抽检最大通道差 2/255。默认直接绘制。 |
+
+单独用同一个最终版程序启用 `--gpu-timing` 后，同步与并行两轮实际呈现分别为 96.76 和 109.32 FPS。早期实验程序使用同一开关对照时，分别为 88.61 和 85.75 FPS。额外标记轮次和正式计时分开统计。并行取帧的效果随运行条件变化，暂不作为默认设置。
+
+默认两版在上一节的五段共 35 帧 4K 离屏截图中，RGBA 和绘制计数完全一致。强制混合组另外核对两次切镜附近的 14 帧，RGBA 逐字节相同。不同轮次的帧率存在波动，均值超过 90 FPS 仍可能出现较长的单帧间隔。
+
+```sh
+bazel build //examples/ironwood:play //examples/ironwood:frame_bench
+bin="$(bazel info bazel-bin)/examples/ironwood"
+out="$(mktemp -d)"
+XRACK_METAL_PREFETCH=1 XRACK_FRAME_PROFILE_DIR="$out" "$bin/play" --window-bench 14 --4k
+python3 -B tools/profiling/window_presentations.py "$out" --warmup 3 --seconds 9
+XRACK_XRG_CULL=hybrid "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --queue-depth 2
+XRACK_IRONWOOD_RETAIN_HUD=1 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --profile
+```
+
+`--profile` 中的 `hud` 行按顺序记录帧号、累计栅格化、复用和直接绘制次数，包含框架中的其他图层。`cull` 行前三个计数是本帧计算调度次数、实际参与剔除的候选数和间接绘制调用数。离屏计时用 `--queue-depth 2`，诊断轮和截图轮分开运行。
+
+### 间接绘制与 GPU 时间戳选择
+
+Ironwood 的普通 SceneView3D 与单独的 GPU 世界负载有不同的瓶颈，相关实现和独立压力测试见[分级深度归约与 GPU 调度](../../docs/engine-production.md#分级深度归约与-gpu-调度)。本轮复用上一节的最终程序作为基线，均使用 Apple M1 Max、Metal、3840 × 2160 光栅、4× MSAA 和 PCF16。不同轮次的后台负载有波动，跨版计时仅代表整版结果。
+
+| 离屏双缓冲 | 有效轮次 | 平均完成 FPS | 各轮范围 |
+| --- | ---: | ---: | ---: |
+| 上一版 | 4 | 96.63 | 95.40 – 97.93 |
+| 本轮默认 | 4 | 97.27 | 94.73 – 99.49 |
+| 自动 AO | 4 | 97.62 | 95.30 – 99.59 |
+| 全量 AO | 4 | 92.07 | 90.00 – 94.16 |
+
+每轮跳过 101 步、预热 24 帧并统计 100 帧。自动 AO 启动时会实际试跑两条路径，预热不保证覆盖所有试探帧。独立的 GPU 诊断中，增量与全量 AO 的时间中位数分别为 0.263 和 1.483 ms。默认仍使用增量 AO，开启自动选择可在大面积变化时比较全量方案。默认版与基线的五段共 35 帧 4K RGBA 一致。自动 AO、全量 AO、强制混合剔除分别回读两处切镜附近的 14 帧，均与基线逐字节相同。
+
+恢复显示回执后，使用 `--window-bench 14 --4k`，取第 3 至 12 秒的 2 组有效全屏配对。两版的平均实际呈现分别为 98.27 和 106.12 FPS，呈现间隔 P99 为 25.00 和 16.67 ms。仅统计完整回执，排除并发测试或编译轮次。内部光栅为 4K，系统全屏表面为 3456 × 2168。锁屏标记组缺少实际呈现时间，未计入全屏结果。
+
+全屏超过 11.11 ms 的间隔占比从 20.4% 降至 13.1%，平均取帧等待从 2.64 ms 降至 1.38 ms。两轮新版最后两秒分别约 61 和 86 FPS。离屏完成吞吐只提升约 0.7%，游戏的带阴影、AO 和变形模型的主场景未命中本次扩展的 Bundle 路径。本轮全屏约 8% 的差距不能完全归因于绘制优化。先前不同时间段测得的 110.51 FPS 与本轮复跑存在波动。
+
+```sh
+bazel build //examples/ironwood:frame_bench
+bin="$(bazel info bazel-bin)/examples/ironwood/frame_bench"
+XRACK_DRAW_TRACE=1 XRACK_INCREMENTAL_AO=auto "$bin" --uhd --skip 101 --warmup 24 --frames 100 --queue-depth 2
+XRACK_INCREMENTAL_AO=auto "$bin" --uhd --skip 101 --warmup 24 --frames 100 --profile
+```
+
+`draw_stats` 的 `bundles` 是不透明命令重放次数，`indirect` 是间接绘制次数，`tables` 是复用的描述表与参数表次数。统计具体绘制命令时会关闭 Bundle 快速路径，检查命中情况请使用首条带 `XRACK_DRAW_TRACE` 的队列命令。
+
+### 动画、阴影和环境光遮蔽共存时的命令复用
+
+本轮固定种子进入同一局战斗，执行技能选择、出兵、地图指令和英雄定位。使用 Apple M1 Max、Metal、3840 × 2160 内部光栅、4× MSAA、PCF16 阴影，实际全屏表面为 3456 × 2168。基线是上一节最终程序在同一台机器上重跑的结果。每轮 14 秒，分析第 3 至 12 秒。按相同编号、完整 Metal 回执和无并发编译或测试配对。每轮帧率取算术平均，间隔分位数由轮内相邻呈现间隔汇总。
+
+| 配置 | 轮次 | 实际 FPS | P95 ms | P99 ms | 超过 11.11 ms | CPU 绘制 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 上一版 | 3 | 110.52 | 16.67 | 16.67 | 8.8% | 3.95 |
+| 本轮默认 | 3 | 110.62 | 16.67 | 16.67 | 8.8% | 3.85 |
+| 本轮停用复杂场景重放 | 2 | 110.65 | 16.67 | 16.67 | 9.1% | 3.98 |
+
+默认版记录了 2,986 次阴影和 AO 同时生效的候选绘制，其中 2,578 次命中带动画的 Render Bundle，占 86.3%，合计重放 300,189 次绘制。单次命中可以代替多条 CPU 录制操作，GPU 仍然执行这些绘制。角色姿态、阴影和 AO 继续更新。相机移动和连续定位同一英雄时单独更新视图、命令引导和标记位置，保留已有单位快照。运行条件有波动，个别时段会错过 90 FPS 的帧预算。
+
+| 4K 离屏方案 | 轮次 | 完成 FPS | 轮次范围 |
+| --- | ---: | ---: | ---: |
+| 上一版 | 4 | 94.11 | 90.31 – 97.08 |
+| 本轮默认 | 4 | 94.97 | 93.34 – 97.18 |
+| 关闭复杂场景重放 | 4 | 95.98 | 94.11 – 97.23 |
+| 强制预绘制和 Hi-Z | 4 | 83.63 | 81.83 – 85.30 |
+| 强制小批次 GPU 剔除 | 4 | 94.22 | 93.26 – 96.35 |
+
+离屏双缓冲跳过 101 个模拟步、预热 24 帧，测量 100 帧并排空队列。首轮有效强制 GPU 剔除记录中，含预热共享了 13,523 次相机深度绘制和 11,826 个完整投影范围。该路径只在兼容的批次复用，不剔除屏幕外仍能投影的物体。合批只对相邻且状态完全一致的材质范围生效，本段回放没有可合并的范围。强制 Hi-Z 会额外执行全分辨率深度预绘制，默认只在已有兼容预绘制时复用。
+
+三轮默认版的最后两秒分别约为 86 至 88 FPS。平均帧率超过 90 FPS，但约 8.8% 的呈现间隔超过 11.11 ms。同程序关闭复用时平均帧率几乎一致，CPU 绘制平均耗时从开启时的 3.85 ms 变成 3.98 ms。两者只有两轮共同的无干扰样本，不能据此断言重放提高了整帧吞吐。独立固定步诊断中，第 134、183 步的切镜命令录制平均耗时由上一版的 10.84 ms 变为 10.67 ms。
+
+默认版与基线的 35 帧 4K RGBA 及绘制计数一致。关闭复杂场景重放、强制 Hi-Z、强制混合剔除和可选 MLIR 路径各抽查 14 帧，两处切镜附近均与基线逐字节一致。实现边界见[带动画、阴影及 AO 的命令重放](../../docs/engine-production.md#带动画阴影及-ao-的命令重放)。
+
+```sh
+bazel build //examples/ironwood:play //examples/ironwood:frame_bench
+bin="$(bazel info bazel-bin)/examples/ironwood"
+out="$(mktemp -d)"
+XRACK_FRAME_PROFILE_DIR="$out" "$bin/play" --window-bench 14 --4k
+python3 -B tools/profiling/window_presentations.py "$out" --warmup 3 --seconds 9
+XRACK_DRAW_TRACE=1 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --queue-depth 2
+XRACK_DRAW_TRACE=1 XRACK_SHADED_BUNDLES=0 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --queue-depth 2
+```
+
+窗口分析器在 `*.render.csv` 中逐帧输出 `shaded_candidates`、`animated_hits` 和 `bundled_draws` 等计数。`XRACK_DRAW_TRACE=1` 在基准程序结束时输出累计值，包含预热帧。逐条命令观察会抑制 Bundle 重放，因此查看命中率时不要加 `--profile`。
+
+### 战斗后段的透明合成和 SVG 预取
+
+`--window-bench` 的第 10 至 13 秒有密集的火花、飘字和技能光圈。这里的每个火花都是带透明度的圆角矩形。全屏时，界面按比例放大并居中。旧版图集要求绘制变换和窗口 DPI 相同，带平移的火花和飘字会逐个切换离屏目标，再切回主画布合成。Render Bundle 在这里复用 3D 不透明物体的绘制命令，这些切换发生在 3D 提交之后。阴影、AO、着色和最终合成仍要逐帧执行。
+
+- WGPU 允许受同一比例缩放且平移落在整像素上的简单填充和文字使用透明图集。每个元素在独立区域内绘制，按原顺序、设备像素坐标和祖先裁剪合成。旋转、非等比缩放、分数像素平移、阴影或图集容量不足时仍走原路径。
+- Ironwood 向场景登记技能光圈的尺寸序列。渲染器知道实际缩放比例后，通过已有 Tokio 资源池提前准备最多四个后续尺寸。每个序列使用一个后台任务，栅格缓存预算为 16 MiB。UI 线程只使用同一图片、同一像素尺寸的结果。未就绪时沿用同步绘制，场景释放后不再接收结果。
+- `XRACK_SCALED_OPACITY=0` 和 `XRACK_IRONWOOD_PREFETCH=0` 可分别关闭上述优化。`XRACK_VIEWPORT_TRACE=1` 在支持时间戳的设备上额外记录 GPU 首尾跨度、场景提前提交时间、画布提交时间和透明图集累计组数。诊断保留 Bundle，GPU 跨度可能与其他帧重叠。只有 `early=1` 时，`record_us - scene_us` 才能用来估算提前提交之后的 CPU 工作。
+
+```sh
+bazel build //examples/ironwood:play //examples/ironwood:frame_bench
+bin="$(bazel info bazel-bin)/examples/ironwood"
+out="$(mktemp -d)"
+mkdir "$out/before" "$out/after"
+XRACK_SCALED_OPACITY=0 XRACK_IRONWOOD_PREFETCH=0 XRACK_FRAME_PROFILE_DIR="$out/before" "$bin/play" --window-bench 14 --4k
+XRACK_FRAME_PROFILE_DIR="$out/after" "$bin/play" --window-bench 14 --4k
+python3 -B tools/profiling/window_presentations.py "$out/before" "$out/after" --warmup 10 --seconds 3 --target-fps 90
+"$bin/frame_bench" --uhd --window-replay --surface 3456x2168@2 --skip 193 --warmup 5 --frames 25 --profile
+```
+
+离屏的 `--window-replay` 复用窗口开局指令、平滑姿态和第 134 步的切镜，仍按每帧一个 50 ms 模拟步推进。`--surface` 指定输出尺寸与整数 DPI 倍率，可复现窗口缩放。原有默认回放继续在第 134 和 183 步切镜。用 `--capture` 保存回读结果，配合 `--isolate-opacity` 和 `XRACK_IRONWOOD_PREFETCH=0` 对照独立透明层。离屏时长不能代替实际呈现间隔。
+
+Apple M1 Max 上使用正式 Metal 游戏窗口，固定种子 33471，每轮 14 秒，按基线、优化、优化、基线顺序各测两次。基线仅关闭上面的两项优化。窗口表面为 3456 × 2168，3D 光栅为 3840 × 2160，保留 4× MSAA、动画、阴影、AO 和全部特效。按首帧提交时间分段，所有样本均匹配到呈现回执。下表取每轮指标的算术平均值。
+
+| 指标 | 基线 | 优化后 |
+| --- | ---: | ---: |
+| 第 3–12 秒呈现 FPS | 110.70 | 118.61 |
+| 第 10–13 秒呈现 FPS | 86.91 | 117.00 |
+| 后段 CPU 绘制均值 | 5.50 ms | 3.65 ms |
+| 后段获取窗口纹理均值 | 2.63 ms | 0.15 ms |
+| 后段提交到呈现的中位数 | 18.69 ms | 23.87 ms |
+| 后段超过 90 FPS 预算 | 38.85% | 2.57% |
+| 后段呈现间隔 P99 | 16.67 ms | 16.67 ms |
+
+第 10–12 秒的两组 Bundle 命中率均为 100%。单独关掉复杂场景 Bundle 后，第 10–13 秒仍有 117.00 FPS。关闭 SVG 预取时同段有 10 帧 CPU 绘制超过 8 ms，默认版两轮均为零。独立计时回放的 24 次 SVG 尺寸请求中有 23 次已准备好。场景提前提交至主画布提交的 CPU 均值从 4.13 ms 下降至 2.35 ms。后段仍有 18 个呈现间隔超过 11.11 ms，集中在第 10–11 秒，不能保证每帧都达到 90 FPS。
+
+在 3456 × 2168 和 3840 × 2160 两种输出上，分别回读 25 和 13 帧。对照组关闭预取并逐项绘制独立透明层。两组相比，每帧最多 6 个像素变化，单个 8 位通道的最大差值为 1。
+
+另测一次 `--queue-depth 1`，后段提交至呈现的中位数缩短到 12.07 ms，帧率也降至 59.24 FPS，因此保留默认队列深度 2。提交至呈现只计算提交完成后的时间，不能直接用来估计点击响应延迟。
+
+把 UI 和 3D 都输出到 3840 × 2160 纹理，使用 `--uhd --window-replay --surface 3840x2160@2 --skip 174 --warmup 24 --frames 60 --queue-depth 2` 交替各跑两轮。基线和优化后的离屏吞吐分别为 75.43 和 107.55 FPS，包含模拟、布局和排空 GPU 队列，不经过窗口呈现。
+
+### 多次插值绘制与战斗特效
+
+模拟频率保持 20 Hz。`frame_bench --window-replay --samples-per-tick 6 --queue-depth 2` 在每步之间等分 50 ms，绘制六个插值姿态。跳过、预热和统计区间仍以模拟步计，CSV 中的帧数按实际绘制次数计。跳过的区间只推进模拟。时钟按相邻边界差推进，一个模拟步内的六段时间之和恰好为 50 ms。这个设置描述输入负载，运行时没有锁到 120 FPS。
+
+| 选项 | 作用 |
+| --- | --- |
+| `XRACK_PARTICLE_BATCH=0` | 关闭透明图集的实例合成。默认路径仅合并相邻、使用同一图集且状态兼容的绘制。GPU 生成四边形，保留每项的纹理位置、透明度和设备像素裁剪。轨迹和伤害继续由模拟计算。 |
+| `XRACK_LOCAL_CLUSTERS=0` | 让 33–64 盏灯沿用每格四个 32 位字的掩码。默认改为每格两个字，在同一份 uniform 里容纳 480 个分区。17–32 盏灯仍为 960 个分区，65–128 盏仍为 240 个。雾、粒子和表面共享相同布局。 |
+| `XRACK_FX_IMAGES=0` | 关闭单张纯色着色 SVG 的合成优化。独立的片元着色器模拟透明层的 RGBA8 舍入。带子节点、渐变着色、九宫格或阴影的图像保留原有路径。 |
+| `XRACK_ADAPTIVE_PACING=1` | 仅在 macOS Metal、队列深度 2 且没有显式帧率上限时，根据真正的呈现时间调整下一次动画请求。连续六个稳定间隔后，如果提交至呈现超过 2.25 个刷新周期，每次最多增加 0.5 ms。出现掉帧、回执中断或延迟降到 1.5 个周期以内时停止主动等待。默认关闭。 |
+
+```sh
+bazel build //examples/ironwood:play //examples/ironwood:frame_bench
+bin="$(bazel info bazel-bin)/examples/ironwood"
+"$bin/frame_bench" --uhd --surface 3840x2160@2 --window-replay --samples-per-tick 6 --skip 188 --warmup 12 --frames 60 --queue-depth 2
+"$bin/frame_bench" --uhd --surface 3840x2160@2 --window-replay --samples-per-tick 6 --skip 189 --warmup 10 --frames 16 --queue-depth 2
+out="$(mktemp -d)"
+XRACK_FRAME_PROFILE_DIR="$out" XRACK_ADAPTIVE_PACING=1 "$bin/play" --4k --window-bench 14
+python3 -B tools/profiling/window_presentations.py "$out" --warmup 10 --seconds 3 --target-fps 90
+```
+
+离屏对照可在相同命令前同时设置前三项开关。用 `--profile` 观察单个模拟步时，去掉 `--samples-per-tick` 和 `--queue-depth`。光照掩码宽度可以用 `XRACK_VIEWPORT_TRACE=1` 追踪。计数 `instances` 和 `instance_draws` 包含预热，只统计图集的最终合成。
+
+Apple M1 Max 的 Metal 离屏结果如下。每组为四轮有效对照的均值，使用 3840 × 2160 输出、4× MSAA、动画、PCF16 阴影和 AO。离屏计入模拟、布局、绘制及队列排空。一次与 Bazel 项目导出重叠的插值对照测到 54.31 FPS，已排除并补测。
+
+| 回放 | 对照 FPS | 优化后 FPS | 变化 |
+| --- | ---: | ---: | ---: |
+| 原固定步基准，旧程序与新程序各 60 帧 | 107.91 | 110.08 | +2.01% |
+| 战斗后段，第 201–260 步共 360 帧 | 112.15 | 112.95 | +0.71% |
+| 技能集中释放，第 200–215 步共 96 帧 | 101.66 | 104.83 | +3.12% |
+
+后两行对照使用同一程序关闭三项优化。后段计入 72 帧预热后，10,069 个透明元素合并为 493 次实例绘制。仅关闭实例绘制时，技能段两轮均值为 104.62 FPS，说明大幅减少绘制指令并不会带来同比例的整帧收益。第 210–214 步有 33 盏灯，双字掩码在这五步起作用。三种输出尺寸共回读 58 对画面，每个 8 位通道最大差值为 2，4K 单帧最多 22 个像素的差值超过 1。
+
+另在正式窗口各做一次 Metal 完成标记诊断，窗口表面为 2560 × 1440，3D 光栅为 3840 × 2160。第 10–13 秒的完成间隔 P99 从 10.88 ms 下降到 10.28 ms。锁屏期间没有收到实际呈现回执，调度器保持原节奏。这组数据不能用于判断到屏帧率或输入延迟。
+
+### 阴影投影、HDR 裁剪和首次施法
+
+在 Apple M1 Max 上用同一场种子 33471 的战斗做 14 秒全屏回放。3D 内部光栅 3840 × 2160，窗口表面 3456 × 2168，保留 4× MSAA、2048 阴影图、PCF16、AO 和全部特效。上一版和默认新版按旧、新、新、旧顺序运行，随后单独跑两轮自适应调度。所有帧都匹配到 Metal 实际呈现回执。下表的 FPS 和提交到呈现的中位数按两轮等权平均，最长间隔列出两轮中的最大值。
+
+| 实际窗口 | 第 3–12 秒 FPS | 此段最长间隔 | 此段提交至呈现 | 第 10–13 秒 FPS | 后段超出 11.11 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 上一版 | 115.91 | 154.17 ms | 24.99 ms | 118.00 | 12 / 708 |
+| 新版默认 | 119.28 | 16.67 ms | 24.27 ms | 118.17 | 11 / 709 |
+| 新版自适应 | 119.11 | 16.67 ms | 12.82 ms | 118.33 | 10 / 709 |
+
+最明显的改善集中在第 7–8 秒。旧版一次回放的第 855、856、857 帧，CPU 绘制分别为 3.45、151.78、15.01 ms。新版两轮的这个时段都达到约 119 FPS，整个测量段内按秒统计的最低帧率为 114 FPS。战斗后段的呈现间隔 P99 仍为 16.67 ms。提交至呈现不等于按键到画面的延迟，自适应调度仍需显式开启。
+
+- 已登记 SVG 尺寸序列的大视口场景在主画布提交后，用已有 Tokio 资源线程后台准备图集与光圈管线。按目标格式、图元和模板状态选择管线，结果只在渲染线程发布。普通按需创建始终可用。冷启动诊断中，图集和光圈管线曾分别花费约 75 和 139 ms。驱动缓存命中时也可能只需不到 1 ms。
+- 单方向光的 Naga 特化在实际阴影图确认只有一个完整图层后，直接索引第零层。保留采样位置、顺序和数量。多层、级联、分页或打包阴影仍用兼容路径。分区光照增加球体和分区盒的保守相交测试，保留边界误差余量。
+- 对不透明、直接清屏、等尺寸且没有额外显示效果的视口，HDR 转换沿用前向绘制的裁剪区。Ironwood 的转换面积从 3840 × 2160 减到 3840 × 1497。区域外使用原背景清屏。这个比例只描述该阶段的覆盖面积。
+- 大型单色 SVG 光圈在上传蒙版时检查真实透明像素。仅在缩放和采样条件匹配时裁掉透明角，保留滤波及抗锯齿余量。三种尺寸共回读 58 对画面，对比上一版的最大通道差值为 2/255。4K 单帧最多 7 个像素的差值超过 1/255。
+
+以下开关可独立对照。`XRACK_OVERLAY_PREWARM=0` 关闭后台预热，`XRACK_SINGLE_PROJECTOR=0` 恢复动态投影索引，`XRACK_TIGHT_LIGHTS=0` 只按光源包围盒分配分区，`XRACK_HDR_SCISSOR=0` 恢复全屏转换，`XRACK_ALPHA_CROP=0` 保留完整光圈矩形。使用 `XRACK_PIPELINE_TRACE=1` 诊断管线创建位置和耗时。普通 Rust 渲染不需要启用 MLIR。
+
+```sh
+bazel build //examples/ironwood:play //examples/ironwood:frame_bench
+bin="$(bazel info bazel-bin)/examples/ironwood"
+out="$(mktemp -d)"
+XRACK_FRAME_PROFILE_DIR="$out" "$bin/play" --window-bench 14 --4k
+python3 -B tools/profiling/window_presentations.py "$out" --warmup 3 --seconds 9 --target-fps 90
+"$bin/frame_bench" --uhd --surface 3840x2160@2 --window-replay --samples-per-tick 6 --skip 188 --warmup 12 --frames 60 --queue-depth 2 --retire-trace 2>"$out/retire.log"
+```
+
+`--retire-trace` 只用于有界离屏队列，排空后输出 `retire,frame,simulation_step,subframe,interval_ns`。首帧没有前一帧，360 帧产生 359 个间隔。统计的是 CPU 观察到相邻 GPU 输出可读的间隔，包含线程调度及模拟影响。双缓冲全画幅 4K 插值回放每版四轮，战斗后段平均完成吞吐从 106.32 提升至 115.12 FPS。技能段另测 96 帧，均值从 86.47 提升至 102.78 FPS，轮间波动较大，包含首次使用管线的成本。
+
+### 设备级管线缓存与编译预算
+
+[缓存、预热 API 和 GPU 预算](../../docs/engine-production.md#原生渲染器的管线缓存与后台编译)覆盖原生画布、2D 效果、3D 图形和计算管线。普通游戏沿用 Rust 渲染。构建带 MLIR 优化器的实验版时才需要 `--define=xrg_live=true //examples/ironwood:xrg_frame_bench`。
+
+按上一节构建并设置 `bin`、`out`。固定窗口基准在内部渲染 3840×2160，去掉 `--4k` 只改变窗口模式。用新目录保存每一轮记录。实际显示 FPS 要求所选区间逐帧都有呈现回执。
+
+```sh
+XRACK_FRAME_PROFILE_DIR="$out/fixed" "$bin/play" --window-bench 14
+python3 -B tools/profiling/window_presentations.py "$out/fixed" --warmup 10 --seconds 3 --target-fps 90
+XRACK_DRAW_TRACE=1 XRACK_PIPELINE_TRACE=1 "$bin/frame_bench" --window-replay --uhd \
+  --surface 3840x2160@2 --samples-per-tick 6 --queue-depth 2 --retire-trace \
+  --skip 188 --warmup 12 --frames 60 2>"$out/programs.log"
+```
+
+将最后一行的步数替换为 `--skip 189 --warmup 10 --frames 16` 可单独测 96 帧技能段。进程启动前设置 `XRACK_PROGRAM_CACHE=0` 可绕过新增缓存和预热，设置 `XRACK_ASYNC_PROGRAMS=0` 只关闭新预热队列，设置 `XRACK_GPU_BUDGET_US=11111` 可持续采样。日志中的 `programs` 统计设备创建与复用，`jobs` 统计后台任务。总创建时间跨线程累加，包含预热。
+
+2026 年 12 月 18 日在 Apple M1 Max、Metal、4× MSAA 上对照本轮修改前保留的程序和本版默认配置。每轮使用独立进程。未清除系统驱动缓存。表中 FPS 为各轮平均。离屏 P99 是各轮完成间隔 P99 的均值。
+
+| 测量区间 | 上一版 FPS | 本版 FPS | 本版 P99 | 本版超过 11.11 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 固定窗口 3–12 秒，上一版两轮，本版一轮 | 116.72 | 116.11 | 16.67 ms | 34 / 1,044 |
+| 同一固定窗口 10–13 秒 | 116.66 | 109.27 | 16.67 ms | 32 / 326 |
+| 完整 4K 离屏后段，各四轮 × 360 帧 | 115.21 | 112.87 | 11.05 ms | 24 / 1,436 |
+| 完整 4K 离屏技能段，各四轮 × 96 帧 | 106.62 | 105.07 | 13.42 ms | 23 / 380 |
+
+固定窗口表面为 2560×1440。另测本版全屏，表面为 3456×2168。3–12 秒内 1,011 帧有完整回执，均值 112.43 FPS，P99 为 16.67 ms。10–12 秒 232 帧的着色通道 Bundle 全部命中，仍有 7 个间隔超过预算。全屏从第 12.7 秒起发生窗口切换，未用于 10–13 秒对照。所有窗口的内部场景均为 3840×2160。数据无法证明原生 4K 显示器稳定 90 FPS。
+
+在 360 帧回放中，画布 `flush=120` 的一次管线获取由上一版的 1,084–1,127 微秒降到 4–5 微秒。这一次命中摊到整段每帧仅约 0.003 ms。默认版四轮中每轮新增后台任务完成 2 个，均无失败。启用持续预算的两轮离屏后段平均 115.17 FPS。轮次较少，未观察到稳定的整帧收益。三种输出尺寸共 58 对 RGBA8 逐字节一致，其中完整 4K 为 25 对。另用可选的 MLIR 实验版启用 `XRACK_XRG_MATERIAL=mlir`、`XRACK_XRG_VIEW=auto` 和 11,111 微秒预算，核对 12 对 4K 画面，全部与基线逐字节一致。
+
+### 实际显示间隔、GPU Pass 与预热重放
+
+使用 `XRACK_GAME_PIPELINE=auto` 在支持 Metal 呈现回执的游戏窗口试用[反馈调度与取帧预取](../../docs/engine-production.md#基于呈现反馈的游戏窗口调度)。以下窗口命令同时记录 GPU 诊断数据。做常规对照时去掉 `XRACK_GPU_PASS_INTERVAL`，保持相同的窗口、战斗脚本、队列深度和显示器。
+
+```sh
+bazel build //examples/ironwood:play //examples/ironwood:frame_bench
+bin="$(bazel info bazel-bin)/examples/ironwood"
+out="$(mktemp -d)"
+XRACK_FRAME_PROFILE_DIR="$out/game" XRACK_GAME_PIPELINE=auto XRACK_GPU_PASS_INTERVAL=1 \
+  "$bin/play" --window-bench 14
+python3 -B tools/profiling/window_presentations.py "$out/game" --warmup 10 --seconds 3 --target-fps 90
+XRACK_DRAW_TRACE=1 XRACK_PIPELINE_CACHE_DIR="$out/programs" \
+  "$bin/frame_bench" --window-replay --surface 3840x2160@2 --uhd --samples-per-tick 6 \
+  --queue-depth 2 --skip 188 --warmup 12 --frames 60 --retire-trace \
+  --pass-csv "$out/gpu.csv" --pass-interval 1 2>"$out/retire.log"
+```
+
+`--pass-csv` 仅用于排队回放。记录计时区间的帧号，首帧为 1，和同一轮 `retire` 的帧号对齐。`renderer_frame` 还包含预热，不能直接拿它与 `retire` 做关联。时间戳异步回读，结束时仅轮询已经完成的结果。间隔大于 1 时要留意采样与模拟步或队列的周期重合。使用相同预热目录重复最后一条命令，在日志中核对 `restored` 和 `ready`。本机三次进程的恢复数分别为 0、2、2，均完成了 AO 和显示转换。普通渲染和可选 MLIR 分别编译。
+
+2026 年 12 月 18 日，Apple M1 Max、Metal、4× MSAA。正式窗口使用 2560×1440 表面和 3840×2160 场景。每轮 14 秒，使用同一程序按普通、自动、自动、普通的顺序对照。以下均值使用两轮完整的真实呈现回执，排除编译干扰和打开 GPU 查询的诊断轮次。
+
+| 正式窗口 | 普通 | 自动 |
+| --- | ---: | ---: |
+| 第 3–12 秒 FPS | 116.33 | 115.11 |
+| 第 10–13 秒 FPS | 113.98 | 114.14 |
+| 后段显示间隔 P99 | 16.67 ms | 16.67 ms |
+| 后段超过 11.11 ms | 36 / 682 | 35 / 682 |
+| 后段提交至显示延迟 P50 的轮均值 | 28.28 ms | 28.21 ms |
+
+两组后段的差值仅一个超预算间隔。第二组相邻回放都降至约 110 FPS，轮间波动超过策略差异。保持普通调度为默认。单独打开 GPU 逐帧采样的诊断轮次中，后段 353 个有效样本的 3D GPU 跨度 P50 为 7.55 ms，P95 为 8.74 ms，最大为 9.41 ms。第 1215 帧的 3D GPU 跨度为 9.41 ms，超过 120 Hz 的 8.33 ms 刷新周期，显示间隔为 16.67 ms。GPU 视口跨度不含 UI 合成与系统呈现，不能单独解释整帧延迟。
+
+在完整 3840×2160 离屏输出上，上一版与本版各四轮，360 帧后段均值分别为 115.45 与 115.48 FPS，96 帧技能段均为 107.90 FPS。默认路径三种输出尺寸共 58 对画面逐字节一致。这些数据尚不能证明稳定 4K 90 FPS。
+
+### UI 与 3D 时间线、分块渲染和时间域重建
+
+在上述相同回放命令前设置以下环境变量，每次启动只选一组。用独立目录保存每轮数据。[引擎说明](../../docs/engine-production.md#视口输出时间域重建和分块渲染)列出视口条件和失效策略。
+
+| 模式 | 配置 | 场景栅格尺寸 |
+| --- | --- | --- |
+| 原生 | 默认 | 3840×2160 |
+| 直接 sRGB | `XRACK_TILE_RESOLVE=1` | 3840×2160，在符合条件的视口省去独立 HDR 解析 |
+| 固定 75% | `XRACK_RENDER_SCALE=75` | 2880×1620，时间域重建至 3840×2160 |
+| 动态 | `XRACK_RENDER_SCALE=auto` | 每轴 65% 至 100%，依据 GPU 时间调整 |
+
+```sh
+out="$(mktemp -d)"
+XRACK_FRAME_PROFILE_DIR="$out/game" XRACK_GPU_PASS_INTERVAL=1 "$bin/play" --window-bench 14
+python3 -B tools/profiling/window_presentations.py "$out/game" --warmup 10 --seconds 3 --target-fps 90
+XRACK_DRAW_TRACE=1 XRACK_RENDER_SCALE=75 "$bin/frame_bench" --window-replay --uhd \
+  --surface 3840x2160@2 --samples-per-tick 6 --skip 188 --warmup 12 --frames 60 \
+  --queue-depth 2 --retire-trace --pass-csv "$out/scene.csv" 2>"$out/log"
+```
+
+原生窗口同时生成 `window-*.passes.csv` 和 `window-*.gpu.csv`。前者按视口和 Pass 汇总，后者逐条保留相对时间戳与绘制类别。上述离屏命令对应 `scene.csv` 和 `scene.csv.gpu.csv`。GPU 查询加在绘制或计算 Pass 的边界，结果经同次队列提交中的异步回读取得，避免为了测量逐帧等待。未测到的复制和系统呈现时间不能从这些区间推算。查看 `raster`、`samples`、`tile`、`reconstructed`、`history`、`bindings` 等字段可以核对实际走过的路径。累计计数含预热。
+
+在 Apple M1 Max、Metal 的固定窗口诊断回放中，10–13 秒有 355 个 GPU 样本。3D 与 UI 的区间并集中位数分别为 7.12 和 5.89 ms，重叠中位数为 4.88 ms，最早到最晚的跨度中位数为 8.15 ms。第 1224 帧的 GPU 绘制跨度为 9.52 ms，实际显示间隔为 16.67 ms。相邻的第 1223 帧为 9.72 和 8.33 ms。显示节奏还取决于排队和刷新时机。长帧分析应对齐相同帧号，并保留相邻帧。
+
+2026 年 12 月 18 日，正式窗口基准使用 2560×1440 表面与 4× MSAA。以下每组取一轮无并发编译标记且收到完整显示回执的测试。显示表面低于 4K，无法据此验证原生 4K 面板的显示效果。
+
+| 模式 | 3–12 秒实际 FPS | 后段 10–13 秒实际 FPS | 后段超 11.11 ms |
+| --- | ---: | ---: | ---: |
+| 原生 4K 场景 | 119.11 | 118.66 | 4 / 355 |
+| 直接 sRGB | 115.89 | 106.93 | 39 / 319 |
+| 75% 时间域重建 | 119.78 | 120.00 | 0 / 359 |
+| 动态重建 | 119.33 | 119.33 | 2 / 357 |
+
+固定 75% 的 3–12 秒区间仍有 2 个间隔超出预算。三种尺寸累计 58 对默认输出与前版完全一致。强制混合剔除另测 25 对 4K 画面，也全部一致。各 25 对 4K 对照中，直接 sRGB 每通道平均绝对差约 0.0074，最大 87，75% 重建平均约 0.202，最大 183，范围均以 0–255 计。平均数包含相同的 UI 区域，不能替代对运动边缘和细小物体的目视检查。
+
+在 Ironwood 强制混合剔除时，含预热的后段回放有 443 次可见性调度，复用了 296 次绑定。绘制指令由 46,748 增至 68,107。默认保留规模门槛。独立的 8,192 实例测试中，移动相机时两种工作组的帧完成耗时均约 0.76 ms。大组减少了组内串行处理，现有测试未显示稳定的整帧加速。
+
+另测 3840×2160 全尺寸离屏输出，固定 20 Hz 模拟、每步插值 6 帧、双帧队列，排除检测到编译干扰的轮次。这里的 FPS 包含 UI 和模拟，计时到 GPU 队列排空。P99 为各轮完成间隔 P99 的算术平均，包含主机调度波动。
+
+| 模式 | 后段 FPS | 后段 P99 | 技能段 FPS | 技能段 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| 上一版 | 106.19 | 12.38 ms | 101.10 | 19.99 ms |
+| 本版默认 | 105.74 | 15.87 ms | 97.31 | 17.27 ms |
+| 直接 sRGB | 106.99 | 12.18 ms | 97.09 | 12.53 ms |
+| 75% 重建 | 129.23 | 10.76 ms | 119.49 | 12.57 ms |
+| 动态重建 | 137.41 | 13.99 ms | 125.47 | 14.13 ms |
+
+后段 360 帧，上版两轮、本版默认与直接 sRGB 各四轮、重建各两轮。技能段 96 帧，默认与上版各四轮，其余各两轮。追加的四次交替技能回放中，上版均值 98.22，本版 101.18 FPS，方向与总体均值不同。现有数据不足以判断默认路径有稳定收益。完整输出下，固定 75% 的后段完成间隔有 7 / 718 超过 11.11 ms，动态模式为 27 / 718。重建提高了吞吐，仍需结合画面质量和长帧来选择。
+
+### 选择画质和复核运动边缘
+
+正式游戏和 `frame_bench` 共用渲染器的[画质设置](../../docs/engine-production.md#视口输出时间域重建和分块渲染)。原生是默认值。可用参数包括 `native`、`quality`、`balanced`、`performance`、`auto` 和 50 到 100 的整数。CLI 优先于环境变量。普通游戏使用 `--4k` 时输出目标是 3840×2160，窗口基准的 3D 目标始终是 4K，实际窗口表面尺寸另计。
+
+```sh
+bazel run //examples/ironwood:play -- --4k --quality auto
+bazel run //examples/ironwood:play -- --4k --quality balanced
+bazel run //examples/ironwood:frame_bench -- --quality 75 --window-replay --uhd \
+  --surface 3840x2160@2 --samples-per-tick 6 --skip 188 --warmup 12 --frames 60 \
+  --queue-depth 2 --retire-trace
+```
+
+对照 `--quality 75` 和 `--quality balanced` 可以保持同样的 2880×1620 场景输入和 4K 输出，仅改变历史取样方法。前者采用相机重投影。后者额外绘制物体运动矢量并检查表面 ID 和历史深度。85% 的对应选项为 `--quality 85` 和 `--quality quality`。用 `XRACK_DRAW_TRACE=1` 检查运动绘制次数和具备运动历史的帧数。动态分辨率使用相机重投影，避免额外的运动通道影响 GPU 时间预算。
+
+`XRACK_RENDER_SCALE=auto` 仍然有效。现在预算覆盖已计时的场景和 UI 绘制，默认值为 10 ms。旧版本使用 3D 视口时间和 8 ms 预算，前文的旧记录保留原测量条件。可从 `.render.csv` 中的实际输入尺寸、`scale_feedback_ns`、`scale_presentations` 与 `scale_switches` 复核每次调节。
+
+同一台 Apple M1 Max 上的画质对照使用相同的 4× MSAA、阴影和 AO，采用 3840×2160 离屏输出。后段为 360 帧，技能段为 96 帧，吞吐计入 GPU 队列排空。各项为两轮均值，性能档技能段为一轮。自动档的场景输入会改变，离屏后段的两轮都以 2496×1404 结束。
+
+| 参数 | 后段完成 FPS | 技能段完成 FPS | 后段完成间隔 P99 |
+| --- | ---: | ---: | ---: |
+| `native` | 112.81 | 105.05 | 11.46 ms |
+| `quality` | 103.02 | 97.64 | 11.74 ms |
+| `balanced` | 116.86 | 111.05 | 10.51 ms |
+| `performance` | 157.08 | 147.29 | 8.19 ms |
+| `auto` | 151.92 | 133.20 | 8.94 ms |
+| `75` | 138.18 | 129.64 | 9.64 ms |
+
+相同 75% 输入下，运动矢量有额外开销。取模拟步 206–213，参考图相邻两帧任一 RGB 通道变化至少 16 级的像素共计 1,270,361 个。相机模式在这些像素的 RGB 平均绝对误差为 0.802，均衡档为 0.689。相邻帧 RGB 变化量的平均绝对误差分别为 0.977 和 0.857。单位为 8 位通道值。运动区域误差降低，仍需目视复核边缘闪烁和遮挡。
+
+正式窗口另外使用 2560×1440 表面，按收到的 Metal 呈现时间计算。自动档从 3840×2160 降到 3648×2052、3456×1944、3264×1836，共三次。第 10–13 秒实际显示均值为 119.33 FPS，357 个间隔中有 2 个超过 11.11 ms。该结果是单轮短时观察，不能用来保证原生 4K 面板的持续表现。
+
 ### 查看 ECS 系统耗时
 
 在本地单人对局中按 **F7** 打开系统分析，再按一次 F7 或 Esc 关闭。工坊顶部的「系统 F7」会用当前草稿的独立副本试算第一步，点击「重新试算」可重复采样。试算保留暂停的对局、随机数状态和编辑历史。联网、录制和回放模式关闭此入口。

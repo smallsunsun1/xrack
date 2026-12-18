@@ -95,7 +95,7 @@ pub(super) fn overlay(map: &WorldMap) -> (String, String) {
 }
 
 use xrack_game::{foliage::cell, partition::Cell};
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct CellRect {
     pub min: Cell,
     pub max: Cell,
@@ -120,6 +120,10 @@ pub(super) enum Region {
     Except(CellRect),
     Camera(Cell, i64),
     Neighbors(Cell),
+    Group {
+        areas: [Option<CellRect>; 4],
+        exclude: bool,
+    },
 }
 impl super::Editor {
     pub(super) fn region(&self) -> Region {
@@ -168,6 +172,9 @@ impl Region {
     pub fn includes(self, at: Cell) -> bool {
         match self {
             Self::All => true,
+            Self::Group { areas, exclude } => {
+                areas.iter().flatten().any(|r| r.contains(at)) != exclude
+            }
             Self::Only(rect) => rect.contains(at),
             Self::Except(rect) => !rect.contains(at),
             Self::Camera(origin, r) => CellRect::around(origin, r).contains(at),

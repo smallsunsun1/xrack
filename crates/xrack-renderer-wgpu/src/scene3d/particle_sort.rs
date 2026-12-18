@@ -1,5 +1,6 @@
 //! GPU particle order for ordinary transparency.
 use std::{collections::HashMap, num::NonZeroU64};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene3d::ParticleSortMode;
 
@@ -168,11 +169,11 @@ impl ParticleSorter {
             })
         };
         let tile = self.tiles.entry(source).or_insert_with(|| {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack particle sort tiles"),
                 source: wgpu::ShaderSource::Wgsl(source.shader().into()),
             });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("XRack particle sort tiles"),
                 layout: None,
                 module: &shader,
@@ -234,7 +235,7 @@ impl ParticleSorter {
         let mut width = TILE_WIDTH;
         while width < input.count {
             let shader = self.merge_shader.get_or_insert_with(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("XRack particle sort merge"),
                     source: wgpu::ShaderSource::Wgsl(
                         include_str!("particle_sort_merge.wgsl").into(),
@@ -242,7 +243,7 @@ impl ParticleSorter {
                 })
             });
             let merge = self.merges.entry(width).or_insert_with(|| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("XRack merge particle sort runs"),
                     layout: None,
                     module: shader,

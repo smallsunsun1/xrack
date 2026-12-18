@@ -1,12 +1,14 @@
 //! Immutable static scenery pages for a Tiled level. Collision and gameplay
 //! stay in the main document. Chunks contain only non-interactive roots and
 //! the high resolution terrain surface for their source cell.
+mod hlod;
 use super::{CELL_METERS, Cell, invalid};
 use crate::{
     content::{Blob, Cache},
     map::{Placement, WorldMap},
     terrain::Terrain,
 };
+pub use hlod::Hull;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,6 +36,8 @@ pub struct Index {
 pub struct Page {
     pub cell: Cell,
     pub actors: Vec<Hint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hulls: Vec<Hull>,
     pub patch: Option<[usize; 4]>,
     payload: Blob,
 }
@@ -174,7 +178,7 @@ impl Index {
         let mut pages = Vec::new();
         for (cell, mut actors) in groups {
             actors.sort_by_key(|a| a.point.id);
-            let entries = actors.iter().map(|a| hints[&a.point.id]).collect();
+            let entries: Vec<Hint> = actors.iter().map(|a| hints[&a.point.id]).collect();
             let patch = terrain.remove(&cell);
             let meta = serde_json::to_vec(&actors)?;
             let mut bytes = Vec::from((meta.len() as u32).to_le_bytes());
@@ -189,6 +193,7 @@ impl Index {
             let payload = cache.store(&bytes)?;
             pages.push(Page {
                 cell,
+                hulls: hlod::cook(map, &entries)?,
                 actors: entries,
                 patch,
                 payload,
@@ -233,6 +238,9 @@ impl Index {
             {
                 return Err(invalid("invalid scenery page descriptor"));
             }
+            if !p.hulls.is_empty() && !hlod::check(&p.hulls, &p.actors) {
+                return Err(invalid("invalid baked scenery hulls"));
+            }
             total += p.payload.bytes;
         }
         if !terrain.is_empty() {
@@ -260,6 +268,16 @@ fn texel_bytes([x, z, u, v]: [usize; 4]) -> usize {
     (u - x) * (v - z) * TEXELS * TEXELS * 4
 }
 impl Page {
+    /// Admission estimate for the detail pool. Include the source data,
+    /// expanded terrain vertices and the static actor records.
+    pub fn detail_bytes(&self) -> usize {
+        let vertices = self.patch.map_or(0, |[x, z, u, v]| (u - x) * (v - z) * 6);
+        self.bytes()
+            .saturating_add(
+                vertices.saturating_mul(std::mem::size_of::<xrack_runtime::scene3d::MeshVertex>()),
+            )
+            .saturating_add(self.actors.len() * 512)
+    }
     pub fn bytes(&self) -> usize {
         self.payload.bytes as usize
     }

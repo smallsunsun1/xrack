@@ -1,3 +1,4 @@
+use xrack_painter::renderer::programs::DevicePrograms as _;
 mod compact;
 
 pub(super) use compact::CompactPipelineKey;
@@ -458,6 +459,7 @@ pub(super) struct ColorOutput<'a> {
     pub compact_projection: CompactProjection,
     pub selection_highlight: bool,
     pub receiver: super::render_world::Receiver,
+    pub no_sections: bool,
     pub global_directional_count: Option<u8>,
     pub fog: FogMode,
 }
@@ -617,7 +619,7 @@ pub(super) struct Pipelines {
     custom: CustomMaterials,
 }
 
-type LightingKey = (bool, Option<u8>, super::render_world::Receiver);
+type LightingKey = (bool, Option<u8>, super::render_world::Receiver, bool);
 
 type VariantKey = (
     (usize, SampleCount),
@@ -1147,7 +1149,7 @@ fn mesh_shader(
     features: (bool, Option<LinkedSamples>, bool, bool, Option<Deformation>),
     augment: (Option<&str>, usize),
 ) -> wgpu::ShaderModule {
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack 3D mesh shader"),
         source: mesh_input(mesh_source(custom, textures, features, augment)),
     })
@@ -1297,7 +1299,32 @@ fn mesh_source(
     ))
 }
 
-fn receiver_shader(
+pub(super) fn receiver_shader(
+    device: &wgpu::Device,
+    receiver: super::render_world::Receiver,
+) -> wgpu::ShaderModule {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if use_material_ir() {
+            return build_receiver(device, receiver);
+        }
+        let fixed = std::env::var_os("XRACK_SINGLE_PROJECTOR").is_none_or(|v| v != "0");
+        let key = u64::from(receiver.taps)
+            | (u64::from(receiver.global) << 8)
+            | (u64::from(receiver.single) << 9)
+            | (u64::from(fixed) << 10);
+        xrack_painter::renderer::programs::ProgramCache::builtin_shader(
+            device,
+            "xrack.single-projector.v1",
+            key,
+            || build_receiver(device, receiver),
+        )
+    }
+    #[cfg(target_arch = "wasm32")]
+    build_receiver(device, receiver)
+}
+fn build_receiver(
     device: &wgpu::Device,
     receiver: super::render_world::Receiver,
 ) -> wgpu::ShaderModule {
@@ -1326,13 +1353,13 @@ fn receiver_shader(
         let layout = if single { "adaptive" } else { "single-word" };
         eprintln!("xrg-receiver {layout} PCF{taps} global={global} single={single}");
     }
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRG view receiver"),
         source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
     })
 }
 
-fn standard_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+pub(super) fn standard_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     mesh_shader(
         device,
         &MaterialHooks::default().prepare(""),
@@ -1356,7 +1383,7 @@ fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         "\n",
         include_str!("compact_scene.wgsl")
     );
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack untextured 3D mesh shader"),
         source: mesh_input(wgpu::ShaderSource::Wgsl(source.into())),
     })
@@ -1447,7 +1474,7 @@ pub(super) fn material_layout(
             count: None,
         });
     }
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(if coated {
             "XRack 3D clearcoat layout"
         } else {
@@ -1559,7 +1586,7 @@ fn global_layout(
     if let Some(samples) = linked {
         entries.extend(linked_transparency::capture_layout_entries(samples));
     }
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("XRack 3D globals layout"),
         entries: &entries,
     })
@@ -1595,7 +1622,7 @@ impl Pipelines {
             count: None,
         };
         let globals = global_layout(device, 0, None);
-        let compact_material = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let compact_material = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack untextured 3D material layout"),
             entries: &[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
@@ -1610,7 +1637,7 @@ impl Pipelines {
             })
         });
         let environment_layout = |dimension| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("XRack environment layout"),
                 entries: &[
                     uniform(0, wgpu::ShaderStages::FRAGMENT),
@@ -1755,7 +1782,7 @@ impl Pipelines {
                 Some(&self.environment),
                 extra,
             ];
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack untextured mesh pipeline layout"),
                 bind_group_layouts: &groups[..if extra.is_some() { 4 } else { 3 }],
                 immediate_size: 0,
@@ -1902,6 +1929,23 @@ impl Pipelines {
         let texture_maps = !specialize_materials || surface.texture_maps;
         let alpha_mask = specialize_materials && surface.alpha_mask;
         let linear_tint = specialize_materials && surface.imported_material;
+        // A missing discard in any of these cases changes coverage or depth.
+        // This decision also belongs in the pipeline key for dynamic sections.
+        let solid = specialize_materials
+            && output.no_sections
+            && !output.model_particles
+            && !surface.blend
+            && !surface.alpha_mask
+            && !surface.clearcoat
+            && !output.lod_fade
+            && !output.transparent()
+            && output.raster == RasterMode::Fill
+            && surface.topology == MeshTopology::Triangles
+            && output.capture_geometry.is_none()
+            && !output.screen_data()
+            && !output.linked_transparency
+            && !output.depthless
+            && !surface.transmission;
         let linked = output.linked_transparency;
         let vertex_colors = surface.vertex_colors;
         let globals = globals_layout(
@@ -2021,7 +2065,7 @@ impl Pipelines {
                         }),
                         extra,
                     ];
-                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("XRack 3D programmable material pipeline layout"),
                         bind_group_layouts: &groups[..if extra.is_some() { 4 } else { 3 }],
                         immediate_size: 0,
@@ -2327,7 +2371,7 @@ impl Pipelines {
             } else {
                 &vertex_constants
             };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(if surface.blend {
                     "XRack 3D blended meshes"
                 } else {
@@ -2345,7 +2389,7 @@ impl Pipelines {
                                 Some(&self.environment),
                                 extra,
                             ];
-                            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                                 label: Some("XRack 3D pipeline layout"),
                                 bind_group_layouts: &groups[..if extra.is_some() { 4 } else { 3 }],
                                 immediate_size: 0,
@@ -2421,6 +2465,7 @@ impl Pipelines {
                             (true, _, _, true) => "fragment_indirect_coat",
                             (false, true, _, false) => "fragment_screen",
                             (false, true, _, true) => "fragment_screen_coat",
+                            (false, false, false, false) if solid => "fragment_solid",
                             (false, false, false, false) => "fragment_main",
                             (false, false, false, true) => "fragment_coated",
                             (false, false, true, false) => "fragment_weighted",
@@ -2509,7 +2554,12 @@ impl Pipelines {
             surface.cull,
             (
                 (
-                    (direct_lighting, global_directional_count, output.receiver),
+                    (
+                        direct_lighting,
+                        global_directional_count,
+                        output.receiver,
+                        solid,
+                    ),
                     texture_maps,
                     alpha_mask,
                     linear_tint,
@@ -2579,6 +2629,7 @@ impl Pipelines {
             )
         };
         let pipeline = if linked
+            || solid
             || !output.sample_count.default_pipeline()
             || surface.unlit_primitive
             || surface.replace_instance_rgb
@@ -2696,12 +2747,12 @@ impl Pipelines {
             })];
             let mut stencil = ordered.map_or_else(wgpu::StencilState::default, stencil_state);
             stencil.write_mask = 0;
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack skybox pipeline layout"),
                 bind_group_layouts: &[Some(&self.globals), None, Some(&self.environment)],
                 immediate_size: 0,
             });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("XRack skybox"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {

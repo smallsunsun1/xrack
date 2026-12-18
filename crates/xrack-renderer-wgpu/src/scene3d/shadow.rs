@@ -3,6 +3,7 @@ use std::{
     ops::Range,
     sync::{Arc, Weak},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{
     Node, PhysicsDebugVertex, Value,
@@ -116,7 +117,8 @@ pub(super) struct ShadowFrame<'a> {
 }
 
 pub(super) struct ShadowAtlas {
-    pub matrices: wgpu::Buffer,
+    pub matrix_bytes: Vec<u8>,
+    matrices: std::cell::OnceCell<wgpu::Buffer>,
     pub depth: wgpu::TextureView,
     pub packed: wgpu::Buffer,
     pub slots: [u8; MAX_SCENE_LIGHTS],
@@ -124,6 +126,21 @@ pub(super) struct ShadowAtlas {
     pub single_layer: bool,
     pub paged: bool,
     pub bytes: u64,
+}
+
+impl ShadowAtlas {
+    pub(super) fn matrices(&self, d: &wgpu::Device) -> wgpu::Buffer {
+        self.matrices
+            .get_or_init(|| {
+                buffer(
+                    d,
+                    "XRack 3D shadow projections",
+                    &self.matrix_bytes,
+                    wgpu::BufferUsages::UNIFORM,
+                )
+            })
+            .clone()
+    }
 }
 
 struct CachedAtlas {
@@ -170,6 +187,50 @@ impl LayerContents {
             && self.sections.same_clip(&other.sections)
             && self.items == other.items
     }
+}
+
+// Full geometry identity is the common case. On a partial miss, compare
+// only casters within a light's ranges, after validating its projection and
+// draw list. In particular a newly visible caster changes that list.
+struct LayerReuse<'a> {
+    same_particles: bool,
+    same_detail: bool,
+    check_casters: Option<(&'a [SceneObject], bool)>,
+}
+
+fn same_casters(
+    before: &[SceneObject],
+    after: &[SceneObject],
+    ranges: &[Range<u32>],
+    scoped: bool,
+) -> bool {
+    ranges.iter().all(|range| {
+        let range = range.start as usize..range.end as usize;
+        match (before.get(range.clone()), after.get(range)) {
+            (Some(a), Some(b)) => same_geometry(a, b, None, scoped),
+            _ => false,
+        }
+    })
+}
+
+#[test]
+fn shadow_layers_validate_only_their_own_casters() {
+    let cube = |x| {
+        SceneObject::cuboid(
+            "cube",
+            [x, 0., 0.],
+            [1.; 3],
+            [0.; 3],
+            xrack_runtime::Color(!0),
+        )
+        .unwrap()
+    };
+    let a = [cube(1.), cube(2.), cube(3.)];
+    let b = [cube(1.), cube(4.), cube(3.)];
+    let sides = [0..1, 2..3];
+    assert!(same_casters(&a, &b, &sides, false));
+    assert!(!same_casters(&a, &b, &[0..2, 2..3], false));
+    assert!(!same_casters(&a, &b[..2], &sides, true));
 }
 
 struct ShadowMemory {
@@ -327,6 +388,7 @@ pub(super) struct Shadows {
     cache: VecDeque<CachedAtlas>,
     pub sampler: wgpu::Sampler,
     pub passes: u64,
+    pub partition_reuses: u64,
     fit_bounds: u64,
     particle_draws: u64,
 }
@@ -573,7 +635,6 @@ impl Shadows {
             wgpu::BufferUsages::STORAGE,
         );
         let empty = create_atlas(
-            device,
             depth,
             packed,
             &ShadowPlan::default(),
@@ -599,6 +660,7 @@ impl Shadows {
                 ..Default::default()
             }),
             passes: 0,
+            partition_reuses: 0,
             fit_bounds: 0,
             particle_draws: 0,
         }
@@ -611,6 +673,7 @@ impl Shadows {
         meshes: &mut MeshCache,
         geometry: GeometryBindings<'_>,
         request: Option<ShadowRequest<'_>>,
+        camera_plan: Option<&super::instances::ColorPlan>,
         ranges: Option<&[Range<u32>]>,
         extensions: Option<&super::extensions::PreparedExtensions<'_>>,
     ) -> ShadowFrame<'_> {
@@ -753,7 +816,7 @@ impl Shadows {
                         sections.has_scoped_planes() || cached.sections.has_scoped_planes(),
                     )
             });
-            let previous = if let Some(index) = retain {
+            let mut previous = if let Some(index) = retain {
                 self.cache.remove(index)
             } else if self.cache.len() == 2 {
                 self.cache.pop_back()
@@ -766,20 +829,36 @@ impl Shadows {
             let same_detail = previous
                 .as_ref()
                 .is_some_and(|entry| entry.detail_versions == detail_versions);
-            let previous = previous.and_then(|entry| entry.gpu);
-            ShadowMemory::prepare(ctx.device, &plan, formats, previous, retain.is_some()).map(
-                |memory| {
-                    self.render(
-                        ctx,
-                        queue,
-                        meshes,
-                        (geometry, model_batches, worlds),
-                        plan,
-                        memory,
-                        (same_particles, same_detail),
+            let gpu = previous.as_mut().and_then(|entry| entry.gpu.take());
+            let check_casters = previous
+                .as_ref()
+                .filter(|entry| {
+                    retain.is_none()
+                        && entry.path == path
+                        && entry.shader_constants == *geometry.shader_constants
+                })
+                .map(|entry| {
+                    (
+                        entry.objects.as_deref().unwrap_or_default(),
+                        entry.sections.has_scoped_planes() || sections.has_scoped_planes(),
                     )
-                },
-            )
+                });
+            let reusable = retain.is_some() || check_casters.is_some();
+            ShadowMemory::prepare(ctx.device, &plan, formats, gpu, reusable).map(|memory| {
+                self.render(
+                    ctx,
+                    queue,
+                    meshes,
+                    (geometry, model_batches, worlds, camera_plan),
+                    plan,
+                    memory,
+                    LayerReuse {
+                        same_particles,
+                        same_detail,
+                        check_casters,
+                    },
+                )
+            })
         } else {
             self.cache.truncate(1);
             None
@@ -849,14 +928,15 @@ impl Shadows {
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         meshes: &mut MeshCache,
-        (geometry, particles, worlds): (
+        (geometry, particles, worlds, camera_plan): (
             GeometryBindings<'_>,
             &[ModelParticleBatch],
             &[super::world::ShadowBatch],
+            Option<&super::instances::ColorPlan>,
         ),
         plan: ShadowPlan<'_>,
         memory: ShadowMemory,
-        (same_particles, same_detail): (bool, bool),
+        reuse: LayerReuse<'_>,
     ) -> RenderedAtlas {
         let ShadowMemory {
             texture,
@@ -881,7 +961,7 @@ impl Shadows {
         let bytes = texture.as_ref().map_or(0, |tex| {
             image_bytes(tex.width(), tex.depth_or_array_layers(), formats.native)
         }) + compact.as_ref().map_or(0, wgpu::Buffer::size);
-        let bindings = create_atlas(ctx.device, depth, packed, &plan, &addresses, bytes);
+        let bindings = create_atlas(depth, packed, &plan, &addresses, bytes);
         let mut layers = std::array::from_fn(|_| None);
         for shadow in plan.views {
             let index = shadow.key();
@@ -913,9 +993,12 @@ impl Shadows {
                 .for_caster_ranks(mesh_ranks.chain(particle_ranks));
             let contents = shadow.contents(address, items, sections);
             let previous = prior[index].as_ref();
-            let unchanged = (!detail || same_detail)
-                && (same_particles || shadow.particle_batches.is_empty())
-                && previous.is_some_and(|old| old.same_draw(&contents));
+            let unchanged = (!detail || reuse.same_detail)
+                && (reuse.same_particles || shadow.particle_batches.is_empty())
+                && previous.is_some_and(|old| old.same_draw(&contents))
+                && reuse.check_casters.is_none_or(|(old, scoped)| {
+                    same_casters(old, plan.objects, &contents.instances, scoped)
+                });
 
             if unchanged && let Some(old) = previous {
                 if old.address == address
@@ -1049,8 +1132,21 @@ impl Shadows {
             for (object, range) in &shadow.draws {
                 let mesh = meshes.get(ctx.device, queue, &object.mesh);
                 for range in geometry.runs(range.clone()) {
-                    geometry.bind_instance_range(&mut pass, &mut bound_instances, range.start);
                     let deformation = geometry.deformation(range.start);
+                    if deformation.is_none()
+                        && geometry.offsets.is_empty()
+                        && geometry.instance_data.is_none()
+                        && let Some(buffer) =
+                            camera_plan.and_then(|plan| plan.caster_stream(&range))
+                    {
+                        // Depth-only shadows use both partitions. Off-camera
+                        // casters are deliberately retained in the suffix.
+                        bind_instance_streams(&mut pass, buffer, geometry.zero_data);
+                        bound_instances = None;
+                        self.partition_reuses += 1;
+                    } else {
+                        geometry.bind_instance_range(&mut pass, &mut bound_instances, range.start);
+                    }
                     pipelines.draw(
                         ctx.device,
                         &mut pass,
@@ -1067,6 +1163,7 @@ impl Shadows {
                                 reverse_depth: false,
                                 lod_fade: geometry.lod_fade,
                             },
+                            None,
                         ),
                         geometry.shader_constants,
                     );
@@ -1093,6 +1190,7 @@ impl Shadows {
                             DepthPass::Particles {
                                 section: !sections.is_empty(),
                             },
+                            None,
                         ),
                         geometry.shader_constants,
                     );
@@ -1926,7 +2024,6 @@ fn depth_texture(
 }
 
 fn create_atlas(
-    device: &wgpu::Device,
     depth: wgpu::TextureView,
     packed: wgpu::Buffer,
     plan: &ShadowPlan<'_>,
@@ -1975,12 +2072,7 @@ fn create_atlas(
         append_floats(&mut bytes, plan.cascade_ends[slot]);
         append_floats(&mut bytes, plan.cascade_reference[slot]);
     }
-    let matrices = buffer(
-        device,
-        "XRack 3D shadow projections",
-        &bytes,
-        wgpu::BufferUsages::UNIFORM,
-    );
+
     let single_layer = matches!(plan.views.as_slice(), [view] if view.key()==0)
         && plan.parameters[0] == [0.; 4]
         && tiles[0] == [0, 0, depth.texture().width(), 0]
@@ -1998,12 +2090,13 @@ fn create_atlas(
         packed,
         slots: plan.slots,
         bytes: allocated_bytes,
-        matrices,
+        matrix_bytes: bytes,
+        matrices: Default::default(),
     }
 }
 
 fn clear_pipeline(device: &wgpu::Device, precision: Precision) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack clear shadow tile"),
         source: wgpu::ShaderSource::Wgsl(
             r#"
@@ -2016,7 +2109,7 @@ fn clear(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
             .into(),
         ),
     });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("XRack clear shadow tile"),
         layout: None,
         vertex: wgpu::VertexState {

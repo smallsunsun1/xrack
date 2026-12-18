@@ -196,7 +196,7 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
         Ok(Preload::Pending)
     }
 
-    fn launch(&self, run: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    pub(crate) fn launch(&self, run: impl FnOnce() + Send + 'static) -> Result<(), String> {
         #[cfg(not(target_family = "wasm"))]
         {
             static SHARED: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =

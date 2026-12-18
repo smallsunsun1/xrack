@@ -15,6 +15,8 @@ const LIMIT: usize = 256 * 1024;
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Layout {
+    float_bounds: Option<[f64; 4]>,
+    column_ratios: [f64; 2],
     work_side: i64,
     work_fraction: f64,
     split: String,
@@ -28,6 +30,13 @@ struct Layout {
 impl Layout {
     fn capture(ui: &Studio, split: &str, ratio: f64, previous: &Layout) -> Self {
         Self {
+            float_bounds: Some([
+                ui.get_float_x(),
+                ui.get_float_y(),
+                ui.get_float_width(),
+                ui.get_float_height(),
+            ]),
+            column_ratios: [ui.get_left_ratio(), ui.get_right_ratio()],
             work_side: ui.get_work_side(),
             work_fraction: ui.get_work_fraction(),
             split: split.into(),
@@ -54,6 +63,16 @@ impl Layout {
         } else {
             0.49
         });
+        let [left, right] = self
+            .column_ratios
+            .map(|v| if (0.3..=0.7).contains(&v) { v } else { 0.5 });
+        ui.set_left_ratio(left);
+        ui.set_right_ratio(right);
+        let [x, y, w, h] = self.float_bounds.unwrap_or([0.48, 0.22, 336., 410.]);
+        ui.set_float_x(x.clamp(0., 1.));
+        ui.set_float_y(y.clamp(0., 1.));
+        ui.set_float_width(w.clamp(232., 760.));
+        ui.set_float_height(h.clamp(316., 1400.));
         ui.set_tabbed(tabs.is_some());
         if let Some(t) = tabs {
             t.apply(ui);
@@ -91,11 +110,26 @@ impl Layout {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Preferences {
     layout: Layout,
+    pub(super) gizmo: super::tool_windows::Gizmo,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) blueprints: BTreeMap<String, super::logic::SceneMarks>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) function_versions: BTreeMap<String, Vec<xrack_ecs::Fields>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) material_functions: BTreeMap<String, xrack_ecs::Fields>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) plugin_presets: super::plugins::Presets,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) regions: BTreeMap<String, Vec<super::world::Bookmark>>,
     layouts: [Option<Layout>; 3],
     cameras: BTreeMap<String, [Option<CameraPose>; 4]>,
-    stars: BTreeSet<String>,
+    pub(super) stars: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) favorite_fields: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) asset_pins: Vec<crate::workbench::Pin>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) tools: Vec<(u8, u8)>,
     tracks: BTreeMap<String, track::Track>,
     #[serde(skip)]
     original: Option<Vec<u8>>,
@@ -137,6 +171,8 @@ impl Editor {
             Ok(prefs) => self.prefs = prefs,
             Err(e) => ui.set_notice(format!("布局未恢复 · {e}")),
         }
+        self.restore_local_functions();
+        self.restore_pins();
         self.prefs.layout.apply(ui);
     }
     pub(super) fn persist(&mut self, mut next: Preferences) -> io::Result<()> {

@@ -6,6 +6,7 @@ use crate::{
 };
 use std::{collections::HashMap, rc::Rc};
 use xrack_painter::Quad;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::Color;
 
 const IMAGE_INSTANCE_STRIDE: usize = 9 * size_of::<f32>();
@@ -530,7 +531,7 @@ pub(crate) struct LayerCompositor {
 
 impl LayerCompositor {
     fn new(device: &wgpu::Device) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack cached layer texture"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -551,7 +552,7 @@ impl LayerCompositor {
                 },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("XRack cached layer compositor"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
@@ -561,19 +562,19 @@ impl LayerCompositor {
                 .features()
                 .contains(wgpu::Features::IMMEDIATES)
                 .then(|| {
-                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("XRack scrolling images"),
                         bind_group_layouts: &[Some(&layout)],
                         immediate_size: IMAGE_MOTION_BYTES,
                     })
                 });
         let solid_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack solid layer compositor"),
                 bind_group_layouts: &[],
                 immediate_size: 0,
             });
-        let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let mask_layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack cached layer clip mask"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -587,13 +588,13 @@ impl LayerCompositor {
             }],
         });
         let masked_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack masked layer compositor"),
                 bind_group_layouts: &[Some(&layout), Some(&mask_layout)],
                 immediate_size: 0,
             });
         let split_mask_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("XRack split mask compositor"),
                 bind_group_layouts: &[Some(&layout), Some(&mask_layout), Some(&mask_layout)],
                 immediate_size: 0,
@@ -607,7 +608,7 @@ impl LayerCompositor {
         } else {
             format!("{SHADER}{}", crate::image::ISOLATED_IMAGE_SHADER).into()
         };
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack cached layer compositor"),
             source: wgpu::ShaderSource::Wgsl(source),
         });
@@ -683,7 +684,7 @@ impl LayerCompositor {
             } else {
                 (LAYER_INSTANCE_STRIDE, attributes.as_slice())
             };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("XRack cached layer compositor"),
                 layout: Some(match flavor {
                     LayerShader::Masked | LayerShader::MaskedAlpha => &self.masked_pipeline_layout,
@@ -1143,24 +1144,27 @@ fn begin_composition<'a>(
     label: &str,
 ) -> wgpu::RenderPass<'a> {
     let background = color(background);
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: f64::from(background.r),
-                    g: f64::from(background.g),
-                    b: f64::from(background.b),
-                    a: 1.0,
-                }),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    })
+    xrack_painter::renderer::timing::render(
+        encoder,
+        &wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: f64::from(background.r),
+                        g: f64::from(background.g),
+                        b: f64::from(background.b),
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        },
+    )
 }
 
 pub(crate) fn large_enough(count: usize) -> bool {

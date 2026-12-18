@@ -142,3 +142,32 @@ fn only_adjacent_private_images_may_disappear() {
         assert!(ir.dump.contains("xrg.keep_first = true"));
     }
 }
+
+#[test]
+fn exported_depth_reductions_stop_at_workgroup_and_kernel_boundaries() {
+    for backend in [Backend::Rust, Backend::Mlir]
+        .into_iter()
+        .filter(|b| b.available())
+    {
+        for (levels, expected) in [
+            (1, vec![1]),
+            (3, vec![3]),
+            (5, vec![4, 1]),
+            (12, vec![4, 4, 4]),
+            (13, vec![4, 4, 4, 1]),
+        ] {
+            let (stages, timing) = RenderGraph::depth_reductions(backend, levels, true).unwrap();
+            assert_eq!(stages, expected);
+            if backend == Backend::Mlir && levels >= 4 {
+                assert!(timing.dump.contains("xrg.retain_mips"));
+            }
+        }
+        assert!(RenderGraph::depth_reductions(backend, 0, false).is_err());
+        let mut g = RenderGraph::default();
+        let a = g.add("initial", Op::Filter, &[]).unwrap();
+        let b = g.add("depth", Op::DepthInterval, &[a]).unwrap();
+        let c = g.add("other", Op::Filter, &[b]).unwrap();
+        g.output(c).unwrap();
+        assert!(g.compile(backend, false).unwrap().0.filters.is_empty());
+    }
+}

@@ -828,6 +828,30 @@ impl Renderer {
             self.scene_texture_sizes.record(node, [0; 2], false);
             return Ok(());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::compilation::{GameProgram as P, Priority};
+            if node.boolean("ambient-occlusion", false) {
+                self.compilation
+                    .prime(&self.device, P::AmbientOcclusion, Priority::Soon);
+            }
+            if node.properties.contains_key("scene-tone-map") {
+                self.compilation
+                    .prime(&self.device, P::Display, Priority::Soon);
+            }
+            if node.boolean("bloom", false) {
+                self.compilation
+                    .prime(&self.device, P::Bloom, Priority::Background);
+            }
+            if node.boolean("depth-of-field", false) {
+                self.compilation
+                    .prime(&self.device, P::DepthOfField, Priority::Background);
+            }
+            if node.boolean("scene-grid", false) {
+                self.compilation
+                    .prime(&self.device, P::Grid, Priority::Background);
+            }
+        }
         let (camera, content, scissor) = scene_view_content(node, bounds);
         let background = crate::scene3d::background(node);
         let alpha = background.0.to_be_bytes()[3];
@@ -1001,6 +1025,7 @@ impl Renderer {
                     Some(encoder.finish()),
                 );
                 self.viewport_submitted_early = true;
+                self.viewport_gpu_timing.submitted_scene();
             }
             let retain_image = output.revision != 0 && !self.using_capture_canvas();
             let texture = self.viewport_display_texture(output.texture);
@@ -1384,19 +1409,22 @@ impl Renderer {
         let encoder = native_encoder(&mut self.custom_encoder, &self.device);
         // Preserve the same transparent starting surface as a fresh texture.
         if clear {
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("XRack clear recycled custom target"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+            let _clear = xrack_painter::renderer::timing::render(
+                encoder,
+                &wgpu::RenderPassDescriptor {
+                    label: Some("XRack clear recycled custom target"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                },
+            );
         }
         source(GpuPaintContext {
             paint: context,
@@ -1527,23 +1555,26 @@ fn record_gpu_pass(
     let inline = origin.is_some();
     let [x, y] = origin.unwrap_or_default();
     let [width, height] = ctx.size;
-    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("XRack custom GPU pass"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: ctx.target,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: if inline {
-                    wgpu::LoadOp::Load
-                } else {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+    let mut pass = xrack_painter::renderer::timing::render(
+        ctx.encoder,
+        &wgpu::RenderPassDescriptor {
+            label: Some("XRack custom GPU pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: ctx.target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: if inline {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    },
+                    store: wgpu::StoreOp::Store,
                 },
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    });
+            })],
+            ..Default::default()
+        },
+    );
     pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
     pass.set_scissor_rect(x, y, width, height);
     source(GpuPassContext {

@@ -7,21 +7,104 @@ use xrack_runtime::{MeshAsset3D, SceneScope};
 
 type Stamp = Option<(SystemTime, u64)>;
 type Models = (BTreeMap<String, MeshAsset3D>, project::Images);
+type Stamps = BTreeMap<std::path::PathBuf, Stamp>;
+fn inputs(db: &AssetDatabase) -> Stamps {
+    db.iter()
+        .flat_map(|(_, s)| s.inputs.iter())
+        .map(|path| (path.clone(), stamp(path)))
+        .collect()
+}
 fn stamp(path: &Path) -> Stamp {
     let meta = path.metadata().ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
-fn inputs(db: &AssetDatabase) -> Vec<Stamp> {
-    db.iter()
-        .flat_map(|(_, s)| s.inputs.iter().map(|p| stamp(p)))
-        .collect()
+/// Keep the source identity and file versions seen by the review, not just
+/// the list displayed in the UI. No pixels are decoded on the UI thread.
+#[derive(Clone)]
+pub(super) struct Impact {
+    pub key: String,
+    pub models: Vec<String>,
+    pub summary: String,
+    db: AssetDatabase,
+    seen: Stamps,
+}
+impl Impact {
+    pub fn current(&self, db: &AssetDatabase) -> bool {
+        self.db == *db && self.seen.iter().all(|(path, was)| stamp(path) == *was)
+    }
+}
+impl Editor {
+    pub(super) fn review_import(&mut self, key: &str) -> io::Result<()> {
+        self.review_models(key, std::iter::once(key))
+    }
+    pub(super) fn review_models<'a>(
+        &mut self,
+        key: &str,
+        selected: impl Iterator<Item = &'a str>,
+    ) -> io::Result<()> {
+        if self.peer.is_some() || self.levels.directory.is_none() || self.pending_import.is_some() {
+            return Err(super::invalid("请在本地项目中完成其他导入"));
+        }
+        let mut inputs = std::collections::BTreeSet::new();
+        let mut selected_keys = std::collections::BTreeSet::new();
+        for name in selected {
+            let s = self
+                .sources
+                .source(name)
+                .ok_or_else(|| super::invalid("找不到模型输入"))?;
+            inputs.extend(s.inputs.iter().cloned());
+            selected_keys.insert(name.to_owned());
+        }
+        let models: Vec<_> = self
+            .sources
+            .iter()
+            .filter(|(k, s)| {
+                !project::image_key(k)
+                    && (selected_keys.contains(*k) || !s.inputs.is_disjoint(&inputs))
+            })
+            .map(|(k, _)| k.to_owned())
+            .collect();
+        let mut seen = Stamps::new();
+        let mut actors = 0;
+        for name in &models {
+            if let Some(s) = self.sources.source(name) {
+                for file in &s.inputs {
+                    seen.entry(file.clone()).or_insert_with(|| stamp(file));
+                }
+            }
+            if let Some(slot) = self.palette.iter().position(|k| k == name) {
+                actors += self
+                    .documents()
+                    .map(|(_, m)| self.users_of(m, slot).len())
+                    .sum::<usize>();
+            }
+        }
+        let missing = seen.values().filter(|v| v.is_none()).count();
+        let summary = format!(
+            "重导入影响    {} 个模型  ·  {} 个文件  ·  {} 个对象引用  ·  {} 个缺失\n{}",
+            models.len(),
+            seen.len(),
+            actors,
+            missing,
+            models.join("   /   ")
+        );
+        self.impact = Some(Impact {
+            key: key.into(),
+            models,
+            summary,
+            db: self.sources.clone(),
+            seen,
+        });
+        Ok(())
+    }
 }
 pub struct Watch {
     map: Stamp,
-    assets: Vec<Stamp>,
+    assets: Stamps,
+    attempted: Option<Stamps>,
     pool: AssetPool<u64, Models>,
     scope: SceneScope,
-    pending: Option<(u64, Vec<Stamp>)>,
+    pending: Option<(u64, Stamps)>,
     epoch: u64,
 }
 impl Watch {
@@ -29,16 +112,30 @@ impl Watch {
         Self {
             map: stamp(path),
             assets: inputs(assets),
+            attempted: None,
             pool: AssetPool::new(usize::MAX, 1),
             scope: SceneScope::new(),
             pending: None,
             epoch: 0,
         }
     }
+    pub fn refreshed(&mut self, db: &AssetDatabase, keys: &[String]) {
+        self.pending = None;
+        self.attempted = None;
+        for key in keys {
+            if let Some(s) = db.source(key) {
+                for input in &s.inputs {
+                    self.assets.insert(input.clone(), stamp(input));
+                }
+            }
+        }
+        self.assets
+            .retain(|path, _| db.affected(path).next().is_some());
+    }
     pub fn saved(&mut self, path: &Path) {
         self.map = stamp(path);
     }
-    fn poll(&mut self, db: &AssetDatabase) -> io::Result<Option<Models>> {
+    fn poll(&mut self, db: &AssetDatabase) -> io::Result<Option<(Models, Stamps)>> {
         let current = inputs(db);
         if let Some((key, seen)) = &self.pending {
             let errors = self.pool.poll();
@@ -55,16 +152,31 @@ impl Watch {
                 let stale = *seen != current;
                 self.pending = None;
                 if !stale {
-                    return Ok(Some((*models).clone()));
+                    return Ok(Some(((*models).clone(), current)));
                 }
             }
         }
-        if current != self.assets {
+        if current == self.assets {
+            self.attempted = None;
+        }
+        if current != self.assets && self.attempted.as_ref() != Some(&current) {
             self.pool.trim();
             self.epoch = self.epoch.wrapping_add(1);
-            let db = db.clone();
+            // Keep the declared key for every shared input. Exclude unaffected
+            // meshes from the worker request and preserve their GPU identities.
+            let mut dirty = AssetDatabase::default();
+            for (key, source) in db.iter() {
+                if source
+                    .inputs
+                    .iter()
+                    .any(|p| current.get(p) != self.assets.get(p))
+                {
+                    dirty.register(key, source.file.clone(), source.inputs.clone())?;
+                }
+            }
+            let db = dirty;
             let bytes = current
-                .iter()
+                .values()
                 .flatten()
                 .fold(0usize, |n, (_, size)| n.saturating_add(*size as usize))
                 .max(1);
@@ -76,7 +188,9 @@ impl Watch {
                     ))
                 })
                 .map_err(io::Error::other)?;
-            self.assets = current.clone();
+            // Do not spin on a failed import. Next time an input changes,
+            // diff against the last *published* set, not this attempt.
+            self.attempted = Some(current.clone());
             self.pending = Some((self.epoch, current));
         }
         Ok(None)
@@ -84,7 +198,7 @@ impl Watch {
 }
 impl Editor {
     pub(super) fn changed_files(&mut self) -> io::Result<Option<&'static str>> {
-        if self.drag.is_some() || self.session.is_some() {
+        if self.drag.is_some() || self.session.is_some() || self.pending_import.is_some() {
             return Ok(None);
         }
         let Some(watch) = &mut self.watch else {
@@ -96,12 +210,20 @@ impl Editor {
         if map_changed {
             watch.map = current;
         }
-        if let Some((models, images)) = models {
+        if let Some(((changed, images), seen)) = models {
+            let mut models = self.assets.clone();
+            models.extend(changed);
             for (_, map) in self.documents() {
                 super::workbench::motion::validate(map, &models)?;
             }
+            if let Some(w) = self.watch.as_mut() {
+                w.assets = seen;
+                w.attempted = None;
+            }
             self.assets = models;
-            self.images = images;
+            self.images.extend(images);
+            self.edited_models = Default::default();
+            self.forest = Default::default();
             self.surfaces = Default::default();
             if !map_changed {
                 return Ok(Some("模型与材质已更新"));

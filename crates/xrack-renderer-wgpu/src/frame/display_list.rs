@@ -2747,8 +2747,11 @@ impl Renderer {
     }
 
     fn plain_label_node(node: &Node) -> bool {
+        node.opacity() == 1.0 && Self::plain_label_content(node)
+    }
+
+    pub(crate) fn plain_label_content(node: &Node) -> bool {
         matches!(item_paint(node), ItemPaint::Label | ItemPaint::Text)
-            && node.opacity() == 1.0
             && node.children.is_empty()
             && node.list.is_none()
             && node.properties.keys().all(|name| {

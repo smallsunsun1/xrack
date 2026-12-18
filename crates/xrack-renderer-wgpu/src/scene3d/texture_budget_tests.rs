@@ -206,6 +206,8 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
     })?;
     assert_eq!(device.limits().max_sampled_textures_per_shader_stage, 16);
     let mut renderer = Renderer::with_device(RenderDevice {
+        #[cfg(not(target_arch = "wasm32"))]
+        programs: crate::compilation::cache(&device),
         instance,
         adapter,
         device,

@@ -3,6 +3,7 @@ use crate::PaintRegistration;
 use std::{borrow::Cow, collections::VecDeque, rc::Rc};
 use wgpu::util::DeviceExt;
 use xrack_assets::shader2d::{self, texture_binding, uniform_binding};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::{
     Color, RecordValue,
     shader_uniforms::{ShaderUniformField, pack_uniforms},
@@ -73,13 +74,32 @@ pub(super) struct ShaderProgram {
     uniforms: Vec<ShaderUniformField>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn precompile(
+    device: &wgpu::Device,
+    source: &str,
+    textures: usize,
+) -> Result<(), String> {
+    ShaderProgram::compile(device, source, textures).map(drop)
+}
+
+struct CompiledEffect {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    uniforms: Vec<ShaderUniformField>,
+}
+
 impl ShaderProgram {
-    fn new(device: &wgpu::Device, source: &str, textures: usize) -> Result<Self, String> {
+    fn compile(
+        device: &wgpu::Device,
+        source: &str,
+        textures: usize,
+    ) -> Result<CompiledEffect, String> {
         let shader2d::ShaderSource { wgsl, uniforms } =
             shader2d::validated_source(source, textures)?;
         #[cfg(not(target_arch = "wasm32"))]
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 2D shader effect"),
             source: wgpu::ShaderSource::Wgsl(Cow::Owned(wgsl)),
         });
@@ -109,16 +129,16 @@ impl ShaderProgram {
                 (slots * 16) as u64,
             ));
         }
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack 2D shader bindings"),
             entries: &entries,
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("XRack 2D shader pipeline layout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack 2D shader effect"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -147,6 +167,19 @@ impl ShaderProgram {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(format!("invalid WGSL shader effect: {error}"));
         }
+        Ok(CompiledEffect {
+            layout,
+            pipeline,
+            uniforms,
+        })
+    }
+
+    fn new(device: &wgpu::Device, source: &str, textures: usize) -> Result<Self, String> {
+        let CompiledEffect {
+            layout,
+            pipeline,
+            uniforms,
+        } = Self::compile(device, source, textures)?;
         let transparent = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("XRack missing shader input"),
             size: wgpu::Extent3d {
@@ -247,19 +280,22 @@ impl ShaderProgram {
             layout: &self.layout,
             entries: &entries,
         });
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("XRack 2D shader effect"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: ctx.target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let mut pass = xrack_painter::renderer::timing::render(
+            ctx.encoder,
+            &wgpu::RenderPassDescriptor {
+                label: Some("XRack 2D shader effect"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: ctx.target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);

@@ -50,6 +50,8 @@ pub enum Op {
     Task,
     /// Pure filter of an imported image (no input) or one immutable version.
     Filter,
+    /// A 2x2 min/max depth reduction that writes every level of the chain.
+    DepthInterval,
     Raster,
     Grid(u8),
     Inject,
@@ -120,7 +122,7 @@ pub struct FilterRun {
 
 impl RenderGraph {
     pub fn add(&mut self, label: impl Into<String>, op: Op, inputs: &[Id]) -> Result<Id, String> {
-        if op == Op::Filter && inputs.len() > 1 {
+        if matches!(op, Op::Filter | Op::DepthInterval) && inputs.len() > 1 {
             return Err("an image filter can only read one version".into());
         }
         let label = label.into();
@@ -163,7 +165,7 @@ impl RenderGraph {
         reads: &mut [&mut Resource],
         writes: &mut [&mut Resource],
     ) -> Result<Id, String> {
-        if op == Op::Filter {
+        if matches!(op, Op::Filter | Op::DepthInterval) {
             return Err("use immutable graph versions for fusible filters".into());
         }
         let mut inputs = Vec::new();
@@ -298,10 +300,50 @@ impl RenderGraph {
     }
 
     // Rust reference and independent check on the native execution boundary.
+    /// Compile the actual dependency chain for a packed Hi-Z pyramid.
+    /// All levels escape into visibility testing. Neither the scheduler
+    /// nor the lowering may delete the interior results.
+    pub fn depth_reductions(
+        backend: Backend,
+        levels: usize,
+        dump: bool,
+    ) -> Result<(Vec<usize>, Timing), String> {
+        if !(1..=32).contains(&levels) {
+            return Err("invalid depth level count".into());
+        }
+        let mut graph = Self::default();
+        let mut ids = Vec::with_capacity(levels);
+        for i in 0..levels {
+            let deps = ids.last().map_or(&[][..], std::slice::from_ref);
+            let id = graph.add(format!("depth{i}"), Op::DepthInterval, deps)?;
+            graph.output(id)?;
+            ids.push(id);
+        }
+        let (plan, timing) = graph.compile(backend, dump)?;
+        if plan.order != ids {
+            return Err("incompatible depth order".into());
+        }
+        let mut stages = Vec::new();
+        let mut start = 0;
+        while start < levels {
+            let count = plan
+                .filters
+                .iter()
+                .find(|r| r.start == start && r.keep_first)
+                .map_or(1, |r| r.depth);
+            if !(1..=4).contains(&count) || start + count > levels {
+                return Err("bad depth reduction extent".into());
+            }
+            stages.push(count);
+            start += count;
+        }
+        Ok((stages, timing))
+    }
+
     fn filter_runs(&self, order: &[Id]) -> Vec<FilterRun> {
         if !order
             .iter()
-            .any(|id| self.nodes[id.index()].op == Op::Filter)
+            .any(|id| matches!(self.nodes[id.index()].op, Op::Filter | Op::DepthInterval))
         {
             return vec![];
         }
@@ -315,15 +357,18 @@ impl RenderGraph {
         }
         let mut candidates = Vec::new();
         for (start, &head) in order.iter().enumerate() {
-            if self.nodes[head.index()].op != Op::Filter {
-                continue;
-            }
+            let op = self.nodes[head.index()].op;
+            let limit = match op {
+                Op::DepthInterval => 4,
+                Op::Filter => 7,
+                _ => continue,
+            };
             let mut depth = 1;
-            for edge in order[start..].windows(2).take(6) {
+            for edge in order[start..].windows(2).take(limit - 1) {
                 let next = &self.nodes[edge[1].index()];
-                if next.op != Op::Filter
+                if next.op != op
                     || next.inputs != [edge[0]]
-                    || (depth > 1 && users[edge[0].index()] != 1)
+                    || (op == Op::Filter && depth > 1 && users[edge[0].index()] != 1)
                 {
                     break;
                 }
@@ -352,12 +397,15 @@ impl RenderGraph {
             let node = &self.nodes[id.index()];
             if let Some(prev) = previous
                 && !node.inputs.contains(&prev)
-                && !matches!(node.op, Op::Raster | Op::Task | Op::Filter)
+                && !matches!(
+                    node.op,
+                    Op::Raster | Op::Task | Op::Filter | Op::DepthInterval
+                )
             {
                 return Err(format!("broken light dependency at {}", node.label));
             }
             match node.op {
-                Op::Task | Op::Raster | Op::Filter if step.is_none() => {
+                Op::Task | Op::Raster | Op::Filter | Op::DepthInterval if step.is_none() => {
                     closed = mask != 0;
                     continue;
                 }

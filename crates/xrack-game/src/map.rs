@@ -142,6 +142,7 @@ impl WorldMap {
         self.objects.retain(|p| !keys.contains(&p.id));
         self.labels.retain(|k, _| !keys.contains(k));
         for &key in keys {
+            self.scene.forget_layer_member(key);
             self.scene.assign(key, Default::default());
         }
     }
@@ -412,6 +413,22 @@ impl<T> Revision<T> {
     }
 }
 
+/// An opaque destination survives trimming, unlike a row index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryPoint {
+    pub id: u64,
+    pub label: String,
+}
+impl HistoryPoint {
+    fn new(label: impl Into<String>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            label: label.into(),
+        }
+    }
+}
 /// Each accepted operation is a single undo step, including multi-object
 /// brushes. Validate a draft before publishing it to the live preview.
 pub struct History<T> {
@@ -419,6 +436,8 @@ pub struct History<T> {
     saved: Option<T>,
     undo: VecDeque<Revision<T>>,
     redo: Vec<Revision<T>>,
+    points: VecDeque<HistoryPoint>,
+    saved_id: Option<u64>,
     limit: usize,
 }
 impl<T: Clone + PartialEq> History<T> {
@@ -428,6 +447,8 @@ impl<T: Clone + PartialEq> History<T> {
             saved: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            points: VecDeque::from([HistoryPoint::new("初始状态")]),
+            saved_id: None,
             limit,
         }
     }
@@ -435,6 +456,7 @@ impl<T: Clone + PartialEq> History<T> {
         &self.current
     }
     pub fn mark_saved(&mut self) {
+        self.saved_id = Some(self.cursor());
         self.saved = Some(self.current.clone())
     }
     pub fn dirty(&self) -> bool {
@@ -447,19 +469,89 @@ impl<T: Clone + PartialEq> History<T> {
         !self.redo.is_empty()
     }
     pub fn edit<E>(&mut self, change: impl FnOnce(&mut T) -> Result<(), E>) -> Result<bool, E> {
+        self.transaction("编辑场景", change)
+    }
+    /// Apply related mutations to one unpublished draft. Errors and no-ops
+    /// leave both the document and the redo branch untouched.
+    pub fn transaction<E>(
+        &mut self,
+        label: impl Into<String>,
+        change: impl FnOnce(&mut T) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let mut draft = self.current.clone();
         change(&mut draft)?;
         if draft == self.current {
             return Ok(false);
         }
         let old = std::mem::replace(&mut self.current, draft);
-        self.record(Revision::Snapshot(old));
+        self.record(Revision::Snapshot(old), label);
         Ok(true)
     }
-    fn record(&mut self, entry: Revision<T>) {
+    pub fn points(&self) -> impl DoubleEndedIterator<Item = &HistoryPoint> {
+        self.points.iter()
+    }
+    pub fn cursor(&self) -> u64 {
+        self.points[self.undo.len()].id
+    }
+    pub fn saved_cursor(&self) -> Option<u64> {
+        self.saved_id
+    }
+    pub fn label_last_edit(&mut self, previous: u64, label: impl Into<String>) {
+        if self.redo.is_empty()
+            && !self.undo.is_empty()
+            && self.points[self.undo.len() - 1].id == previous
+        {
+            self.points[self.undo.len()].label = label.into();
+        }
+    }
+    /// Invalid, discarded and foreign destinations cannot partially seek.
+    pub fn seek(&mut self, id: u64) -> bool {
+        let Some(pos) = self.points.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        while self.undo.len() > pos {
+            self.undo();
+        }
+        while self.undo.len() < pos {
+            self.redo();
+        }
+        true
+    }
+    /// Combine the applied edits after a retained point. Preserve the saved
+    /// boundary and any future branch. Compact the group into one snapshot.
+    pub fn group_since(&mut self, id: u64, label: impl Into<String>) -> bool {
+        let Some(start) = self.points.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let end = self.undo.len();
+        if start + 1 >= end
+            || self
+                .points
+                .iter()
+                .take(end)
+                .skip(start + 1)
+                .any(|p| Some(p.id) == self.saved_id)
+        {
+            return false;
+        }
+        // Replay inverse deltas on an unpublished copy, dropping all
+        // intermediate snapshots even when the same group is extended.
+        let mut before = self.current.clone();
+        for mut entry in self.undo.drain(start..).rev() {
+            entry.swap(&mut before);
+        }
+        self.undo.push_back(Revision::Snapshot(before));
+        self.points[end].label = label.into();
+        self.points.drain(start + 1..end);
+        true
+    }
+    fn record(&mut self, entry: Revision<T>, label: impl Into<String>) {
+        self.points.truncate(self.undo.len() + 1);
+        self.points.push_back(HistoryPoint::new(label));
         self.undo.push_back(entry);
         if self.undo.len() > self.limit {
             self.undo.pop_front();
+            self.points.pop_front();
         }
         self.redo.clear();
     }
@@ -488,11 +580,53 @@ impl History<WorldMap> {
         if change.is_empty() {
             return Ok(false);
         }
-        self.record(Revision::Delta(Box::new(move |map| change.swap(map))));
+        self.record(
+            Revision::Delta(Box::new(move |map| change.swap(map))),
+            "移动对象",
+        );
         Ok(true)
     }
 }
 
+#[test]
+fn history_groups_deltas_handles_trimming_and_drops_only_committed_branches() -> io::Result<()> {
+    let mut m = WorldMap::new([8, 8], [16, 16])?;
+    let id = m.place("actor", [12, 15])?;
+    let mut h = History::new(m.clone(), 3);
+    h.mark_saved();
+    let start = h.cursor();
+    h.translate(&[id], [1, 3])?;
+    let mid = h.cursor();
+    h.transaction("add", |m| m.place("b", [20, 25]).map(drop))?;
+    let end = h.cursor();
+    assert!(h.group_since(start, "pair"));
+    assert!(!h.seek(mid));
+    assert!(h.seek(start));
+    assert_eq!(h.current(), &m);
+    assert!(!h.dirty());
+    assert!(
+        h.transaction("failed", |doc| {
+            doc.place("bad", [10, 10])?;
+            Err(io::Error::other("reject"))
+        })
+        .is_err()
+    );
+    assert!(h.seek(end));
+    assert_eq!(h.current().objects[0].at, [13, 18]);
+    assert_eq!(h.current().objects.len(), 2);
+    h.mark_saved();
+    h.translate(&[id], [1, 0])?;
+    assert!(!h.group_since(start, "cross save"));
+    assert!(h.seek(start));
+    h.translate(&[id], [4, 2])?;
+    assert!(!h.seek(end));
+    for _ in 0..4 {
+        h.translate(&[id], [1, 0])?;
+    }
+    assert_eq!(h.points().count(), 4);
+    assert!(!h.seek(start));
+    Ok(())
+}
 #[test]
 fn translations_interleave_with_topology_and_restore_prefab_origins() -> io::Result<()> {
     let mut map = WorldMap::new([16, 16], [16, 16])?;
@@ -616,6 +750,20 @@ impl ObjectLayer {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditConflict {
+    pub actor: u32,
+    pub path: String,
+    pub base: String,
+    pub local: String,
+    pub remote: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditChoice {
+    Local,
+    Remote,
+}
+
 /// Three-way merge for independently edited points and components on a
 /// shared layout. Structural changes must be reconciled by the author.
 impl WorldMap {
@@ -624,6 +772,22 @@ impl WorldMap {
         local: &Self,
         other: &Self,
         registry: &xrack_ecs::Registry,
+    ) -> io::Result<Self> {
+        self.merge_resolving(local, other, registry, |row| {
+            Err(invalid(format!(
+                "conflicting {} on object {}",
+                row.path, row.actor
+            )))
+        })
+    }
+    /// The baseline and both inputs remain untouched, even if a choice
+    /// produces an invalid reference. Topology changes are never guessed.
+    pub fn merge_resolving(
+        &self,
+        local: &Self,
+        other: &Self,
+        registry: &xrack_ecs::Registry,
+        mut choose: impl FnMut(EditConflict) -> io::Result<EditChoice>,
     ) -> io::Result<Self> {
         fn layout(map: &WorldMap) -> io::Result<WorldMap> {
             map.validate()?;
@@ -646,21 +810,36 @@ impl WorldMap {
         for (i, obj) in self.objects.iter().enumerate() {
             let id = obj.id;
             if other.label(id) != self.label(id) && local.label(id) != other.label(id) {
-                if local.label(id) != self.label(id) {
-                    return Err(invalid(format!("conflicting names on object {id}")));
-                }
-                if let Some(s) = other.label(id) {
-                    merged.labels.insert(id, s.to_owned());
-                } else {
-                    merged.labels.remove(&id);
+                let label = |m: &Self| m.label(id).unwrap_or("—").to_owned();
+                if local.label(id) == self.label(id)
+                    || choose(EditConflict {
+                        actor: id,
+                        path: "name".into(),
+                        base: label(self),
+                        local: label(local),
+                        remote: label(other),
+                    })? == EditChoice::Remote
+                {
+                    if let Some(s) = other.label(id) {
+                        merged.labels.insert(id, s.to_owned());
+                    } else {
+                        merged.labels.remove(&id);
+                    }
                 }
             }
             let incoming = other.objects[i].at;
             let current = local.objects[i].at;
-            if incoming != obj.at && current != incoming {
-                if current != obj.at {
-                    return Err(invalid(format!("conflicting positions on object {id}")));
-                }
+            if incoming != obj.at
+                && current != incoming
+                && (current == obj.at
+                    || choose(EditConflict {
+                        actor: id,
+                        path: "position".into(),
+                        base: format!("{:?}", obj.at),
+                        local: format!("{current:?}"),
+                        remote: format!("{incoming:?}"),
+                    })? == EditChoice::Remote)
+            {
                 merged.objects[i].at = incoming;
             }
             let original = self.scene.components(id).unwrap_or(&empty);
@@ -688,16 +867,43 @@ impl WorldMap {
                             if remote[path] == *base || remote[path] == local[path] {
                                 continue;
                             }
-                            if local[path] != *base {
-                                return Err(invalid(format!(
-                                    "conflicting field {k}.{path} on object {id}"
-                                )));
+                            if local[path] != *base
+                                && choose(EditConflict {
+                                    actor: id,
+                                    path: format!("{k}.{path}"),
+                                    base: base.clone(),
+                                    local: local[path].clone(),
+                                    remote: remote[path].clone(),
+                                })? == EditChoice::Local
+                            {
+                                continue;
                             }
                             local.insert(path.clone(), remote[path].clone());
                         }
                         continue;
                     }
-                    return Err(invalid(format!("conflicting component {k} on object {id}")));
+                    let view = |value: Option<&xrack_ecs::Fields>| {
+                        value.map_or_else(
+                            || "已移除".to_owned(),
+                            |fields| {
+                                fields
+                                    .iter()
+                                    .map(|(k, v)| format!("{k} = {v}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            },
+                        )
+                    };
+                    if choose(EditConflict {
+                        actor: id,
+                        path: format!("{k} (整个组件)"),
+                        base: view(original.get(k)),
+                        local: view(data.get(k)),
+                        remote: view(incoming.get(k)),
+                    })? == EditChoice::Local
+                    {
+                        continue;
+                    }
                 }
                 if let Some(fields) = incoming.get(k) {
                     data.insert(k.clone(), fields.clone());

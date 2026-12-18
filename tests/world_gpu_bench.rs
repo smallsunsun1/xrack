@@ -8,6 +8,15 @@ use xrack_renderer_wgpu::{Renderer, gpu_world::*};
 use xrack_runtime::Component;
 #[derive(Parser)]
 struct Options {
+    /// Target time for 3D timestamps and optional preparation work.
+    #[arg(long,value_parser=clap::value_parser!(u64).range(1000..=1_000_000))]
+    gpu_budget_us: Option<u64>,
+    /// Queue built-in render and compute families before loading the scene.
+    #[arg(long)]
+    warm_programs: bool,
+    /// Also compile this many independent compute variants during measured frames.
+    #[arg(long, default_value_t=0,value_parser=clap::value_parser!(u32).range(0..=96))]
+    compile_variants: u32,
     #[arg(long,default_value_t=10000,value_parser=clap::value_parser!(u32).range(1..=100000))]
     actors: u32,
     /// Maximum actors per shard, reduced further by the adapter.
@@ -203,6 +212,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
     ))?;
     renderer.set_viewport_statistics_enabled(!opt.no_timing);
+    use xrack_renderer_wgpu::compilation::{GameProgram as P, PipelineRequest, Priority};
+    if let Some(us) = opt.gpu_budget_us {
+        renderer.set_gpu_budget(std::time::Duration::from_micros(us))?;
+    }
+    if opt.warm_programs {
+        renderer.prepare_game_programs(
+            &[
+                P::Crowd,
+                P::Particles,
+                P::Mesh,
+                P::AmbientOcclusion,
+                P::Display,
+                P::Bloom,
+                P::DepthOfField,
+                P::Grid,
+                P::InstanceCompaction,
+            ],
+            Priority::Soon,
+        )?;
+    }
+    if opt.compile_variants > opt.frames {
+        return Err("--compile-variants cannot exceed --frames".into());
+    }
     let mut app = SceneExtensionProbe::new();
     let (pixel_width, pixel_height, scale) = if opt.uhd {
         app.set_view_height(xrack_runtime::Length(54.));
@@ -489,6 +521,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = vec![];
     let mut device = vec![];
     let mut animate = vec![];
+    let mut pyramid = vec![];
     let mut lighting = vec![];
     let mut voxel = vec![];
     let mut particle = vec![];
@@ -519,6 +552,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let start = Instant::now();
         frame.seconds = i as f32 / 60.;
+        if i >= 16 && i - 16 < opt.compile_variants {
+            // Keep compilation pressure independent of the timed draw. Each
+            // WGSL program varies the culling threshold; no extra dispatch.
+            let radius = i - 15;
+            let source=format!("@group(0) @binding(0) var<storage,read_write> flags: array<u32>;
+                @compute @workgroup_size(64) fn classify(@builtin(global_invocation_id) id:vec3u) {{
+                    if id.x<arrayLength(&flags) {{ flags[id.x]=select(0u,1u,flags[id.x]>{radius}u); }}
+                }}");
+            renderer.prepare_program(
+                PipelineRequest::compute_wgsl("stress culling variant", source, "classify"),
+                Priority::Background,
+            )?;
+        }
         if opt.pulse {
             // Exercise reporting a change, rebuilding a cache and replaying it.
             match i % 24 {
@@ -639,6 +685,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let vt = sum(&["resolve"]);
             let main = sum(&["XRack 3D viewport"]);
             let depth = sum(&["Occluder depth", "Hi-Z reduce"]);
+            pyramid.push(sum(&["Hi-Z reduce"]));
             let cluster = sum(&["Meshlet bounds", "Meshlet test", "pack_meshlets"]);
             if let Some(f) = &mut file {
                 writeln!(
@@ -708,6 +755,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &mut host,
         ),
         ("tracked_gpu_ns", &mut device),
+        ("pyramid_gpu_ns", &mut pyramid),
         ("pose_gpu_ns", &mut animate),
         ("gi_gpu_ns", &mut lighting),
         ("voxel_gpu_ns", &mut voxel),
@@ -719,9 +767,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         times.sort_unstable();
         let pct = |v: usize| times[(times.len() * v).div_ceil(100) - 1];
         let budget = if name.starts_with("host_") {
-            16666
+            opt.gpu_budget_us.unwrap_or(16666)
         } else {
-            16666666
+            opt.gpu_budget_us.map_or(16666666, |us| us * 1000)
         };
         let missed = times.iter().filter(|&&v| v > budget).count();
         println!(
@@ -733,6 +781,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             times[times.len() - 1]
         );
     }
+    let mut work = renderer.poll_programs();
+    println!("compilation_at_end={work:?}");
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    while work.queued + work.running > 0 {
+        if Instant::now() >= deadline {
+            return Err("preparation did not drain".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        work = renderer.drain_preparation();
+    }
+    if let Some(err) = renderer.take_compilation_error() {
+        return Err(err.into());
+    }
+    println!(
+        "compilation_after_drain={work:?} cache={:?}",
+        renderer.program_cache_stats()
+    );
     if let Some(ceiling) = opt.max_frame_us
         && host.last().is_none_or(|&v| v > ceiling)
     {

@@ -17,9 +17,11 @@ pub(crate) const NAME: &str = "ClipEdits";
 pub(crate) struct Edits {
     model: String,
     keys: Vec<Key>,
+    pages: Vec<String>,
 }
 
-#[derive(Clone, Default, Reflect)]
+#[derive(Clone, Default, Reflect, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Key {
     clip: String,
     node: u32,
@@ -79,7 +81,44 @@ impl Key {
 }
 
 impl Edits {
+    // Small hand-authored edits retain their original reflected paths.
+    // Dense samples are encoded in bounded groups to keep the component
+    // below the scene field limit as well as the reflected list limit.
+    const PAGE: usize = 32;
+    const CAPACITY: usize = Self::PAGE * xrack_ecs::MAX_LIST_ITEMS;
+    fn unpack(mut self) -> io::Result<Self> {
+        for page in std::mem::take(&mut self.pages) {
+            if page.len() > 8192 {
+                return Err(invalid("无效的关键帧数据块"));
+            }
+            let keys: Vec<Key> = serde_json::from_str(&page)?;
+            if keys.len() > Self::PAGE || self.keys.len() + keys.len() > Self::CAPACITY {
+                return Err(invalid("关键帧数据过长"));
+            }
+            self.keys.extend(keys);
+        }
+        Ok(self)
+    }
+    fn packed(mut self) -> io::Result<Self> {
+        if self.keys.len() > Self::CAPACITY {
+            return Err(invalid("动画覆盖超过分段容量"));
+        }
+        if self.keys.len() > Self::PAGE {
+            let keys = std::mem::take(&mut self.keys);
+            for group in keys.chunks(Self::PAGE) {
+                let text = serde_json::to_string(group)?;
+                if text.len() > 8192 {
+                    return Err(invalid("关键帧数据块过长，请缩短片段名"));
+                }
+                self.pages.push(text);
+            }
+        }
+        Ok(self)
+    }
     pub(super) fn bake(&self, mesh: &MeshAsset3D, model: &str) -> io::Result<MeshAsset3D> {
+        if !self.pages.is_empty() {
+            return self.clone().unpack()?.bake(mesh, model);
+        }
         if self.keys.is_empty() {
             return Ok(mesh.clone());
         }
@@ -174,6 +213,39 @@ impl Edits {
 pub(crate) fn validate(map: &WorldMap, assets: &BTreeMap<String, MeshAsset3D>) -> io::Result<()> {
     crate::sequencer::validate(map, assets)?;
     for p in &map.objects {
+        if map
+            .scene
+            .components(p.id)
+            .is_some_and(|m| m.contains_key("RootMotion") || m.contains_key("MotionMatching"))
+        {
+            let visual = play::visual(map, p.id);
+            let name = visual
+                .as_ref()
+                .and_then(|v| v.model.key())
+                .unwrap_or(&p.kind);
+            let mesh = assets
+                .get(name)
+                .ok_or_else(|| invalid("根运动与动作匹配需要动画模型"))?;
+            let check = |clip: &str, ms: u32| {
+                if ms == 0 || (mesh.animation_duration(clip) * 1000. - f64::from(ms)).abs() > 1. {
+                    Err(invalid("动作片段已移除或时长改变，请重新采样"))
+                } else {
+                    Ok(())
+                }
+            };
+            if let Some(d) = play::read::<xrack_game::motion::RootMotion>(map, p.id, "RootMotion") {
+                d.validate().map_err(invalid)?;
+                check(&d.clip, d.duration_ms)?;
+            }
+            if let Some(lib) =
+                play::read::<xrack_game::motion::MotionMatching>(map, p.id, "MotionMatching")
+            {
+                lib.database().map_err(invalid)?;
+                for g in lib.clips {
+                    check(&g.clip, g.duration_ms)?;
+                }
+            }
+        }
         if let Some(profile) =
             play::read::<xrack_game::motion::ControlRig>(map, p.id, controls::COMPONENT)
         {
@@ -188,8 +260,12 @@ pub(crate) fn validate(map: &WorldMap, assets: &BTreeMap<String, MeshAsset3D>) -
             controls::validate(map, &profile, model)
                 .map_err(|e| io::Error::other(format!("#{} · {name} · {e}", p.id)))?;
         }
-        if let Some(space) =
-            play::read::<xrack_game::animation::BlendSpace>(map, p.id, "BlendSpace")
+        super::blend::validate_states(map, p.id)?;
+        let states = play::read::<xrack_game::animation::StateBlends>(map, p.id, "StateBlends")
+            .unwrap_or_default();
+        for space in play::read::<xrack_game::animation::BlendSpace>(map, p.id, "BlendSpace")
+            .into_iter()
+            .chain(states.entries.into_iter().map(|binding| binding.space))
         {
             let visual = play::visual(map, p.id);
             let name = visual
@@ -224,7 +300,42 @@ pub(crate) fn validate(map: &WorldMap, assets: &BTreeMap<String, MeshAsset3D>) -
     Ok(())
 }
 
+// Only the presentation copy is held in place. Releasing the motor recovers
+// the source curve including every hand-authored edit.
+fn in_place(mesh: &MeshAsset3D, clip: &str, name: &str) -> Option<MeshAsset3D> {
+    let rig = rig(mesh)?;
+    let slot = mesh
+        .animation_clip_selectors()
+        .snapshot()
+        .iter()
+        .position(|c| c == clip)?;
+    let track =
+        rig.clips().get(slot)?.tracks.iter().find(|t| {
+            t.property == Property::Translation && rig.nodes()[t.node].parent.is_none()
+        })?;
+    let first = track.sample_at(0.)?;
+    let mut local = Edits {
+        model: name.to_owned(),
+        ..Default::default()
+    };
+    for &time in &track.times {
+        let v = track.sample_at(time)?;
+        local.keys.push(Key {
+            clip: clip.to_owned(),
+            channel: "translation".into(),
+            node: rig.nodes()[track.node].source_node,
+            time,
+            x: first[0],
+            y: v[1],
+            z: first[2],
+            w: v[3],
+            ..Default::default()
+        });
+    }
+    local.bake(mesh, name).ok()
+}
 struct Cached {
+    drive: Option<Fields>,
     name: String,
     fields: Option<Fields>,
     mapping: Option<Fields>,
@@ -251,13 +362,15 @@ impl Cache {
         let input = mapping
             .and_then(|m| m.get("source"))
             .and_then(|k| assets.get(k));
-        if data.is_none() && mapping.is_none() {
+        let drive = map.scene.components(id).and_then(|m| m.get("RootMotion"));
+        if data.is_none() && mapping.is_none() && drive.is_none() {
             self.0.remove(&id);
             return base.clone();
         };
         if let Some(c) = self.0.get(&id)
             && c.name == name
             && c.source == *base
+            && c.drive.as_ref() == drive
             && c.fields.as_ref() == data
             && c.mapping.as_ref() == mapping
             && c.input.as_ref() == input
@@ -268,9 +381,14 @@ impl Cache {
         let model = play::read::<Edits>(map, id, NAME)
             .and_then(|e| e.bake(&mapped, name).ok())
             .unwrap_or(mapped);
+        let model = drive
+            .and_then(|f| f.get("clip"))
+            .and_then(|clip| in_place(&model, clip, name))
+            .unwrap_or(model);
         self.0.insert(
             id,
             Cached {
+                drive: drive.cloned(),
                 name: name.into(),
                 fields: data.cloned(),
                 mapping: mapping.cloned(),
@@ -294,7 +412,9 @@ impl Editor {
             }
         } else {
             let base = &super::transfer::base(map, id, &data.asset_name, &self.assets)?;
-            let mut edits = play::read::<Edits>(map, id, NAME).unwrap_or_default();
+            let mut edits = play::read::<Edits>(map, id, NAME)
+                .unwrap_or_default()
+                .unpack()?;
             if !edits.keys.is_empty() && edits.model != data.asset_name {
                 return Err(invalid("对象已更换模型，请先重置原模型的关键帧覆盖"));
             }
@@ -361,7 +481,7 @@ impl Editor {
                 || source.is_none()
                     && (time == 0. || time == original.clips()[self.bench.clip].duration())
             {
-                if edits.keys.len() >= xrack_ecs::MAX_LIST_ITEMS {
+                if edits.keys.len() >= Edits::CAPACITY {
                     return Err(invalid("动画覆盖已达到单对象的 64 键上限"));
                 }
                 edits.keys.push(Key {
@@ -381,7 +501,7 @@ impl Editor {
                 components.remove(NAME);
             } else {
                 edits.bake(base, &data.asset_name)?;
-                components.insert(NAME.into(), Inspection::collect(&edits).stored);
+                components.insert(NAME.into(), Inspection::collect(&edits.packed()?).stored);
             }
         }
         self.doc.edit(|m| {

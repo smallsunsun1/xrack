@@ -88,7 +88,9 @@ impl Editor {
         let mut data = ui.get_work_data();
         let name = &data.asset_name;
         let base = &crate::workbench::transfer::base(self.doc.current(), id, name, &self.assets)?;
-        let mut edits = play::read::<Edits>(self.doc.current(), id, NAME).unwrap_or_default();
+        let mut edits = play::read::<Edits>(self.doc.current(), id, NAME)
+            .unwrap_or_default()
+            .unpack()?;
         if !edits.keys.is_empty() && edits.model != *name {
             return Err(invalid("动画模型已变化"));
         }
@@ -199,7 +201,7 @@ impl Editor {
                 w,
             });
         }
-        if edits.keys.len() > xrack_ecs::MAX_LIST_ITEMS {
+        if edits.keys.len() > Edits::CAPACITY {
             return Err(invalid("此姿态超过当前对象的关键帧上限"));
         }
         data.model = edits.bake(base, name)?;
@@ -218,7 +220,7 @@ impl Editor {
             .components(id)
             .cloned()
             .unwrap_or_default();
-        components.insert(NAME.into(), Inspection::collect(&edits).stored);
+        components.insert(NAME.into(), Inspection::collect(&edits.packed()?).stored);
         self.doc.edit(|m| {
             m.set_components(id, components)?;
             self.inspector.validate(m)

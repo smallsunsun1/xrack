@@ -5,6 +5,7 @@ use crate::viewport_gpu_timing::profile::{Meter, Probe};
 #[cfg(xrg_live)]
 use std::sync::OnceLock;
 use std::{collections::BTreeMap, sync::Arc};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrg_plans::graph::{
     Backend,
     adaptive::{Candidate, Decision, Selector},
@@ -265,13 +266,13 @@ impl Tiles {
         group: [u32; 2],
         entries: &[(&str, u32)],
     ) -> Kernel {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRS bloom"),
             source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(shader.clone())),
         });
         let mut stages = Vec::new();
         for &(entry, mask) in entries {
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: None,
                 module: &module,

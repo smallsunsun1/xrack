@@ -3,6 +3,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, VecDeque},
 };
+use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::scene_effect::ShaderTextureKinds;
 
 use xrack_runtime::{
@@ -1184,21 +1185,21 @@ impl Program {
         }));
         let label = Some("XRack scene effect");
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label,
             entries: &entries,
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label,
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let wgsl = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let wgsl = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label,
             source: shader_source,
         });
         let vertex_constants = [("XR_EFFECT_REVERSE_DEPTH", f64::from(reverse_depth))];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label,
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {

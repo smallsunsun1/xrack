@@ -2,8 +2,11 @@
 //! compacted GPU draws and ordinary draws with their original instance data.
 use super::super::{MeshCache, instance_compact::Indirect};
 use super::*;
-use crate::scene3d::render_world::draws::DrawTable;
+use crate::scene3d::render_world::draws::{
+    DrawTable, PartCommands, Table, bounds as append_bounds, table,
+};
 use wgpu::BufferUsages as Use;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum Policy {
@@ -37,10 +40,11 @@ struct Packet {
     // Identical run layout to instance_compact.wgsl, but the single-group
     // kernels consume a part count instead of a prefix-block index.
     descriptors: [Vec<u8>; 2],
-    commands: Vec<u8>,
+    commands: PartCommands,
     offsets: Vec<u64>,
     draws: Vec<ColorDraw>,
     candidates: usize,
+    ranges: [Vec<Range<u32>>; 2],
 }
 impl Packet {
     fn direct(&mut self, instances: Range<u32>) {
@@ -80,10 +84,10 @@ impl Packet {
         parts: &[super::super::GpuPart],
     ) {
         let first = self.commands.len() as u64;
-        let desc = &mut self.descriptors[usize::from(range.len() > 32)];
-        for [x, y, z] in [bounds.0, bounds.1] {
-            append_floats(desc, [x, y, z, 0.]);
-        }
+        let kernel = usize::from(range.len() > 32);
+        self.ranges[kernel].push(range.clone());
+        let desc = &mut self.descriptors[kernel];
+        append_bounds(desc, bounds, parts);
         for v in [
             range.start,
             range.end,
@@ -92,7 +96,7 @@ impl Packet {
         ] {
             desc.extend(v.to_ne_bytes());
         }
-        DrawTable::append_parts(&mut self.commands, parts);
+        self.commands.append(parts);
         self.candidates += range.len();
         self.offsets.push(first);
         self.draws.push(ColorDraw {
@@ -103,13 +107,55 @@ impl Packet {
     }
 }
 
-struct Table {
-    data: Vec<u8>,
-    gpu: wgpu::Buffer,
+// Each GPU run writes only its own compacted vertex slice and argument
+// counts. Unchanged runs can survive even when other (animated) rows move.
+struct Previous {
+    source: Weak<InstanceSet>,
+    vertices: Vec<InstanceVertex>,
+    clip: [[u32; 4]; 4],
+    keep_casters: bool,
+    packet: Arc<Packet>,
+}
+
+impl Previous {
+    fn compatible(&self, packet: &Arc<Packet>, clip: [[u32; 4]; 4], len: usize) -> bool {
+        self.clip == clip
+            && self.vertices.len() == len
+            && (Arc::ptr_eq(&self.packet, packet)
+                || (self.packet.descriptors == packet.descriptors
+                    && self.packet.commands == packet.commands))
+    }
+
+    fn changes(&self, packet: &Packet, set: &Arc<InstanceSet>) -> ([Vec<u8>; 2], usize) {
+        let mut dirty = [Vec::new(), Vec::new()];
+        let mut candidates = 0;
+        if self.source.as_ptr() != Arc::as_ptr(set) {
+            for (i, out) in dirty.iter_mut().enumerate() {
+                for (range, desc) in packet.ranges[i]
+                    .iter()
+                    .zip(packet.descriptors[i].as_chunks::<48>().0)
+                {
+                    let indices = range.start as usize..range.end as usize;
+                    if self.vertices[indices.clone()] != set.vertices[indices] {
+                        out.extend_from_slice(desc);
+                        candidates += range.len();
+                    }
+                }
+            }
+        }
+        (dirty, candidates)
+    }
+}
+
+struct Bindings {
+    buffers: [wgpu::Buffer; 5],
+    group: wgpu::BindGroup,
 }
 #[derive(Default)]
 struct Slot {
     runs: [Option<Table>; 2],
+    camera: super::super::instance_compact::ResidentCamera,
+    groups: [Option<Bindings>; 2],
     args: Option<Table>,
     vertices: Option<wgpu::Buffer>,
 }
@@ -122,34 +168,16 @@ pub(super) struct Compiler {
     // class. Dynamic poses / data never participate in a cached GPU run.
     layout: Option<(Weak<InstanceDrawPlan>, Arc<Packet>)>,
     pub(super) used: bool,
-}
-fn table(
-    slot: &mut Option<Table>,
-    device: &wgpu::Device,
-    bytes: &[u8],
-    indirect: bool,
-    stats: &mut super::super::SceneDrawStats,
-) -> wgpu::Buffer {
-    if let Some(old) = slot
-        && old.data == bytes
-    {
-        stats.xrg_reused_tables += 1;
-        return old.gpu.clone();
-    }
-    stats.xrg_table_bytes += bytes.len() as u64;
-    let flags = if indirect {
-        Use::INDIRECT | Use::STORAGE
-    } else {
-        Use::STORAGE
-    };
-    let gpu = buffer(device, "XRG material batch table", bytes, flags);
-    *slot = Some(Table {
-        data: bytes.to_vec(),
-        gpu: gpu.clone(),
-    });
-    gpu
+    previous: Option<Previous>,
 }
 impl Compiler {
+    pub(super) fn discard_camera(&mut self) {
+        self.resident.camera = Default::default();
+    }
+    pub(super) fn invalidate(&mut self) {
+        self.previous = None;
+    }
+
     // Compile one scheduling decision per non-empty kernel set. The
     // order changes dispatches, never draw order or instance ownership.
     fn order(&mut self, packet: &Packet) -> Option<[Option<usize>; 2]> {
@@ -163,11 +191,10 @@ impl Compiler {
 
     fn encode(
         &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        set: &InstanceSet,
-        clip: [[f32; 4]; 4],
-        packet: &Packet,
+        (device, encoder, uploads): (&wgpu::Device, &mut wgpu::CommandEncoder, &mut SceneUploads),
+        set: &Arc<InstanceSet>,
+        (clip, keep_casters): ([[f32; 4]; 4], bool),
+        packet: &Arc<Packet>,
         stats: &mut super::super::SceneDrawStats,
     ) -> Option<(wgpu::Buffer, wgpu::Buffer)> {
         let limits = device.limits();
@@ -176,7 +203,7 @@ impl Compiler {
             || set.buffer.size() < size
             || set.buffer.size() > limits.max_storage_buffer_binding_size
             || !clip.as_flattened().iter().all(|x| x.is_finite())
-            || packet.commands.is_empty()
+            || packet.commands.len() == 0
             || packet.commands.len() as u64 > limits.max_storage_buffer_binding_size
             || packet.descriptors.iter().any(|d| {
                 d.len() as u64 > limits.max_storage_buffer_binding_size
@@ -196,20 +223,24 @@ impl Compiler {
                 .inspect_err(|error| tracing::warn!(%error,"XRG culling shader unavailable"))
                 .ok()?;
             let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRG split instance culling"),
                 source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
             });
-            let kernels = ["short_runs", "long_runs"].map(|name| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(name),
-                    layout: None,
-                    module: &shader,
-                    entry_point: Some(name),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            });
+            let wide = limits.max_compute_workgroup_size_x >= 128
+                && limits.max_compute_invocations_per_workgroup >= 128
+                && std::env::var_os("XRACK_WIDE_CULL").is_none_or(|v| v != "0");
+            let kernels =
+                ["short_runs", if wide { "wide_runs" } else { "long_runs" }].map(|name| {
+                    device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some(name),
+                        layout: None,
+                        module: &shader,
+                        entry_point: Some(name),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+                });
             if let Some(err) = pollster::block_on(errors.pop()) {
                 tracing::warn!(%err,"XRG instance pipeline fallback");
                 return None;
@@ -219,7 +250,10 @@ impl Compiler {
         let kernels = self.kernels.as_ref()?;
         // Never overwrite another view's arguments or output before it draws.
         let mut extra = Slot::default();
-        let slot = if std::mem::replace(&mut self.used, true) {
+        let primary = !std::mem::replace(&mut self.used, true);
+        let stamp = clip.map(|row| row.map(f32::to_bits));
+        let mut prior = if primary { self.previous.take() } else { None };
+        let slot = if !primary {
             &mut extra
         } else {
             &mut self.resident
@@ -233,10 +267,44 @@ impl Compiler {
             }));
         }
         let vertices = slot.vertices.as_ref()?;
-        let mut bytes = Vec::with_capacity(64);
-        append_floats(&mut bytes, clip.into_iter().flatten());
-        let camera = buffer(device, "XRG frustum", &bytes, Use::UNIFORM);
-        let args = table(&mut slot.args, device, &packet.commands, true, stats);
+        let changes = prior
+            .as_ref()
+            .filter(|old| {
+                old.keep_casters == keep_casters
+                    && old.compatible(packet, stamp, set.vertices.len())
+            })
+            .map(|old| old.changes(packet, set));
+        let args = packet.commands.allocate(&mut slot.args, device, stats);
+        // Bound CPU history. Views using temporary buffers never replace it.
+        if primary && size <= 4 * 1024 * 1024 {
+            let mut old = prior.take().unwrap_or_else(|| Previous {
+                source: Weak::new(),
+                vertices: Vec::new(),
+                clip: stamp,
+                keep_casters,
+                packet: packet.clone(),
+            });
+            if old.source.as_ptr() != Arc::as_ptr(set) {
+                old.vertices.clone_from(&set.vertices);
+                old.source = Arc::downgrade(set);
+            }
+            old.clip = stamp;
+            old.keep_casters = keep_casters;
+            old.packet = packet.clone();
+            self.previous = Some(old);
+        }
+        if changes.as_ref().is_some_and(|(_, rows)| *rows == 0) {
+            stats.xrg_visibility_hits += 1;
+            return Some((vertices.clone(), args));
+        }
+        let (descriptors, candidates) = changes
+            .as_ref()
+            .map_or((&packet.descriptors, packet.candidates), |(runs, n)| {
+                (runs, *n)
+            });
+        let camera = slot
+            .camera
+            .upload(device, encoder, uploads, clip, keep_casters, stats);
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             encoder,
             &wgpu::ComputePassDescriptor {
@@ -245,32 +313,38 @@ impl Compiler {
             },
         );
         for i in order.into_iter().flatten() {
-            let desc = &packet.descriptors[i];
+            let desc = &descriptors[i];
+            if desc.is_empty() {
+                continue;
+            }
             let groups = (desc.len() / 48) as u32;
-            let runs = table(&mut slot.runs[i], device, desc, false, stats);
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("XRG instance runs"),
-                layout: &kernels[i].get_bind_group_layout(0),
-                entries: &[
-                    (0, &set.buffer),
-                    (2, vertices),
-                    (3, &camera),
-                    (4, &args),
-                    (5, &runs),
-                ]
-                .map(|(binding, b)| wgpu::BindGroupEntry {
-                    binding,
-                    resource: b.as_entire_binding(),
-                }),
-            });
+            let runs = table(&mut slot.runs[i], device, desc, None, stats);
+            let sources = [&set.buffer, vertices, &camera, &args, &runs];
+            let key = &mut slot.groups[i];
+            if key.as_ref().is_none_or(|b| b.buffers.each_ref() != sources) {
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("XRG instance runs"),
+                    layout: &kernels[i].get_bind_group_layout(0),
+                    entries: &std::array::from_fn::<_, 5, _>(|n| wgpu::BindGroupEntry {
+                        binding: [0, 2, 3, 4, 5][n],
+                        resource: sources[n].as_entire_binding(),
+                    }),
+                });
+                *key = Some(Bindings {
+                    buffers: sources.map(Clone::clone),
+                    group,
+                });
+            } else {
+                stats.gpu_visibility_binding_hits += 1;
+            }
             pass.set_pipeline(&kernels[i]);
-            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(0, &key.as_ref()?.group, &[]);
             pass.dispatch_workgroups(groups, 1, 1);
             stats.gpu_frustum_dispatches += 1;
             stats.gpu_frustum_batches += u64::from(groups);
             stats.xrg_run_lengths[i] += u64::from(groups);
         }
-        stats.gpu_frustum_candidates += packet.candidates as u64;
+        stats.gpu_frustum_candidates += candidates as u64;
         Some((vertices.clone(), args))
     }
 }
@@ -278,7 +352,7 @@ impl Compiler {
 impl InstanceBuffers {
     pub(in super::super) fn mixed_plan(
         &mut self,
-        (device, queue, encoder): (&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder),
+        (device, queue, encoder, uploads): InstanceGpu<'_>,
         (set, objects): (&Arc<InstanceSet>, &[SceneObject]),
         (visibility, filter): (Option<&Arc<SceneVisibility>>, Option<&SceneVisibility>),
         meshes: &mut MeshCache,
@@ -366,9 +440,13 @@ impl InstanceBuffers {
         let visibility = visibility
             .cloned()
             .unwrap_or_else(|| Arc::new(SceneVisibility::all(objects.len())));
-        let (compact, args) =
-            self.mixed
-                .encode(device, encoder, set, camera.clip_rows(), &packet, stats)?;
+        let (compact, args) = self.mixed.encode(
+            (device, encoder, uploads),
+            set,
+            (camera.clip_rows(), self.keep_casters),
+            &packet,
+            stats,
+        )?;
         let (draws, starts) = packet.visible(&visibility);
         let indirect = Indirect { args, starts };
         Some(Arc::new(ColorPlan {

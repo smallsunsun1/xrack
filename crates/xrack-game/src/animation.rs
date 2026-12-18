@@ -3,7 +3,10 @@
 use crate::graph::{MotionGraph, NodeKind};
 mod space;
 use crate::{Plugin, combat::Vitals, transform::GlobalTransform};
-pub use space::{BlendPoint, BlendSpace, SpaceSample, Triangulation};
+pub use space::{
+    BlendAxis, BlendNode, BlendPoint, BlendSpace, Contribution, SpaceSample, StateBlend,
+    StateBlends, Triangulation,
+};
 use xrack_ecs::{Component, Entity, Reflect, Schedule, Stage, System, World};
 
 #[derive(Clone, Copy, Default, Reflect, Debug, PartialEq, Eq)]

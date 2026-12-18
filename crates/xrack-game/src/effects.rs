@@ -40,6 +40,8 @@ pub struct Emitter {
     pub rgba: [u8; 4],
     #[inspect(label = "偏移 cm")]
     pub offset: [i32; 3],
+    #[inspect(label = "发射模块")]
+    pub modules: Vec<EmitterModule>,
 }
 impl Default for Emitter {
     fn default() -> Self {
@@ -59,6 +61,7 @@ impl Default for Emitter {
             seed: 71,
             rgba: [255, 151, 65, 226],
             offset: [0, 0, 0],
+            modules: Vec::new(),
         }
     }
 }
@@ -72,7 +75,15 @@ impl ParticleEffect {
             if layer.offset.iter().any(|v| v.unsigned_abs() > 100000) {
                 return Err("粒子偏移过大");
             }
-            if layer.capacity() > 4096 {
+            if layer.modules.len() > 12
+                || layer
+                    .modules
+                    .iter()
+                    .any(|m| !(-1000..=1000).contains(&m.amount))
+            {
+                return Err("粒子模块数量或参数超出范围");
+            }
+            if layer.resolved().capacity() > 4096 {
                 return Err("发射层粒子数量过多，请降低速率、爆发数量或寿命");
             }
         }
@@ -83,7 +94,7 @@ impl ParticleEffect {
             .iter()
             .filter(|l| l.enabled)
             .fold((0, 0), |(layers, count), l| {
-                (layers + 1, count + l.capacity())
+                (layers + 1, count + l.resolved().capacity())
             })
     }
 }
@@ -138,4 +149,105 @@ impl Emitter {
             ..Default::default()
         }
     }
+}
+
+/// Ordered authoring modules lower to an existing GPU emitter. All quantities
+/// are bounded and cannot contain executable code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+pub enum EmitterOp {
+    #[default]
+    Rate,
+    RateScale,
+    Burst,
+    Lift,
+    Wind,
+    Size,
+    Glow,
+    Gravity,
+    Trail,
+    Delay,
+}
+impl EmitterOp {
+    pub const ALL: [Self; 10] = [
+        Self::Rate,
+        Self::RateScale,
+        Self::Burst,
+        Self::Lift,
+        Self::Wind,
+        Self::Size,
+        Self::Glow,
+        Self::Gravity,
+        Self::Trail,
+        Self::Delay,
+    ];
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub struct EmitterModule {
+    pub enabled: bool,
+    pub op: EmitterOp,
+    #[inspect(min=-1000,max=1000)]
+    pub amount: i32,
+}
+impl Default for EmitterModule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            op: EmitterOp::Rate,
+            amount: 25,
+        }
+    }
+}
+impl Emitter {
+    pub fn resolved(&self) -> std::borrow::Cow<'_, Self> {
+        if self.modules.is_empty() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut e = self.clone();
+        for m in std::mem::take(&mut e.modules)
+            .into_iter()
+            .filter(|m| m.enabled)
+        {
+            use EmitterOp::*;
+            let n = m.amount.clamp(-1000, 1000);
+            let scale = |v: i32, max: i32| {
+                ((i64::from(v) * i64::from(n) / 100).clamp(0, i64::from(max))) as i32
+            };
+            match m.op {
+                Rate => e.rate = e.rate.saturating_add(n).clamp(0, 500),
+                RateScale => e.rate = scale(e.rate, 500),
+                Burst => e.burst = e.burst.saturating_add(n).clamp(0, 512),
+                Lift => e.lift = e.lift.saturating_add(n).clamp(-2000, 2000),
+                Wind => e.spread = e.spread.saturating_add(n).clamp(0, 1500),
+                Size => {
+                    e.size = scale(e.size, 300).max(1);
+                    e.end_size = scale(e.end_size, 300);
+                }
+                Glow => e.intensity = scale(e.intensity, 800),
+                Gravity => e.gravity = e.gravity.saturating_add(n).clamp(-3000, 3000),
+                Trail => e.trail = n.clamp(0, 24),
+                Delay => e.delay = e.delay.saturating_add(n).clamp(0, 10000),
+            }
+        }
+        std::borrow::Cow::Owned(e)
+    }
+}
+#[test]
+fn particle_modules_are_ordered_bounded_and_bypassable() {
+    let mut e = Emitter::default();
+    e.modules.push(EmitterModule::default());
+    e.modules.push(EmitterModule {
+        op: EmitterOp::RateScale,
+        amount: 200,
+        enabled: true,
+    });
+    assert_eq!(e.resolved().rate, 218);
+    e.modules.swap(0, 1);
+    assert_eq!(e.resolved().rate, 193);
+    e.modules[0].enabled = false;
+    assert_eq!(e.resolved().rate, 109);
+    assert_eq!(e.rate, 84);
+    let mut fx = ParticleEffect { layers: vec![e] };
+    assert_eq!(fx.budget().1, fx.layers[0].resolved().capacity());
+    fx.layers[0].modules.resize(13, EmitterModule::default());
+    assert!(fx.validate().is_err());
 }

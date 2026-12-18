@@ -1,5 +1,10 @@
 //! wgpu-backed 2D renderer. No windowing dependency and no compiler/MLIR dependency.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod compilation;
 mod frame;
+mod quality;
+pub use frame::viewport_gpu_timing::GpuPassCapture;
+pub use quality::RenderQuality;
 mod image;
 mod items;
 mod text;
@@ -378,6 +383,10 @@ impl OffscreenFrame {
 }
 
 pub struct Renderer {
+    #[cfg(not(target_arch = "wasm32"))]
+    programs: xrack_painter::renderer::programs::ProgramCache,
+    #[cfg(not(target_arch = "wasm32"))]
+    compilation: compilation::Scheduler,
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
@@ -471,6 +480,8 @@ fn canvas_renderer(
 /// GPU resources that can back more than one independent renderer.
 #[derive(Clone)]
 pub struct RenderDevice {
+    #[cfg(not(target_arch = "wasm32"))]
+    programs: compilation::ProgramCache,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
@@ -568,6 +579,10 @@ impl RenderDevice {
                 | wgpu::Features::TEXTURE_COMPRESSION_ASTC);
         // Query scopes are only opened for diagnostics or explicit calibration.
         required_features |= features & wgpu::Features::TIMESTAMP_QUERY;
+        #[cfg(not(target_arch = "wasm32"))]
+        if info.backend == wgpu::Backend::Vulkan {
+            required_features |= features & wgpu::Features::PIPELINE_CACHE;
+        }
         required_features |= features & wgpu::Features::BGRA8UNORM_STORAGE;
         let normalized_targets = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
@@ -598,6 +613,8 @@ impl RenderDevice {
         Ok(Self {
             instance,
             adapter,
+            #[cfg(not(target_arch = "wasm32"))]
+            programs: compilation::cache(&device),
             device,
             queue,
             system_fonts: Arc::new(OnceLock::new()),
@@ -704,6 +721,12 @@ impl Renderer {
         }
     }
 
+    /// Per-device shader, layout and pipeline object statistics.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn program_cache_stats(&self) -> xrack_painter::renderer::programs::CacheStats {
+        self.programs.stats()
+    }
+
     /// Creates the first renderer and returns the device for later windows.
     #[doc(hidden)]
     pub async fn new_with_render_device(
@@ -756,6 +779,8 @@ impl Renderer {
             device,
             queue,
             system_fonts,
+            #[cfg(not(target_arch = "wasm32"))]
+            programs,
         } = gpu;
         let mut scene3d = scene3d::SceneRenderer::new(&adapter, device.features());
         #[cfg(all(xrg_experiment, xrg_live))]
@@ -765,6 +790,8 @@ impl Renderer {
         scene3d.world_textures = gpu_world::budget::Pool::for_device(&device);
         let backend = adapter.get_info().backend;
         let overlap_viewports = backend == wgpu::Backend::Metal;
+        #[cfg(not(target_arch = "wasm32"))]
+        let compilation = compilation::Scheduler::for_device(&device, programs.active());
         let canvas = Canvas::new_with_text_context(
             canvas_renderer(&instance, &device, &queue, backend),
             text.context().clone(),
@@ -776,6 +803,10 @@ impl Renderer {
             device,
             queue,
             backend,
+            #[cfg(not(target_arch = "wasm32"))]
+            compilation,
+            #[cfg(not(target_arch = "wasm32"))]
+            programs,
             canvas,
             canvas_font_context: text.context_key().clone(),
             glyph_masks: Default::default(),
@@ -1679,7 +1710,7 @@ impl Renderer {
         self.needs_redraw = false;
         self.poll_viewport_gpu_timing();
         self.viewport_gpu_timing
-            .start_frame(self.scene3d.viewport_collector.gpu_frame());
+            .start_render(self.scene3d.viewport_collector.gpu_frame());
         if let Some(t) = &mut self.scene3d.triangle_calibration
             && let Some(tx) = t.begin(&mut self.scene3d.stats)
         {
@@ -1694,6 +1725,21 @@ impl Renderer {
         {
             self.viewport_gpu_timing.measure(tx);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.compilation
+                .begin_frame(&self.device, &mut self.viewport_gpu_timing);
+            if let Some(divisor) = self.compilation.upload_divisor() {
+                self.scene3d.world_textures.limit_frame_uploads(divisor);
+            }
+        }
+        self.scene3d.reconstruction.begin(
+            &self.device,
+            &mut self.viewport_gpu_timing,
+            &self.scene3d.viewport_collector,
+            &mut self.scene3d.stats,
+        );
+        let _ui_timing = self.viewport_gpu_timing.ui_scope(&self.device);
         self.custom_encoder = None;
         self.viewport_submitted_early = false;
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1978,9 +2024,26 @@ impl Renderer {
             self.glyph_masks.warm_atlas_pipelines(&mut self.canvas);
         }
         self.viewport_gpu_timing
-            .finish(&self.device, &mut self.custom_encoder);
+            .finish_scene(&self.device, &mut self.custom_encoder);
         self.scene3d.stats.viewport_frame_aliases += u64::from(self.offscreen_alias.is_some());
         self.submit_canvas_with_transfer(target, transfer);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.viewport_submitted_early {
+            static PREPARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *PREPARE
+                .get_or_init(|| std::env::var_os("XRACK_OVERLAY_PREWARM").is_none_or(|v| v != "0"))
+            {
+                xrack_assets::prepare_svg_draws(|| {
+                    self.canvas
+                        .renderer_mut()
+                        .prepare_overlay_pipelines(target.format())
+                });
+            }
+        }
+        self.viewport_gpu_timing.submitted_canvas(
+            self.viewport_submitted_early,
+            self.opacity_atlas_stats().groups,
+        );
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.text.end_color_glyph_frame(&mut self.canvas);
         self.images.end_frame(&mut self.canvas);
@@ -2042,6 +2105,7 @@ impl Renderer {
             xrack_runtime::update_profile::transfer_window_image();
         }
         let canvas = self.canvas.flush_to_output(target);
+        let timings = self.viewport_gpu_timing.finish_ui(&self.device);
         drop(encoding);
         let _submit = embedded_profile::span(embedded_profile::Phase::Submit);
         use render_graph::{Stage, Submission};
@@ -2054,6 +2118,7 @@ impl Renderer {
             .set(Stage::Coverage, image_coverage)
             .set(Stage::Canvas, canvas)
             .set(Stage::Transfer, transfer)
+            .set(Stage::Readback, timings)
             .submit_indexed(&self.queue);
         if self.allow_offscreen_alias {
             self.offscreen_submission = Some(submitted);
@@ -2229,6 +2294,30 @@ impl Renderer {
             frame.scale,
             frame.theme.role(Role::Border),
         );
+        // A single tinted mask needs no separate transparent render target.
+        // Other paints, descendants, tiled images and shadows still isolate.
+        if opacity < 1.0
+            && shadow.is_none()
+            && !overflow
+            && !self.using_capture_canvas()
+            && !self.canvas.device_pixel_coverage()
+            && canvas_transform(&self.canvas)
+                .axis_scales()
+                .is_some_and(|[sx, sy]| sx >= 1.0 && sy >= 1.0)
+            && let Some((image, tint)) = image::faded_mask(node, layout)
+        {
+            let presentation = ImagePresentation::for_node(node, image.size(), in_layout);
+            return self.paint_group(content, 1.0, |renderer| {
+                renderer.images.draw(
+                    &mut renderer.canvas,
+                    &image,
+                    layout.bounds,
+                    frame.scale * layout.world_transform().max_scale(),
+                    presentation,
+                    image::Colorize::MaskLayer(tint, opacity),
+                )
+            });
+        }
         let retain_opaque_group = self.geometry_cache.enabled
             && !(frame.damage.is_some() && window_damage::can_clip_surface(node, layout, frame))
             && matches!(item_paint(node), ItemPaint::Rectangle)

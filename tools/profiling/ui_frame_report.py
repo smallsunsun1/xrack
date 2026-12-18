@@ -444,7 +444,15 @@ def main() -> None:
         captures = [
             load_capture(path)
             for path in args.captures
-            if not path.name.endswith((".actions.csv", ".timeline.csv"))
+            if not path.name.endswith(
+                (
+                    ".actions.csv",
+                    ".timeline.csv",
+                    ".render.csv",
+                    ".passes.csv",
+                    ".gpu.csv",
+                )
+            )
         ]
         if not captures:
             raise ValueError(

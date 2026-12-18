@@ -1,5 +1,6 @@
 //! A linear HDR bloom pyramid. The source has already resolved depth, MSAA and transparency.
 use std::collections::VecDeque;
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::{Node, Value};
 
@@ -158,12 +159,25 @@ pub(super) struct Bloom {
     replace: Option<Filter>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn precompile(device: &wgpu::Device) {
+    let _ = Bloom::filters(device);
+}
+
 impl Bloom {
-    pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    fn filters(device: &wgpu::Device) -> (wgpu::ShaderModule, Filter, Filter, Filter) {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 3D bloom"),
             source: wgpu::ShaderSource::Wgsl(include_str!("bloom.wgsl").into()),
         });
+        let extract = Filter::new(device, &shader, "extract", false, "XRack 3D bloom filter");
+        let reduce = Filter::new(device, &shader, "reduce", false, "XRack 3D bloom filter");
+        let expand = Filter::new(device, &shader, "expand", true, "XRack 3D bloom filter");
+        (shader, extract, reduce, expand)
+    }
+
+    pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
+        let (shader, extract, reduce, expand) = Self::filters(device);
         Self {
             #[cfg(xrg_experiment)]
             tiles: tiles::Tiles::selected(device, _queue),
@@ -174,9 +188,9 @@ impl Bloom {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            extract: Filter::new(device, &shader, "extract", false, "XRack 3D bloom filter"),
-            reduce: Filter::new(device, &shader, "reduce", false, "XRack 3D bloom filter"),
-            expand: Filter::new(device, &shader, "expand", true, "XRack 3D bloom filter"),
+            extract,
+            reduce,
+            expand,
             shader,
             reduce_high: None,
             replace: None,
@@ -367,7 +381,7 @@ impl Filter {
         expand: bool,
         label: &'static str,
     ) -> Self {
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: None,
             vertex: wgpu::VertexState {
