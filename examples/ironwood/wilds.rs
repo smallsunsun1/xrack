@@ -500,6 +500,7 @@ impl Battle {
                     }
                     self.blue.heroes[self.active].item_cd[slot] = if slot == 0 { 600 } else { 480 };
                     self.pulses.push(crate::battle::Pulse {
+                        caster: None,
                         at: hero.pos,
                         age: 0,
                         heal: true,
@@ -547,6 +548,7 @@ impl Battle {
                         }
                     }
                     self.pulses.push(crate::battle::Pulse {
+                        caster: None,
                         at: hero.pos,
                         age: 0,
                         heal: true,
@@ -565,12 +567,13 @@ impl Battle {
                     unit.hp = (unit.hp + 100).min(hero.kind.max_hp());
                 }
                 Dew => {
-                    if self.blue.heroes[self.active].mana == 100 {
+                    let max = self.profile().max_mana();
+                    if self.blue.heroes[self.active].mana == max {
                         self.hint = "Full mana".into();
                         return;
                     }
                     self.blue.heroes[self.active].mana =
-                        (self.blue.heroes[self.active].mana + 60).min(100);
+                        (self.blue.heroes[self.active].mana + 60).min(max);
                 }
                 _ => {
                     self.hint = format!(

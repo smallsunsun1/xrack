@@ -682,6 +682,7 @@ struct CustomMaterials {
 }
 
 struct CustomProgram {
+    receiver: Option<super::render_world::Receiver>,
     source: Option<Arc<str>>,
     augment: Option<Arc<str>>,
     slots: (usize, ShaderTextureKinds),
@@ -709,6 +710,7 @@ impl CustomMaterials {
             bool,
             Option<Deformation>,
         ),
+        receiver: Option<super::render_world::Receiver>,
         key: VariantKey,
         settings: &CaptureShaderConstants,
         create: impl Fn(
@@ -719,7 +721,7 @@ impl CustomMaterials {
         ) -> wgpu::RenderPipeline,
     ) -> Option<&wgpu::RenderPipeline> {
         const RETAINED_PROGRAMS: usize = 16;
-        let load = |augment: Option<&str>| {
+        let load = |augment: Option<&str>, specialize: bool| {
             let built_in;
             let wgsl = if let Some(source) = source {
                 source
@@ -728,6 +730,13 @@ impl CustomMaterials {
                 built_in.as_str()
             };
             let bindings = if augment.is_some() { augment_slots } else { 0 };
+            if specialize
+                && let Some(receiver) = receiver
+                && let Some(module) =
+                    checked_material_gpu(device, || build_receiver_for(device, receiver, wgsl))
+            {
+                return Some(module);
+            }
             checked_material_gpu(device, || {
                 mesh_shader(
                     device,
@@ -739,7 +748,8 @@ impl CustomMaterials {
             })
         };
         let compatible = |program: &CustomProgram| {
-            program.slots == slots
+            program.receiver == receiver
+                && program.slots == slots
                 && program.augment_slots == augment_slots
                 && program.wireframe == wireframe
                 && program.linked == linked
@@ -761,6 +771,7 @@ impl CustomMaterials {
             let program = index
                 .and_then(|index| self.programs.remove(index))
                 .unwrap_or_else(|| CustomProgram {
+                    receiver,
                     source: source.cloned(),
                     augment: augment.cloned(),
                     slots,
@@ -775,7 +786,7 @@ impl CustomMaterials {
                         .iter()
                         .find(|program| compatible(program))
                         .map(|program| program.module.clone())
-                        .unwrap_or_else(|| load(augment.map(Arc::as_ref))),
+                        .unwrap_or_else(|| load(augment.map(Arc::as_ref), true)),
                     constants,
                     pipelines: HashMap::new(),
                 });
@@ -802,8 +813,8 @@ impl CustomMaterials {
                 .and_then(|module| build(module, augment.is_some()))
                 .or_else(|| {
                     // Keep the original vertex and material program if the device rejects the link.
-                    if augment.is_some() && source.is_some() {
-                        let module = load(None)?;
+                    if (augment.is_some() || receiver.is_some()) && source.is_some() {
+                        let module = load(None, false)?;
                         self.builds += 1;
                         checked_material_gpu(device, || {
                             create(Some(&module), false, &program.constants.0, &none)
@@ -1425,6 +1436,14 @@ fn build_receiver(
     device: &wgpu::Device,
     receiver: super::render_world::Receiver,
 ) -> wgpu::ShaderModule {
+    build_receiver_for(device, receiver, &MaterialHooks::default().prepare(""))
+}
+
+fn build_receiver_for(
+    device: &wgpu::Device,
+    receiver: super::render_world::Receiver,
+    source_text: &str,
+) -> wgpu::ShaderModule {
     let super::render_world::Receiver {
         taps,
         global,
@@ -1432,7 +1451,7 @@ fn build_receiver(
     } = receiver;
     use super::render_world::receiver as naga_ir;
     let source = mesh_input(mesh_source(
-        &MaterialHooks::default().prepare(""),
+        source_text,
         (0, ShaderTextureKinds::PLANAR),
         (false, None, false, false, None),
         (None, 0),
@@ -1444,7 +1463,13 @@ fn build_receiver(
     }
     .and_then(|m| naga_ir::specialize_material_receiver(m, taps, global, single));
     let Ok(module) = m.inspect_err(|error| tracing::warn!(%error,"XRG receiver fallback")) else {
-        return standard_mesh_shader(device);
+        return mesh_shader(
+            device,
+            source_text,
+            (0, ShaderTextureKinds::PLANAR),
+            (false, None, false, false, None),
+            (None, 0),
+        );
     };
     if std::env::var_os("XRACK_XRG_DUMP").is_some() {
         let layout = if single { "adaptive" } else { "single-word" };
@@ -2013,10 +2038,23 @@ impl Pipelines {
         } else {
             0
         };
-        // Keep programmable materials on the same pipeline when the host
-        // changes lights or updates the inputs to the shader.
+        // A surface-only hook changes the PBR inputs, not the geometry,
+        // light traversal or coverage. Keep the hook in the fragment program.
+        // The variant key below includes the specialized lighting and all
+        // coverage flags, including changes to sections between frames.
+        let surface_only = custom.is_some_and(|program| {
+            hooks.surface
+                && !hooks.vertex
+                && !hooks.light
+                && !hooks.ambient
+                && !hooks.capture_position
+                && !hooks.has_data()
+                && program.slots == 0
+                && program.layout.is_none()
+                && output.capture_geometry.is_none()
+        });
         let specialize_materials =
-            self.specialize_materials && custom.is_none() && augment.is_none();
+            self.specialize_materials && (custom.is_none() || surface_only) && augment.is_none();
         let direct_lighting = specialize_materials && output.direct_lighting;
         let global_directional_count = if specialize_materials {
             output.global_directional_count
@@ -2710,6 +2748,15 @@ impl Pipelines {
                     surface.reflection_map,
                     line_mode,
                 ),
+                (surface_only
+                    && specialize_materials
+                    && !wireframe
+                    && !linked
+                    && surface.binormals == BinormalSource::Derived
+                    && !surface.reflection_map
+                    && line_mode.is_none()
+                    && matches!(output.receiver.taps, 4 | 8 | 16))
+                .then_some(output.receiver),
                 key.clone(),
                 &self.capture_shader_constants,
                 create,

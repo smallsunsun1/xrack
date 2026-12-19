@@ -1,0 +1,542 @@
+//! Place content using the same camera and terrain as the active viewport.
+use super::{Editor, Studio, WorldMap, dimensions, invalid, project};
+use std::io;
+
+type Counts = std::collections::BTreeMap<String, (usize, usize)>;
+#[derive(Default)]
+pub(super) struct UsageIndex {
+    revisions: Vec<u64>,
+    counts: std::rc::Rc<Counts>,
+}
+impl Editor {
+    fn catalog_counts(&self) -> io::Result<std::rc::Rc<Counts>> {
+        let revisions = std::iter::once(self.doc.cursor())
+            .chain(self.levels.parked.values().map(|p| p.doc.cursor()))
+            .collect::<Vec<_>>();
+        {
+            let index = self.usage_index.borrow();
+            if revisions == index.revisions {
+                return Ok(index.counts.clone());
+            }
+        }
+        let mut results = std::collections::BTreeMap::new();
+        for (_, map) in self.documents() {
+            for (name, count) in map.asset_usage(self.inspector.registry(), ("Visual", "model"))? {
+                let row = results.entry(name).or_insert((0, 0));
+                row.0 += count;
+                row.1 += 1;
+            }
+        }
+        let counts = std::rc::Rc::new(results);
+        self.usage_index.replace(UsageIndex {
+            revisions,
+            counts: counts.clone(),
+        });
+        Ok(counts)
+    }
+    pub(super) fn draw_content(&self, ui: &mut Studio, map: &WorldMap) {
+        let shelf = if ui.get_tabbed() {
+            (ui.get_tiled_float() && ui.get_tile_content().shown)
+                || ui.get_float_active() == 1
+                || ui.get_left_active() == 1
+                || ui.get_right_active() == 1
+                || ui.get_lower_left() == 1
+                || ui.get_lower_right() == 1
+        } else {
+            ui.get_shelf()
+        };
+        if self.session.is_some() || (!ui.get_drawer() && !shelf && !ui.get_library_window()) {
+            return;
+        }
+        let filter = ui.get_content_filter();
+        let query = ui.get_content_search().trim().to_lowercase();
+        let mut cards = Vec::new();
+        let usage = if ui.get_batch_mode() && ui.get_drawer() {
+            match self.catalog_counts() {
+                Ok(counts) => Some(counts),
+                Err(e) => {
+                    ui.set_batch_unused(false);
+                    ui.set_notice(format!("Reference count unavailable · {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        ui.set_unused_count(usage.as_ref().map_or(0, |rows| {
+            self.assets
+                .keys()
+                .filter(|k| !rows.contains_key(*k))
+                .count() as i64
+        }));
+        for (key, name) in self
+            .palette
+            .iter()
+            .chain(map.scene.prefabs().iter().map(|p| &p.name))
+            .enumerate()
+        {
+            let kind = if key >= self.palette.len() {
+                3
+            } else if self.assets.contains_key(name) {
+                1
+            } else {
+                2
+            };
+            let favorite = self.is_starred(kind, name);
+            if ui.get_batch_unused()
+                && usage
+                    .as_ref()
+                    .is_some_and(|u| kind != 1 || u.contains_key(name))
+            {
+                continue;
+            }
+            if (filter == 4 && !favorite)
+                || (filter != 4 && filter != 0 && kind != filter)
+                || !name.to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            let mesh = self.assets.get(name).cloned().unwrap_or_default();
+            let bounds = mesh.bounds();
+            let size = bounds.size();
+            let k = if bounds.valid() {
+                2.4 / size.x.max(size.y).max(size.z).max(0.001)
+            } else {
+                1.
+            };
+            let (refs, levels) = usage
+                .as_ref()
+                .and_then(|rows| rows.get(name))
+                .copied()
+                .unwrap_or_default();
+            cards.push(crate::studio_ui::ContentItem {
+                key: key as i64,
+                kind,
+                favorite,
+                marked: kind == 1 && self.marked_assets.contains(name),
+                name: name.clone(),
+                animated: kind == 1
+                    && usage.is_none()
+                    && !mesh.animation_clip_selectors().snapshot().is_empty(),
+                show_usage: usage.is_some(),
+                refs: refs as i64,
+                levels: levels as i64,
+                ox: -bounds.center().x * k,
+                oy: -bounds.center().y * k,
+                oz: -bounds.center().z * k,
+                scale: k,
+                mesh,
+            });
+        }
+        ui.set_batch_count(self.marked_assets.len() as i64);
+        let current = ui.get_content_key();
+        let selected = cards
+            .iter()
+            .find(|item| item.key == current)
+            .or_else(|| cards.first());
+        ui.set_starred(selected.is_some_and(|item| item.favorite));
+        ui.set_content_key(selected.map_or(-1, |item| item.key));
+        ui.set_content_title(
+            selected.map_or_else(|| "No matches".into(), |item| item.name.clone()),
+        );
+        let mesh = selected
+            .filter(|item| item.kind == 1)
+            .and_then(|item| self.assets.get(&item.name));
+        ui.set_content_is_mesh(mesh.is_some());
+        ui.set_use_count(
+            selected.map_or(0, |row| self.users_of(map, row.key as usize).len() as i64),
+        );
+        if let Some(asset) = mesh {
+            let bounds = asset.bounds();
+            let size = bounds.size();
+            let k = if bounds.valid() {
+                2.6 / size.x.max(size.y).max(size.z).max(0.001)
+            } else {
+                1.
+            };
+            ui.set_content_scale(k);
+            ui.set_content_x(-bounds.center().x * k);
+            ui.set_content_y(-bounds.center().y * k);
+            ui.set_content_z(-bounds.center().z * k);
+            ui.set_content_model(asset.clone());
+        } else {
+            ui.set_content_model(Default::default());
+        }
+        if ui.get_content_items() != cards {
+            ui.set_content_items(cards);
+        }
+    }
+    pub(super) fn batch_content(
+        &mut self,
+        ui: &mut Studio,
+        verb: &str,
+        key: i64,
+    ) -> io::Result<&'static str> {
+        if self.session.is_some() || self.peer.is_some() || !ui.get_drawer() {
+            return Err(invalid("Use the local content browser"));
+        }
+        let cards = ui.get_content_items();
+        match verb {
+            "batch-clear" => {
+                self.marked_assets.clear();
+                return Ok("Model selection cleared");
+            }
+            "batch-all" | "batch-mark" => {
+                let names = cards
+                    .iter()
+                    .filter(|item| item.kind == 1 && (verb == "batch-all" || item.key == key))
+                    .map(|item| item.name.clone())
+                    .collect::<Vec<_>>();
+                if names.is_empty() {
+                    return Err(invalid("No models match filter"));
+                }
+                if verb == "batch-mark" && self.marked_assets.remove(&names[0]) {
+                    return Ok("Selection cleared");
+                }
+                if self
+                    .marked_assets
+                    .iter()
+                    .chain(&names)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    > 64
+                {
+                    return Err(invalid("Batch limit 64 models, Narrow the filter"));
+                }
+                self.marked_assets.extend(names);
+                return Ok("Model added · Selection persists across filters");
+            }
+            _ => {}
+        }
+        if self.marked_assets.is_empty() {
+            return Err(invalid("Check models first"));
+        }
+        if self
+            .marked_assets
+            .iter()
+            .any(|key| !self.assets.contains_key(key))
+        {
+            return Err(invalid("Selected model removed, Clear and select again"));
+        }
+        match verb {
+            "batch-star" | "batch-unstar" => {
+                let mut next = self.prefs.clone();
+                for name in &self.marked_assets {
+                    let key = self.star_key(1, name);
+                    if verb == "batch-star" {
+                        next.stars.insert(key);
+                    } else {
+                        next.stars.remove(&key);
+                    }
+                }
+                self.persist(next)?;
+                Ok("Favorites updated for checked models")
+            }
+            "batch-review" => self.batch_reimport(ui),
+            "batch-place" => {
+                let count = self.marked_assets.len();
+                let cols = (count as f64).sqrt().ceil() as usize;
+                let rows = count.div_ceil(cols);
+                let map = self.doc.current();
+                let size = map.extent().ok_or_else(|| invalid("Invalid dimensions"))?;
+                let center = self.ground_at([360., 240.])?;
+                let mut ids = Vec::new();
+                self.doc.edit(|map| {
+                    for (i, name) in self.marked_assets.iter().enumerate() {
+                        let mut at = [0; 2];
+                        for axis in 0..2 {
+                            let span = [cols, rows][axis] as u32;
+                            let step = map.tile_size[axis].max(1);
+                            let width = (span - 1).saturating_mul(step);
+                            let last = size[axis]
+                                .checked_sub(1)
+                                .and_then(|n| n.checked_sub(width))
+                                .ok_or_else(|| invalid("Map too small. Selection will not fit"))?;
+                            let start = center[axis].saturating_sub(width / 2).min(last);
+                            at[axis] = start + [i % cols, i / cols][axis] as u32 * step;
+                        }
+                        ids.push(map.place(name, at)?);
+                    }
+                    self.inspector.validate(map)
+                })?;
+                self.selected = ids.first().copied();
+                self.multiple = ids.len() > 1;
+                self.selected_set = ids.into_iter().collect();
+                self.brush = None;
+                self.panels.mode = 0;
+                ui.set_drawer(false);
+                Ok("Models arranged at viewport center · Undo the entire batch")
+            }
+            _ => Err(invalid("Unknown batch action")),
+        }
+    }
+    pub(super) fn users_of(&self, map: &WorldMap, key: usize) -> Vec<u32> {
+        if let Some(name) = self.palette.get(key) {
+            let mesh = self.assets.contains_key(name);
+            map.objects
+                .iter()
+                .filter_map(|p| {
+                    let matches = if mesh {
+                        super::play::read::<super::play::Visual>(map, p.id, "Visual")
+                            .as_ref()
+                            .and_then(|v| v.model.key())
+                            .unwrap_or(&p.kind)
+                            == name
+                    } else {
+                        p.kind == *name
+                    };
+                    matches.then_some(p.id)
+                })
+                .collect()
+        } else {
+            map.scene
+                .instances()
+                .iter()
+                .filter(|instance| instance.prefab() == key - self.palette.len())
+                .filter_map(|instance| instance.members().first().copied())
+                .collect()
+        }
+    }
+
+    pub(super) fn level_map(&self, level: usize) -> Option<&WorldMap> {
+        if level == self.levels.index {
+            Some(self.doc.current())
+        } else {
+            Some(self.levels.parked.get(&level)?.doc.current())
+        }
+    }
+
+    // Cross-level lookups use live documents (including parked, unsaved edits).
+    // Prefab IDs are local to their owning document.
+    pub(super) fn show_references(&self, ui: &mut Studio) -> io::Result<&'static str> {
+        if self.session.is_some() || self.peer.is_some() || !ui.get_drawer() {
+            return Err(invalid("Select an asset in the local content browser"));
+        }
+        let key = usize::try_from(ui.get_content_key()).map_err(|_| invalid("Select an asset"))?;
+        let mut rows = Vec::new();
+        let mut layers = 0;
+        for (i, scene) in self.levels.catalog.names().iter().enumerate() {
+            if i != self.levels.index && key >= self.palette.len() {
+                continue;
+            }
+            let Some(map) = self.level_map(i) else {
+                continue;
+            };
+            if let Some(name) = self.palette.get(key) {
+                layers += map
+                    .scene
+                    .foliage_meshes
+                    .values()
+                    .filter(|v| *v == name)
+                    .count();
+            }
+            let ids: std::collections::BTreeSet<_> = self.users_of(map, key).into_iter().collect();
+            for p in map.objects.iter().filter(|p| ids.contains(&p.id)) {
+                rows.push(crate::studio_ui::Usage {
+                    slot: rows.len() as i64,
+                    level: i as i64,
+                    scene: scene.clone(),
+                    current: i == self.levels.index,
+                    object: i64::from(p.id),
+                    label: map.label(p.id).unwrap_or(&p.kind).to_owned(),
+                });
+            }
+        }
+        let mut inputs = Vec::new();
+        if let Some(source) = self.palette.get(key).and_then(|k| self.sources.source(k)) {
+            for path in &source.inputs {
+                inputs.push(super::Entry {
+                    slot: inputs.len() as i64,
+                    key: self.sources.affected(path).count() as i64,
+                    chosen: source.file == *path,
+                    label: path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                });
+            }
+        }
+        ui.set_dependency_slot(-1);
+        ui.set_dependents(vec![]);
+        ui.set_layer_uses(layers as i64);
+        ui.set_usage_rows(rows);
+        ui.set_input_files(inputs);
+        ui.set_viewing_references(true);
+        Ok("Click a referencing object, Focus in source scene")
+    }
+
+    pub(super) fn jump_reference(&mut self, ui: &Studio, row: usize) -> io::Result<&'static str> {
+        if self.session.is_some() || self.peer.is_some() || !ui.get_viewing_references() {
+            return Err(invalid("Reference viewer closed"));
+        }
+        let rows = ui.get_usage_rows();
+        let item = rows.get(row).ok_or_else(|| invalid("Invalid reference"))?;
+        let level = item.level as usize;
+        let id = item.object as u32;
+        let key = ui.get_content_key() as usize;
+        let map = self
+            .level_map(level)
+            .ok_or_else(|| invalid("Scene not found"))?;
+        let name = self.palette.get(key).or_else(|| {
+            let i = key.checked_sub(self.palette.len())?;
+            (level == self.levels.index)
+                .then(|| map.scene.prefabs().get(i).map(|p| &p.name))
+                .flatten()
+        });
+        if self.levels.catalog.names().get(level) != Some(&item.scene)
+            || name != Some(&ui.get_content_title())
+            || !self.users_of(map, key).contains(&id)
+        {
+            return Err(invalid("Reference changed. Reopen the reference viewer"));
+        }
+        let p = map
+            .objects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| invalid("Object not found"))?;
+        let at = super::play::position(map, p);
+        self.switch_level(level)?;
+        self.selected = Some(id);
+        self.selected_set.clear();
+        self.multiple = false;
+        self.work.hidden.remove(&id);
+        self.work.isolate = false;
+        self.properties = false;
+        self.catalog = false;
+        self.linking = false;
+        self.brush = None;
+        self.placing = false;
+        self.drag = None;
+        self.camera_drag = None;
+        self.road_start = None;
+        self.tool = 0;
+        self.preview = true;
+        self.camera.focus(at);
+        self.deck.center(at);
+        Ok("Reference focused")
+    }
+
+    pub(super) fn locate_users(&mut self, key: usize) -> io::Result<()> {
+        let ids = self.users_of(self.doc.current(), key);
+        let Some(&id) = ids.first() else {
+            return Err(invalid("Scene does not use asset"));
+        };
+        self.multiple = ids.len() > 1;
+        self.selected = Some(id);
+        self.selected_set.clear();
+        for id in ids {
+            self.work.hidden.remove(&id);
+            if self.multiple {
+                self.selected_set.insert(id);
+            }
+        }
+        self.work.isolate = false;
+        self.properties = false;
+        self.catalog = false;
+        self.linking = false;
+        self.brush = None;
+        Ok(())
+    }
+    pub(super) fn ground_at(&self, b: [f64; 2]) -> io::Result<[u32; 2]> {
+        let map = self.doc.current();
+        let (w, h, scale) = dimensions(map);
+        let mut at = if !self.preview {
+            project(map, b)?
+        } else {
+            let [x, z] = self.ground_point(b)?;
+            let px = [x * scale + w / 2., z * scale + h / 2.];
+            let [x, z] = px.map(f64::round);
+            if !(0.0..w).contains(&x) || !(0.0..h).contains(&z) {
+                return Err(invalid("Outside map"));
+            }
+            [x as u32, z as u32]
+        };
+        if self.work.snap {
+            for (value, step) in at.iter_mut().zip(map.tile_size) {
+                let step = self.gizmo().step(step);
+                *value = ((*value as f64 / step as f64).round() as u32).saturating_mul(step);
+            }
+        }
+        if !self.region().contains(at) {
+            return Err(invalid("Load the target cell"));
+        }
+        Ok(at)
+    }
+}
+
+impl Editor {
+    pub(super) fn source_dependents(
+        &self,
+        ui: &mut Studio,
+        slot: usize,
+    ) -> io::Result<&'static str> {
+        if self.session.is_some()
+            || self.peer.is_some()
+            || !ui.get_viewing_references()
+            || !ui.get_drawer()
+        {
+            return Err(invalid("Open the reference viewer"));
+        }
+        let title = ui.get_content_title();
+        let source = self
+            .sources
+            .source(&title)
+            .ok_or_else(|| invalid("Source file not found"))?;
+        let path = source
+            .inputs
+            .iter()
+            .nth(slot)
+            .ok_or_else(|| invalid("Dependency file changed"))?;
+        let mut entries = vec![];
+        for model in self.sources.affected(path) {
+            let Some(key) = self.palette.iter().position(|n| n == model) else {
+                continue;
+            };
+            let count = (0..self.levels.catalog.names().len())
+                .filter_map(|index| self.level_map(index))
+                .map(|map| self.users_of(map, key).len())
+                .sum::<usize>();
+            entries.push(crate::studio_ui::Dependent {
+                slot: entries.len() as i64,
+                key: key as i64,
+                name: model.into(),
+                count: count as i64,
+                current: model == title,
+            });
+        }
+        ui.set_dependency_slot(slot as i64);
+        ui.set_dependents(entries);
+        Ok("Select a model on the right to see where the scene uses it.")
+    }
+    pub(super) fn open_dependent(&self, ui: &mut Studio, slot: usize) -> io::Result<&'static str> {
+        let list = ui.get_dependents();
+        let target = list.get(slot).ok_or_else(|| invalid("Model not found"))?;
+        if self.session.is_some()
+            || self.peer.is_some()
+            || !ui.get_viewing_references()
+            || !ui.get_drawer()
+            || self.palette.get(target.key as usize) != Some(&target.name)
+            || !self.assets.contains_key(&target.name)
+        {
+            return Err(invalid("Asset selection changed"));
+        }
+        let source = self
+            .sources
+            .source(&ui.get_content_title())
+            .ok_or_else(|| invalid("Source model removed"))?;
+        let path = source
+            .inputs
+            .iter()
+            .nth(ui.get_dependency_slot() as usize)
+            .ok_or_else(|| invalid("Dependencies changed"))?;
+        if !self.sources.affected(path).any(|m| m == target.name) {
+            return Err(invalid("Dependencies changed"));
+        }
+        ui.set_content_search(String::new());
+        ui.set_content_filter(1);
+        ui.set_content_key(target.key);
+        self.draw_content(ui, self.doc.current());
+        self.show_references(ui)
+    }
+}

@@ -171,7 +171,7 @@ impl Packet {
 }
 
 struct Resident {
-    mesh: Weak<MeshData>,
+    mesh: Weak<xrack_runtime::scene3d::MeshGeometry>,
     packet: Arc<Packet>,
     projection: Vec<u8>,
     size: u64,
@@ -254,7 +254,12 @@ impl Native {
                 || kind.parts().len() != 1
                 || kind.parts()[0].vertices != (0..count as usize)
                 || kind.parts()[0].topology != MeshTopology::Triangles
-                || kind.materials().iter().any(|mat| mat.shader.is_some())
+                // Fragment shading cannot change the silhouette used by
+                // the culler. Reject custom vertices even at zero declared
+                // displacement and leave texture-dependent passes alone.
+                || kind.materials().iter().any(|mat| mat.shader.as_ref().is_some_and(|shader|
+                   shader.vertex_program().is_some() || !shader.textures.is_empty()
+                ))
             {
                 continue;
             }
@@ -303,7 +308,9 @@ impl Native {
                 continue;
             }
             let kind = &object.mesh;
-            let key = (Arc::as_ptr(asset) as usize, draw.source);
+            // Applying a material may create a new MeshData wrapper each
+            // frame. Only its immutable geometry controls the index packet.
+            let key = (Arc::as_ptr(asset.geometry()) as usize, draw.source);
             let cost = bytes(u64::from(blocks), false);
             let mesh = meshes.get(d, queue, kind);
             let (format, remap) = match mesh.index.as_ref() {
@@ -327,7 +334,7 @@ impl Native {
                     allocated += cost;
                     stats.gpu_triangle_source_bytes_saved += u64::from(count) * 16;
                     slot.insert(Resident {
-                        mesh: Arc::downgrade(asset),
+                        mesh: Arc::downgrade(asset.geometry()),
                         packet: Arc::new(Packet::new(d, blocks, false)),
                         size: cost,
                         projection: Vec::new(),

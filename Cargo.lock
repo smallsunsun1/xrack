@@ -6246,6 +6246,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "xrack-game-editor"
+version = "0.14.0"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "wgpu",
+ "xrack",
+ "xrack-assets",
+ "xrack-build",
+ "xrack-compiler",
+ "xrack-ecs",
+ "xrack-game",
+ "xrack-interpreter",
+ "xrack-painter",
+ "xrack-parser",
+ "xrack-renderer-wgpu",
+ "xrack-resources",
+ "xrack-runtime",
+ "xrack-scene-import",
+]
+
+[[package]]
 name = "xrack-interpreter"
 version = "0.14.0"
 dependencies = [

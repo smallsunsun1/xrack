@@ -465,6 +465,22 @@ External sources read, interpret and optimize in the back, and locally dependent
 
 ## Dynamic component containers
 
+Rust hosts can bind an existing component to a named `DynamicContainer`.
+Generated Rust components that declare named containers and interpreted
+`Instance` values expose `dynamic_container(id)`. An unknown ID returns
+`None`. The returned UI-thread handle uses the same child ordering, input
+routing and removal as the DSL. Retain the child's signal connections while
+it is mounted. A full player example is in `examples/ironwood/viewport.rs`.
+
+```rust
+if let Some(slot) = editor.dynamic_container("player-slot") {
+    let weak = player.as_weak();
+    let handle = slot.mount(player, weak);
+    // Keep the handle for the session. At teardown, detach the child.
+    slot.remove(handle);
+}
+```
+
 `DynamicContainer` is a vertical layout container. Normal callback allows you to create components that are known when multiple translations are created. Component enters to check according to the original type and creates the type of handle returned to the component, for example, `DetailsHandle`. Default initializes the handle empty. Rust AOT uses the same container life cycle as the interpreter.
 
 ```xr

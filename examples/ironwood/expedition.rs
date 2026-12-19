@@ -163,6 +163,7 @@ impl Battle {
         // id was just allocated by spawn, before any intervening command.
         let _ = self.world.insert(id, Lifetime::notify_after(duration * 20));
         self.pulses.push(Pulse {
+            caster: None,
             at: pos,
             age: 0,
             heal: false,

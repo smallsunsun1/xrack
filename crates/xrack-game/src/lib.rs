@@ -20,7 +20,7 @@ pub mod transit;
 pub mod transport;
 pub mod view;
 pub use app::{
-    Advance, AnimationPlugin, FixedTime, GameApp, GameError, GameHost, Playback, Plugin,
+    Advance, AnimationPlugin, FixedTime, GameApp, GameError, GameHost, GameModule, Playback, Plugin,
 };
 pub mod authoring;
 pub mod foliage;

@@ -1101,25 +1101,23 @@ fn nested_paths_collections_and_versioned_values_round_trip() -> Result<(), Edit
         model: AssetRef,
     }
     let mut registry = Registry::default();
-    registry.register_versioned::<Patrol>(
-        "patrol",
-        &[
-            |f| {
-                if let Some(x) = f.remove("old_x") {
-                    f.insert("home".into(), x);
-                }
-                Ok(())
-            },
-            |f| {
-                if let Some(x) = f.remove("home") {
-                    f.insert("origin.x".into(), x);
-                }
-                Ok(())
-            },
-        ],
-    )?;
-    let legacy = Fields::from([("old_x".into(), "12".into())]);
-    let mut i = registry.inspect_fields("patrol", Some(&legacy), None)?;
+    registry.register_versioned::<Patrol>("patrol", 3)?;
+    let current = Fields::from([
+        ("$version".into(), "3".into()),
+        ("origin.x".into(), "12".into()),
+    ]);
+    for tag in [None, Some("0"), Some("1"), Some("2"), Some("bad")] {
+        let mut stale = current.clone();
+        stale.remove("$version");
+        if let Some(tag) = tag {
+            stale.insert("$version".into(), tag.into());
+        }
+        assert!(matches!(
+            registry.inspect_fields("patrol", Some(&stale), None),
+            Err(EditError::InvalidVersion)
+        ));
+    }
+    let mut i = registry.inspect_fields("patrol", Some(&current), None)?;
     assert_eq!(i.stored["$version"], "3");
     assert_eq!(i.stored["origin.x"], "12");
     assert!(!i.stored.contains_key("internal.x"));
@@ -1192,11 +1190,8 @@ fn nested_paths_collections_and_versioned_values_round_trip() -> Result<(), Edit
     );
     assert_eq!(registry.capture(&w, id), data);
     assert_eq!(w.revision(), revision);
-    let mut mixed =
-        ComponentData::from([("patrol".into(), legacy), ("plugin".into(), Fields::new())]);
-    assert!(registry.upgrade(&mut mixed)?);
-    assert!(!registry.upgrade(&mut mixed)?);
-    assert!(mixed.contains_key("plugin"));
+    let mixed = ComponentData::from([("patrol".into(), current), ("plugin".into(), Fields::new())]);
+    registry.validate_data(&mixed)?;
     let future = ComponentData::from([(
         "patrol".into(),
         Fields::from([("$version".into(), "4".into())]),

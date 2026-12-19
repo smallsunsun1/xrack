@@ -1,6 +1,6 @@
 # Game development in XRack
 
-See the [scene authoring panel](../examples/game-editor/stage/README.md) and [world content, GPU passes and production limits](engine-production.md) for the native large-world workflow.
+See the [scene authoring panel](../examples/game-editor/README.md) and [world content, GPU passes and production limits](engine-production.md) for the native large-world workflow.
 
 Choose the smallest working game for the behavior you want to build.
 
@@ -14,13 +14,22 @@ Choose the smallest working game for the behavior you want to build.
 
 For large authored worlds, see [streaming and simulation](open-world.md) for stable object keys, rate limits, checkpoint recovery, peer projections and the headless workload.
 
+## Game and editor packages
+
+Use [xrack-game](../crates/xrack-game/src/lib.rs) for native modules,
+systems and scene data. [xrack-game-editor](../crates/xrack-game-editor/README.md)
+hosts authored simulations, the remote protocol and the optional desktop
+authoring interface. The [hybrid project](../examples/game-editor/README.md#mixing-native-systems-scripts-and-studio)
+demonstrates how to keep local overrides across native code changes,
+link an XRack script and build a consistent snapshot.
+
 ## Open the standalone game editor
 
 Use the [standalone game editor](../examples/game-editor/README.md#workspace-and-recovery) to edit Tiled maps, scene hierarchies, prefabs and graphs. It supports local model imports, 3D selection and dragging, checked motion fields, isolated play sessions and desktop export.
 
 To preview a UI, open its `.xr` file in VS Code and run [XRack: Open Live Preview](editor.md#live-preview).
 
-The [reflection example](ecs.md#nested-values-lists-and-component-versions) shows how to register nested values, migrate a component, edit a waypoint and validate a snapshot. The [editor](../examples/game-editor/README.md#author-a-patrol) uses these APIs for model references and waypoint editing. A list with changed length preserves the entire local list when that instance has diverged from the template. Otherwise matching fields inherit changes independently.
+The [reflection example](ecs.md#nested-values-lists-and-component-versions) shows how to register nested values, validate a component schema, edit a waypoint and validate a snapshot. The [editor](../examples/game-editor/README.md#author-a-patrol) uses these APIs for model references and waypoint editing. A list with changed length preserves the entire local list when that instance has diverged from the template. Otherwise matching fields inherit changes independently.
 
 The same editor supports [live inspection and checkpoint recovery](../examples/game-editor/README.md#debug-and-resume). The [typed behavior example](ecs.md#optional-values-choices-and-stable-entity-references) shows optional data and target references. A host can use the component registry independently of the editor.
 
@@ -30,7 +39,7 @@ See [Create and play a project](../examples/game-editor/README.md#create-and-pla
 
 ## Runtime services
 
-Use the [native GameRuntime](open-world.md#unified-native-game-runtime) to coordinate ECS steps, asynchronous cell lifetimes, lazy GPU batches and diagnostics. The [editor play session](../examples/game-editor/play.rs) uses the same host with a physics bridge. For native and GPU geometry queries see [world picking and shadows](gpu-world.md#shared-picking-and-shadow-casters).
+Use the [native GameRuntime](open-world.md#unified-native-game-runtime) to coordinate ECS steps, asynchronous cell lifetimes, lazy GPU batches and diagnostics. The [editor play session](../crates/xrack-game-editor/src/play.rs) uses the same host with a physics bridge. For native and GPU geometry queries see [world picking and shadows](gpu-world.md#shared-picking-and-shadow-casters).
 
 - Start with the [fixed-step game loop and plugins](ecs.md#game-loop-and-plugins). Use [server inputs and client correction](ecs.md#server-inputs-and-client-correction) when the game owns a network transport.
 - [SpatialGrid](../crates/xrack-game/src/spatial.rs) returns stable key order even as actors move between buckets. Ironwood updates moved actors immediately to preserve turn order. `SceneIndex` reuses a grid across XZ views and ticks. Pose changes refresh moved entries. Changes in instance or global transform membership trigger a rebuild. Expand view bounds by the largest visual radius. It filters object centers before rendering and does no GPU occlusion testing.
@@ -158,10 +167,10 @@ Store an ordered list of `xrack_game::objectives::Mission` in `map.scene.mission
 bazel run //examples/ironwood:simulate -- --map forest --export-map "$HOME/woodland.tmj"
 bazel run //examples/ironwood:simulate -- --map-file "$HOME/woodland.tmj" --ticks 0
 bazel run //examples/ironwood:simulate -- --map-file "$HOME/woodland.tmj" --seed 42 --bot hard --ticks 2400
-bazel run --config=fast-ui //examples/ironwood:play -- --edit-map "$HOME/woodland.tmj"
+bazel run --config=fast-ui //examples/ironwood:studio -- --map-file "$HOME/woodland.tmj"
 bazel test //crates/xrack-game:game_test //examples/ironwood:simulation_test
 ```
 
-Ironwood stores one bank of a symmetric scenario. Its [scenario validator](../examples/ironwood/maps.rs) checks initial armies, resource access, camp footprints and navigable approaches. `IW08` recordings embed the validated point layout. `IW09` includes terrain or prefab definitions and uses its own header to prevent older readers from ignoring these fields. Built-in matches retain `IW07`. The same data drives resume and a read-only local spectator. See the [workshop guide](../examples/ironwood/README.md#战场工坊) for map classes, keyboard commands and restrictions.
+Ironwood stores one bank of a symmetric scenario. The [scenario validator](../examples/ironwood/maps.rs) checks initial armies, resource access, camp footprints and navigable approaches. Use [Studio](../examples/ironwood/README.md#author-a-melee-match-in-xrack-studio) to edit a map before running it.
 
 Use [interaction tests](../examples/ironwood/interaction_test.rs) to check the interpreter, generated UI, gestures, file conflicts and replay. Use [GPU tests](../examples/ironwood/gpu_test.rs) for rendered output. Headless simulation alone does not measure graphics performance or validate cross-platform networking.

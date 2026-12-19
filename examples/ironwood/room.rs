@@ -447,7 +447,7 @@ impl Host {
         rules: Rules,
         fighters_per_side: u16,
     ) -> io::Result<(Self, SocketAddr)> {
-        if rules.arena == Arena::Workshop {
+        if rules.arena == Arena::Custom {
             return Err(invalid("Rooms require a built-in map"));
         }
         let listener = TcpListener::bind(addr)?;

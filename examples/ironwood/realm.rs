@@ -247,7 +247,7 @@ impl Battle {
     }
     pub fn plan(&self) -> &[Mission] {
         if self.expanded
-            && self.arena == Arena::Workshop
+            && self.arena == Arena::Custom
             && let Some(map) = &self.scenario
         {
             return &map.map().scene.missions;
@@ -523,8 +523,7 @@ mod tests {
                 gold: 20,
             },
         ];
-        let mut b =
-            Battle::from_layout(81, Arena::Workshop, Bot::Passive, Some(Scenario::new(map)?));
+        let mut b = Battle::from_layout(81, Arena::Custom, Bot::Passive, Some(Scenario::new(map)?));
         b.blue.realm.deliveries = 2;
         b.campaign_tick();
         assert_eq!(b.blue.gold, 230);

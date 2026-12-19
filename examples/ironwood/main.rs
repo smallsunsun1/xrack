@@ -7,7 +7,7 @@ struct Options {
     quality: Option<xrack_platform_winit::RenderQuality>,
     /// Run a seeded, muted 4K skirmish in a native window, then close it.
     /// Set XRACK_FRAME_PROFILE_DIR to save Metal presentation timestamps.
-    #[arg(long, value_parser=clap::value_parser!(u32).range(8..=7200),conflicts_with_all=["room_host","room_join","duel_host","join","bot","map","seed","house","opponent","record","replay","host","watch","resume","edit_map","map_file"])]
+    #[arg(long, value_parser=clap::value_parser!(u32).range(8..=7200),conflicts_with_all=["room_host","room_join","duel_host","join","bot","map","seed","house","opponent","record","replay","host","watch","resume","map_file"])]
     window_bench: Option<u32>,
     /// Loopback 2v2, verified room with replenishing armies. Target fighters per side.
     #[arg(long,requires="window_bench",value_parser=clap::value_parser!(u16).range(8..=96))]
@@ -25,28 +25,28 @@ struct Options {
     #[arg(long)]
     fixed_poses: bool,
     /// Host a shared-army room, e.g. 127.0.0.1:43172. You lead the west.
-    #[arg(long, conflicts_with_all=["room_join","duel_host","join","bot","map_file","record","replay","host","watch","resume","edit_map"])]
+    #[arg(long, conflicts_with_all=["room_join","duel_host","join","bot","map_file","record","replay","host","watch","resume"])]
     room_host: Option<std::net::SocketAddr>,
     /// Join a trusted LAN room as east commander, either assistant, or observer.
-    #[arg(long, conflicts_with_all=["duel_host","join","bot","map_file","map","seed","house","opponent","record","replay","host","watch","resume","edit_map"])]
+    #[arg(long, conflicts_with_all=["duel_host","join","bot","map_file","map","seed","house","opponent","record","replay","host","watch","resume"])]
     room_join: Option<std::net::SocketAddr>,
     /// Choose east, west-support, east-support or watch.
     #[arg(long, value_enum, requires = "room_join")]
     seat: Option<ironwood_game::Station>,
 
     /// Host a two-player lockstep game, e.g. 127.0.0.1:43171.
-    #[arg(long,conflicts_with_all=["join","bot","record","replay","host","watch","edit_map","resume"])]
+    #[arg(long,conflicts_with_all=["join","bot","record","replay","host","watch","resume"])]
     duel_host: Option<std::net::SocketAddr>,
     /// Join a friend. The host supplies the map and seed.
-    #[arg(long,conflicts_with_all=["map","map_file","seed","bot","record","replay","host","watch","edit_map","resume"])]
+    #[arg(long,conflicts_with_all=["map","map_file","seed","bot","record","replay","host","watch","resume"])]
     join: Option<std::net::SocketAddr>,
     /// Your house. Both sides can choose freely.
-    #[arg(long,value_enum,conflicts_with_all=["replay","watch","resume","edit_map"])]
+    #[arg(long,value_enum,conflicts_with_all=["replay","watch","resume"])]
     house: Option<ironwood_game::House>,
-    #[arg(long,value_enum,conflicts_with_all=["duel_host","join","replay","watch","resume","edit_map"])]
+    #[arg(long,value_enum,conflicts_with_all=["duel_host","join","replay","watch","resume"])]
     opponent: Option<ironwood_game::House>,
     /// Render at 3840 by 2160 in full screen.
-    #[arg(long = "4k")]
+    #[arg(long = "4k", visible_alias = "uhd")]
     uhd: bool,
     /// Skip setup and choose a computer. Passive leaves the opposing base idle.
     #[arg(long,value_parser=["passive","easy","normal","hard"],conflicts_with_all=["watch","resume","replay"])]
@@ -55,11 +55,13 @@ struct Options {
     #[arg(long,value_parser=["ford","forest"],conflicts_with_all=["watch","resume","replay"])]
     map: Option<String>,
     /// Start a match with a validated Tiled map. Supports recording and hosting.
-    #[arg(long,conflicts_with_all=["map","watch","resume","replay","edit_map"])]
+    #[arg(long,conflicts_with_all=["map","watch","resume","replay"])]
     map_file: Option<std::path::PathBuf>,
-    /// Open a Tiled file in the workshop, or start a new draft at this path.
-    #[arg(long,conflicts_with_all=["watch","resume","replay","record","host","seed"])]
-    edit_map: Option<std::path::PathBuf>,
+    /// Play a complete authored project.
+    #[arg(long,conflicts_with_all=["map_file","map","watch","resume","replay","host","seed","bot","house","opponent","room_host","duel_host","room_join","join","window_bench"])]
+    project: Option<std::path::PathBuf>,
+    #[arg(long, requires = "project")]
+    level: Option<String>,
     /// Wait for a single spectator on the loopback interface before starting.
     #[arg(long, conflicts_with = "watch")]
     host: Option<u16>,
@@ -160,6 +162,13 @@ fn main() -> Result<(), String> {
             options.map_file.as_deref(),
             options.house.unwrap_or_default(),
         )
+    } else if let Some(root) = options.project {
+        ironwood_game::play_project_recording(
+            &root,
+            options.level.as_deref(),
+            options.uhd,
+            options.record.as_deref(),
+        )
     } else if let Some(path) = options.replay {
         ironwood_game::replay(options.uhd, &path)
     } else if let Some(path) = options.resume {
@@ -172,7 +181,6 @@ fn main() -> Result<(), String> {
         && options.bot.is_none()
         && options.map.is_none()
         && options.map_file.is_none()
-        && options.edit_map.is_none()
         && options.house.is_none()
         && options.opponent.is_none()
     {
@@ -185,23 +193,19 @@ fn main() -> Result<(), String> {
             Some("hard") => Bot::Hard,
             _ => Bot::Normal,
         };
-        if let Some(path) = options.edit_map {
-            ironwood_game::edit_map(options.uhd, path, arena, bot)
-        } else {
-            ironwood_game::begin(ironwood_game::Launch {
-                uhd: options.uhd,
-                port: options.host,
-                seed: options.seed,
-                record: options.record.as_deref(),
-                arena,
-                bot,
-                map: options.map_file.as_deref(),
-                houses: [
-                    options.house.unwrap_or_default(),
-                    options.opponent.unwrap_or_default(),
-                ],
-            })
-        }
+        ironwood_game::begin(ironwood_game::Launch {
+            uhd: options.uhd,
+            port: options.host,
+            seed: options.seed,
+            record: options.record.as_deref(),
+            arena,
+            bot,
+            map: options.map_file.as_deref(),
+            houses: [
+                options.house.unwrap_or_default(),
+                options.opponent.unwrap_or_default(),
+            ],
+        })
     }
     .map_err(|e| e.to_string())?;
     ui.set_smooth_motion(local_motion && !options.fixed_poses);

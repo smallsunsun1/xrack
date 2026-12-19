@@ -1,14 +1,44 @@
+mod authored;
+use authored::authoring_origins;
+pub use authored::start_simulation;
 mod atlas;
-mod workshop;
-use workshop::Workshop;
 mod skirmish;
+#[cfg(feature = "studio")]
+pub mod viewport;
 pub use realm::House;
 pub use skirmish::{Arena, Bot};
+pub mod balance;
+
+pub const PALETTE: &[&str] = &[
+    "wood",
+    "mine",
+    "chest",
+    "camp1",
+    "camp2",
+    "camp3",
+    "beacon",
+    "spring",
+    "caravan",
+    "outpost",
+    "keep",
+    "tower",
+    "guard",
+    "mystic",
+    "worker",
+    "hero",
+    "actor",
+    "frostcaller",
+    "ranger",
+];
 mod battle;
+mod bindings;
 mod commands;
+mod debug_seat;
+pub use bindings::TrialState;
 mod director;
 mod doctrine;
 mod duel;
+pub use debug_seat::DebugSeat;
 mod expedition;
 mod frontier;
 mod heroes;
@@ -29,7 +59,7 @@ use ironwood_ui::{
     CampView, CardEntry, Effect, Figure, Guide, Ironwood, Landmark, Mark, PackSlot, Remnant,
     Treasure,
 };
-use ironwood_ui::{Squad, StudioRow, SystemLine, UnitSlot};
+use ironwood_ui::{Squad, SystemLine, UnitSlot};
 #[cfg(feature = "live-ui")]
 use ironwood_ui_live as ironwood_ui;
 use link::Event;
@@ -38,6 +68,106 @@ use xrack_assets::{TerrainCell, TerrainStream};
 use xrack_runtime::SceneScope;
 
 const CELL_SIZE: f64 = 5.;
+
+fn spell_geometry(kind: i64) -> std::io::Result<xrack_runtime::MeshAsset3D> {
+    thread_local! {
+        static MESHES: std::cell::RefCell<std::collections::BTreeMap<i64,xrack_runtime::MeshAsset3D>>=Default::default();
+    }
+    MESHES.with_borrow_mut(|cache| -> std::io::Result<_> {
+        if let Some(asset) = cache.get(&kind) {
+            return Ok(asset.clone());
+        }
+        let asset = atlas::spell_mesh(kind)?;
+        cache.insert(kind, asset.clone());
+        Ok(asset)
+    })
+}
+
+fn spell_crest(fx: &Effect) -> std::io::Result<ironwood_ui::Surge> {
+    let model = spell_geometry(fx.kind)?;
+    let t = fx.phase.clamp(0., 1.);
+    let (height, spin, rise) = match fx.kind {
+        2 | 9 => (2.8 * (1. - (2. * t - 1.).powi(2)), 41., 0.),
+        4 | 10 => (2.3 * (t * 5.).min(1.) * (1. - t * t), 4., 0.),
+        6 => (2.1 * (t * 4.).min(1.), -67., 0.),
+        7 => (fx.radius * 0.74, 48., 0.),
+        8 => (1.5, 167., 0.28 * t),
+        _ => (1.65, 95., 1.14 * t),
+    };
+    Ok(ironwood_ui::Surge {
+        model,
+        x: fx.x,
+        z: fx.z,
+        y: fx.altitude + 0.09 + rise,
+        radius: fx.radius,
+        height: height.max(0.08),
+        spin: t * spin,
+        alpha: 1. - t * t,
+    })
+}
+
+/// A spell submits two bounded bursts. The renderer derives all particle
+/// positions, sizes and opacity from the simulation time and stable seeds.
+fn spell_emitters(effects: &[Effect], tick: u32) -> Vec<ironwood_ui::SpellEmitter> {
+    use ironwood_ui::{SpellBurst, SpellEmitter};
+    use xrack_runtime::{Color, Point3D, Vector3D};
+    thread_local! {
+        static BURSTS:[xrack_runtime::VecModel<SpellBurst>;2]=[
+            vec![SpellBurst{time:0.,count:64}].into(),
+            vec![SpellBurst{time:0.07,count:36}].into(),
+        ];
+    }
+    let mut emitters = Vec::new();
+    for fx in effects
+        .iter()
+        .filter(|fx| matches!(fx.kind,2..=4|6..=11))
+        .take(16)
+    {
+        let age = (fx.phase * 14.).round() as u32;
+        let birth = tick.saturating_sub(age);
+        let seed = (fx.x * 100.).round() as i64 * 31
+            + (fx.z * 100.).round() as i64 * 73
+            + fx.kind * 2039
+            + i64::from(birth);
+        let (tint, core, spread, up, gravity) = match fx.kind {
+            2 | 9 => (0xff8a24ed, 0xffe9aaff, 5.8, 4.9, -15.),
+            4 | 10 => (
+                if fx.kind == 10 {
+                    0xa672ffff
+                } else {
+                    0x51c9ffed
+                },
+                0xd7faffff,
+                4.4,
+                2.8,
+                -8.7,
+            ),
+            3 | 7 => (0x49bfffc0, 0xaafffaff, 3.1, 2.0, 1.9),
+            _ => (0x80d345e0, 0xecffb6ff, 2.7, 1.8, 2.2),
+        };
+        for bright in [false, true] {
+            let velocity = if bright { spread * 0.65 } else { spread };
+            emitters.push(SpellEmitter {
+                position: Point3D::new(fx.x, fx.altitude + 0.25, fx.z),
+                color: Color(if bright { core } else { tint }),
+                lifetime: if bright { 0.51 } else { 0.62 },
+                size: if bright { 0.087 } else { 0.145 },
+                end_size: 0.012,
+                size_variation: 0.038,
+                start_time: f64::from(birth) / 20.,
+                bursts: BURSTS.with(|patterns| patterns[usize::from(bright)].clone()),
+                seed: (seed + if bright { 499 } else { 0 }).rem_euclid(1 << 30),
+                intensity: if bright { 4.6 } else { 2.1 },
+                velocity: Vector3D::new(0., up, 0.),
+                velocity_spread: Vector3D::new(velocity, up * 0.72, velocity),
+                gravity: Vector3D::new(0., gravity, 0.),
+                fade_out: 0.27,
+                max_particles: 64,
+            });
+        }
+    }
+    emitters
+}
 
 fn pulse_radius(phase: f64, extent: f64) -> f64 {
     (1. - (1. - phase).powi(5) * 0.6) * extent
@@ -59,8 +189,15 @@ fn publish_rows<T: PartialEq>(
 
 /// Typed hosts patch the stable ECS projection. The live ABI exposes
 /// value snapshots, so avoid publishing identical snapshots there.
+fn display_fraction(seconds: f64) -> f64 {
+    let ns = std::time::Duration::from_secs_f64(seconds).as_nanos();
+    (ns % 50_000_000) as f64 / 50_000_000.
+}
+
 #[derive(Default)]
 struct PublishedFigures {
+    props: Vec<Figure>,
+    authored: std::collections::BTreeMap<xrack_ecs::Entity, xrack_game::presentation::AuthoredPose>,
     motion: Motion,
     selection: Option<(Vec<xrack_ecs::Entity>, Option<Kind>, usize, usize)>,
     sample_phase: f64,
@@ -267,6 +404,7 @@ impl Motion {
 }
 #[derive(Default)]
 struct Landscape {
+    river_ready: bool,
     map: vision::MapCache,
     terrain: Option<std::sync::Arc<xrack_game::terrain::Terrain>>,
     cells: Option<TerrainStream<Vec<Figure>>>,
@@ -291,7 +429,14 @@ impl Landscape {
             (None, None) => true,
             _ => false,
         };
-        if !same {
+        if !same || !self.river_ready {
+            let river = match atlas::river(current.as_deref()) {
+                Ok(asset) => asset,
+                Err(error) => {
+                    ui.set_hint(error.to_string());
+                    return;
+                }
+            };
             let asset = match current.as_deref().map(atlas::mesh).transpose() {
                 Ok(asset) => asset,
                 Err(error) => {
@@ -299,6 +444,9 @@ impl Landscape {
                     return;
                 }
             };
+            ui.set_has_river(river.is_loaded());
+            ui.set_river_mesh(river);
+            self.river_ready = true;
             ui.set_custom_ground(asset.is_some());
             ui.set_ground_mesh(asset.unwrap_or_default());
             self.terrain.clone_from(current);
@@ -510,6 +658,7 @@ fn scenery(cell: TerrainCell, surface: &terrain::Ground) -> Vec<Figure> {
                     warded: false,
                     chilled: false,
                     inspired: false,
+                    ..Default::default()
                 }
             },
         )
@@ -672,7 +821,7 @@ impl Battle {
         );
     }
 
-    fn publish_profile(&self, ui: &mut Ironwood, preview: bool) {
+    fn publish_profile(&self, ui: &mut Ironwood) {
         let samples = self.simulation.timings();
         let peak = samples
             .iter()
@@ -684,12 +833,8 @@ impl Battle {
             "Waiting for next step".into()
         } else {
             format!(
-                "{}   ·   {} entities   ·   System total {:.1} μs",
-                if preview {
-                    "Draft simulation".to_owned()
-                } else {
-                    format!("Tick {}", self.tick)
-                },
+                "Tick {}   ·   {} entities   ·   System total {:.1} μs",
+                self.tick,
                 self.world.len(),
                 measured
             )
@@ -935,7 +1080,7 @@ impl Battle {
                 .collect(),
         );
         // Keep all setup markers on the selected starting layout. The active
-        // match may be using a workshop map with relocated sites and camps.
+        // match may be using a custom map with relocated sites and camps.
         let preview = self
             .setup
             .then(|| Battle::from_layout(0, self.choice.0, Bot::Passive, self.scenario.clone()));
@@ -956,7 +1101,7 @@ impl Battle {
         ui.set_height_px(orders::HEIGHT);
         ui.set_map_scale(230. / (2. * frontier::HALF_X));
         ui.set_expedition(format!(
-            "Explore {}%   ·   Outpost {}/{}   N",
+            "Explore {}%  ·  Outpost {}/{}  N",
             self.blue.vision.percent,
             self.sites.iter().filter(|s| s.claimed()).count(),
             self.sites.len()
@@ -1142,7 +1287,7 @@ impl Battle {
             .into(),
         );
         ui.set_cursor_radius(if self.blast {
-            2.4
+            self.spell_radius(self.active)
         } else {
             self.pending.map_or(0., Kind::radius)
         });
@@ -1223,6 +1368,11 @@ impl Battle {
                             c.key.to_ascii_uppercase()
                         },
                         title: c.name.into(),
+                        caption: if c.name.chars().count() <= 6 {
+                            c.name.into()
+                        } else {
+                            String::new()
+                        },
                         note: c.blocked.map_or_else(
                             || c.note.clone(),
                             |reason| format!("{reason}  ·  {}", c.note),
@@ -1239,7 +1389,7 @@ impl Battle {
             let body = heroes.iter().find(|u| u.kind == kind);
             let hp = body.and_then(|b| self.unit(b.id)).map_or(0, |n| n.hp);
             let health = f64::from(hp) / f64::from(kind.max_hp());
-            let mana = f64::from(profile.mana) / 100.;
+            let mana = f64::from(profile.mana) / f64::from(profile.max_mana());
             let waiting = self
                 .units()
                 .any(|(_, unit)| unit.queue.iter().any(|(k, _)| *k == kind));
@@ -1262,7 +1412,7 @@ impl Battle {
                 }
             } else {
                 format!(
-                    "F{}   {}   Lv.{}",
+                    "F{}  {}  Lv.{}",
                     i + 1,
                     ["Warden", "Frostcaller", "Ranger"][i],
                     profile.level()
@@ -1475,6 +1625,13 @@ impl Battle {
         ui.set_portrait(primary.map_or(-1, |u| u.kind as i64));
         ui.set_selection(match primary {
             Some(u) if selected.len() == 1 && u.kind.air() => self.blue.realm.house.wing().0.into(),
+            Some(u) if selected.len() == 1 && u.kind.hero_index().is_some() => u
+                .kind
+                .name()
+                .rsplit(" · ")
+                .next()
+                .unwrap_or(u.kind.name())
+                .into(),
             Some(u) if selected.len() == 1 => u.kind.name().into(),
             Some(u) => format!(
                 "{}  × {}",
@@ -1540,22 +1697,13 @@ impl Battle {
                     1. - t as f64 / f64::from(self.training_ticks(k)),
                 )
             }
-            Some(u) if u.kind == self.active_kind() => (
-                format!(
-                    "Mana {}    XP {}/90",
-                    self.profile().mana,
-                    if self.level() == self.profile().max_level() {
-                        90
-                    } else {
-                        self.profile().experience % 90
-                    }
-                ),
-                if self.level() == self.profile().max_level() {
-                    1.
-                } else {
-                    f64::from(self.profile().experience % 90) / 90.
-                },
-            ),
+            Some(u) if u.kind == self.active_kind() => {
+                let (earned, required) = self.profile().progress();
+                (
+                    format!("Mana {}    XP {earned}/{required}", self.profile().mana),
+                    f64::from(earned) / f64::from(required),
+                )
+            }
             Some(u) if u.kind == Kind::Worker && u.cargo > 0 => (
                 format!(
                     "Deliver {}  {}",
@@ -1639,6 +1787,7 @@ impl Battle {
             });
             ui.set_study_status("View only · Cannot issue order".into());
         }
+        let mut trails = Vec::with_capacity(self.bolts.len() + self.impacts.len());
         let mut effects: Vec<_> = self
             .bolts
             .iter()
@@ -1646,23 +1795,37 @@ impl Battle {
                 let t = 1. - f64::from(bolt.flight) / 7.;
                 let x = bolt.from.0 + (bolt.to.0 - bolt.from.0) * t;
                 let z = bolt.from.1 + (bolt.to.1 - bolt.from.1) * t;
-                self.blue.vision.sees(Pos(x, z)).then_some(Effect {
+                if !self.blue.vision.sees(Pos(x, z)) {
+                    return None;
+                }
+                let start = self.surface.height(bolt.from)
+                    + if bolt.from_air {
+                        expedition::FLIGHT
+                    } else {
+                        0.94
+                    };
+                let end = self.surface.height(bolt.to)
+                    + if bolt.to_air {
+                        expedition::FLIGHT
+                    } else {
+                        0.72
+                    };
+                let altitude = start + (end - start) * t + 2.2 * t * (1. - t);
+                trails.push(ironwood_ui::Trail {
                     x,
-                    altitude: (self.surface.height(bolt.from)
-                        + if bolt.from_air {
-                            expedition::FLIGHT
-                        } else {
-                            0.94
-                        })
-                        * (1. - t)
-                        + (self.surface.height(bolt.to)
-                            + if bolt.to_air {
-                                expedition::FLIGHT
-                            } else {
-                                0.72
-                            })
-                            * t
-                        + 2.2 * t * (1. - t),
+                    z,
+                    altitude,
+                    dx: bolt.to.0 - bolt.from.0,
+                    dz: bolt.to.1 - bolt.from.1,
+                    rise: end - start + 2.2 * (1. - 2. * t),
+                    kind: bolt.style as i64,
+                    enemy: bolt.enemy,
+                    landed: false,
+                    phase: t,
+                });
+                Some(Effect {
+                    x,
+                    altitude,
                     z,
                     radius: 0.11,
                     phase: 0.,
@@ -1670,6 +1833,25 @@ impl Battle {
                 })
             })
             .collect();
+        trails.extend(
+            self.impacts
+                .iter()
+                .filter(|hit| self.blue.vision.sees(hit.at))
+                .map(|hit| ironwood_ui::Trail {
+                    x: hit.at.0,
+                    z: hit.at.1,
+                    altitude: self.surface.height(hit.at)
+                        + if hit.aerial { expedition::FLIGHT } else { 0.72 },
+                    dx: hit.at.0 - hit.from.0,
+                    dz: hit.at.1 - hit.from.1,
+                    rise: 0.,
+                    kind: hit.style as i64,
+                    enemy: hit.credit != Some(skirmish::Side::West),
+                    landed: true,
+                    phase: f64::from(hit.age) / 6.,
+                }),
+        );
+        publish_rows(ui, true, Ironwood::get_trails, Ironwood::set_trails, trails);
         effects.extend(
             self.pulses
                 .iter()
@@ -1687,15 +1869,19 @@ impl Battle {
                             } else if fx.heal {
                                 3.6
                             } else {
-                                2.4
+                                fx.caster.map_or(2.4, |index| self.spell_radius(index))
                             },
                         ),
-                        kind: if fx.frost {
-                            4
-                        } else if fx.heal {
-                            3
-                        } else {
-                            2
+                        kind: match (fx.caster, fx.ultimate, fx.heal) {
+                            (Some(0), true, _) => 9,
+                            (Some(1), true, _) => 10,
+                            (Some(2), true, _) => 11,
+                            (Some(2), _, false) => 6,
+                            (Some(1), _, true) => 7,
+                            (Some(2), _, true) => 8,
+                            _ if fx.frost => 4,
+                            _ if fx.heal => 3,
+                            _ => 2,
                         },
                         phase,
                     }
@@ -1715,6 +1901,18 @@ impl Battle {
                     phase: f64::from(c.windup) / 24.,
                 }),
         );
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_spell_emitters,
+            Ironwood::set_spell_emitters,
+            spell_emitters(&effects, self.tick),
+        );
+        let mut crests = effects
+            .iter()
+            .filter(|fx| matches!(fx.kind,2..=4|6..=11))
+            .map(spell_crest)
+            .collect::<std::io::Result<Vec<_>>>();
         publish_rows(
             ui,
             true,
@@ -1761,7 +1959,7 @@ impl Battle {
                 let effects = status(id);
                 let animation = row.animation.unwrap_or_default();
                 let scale = 1. - u.remaining as f64 / 105.;
-                Some(Figure {
+                let mut figure = Figure {
                     kind: if matches!(
                         k,
                         Kind::EastHall
@@ -1821,9 +2019,79 @@ impl Battle {
                             || s.buffs.get(crate::tactics::Buff::Haste).is_some()
                             || s.buffs.get(crate::tactics::Buff::Siege).is_some()
                     }),
-                })
+                    ..Default::default()
+                };
+                if let Some(pose) = published.as_deref().and_then(|rows| rows.authored.get(&id)) {
+                    figure.altitude += pose.translation[1];
+                    if let Some([pitch, yaw, roll]) = pose.orientation {
+                        figure.pitch = pitch;
+                        figure.yaw = if k.enemy() { yaw + 180. } else { yaw };
+                        figure.roll = roll;
+                    }
+                    if let Some(factor) = pose.scale {
+                        figure.size *= factor;
+                        figure.height *= factor;
+                    }
+                    if let Some(tint) = pose.tint {
+                        figure.tinted = true;
+                        figure.tint = tint;
+                    }
+                    figure.surface = pose.material.clone();
+                    figure.custom_mesh = pose.model.is_loaded();
+                    figure.model = pose.model.clone();
+                    if let Some(clip) = &pose.animation {
+                        figure.clip = clip.source.clone();
+                        figure.phase = clip.time;
+                        figure.once_only = !clip.looping;
+                        figure.next_clip = clip.target.clone();
+                        figure.next_phase = clip.target_time;
+                        figure.next_loop = clip.target_loop;
+                        figure.blend = clip.blend;
+                    }
+                }
+                // Persistent status geometry follows the same visibility and
+                // terrain projection as its owner. Leave room for cast bursts.
+                if let Ok(rows) = &mut crests
+                    && rows.len() < 24
+                    && let Some(state) = effects
+                {
+                    let style = if state.root > 0 {
+                        Some((6, 0.84, 0.61, -1.4))
+                    } else if figure.warded {
+                        Some((7, 1.16, 0.46, 1.9))
+                    } else if figure.chilled {
+                        Some((4, 0.32, 0.55, 0.3))
+                    } else {
+                        None
+                    };
+                    if let Some((kind, height, alpha, rate)) = style {
+                        match spell_geometry(kind) {
+                            Ok(model) => rows.push(ironwood_ui::Surge {
+                                model,
+                                x: figure.x,
+                                z: figure.z,
+                                y: figure.altitude + 0.03,
+                                radius: figure.radius.max(0.35) * 1.62,
+                                height: figure.height * height,
+                                spin: (f64::from(self.tick) * rate + figure.x * 7.)
+                                    .rem_euclid(360.),
+                                alpha,
+                            }),
+                            Err(error) => crests = Err(error),
+                        }
+                    }
+                }
+                Some(figure)
             })
             .collect();
+        match crests {
+            Ok(rows) => publish_rows(ui, true, Ironwood::get_surges, Ironwood::set_surges, rows),
+            Err(error) => {
+                ui.set_surges(Vec::new());
+                ui.set_hint(error.to_string());
+            }
+        }
+
         if !interpolating {
             publish_rows(
                 ui,
@@ -1882,7 +2150,28 @@ impl Battle {
                 .cloned()
                 .collect(),
         );
+        publish_rows(
+            ui,
+            true,
+            Ironwood::get_hero_lights,
+            Ironwood::set_hero_lights,
+            figures
+                .iter()
+                .filter(|f| f.chosen && matches!(f.kind, 11 | 18 | 29))
+                .take(3)
+                .cloned()
+                .collect(),
+        );
         if let Some((published, ids)) = published.zip(ids) {
+            if !published.props.is_empty() || !ui.get_actor_props().is_empty() {
+                publish_rows(
+                    ui,
+                    true,
+                    Ironwood::get_actor_props,
+                    Ironwood::set_actor_props,
+                    published.props.clone(),
+                );
+            }
             published.publish(ui, ids, figures, self.tick);
         } else {
             ui.set_figures(figures);
@@ -1912,7 +2201,7 @@ pub fn issue_benchmark_orders(ui: &mut Ironwood) -> Result<(), String> {
 
 /// The owner must outlive the event loop. Dropping it releases both signal slots.
 pub fn launch(uhd: bool) -> (Ironwood, SceneScope) {
-    launch_player(uhd, Battle::new(), None, None, Workshop::default())
+    launch_player(uhd, Battle::new(), None, None)
 }
 
 pub fn host(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
@@ -1931,7 +2220,7 @@ pub fn play(
 pub fn lobby(uhd: bool) -> (Ironwood, SceneScope) {
     let mut game = Battle::new();
     game.setup = true;
-    launch_player(uhd, game, None, None, Workshop::default())
+    launch_player(uhd, game, None, None)
 }
 
 pub fn configured(
@@ -1967,7 +2256,7 @@ pub fn custom(
         port,
         seed,
         record,
-        arena: Arena::Workshop,
+        arena: Arena::Custom,
         bot,
         map: Some(path),
         houses: Default::default(),
@@ -1985,16 +2274,237 @@ pub struct Launch<'a> {
     pub houses: [House; 2],
 }
 
-pub fn edit_map(
+/// Play an isolated Studio draft without opening or retaining a map file.
+pub fn playtest(map: xrack_game::map::WorldMap) -> std::io::Result<(Ironwood, SceneScope)> {
+    playtest_with_assets(map, Default::default(), false)
+}
+pub fn playtest_with_assets(
+    map: xrack_game::map::WorldMap,
+    assets: Rc<xrack_game_editor::assets::Assets>,
     uhd: bool,
-    path: std::path::PathBuf,
-    arena: Arena,
-    bot: Bot,
 ) -> std::io::Result<(Ironwood, SceneScope)> {
-    let editor = Workshop::open_file(path, arena)?;
-    let mut game = Battle::skirmish(Battle::new().wilds.seed, arena, bot);
-    game.setup = true;
-    Ok(launch_player(uhd, game, None, None, editor))
+    start_project_match(map, assets, uhd, None, None)
+}
+fn start_project_match(
+    map: xrack_game::map::WorldMap,
+    assets: Rc<xrack_game_editor::assets::Assets>,
+    uhd: bool,
+    record: Option<&std::path::Path>,
+    snapshot: Option<std::fs::File>,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    let scenario = maps::Scenario::new(map)?;
+    let mut game = Battle::from_layout(1, Arena::Custom, Bot::Normal, Some(scenario));
+    game.set_houses(Default::default());
+    let runner = authored::Runner::new(&mut game, assets)?;
+    let tape = record
+        .map(|path| link::Tape::create(path, game.wilds.seed, game.scenario.as_deref(), snapshot))
+        .transpose()?;
+    let (ui, scope, _) = bind_player(uhd, game, None, tape, runner);
+    Ok((ui, scope))
+}
+pub fn play_project(
+    root: &std::path::Path,
+    level: Option<&str>,
+    uhd: bool,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    play_project_recording(root, level, uhd, None)
+}
+pub fn play_project_recording(
+    root: &std::path::Path,
+    level: Option<&str>,
+    uhd: bool,
+    record: Option<&std::path::Path>,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    let doc = xrack_game_editor::ProjectDocument::game_level(root, level, "ironwood")?;
+    let (assets, snapshot) = authored::project_assets(&doc, record.is_some())?;
+    start_project_match(
+        xrack_game::map::WorldMap::from_tiled(&doc.bytes)?,
+        assets,
+        uhd,
+        record,
+        snapshot,
+    )
+}
+
+pub const BRUSHES: [&str; 11] = [
+    "Raise", "Lower", "Smooth", "Flatten", "Water", "Bridge", "Road", "Grass", "Earth", "Rock",
+    "Restore",
+];
+/// Both embedded and isolated Studio viewports commit one mirrored stroke.
+fn paint_terrain(
+    map: &xrack_game::map::WorldMap,
+    from: Pos,
+    to: Pos,
+    brush: usize,
+    radius: u8,
+) -> std::io::Result<xrack_game::map::WorldMap> {
+    use xrack_game::terrain::{Brush, Surface};
+    if !(1..=16).contains(&radius) {
+        return Err(std::io::Error::other("Invalid terrain radius"));
+    }
+    let mut next = map.clone();
+    let base = terrain::initial()?;
+    let t = next.scene.terrain.get_or_insert_with(|| base.clone());
+    let start = [from.0, from.1];
+    let tool = match brush {
+        0 => Brush::Raise(30),
+        1 => Brush::Raise(-30),
+        2 => Brush::Smooth,
+        3 => Brush::Flatten((t.elevation(start) * 100.).round() as i16),
+        4 => Brush::Paint(Surface::Water),
+        5 => Brush::Paint(Surface::Bridge),
+        6 => Brush::Paint(Surface::Road),
+        7 => Brush::Paint(Surface::Grass),
+        8 => Brush::Paint(Surface::Earth),
+        9 => Brush::Paint(Surface::Rock),
+        10 => Brush::Restore(&base),
+        _ => return Err(std::io::Error::other("Unknown terrain brush")),
+    };
+    t.stroke(start, [to.0, to.1], f64::from(radius) * 0.5, tool, true)?;
+    if *t == base {
+        next.scene.terrain = None;
+    }
+    maps::validate(&next)?;
+    Ok(next)
+}
+/// Only the local playtest host receives access to the simulation.
+pub struct Playtest {
+    origins: std::collections::BTreeMap<xrack_ecs::Entity, (u32, skirmish::Side)>,
+    game: Rc<RefCell<Battle>>,
+    published: Rc<RefCell<Option<PublishedFigures>>>,
+}
+impl Playtest {
+    pub fn registry() -> Result<xrack_ecs::Registry, xrack_ecs::EditError> {
+        let mut registry = xrack_ecs::Registry::default();
+        balance::register(&mut registry)?;
+        battle::register_debug(&mut registry)?;
+        Ok(registry)
+    }
+    pub fn label(w: &xrack_ecs::World, id: xrack_ecs::Entity) -> Option<String> {
+        let unit = w.get::<battle::Unit>(id)?;
+        (!matches!(unit.kind, Kind::Wood | Kind::Mine)).then(|| unit.kind.name().to_owned())
+    }
+    pub fn actor_health(&self) -> std::collections::BTreeMap<u32, i64> {
+        bindings::health(&self.game.borrow(), &self.origins)
+    }
+    pub fn apply_poses(&self, poses: &bindings::Poses) {
+        let mut state = self.published.borrow_mut();
+        let rows = state.get_or_insert_with(PublishedFigures::default);
+        bindings::apply(&mut self.game.borrow_mut(), &self.origins, rows, poses);
+    }
+    pub fn selection(&self) -> Option<xrack_ecs::Entity> {
+        let game = self.game.borrow();
+        let focus = game.focused();
+        game.inspected_unit().map(|(id, _)| id).or_else(|| {
+            game.picked
+                .iter()
+                .copied()
+                .find(|&id| game.unit(id).is_some_and(|u| Some(u.kind) == focus))
+                .or_else(|| game.picked.first().copied())
+        })
+    }
+    pub fn camera(&self) -> [f64; 3] {
+        let g = self.game.borrow();
+        [g.pan.0, g.pan.1, g.zoom]
+    }
+    pub fn restore_camera(&self, ui: &mut Ironwood, [x, z, zoom]: [f64; 3]) {
+        let mut g = self.game.borrow_mut();
+        g.pan = Pos(x, z);
+        g.zoom = zoom;
+        g.draw_view(ui);
+    }
+    pub fn center(&self, ui: &mut Ironwood, point: &xrack_game::map::Placement) {
+        let mut g = self.game.borrow_mut();
+        g.center(maps::position(point));
+        g.draw_view(ui);
+    }
+    pub fn project(&self, map: &xrack_game::map::WorldMap) -> Vec<[u32; 3]> {
+        let g = self.game.borrow();
+        let mut out = Vec::new();
+        for p in &map.objects {
+            let at = maps::position(p);
+            for side in skirmish::Side::ALL {
+                let Pos(x, y) = g.screen(side.position(at));
+                if (0.0..1280.).contains(&x) && (49.0..544.).contains(&y) {
+                    out.push([p.id, x as u32, y as u32]);
+                }
+            }
+        }
+        out
+    }
+    fn ground(&self, [x, y]: [u16; 2]) -> Pos {
+        self.game.borrow().ground(Pos(x.into(), y.into()))
+    }
+    pub fn map_point(&self, at: [u16; 2]) -> [u32; 2] {
+        maps::pixel(maps::west(self.ground(at)))
+    }
+    pub fn hit(&self, map: &xrack_game::map::WorldMap, at: [u16; 2]) -> Option<u32> {
+        let g = self.game.borrow();
+        let cursor = Pos(at[0].into(), at[1].into());
+        if let Some(body) = g.pick(cursor, &g.bodies()) {
+            return self.origins.get(&body.id).map(|(id, _)| *id);
+        }
+        let pos = maps::west(g.ground(cursor));
+        map.objects
+            .iter()
+            .map(|o| (o.id, maps::position(o).dist(pos)))
+            .filter(|(_, d)| *d <= 1.2)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    }
+    pub fn drag(&self, from: [u16; 2], to: [u16; 2]) -> [i32; 2] {
+        let a = self.ground(from);
+        let b = self.ground(to);
+        let scale = if a.0 > 0. { -100. } else { 100. };
+        [
+            ((b.0 - a.0) * scale).round() as i32,
+            ((b.1 - a.1) * scale).round() as i32,
+        ]
+    }
+    pub fn paint(
+        &self,
+        map: &xrack_game::map::WorldMap,
+        from: [u16; 2],
+        to: [u16; 2],
+        brush: usize,
+        radius: u8,
+    ) -> std::io::Result<xrack_game::map::WorldMap> {
+        paint_terrain(map, self.ground(from), self.ground(to), brush, radius)
+    }
+    pub fn tick(&self) -> u64 {
+        self.game.borrow().tick.into()
+    }
+    pub fn world(&self) -> std::cell::Ref<'_, xrack_ecs::World> {
+        std::cell::Ref::map(self.game.borrow(), |g| &g.world)
+    }
+    pub fn world_mut(&self) -> std::cell::RefMut<'_, xrack_ecs::World> {
+        std::cell::RefMut::map(self.game.borrow_mut(), |g| &mut g.world)
+    }
+    /// A presentation request changes only the sampled display rows.
+    pub fn sample_motion(&self, ui: &mut Ironwood, alpha: f64) {
+        if (0.0..=1.0).contains(&alpha)
+            && let Some(rows) = self.published.borrow_mut().as_mut()
+            && rows.sample_phase != alpha
+        {
+            rows.sample(ui, alpha);
+        }
+    }
+    pub fn redraw(&self, ui: &mut Ironwood) {
+        self.game
+            .borrow()
+            .draw_updates(ui, self.published.borrow_mut().as_mut());
+    }
+}
+pub fn inspectable_playtest(
+    map: xrack_game::map::WorldMap,
+) -> std::io::Result<(Ironwood, SceneScope, Playtest)> {
+    let scenario = maps::Scenario::new(map.clone())?;
+    let mut game = Battle::from_layout(1, Arena::Custom, Bot::Normal, Some(scenario));
+    game.set_houses(Default::default());
+    let origins = authoring_origins(&game, &map);
+    let (ui, scope, mut access) = bind_player(false, game, None, None, None);
+    access.origins = origins;
+    Ok((ui, scope, access))
 }
 
 pub fn begin(launch: Launch<'_>) -> std::io::Result<(Ironwood, SceneScope)> {
@@ -2008,19 +2518,18 @@ pub fn begin(launch: Launch<'_>) -> std::io::Result<(Ironwood, SceneScope)> {
         map,
         houses,
     } = launch;
-    let (scenario, workshop, arena) = if let Some(path) = map {
+    let (scenario, arena) = if let Some(path) = map {
         let mut file = xrack_game::map::MapFile::new(path);
         let scenario = maps::Scenario::new(file.load(|_| Ok(()))?)?;
-        let editor = Workshop::loaded(file, scenario.map().clone());
-        (Some(scenario), editor, Arena::Workshop)
+        (Some(scenario), Arena::Custom)
     } else {
-        (None, Workshop::default(), arena)
+        (None, arena)
     };
     let mut game = seed.map_or_else(Battle::new, Battle::seeded);
     game.scenario = scenario;
     let seed = game.wilds.seed;
     let mut file = record
-        .map(|path| link::Tape::create(path, seed, game.scenario.as_deref()))
+        .map(|path| link::Tape::create(path, seed, game.scenario.as_deref(), None))
         .transpose()?;
     let feed = port
         .map(|port| link::serve(port, seed, game.scenario.as_deref()))
@@ -2043,33 +2552,46 @@ pub fn begin(launch: Launch<'_>) -> std::io::Result<(Ironwood, SceneScope)> {
         }
         settings.apply(&mut game);
     }
-    Ok(launch_player(uhd, game, feed, file, workshop))
+    let runner = authored::Runner::new(&mut game, Default::default())?;
+    let (ui, scope, _) = bind_player(uhd, game, feed, file, runner);
+    Ok((ui, scope))
 }
 
 pub fn resume(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, SceneScope)> {
-    let game = link::Tape::restore(path)?;
-    Ok(launch_player(uhd, game, None, None, Workshop::default()))
+    let (game, runner) = authored::restore(path)?;
+    let (ui, scope, _) = bind_player(uhd, game, None, None, runner);
+    Ok((ui, scope))
 }
 
 pub fn replay(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, SceneScope)> {
-    let (game, tape) = link::Tape::open(path)?;
+    let (mut game, tape) = link::Tape::open(path)?;
+    let runner = authored::Runner::new(&mut game, tape.assets.clone())?;
+    let mut rows = PublishedFigures::default();
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
     ui.set_uhd(uhd);
     ui.set_spectator(true);
     let mut landscape = Landscape::default();
     landscape.update(&game, &mut ui);
-    game.draw(&mut ui);
-    let state = RefCell::new((game, tape, landscape));
+    if let Some(r) = &runner {
+        r.present(&game, &mut rows);
+        game.draw_updates(&mut ui, Some(&mut rows));
+    } else {
+        game.draw(&mut ui);
+    }
+    let state = RefCell::new((game, tape, landscape, runner, rows));
     scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
         let mut state = state.borrow_mut();
-        let (game, tape, landscape) = &mut *state;
+        let (game, tape, landscape, runner, rows) = &mut *state;
         let mut end = None;
         // Never advance more than one simulation step per playback frame.
         for _ in 0..128 {
             match tape.next_event() {
                 Ok(Some(event)) => {
-                    event.apply(game);
+                    if let Err(e) = authored::event(game, runner, event) {
+                        end = Some(e.to_string());
+                        break;
+                    }
                     if event == Event::Step {
                         break;
                     }
@@ -2084,7 +2606,12 @@ pub fn replay(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, S
                 }
             }
         }
-        game.draw(ui);
+        if let Some(r) = runner {
+            r.present(game, rows);
+            game.draw_updates(ui, Some(rows));
+        } else {
+            game.draw(ui);
+        }
         landscape.update(game, ui);
         if let Some(message) = end {
             ui.set_playing(false);
@@ -2097,11 +2624,21 @@ pub fn replay(uhd: bool, path: &std::path::Path) -> std::io::Result<(Ironwood, S
 
 fn launch_player(
     uhd: bool,
-    mut game: Battle,
+    game: Battle,
+    feed: Option<std::sync::mpsc::SyncSender<Event>>,
+    record: Option<std::fs::File>,
+) -> (Ironwood, SceneScope) {
+    let (ui, scope, _) = bind_player(uhd, game, feed, record, None);
+    (ui, scope)
+}
+
+fn bind_player(
+    uhd: bool,
+    game: Battle,
     feed: Option<std::sync::mpsc::SyncSender<Event>>,
     mut record: Option<std::fs::File>,
-    mut workshop: Workshop,
-) -> (Ironwood, SceneScope) {
+    mut runner: Option<authored::Runner>,
+) -> (Ironwood, SceneScope, Playtest) {
     let published = Rc::new(RefCell::new(
         (std::env::var("XRACK_IRONWOOD_INCREMENTAL").as_deref() != Ok("0"))
             .then(PublishedFigures::default),
@@ -2142,17 +2679,16 @@ fn launch_player(
 
     let mut landscape = Landscape::default();
     landscape.update(&game, &mut ui);
-    game.draw_updates(&mut ui, published.borrow_mut().as_mut());
-    ui.set_edit_allowed(record.is_none() && feed.is_none());
-    if workshop.active() {
-        workshop.handle(
-            &mut ui,
-            &mut game,
-            "atelier",
-            Pos::default(),
-            Pos::default(),
+    if let Some(r) = &runner {
+        r.present(
+            &game,
+            published
+                .borrow_mut()
+                .get_or_insert_with(PublishedFigures::default),
         );
     }
+    game.draw_updates(&mut ui, published.borrow_mut().as_mut());
+    ui.set_profiling_allowed(record.is_none() && feed.is_none());
     let sampling = published.clone();
     scope.keep(
         ui.sample_motion()
@@ -2160,8 +2696,7 @@ fn launch_player(
                 if let Some(projection) = sampling.borrow_mut().as_mut() {
                     // FrameAnimation and the fixed clock share the same
                     // monotonic sample. Use integer substeps at tick boundaries.
-                    let ns = std::time::Duration::from_secs_f64(*seconds).as_nanos();
-                    let phase = (ns % 50_000_000) as f64 / 50_000_000.;
+                    let phase = display_fraction(*seconds);
                     if projection.sample_phase != phase {
                         projection.sample(ui, phase);
                     }
@@ -2170,48 +2705,39 @@ fn launch_player(
     );
     let mut feed = feed;
     let mut last_hero = None;
+    let shared = Rc::new(RefCell::new(game));
+    let access = Playtest {
+        origins: Default::default(),
+        game: shared.clone(),
+        published: published.clone(),
+    };
     let apply = Rc::new(RefCell::new(
         move |ui: &mut Ironwood, input: Option<(&str, Pos, Pos)>| {
+            let mut guard = shared.borrow_mut();
+            let game = &mut *guard;
             // Only a consecutive repeat of the same hero key with no
-            // intervening tick, command or workshop event is a pure recenter.
+            // intervening tick, or command is a pure recenter.
             let prior = last_hero.take();
             let event = match input {
-                None if workshop.active() => return,
                 None => Event::Step,
                 Some((code, a, p)) => {
                     if code == "ecs-panel"
-                        || code == "ecs-refresh"
                         || (ui.get_system_open() && code.eq_ignore_ascii_case("escape"))
                     {
-                        if !ui.get_edit_allowed() {
+                        if !ui.get_profiling_allowed() {
                             return;
                         }
-                        let open = code == "ecs-refresh" || !ui.get_system_open();
+                        let open = !ui.get_system_open();
                         ui.set_system_open(open);
-                        game.simulation.set_profiling(open && !workshop.active());
-                        if open && workshop.active() {
-                            match workshop.sample_systems(&game) {
-                                Ok(sample) => sample.publish_profile(ui, true),
-                                Err(e) => {
-                                    ui.set_system_lines(vec![]);
-                                    ui.set_system_summary(e.to_string());
-                                }
-                            }
-                        } else if open {
-                            game.publish_profile(ui, false);
+                        game.simulation.set_profiling(open);
+                        if open {
+                            game.publish_profile(ui);
                         }
                         return;
                     }
-                    if ui.get_system_open() && (workshop.active() || code == "configure") {
+                    if ui.get_system_open() && code == "configure" {
                         ui.set_system_open(false);
                         game.simulation.set_profiling(false);
-                    }
-                    if workshop.handle(ui, &mut game, code, a, p) {
-                        if !workshop.active() {
-                            game.draw_updates(ui, published.borrow_mut().as_mut());
-                            landscape.update(&game, ui);
-                        }
-                        return;
                     }
                     let Some(event) = Event::input(code, a, p) else {
                         return;
@@ -2232,7 +2758,7 @@ fn launch_player(
                 eprintln!("Spectator disconnected. Continuing locally.");
             }
             let view_only = input.is_some_and(|(code, _, _)| {
-                if game.setup || workshop.active() || ui.get_system_open() {
+                if game.setup || ui.get_system_open() {
                     return false;
                 }
                 last_hero = ["f1", "f2", "f3"]
@@ -2252,17 +2778,30 @@ fn launch_player(
                     .iter()
                     .any(|v| code.eq_ignore_ascii_case(v))
             });
-            event.apply(&mut game);
+            if let Err(error) = authored::event(game, &mut runner, event) {
+                game.paused = true;
+                ui.set_playing(false);
+                ui.set_hint(error.to_string());
+                return;
+            }
+            if let Some(r) = &runner {
+                r.present(
+                    game,
+                    published
+                        .borrow_mut()
+                        .get_or_insert_with(PublishedFigures::default),
+                );
+            }
             if ui.get_system_open() {
                 game.simulation.set_profiling(true);
-                game.publish_profile(ui, false);
+                game.publish_profile(ui);
             }
             if view_only {
                 game.draw_view(ui);
             } else {
                 game.draw_updates(ui, published.borrow_mut().as_mut());
             }
-            landscape.update(&game, ui);
+            landscape.update(game, ui);
         },
     ));
     let input = apply.clone();
@@ -2277,25 +2816,33 @@ fn launch_player(
             .connect_component(ui.as_weak(), move |ui, ()| apply.borrow_mut()(ui, None)),
     );
     ui.set_playing(true);
-    (ui, scope)
+    (ui, scope, access)
 }
 
 /// Read-only observer. The local clock drains network input even while the host
 /// has paused the match or is waiting on the results screen.
 pub fn watch(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
-    let (game, rx) = link::watch(port)?;
+    let (mut game, rx) = link::watch(port)?;
+    let runner = authored::Runner::new(&mut game, Default::default())?;
+    let rows = PublishedFigures::default();
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
     ui.set_uhd(uhd);
     ui.set_spectator(true);
-    let state = RefCell::new((game, Landscape::default()));
+    let state = RefCell::new((game, Landscape::default(), runner, rows));
     scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
         let mut state = state.borrow_mut();
-        let (game, landscape) = &mut *state;
+        let (game, landscape, runner, rows) = &mut *state;
         let mut disconnected = false;
         for _ in 0..64 {
             match rx.try_recv() {
-                Ok(event) => event.apply(game),
+                Ok(event) => {
+                    if let Err(error) = authored::event(game, runner, event) {
+                        ui.set_playing(false);
+                        ui.set_hint(error.to_string());
+                        return;
+                    }
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -2303,7 +2850,12 @@ pub fn watch(uhd: bool, port: u16) -> std::io::Result<(Ironwood, SceneScope)> {
                 }
             }
         }
-        game.draw(ui);
+        if let Some(r) = runner {
+            r.present(game, rows);
+            game.draw_updates(ui, Some(rows));
+        } else {
+            game.draw(ui);
+        }
         landscape.update(game, ui);
         if disconnected {
             ui.set_playing(false);
@@ -2325,7 +2877,7 @@ pub fn duel_play(
     map: Option<&std::path::Path>,
     house: House,
 ) -> std::io::Result<(Ironwood, SceneScope)> {
-    let (mut game, socket) = if join {
+    let (game, socket) = if join {
         duel::Socket::join(addr, house)?
     } else {
         let scenario = map
@@ -2335,7 +2887,7 @@ pub fn duel_play(
             addr,
             seed.unwrap_or_else(|| Battle::new().wilds.seed),
             if scenario.is_some() {
-                Arena::Workshop
+                Arena::Custom
             } else {
                 arena
             },
@@ -2343,13 +2895,29 @@ pub fn duel_play(
             house,
         )?
     };
+    mount_duel(uhd, game, socket, Default::default())
+}
+
+fn mount_duel(
+    uhd: bool,
+    mut game: duel::Duel,
+    socket: duel::Socket,
+    assets: Rc<xrack_game_editor::assets::Assets>,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    let runner = authored::Runner::new(&mut game.game, assets)?;
+    let mut rows = PublishedFigures::default();
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
     ui.set_uhd(uhd);
     let mut landscape = Landscape::default();
     game.view(|b| {
         landscape.update(b, &mut ui);
-        b.draw(&mut ui);
+        if let Some(r) = &runner {
+            r.present(b, &mut rows);
+            b.draw_updates(&mut ui, Some(&mut rows));
+        } else {
+            b.draw(&mut ui);
+        }
     });
     let worker = Rc::new(RefCell::new(socket.worker()?));
     let input = worker.clone();
@@ -2363,14 +2931,19 @@ pub fn duel_play(
                 }
             }),
     );
-    let state = RefCell::new((game, landscape));
+    let state = RefCell::new((game, landscape, runner, rows));
     scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
         let mut state = state.borrow_mut();
-        let (game, landscape) = &mut *state;
-        match worker.borrow_mut().advance(game) {
+        let (game, landscape, runner, rows) = &mut *state;
+        match worker.borrow_mut().advance(game, runner.as_mut()) {
             Ok(true) => game.view(|b| {
                 landscape.update(b, ui);
-                b.draw(ui);
+                if let Some(r) = runner {
+                    r.present(b, rows);
+                    b.draw_updates(ui, Some(rows));
+                } else {
+                    b.draw(ui);
+                }
             }),
             Ok(false) => {}
             Err(e) => {
@@ -2415,7 +2988,7 @@ fn battle_driver(
     ui.set_uhd(true);
     ui.set_smooth_motion(smooth);
     ui.set_benchmark_ticks(i64::MAX);
-    ui.set_edit_allowed(false);
+    ui.set_profiling_allowed(false);
     let projection = Rc::new(RefCell::new(PublishedFigures::default()));
     let mut landscape = Landscape::default();
     let publish =

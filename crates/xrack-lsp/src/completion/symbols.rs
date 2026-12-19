@@ -318,7 +318,8 @@ pub(crate) fn query(
     }
     if method == "textDocument/hover"
         && let Some(hint) = workspace.and_then(|workspace| {
-            super::imports::mesh_asset_hover(&source, &tokens, cursor, workspace)
+            super::imports::actor::hover(&source, &tokens, cursor, workspace)
+                .or_else(|| super::imports::mesh_asset_hover(&source, &tokens, cursor, workspace))
                 .or_else(|| super::imports::ktx_texture_hover(&source, &tokens, cursor, workspace))
         })
     {

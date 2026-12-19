@@ -255,7 +255,7 @@ impl Battle {
                 }
                 if let Some(i) = b.kind.hero_index() {
                     let h = &mut self.faction_mut(side).heroes[i];
-                    h.mana = (h.mana + 8).min(100);
+                    h.mana = (h.mana + 8).min(h.max_mana());
                 }
             }
         }

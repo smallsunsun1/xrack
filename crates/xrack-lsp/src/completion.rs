@@ -2085,6 +2085,11 @@ pub(crate) fn complete_with_imports(
         return vec![];
     };
     let tokens = editor_tokens::scan(text);
+    if let Some(items) =
+        workspace.and_then(|ws| imports::actor::complete(&source, &tokens, cursor, ws))
+    {
+        return items;
+    }
     if let Some(path) = imports::module_import_at(&tokens, cursor) {
         return workspace.map_or_else(Vec::new, |workspace| {
             imports::module_import_paths(&source, path, cursor, workspace)
@@ -2744,7 +2749,8 @@ pub(crate) fn game_literal_trigger(
     let tokens = editor_tokens::scan(text);
     let source = Source::new(text);
     if let Some(workspace) = workspace
-        && let Some(items) = imports::resource_values(text, &source, &tokens, cursor, workspace)
+        && let Some(items) = imports::actor::complete(&source, &tokens, cursor, workspace)
+            .or_else(|| imports::resource_values(text, &source, &tokens, cursor, workspace))
             .or_else(|| imports::blend_point_clip_values(text, &source, &tokens, cursor, workspace))
             .or_else(|| {
                 imports::animation_player_clip_values(text, &source, &tokens, cursor, workspace)

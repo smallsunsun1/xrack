@@ -104,6 +104,13 @@ impl Default for Vision {
     }
 }
 impl Vision {
+    /// Only used on a paused authoring world. Playing starts with fresh visibility.
+    #[cfg(feature = "studio")]
+    pub fn reveal_for_editing(&mut self) {
+        Arc::make_mut(&mut self.light).fill(255);
+        self.charted.fill(true);
+        self.percent = 100;
+    }
     pub fn use_ground(&mut self, ground: &crate::terrain::Ground) {
         self.heights = (0..SIZE).map(|i| ground.height(point(i))).collect();
         self.footprints.clear();

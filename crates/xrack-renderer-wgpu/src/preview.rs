@@ -3314,6 +3314,31 @@ impl PreviewScene {
         self.render_scaled(renderer, 1.0)
     }
 
+    /// Encode one native-size preview for a local pipe. Stored DEFLATE blocks
+    /// trade bandwidth for latency and bound growth on high-detail scenes.
+    /// Screenshot and file export callers should use `render` instead.
+    pub fn render_local_png(&mut self, renderer: &mut Renderer) -> Result<Vec<u8>, String> {
+        use ::image::{
+            ExtendedColorType, ImageEncoder,
+            codecs::png::{CompressionType, FilterType, PngEncoder},
+        };
+        self.advance(renderer);
+        let size = self.logical_size();
+        if u64::from(size[0]) * u64::from(size[1]) > 3840 * 2160 {
+            return Err("Local preview exceeds the readback budget".into());
+        }
+        let snapshot = self.snapshot_embedded(renderer, size, 1.)?;
+        let mut frame = Vec::with_capacity(snapshot.rgba.len() + 65536);
+        PngEncoder::new_with_quality(
+            &mut frame,
+            CompressionType::Uncompressed,
+            FilterType::NoFilter,
+        )
+        .write_image(&snapshot.rgba, size[0], size[1], ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+        Ok(frame)
+    }
+
     pub fn render_scaled(&mut self, renderer: &mut Renderer, scale: f32) -> Result<&[u8], String> {
         self.prepare_snapshot(renderer, false);
         self.draw_prepared_scaled(renderer, scale)?;
@@ -3757,7 +3782,10 @@ impl PreviewScene {
         self.apply_control(&scene, action)
     }
 
-    pub(crate) fn draw_embedded(
+    /// Draw the last prepared frame into a GPU texture on the same render device.
+    /// Call `advance` before drawing. The caller owns submission synchronization
+    /// for any subsequent export to another process.
+    pub fn draw_embedded(
         &mut self,
         renderer: &mut Renderer,
         target: &wgpu::Texture,

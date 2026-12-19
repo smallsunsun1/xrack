@@ -1,8 +1,26 @@
+use xrack_game_editor as studio;
+mod connected;
+mod projects;
 use clap::Parser;
 use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Options {
+    /// Explicitly trusted, independently built game executable for a game.json project.
+    #[arg(long, conflicts_with_all=["record_replay","verify_replay","extension_sdk","check_extension","serve_play","join_play","serve_project","serve_map","join","merge","create","play","repair_model"])]
+    game_host: Option<PathBuf>,
+    /// Trust rebuilds at --game-host and reconnect while idle at tick zero.
+    #[arg(long, requires = "game_host", conflicts_with = "check")]
+    watch_host: bool,
+    /// Choose a level from the game manifest.
+    #[arg(long, requires = "game_host")]
+    level: Option<String>,
+    /// Force a portable PNG viewport or require the Metal transport.
+    #[arg(long, requires = "game_host", value_enum)]
+    transport: Option<connected::Transport>,
+    /// Start in the scene editor, Studio workbench, draft simulation or two-player debugger.
+    #[arg(long, requires = "game_host", value_enum)]
+    surface: Option<connected::Surface>,
     /// Record initial fixed steps or the latest verified window from --join-play.
     #[arg(long,requires_all=["project","check"],conflicts_with_all=["serve_play","export","play","check_extension","verify_replay","cook","install","join","map"])]
     record_replay: Option<PathBuf>,
@@ -113,35 +131,104 @@ struct Options {
     #[arg(long = "asset")]
     assets: Vec<PathBuf>,
 }
-// User preferences follow the editor across project and map switches. They
-// must never be saved to the authored scene or bundled into the player.
-fn settings_directory() -> Option<PathBuf> {
-    let root = |key| {
-        std::env::var_os(key)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    #[cfg(target_os = "macos")]
-    let dir = root("HOME")?.join("Library/Application Support");
-    #[cfg(target_os = "windows")]
-    let dir = root("APPDATA")?;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let dir = root("XDG_CONFIG_HOME").or_else(|| root("HOME").map(|p| p.join(".config")))?;
-    Some(dir.join("xrack-studio"))
-}
-
 fn main() -> Result<(), String> {
     let options = Options::parse();
+    // This example host explicitly trusts the sample module. Plain projects
+    // do not activate it. A connected game supplies its own native code.
+    let profile = studio::GameProfile::new()
+        .and_then(|game| game.with_project_templates(projects::SAMPLES))
+        .and_then(|game| game.allow::<rotor::RotorModule>())
+        .map_err(|e| e.to_string())?;
+    if let Some(exe) = options.game_host {
+        if options.install.is_some() || options.cook.is_some() || options.export.is_some() {
+            if options.watch_host
+                || options.level.is_some()
+                || options.surface.is_some()
+                || options.transport.is_some()
+            {
+                return Err(
+                    "Game publishing operates on every level without viewport options".into(),
+                );
+            }
+            let validate = |doc: &studio::ProjectDocument| connected::validate_game(doc, &exe);
+            if let Some(bundle) = &options.install {
+                let out = options
+                    .export
+                    .as_deref()
+                    .ok_or("Missing export destination")?;
+                let count =
+                    studio::install_game(bundle, options.base.as_deref(), out, None, validate)
+                        .map_err(|e| e.to_string())?;
+                println!("Installed {count} game files");
+                return Ok(());
+            }
+            let root = options.project.as_deref().ok_or("Missing game project")?;
+            if let Some(out) = &options.cook {
+                let count = studio::cook_game(
+                    root,
+                    options.profile.as_deref().unwrap_or("desktop"),
+                    options.previous.as_deref(),
+                    out,
+                    validate,
+                )
+                .map_err(|e| e.to_string())?;
+                println!("Cooked {count} game files");
+                return Ok(());
+            }
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let bundle = dir.path().join("full");
+            let out = options
+                .export
+                .as_deref()
+                .ok_or("Missing export destination")?;
+            studio::cook_game(root, "desktop", None, &bundle, validate)
+                .map_err(|e| e.to_string())?;
+            let count = studio::install_game(
+                &bundle,
+                None,
+                out,
+                options.bundle.then_some(exe.as_path()),
+                validate,
+            )
+            .map_err(|e| e.to_string())?;
+            println!("Exported {count} game files");
+            return Ok(());
+        }
+        return connected::run(
+            options.project.as_deref().ok_or("Missing project")?,
+            options.level.as_deref(),
+            &exe,
+            options.transport.unwrap_or_default(),
+            connected::Launch {
+                surface: options.surface.unwrap_or_default(),
+                check: options.check,
+                watch: options.watch_host,
+            },
+        )
+        .map_err(|e| e.to_string());
+    }
+    if (options.cook.is_some() || options.export.is_some())
+        && options.project.as_ref().is_some_and(|p| {
+            p.join("game.json").is_file()
+                || (p.ends_with("Studio")
+                    && p.parent()
+                        .is_some_and(|dir| dir.join("game.json").is_file()))
+        })
+    {
+        return Err("Publish the game.json project with --game-host and the matching trusted game executable".into());
+    }
     if let (Some(root), Some(path), Some(count)) =
         (&options.project, &options.record_replay, options.check)
         && options.join_play.is_none()
     {
-        studio::record_replay(root, path, count).map_err(|e| e.to_string())?;
+        studio::record_replay_with_profile(root, path, count, &profile)
+            .map_err(|e| e.to_string())?;
         println!("recorded {count} steps");
         return Ok(());
     }
     if let (Some(root), Some(path)) = (&options.project, &options.verify_replay) {
-        let tick = studio::verify_replay(root, path).map_err(|e| e.to_string())?;
+        let tick =
+            studio::verify_replay_with_profile(root, path, &profile).map_err(|e| e.to_string())?;
         println!("verified through tick {tick}");
         return Ok(());
     }
@@ -159,7 +246,8 @@ fn main() -> Result<(), String> {
             .ok_or("Extension check needs a project folder")?;
         println!(
             "{}",
-            studio::inspect_extension(root, path).map_err(|e| e.to_string())?
+            studio::inspect_extension_with_profile(root, path, profile)
+                .map_err(|e| e.to_string())?
         );
         return Ok(());
     }
@@ -180,7 +268,7 @@ fn main() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         if options.serve_play.is_some() {
             return runtime.block_on(async {
-                let server = studio::PlayServer::bind(root, addr, tls)
+                let server = studio::PlayServer::bind_with_profile(root, addr, tls, &profile)
                     .await
                     .map_err(|e| e.to_string())?;
                 println!(
@@ -195,20 +283,23 @@ fn main() -> Result<(), String> {
             println!(
                 "{}",
                 runtime
-                    .block_on(studio::check_play_recording(
+                    .block_on(studio::check_play_with_profile(
                         root,
                         addr,
                         tls,
                         name,
                         count,
-                        options.record_replay.as_deref()
+                        options.record_replay.as_deref(),
+                        &profile
                     ))
                     .map_err(|e| e.to_string())?
             );
             return Ok(());
         }
         let (ui, _scope) = runtime
-            .block_on(studio::join_play(root, addr, tls, name))
+            .block_on(studio::join_play_with_profile(
+                root, addr, tls, name, &profile,
+            ))
             .map_err(|e| e.to_string())?;
         return xrack_platform_winit::run(ui);
     }
@@ -237,7 +328,7 @@ fn main() -> Result<(), String> {
         if options.serve_map.is_some() || options.serve_project.is_some() {
             return runtime.block_on(async {
                 let mut server = if let Some(dir) = options.project {
-                    studio::Authority::project(addr, &dir).await
+                    studio::Authority::project_with_profile(addr, &dir, profile.clone()).await
                 } else {
                     studio::Authority::open(
                         addr,
@@ -305,7 +396,7 @@ fn main() -> Result<(), String> {
                 options.scene.as_deref(),
             ))
             .map_err(|e| e.to_string())?;
-        studio::configure_language(&mut ui, settings_directory().as_deref());
+        studio::configure_desktop_language(&mut ui);
         return xrack_platform_winit::run(ui);
     }
     if let Some(other) = &options.merge {
@@ -318,7 +409,7 @@ fn main() -> Result<(), String> {
         .map_err(|e| e.to_string());
     }
     if let Some(dir) = options.create {
-        return studio::create_project(&dir, options.template.as_deref().unwrap_or("arena"))
+        return projects::create(&dir, options.template.as_deref().unwrap_or("arena"))
             .map_err(|e| e.to_string());
     }
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -330,11 +421,12 @@ fn main() -> Result<(), String> {
     };
     if let Some(out) = options.cook {
         let dir = project.ok_or("Use --project Specify project")?;
-        let n = studio::cook(
+        let n = studio::cook_with_profile(
             &dir,
             options.profile.as_deref().unwrap_or("portable-1"),
             options.previous.as_deref(),
             &out,
+            profile,
         )
         .map_err(|e| e.to_string())?;
         println!("packed {n} files");
@@ -342,26 +434,29 @@ fn main() -> Result<(), String> {
     }
     if let Some(input) = options.install {
         let out = options.export.ok_or("Use --export Specify a new folder")?;
-        let n =
-            studio::install(&input, options.base.as_deref(), &out).map_err(|e| e.to_string())?;
+        let n = studio::install_with_profile(&input, options.base.as_deref(), &out, profile)
+            .map_err(|e| e.to_string())?;
         println!("installed {n} files");
         return Ok(());
     }
     if let Some(ticks) = options.check {
         let root = project.ok_or("Use --project Specify project")?;
-        let completed = studio::check_project(&root, ticks).map_err(|e| e.to_string())?;
+        let completed =
+            studio::check_project_with_profile(&root, ticks, profile).map_err(|e| e.to_string())?;
         println!("simulated {completed} ticks");
         return Ok(());
     }
     if let Some(dir) = project {
         if !player && let Some(output) = &options.export {
-            return studio::build_project(&dir, output, options.bundle).map_err(|e| e.to_string());
+            return studio::build_project_with_profile(&dir, output, options.bundle, profile)
+                .map_err(|e| e.to_string());
         }
         let (mut ui, _scope) =
-            studio::open_project(&dir, player || options.play).map_err(|e| e.to_string())?;
+            studio::open_project_with_profile(&dir, player || options.play, profile)
+                .map_err(|e| e.to_string())?;
         ui.set_player(player);
         if !player {
-            studio::configure_language(&mut ui, settings_directory().as_deref());
+            studio::configure_desktop_language(&mut ui);
         }
         if !player && !options.play {
             ui.invoke_action("model".into());
@@ -388,8 +483,9 @@ fn main() -> Result<(), String> {
         }
         return studio::bundle_map(&path, &options.assets, &dir).map_err(|e| e.to_string());
     }
-    let (mut ui, _scope) = studio::open(&path, &options.assets).map_err(|e| e.to_string())?;
-    studio::configure_language(&mut ui, settings_directory().as_deref());
+    let (mut ui, _scope) = studio::open_with_profile(&path, &options.assets, profile, None)
+        .map_err(|e| e.to_string())?;
+    studio::configure_desktop_language(&mut ui);
     // A first launch has no project context yet. Keep recovery immediately
     // accessible when a draft of the default map already exists.
     if default_start && !path.exists() && !ui.get_recoverable() {

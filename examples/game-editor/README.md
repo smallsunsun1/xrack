@@ -1,5 +1,7 @@
 # XRack Game Editor
 
+For a complete Ironwood game, see the [multi-level Studio workflow](../ironwood/WORKFLOW.md).
+
 ## Language and toolbar
 
 Select **English** or **中文** in the upper-right corner of XRack Studio. The same
@@ -11,6 +13,165 @@ projects. It leaves project data, asset names and packaged players unchanged.
 Hover over the undo, redo and transform icons for their localized names. Select
 a linked prefab to see its override, apply, reset and unlink actions. Use **File**
 for manual reload or automatic file watching.
+
+## Mixing native systems, scripts and Studio
+
+Run the [hybrid sample](hybrid.rs) to create a project in a new folder.
+Use the same project directory for subsequent commands.
+
+```sh
+bazel run //examples/game-editor:hybrid -- --project /tmp/xrack-rotor --create
+bazel run //examples/game-editor:hybrid -- --project /tmp/xrack-rotor --play
+bazel run //examples/game-editor:hybrid -- --project /tmp/xrack-rotor --check 120
+```
+
+[RotorModule](samples/rotor.rs) registers a reflected component and a
+fixed-step ECS system. The initial speed comes from Rust. Select **Rotor**
+in the component inspector to adjust the step on one instance. Hover over
+the reset action on a modified field to see the Rust or prefab default.
+The [actor](samples/rotor.xr) reads the current angle through the existing
+typed callback and emits a pose. The example editor explicitly registers the trusted
+Rotor module. Its implementation lives outside the engine. The same project
+can be checked, cooked, installed and replayed from the regular editor.
+
+```sh
+bazel build --config=fast-ui //examples/game-editor:editor
+editor="$PWD/bazel-bin/examples/game-editor/editor"
+"$editor" --project /tmp/xrack-rotor --check 120
+"$editor" --project /tmp/xrack-rotor --cook /tmp/rotor-bundle
+"$editor" --install /tmp/rotor-bundle --export /tmp/rotor-installed
+"$editor" --project /tmp/rotor-installed --check 120
+```
+
+After changing Rust defaults, rebuild the native host. Open **File → Sync Rust
+objects** to review generated changes. Local overrides win by default. Check
+individual conflict rows to take the Rust values, then confirm. Undo reverts
+one complete synchronization. Save to persist the new baseline. A project
+can only request IDs and versions that the host registers. See the
+[engine library](../../crates/xrack-game-editor/README.md) for the APIs.
+
+### Linking a file
+
+1. Open a Studio project, select an object and open **Blueprint → Source**.
+   Enter a relative path such as `scripts/Hero.xr` in the file field.
+   Choose **Link .xr file**. An existing file supplies the source. A new file
+   starts with the current actor code. Leave the field empty to create or
+   open `scripts/Actor-<id>.xr`. Use **Save** to persist the link.
+2. Edit the file in a text editor. Studio checks active-scene links twice a
+   second, validates each affected instance and applies a batch as one history
+   edit. Local simulation can replace existing scripts without restarting the
+   clock. Invalid input leaves the last working simulation intact. Repair
+   missing or invalid sources before reopening or checking a project.
+3. Edit nodes, or change the source in Studio and choose **Check and apply**.
+   Use **Write** to publish the applied version to the linked file, then save
+   the scene. A local text buffer must be applied or reverted first. If both
+   copies changed, export a separate copy before choosing **Reload** to take
+   the disk version. A reload is undoable. Undo never rewrites an external
+   file. **Unlink** keeps the current source on this instance.
+4. In connected workspaces, **Run** and **Update trial** stage the current
+   script snapshots. A trial may run unwritten graph edits. **Write** changes
+   the source on the original filesystem even if the trial is discarded.
+   **Save copy** includes the scripts in its own Studio folder. File links
+   require a project workspace (`workspace: 1` for a game manifest).
+   An isolated map or a temporary checkout without a workspace still supports
+   ordinary one-time import and export.
+
+A linked actor stores its project-relative file name in the existing shared
+component key and a full source snapshot in the scene. The reserved path is
+`scripts/<name>.xr` where the stem has 1–64 ASCII letters, digits, hyphens
+or underscores. Symlinks and parent traversal are rejected. The blueprint
+subset and 8 KiB size limit still apply. Existing named shared components
+remain scene-local. Detach a project template or a named group before
+linking a different source. Snapshots travel over the existing protocol,
+so neither the remote host nor the runtime needs access to a script folder.
+
+Studio generates a sibling `*.xr.fields.json` for linked files on explicit
+link, write, save or project indexing. The XRack LSP uses this optional
+index for completion and hover in scalar `root.read-int("Rotor", "angle")`
+and `root.write-int.emit(...)` calls, including the float and bool variants.
+Suggestions include only fields available to every linked instance in the
+project. The index contains no live values and does not grant permissions.
+Rust still checks actual field access at load and execution time.
+
+During local play, spawn a copy and pause. Select **Keep prefab and stop**
+to add one new object and its prefab to the draft as a single undoable edit.
+The editor copies the current horizontal position and authoring components.
+References to other transient objects are rejected. Physics state, pool
+identities and private runtime counters are excluded.
+
+## Connecting an independently built game
+
+The optional `--watch-host` flag trusts future builds at the explicitly
+selected executable path. Use it only with a build directory you control.
+The editor waits for two stable file observations and an idle, paused scene
+at tick zero. It keeps the previous player while it checks that the new one
+can open the current draft with the same negotiated capabilities. A trial,
+paired session, open workbench or running simulation defers the switch.
+Rust still needs a separate build command. This option does not compile code.
+
+Use the same editor executable with `--game-host /absolute/path/to/game_host`
+and `--project /path/to/project`. Choose the executable explicitly. A data
+manifest does not grant permission to run a binary. A scene-capable session opens paused with
+two outliners. **Scene** edits the map, hierarchy and placements. **Live**
+inspects the running ECS world. Select multiple rows with **+**. The last
+selected row is the parent or layout pivot. The inspector displays mixed
+values with an em dash. Undo and redo apply to the active tab. A live
+undo stack expires as soon as the simulation advances.
+
+Ironwood also provides viewport picking, group dragging, palette placement
+and terrain strokes. Select **Game input** or resume to control the player.
+**Save a copy** exports the confirmed scene without runtime changes.
+Both processes must use IPC 2. Selection and edits always use the reflected scene tree.
+
+**Workbench** mounts Studio on the acknowledged scene.
+Use the content browser, Blueprint tab, material and animation graphs,
+physics tools and prefab editor here. Local Play runs Studio's simulation.
+Stop it before applying. Use **Apply to game** to submit one transaction
+for host validation, then **Save a copy** in the scene view to retain the
+scene, imported resources and debug settings. A rejected draft stays open.
+The host controls how authored components affect its game.
+
+**Local duel** opens two more game processes, linked over loopback. Select
+a seat, resume or step both views and compare state digests. Stop returns to
+the original player. Both modes can be opened directly via `--surface`.
+
+See [process protocol and compatibility](../../crates/xrack-game-editor/IPC.md).
+
+### Unsaved game trials
+
+IPC 2 offers **Run in game** inside the workbench. This checks the
+active XRack buffer and sends a staged scene to a separate game world.
+Set a breakpoint in Blueprint, run, then use **Edit trial**
+to inspect or change the actor. Stop to return to the local workspace.
+The original player and the scene history stay intact. To keep the changes,
+use **Apply to game**, then **Save a copy**. The host decides how to bind
+simulation results to its own units. See the
+[trial and hot reload contract](../../crates/xrack-game-editor/IPC.md#running-authored-scenes).
+
+**Edit trial** and **Update trial** also support changes to
+assets, placements and component membership while paused. Use **Record**
+or **Snapshot** before stepping. The arrows navigate recorded states.
+**Keep position** and **Keep pose** stage just the chosen values in the
+workbench with undo support. See [live simulation](../../crates/xrack-game-editor/IPC.md#live-simulation).
+
+## Embedded game playtests
+
+[Ironwood Studio](../ironwood/README.md#author-a-melee-match-in-xrack-studio)
+uses `studio::open_with_playtest` to register a reflected schema, an asset
+palette, validation, an embedded `GameViewport` and a standalone launcher.
+The editor renders the real player in `player-slot` and optionally another
+seat in `observer-slot`. The adapter handles scene input and runtime state.
+Only `ViewportEdit::Commit` writes a proposed snapshot through validation
+and document history. Stop discards simulation-only changes. Ordinary maps
+continue to use Studio's generic player.
+
+`GameProject` selects a level from a versioned `game.json`. Game IDs must
+match the compiled host. Levels are local, simple names without path
+separators. A manifest never supplies an executable or script to run.
+
+```json
+{"version": 1, "game": "ironwood", "entry": "Duskridge", "levels": ["Duskridge", "Forest"]}
+```
 
 ## Scene authoring and multiplayer preview
 
@@ -190,7 +351,7 @@ A JointLink stores an EntityRef and selects a fixed or spherical joint. The defa
 Choose a new file in **资源依赖** by entering its path, then click **重新关联**. This stages the new mesh at the existing logical key. Save to copy the model and dependencies into a fresh project directory and replace the manifest after validation. The previous files remain available. If the original file is already missing and the project cannot open, use the desktop CLI.
 
 ```sh
-bazel run //examples/game-editor:editor -- --project /path/to/Workshop.xrgame \
+bazel run //examples/game-editor:editor -- --project /path/to/Project.xrgame \
   --repair-model beacon.obj --replacement /path/to/replacement.obj
 ```
 
@@ -214,7 +375,7 @@ Under **变换工具**, choose world or local axes, enable 0.2× precision dragg
 
 Choose **工具 → 对象属性**. Search by component name, property path or label. Star individual paths to retain them in the local favorites list. The window follows the selected object and also shows live component fields during Play. Editing runtime values requires pausing and enabling live debugging. A multi-selection edit checks every target and commits the group together. A missing component, read-only field or invalid value aborts the transaction.
 
-A Rust `EditorPlugin` can override `property_editors` to return a static list of `PropertyEditor` descriptors. Each targets a registered component and field and selects a `PropertyControl::Slider`, `Presets`, `Meter` or `Text` widget. Registration rejects conflicting paths and incompatible numeric controls. See the built-in yaw slider and scale presets in [plugins.rs](plugins.rs). The host retains validation, undo and permissions.
+A Rust `EditorPlugin` can override `property_editors` to return a static list of `PropertyEditor` descriptors. Each targets a registered component and field and selects a `PropertyControl::Slider`, `Presets`, `Meter` or `Text` widget. Registration rejects conflicting paths and incompatible numeric controls. See the built-in yaw slider and scale presets in [plugins.rs](../../crates/xrack-game-editor/src/desktop/plugins.rs). The host retains validation, undo and permissions.
 
 ### Viewport and details
 
@@ -393,7 +554,7 @@ In **内容浏览器**, select an imported mesh and open **引用查看器 → �
 
 ## XRack visual logic
 
-Use **蓝图** in the top bar with one object selected. A new object shows the [actor.xr](samples/actor.xr) template. **添加到此对象** attaches it unchanged. An edit or import also attaches it. Ordinary **撤销**, **重做**, **保存** and project export include the source. **从对象移除逻辑** detaches it. Node positions are saved with the local workspace layout.
+Use **蓝图** in the top bar with one object selected. A new object shows the [actor.xr](../../crates/xrack-game-editor/src/logic/actor.xr) template. **添加到此对象** attaches it unchanged. An edit or import also attaches it. Ordinary **撤销**, **重做**, **保存** and project export include the source. **从对象移除逻辑** detaches it. Node positions are saved with the local workspace layout.
 
 Select a statement card and use **复制节点** to copy it immediately after the original, including nested branches. A duplicated local definition gets a fresh identifier. **包入分支** encloses a selected statement in an initially true condition with an empty alternative. Edit the condition through its expression input. The editor checks scope, types and affected shared instances before committing the source change. One undo reverses each operation.
 
@@ -402,7 +563,7 @@ During a debug session select **设为基线** to retain one immutable execution
 1. Run **运行预览** with frame 24 and hp 45. The true branch emits a 48° yaw and 125% scale. Set hp to 50 and run again to reach the other branch. **下一语句** walks the recorded interpreter stops and local values from this invocation. The two preview inputs are independent of the live world.
 2. Click a triangular output and choose a toolbar entry. A branch has three insertion points. **真** and **假** append inside that block, while **之后** inserts after the complete conditional. Drag a triangle to another statement's execution input to move that statement (including its children). To insert first, use the tick output. Deleting a conditional also removes its two blocks.
 3. Round outputs represent parameters and local variables. Drag one onto a round input to replace that entire expression. Both kinds of wire also accept two clicks. Select a node to edit its expressions, then use **应用表达式**. Drag a card to move it, scroll to pan, and use the zoom buttons or **自动排列** to reset the view.
-4. Use **源码 .xr** to edit the same component, then **检查并应用到对象**. The compiler checks each edit before it enters scene history. Repair a rejected text draft or use **还原文本**. Apply before changing objects, saving the scene or playing. **另存为 .xr** writes a new file from the text buffer and refuses to overwrite an existing path. Edit it in the XRack LSP and use **导入到对象** to apply the file as one edit. A scene stores its own copy, so moving a project requires no external source file.
+4. Use **源码 .xr** to edit the same component, then **检查并应用到对象**. The compiler checks each edit before it enters scene history. Repair a rejected text draft or use **还原文本**. Apply before changing objects, saving the scene or playing. **另存为 .xr** writes a new file from the text buffer and refuses to overwrite an existing path. Edit it in the XRack LSP and use **导入到对象** to apply the file as one edit. One-time imports remain embedded when the project moves. Use a file link for continuous editing.
 5. To try movement, select a root with no collider or other motion controller, insert **移动** after tick, then use **试玩** and **返回场景**. The two inputs are velocities on X and Z. Stop to return to the authored position.
 
 The editable subset is a standalone, stateless XRack Object with the signal declarations and public tick signature in the sample. It supports immutable local bindings, integer, float and Boolean literals, references, unary and binary expressions, explicit if/else blocks, reflected field reads, registered host methods, event slots and host signal emissions. Limits are 8 KiB of source per object, 40 nodes including the entry, eight levels of statements and 64 distinct sources per scene. Imports, resource lookups, loops and general function bodies are outside this view. Use the regular XRack toolchain for other documents.
@@ -579,7 +740,7 @@ Select a color-producing node and click **函数**. Name the expression and save
 
 Use the history arrows to choose an earlier version and inspect the number of changed fields. **回退版本** publishes the selected body as a new version. **同步所有** updates retained older calls after undo. **分离引用** on a generated node leaves an ordinary editable expression. Save all affected scenes after a publication.
 
-Project libraries are stored in `materials.json`. Saving a legacy project migrates its workspace functions. Versioned definitions are included in project exports and cooked installations. Standalone maps keep a local library. **导出函数** writes one selected definition with all historical versions to a new JSON file. **导入函数** checks the entire file before adding anything, including graph types, generated surface programs, texture keys and naming conflicts. Import matching texture assets first. A second editor holding an outdated library must reopen before publishing.
+Project libraries are stored in `materials.json`. Private layouts do not populate the project library. Versioned definitions are included in project exports and cooked installations. Standalone maps keep a local library. **导出函数** writes one selected definition with all historical versions to a new JSON file. **导入函数** checks the entire file before adding anything, including graph types, generated surface programs, texture keys and naming conflicts. Import matching texture assets first. A second editor holding an outdated library must reopen before publishing.
 
 ### Textured surfaces and linked instances
 
@@ -594,7 +755,7 @@ In addition to the surface properties, the instance can override RGB channels, p
 
 ## Host extensions
 
-Use [EditorPlugin](plugins.rs) and `studio::open_project_with_plugins` to supply a set of trusted Rust extensions. The host can register reflected components, describe a tool panel, convert a dropped source into an importable file and modify a candidate map. The editor validates the result before recording a single undo step. Keep external side effects out of the map-edit callback. A stock player does not load arbitrary Rust extensions. Use a player with the same registry for custom components.
+Use [EditorPlugin](../../crates/xrack-game-editor/src/desktop/plugins.rs) and `studio::open_project_with_plugins` to supply a set of trusted Rust extensions. The host can register reflected components, describe a tool panel, convert a dropped source into an importable file and modify a candidate map. The editor validates the result before recording a single undo step. Keep external side effects out of the map-edit callback. A stock player does not load arbitrary Rust extensions. Use a player with the same registry for custom components.
 
 The built-in **文件 → 扩展工具 → 对齐到对象中心线** tool aligns selected root objects along X. The first selected key in the ordered selection supplies the coordinate. Extensions run only in local edit mode. Projects cannot load native code by filename.
 
@@ -610,19 +771,19 @@ Updates must increase the version. Up to four prior versions are retained. Disab
 
 `EditorPlugin::commands` returns stable command keys, titles and optional bounded integer inputs. Implement `run` to dispatch them. Existing single-action plugins continue to use `apply`. The editor rejects duplicate command keys and inconsistent ranges on registration. **预览变更** executes the command against a private copy. **执行工具** revalidates and commits the staged copy in one history entry without repeating the command. Direct execution without a preview is supported. **取消预览** discards the candidate.
 
-The `validate` hook checks draft edits, saves, Play and project export. `on_event` provides read-only access to the current map and selection for project open, scene and selection changes, tool commits, undo, redo, saves, and Play transitions. See the built-in alignment and X/Z offset commands in [plugins.rs](plugins.rs). Keep preview code free of external side effects. A scene transaction can undo map edits only. Hosts register trusted Rust plugins at startup. No native library is loaded from a project file.
+The `validate` hook checks draft edits, saves, Play and project export. `on_event` provides read-only access to the current map and selection for project open, scene and selection changes, tool commits, undo, redo, saves, and Play transitions. See the built-in alignment and X/Z offset commands in [plugins.rs](../../crates/xrack-game-editor/src/desktop/plugins.rs). Keep preview code free of external side effects. A scene transaction can undo map edits only. Hosts register trusted Rust plugins at startup. No native library is loaded from a project file.
 
 ### Named parameters and local presets
 
 Use **文件 → 扩展工具** to search across registered plugins by title, tool ID or command key. Select **平面偏移 · X / Z** to try the built-in two-parameter command. Choose a parameter row to adjust its value. **保存参数预设** stores one local set per plugin ID and command. **载入预设** validates every field against the current schema. **默认参数** restores the declared defaults. Parameter changes invalidate a staged preview. Apply after preview to commit the already validated candidate in one undo step.
 
-For a trusted Rust extension, implement `EditorPlugin::id` with a stable ID, leave `PluginCommand::input` empty, and return up to sixteen named `PluginParameter` values from `parameters`. Each parameter has a unique key and a bounded `PluginInput`. Implement `run_with` to consume the checked `BTreeMap<String, i32>` and edit the candidate. The single-input `run` API remains available. The editor rejects mixed schemas, duplicate identifiers and invalid defaults at registration. See the [built-in Align implementation](plugins.rs) for both styles.
+For a trusted Rust extension, implement `EditorPlugin::id` with a stable ID, leave `PluginCommand::input` empty, and return up to sixteen named `PluginParameter` values from `parameters`. Each parameter has a unique key and a bounded `PluginInput`. Implement `run_with` to consume the checked `BTreeMap<String, i32>` and edit the candidate. The single-input `run` API remains available. The editor rejects mixed schemas, duplicate identifiers and invalid defaults at registration. See the [built-in Align implementation](../../crates/xrack-game-editor/src/desktop/plugins.rs) for both styles.
 
 ### Contributing native tool panels
 
 Open **工具 → 扩展面板**. The built-in selection panel follows the main scene and links to the alignment and offset commands. Switch to **场景构成** for component coverage and foliage counts.
 
-A trusted Rust plugin implements `EditorPlugin::panels` to return up to 32 `PluginPanel` descriptors. Each key must be unique within that plugin. Implement `panel_items` to project the current read-only `WorldMap` and selected IDs into `PanelItem::Heading`, `Value`, `Meter` and `Command` rows. The host displays up to 256 rows per panel. Meters clamp to their visual range and invalid values are displayed as unavailable. The editor verifies command ownership against the active panel. Buttons open the existing command configuration and preview workflow. The UI is rendered by [studio.xr](studio.xr). See the [built-in Align panels](plugins.rs) for a working implementation.
+A trusted Rust plugin implements `EditorPlugin::panels` to return up to 32 `PluginPanel` descriptors. Each key must be unique within that plugin. Implement `panel_items` to project the current read-only `WorldMap` and selected IDs into `PanelItem::Heading`, `Value`, `Meter` and `Command` rows. The host displays up to 256 rows per panel. Meters clamp to their visual range and invalid values are displayed as unavailable. The editor verifies command ownership against the active panel. Buttons open the existing command configuration and preview workflow. The UI is rendered by [studio.xr](../../crates/xrack-game-editor/ui/studio.xr). See the [built-in Align panels](../../crates/xrack-game-editor/src/desktop/plugins.rs) for a working implementation.
 
 ## Asset reservations
 
@@ -652,6 +813,12 @@ Choose **ECS 诊断 → 渲染提交图**. Click a stage to inspect its direct i
 For an asset conflict, use [the optional three-way block merge](../../docs/live-sessions.md#resolve-independently-edited-blocks) with the original base and your draft.
 
 ## Create and play a project
+
+The [desktop example](projects.rs) registers the Patrol and Arena starters
+from [samples](samples/) with its game profile. Empty projects work in any
+host. The project hub lists only the examples registered by its application.
+Hosts can supply their own scene files and dependency manifests through
+`GameProfile::with_project_templates`.
 
 Build the desktop host and choose a new directory. The `arena` template starts in the skill trial and includes a second patrol level. Use `patrol` for the original example or `empty` for a single spawn point.
 
@@ -770,11 +937,11 @@ Select the spawn object (ID 11), open **组件属性** and switch to `Patrol`. O
 4. Use the arrows at the bottom of the inspector to return to the first page. Click the mode to cycle choices. A loop returns directly to the start, ping-pong retraces the route, and one-way travel ends at the final point.
 5. Start **试玩**. A route temporarily takes priority over horizontal speed. A manual ground order takes over for the rest of that preview. A dynamic gravity body cannot also follow a patrol. Routes use straight segments without automatic obstacle avoidance.
 
-### Models and compatibility
+### Models and component schemas
 
 For `Visual`, click the model value to cycle through imported keys and the default model. Color channels use 0 through 255. Missing references are checked across both placements and templates before play and export. A reference never opens an arbitrary file. Supply model sources using `--asset` or open a portable project.
 
-Older collider records using `sphere` are migrated to the `shape` choice when the map opens. The original file stays unchanged until Save. A failed reload leaves the active draft and its file conflict check intact.
+Collider records require schema 2 and use the shape choice. A mismatched schema fails validation without modifying either the draft or its source file.
 
 In **3D 编辑**, choose **平移**, **旋转** or **缩放**. Drag on the model to preview the change. Horizontal movement adjusts yaw or scale. Releasing inside commits a single edit, while Escape or releasing outside discards the preview. Translation moves the subtree. Appearance edits apply to the selected visual only. **显示碰撞体** overlays collision proxies and their projected outlines. Radius stays independent of visual scale.
 
@@ -795,7 +962,7 @@ editor="$(bazel info bazel-bin)/examples/game-editor/editor"
 
 For imported models, repeat the `--asset` arguments on export. The `--bundle` option copies the current native executable beside `content.xrgame`. Keep both together when moving the folder. The player runs the editor's motion systems and bundled scene. Custom Rust gameplay needs its own host. Build the executable on each target and handle platform dependencies, signing and distribution separately.
 
-This editor is independent of the Ironwood ruleset. A [Tiled point scene](../../docs/game-development.md) has one unshifted object layer. Use Ironwood's workshop for symmetrical layouts, terrain painting, skill tuning and game-specific reachability checks. Keep an original copy when changing game-authored maps in the general editor.
+This editor is independent of the Ironwood ruleset. A [Tiled point scene](../../docs/game-development.md) has one unshifted object layer. Open [Ironwood Studio](../ironwood/README.md#author-a-melee-match-in-xrack-studio) for mirrored placement, terrain painting, skill tuning and game-specific reachability checks. Keep an original copy when changing game-authored maps in the general editor.
 
 ```sh
 bazel test //examples/game-editor:studio_test //examples/game-editor:export_test

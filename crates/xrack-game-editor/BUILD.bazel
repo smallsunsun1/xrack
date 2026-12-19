@@ -1,0 +1,103 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["src/logic/actor.xr"] + glob(["ui/*.xr"]))
+
+_TRANSLATIONS = glob(["ui/i18n/*"])
+
+filegroup(
+    name = "translations",
+    srcs = _TRANSLATIONS,
+)
+
+xr_ui_library(
+    name = "studio_ui",
+    src = "ui/studio.xr",
+    assets = _TRANSLATIONS,
+    component = "Studio",
+)
+
+xr_ui_library(
+    name = "connected_ui",
+    src = "ui/connected.xr",
+    assets = _TRANSLATIONS,
+    component = "ConnectedPlayer",
+)
+
+xr_ui_library(
+    name = "actor_ui",
+    src = "src/logic/actor.xr",
+    component = "ActorLogic",
+)
+
+# The game process uses the same library without desktop UI generation.
+_DEPS = [
+    "//crates/xrack-assets:xrack_assets",
+    "//crates/xrack-compiler:xrack_compiler",
+    "//crates/xrack-ecs:xrack_ecs",
+    "//crates/xrack-game:xrack_game",
+    "//crates/xrack-interpreter:xrack_interpreter",
+    "//crates/xrack-parser:xrack_parser",
+    "//crates/xrack-resources:xrack_resources",
+    "//crates/xrack-runtime:xrack_runtime",
+    "//crates/xrack-scene-import:xrack_scene_import",
+    "@crates//:serde",
+    "@crates//:serde_json",
+    "@crates//:tempfile",
+]
+
+_GRAPHICS = [
+    "//crates/xrack:xrack_with_game",
+    "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+    "@crates//:wgpu",
+] + select({
+    "@platforms//os:macos": ["@crates//:objc2-0.6.5", "@crates//:block2-0.6.2"],
+    "//conditions:default": [],
+})
+
+rust_library(
+    name = "xrack_game_editor",
+    srcs = glob(["src/**/*.rs"], exclude = ["src/desktop.rs", "src/desktop/**"]),
+    compile_data = ["src/logic/actor.xr"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.14.0",
+    deps = _DEPS + _GRAPHICS,
+)
+
+rust_library(
+    name = "desktop",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = ["src/logic/actor.xr"],
+    crate_features = ["desktop", "bazel_ui"],
+    crate_name = "xrack_game_editor",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.14.0",
+    deps = _DEPS + _GRAPHICS + [
+        ":studio_ui",
+        "//crates/xrack-painter:xrack_painter",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "editor_test",
+    crate = ":xrack_game_editor",
+    size = "small",
+)
+
+# Same ECS, compiler, interpreter and project readers without graphics/window dependencies.
+rust_library(
+    name = "headless",
+    crate_name = "xrack_game_editor",
+    srcs = glob(["src/**/*.rs"], exclude = ["src/desktop.rs", "src/desktop/**", "src/ipc/frames.rs", "src/ipc/frames/**"]),
+    compile_data = ["src/logic/actor.xr"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    crate_features = ["bazel_headless"],
+    version = "0.14.0",
+    deps = _DEPS,
+)

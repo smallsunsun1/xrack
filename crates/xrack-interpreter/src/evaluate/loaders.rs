@@ -1,6 +1,27 @@
 use super::*;
 
 impl Instance {
+    /// Mount a host component into a named, non-repeated DynamicContainer.
+    pub fn dynamic_container(&self, id: &str) -> Option<Rc<xrack_runtime::DynamicChildren>> {
+        fn find<'a>(element: &'a Element, id: &str) -> Option<&'a Element> {
+            if matches!(element.visual, Visual::Builtin(ItemKind::DynamicContainer))
+                && (element.id.as_ref() == id || element.key == "root" && id == "root")
+            {
+                return Some(element);
+            }
+            element
+                .children
+                .iter()
+                .filter(|child| child.repeat.is_none())
+                .find_map(|child| find(child, id))
+        }
+        if id.is_empty() {
+            return None;
+        }
+        let element = find(&self.definition().root, id)?;
+        Some(self.dynamic_children(&element.key))
+    }
+
     /// Get the current declared candidate of a Loader in this component.
     pub fn loader_item(&self, id: &str) -> Option<xrack_runtime::LoaderItem<Self>> {
         fn find<'a>(element: &'a Element, id: &str) -> Option<&'a Element> {

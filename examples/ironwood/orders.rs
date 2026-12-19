@@ -91,7 +91,7 @@ impl Battle {
             (p.1 - 360.) / (DEPTH * self.zoom) + self.pan.1,
         )
     }
-    fn pick(&self, at: Pos, bodies: &[Body]) -> Option<Body> {
+    pub(crate) fn pick(&self, at: Pos, bodies: &[Body]) -> Option<Body> {
         bodies
             .iter()
             .filter(|b| {
@@ -397,7 +397,7 @@ impl Battle {
         }
         if code == "match" && self.tick == 0 {
             if let Some((arena, bot)) = crate::skirmish::options(a)
-                && (arena != crate::skirmish::Arena::Workshop || self.scenario.is_some())
+                && (arena != crate::skirmish::Arena::Custom || self.scenario.is_some())
             {
                 *self = self.new_round(self.wilds.seed, arena, bot);
             }
@@ -407,7 +407,7 @@ impl Battle {
             match code.as_str() {
                 "options" => {
                     if let Some(choice) = crate::skirmish::options(a)
-                        && (choice.0 != crate::skirmish::Arena::Workshop || self.scenario.is_some())
+                        && (choice.0 != crate::skirmish::Arena::Custom || self.scenario.is_some())
                     {
                         self.choice = choice;
                     }

@@ -93,6 +93,9 @@ fn shaded_bundles_track_battle_poses_shadow_ao_and_cuts() -> Result<(), Box<dyn 
             driver.click("hero-select");
         }
         driver.advance_frame(Duration::from_millis(16));
+        // Nonzero from the first frame to exercise slot 4 even before the
+        // first simulation tick. Drop and rebind it across a camera cut.
+        driver.update(|ui| ui.set_world_time(if i == 10 { 0. } else { 0.05 * (i + 1) as f64 }));
         let capture = |renderer: &mut Renderer| {
             renderer.snapshot_prepared(
                 driver.scene(),
@@ -121,6 +124,10 @@ fn shaded_bundles_track_battle_poses_shadow_ao_and_cuts() -> Result<(), Box<dyn 
             stats.animated_bundle_hits > 0,
             "no animated replay in {} candidates",
             stats.shaded_bundle_candidates
+        );
+        assert!(
+            stats.shaded_bundle_candidates >= 18,
+            "Lost candidates on a live instance stream"
         );
         assert!(stats.bundled_shaded_draws > stats.animated_bundle_hits);
     }
@@ -370,6 +377,69 @@ fn orders_from_the_minimap_reveal_combat_and_spell_effects()
     if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
         std::fs::write(format!("{path}/skirmish.png"), frame)?;
     }
+    let lit = xrack_assets::decode_png(frame)?;
+    let mut app = weak.upgrade().ok_or("missing spell scene")?;
+    let emitters = app.get_spell_emitters();
+    assert_eq!(emitters.len(), 2);
+    assert!(app.get_has_river() && app.get_river_mesh().is_loaded());
+    let frozen = xrack_assets::decode_png(scene.render(&mut gpu)?)?;
+    assert!(lit.rgba == frozen.rgba, "Paused spell changed on redraw");
+    app.set_spell_emitters(vec![]);
+    let no_particles = xrack_assets::decode_png(scene.render(&mut gpu)?)?;
+    let changed = lit
+        .rgba
+        .chunks_exact(4)
+        .zip(no_particles.rgba.chunks_exact(4))
+        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 10))
+        .count();
+    assert!(
+        changed > 48,
+        "GPU particles contributed only {changed} pixels"
+    );
+    let time = app.get_world_time();
+    app.set_world_time(time + 0.25);
+    let flowed = xrack_assets::decode_png(scene.render(&mut gpu)?)?;
+    // This crossing is visible above and below the central deck.
+    let water_changes = no_particles
+        .rgba
+        .chunks_exact(4)
+        .zip(flowed.rgba.chunks_exact(4))
+        .enumerate()
+        .filter(|(i, (a, b))| {
+            (300..540).contains(&(i % 1280))
+                && (375..445).contains(&(i / 1280))
+                && a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8)
+        })
+        .count();
+    assert!(
+        water_changes > 200,
+        "River animation affected only {water_changes} pixels"
+    );
+    app.set_world_time(time);
+    app.set_spell_emitters(emitters);
+    let models = app.get_surges();
+    assert!(!models.is_empty() && models.iter().all(|m| m.model.is_loaded()));
+    app.set_surges(Vec::new());
+    let flat = xrack_assets::decode_png(scene.render(&mut gpu)?)?;
+    let changed = lit
+        .rgba
+        .chunks_exact(4)
+        .zip(flat.rgba.chunks_exact(4))
+        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 12))
+        .count();
+    assert!(
+        changed > 100,
+        "Spell geometry contributed only {changed} pixels"
+    );
+    app.set_surges(models);
+    app.set_uhd(true);
+    scene.advance_at(&mut gpu, Instant::now());
+    let full = scene.draw_prepared_scaled(&mut gpu, 3.)?;
+    assert_eq!(xrack_assets::decode_png(full)?.size, [3840, 2160]);
+    if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::write(format!("{path}/starfall-4K.png"), full)?;
+    }
+    app.set_uhd(false);
     drop(scene);
     driver.update(|app| app.set_playing(true));
     for _ in 0..90 {
@@ -393,6 +463,36 @@ fn orders_from_the_minimap_reveal_combat_and_spell_effects()
         scene.set_simulation_paused(true);
         std::fs::write(format!("{path}/alert.png"), scene.render(&mut gpu)?)?;
     }
+    let mut melee = false;
+    let mut ranged = false;
+    for _ in 0..160 {
+        let effects = driver.component().get_trails();
+        let blade = effects.iter().any(|t| t.kind == 0 && t.landed);
+        let flying = effects.iter().any(|t| t.kind != 0 && !t.landed);
+        if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
+            for (name, needed) in [
+                ("strike", blade && !melee),
+                ("projectile", flying && !ranged),
+            ] {
+                if needed {
+                    let mut shot =
+                        PreviewScene::new(Box::new(weak.upgrade().ok_or("missing battle")?));
+                    shot.set_simulation_paused(true);
+                    std::fs::write(format!("{dir}/{name}.png"), shot.render(&mut gpu)?)?;
+                }
+            }
+        }
+        melee |= blade;
+        ranged |= flying;
+        if melee && ranged {
+            break;
+        }
+        driver.advance_frame(tick);
+    }
+    assert!(
+        melee && ranged,
+        "melee impact {melee}, ranged trail {ranged}"
+    );
     Ok(())
 }
 
@@ -760,7 +860,15 @@ fn context_cards_build_a_hall_unlock_the_second_hero_and_cast_a_ward()
     );
     assert_eq!(ui.component().get_energy(), 1.);
     assert!(ui.component().get_mana_two() < 0.7);
+    assert!(ui.component().get_surges().len() >= 2);
     capture("oracle")?;
+    advance(&mut ui, 15);
+    assert!(!ui.component().get_effects().iter().any(|fx| fx.kind == 7));
+    assert!(
+        !ui.component().get_surges().is_empty(),
+        "Ward retired with its cast burst"
+    );
+    capture("ward")?;
     ui.click("key-1");
     assert!(ui.component().get_mixed());
     let count = ui
@@ -826,108 +934,6 @@ fn configure_a_mirrored_skirmish_before_the_clock_runs() -> Result<(), Box<dyn s
     assert_eq!(ui.component().get_own_house(), "Wind Court");
     assert_eq!(ui.component().get_other_house(), "Molten Oath");
     capture("lobby")?;
-    ui.click("open-atelier");
-    assert!(ui.component().get_editing());
-    ui.click("atelier-grid");
-    ui.click("atelier-tree");
-    assert_eq!(ui.component().get_draft_tool(), 1);
-    capture("workshop")?;
-    let before = ui.component().get_world_time();
-    let dirty = ui.component().get_can_undo();
-    ui.click("atelier-systems");
-    assert!(ui.component().get_system_open());
-    let rows = ui.component().get_system_lines();
-    assert_eq!(rows.len(), 6);
-    assert!(
-        rows.iter()
-            .any(|r| r.label == "expire_units" && r.needs == "lifetimes")
-    );
-    assert!(
-        rows.iter()
-            .any(|r| r.label == "orders" && r.needs == "effects")
-    );
-    ui.click("system-refresh");
-    capture("ecs-profile")?;
-    ui.click("system-close");
-    assert!(!ui.component().get_system_open());
-    assert_eq!(ui.component().get_world_time(), before);
-    assert_eq!(ui.component().get_can_undo(), dirty);
-    ui.click("atelier-route");
-    use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep};
-    for (phase, at) in [
-        (ContactPhase::Down, [355., 364.]),
-        (ContactPhase::Move, [620., 364.]),
-        (ContactPhase::Up, [620., 364.]),
-    ] {
-        ui.dispatch_pointer_event(PointerStep {
-            device: PointerDevice::Mouse,
-            contact: 1,
-            button: ContactButton::Primary,
-            phase,
-            at,
-        })?;
-    }
-    assert!(
-        ui.component().get_draft_detail().contains("Path length"),
-        "{}",
-        ui.component().get_draft_note()
-    );
-    capture("workshop-route")?;
-    let stroke = |ui: &mut UiDriver<ironwood_ui::Ironwood>, a, b| -> Result<(), String> {
-        for (phase, at) in [
-            (ContactPhase::Down, a),
-            (ContactPhase::Move, b),
-            (ContactPhase::Up, b),
-        ] {
-            ui.dispatch_pointer_event(PointerStep {
-                device: PointerDevice::Mouse,
-                contact: 1,
-                button: ContactButton::Primary,
-                phase,
-                at,
-            })?;
-        }
-        assert!(
-            !ui.component().get_draft_error(),
-            "{}",
-            ui.component().get_draft_note()
-        );
-        Ok(())
-    };
-    ui.click("tab-terrain");
-    ui.click("brush-raise");
-    stroke(&mut ui, [330., 380.], [385., 363.])?;
-    ui.click("brush-road");
-    stroke(&mut ui, [271., 374.], [450., 373.])?;
-    ui.click("brush-water");
-    ui.click("radius-down");
-    ui.click("radius-down");
-    stroke(&mut ui, [435., 352.], [435., 379.])?;
-    ui.click("brush-bridge");
-    stroke(&mut ui, [410., 367.], [460., 367.])?;
-    capture("terrain-editor")?;
-    ui.click("tab-rules");
-    ui.click("cd-dec");
-    assert!(ui.component().get_studio_info().contains("8.0"));
-    capture("skill-editor")?;
-    ui.click("tab-campaign");
-    for _ in 0..4 {
-        ui.click("task-0");
-    }
-    capture("campaign-editor")?;
-    ui.click("tab-assets");
-    stroke(&mut ui, [1080., 149.], [361., 369.])?;
-    capture("library")?;
-    ui.click("tab-tree");
-    capture("hierarchy")?;
-    ui.click("atelier-play");
-    assert!(ui.component().get_ground_mesh().is_loaded());
-    assert!(ui.component().get_chapter().contains("Deliver gold"));
-    capture("terrain-game")?;
-    ui.click("key-r");
-    ui.click("open-atelier");
-    ui.click("atelier-back");
-    assert!(!ui.component().get_editing());
     ui.click("map-forest");
     ui.click("start-match");
     assert!(!ui.component().get_setup());

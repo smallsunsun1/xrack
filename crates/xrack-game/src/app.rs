@@ -48,6 +48,22 @@ pub trait Plugin: 'static {
     fn build(self, world: &mut World, schedule: &mut Schedule);
 }
 
+/// A reusable native module. Register authoring data and callable ports once.
+/// Each world gets a fresh plugin instance that installs its own systems.
+pub trait GameModule: Plugin + Default {
+    /// Stable project identifier. Never use a filesystem path or Rust type ID on disk.
+    const ID: &'static str;
+    const VERSION: u32 = 1;
+    fn register(registry: &mut xrack_ecs::Registry) -> Result<(), xrack_ecs::EditError>;
+    /// Return the complete declaration for this scene, or None if unmanaged.
+    fn generate(
+        _scene: &str,
+        _registry: &xrack_ecs::Registry,
+    ) -> std::io::Result<Option<Vec<crate::map::GeneratedObject>>> {
+        Ok(None)
+    }
+}
+
 /// Hosts can own thread-local engine objects such as a physics world.
 /// The default host is headless and Send + Sync.
 pub trait GameHost {

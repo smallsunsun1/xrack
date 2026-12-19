@@ -36,7 +36,7 @@ pub enum Arena {
     #[default]
     Ford,
     Forest,
-    Workshop,
+    Custom,
 }
 impl Arena {
     pub const ALL: [Self; 2] = [Self::Ford, Self::Forest];
@@ -44,7 +44,7 @@ impl Arena {
         match self {
             Self::Ford => "Three Bridges",
             Self::Forest => "Mistpine Trail",
-            Self::Workshop => "Custom map",
+            Self::Custom => "Custom map",
         }
     }
 }
@@ -260,11 +260,15 @@ impl Battle {
             .units()
             .filter(|(_, o)| o.kind == side.unit(Cabin) && o.remaining == 0)
             .count();
-        (9 + 5 * cabins + 3 * (self.faction(side).realm.tier as usize - 1)).min(if self.expanded {
-            30
-        } else {
-            24
-        })
+        (9 + 5 * cabins + 3 * (self.faction(side).realm.tier as usize - 1)).min(
+            if self.rules().is_some() {
+                100
+            } else if self.expanded {
+                30
+            } else {
+                24
+            },
+        )
     }
     pub fn western_layout(&self) -> Vec<(Kind, Pos)> {
         let mut west = vec![
@@ -382,7 +386,7 @@ impl Battle {
         layout
     }
     pub fn populate_map(&mut self) {
-        let layout = if self.arena == Arena::Workshop
+        let layout = if self.arena == Arena::Custom
             && let Some(map) = self.scenario.clone()
         {
             map.populate(self)
@@ -407,7 +411,7 @@ pub(crate) fn options(p: Pos) -> Option<(Arena, Bot)> {
     }
     Some((
         if p.0 == 2. {
-            Arena::Workshop
+            Arena::Custom
         } else {
             *Arena::ALL.get(p.0 as usize)?
         },

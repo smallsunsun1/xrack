@@ -2,10 +2,10 @@
 use std::{
     fs,
     path::PathBuf,
-    process::Command,
     sync::mpsc,
     time::{Duration, Instant},
 };
+mod live_fixture;
 use xrack_runtime::{Component, EventLoopError, EventLoopRegistration};
 use xrack_testing::{Size, UiDriver};
 
@@ -13,38 +13,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[test]
 fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
-    const CHILD: &str = "IRONWOOD_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let root = PathBuf::from(
-            std::env::var_os("TEST_TMPDIR").unwrap_or_else(|| std::env::temp_dir().into()),
-        )
-        .join(format!("ironwood-live-{}", std::process::id()));
-        fs::create_dir_all(root.join("assets"))?;
-        for file in fs::read_dir("examples/ironwood/bundle/assets")? {
-            let file = file?;
-            if file.path().is_file() {
-                fs::write(
-                    root.join("assets").join(file.file_name()),
-                    fs::read(file.path())?,
-                )?;
-            }
-        }
-        fs::create_dir(root.join("i18n"))?;
-        for name in ["catalog.toml", "en-US.ftl", "zh-CN.ftl"] {
-            fs::copy(
-                PathBuf::from("examples/ironwood/bundle/i18n").join(name),
-                root.join("i18n").join(name),
-            )?;
-        }
-        let path = root.join("ironwood.xr");
-        fs::write(&path, fs::read("examples/ironwood/bundle/ironwood.xr")?)?;
-        let status = Command::new(std::env::current_exe()?)
-            .env(CHILD, "1")
-            .env("XRACK_LIVE_FILE", path)
-            .env_remove("XRACK_LIVE_PROJECT")
-            .arg("--nocapture")
-            .status()?;
-        assert!(status.success());
+    if !live_fixture::start()? {
         return Ok(());
     }
     let path = PathBuf::from(std::env::var_os("XRACK_LIVE_FILE").ok_or("missing live entry")?);
@@ -54,6 +23,7 @@ fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
     })?;
     let (game, _session) = ironwood_game::launch(false);
     let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
+    assert!(ui.component().get_has_river() && ui.component().get_river_mesh().is_loaded());
     ui.click("key-base");
     ui.dispatch_focus_key(
         &xrack_runtime::KeyEvent {

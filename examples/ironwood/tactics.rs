@@ -148,10 +148,14 @@ impl Battle {
         for side in Side::ALL {
             let controlled = self.sites.iter().any(|site| site.controlled_by(side));
             let state = self.faction_mut(side);
-            state.missions.income = match living[side as usize] {
-                0..=11 => 100,
-                12..=17 => 80,
-                _ => 60,
+            state.missions.income = if state.heroes[0].melee {
+                crate::balance::Rules::mining_income(living[side as usize])
+            } else {
+                match living[side as usize] {
+                    0..=11 => 100,
+                    12..=17 => 80,
+                    _ => 60,
+                }
             };
             if state.missions.control.observe(controlled) {
                 state.gold += 45;
@@ -256,6 +260,7 @@ impl Battle {
         }
         if self.blue.vision.sees(at) {
             self.pulses.push(Pulse {
+                caster: None,
                 at,
                 age: 0,
                 heal: k != Breaker,
@@ -314,6 +319,7 @@ impl Battle {
                         age: 0,
                     });
                     self.pulses.push(Pulse {
+                        caster: None,
                         at: target.pos,
                         age: 0,
                         heal: true,
@@ -400,6 +406,7 @@ impl Battle {
         self.faction_mut(side).heroes[i].bag[slot] = None;
         self.hint = format!("{count} returning to keep");
         self.pulses.push(Pulse {
+            caster: None,
             at: home,
             age: 0,
             heal: true,
@@ -609,8 +616,7 @@ mod balance_tests {
                 cooldown: 160,
             },
         );
-        let mut b =
-            Battle::from_layout(49, Arena::Workshop, Bot::Passive, Some(Scenario::new(map)?));
+        let mut b = Battle::from_layout(49, Arena::Custom, Bot::Passive, Some(Scenario::new(map)?));
         for team in Side::ALL {
             b.faction_mut(team).heroes[0].learn(0);
             let hero = b

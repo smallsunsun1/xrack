@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="768" viewBox="0 0 1024 768">
+  <!-- Alpha masks for terrain-projected spell fronts and attack transients. -->
+  <defs>
+    <radialGradient id="bloom">
+      <stop stop-color="white"/><stop offset=".14" stop-color="white" stop-opacity=".86"/>
+      <stop offset=".32" stop-color="white" stop-opacity=".42"/><stop offset=".62" stop-color="white" stop-opacity=".14"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="front">
+      <stop stop-color="white" stop-opacity="0"/><stop offset=".55" stop-color="white" stop-opacity=".04"/>
+      <stop offset=".82" stop-color="white" stop-opacity=".39"/><stop offset=".89" stop-color="white" stop-opacity=".82"/>
+      <stop offset=".91" stop-color="white" stop-opacity=".05"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="blade">
+      <stop stop-color="white" stop-opacity="0"/><stop offset=".5" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <path id="ray" d="M-3-18 0-116 3-18 0 3Z M11-24 20-78 16-28Z M-12-33-28-61-13-24Z"/>
+    <g id="fire"><use xlink:href="#ray"/><use xlink:href="#ray" transform="rotate(51) scale(.77)"/><use xlink:href="#ray" transform="rotate(87) scale(.62)"/><use xlink:href="#ray" transform="rotate(145) scale(.47)"/></g>
+    <g id="nova"><circle r="121" fill="url(#bloom)"/><use xlink:href="#fire"/><use xlink:href="#fire" transform="rotate(180)"/></g>
+    <g id="ice">
+      <path d="M-15-74 0-122 9-87 0-40Z M12-72 25-104 27-66 18-56Z M-19-81-30-95-25-70Z" opacity=".65"/>
+      <path d="M0-122-2-78 0-40-12-76Z M25-104 20-68 15-72Z"/>
+      <path d="M-12-105-8-112-9-101Z M31-96 38-101 34-90Z"/>
+    </g>
+    <g id="thorn"><path d="M0-8Q52-50 6-91L25-83-4-119 2-99Q-41-80-24-42L-19-52Q-42-91 4-92Q41-49 0-8 M-30-67Q-58-72-50-97Q-30-87-30-67M16-52Q56-78 46-49L24-43Z"/></g>
+    <g id="wind"><path d="M-100-10Q-72-155 78-68Q-61-124-100-10 M-112-4Q-83-136 6-103Q-73-113-112-4 M-70 3Q-47-99 32-65Q-35-78-70 3"/></g>
+    <g id="ice4"><use xlink:href="#ice"/><use xlink:href="#ice" transform="rotate(45) scale(.8)"/><use xlink:href="#ice" transform="rotate(90)"/><use xlink:href="#ice" transform="rotate(135) scale(.8)"/></g>
+    <g id="halo" fill="none" stroke="white"><circle r="106" stroke-width="2"/><circle r="114" stroke-width="4" stroke-dasharray="3 9 1 14"/><circle r="87" stroke-dasharray="74 17"/></g>
+    <g id="rune"><path d="M0-118 16-82 0-93-16-82Z M0-85 6-68 0-51-6-68Z"/></g>
+    <g id="roots"><use xlink:href="#thorn"/><use xlink:href="#thorn" transform="rotate(60) scale(.86)"/><use xlink:href="#thorn" transform="rotate(120)"/></g>
+    <g id="leaf"><path d="M0 4Q-68-60-6-111Q-6-66 22-57Q38-24 0 4M26-7Q30-59 70-67Q66-15 26-7" opacity=".65"/><path d="M0 8-18-57 4-1 54-45Z"/></g>
+  </defs>
+  <g fill="white">
+    <g transform="translate(128 128)"><use xlink:href="#nova"/><use xlink:href="#halo"/><use xlink:href="#nova" transform="rotate(31) scale(.91)"/></g>
+    <g transform="translate(384 128)"><circle r="122" fill="url(#front)"/><use xlink:href="#wind"/><use xlink:href="#wind" transform="rotate(120)"/><use xlink:href="#wind" transform="rotate(240)"/></g>
+    <g transform="translate(640 128)"><circle r="115" fill="url(#front)"/><use xlink:href="#ice4"/><use xlink:href="#ice4" transform="rotate(180)"/></g>
+    <g transform="translate(896 128)"><use xlink:href="#roots"/><use xlink:href="#roots" transform="rotate(180)"/><circle r="65" fill="url(#bloom)"/></g>
+    <g transform="translate(128 384)"><circle r="122" fill="url(#front)"/><use xlink:href="#halo"/><path d="M0-78 60-43 50 26 0 84-50 26-60-43Z M0-68-53-39-42 21 0 69 42 21 53-39Z" fill-rule="evenodd"/><use xlink:href="#nova" transform="scale(.46)"/></g>
+    <g transform="translate(384 384)"><use xlink:href="#wind"/><use xlink:href="#wind" transform="rotate(180)"/><path d="M-98 20Q-49-62 52-20L81-36 63-13 104-4 61 6 73 29 48 9Q-51-43-98 20 M-110 52Q-70-25 36 9Q-59-15-110 52"/></g>
+    <g transform="translate(640 384)"><use xlink:href="#halo"/><circle r="120" fill="url(#front)"/><use xlink:href="#rune"/><use xlink:href="#rune" transform="rotate(90)"/><use xlink:href="#rune" transform="rotate(180)"/><use xlink:href="#rune" transform="rotate(270)"/><circle r="71" fill="url(#front)"/></g>
+    <g transform="translate(896 384)"><use xlink:href="#ice4"/><use xlink:href="#ice4" transform="rotate(180)"/><circle r="62" fill="url(#front)"/><path fill-rule="evenodd" d="M0-56A56 56 0 1 0 53 17A48 48 0 0 1 0-56"/></g>
+    <g transform="translate(128 640)"><use xlink:href="#leaf"/><use xlink:href="#leaf" transform="rotate(90)"/><use xlink:href="#leaf" transform="rotate(180)"/><use xlink:href="#leaf" transform="rotate(270)"/><use xlink:href="#halo"/></g>
+    <g transform="translate(384 640)"><use xlink:href="#nova"/><use xlink:href="#ray" transform="rotate(-48) scale(.91)"/></g>
+    <g transform="translate(640 640) rotate(78)"><path fill="url(#blade)" d="M-122 65Q-23-130 120 12Q-21-64-122 65"/><path d="M-108 44Q-9-102 112 5Q-13-86-108 44M-58 19Q-22-42 87-1Q-17-34-58 19"/></g>
+    <g transform="translate(896 640)"><circle r="126" fill="url(#bloom)"/><path d="M0-90 5-9 88 0 5 9 0 81-5 9-113 0-5-9Z"/></g>
+  </g>
+</svg>

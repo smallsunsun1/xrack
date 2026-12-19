@@ -697,8 +697,8 @@ fn scene_reflection_survives_tiled_and_per_field_prefab_overrides() -> std::io::
 }
 
 #[test]
-fn upgrade_prefab_templates_and_list_overrides_atomically() -> Result<(), Box<dyn std::error::Error>>
-{
+fn validate_prefab_templates_and_list_overrides_without_rewriting()
+-> Result<(), Box<dyn std::error::Error>> {
     use xrack_ecs::{AssetRef, ComponentData, Fields, Reflect, Registry};
     #[derive(Component, Clone, Default, Reflect)]
     struct Path {
@@ -707,20 +707,13 @@ fn upgrade_prefab_templates_and_list_overrides_atomically() -> Result<(), Box<dy
         enabled: bool,
     }
     let mut r = Registry::default();
-    r.register_versioned::<Path>(
-        "Path",
-        &[|fields| {
-            if let Some(v) = fields.remove("old") {
-                fields.insert("enabled".into(), v);
-            }
-            Ok(())
-        }],
-    )?;
+    r.register_versioned::<Path>("Path", 2)?;
     let data = |name: &str| {
         ComponentData::from([(
             "Path".into(),
             Fields::from([
-                ("old".into(), "true".into()),
+                ("$version".into(), "2".into()),
+                ("enabled".into(), "true".into()),
                 ("asset".into(), name.into()),
                 ("points.len".into(), "2".into()),
                 ("points[0]".into(), "4".into()),
@@ -740,11 +733,10 @@ fn upgrade_prefab_templates_and_list_overrides_atomically() -> Result<(), Box<dy
         .insert("$version".into(), "3".into());
     map.set_components(copy, invalid)?;
     let before = map.clone();
-    assert!(map.upgrade_components(&r).is_err());
+    assert!(map.validate_components(&r).is_err());
     assert_eq!(before, map);
     map.set_components(copy, data("tree.obj"))?;
-    assert_eq!(map.upgrade_components(&r)?, 3);
-    assert_eq!(map.upgrade_components(&r)?, 0);
+    map.validate_components(&r)?;
     let sibling = map.instantiate(prefab, [160, 20])?[0];
     assert_eq!(
         map.scene.components(sibling).unwrap()["Path"]["$version"],
@@ -823,6 +815,11 @@ fn checkpoint_and_prefab_resolve_entity_references() -> Result<(), Box<dyn std::
     };
     let raw = SceneSave::capture(&map, &layer, &world, &reg, time)?.encode()?;
     let save = SceneSave::decode(&raw)?;
+    let mut unsupported: serde_json::Value = serde_json::from_slice(&raw)?;
+    for version in [0, 1, 3] {
+        unsupported["version"] = version.into();
+        assert!(SceneSave::decode(&serde_json::to_vec(&unsupported)?).is_err());
+    }
     let loaded = save.restore(&map, &reg)?;
     assert_eq!(loaded.time, time);
     let id = loaded.layer.entity(copy[0]).unwrap();

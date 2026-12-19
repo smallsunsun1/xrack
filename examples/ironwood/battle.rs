@@ -13,8 +13,11 @@ use xrack_game::AnimationState;
 use xrack_game::gameplay::Lifetime;
 use xrack_runtime::scene3d::Transform3D;
 
-#[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Pos(pub f64, pub f64);
+#[derive(Component, xrack_ecs::Reflect, Default, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pos(
+    #[inspect(name = "x", label = "X", read_only)] pub f64,
+    #[inspect(name = "z", label = "Z", read_only)] pub f64,
+);
 struct TargetIndex {
     grid: xrack_game::spatial::SpatialGrid<usize>,
     max_radius: f64,
@@ -358,25 +361,45 @@ impl Motion {
     }
 }
 
-#[derive(Component, Default, Clone)]
+#[derive(Component, Default, Clone, xrack_ecs::Reflect)]
 pub(crate) struct Status {
+    #[inspect(read_only, label = "Hit")]
     pub took_damage: bool,
+    #[inspect(read_only, label = "Wounded")]
     pub wounded: bool,
+    #[inspect(skip)]
     pub rescue: u32,
+    #[inspect(skip)]
     pub pressure: u32,
+    #[inspect(skip)]
     pub rest: u32,
+    #[inspect(skip)]
     pub root: u32,
+    #[inspect(skip)]
+    pub vines: Option<(Side, i32)>,
+    #[inspect(skip)]
     pub buffs: xrack_game::gameplay::Effects<crate::tactics::Buff>,
+    #[inspect(skip)]
     pub tactic_cd: u32,
+    #[inspect(read_only, label = "Manual")]
     pub manual: bool,
+    #[inspect(skip)]
     pub recall: Option<(usize, u32)>,
+    #[inspect(min = 0, max = 600, label = "Stun ticks")]
     pub stun: u32,
+    #[inspect(min = 0, max = 600, label = "Chill ticks")]
     pub chill: u32,
+    #[inspect(min = 0, max = 600, label = "Inspire ticks")]
     pub inspiration: u32,
+    #[inspect(min = 0, max = 2000, label = "Barrier")]
     pub barrier: i32,
+    #[inspect(skip)]
     pub ward_time: u32,
+    #[inspect(skip)]
     pub flash: u32,
+    #[inspect(read_only, label = "Cooldown")]
     cooldown: u32,
+    #[inspect(read_only, label = "Stopped")]
     stopped: bool,
 }
 
@@ -418,13 +441,25 @@ fn simulation_schedule() -> Schedule {
             })
             .in_set("retirement"),
         )
-        .each::<(Write<Status>,)>("effects", &[], |_, (mut s,), _| {
+        .each::<(Write<Status>, Write<Unit>)>("effects", &[], |_, (mut s, mut u), _| {
             s.buffs.advance(1, |_| {});
             s.tactic_cd = s.tactic_cd.saturating_sub(1);
             s.rescue = s.rescue.saturating_sub(1);
             s.pressure = s.pressure.saturating_sub(1);
             s.rest = s.rest.saturating_sub(1);
+            if s.root > 0
+                && s.root % 20 == 1
+                && let Some((attacker, damage)) = s.vines
+                && u.hp > 0
+            {
+                s.hurt(&mut u, damage, false, true);
+                u.last_hit = Some(attacker);
+                s.flash = 4;
+            }
             s.root = s.root.saturating_sub(1);
+            if s.root == 0 {
+                s.vines = None;
+            }
             s.flash = s.flash.saturating_sub(1);
             s.inspiration = s.inspiration.saturating_sub(1);
             s.chill = s.chill.saturating_sub(1);
@@ -483,25 +518,65 @@ fn simulation_schedule() -> Schedule {
     schedule
 }
 
-#[derive(Component, Clone)]
+#[derive(Component, Clone, xrack_ecs::Reflect)]
 pub(crate) struct Unit {
+    #[inspect(skip)]
     pub kind: Kind,
+    #[inspect(read_only, label = "Health")]
     pub hp: i32,
+    #[inspect(read_only, label = "Radius")]
     pub radius: f64,
+    #[inspect(read_only, label = "Facing")]
     pub yaw: f64,
+    #[inspect(skip)]
     pub order: Order,
+    #[inspect(read_only, label = "Build ticks")]
     pub remaining: u32,
+    #[inspect(read_only, label = "Cargo")]
     pub cargo: i32,
+    #[inspect(skip)]
     pub den: Option<(usize, Pos)>,
+    #[inspect(skip)]
     pub last_hit: Option<Side>,
+    #[inspect(read_only, label = "Gold cargo")]
     pub gold_cargo: bool,
+    #[inspect(skip)]
     pub orders: VecDeque<Order>,
+    #[inspect(skip)]
     pub rally: Option<Order>,
+    #[inspect(skip)]
     pub reset_route: bool,
+    #[inspect(skip)]
     pursuit: Option<Pos>,
+    #[inspect(skip)]
     pub queue: VecDeque<(Kind, u32)>,
+    #[inspect(skip)]
     windup: Option<(Id, u32)>,
+    #[inspect(skip)]
     working: u32,
+}
+impl Default for Unit {
+    fn default() -> Self {
+        Self::new(Guard)
+    }
+}
+
+pub(crate) fn register_debug(
+    registry: &mut xrack_ecs::Registry,
+) -> Result<(), xrack_ecs::EditError> {
+    registry.register::<Unit>("Actor")?;
+    registry.register::<Pos>("Position")?;
+    registry.register::<Status>("Status")?;
+    registry.register_method::<Unit, (), i64>("Actor", "restore", &[], |unit, ()| {
+        if unit.hp <= 0 || unit.remaining != 0 {
+            return Err(xrack_ecs::EditError::InvalidValue);
+        }
+        unit.hp = unit.kind.max_hp();
+        Ok(i64::from(unit.hp))
+    })?;
+    registry.register_event::<Unit, Recruit, (i64,)>("Actor", "recruited", &["health"], |e| {
+        Some((e.site, (i64::from(e.kind.max_hp()),)))
+    })
 }
 impl Unit {
     fn new(k: Kind) -> Self {
@@ -643,6 +718,11 @@ impl Unit {
             match self.windup {
                 Some((id, 1)) if id == v.id => {
                     hits.push(Strike {
+                        style: match self.kind.base() {
+                            Archer | Ranger | Tower => Weapon::Arrow,
+                            _ if self.kind.reach() > 2. => Weapon::Arcane,
+                            _ => Weapon::Blade,
+                        },
                         siege: self.kind.base() == Breaker,
                         target: id,
                         source: body.id,
@@ -700,6 +780,7 @@ pub(crate) struct Body {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Strike {
+    pub style: Weapon,
     siege: bool,
     target: Id,
     source: Id,
@@ -712,8 +793,27 @@ pub(crate) struct Strike {
     pub enemy: bool,
     pub credit: Option<Side>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Weapon {
+    Blade,
+    Arrow,
+    Arcane,
+}
+
+/// Short-lived presentation data. Neither expired entity handles nor combat
+/// outcomes are read back by the renderer.
+#[derive(Clone, Copy)]
+pub(crate) struct Impact {
+    pub from: Pos,
+    pub at: Pos,
+    pub aerial: bool,
+    pub style: Weapon,
+    pub credit: Option<Side>,
+    pub age: u32,
+}
 #[derive(Clone, Copy)]
 pub(crate) struct Pulse {
+    pub caster: Option<usize>,
     pub at: Pos,
     pub age: u32,
     pub heal: bool,
@@ -770,6 +870,7 @@ pub(crate) struct Battle {
     pub intent: crate::commands::Intent,
     pub blast: bool,
     pub bolts: Vec<Strike>,
+    pub impacts: Vec<Impact>,
     pub pulses: Vec<Pulse>,
     pub groups: [Vec<Id>; 10],
     pub last_group: Option<(usize, u32)>,
@@ -872,6 +973,7 @@ impl Battle {
             blast: self.blast,
             bolts,
             pulses: self.pulses.clone(),
+            impacts: self.impacts.clone(),
             groups: self
                 .groups
                 .each_ref()
@@ -912,12 +1014,12 @@ impl Battle {
         bot: Bot,
         scenario: Option<std::sync::Arc<crate::maps::Scenario>>,
     ) -> Self {
-        let arena = if arena == Arena::Workshop && scenario.is_none() {
+        let arena = if arena == Arena::Custom && scenario.is_none() {
             Arena::Ford
         } else {
             arena
         };
-        let surface = if arena == Arena::Workshop {
+        let surface = if arena == Arena::Custom {
             terrain::Ground(
                 scenario
                     .as_ref()
@@ -948,6 +1050,7 @@ impl Battle {
             blast: false,
             bolts: vec![],
             pulses: vec![],
+            impacts: vec![],
             numbers: vec![],
             fallen: vec![],
             horn: false,
@@ -987,6 +1090,7 @@ impl Battle {
             let count = b.plan().len();
             b.faction_mut(side).realm.campaign = xrack_game::objectives::Campaign::new(count);
         }
+        b.apply_rules();
         b.populate_map();
         b.explore(&b.bodies());
         b
@@ -1450,14 +1554,50 @@ impl Battle {
         (Motion::Rest, None)
     }
 
+    pub fn spell_radius(&self, index: usize) -> f64 {
+        match (self.rules().is_some(), index) {
+            (true, 1) => 2.,
+            (true, 2) => 0.78,
+            _ => 2.4,
+        }
+    }
+    fn primary_target(&self, side: Side, hero: Body, index: usize, at: Pos) -> Option<Body> {
+        let state = self.faction(side);
+        let range = state.heroes[index].cast_range(index);
+        self.bodies()
+            .into_iter()
+            .filter(|b| {
+                !side.owns(b.kind)
+                    && b.kind.mobile()
+                    && (index != 2 || !b.kind.air())
+                    && b.pos.dist(at) <= b.radius.max(0.78)
+                    && b.pos.dist(hero.pos) <= range
+                    && state.vision.sees(b.pos)
+                    && state.vision.line(hero.pos, b.pos, false)
+                    && self.unit(b.id).is_some_and(|u| u.hp > 0)
+            })
+            .min_by(|a, b| {
+                a.pos
+                    .dist(at)
+                    .total_cmp(&b.pos.dist(at))
+                    .then(a.id.cmp(&b.id))
+            })
+    }
     pub fn spell_error(&self, at: Pos) -> Option<&'static str> {
         let Some(hero) = self.hero() else {
             return Some("Hero reviving");
         };
-        if at.dist(hero.pos) > 6. {
-            Some("Exceeds 6 tiles of range")
+        if at.dist(hero.pos) > self.profile().cast_range(self.active) {
+            Some("Beyond spell range")
         } else if !self.blue.vision.sees(at) || !self.blue.vision.line(hero.pos, at, false) {
             Some("Sight blocked")
+        } else if self.profile().melee
+            && self.active > 0
+            && self
+                .primary_target(Side::West, hero, self.active, at)
+                .is_none()
+        {
+            Some("Select a visible enemy in range")
         } else {
             None
         }
@@ -1533,6 +1673,7 @@ impl Battle {
             }
         }
         self.pulses.push(Pulse {
+            caster: Some(index),
             at: hero.pos,
             age: 0,
             heal: !frost,
@@ -1591,7 +1732,7 @@ impl Battle {
         }
         let at = if heal { hero.pos } else { at };
         if !heal
-            && (hero.pos.dist(at) > 6.
+            && (hero.pos.dist(at) > h.cast_range(index)
                 || !state.vision.sees(at)
                 || !state.vision.line(hero.pos, at, false))
         {
@@ -1600,6 +1741,20 @@ impl Battle {
             }
             return;
         }
+        let rank = usize::from(h.rank(0).clamp(1, 3) - 1);
+        let primary = if h.melee && !heal && index > 0 {
+            let Some(target) = self.primary_target(side, hero, index, at) else {
+                if local {
+                    self.hint = "Select a visible enemy in range".into();
+                }
+                return;
+            };
+            Some(target)
+        } else {
+            None
+        };
+        let at = primary.map_or(at, |b| b.pos);
+        let radius = if heal { 3.6 } else { self.spell_radius(index) };
         if local {
             self.blast = false;
         }
@@ -1617,6 +1772,7 @@ impl Battle {
         let restoration = 45 + level * 10 + i32::from(h.ranks[1].saturating_sub(1)) * 18;
         if local || self.blue.vision.sees(at) {
             self.pulses.push(Pulse {
+                caster: Some(index),
                 at,
                 age: 0,
                 heal,
@@ -1625,7 +1781,10 @@ impl Battle {
             });
         }
         for b in self.bodies() {
-            if b.pos.dist(at) > if heal { 3.6 } else { 2.4 } || !b.kind.mobile() {
+            if b.pos.dist(at) > radius
+                || !b.kind.mobile()
+                || (index == 2 && primary.is_some_and(|target| target.id != b.id))
+            {
                 continue;
             }
             if !heal
@@ -1651,7 +1810,19 @@ impl Battle {
                         u.hp = (u.hp + restoration).min(u.kind.max_hp());
                     }
                 } else if !heal && !side.owns(u.kind) {
-                    let damage = if index == 2 {
+                    let damage = if let Some(target) = primary {
+                        let hero_target = b.kind.hero_index().is_some();
+                        if index == 2 {
+                            let seconds = if hero_target { [3, 4, 6] } else { [9, 17, 25] };
+                            effects.root = seconds[rank] * 20;
+                            effects.vines = Some((side, [15, 20, 30][rank]));
+                            0
+                        } else {
+                            let seconds = if hero_target { [2, 3, 4] } else { [4, 6, 8] };
+                            effects.chill = effects.chill.max(seconds[rank] * 20);
+                            [50, 100, 150][rank] + if b.id == target.id { 100 } else { 0 }
+                        }
+                    } else if index == 2 {
                         effects.root = 41;
                         34 + level * 9 + magic
                     } else if frost {
@@ -1690,14 +1861,14 @@ impl Battle {
                 if heal {
                     "Tailwind · Nearby allies move faster"
                 } else {
-                    "Entangle · Enemies briefly rooted"
+                    "Entangle · Target rooted"
                 }
             } else {
                 match (frost, heal) {
                     (false, true) => "Spring Tide · Heal nearby units",
                     (false, false) => "Starfall · Hit an area and stun briefly",
                     (true, true) => "Star Veil · Shield nearby allies for 6 s",
-                    (true, false) => "Frost Ring · Area damage, Slow 4 s",
+                    (true, false) => "Frost Ring · Area damage and slow",
                 }
             }
             .into();
@@ -1890,15 +2061,15 @@ impl Battle {
                     *cd = cd.saturating_sub(1);
                 }
                 if recharge {
-                    h.mana = (h.mana + 1).min(100);
+                    h.mana = (h.mana + 1).min(h.max_mana());
                 }
                 if extra_mana {
-                    h.mana = (h.mana + h.level() / 3).min(100);
+                    h.mana = (h.mana + h.level() / 3).min(h.max_mana());
                 }
                 if h.revival > 0 {
                     h.revival = h.revival.saturating_sub(if altar { 2 } else { 1 });
                     if h.revival == 0 {
-                        h.mana = 100;
+                        h.mana = h.max_mana();
                         let center = if altar {
                             self.bodies()
                                 .into_iter()
@@ -1924,6 +2095,10 @@ impl Battle {
         self.numbers.retain_mut(|note| {
             note.age += 1;
             note.age < 16
+        });
+        self.impacts.retain_mut(|hit| {
+            hit.age += 1;
+            hit.age < 6
         });
         self.pulses.retain_mut(|fx| {
             fx.age += 1;
@@ -1955,7 +2130,7 @@ impl Battle {
             let Some((u, effects)) = self.world.get_pair_mut::<Unit, Status>(body.id) else {
                 continue;
             };
-            if !body.complete || u.hp <= 0 || effects.stopped {
+            if !body.complete || u.hp <= 0 || effects.stopped || effects.vines.is_some() {
                 if let Some(anim) = self.world.get_mut::<AnimationState>(body.id) {
                     anim.advance(Motion::Rest.clip());
                 }
@@ -2145,6 +2320,7 @@ impl Battle {
             }
         }
         let mut impacts = BTreeMap::new();
+        let rules = self.rules();
         for hit in hits {
             if hit.flight > 0 {
                 self.bolts.push(hit);
@@ -2176,8 +2352,20 @@ impl Battle {
                     effects.chill = 0;
                     effects.stun = effects.stun.max(10);
                 }
-                let damage = effects.hurt(target, raw.max(1), true, self.expanded);
+                let adjusted = rules.map_or(raw.max(1), |r| r.physical_damage(kind, raw));
+                let damage = effects.hurt(target, adjusted, true, self.expanded);
                 effects.flash = 3;
+                // Cap simultaneous visual work, never the number of attacks.
+                if self.impacts.len() < 96 && self.blue.vision.sees(hit.to) {
+                    self.impacts.push(Impact {
+                        from: hit.from,
+                        at: hit.to,
+                        aerial: hit.to_air,
+                        style: hit.style,
+                        credit: hit.credit,
+                        age: 0,
+                    });
+                }
                 if damage <= 0 {
                     continue;
                 }

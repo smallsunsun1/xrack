@@ -105,6 +105,7 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
                     ("ready".into(), Value::Bool(entry.ready)),
                     ("key".into(), Value::String(entry.key.clone())),
                     ("title".into(), Value::String(entry.title.clone())),
+                    ("caption".into(), Value::String(entry.caption.clone())),
                     ("cap".into(), Value::String(entry.cap.clone())),
                     ("badge".into(), Value::String(entry.badge.clone())),
                     ("note".into(), Value::String(entry.note.clone())),
@@ -364,53 +365,15 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
         assert_eq!(a.component().get_last_order(), code);
         assert_eq!(live.get("last-order")?, Value::String(code.into()));
     }
-    a.update(|app| {
-        app.set_setup(true);
-        app.set_editing(true);
-    });
-    b.update(|app| {
-        app.set("setup", Value::Bool(true)).unwrap();
-        app.set("editing", Value::Bool(true)).unwrap();
-    });
+    a.update(|app| app.set_setup(true));
+    b.update(|app| app.set("setup", Value::Bool(true)).unwrap());
     for (id, code) in [
-        ("atelier-systems", "ecs-panel"),
-        ("atelier-tree", "atlas-wood"),
-        ("atelier-mine", "atlas-mine"),
-        ("atelier-undo", "atlas-undo"),
-        ("atelier-play", "atlas-play"),
+        ("map-forest", "options"),
+        ("bot-hard", "options"),
+        ("start-match", "begin"),
     ] {
         a.click(id);
         b.click(id);
-        assert_eq!(a.component().get_last_order(), code);
-        assert_eq!(live.get("last-order")?, Value::String(code.into()));
-    }
-    for (button, code) in [
-        (ContactButton::Primary, "atlas-stroke"),
-        (ContactButton::Secondary, "atlas-erase"),
-    ] {
-        gesture(&mut a, button, [370., 364.], [430., 364.])?;
-        gesture(&mut b, button, [370., 364.], [430., 364.])?;
-        assert_eq!(a.component().get_last_order(), code);
-        assert_eq!(live.get("last-order")?, Value::String(code.into()));
-        assert_eq!(a.component().get_target_x(), 390.);
-        assert_eq!(live.get("target-x")?, Value::Float(390.));
-        assert_eq!(live.get("target-y")?, Value::Float(270.));
-    }
-    for (id, tab, action, code) in [
-        ("tab-terrain", 1, "brush-bridge", "atlas-brush"),
-        ("tab-tree", 2, "nudge-left", "atlas-nudge"),
-        ("tab-assets", 3, "studio-capture", "atlas-capture"),
-        ("tab-rules", 4, "mana-inc", "atlas-ability"),
-        ("tab-campaign", 5, "task-0", "task-add"),
-    ] {
-        a.click(id);
-        b.click(id);
-        assert_eq!(a.component().get_last_order(), "atlas-tab");
-        assert_eq!(live.get("last-order")?, Value::String("atlas-tab".into()));
-        a.update(|app| app.set_draft_tab(tab));
-        b.update(|app| app.set("draft-tab", Value::Int(tab)).unwrap());
-        a.click(action);
-        b.click(action);
         assert_eq!(a.component().get_last_order(), code);
         assert_eq!(live.get("last-order")?, Value::String(code.into()));
     }
@@ -658,79 +621,19 @@ fn replay_and_resume_restore_the_same_units_without_overwriting_the_recording()
 }
 
 #[test]
-fn workshop_gestures_save_play_resume_and_guard_external_edits()
--> Result<(), Box<dyn std::error::Error>> {
+fn custom_map_recording_is_independent_of_the_source_file() -> Result<(), Box<dyn std::error::Error>>
+{
     use ironwood_game::{Arena, Bot};
     use std::{fs, time::Duration};
-    let map = std::env::temp_dir().join(format!("ironwood-edit-{}.tmj", std::process::id()));
+    let map = std::env::temp_dir().join(format!("ironwood-record-{}.tmj", std::process::id()));
     let tape = map.with_extension("iw");
-    let (game, session) = ironwood_game::edit_map(false, map.clone(), Arena::Ford, Bot::Hard)?;
-    let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
-    let original = ui.component().get_draft_counts();
-    ui.click("atelier-route");
-    gesture(&mut ui, ContactButton::Primary, [400., 406.], [580., 406.])?;
-    assert!(
-        !ui.component().get_draft_error(),
-        "{}",
-        ui.component().get_draft_note()
-    );
-    assert!(ui.component().get_draft_detail().contains("Path length"));
-    assert!(!ui.component().get_can_undo());
-    assert!(ui.component().get_editing());
-    ui.click("atelier-tree");
-    gesture(&mut ui, ContactButton::Primary, [370., 364.], [430., 364.])?;
-    assert!(
-        ui.component().get_can_undo(),
-        "{}",
-        ui.component().get_draft_note()
-    );
-    assert_ne!(ui.component().get_draft_counts(), original);
-    ui.click("atelier-undo");
-    assert_eq!(ui.component().get_draft_counts(), original);
-    assert!(ui.component().get_can_redo());
-    ui.click("atelier-redo");
-    ui.click("atelier-undo");
-    ui.click("atelier-mine");
-    gesture(&mut ui, ContactButton::Primary, [490., 445.], [490., 445.])?;
-    assert!(ui.component().get_draft_error());
-    assert_eq!(ui.component().get_draft_counts(), original);
-    ui.click("atelier-chest");
-    gesture(&mut ui, ContactButton::Primary, [400., 364.], [400., 364.])?;
-    assert!(
-        ui.component().get_draft_counts().contains("Chest 2"),
-        "{}",
-        ui.component().get_draft_note()
-    );
-    ui.click("atelier-save");
-    let saved = fs::read(&map)?;
-    ui.click("atelier-undo");
-    ui.click("atelier-load");
-    ui.click("atelier-load");
-    assert!(ui.component().get_draft_counts().contains("Chest 2"));
-    assert!(!ui.component().get_can_undo());
-    fs::write(&map, b"external edit")?;
-    ui.click("atelier-save");
-    assert!(ui.component().get_draft_error());
-    assert_eq!(fs::read(&map)?, b"external edit");
-    ui.click("atelier-load");
-    assert!(ui.component().get_draft_error());
-    assert!(ui.component().get_draft_counts().contains("Chest 2"));
-    fs::write(&map, saved)?;
-    ui.click("atelier-play");
-    assert!(!ui.component().get_setup());
-    assert!(ui.component().get_raid().contains("Custom map"));
-    assert!(ui.component().get_raid().contains("Hard"));
-    assert!(!ui.component().get_treasures().is_empty());
-    assert!(ui.advance_tick());
-    assert_eq!(ui.component().get_world_time(), 0.05);
-    ui.click("key-r");
-    ui.click("open-atelier");
-    assert!(ui.component().get_draft_counts().contains("Chest 2"));
-    drop(ui);
-    drop(session);
+    fs::write(
+        &map,
+        ironwood_game::balance::template(Arena::Ford)?.to_tiled()?,
+    )?;
     let (host, connection) =
         ironwood_game::custom(false, None, Some(79), Some(&tape), &map, Bot::Hard)?;
-    assert!(!host.get_edit_allowed());
+    assert!(!host.get_profiling_allowed());
     let mut player = UiDriver::headless(host, Size::new(1280., 720.));
     for _ in 0..80 {
         player.advance_frame(Duration::from_millis(50));
@@ -749,95 +652,31 @@ fn workshop_gestures_save_play_resume_and_guard_external_edits()
 }
 
 #[test]
-fn scene_assets_and_painted_ground_survive_save_load_and_play()
--> Result<(), Box<dyn std::error::Error>> {
+fn studio_terrain_and_ability_overrides_survive_recording() -> Result<(), Box<dyn std::error::Error>>
+{
     use ironwood_game::{Arena, Bot};
-    let path = std::env::temp_dir().join(format!("ironwood-studio-{}.tmj", std::process::id()));
-    let (app, session) = ironwood_game::edit_map(false, path.clone(), Arena::Ford, Bot::Normal)?;
-    let mut ui = UiDriver::headless(app, Size::new(1280., 720.));
-    ui.click("tab-assets");
-    assert_eq!(ui.component().get_draft_tab(), 3);
-    assert_eq!(ui.component().get_studio_list().len(), 3);
-    let drag = |ui: &mut UiDriver<Ironwood>, a, p| -> Result<(), String> {
-        gesture(ui, ContactButton::Primary, a, p)?;
-        assert!(
-            !ui.component().get_draft_error(),
-            "{}",
-            ui.component().get_draft_note()
-        );
-        Ok(())
-    };
-    drag(&mut ui, [1080., 149.], [400., 364.])?;
-    assert_eq!(ui.component().get_last_order(), "atlas-drop");
-    assert!(ui.component().get_can_undo());
-    ui.click("tab-tree");
-    assert!(ui.component().get_studio_list()[0].group);
-    assert!(ui.component().get_group_move());
-    ui.click("nudge-right");
-    assert!(!ui.component().get_draft_error());
-    ui.click("move-group");
-    assert!(!ui.component().get_group_move());
-    ui.click("nudge-left");
-    assert!(
-        ui.component().get_studio_info().contains('*'),
-        "{}",
-        ui.component().get_studio_info()
+    let path = std::env::temp_dir().join(format!("ironwood-terrain-{}.tmj", std::process::id()));
+    let mut map = ironwood_game::balance::template(Arena::Ford)?;
+    map.scene.abilities.insert(
+        "starfall".into(),
+        xrack_game::gameplay::Ability {
+            cost: 35,
+            cooldown: 160,
+        },
     );
-    ui.click("tab-assets");
-    ui.click("studio-revert");
-    ui.click("tab-tree");
-    assert!(!ui.component().get_studio_info().contains('*'));
-    ui.click("tab-objects");
-    ui.click("atelier-chest");
-    drag(&mut ui, [355., 364.], [355., 364.])?;
-    ui.click("tab-assets");
-    ui.click("studio-capture");
-    drag(&mut ui, [342., 352.], [367., 380.])?;
-    assert_eq!(ui.component().get_studio_list().len(), 4);
-    drag(&mut ui, [355., 398.], [355., 398.])?;
-    assert!(ui.component().get_draft_counts().contains("Chest 4"));
-    ui.click("tab-rules");
-    ui.click("mana-inc");
-    ui.click("cd-dec");
-    assert!(ui.component().get_studio_info().contains("35"));
-    assert!(ui.component().get_studio_info().contains("8.0"));
-    ui.click("tab-campaign");
-    ui.click("task-0");
-    ui.click("task-0");
-    ui.click("task-0");
-    assert_eq!(ui.component().get_studio_list().len(), 3);
-    ui.click("task-7");
-    ui.click("tab-terrain");
-    ui.click("brush-raise");
-    drag(&mut ui, [330., 380.], [330., 380.])?;
-    ui.click("brush-road");
-    drag(&mut ui, [310., 367.], [430., 367.])?;
-    ui.click("brush-water");
-    gesture(&mut ui, ContactButton::Primary, [250., 370.], [250., 370.])?;
-    assert!(ui.component().get_draft_error());
-    ui.click("atelier-save");
-    assert!(
-        !ui.component().get_draft_error(),
-        "{}",
-        ui.component().get_draft_note()
-    );
-    let bytes = std::fs::read(&path)?;
-    let map_text = std::str::from_utf8(&bytes)?;
-    assert!(map_text.contains("xrack.scene.v1") && map_text.contains("starfall"));
-    ui.click("atelier-load");
-    ui.click("atelier-play");
-    assert!(ui.component().get_chapter().contains("Deliver gold"));
-    assert!(ui.component().get_custom_ground());
-    assert!(ui.component().get_ground_mesh().is_loaded());
-    let figures = ui.component().get_figures();
-    assert!(figures.iter().any(|f| f.kind == 11 && f.altitude > 0.2));
-    assert!(ui.advance_tick());
-    drop(ui);
-    drop(session);
+    map.scene.missions.push(xrack_game::objectives::Mission {
+        objective: "mining".into(),
+        target: 4,
+        gold: 40,
+    });
+    let (_ui, _scope, preview) = ironwood_game::inspectable_playtest(map.clone())?;
+    let map = preview.paint(&map, [540, 340], [660, 340], 0, 4)?;
+    assert!(map.scene.terrain.is_some());
+    std::fs::write(&path, map.to_tiled()?)?;
     let tape = path.with_extension("iw");
     let (reopened, recording) =
         ironwood_game::custom(false, None, Some(812), Some(&tape), &path, Bot::Normal)?;
-    assert_eq!(reopened.get_figures(), figures);
+    assert!(reopened.get_chapter().contains("Deliver gold"));
     assert!(reopened.get_ground_mesh().is_loaded());
     let mut player = UiDriver::headless(reopened, Size::new(1280., 720.));
     gesture(
@@ -1151,6 +990,98 @@ fn combat_labels_follow_sparse_updates_and_reordering_in_both_hosts()
         } else {
             first = Some((n.length("x"), n.color("color"), n.row_key));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn spell_mesh_tracks_pose_and_retirement_in_both_hosts() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::{Node, RecordList, RecordValue};
+    const PATH: &str = "examples/ironwood/bundle/ironwood.xr";
+    let mut preview =
+        xrack_compiler::prepare_preview(include_str!("ironwood.xr"), PATH, Default::default())?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, catalog)?;
+    let live = program.create("Ironwood")?;
+    let (mounted, _scope) = ironwood_game::launch(false);
+    let model = mounted.get_wing_mesh();
+    assert!(model.is_loaded());
+    let mut native = Ironwood::new();
+    fn find(node: &Node) -> Option<&Node> {
+        if matches!(node.properties.get("mesh-asset"),Some(Value::MeshAsset3D(m)) if m.is_loaded())
+        {
+            return Some(node);
+        }
+        node.children.iter().find_map(find)
+    }
+    let water = mounted.get_river_mesh();
+    assert!(water.is_loaded());
+    native.set_has_river(true);
+    native.set_river_mesh(water.clone());
+    live.set("has-river", Value::Bool(true))?;
+    live.set("river-mesh", Value::MeshAsset3D(water))?;
+    let mut previous = None;
+    for time in [0.0, 0.25, 1.75] {
+        native.set_world_time(time);
+        live.set("world-time", Value::Float(time))?;
+        let a = native.render_shared();
+        let b = live.render_shared();
+        let a = find(&a).unwrap();
+        let b = find(&b).unwrap();
+        let clock = a.properties.get("instance-data").unwrap();
+        assert_eq!(Some(clock), b.properties.get("instance-data"));
+        assert_ne!(previous.as_ref(), Some(clock));
+        previous = Some(clock.clone());
+    }
+    native.set_river_mesh(Default::default());
+    live.set("river-mesh", Value::MeshAsset3D(Default::default()))?;
+    for alpha in [1., 0.5, 0.] {
+        let surge = ironwood_ui::Surge {
+            model: model.clone(),
+            x: 1.,
+            y: 2.,
+            z: -4.,
+            radius: 3. - alpha,
+            height: 0.8,
+            spin: 30. * alpha,
+            alpha,
+        };
+        let record = RecordValue::new(
+            "Surge",
+            [
+                ("model".into(), Value::MeshAsset3D(model.clone())),
+                ("x".into(), Value::Float(surge.x)),
+                ("y".into(), Value::Float(surge.y)),
+                ("z".into(), Value::Float(surge.z)),
+                ("radius".into(), Value::Float(surge.radius)),
+                ("height".into(), Value::Float(surge.height)),
+                ("spin".into(), Value::Float(surge.spin)),
+                ("alpha".into(), Value::Float(surge.alpha)),
+            ]
+            .into(),
+        );
+        native.set_surges(if alpha > 0. { vec![surge] } else { vec![] });
+        live.set(
+            "surges",
+            Value::RecordList(RecordList::new(
+                "Surge",
+                if alpha > 0. { vec![record] } else { vec![] },
+            )),
+        )?;
+        let a = native.render_shared();
+        let b = live.render_shared();
+        let (first, second) = (find(&a), find(&b));
+        if alpha == 0. {
+            assert!(first.is_none() && second.is_none());
+            continue;
+        }
+        let (first, second) = (first.unwrap(), second.unwrap());
+        for name in ["position", "orientation", "scale", "mesh-asset"] {
+            assert!(first.properties.get(name).is_some());
+            assert_eq!(first.properties.get(name), second.properties.get(name));
+        }
+        assert_eq!(first.opacity(), alpha as f32);
+        assert_eq!(first.opacity(), second.opacity());
     }
     Ok(())
 }

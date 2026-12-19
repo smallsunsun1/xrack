@@ -163,8 +163,6 @@ impl Inspection {
         fields
     }
 }
-/// One conversion from version n to n+1. The registry owns the version tag.
-pub type Migration = fn(&mut Fields) -> Result<(), EditError>;
 const VERSION: &str = "$version";
 fn edit_value<T: Reflect>(value: &mut T, edits: &[FieldEdit<'_>]) -> Result<(), EditError> {
     for &edit in edits {
@@ -186,10 +184,12 @@ type Patch = fn(&World, Entity, &[FieldEdit<'_>], &mut Commands) -> Result<(), E
 struct Entry {
     requires: Vec<String>,
     live: fn(&World, Entity) -> Option<Inspection>,
-    migrations: Vec<Migration>,
+    version: usize,
     capture: fn(&World, Entity) -> Option<Fields>,
     inspect: Inspect,
     ty: TypeId,
+    present: fn(&World, Entity) -> bool,
+    receiver: calls::Make,
     properties: &'static [Property],
     read: fn(&World, Entity, &str) -> Option<String>,
     patch: Patch,
@@ -197,33 +197,32 @@ struct Entry {
     remove: fn(&mut World, Entity) -> bool,
 }
 impl Entry {
-    fn version(&self) -> usize {
-        self.migrations.len() + 1
-    }
+    /// Decode only records that match the registered schema. Version one
+    /// uses an implicit tag so ordinary scalar components stay compact.
     fn prepare<'a>(&self, input: &'a Fields) -> Result<Cow<'a, Fields>, EditError> {
-        if self.migrations.is_empty() && !input.contains_key(VERSION) {
-            return Ok(Cow::Borrowed(input));
-        }
-        let mut fields = input.clone();
-        let v = match fields.remove(VERSION) {
-            None => 1,
-            Some(value) => value
-                .parse::<usize>()
-                .ok()
-                .filter(|v| *v > 0)
-                .ok_or(EditError::InvalidVersion)?,
+        let Some(tag) = input.get(VERSION) else {
+            return if self.version == 1 {
+                Ok(Cow::Borrowed(input))
+            } else {
+                Err(EditError::InvalidVersion)
+            };
         };
-        if v > self.version() {
+        let version = tag
+            .parse::<usize>()
+            .map_err(|_| EditError::InvalidVersion)?;
+        if version > self.version {
             return Err(EditError::FutureVersion);
         }
-        for migrate in &self.migrations[v - 1..] {
-            migrate(&mut fields)?;
+        if version != self.version {
+            return Err(EditError::InvalidVersion);
         }
+        let mut fields = input.clone();
+        fields.remove(VERSION);
         Ok(Cow::Owned(fields))
     }
     fn stamp(&self, fields: &mut Fields) {
-        if self.version() > 1 {
-            fields.insert(VERSION.into(), self.version().to_string());
+        if self.version > 1 {
+            fields.insert(VERSION.into(), self.version.to_string());
         }
     }
 }
@@ -235,13 +234,16 @@ impl Registry {
         &mut self,
         name: impl Into<String>,
     ) -> Result<(), EditError> {
-        self.register_versioned::<T>(name, &[])
+        self.register_versioned::<T>(name, 1)
     }
     pub fn register_versioned<T: Component + Reflect + Default + Clone>(
         &mut self,
         name: impl Into<String>,
-        migrations: &[Migration],
+        version: usize,
     ) -> Result<(), EditError> {
+        if version == 0 || version > u32::MAX as usize {
+            return Err(EditError::InvalidVersion);
+        }
         let name = name.into();
         if name.trim().is_empty() {
             return Err(EditError::InvalidValue);
@@ -254,9 +256,11 @@ impl Registry {
             Entry {
                 requires: Vec::new(),
                 live: |world, id| Some(Inspection::collect(world.get::<T>(id)?)),
-                migrations: migrations.to_vec(),
+                version,
                 capture: |world, id| Some(Inspection::collect(world.get::<T>(id)?).stored),
                 ty: TypeId::of::<T>(),
+                present: World::has::<T>,
+                receiver: calls::receiver::<T>,
                 inspect: |fields, edit| {
                     let mut value = fields.map(T::from_fields).transpose()?.unwrap_or_default();
                     edit_value(&mut value, edit)?;
@@ -307,28 +311,18 @@ impl Registry {
         Ok(inspected)
     }
     pub fn version(&self, name: &str) -> Option<usize> {
-        self.0.get(name).map(Entry::version)
+        self.0.get(name).map(|e| e.version)
     }
-    /// Upgrade known records atomically. Unknown records are preserved for
-    /// hosts which use a different set of plugins.
-    pub fn upgrade(&self, data: &mut ComponentData) -> Result<bool, EditError> {
-        let mut changed = Vec::new();
-        for (key, input) in data.iter() {
-            let Some(entry) = self.0.get(key) else {
-                continue;
-            };
-            let mut prepared = entry.prepare(input)?;
-            (entry.inspect)(Some(&prepared), &[])?;
-            if entry.version() > 1 {
-                entry.stamp(prepared.to_mut());
-            }
-            if prepared.as_ref() != input {
-                changed.push((key.clone(), prepared.into_owned()));
+    /// Validate the registered portion of a snapshot without rewriting it.
+    /// Hosts can carry opaque records owned by other modules.
+    pub fn validate_data(&self, data: &ComponentData) -> Result<(), EditError> {
+        for (name, fields) in data {
+            if let Some(entry) = self.0.get(name) {
+                let prepared = entry.prepare(fields)?;
+                (entry.inspect)(Some(&prepared), &[])?;
             }
         }
-        let any = !changed.is_empty();
-        data.extend(changed);
-        Ok(any)
+        Ok(())
     }
     /// Register requirements after both component types have been registered.
     pub fn require(&mut self, component: &str, dependency: &str) -> Result<(), EditError> {
@@ -429,6 +423,19 @@ impl Registry {
         let mut result = (entry.live)(w, id).ok_or(EditError::MissingComponent)?;
         entry.stamp(&mut result.stored);
         Ok(result)
+    }
+    /// Clone one live component for validation before publishing through Commands.
+    pub fn receiver(&self, w: &World, id: Entity, name: &str) -> Result<Receiver, EditError> {
+        let entry = self.0.get(name).ok_or(EditError::UnknownComponent)?;
+        (entry.receiver)(name, w, id)
+    }
+    /// Stable registered names of components present on this exact entity.
+    /// Does not serialize field values or expose process-local TypeIds.
+    pub fn attached_names(&self, world: &World, id: Entity) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(move |(_, entry)| (entry.present)(world, id))
+            .map(|(name, _)| name.as_str())
     }
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
@@ -557,8 +564,8 @@ impl Registry {
         if !w.contains(id) {
             return Err(EditError::InvalidEntity);
         }
-        let mut snapshot = self.capture(w, id);
-        self.upgrade(&mut snapshot)?;
+        let snapshot = self.capture(w, id);
+        self.validate_data(&snapshot)?;
         Ok(snapshot)
     }
     pub fn capture(&self, w: &World, id: Entity) -> ComponentData {

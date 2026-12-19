@@ -13,6 +13,8 @@ Run the commands below from the repository root. Use Python 3.11 or newer for th
 | [licenses](licenses/) | Supply missing upstream notices for distributed packages | [License inventory](licenses/README.md) |
 | [vsce](vsce/) | Pin the VS Code packaging CLI and its Node dependencies | [Bazel target](vsce/BUILD.bazel) |
 
+The game editor runtime and IPC now live in [xrack-game-editor](../crates/xrack-game-editor/README.md).
+
 ## Checks
 
 ```sh

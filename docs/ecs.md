@@ -140,7 +140,7 @@ Use `#[derive(Component)]` for automatic field descriptions. Add `#[derive(Refle
 
 Use `#[inspect(label = "Yaw", min = -360, max = 360, step = 15)]` to describe an integer field. `Registry::inspect_fields` reads a component document or starts at its defaults. `FieldEdit::Set` parses a string, while `FieldEdit::Adjust` invokes the type's checked adjustment. Both return the visible values and the replacement document together. Commit the replacement through the same undo history as a transform edit. Custom types default to a text editor and can implement `PropertyValue::adjusted` to support increments.
 
-`Registry::apply` decodes all listed components from defaults before publishing changes. Unlisted components are retained. A failed decode leaves the world untouched. `WorldMap::set_components` and `WorldMap::instantiate_world` use the same keyed data for Tiled points. See [the editor preview](../examples/game-editor/play.rs) for an example of converting authored world positions into local transforms.
+`Registry::apply` decodes all listed components from defaults before publishing changes. Unlisted components are retained. A failed decode leaves the world untouched. `WorldMap::set_components` and `WorldMap::instantiate_world` use the same keyed data for Tiled points. See [the editor preview](../crates/xrack-game-editor/src/play.rs) for an example of converting authored world positions into local transforms.
 
 ### Nested values, lists and component versions
 
@@ -173,20 +173,11 @@ struct Route {
     mesh: AssetRef,
 }
 
-fn upgrade_v1(fields: &mut Fields) -> Result<(), EditError> {
-    if let Some(old) = fields.remove("model") {
-        if fields.insert("mesh".into(), old).is_some() {
-            return Err(EditError::InvalidValue);
-        }
-    }
-    Ok(())
-}
-
 fn main() -> Result<(), EditError> {
     let mut registry = Registry::default();
-    registry.register_versioned::<Route>("route", &[upgrade_v1])?;
-    let old = Fields::from([("model".into(), "oak.glb".into())]);
-    let edited = registry.edit_fields("route", Some(&old), &[
+    registry.register_versioned::<Route>("route", 2)?;
+    let fields = Fields::from([("$version".into(), "2".into()), ("mesh".into(), "oak.glb".into())]);
+    let edited = registry.edit_fields("route", Some(&fields), &[
         FieldEdit::List("points", ListEdit::Insert(0)),
         FieldEdit::Set("points[0].x", "8"),
         FieldEdit::Set("offsets[1]", "-2"),
@@ -208,7 +199,7 @@ fn main() -> Result<(), EditError> {
 
 Use `edit_fields` for a document and `patch` for an existing live component. Edits are evaluated in order on a temporary value. The first error aborts the entire batch. `apply` constructs replacement components from their defaults. `capture_checked` validates captured data through the registered decoders before returning it. Use it when gameplay can change members directly.
 
-Unversioned input starts at version 1. `register_versioned` accepts an ordered list of migrations from version 1 to 2, 2 to 3, and so on. The registry manages `$version` and rejects newer schemas. `WorldMap::upgrade_components` upgrades both placements and prefab definitions atomically. Unknown component records survive this operation for other plugins. Instantiation requires all component types to be registered.
+`register` uses schema 1 with an implicit tag. `register_versioned` takes the current positive schema number. For versions above 1, every stored record must include the exact `$version`. `Registry::validate_data` checks known records without rewriting data. `WorldMap::validate_components` also checks generated defaults and prefab definitions.
 
 ### Optional values, choices and stable entity references
 
@@ -377,7 +368,7 @@ fn main() -> Result<(), xrack_ecs::ScheduleError> {
 
 `batches()` exposes stages, waves and parallel groups. `dependencies(name)` returns the validated explicit and expanded set dependencies. Stage order is implicit. `set_profiling(true)` collects elapsed wall time, matching row count for typed queries, deferred command count and skip status. `run` replaces all timings. `run_stage` replaces only that stage's samples. Disabling profiling releases the samples and avoids per-system clock reads. Parallel durations can overlap. Commands applied after a wave and host rendering cost are outside those measurements.
 
-Try **F7** in a local Ironwood match or click the systems button in the workshop. The workshop runs one step on a fresh copy of the draft. The play view samples live simulation steps. Neither path writes profiler input into the match tape.
+Use **F7** in a local Ironwood match to sample live ECS steps. Profiling commands stay out of recorded input.
 
 ### Tokio execution
 

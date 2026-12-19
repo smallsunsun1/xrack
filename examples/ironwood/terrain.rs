@@ -76,7 +76,7 @@ mod tests {
         t.stroke([p.0, p.1], [p.0, p.1], 2.2, Brush::Raise(35), true)?;
         map.scene.terrain = Some(t);
         let custom = maps::Scenario::new(map)?;
-        let edited = Battle::from_layout(5, Arena::Workshop, Bot::Normal, Some(custom));
+        let edited = Battle::from_layout(5, Arena::Custom, Bot::Normal, Some(custom));
         let original = Battle::seeded(5);
         assert!(edited.surface.height(p) > 0.25);
         assert_eq!(original.surface.height(p), 0.);
@@ -115,7 +115,7 @@ mod tests {
         assert!(arrived && detour.iter().any(|p| p.1.abs() > 2.));
         let mut b = Battle::from_layout(
             39,
-            Arena::Workshop,
+            Arena::Custom,
             Bot::Passive,
             Some(maps::Scenario::new(map.clone())?),
         );

@@ -8,6 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod generated;
+pub(crate) use generated::GeneratedRecord;
+pub use generated::{GeneratedObject, Generation};
+
 pub const MAX_MAP_BYTES: usize = 2 * 1024 * 1024;
 const MAX_OBJECTS: usize = 8192;
 
@@ -95,6 +99,7 @@ impl WorldMap {
         if let Some(index) = &self.scene.scenery {
             index.check(self, self.next_id, MAX_OBJECTS)?;
         }
+        self.validate_generated()?;
         self.scene.validate(self)
     }
     pub fn place(&mut self, kind: &str, at: [u32; 2]) -> io::Result<u32> {
@@ -461,6 +466,19 @@ impl<T: Clone + PartialEq> History<T> {
     }
     pub fn dirty(&self) -> bool {
         self.saved.as_ref() != Some(&self.current)
+    }
+    /// Peek at the destination of a snapshot-based undo or redo without
+    /// publishing the change. Delta records must be applied locally.
+    pub fn adjacent_snapshot(&self, redo: bool) -> Option<(u64, &T)> {
+        let (index, entry) = if redo {
+            (self.undo.len() + 1, self.redo.last()?)
+        } else {
+            (self.undo.len().checked_sub(1)?, self.undo.back()?)
+        };
+        match entry {
+            Revision::Snapshot(value) => Some((self.points.get(index)?.id, value)),
+            Revision::Delta(_) => None,
+        }
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()

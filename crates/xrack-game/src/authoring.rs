@@ -101,6 +101,9 @@ impl StreamQuality {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    /// Last authored native defaults, keyed by the generator's stable identity.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) generated: BTreeMap<String, crate::map::GeneratedRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gpu_models: BTreeMap<String, GeometryBudget>,
     #[serde(default, skip_serializing_if = "IndirectLighting::is_off")]
@@ -244,7 +247,7 @@ impl Prefab {
         self.parts.is_empty()
     }
 }
-fn check_data(data: &ComponentData) -> io::Result<()> {
+pub(crate) fn check_data(data: &ComponentData) -> io::Result<()> {
     if data.len() > 64
         || data.iter().any(|(name, fields)| {
             name.trim().is_empty()
@@ -271,7 +274,13 @@ impl Scene {
             .map(|p| &p.components)
     }
     pub fn resolved_defaults(&self, id: u32) -> Option<ComponentData> {
-        let group = self.parent(id)?;
+        let Some(group) = self.parent(id) else {
+            return self
+                .generated
+                .values()
+                .find(|r| r.point.id == id)
+                .map(|r| r.components.clone());
+        };
         let slot = group.members.iter().position(|&m| m == id)?;
         Some(
             self.prefabs
@@ -526,34 +535,27 @@ impl Scene {
 }
 
 impl WorldMap {
-    /// Upgrade both authored objects and reusable templates in a private
-    /// draft. Nothing is published if a later record fails validation.
-    pub fn upgrade_components(&mut self, registry: &xrack_ecs::Registry) -> io::Result<usize> {
-        let mut draft = self.clone();
-        let mut changed = 0;
-        for (&id, data) in &mut draft.scene.components {
-            if registry
-                .upgrade(data)
-                .map_err(|e| invalid(&format!("object #{id}: {e}")))?
-            {
-                changed += 1;
+    /// Validate scene, native defaults and inactive prefab parts without
+    /// allocating a second map or changing the authored document.
+    pub fn validate_components(&self, registry: &xrack_ecs::Registry) -> io::Result<()> {
+        for (&id, data) in &self.scene.components {
+            registry
+                .validate_data(data)
+                .map_err(|e| invalid(&format!("object #{id}: {e}")))?;
+        }
+        for record in self.scene.generated.values() {
+            registry
+                .validate_data(&record.components)
+                .map_err(io::Error::other)?;
+        }
+        for prefab in &self.scene.prefabs {
+            for (i, part) in prefab.parts.iter().enumerate() {
+                registry
+                    .validate_data(&part.components)
+                    .map_err(|e| invalid(&format!("prefab {} part {i}: {e}", prefab.name)))?;
             }
         }
-        for prefab in &mut draft.scene.prefabs {
-            for (i, part) in prefab.parts.iter_mut().enumerate() {
-                if registry
-                    .upgrade(&mut part.components)
-                    .map_err(|e| invalid(&format!("prefab {} part {i}: {e}", prefab.name)))?
-                {
-                    changed += 1;
-                }
-            }
-        }
-        draft.validate()?;
-        if changed != 0 {
-            *self = draft;
-        }
-        Ok(changed)
+        self.validate()
     }
     /// Check references in inactive templates as well as placed objects.
     pub fn validate_assets(

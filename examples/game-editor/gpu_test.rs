@@ -1,3 +1,5 @@
+mod projects;
+use xrack_game_editor as studio;
 use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
 #[test]
 fn scene_editor_renders_both_views() -> Result<(), Box<dyn std::error::Error>> {
@@ -272,7 +274,7 @@ fn scene_editor_renders_both_views() -> Result<(), Box<dyn std::error::Error>> {
 fn arena_renders_graph_clips_and_profile_from_the_running_world()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("arena-preview-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut ui, _scope) = studio::open_project(&root, false)?;
     ui.invoke_action("model".into());
     let weak = ui.as_weak();
@@ -601,7 +603,7 @@ fn arena_renders_graph_clips_and_profile_from_the_running_world()
 #[test]
 fn vegetation_is_instanced_in_editor_and_player_views() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("groves-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let weak = app.as_weak();
@@ -686,7 +688,7 @@ fn vegetation_is_instanced_in_editor_and_player_views() -> Result<(), Box<dyn st
 fn dense_grass_uses_multiple_instance_tables_without_spawning_actors()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("dense-foliage-{}", std::process::id()));
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     app.set_clean_view(true);
@@ -737,7 +739,7 @@ fn png_material_survives_paging_and_relocation() -> Result<(), Box<dyn std::erro
     let root = std::env::temp_dir().join(format!("xrack-looks-{}", std::process::id()));
     let project = root.join("Arena.xrgame");
     std::fs::create_dir(&root)?;
-    studio::create_project(&project, "arena")?;
+    projects::create(&project, "arena")?;
     let mut inputs = Vec::new();
     for (normal, name) in [(false, "ceramic.png"), (true, "ceramic_normal.png")] {
         let path = root.join(name);
@@ -997,7 +999,7 @@ fn authoring_panels_render_staged_changes_and_function_calls()
     );
     let functions = scene.render(&mut renderer)?.to_vec();
     let project = root.join("arena.xrgame");
-    studio::create_project(&project, "arena")?;
+    projects::create(&project, "arena")?;
     let (mut arena, _scope) = studio::open_project(&project, false)?;
     arena.invoke_open_drawer();
     arena.invoke_action("references".into());
@@ -1026,7 +1028,7 @@ fn authoring_panels_render_staged_changes_and_function_calls()
 fn workbench_renders_real_assets_curves_links_and_preview_colliders()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-workbench-render-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let arena = dir.join("arena.tmj");
     let mut terrain = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&arena)?)?;
     let mut fields = terrain.scene.components(1).cloned().unwrap_or_default();
@@ -1891,7 +1893,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     // Keep material diagnostics independent of the shared function fixture.
     {
         let sample = dir.join("packed-preview");
-        studio::create_project(&sample, "arena")?;
+        projects::create(&sample, "arena")?;
         let (mut p, _scope) = studio::open_project(&sample, false)?;
         p.invoke_send("select".into(), 1., 0., 0., 0.);
         p.invoke_action("model".into());
@@ -2017,7 +2019,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     frames.push(("remote-play", remote.render(&mut renderer)?.to_vec()));
     let (review, _owner) = local.block_on(&rt, async {
         let folder = dir.join("collaboration");
-        studio::create_project(&folder, "empty")?;
+        projects::create(&folder, "empty")?;
         let mut host =
             studio::Authority::open("127.0.0.1:0".parse()?, &folder.join("scene.tmj")).await?;
         let addr = host.address()?;
@@ -2105,7 +2107,7 @@ fn tile_obj() -> Result<String, std::fmt::Error> {
 fn paged_model_mounts_on_gpu_and_falls_back_without_double_drawing()
 -> Result<(), Box<dyn std::error::Error>> {
     let project = std::env::temp_dir().join(format!("studio-streamed-{}", std::process::id()));
-    studio::create_project(&project, "arena")?;
+    projects::create(&project, "arena")?;
     std::fs::write(project.join("assets/beacon.obj"), tile_obj()?)?;
     let (mut view, _scope) = studio::open_project(&project, false)?;
     view.invoke_action("model".into());
@@ -2198,7 +2200,7 @@ fn create_stream_test(root: &std::path::Path) -> Result<(), Box<dyn std::error::
         scenes::SceneCatalog,
         terrain::{Surface, Terrain},
     };
-    studio::create_project(root, "arena")?;
+    projects::create(root, "arena")?;
     let assets = root.join("assets.json");
     let mut db = xrack_assets::AssetDatabase::from_manifest(&fs::read(&assets)?)?;
     // Two connected material regions, each with an independent texture and
@@ -2332,6 +2334,7 @@ fn create_stream_test(root: &std::path::Path) -> Result<(), Box<dyn std::error::
         [(
             "Collider".into(),
             [
+                ("$version".into(), "2".into()),
                 ("shape".into(), "box".into()),
                 ("radius".into(), "85".into()),
                 ("bounce".into(), "0".into()),

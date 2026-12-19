@@ -1,0 +1,58 @@
+pub fn locked(name: &str, path: &str) -> bool {
+    if matches!(name, "RootMotion" | "MotionMatching") {
+        return true;
+    }
+    if name == "ClipEdits" && path.starts_with("pages") {
+        return true;
+    }
+    if name == "ParticleEffect" && path.contains(".modules") {
+        return true;
+    }
+    if matches!(name, "Retarget" | "StateBlends") {
+        return true;
+    }
+    if name == "MaterialInstance" && path.starts_with("overrides") {
+        return true;
+    }
+    if name == "BlendSpace" && (path.starts_with("points") || path.starts_with("tree")) {
+        return true;
+    }
+    if name == "ControlRig" {
+        return !(path.ends_with(".weight")
+            || path.ends_with(".degrees")
+            || path.ends_with(".offset_cm")
+            || path == "live"
+            || path.contains(".target["));
+    }
+    matches!(name, super::logic::NAME | super::motion::NAME)
+        || matches!(name, "MotionGraph" | "DecisionGraph" | "MaterialGraph")
+            && (path == "graph.entry"
+                || path.ends_with(".id")
+                || path.ends_with(".len")
+                || path.ends_with(".from")
+                || path.ends_with(".to")
+                || path.ends_with(".kind")
+                || name != "MotionGraph" && path.contains("wires["))
+}
+
+use super::{invalid, play};
+use xrack_game::{
+    graph::{DecisionGraph, Domain, MotionGraph},
+    map::WorldMap,
+};
+pub fn validate(map: &WorldMap, id: u32, component: &str) -> std::io::Result<()> {
+    match component {
+        "MotionGraph" => {
+            if let Some(g) = play::read::<MotionGraph>(map, id, component) {
+                g.graph.validate(Domain::Motion).map_err(invalid)?;
+            }
+        }
+        "DecisionGraph" => {
+            if let Some(g) = play::read::<DecisionGraph>(map, id, component) {
+                g.graph.validate(Domain::Behavior).map_err(invalid)?;
+            }
+        }
+        _ => return Err(invalid("Unsupported live graph")),
+    }
+    Ok(())
+}

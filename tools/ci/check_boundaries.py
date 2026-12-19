@@ -13,9 +13,15 @@ RUNTIME = "//crates/xrack-runtime:xrack_runtime"
 SYNTAX = "//crates/xrack-syntax:xrack_syntax"
 ECS = "//crates/xrack-ecs:xrack_ecs"
 GAME = "//crates/xrack-game:xrack_game"
+GAME_EDITOR = "//crates/xrack-game-editor:xrack_game_editor"
+STUDIO = "//crates/xrack-game-editor:desktop"
+STUDIO_UI = "//crates/xrack-game-editor:studio_ui"
 FORBIDDEN = {
     ECS: [SYNTAX, RUNTIME, GAME],
+    "//examples/game-editor:rotor": [GAME_EDITOR, STUDIO, STUDIO_UI],
     GAME: [
+        GAME_EDITOR,
+        STUDIO,
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
@@ -73,7 +79,9 @@ def violations() -> list[str]:
             "cquery",
             "--lockfile_mode=update",
             "--noimplicit_deps",
-            'filter("^//crates/xrack-(ecs|game|macros):", deps(//crates/xrack:xrack))',
+            'filter("^//crates/xrack-(ecs|game|macros|game-editor):", deps(//crates/xrack:xrack))'
+            ' union filter("^//crates/xrack-game-editor:(desktop|studio_ui|connected_ui)$",'
+            f' deps({GAME_EDITOR}) union deps(//examples/ironwood:game_host))',
         ],
         text=True,
         cwd=ROOT,
@@ -92,6 +100,11 @@ def violations() -> list[str]:
     for name in ("xrack-ecs", "xrack-game"):
         if not facade["dependencies"][name].get("optional"):
             bad.append(f"xrack -> {name} (non-optional Cargo dependency)")
+    game_editor = tomllib.loads(
+        (ROOT / "crates/xrack-game-editor/Cargo.toml").read_text(encoding="utf-8")
+    )
+    if "desktop" in game_editor["features"].get("default", []):
+        bad.append("xrack-game-editor -> desktop UI enabled by default")
     return bad
 
 

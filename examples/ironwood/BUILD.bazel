@@ -5,7 +5,10 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 
 _SOUNDS = glob(["assets/*.wav"])
 
-_LOCAL = glob(["assets/*.svg"]) + _SOUNDS + [
+_HEROES = glob(["assets/hero_*.glb"])
+
+_LOCAL = glob(["assets/*.svg", "effects/*.wgsl"]) + _HEROES + _SOUNDS + [
+    "assets/legends.png",
     "i18n/catalog.toml",
     "i18n/en-US.ftl",
     "i18n/zh-CN.ftl",
@@ -43,7 +46,7 @@ py_test(
         "pack_characters.py",
         "pack_characters_test.py",
     ],
-    data = ["bundle/assets/army_" + actor + ".glb" for actor in _CHARACTERS] +
+    data = _HEROES + ["bundle/assets/army_" + actor + ".glb" for actor in _CHARACTERS] +
            ["bundle/assets/" + actor + ".glb" for actor in _CHARACTERS],
     python_version = "3.11",
 )
@@ -124,7 +127,8 @@ py_test(
     data = [
         "ART.md",
         "CREDITS.md",
-    ] + _BUNDLE.downloads + glob(
+        "assets/legends.png",
+    ] + _HEROES + _BUNDLE.downloads + glob(
         ["assets/**"],
         exclude = [
             "assets/*.glb",
@@ -137,9 +141,9 @@ py_test(
 xr_ui_library(
     name = "ironwood_ui",
     src = _BUNDLE.src,
-    assets = _BUNDLE.images + _BUNDLE.local,
+    assets = _BUNDLE.images + [p for p in _BUNDLE.local if not p.endswith(".glb")],
     component = "Ironwood",
-    mesh_assets = _BUNDLE.meshes,
+    mesh_assets = _BUNDLE.meshes + ["bundle/" + p for p in _HEROES],
 )
 
 xr_ui_library(
@@ -150,6 +154,8 @@ xr_ui_library(
 )
 
 _SIM_SOURCES = [
+    "authored.rs",
+    "balance.rs",
     "battle.rs",
     "tactics.rs",
     "director.rs",
@@ -178,7 +184,7 @@ _SIM_DEPS = [
     "//crates/xrack-runtime:xrack_runtime",
 ]
 
-_GAME_SOURCES = ["atlas.rs", "lib.rs", "workshop.rs", "workshop/studio.rs"] + _SIM_SOURCES
+_GAME_SOURCES = [ "atlas.rs", "debug_seat.rs","bindings.rs", "lib.rs"] + _SIM_SOURCES
 
 _GAME_DEPS = _SIM_DEPS + ["//crates/xrack-assets:xrack_assets", "@crates//:clap"]
 
@@ -192,7 +198,7 @@ rust_library(
     srcs = _GAME_SOURCES,
     crate_root = "lib.rs",
     edition = "2024",
-    deps = _GAME_DEPS + [":ironwood_ui"],
+    deps = _GAME_DEPS + [":ironwood_ui", "//crates/xrack-game-editor:xrack_game_editor"],
 )
 
 rust_library(
@@ -202,7 +208,7 @@ rust_library(
     crate_name = "ironwood_game",
     crate_root = "lib.rs",
     edition = "2024",
-    deps = _GAME_DEPS + [":ironwood_ui_live"],
+    deps = _GAME_DEPS + [":ironwood_ui_live", "//crates/xrack-game-editor:xrack_game_editor"],
 )
 
 rust_binary(
@@ -239,7 +245,7 @@ rust_binary(
     srcs = ["headless.rs"] + _SIM_SOURCES,
     crate_root = "headless.rs",
     edition = "2024",
-    deps = _SIM_DEPS + ["@crates//:clap"],
+    deps = _SIM_DEPS + ["@crates//:clap","//crates/xrack-game-editor:headless"],
 )
 
 rust_test(
@@ -263,6 +269,7 @@ rust_test(
     deps = [
         ":ironwood_game",
         ":ironwood_ui",
+        "//crates/xrack-game:xrack_game",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-resources:xrack_resources",
@@ -289,7 +296,8 @@ rust_test(
 
 rust_test(
     name = "live_test",
-    srcs = ["live_test.rs"],
+    srcs = ["live_test.rs","live_fixture.rs"],
+    crate_root = "live_test.rs",
     data = _ASSETS + [_BUNDLE.src],
     edition = "2024",
     deps = [
@@ -326,3 +334,123 @@ rust_test(
         ("xrg_frame_bench", "xrg_renderer"),
     ]
 ]
+
+[
+    rust_library(
+        name = "ironwood_studio_game" + suffix,
+        compile_data = ["Hero.xr"],
+        srcs = _GAME_SOURCES + ["viewport.rs","viewport/authoring.rs","viewport/network.rs"],
+        crate_features = ["studio"] + (["live-ui"] if suffix else []),
+        crate_name = "ironwood_game",
+        crate_root = "lib.rs",
+        edition = "2024",
+        deps = _GAME_DEPS + [
+            ":ironwood_ui" + suffix,
+            "//crates/xrack-platform-winit:xrack_platform_winit",
+            "//crates/xrack-game-editor:desktop",
+        ],
+    )
+    for suffix in ["", "_live"]
+]
+
+rust_binary(
+    name = "studio",
+    srcs = ["studio.rs", "studio_checks.rs"],
+    crate_root = "studio.rs",
+    crate_name = "ironwood_studio",
+    data = _NOTICES + _SOUNDS,
+    edition = "2024",
+    deps = _HOST_DEPS + [
+        ":ironwood_studio_game",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-game-editor:desktop",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_binary(
+    name = "studio_live_bin",
+    srcs = ["studio.rs", "studio_checks.rs"],
+    crate_root = "studio.rs",
+    crate_name = "ironwood_studio_live",
+    data = _NOTICES + _LOCAL + ["ironwood.xr"],
+    edition = "2024",
+    deps = _HOST_DEPS + [
+        ":ironwood_studio_game_live",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-game-editor:desktop",
+        "@crates//:tempfile",
+    ],
+)
+
+example_asset_launcher(
+    name = "studio_live",
+    src = "ironwood.xr",
+    bundle = _BUNDLE,
+    executable = ":studio_live_bin",
+)
+
+rust_test(
+    name = "studio_test",
+    crate = ":studio",
+    deps = [
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "studio_live_test",
+    srcs = ["studio_live_test.rs", "live_fixture.rs"],
+    crate_root = "studio_live_test.rs",
+    data = _ASSETS + [_BUNDLE.src],
+    edition = "2024",
+    deps = [
+        ":ironwood_studio_game_live",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//crates/xrack-game-editor:desktop",
+        "@crates//:tempfile",
+    ],
+)
+
+# Only the wire / frame libraries are shared with the editor. This executable
+# can be rebuilt without compiling or linking XRack Studio.
+rust_binary(
+    name = "game_host",
+    visibility = ["//examples/game-editor:__pkg__"],
+    version = "0.14.0",
+    srcs = ["game_host.rs", "trial.rs"],
+    compile_data = _SOUNDS,
+    data = _NOTICES + _SOUNDS,
+    edition = "2024",
+    deps = [
+        ":ironwood_game",
+        ":ironwood_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-game-editor:xrack_game_editor",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+        "@crates//:wgpu",
+    ],
+)
+
+filegroup(
+    name = "linked_project",
+    srcs = glob(["samples/linked-project/*"]),
+    visibility = ["//examples/game-editor:__pkg__"],
+)

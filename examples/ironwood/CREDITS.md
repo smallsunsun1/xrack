@@ -46,3 +46,9 @@ XRack 代码沿用仓库的 [MIT](../../LICENSE-MIT) 或 [Apache-2.0](../../LICE
 ## 程序生成的空中单位
 
 巡卫的机身、金色翼梁、羽片和尾翼由本项目的 Rust 代码在运行时生成，使用逐面法线与顶点颜色。参见 examples/ironwood/atlas.rs 中的 wing_mesh。受击火星、飞行高度和主堡附塔由本项目的界面与战斗逻辑驱动，附塔使用上表中的 KayKit 塔楼模型。
+
+[legends.png](assets/legends.png) is an original OpenAI ImageGen atlas created for Ironwood. [Prompt and provenance](ART.md#legendspng). The atlas uses no third-party game artwork.
+
+### Hero variants
+
+The CC0 [KayKit Adventurers](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/tree/672074b73ba276876a19e8816ecdc5241817ab47) pack by Kay Lousberg supplies the Knight, Mage and [hooded Rogue](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/blob/672074b73ba276876a19e8816ecdc5241817ab47/addons/kaykit_character_pack_adventures/Characters/gltf/Rogue_Hooded.glb). [License](assets/licenses/Adventures.txt) · [CC0 terms](assets/licenses/CC0-1.0.txt). The three hero meshes have custom head and shoulder geometry attached to the skeleton. The crown bands, layered pauldrons, chased metal and luminous glass inlays are original Ironwood additions. Weapon details follow the shield, wand and crossbow attachments. The Ranger uses a crossbow and a ranged attack animation. [author_heroes.py](author_heroes.py) generates the derivative meshes. [arcana.svg](assets/arcana.svg) contains original vector masks for nine spells and three attack effects.

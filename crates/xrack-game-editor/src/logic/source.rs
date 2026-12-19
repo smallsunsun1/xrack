@@ -1,0 +1,731 @@
+//! Project the XRack AST onto source ranges. The ranges are transient. Every
+//! edit splices the original UTF-8 buffer and goes back through the compiler.
+use super::{
+    fields::{self, Access},
+    invalid,
+    ports::{Port, Ports},
+};
+use std::{collections::BTreeMap, io, ops::Range};
+use xrack_parser::{
+    FormatToken,
+    ast::{self, Expr, ExprKind, Member, Statement, Type},
+};
+
+pub const FILE: &str = "actor.xr";
+pub const EXAMPLE: &str = include_str!("actor.xr");
+pub const LIMIT: usize = 8192;
+
+pub struct Input {
+    pub text: Range<usize>,
+    pub links: Vec<(usize, usize)>,
+}
+pub struct Node {
+    pub span: ast::Span,
+    pub access: Option<Access>,
+    pub port: Option<String>,
+    pub label: String,
+    pub inputs: Vec<Input>,
+    pub outputs: Vec<String>,
+    binding: Option<Range<usize>>,
+    pub range: Range<usize>,
+    // Closing brace of the function, true block, or false block.
+    pub ends: Vec<usize>,
+    pub parent: Option<(usize, usize)>,
+    pub depth: usize,
+    pub column: usize,
+    pub row: usize,
+}
+impl Node {
+    pub fn branch(&self) -> bool {
+        self.ends.len() == 2
+    }
+    pub fn insert(&self, pin: usize) -> io::Result<(usize, usize)> {
+        match (self.parent, pin) {
+            (None, 0) => Ok((self.ends[0], 2)),
+            (Some(_), 0) => Ok((self.range.end, self.depth)),
+            (Some(_), 1 | 2) if self.branch() => Ok((self.ends[pin - 1], self.depth + 1)),
+            _ => Err(invalid("Select an execution output")),
+        }
+    }
+}
+pub struct Projection {
+    pub text: String,
+    pub nodes: Vec<Node>,
+    pub anchors: Vec<String>,
+    pub requests: Vec<Access>,
+    declarations: Vec<String>,
+    pub header: usize,
+    pub end: usize,
+    pub ports: Ports,
+    pub defs: BTreeMap<String, super::functions::Definition>,
+}
+
+fn error(d: Vec<ast::Diagnostic>) -> io::Error {
+    io::Error::other(xrack_compiler::format_diagnostics(FILE, &d))
+}
+
+// Maps may come from other users. Check the host contract *before* doing any
+// module/resource resolution. No imports, asset URLs, arbitrary host calls or loops.
+fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
+    let bad = || {
+        invalid(
+            "Requires a separate ActorLogic inherits Object, includes pose, tilt, drive signals and tick(frame: int, hp: int)",
+        )
+    };
+    let [c] = doc.components.as_slice() else {
+        return Err(bad());
+    };
+    if !doc.imports.is_empty()
+        || !doc.fonts.is_empty()
+        || !doc.translations.is_empty()
+        || !doc.records.is_empty()
+        || !c.exported
+        || c.global
+        || c.name != "ActorLogic"
+        || c.base != "Object"
+        || c.members.len() > 91
+    {
+        return Err(bad());
+    }
+    let mut found = 0;
+    let mut channels = std::collections::BTreeSet::new();
+    let mut handlers = Vec::new();
+    let mut ports = Ports::new();
+    let mut members = c.members.iter();
+    while let Some(member) = members.next() {
+        let Member::Callback(cb) = member else {
+            return Err(bad());
+        };
+        if !channels.insert(&cb.name) {
+            return Err(bad());
+        }
+        if fields::valid_declaration(cb) {
+            continue;
+        }
+        if matches!(cb.name.as_str(), "pose" | "tilt" | "drive" | "tick") {
+            if cb.private
+                || cb.return_type.is_some()
+                || cb.alias.is_some()
+                || cb.parameters.len() != 2
+                || !cb.parameters.iter().all(|p| p.ty == Type::Int)
+            {
+                return Err(bad());
+            }
+            found |= match cb.name.as_str() {
+                "pose" if cb.signal => 1,
+                "tilt" if cb.signal => 2,
+                "drive" if cb.signal => 8,
+                "tick"
+                    if cb.method
+                        && cb.parameters[0].name == "frame"
+                        && cb.parameters[1].name == "hp" =>
+                {
+                    let Some(Member::Handler(h)) = members.next() else {
+                        return Err(bad());
+                    };
+                    if h.name != "tick" || h.result.is_some() || h.signal_source.is_some() {
+                        return Err(bad());
+                    }
+                    handlers.push(h);
+                    4
+                }
+                _ => return Err(bad()),
+            };
+            continue;
+        }
+        let port = Port::parse(cb)?;
+        if port.pure {
+            let Some(Member::Handler(h)) = members.next() else {
+                return Err(bad());
+            };
+            if h.name != port.name || h.signal_source.is_some() || !h.statements.is_empty() {
+                return Err(invalid(
+                    "Visual pure functions require a single return expression",
+                ));
+            }
+            let expr = h
+                .result
+                .as_ref()
+                .ok_or_else(|| invalid("Pure function lacks a return expression"))?;
+            references(expr, &Names::new(), &mut vec![])?;
+        } else if port.event {
+            let Some(Member::Handler(h)) = members.next() else {
+                return Err(invalid("Event declaration requires on root Handler"));
+            };
+            if handlers.is_empty()
+                || h.signal_source.as_deref() != Some("root")
+                || h.name != cb.name
+                || h.result.is_some()
+                || h.parameters.len() != port.parameters.len()
+            {
+                return Err(invalid(
+                    "In tick declare matching signals and on root Handler",
+                ));
+            }
+            handlers.push(h);
+        }
+        ports.insert(cb.name.clone(), port);
+    }
+    if found != 15 {
+        return Err(bad());
+    }
+    Ok((handlers, ports))
+}
+type Names = BTreeMap<String, (usize, usize)>;
+fn references(expr: &Expr, scope: &Names, out: &mut Vec<(usize, usize)>) -> io::Result<()> {
+    match &expr.kind {
+        ExprKind::Literal {
+            ty: Type::Int | Type::Bool | Type::Float,
+            ..
+        } => {}
+        ExprKind::Reference(name) => {
+            if let Some(&source) = scope.get(name)
+                && !out.contains(&source)
+            {
+                out.push(source);
+            }
+        }
+        ExprKind::Unary { value, .. } => references(value, scope, out)?,
+        ExprKind::Binary { left, right, .. } => {
+            references(left, scope, out)?;
+            references(right, scope, out)?;
+        }
+        _ => {
+            return Err(invalid(
+                "Use numbers, booleans, variables or unary and binary expressions.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Token boundaries come from XRack's formatter. In particular, comments
+// containing braces/commas, non-ASCII text and parentheses need no lexer here.
+struct Ranges<'a> {
+    source: &'a str,
+    tokens: &'a [FormatToken],
+    ports: &'a Ports,
+    last_end: usize,
+    nodes: Vec<Node>,
+}
+impl Ranges<'_> {
+    fn next(&mut self) -> io::Result<Range<usize>> {
+        let (token, rest) = self
+            .tokens
+            .split_first()
+            .ok_or_else(|| invalid("Missing XRack Source location"))?;
+        self.tokens = rest;
+        self.last_end = token.offset + token.byte_len;
+        let range = token.offset..self.last_end;
+        self.source
+            .get(range.clone())
+            .ok_or_else(|| invalid("Invalid XRack Source range"))?;
+        Ok(range)
+    }
+    fn until(&mut self, end: &str) -> io::Result<Range<usize>> {
+        loop {
+            let t = self.next()?;
+            if &self.source[t.clone()] == end {
+                return Ok(t);
+            }
+        }
+    }
+    fn exact(&mut self, value: &str) -> io::Result<Range<usize>> {
+        let r = self.next()?;
+        if &self.source[r.clone()] != value {
+            return Err(invalid(
+                "Graph requires an explicit if { … } else { … } Structure",
+            ));
+        }
+        Ok(r)
+    }
+    fn input(&mut self, expr: &Expr, scope: &Names, end: &str) -> io::Result<Input> {
+        let mut links = Vec::new();
+        references(expr, scope, &mut links)?;
+        let start = self.next()?;
+        let mut prev = start.clone();
+        loop {
+            let t = self.next()?;
+            if &self.source[t.clone()] == end {
+                return Ok(Input {
+                    text: start.start..prev.end,
+                    links,
+                });
+            }
+            prev = t;
+        }
+    }
+    fn last_argument(&mut self, expr: &Expr, scope: &Names) -> io::Result<Input> {
+        // Strip only the invocation's closing parenthesis, preserving nested operands.
+        let mut arg = self.input(expr, scope, ";")?;
+        let body = self.source[arg.text.clone()]
+            .strip_suffix(')')
+            .ok_or_else(|| invalid("Signal call missing closing parenthesis"))?;
+        arg.text.end = arg.text.start + body.trim_end().len();
+        Ok(arg)
+    }
+    fn method_declared(&self, call: &ast::Call) -> bool {
+        call.callee
+            .strip_prefix("root.")
+            .and_then(|name| self.ports.get(name))
+            .is_some_and(|port| !port.event)
+    }
+    fn method(
+        &mut self,
+        call: &ast::Call,
+        scope: &Names,
+        has_result: bool,
+    ) -> io::Result<(String, Vec<Input>)> {
+        let name = call
+            .callee
+            .strip_prefix("root.")
+            .ok_or_else(|| invalid("Method calls must use root"))?;
+        let port = self
+            .ports
+            .get(name)
+            .filter(|p| !p.event)
+            .ok_or_else(|| invalid("Undeclared Rust Method"))?;
+        if call.arguments.len() != port.parameters.len() || has_result != port.result.is_some() {
+            return Err(invalid("Check argument count and return binding"));
+        }
+        self.until("(")?;
+        let mut args = vec![];
+        if call.arguments.is_empty() {
+            self.exact(")")?;
+            self.exact(";")?;
+        } else {
+            if call.arguments.len() == 2 {
+                args.push(self.input(&call.arguments[0], scope, ",")?);
+            }
+            args.push(self.last_argument(&call.arguments[call.arguments.len() - 1], scope)?);
+        }
+        Ok((name.into(), args))
+    }
+    fn block(
+        &mut self,
+        statements: &[Statement],
+        mut scope: Names,
+        mut parent: (usize, usize),
+        depth: usize,
+        mut row: usize,
+    ) -> io::Result<(usize, usize)> {
+        let first = self.nodes[parent.0].column + 1;
+        for (column, stmt) in (first..).zip(statements) {
+            if self.nodes.len() >= 40 || depth > 9 {
+                return Err(invalid("Graph limit 40 nodes, 8 nested levels"));
+            }
+            let key = self.nodes.len();
+            let start = self.next()?.start;
+            let mut inputs = Vec::new();
+            let mut outputs = Vec::new();
+            let mut binding = None;
+            let mut access = None;
+            let mut port = None;
+            let (span, label) = match stmt {
+                Statement::Let {
+                    local,
+                    value,
+                    span,
+                    mutable: false,
+                    ..
+                } => {
+                    binding = Some(self.until(local)?);
+                    self.until("=")?;
+                    let label = if let ExprKind::Call(call) = &value.kind {
+                        if !self.method_declared(call) {
+                            let read = Access::parse(call, false)?;
+                            let label = format!("Load  ·  {}", read.path);
+                            self.until(";")?;
+                            access = Some(read);
+                            label
+                        } else {
+                            let (name, args) = self.method(call, &scope, true)?;
+                            let label = format!("ƒ  {name}");
+                            inputs = args;
+                            port = Some(name);
+                            label
+                        }
+                    } else {
+                        inputs.push(self.input(value, &scope, ";")?);
+                        format!("let  {local}")
+                    };
+                    scope.insert(local.clone(), (key, 0));
+                    outputs.push(local.clone());
+                    (*span, label)
+                }
+                Statement::If {
+                    condition, span, ..
+                } => {
+                    inputs.push(self.input(condition, &scope, "{")?);
+                    (*span, "Branch".into())
+                }
+                Statement::Call(call)
+                    if matches!(
+                        call.callee.as_str(),
+                        "root.pose.emit" | "root.tilt.emit" | "root.drive.emit"
+                    ) && call.arguments.len() == 2 =>
+                {
+                    self.until("(")?;
+                    inputs.push(self.input(&call.arguments[0], &scope, ",")?);
+                    inputs.push(self.last_argument(&call.arguments[1], &scope)?);
+                    (
+                        call.span,
+                        if call.callee == "root.pose.emit" {
+                            "Pose  ·  pose"
+                        } else if call.callee == "root.drive.emit" {
+                            "Move  ·  drive"
+                        } else {
+                            "Tilt  ·  tilt"
+                        }
+                        .into(),
+                    )
+                }
+                Statement::Call(call) if self.method_declared(call) => {
+                    let (name, args) = self.method(call, &scope, false)?;
+                    let label = format!("ƒ  {name}");
+                    inputs = args;
+                    port = Some(name);
+                    (call.span, label)
+                }
+                Statement::Call(call) => {
+                    let write = Access::parse(call, true)?;
+                    self.until("(")?;
+                    self.until(",")?;
+                    self.until(",")?;
+                    let input = self.last_argument(&call.arguments[2], &scope)?;
+                    inputs.push(input);
+                    let label = format!("Write  ·  {}", write.path);
+                    access = Some(write);
+                    (call.span, label)
+                }
+                _ => {
+                    return Err(invalid(
+                        "This view edits only let, if/else and host signal calls",
+                    ));
+                }
+            };
+            self.nodes.push(Node {
+                span,
+                label,
+                access,
+                port,
+                inputs,
+                outputs,
+                binding,
+                range: start..start,
+                ends: vec![],
+                parent: Some(parent),
+                depth,
+                column,
+                row,
+            });
+            if let Statement::If {
+                then_body,
+                else_body,
+                ..
+            } = stmt
+            {
+                let (yes, next) = self.block(then_body, scope.clone(), (key, 1), depth + 1, row)?;
+                self.exact("else")?;
+                self.exact("{")?;
+                let (no, next) = self.block(else_body, scope.clone(), (key, 2), depth + 1, next)?;
+                self.nodes[key].ends = vec![yes, no];
+                self.nodes[key].range.end = no + 1;
+                row = next;
+            } else {
+                self.nodes[key].range.end = self.last_end;
+            }
+            parent = (key, 0);
+        }
+        Ok((self.exact("}")?.start, row + 1))
+    }
+}
+
+impl Projection {
+    pub fn parse(text: &str) -> io::Result<Self> {
+        if text.len() > LIMIT
+            || text.matches(['{', '(']).count() > 128
+            || text
+                .matches(['!', '-', '+', '*', '/', '%', '&', '|', '<', '>'])
+                .count()
+                > 160
+        {
+            return Err(invalid("Source exceeds 8 KiB or expression too complex"));
+        }
+        let doc = xrack_parser::parse(text).map_err(error)?;
+        let (handlers, ports) = contract(&doc)?;
+        let tokens = xrack_parser::format_tokens(text).map_err(error)?;
+        let mut view = Ranges {
+            source: text,
+            ports: &ports,
+            tokens: &tokens,
+            last_end: 0,
+            nodes: vec![],
+        };
+        let header = view.until("{")?.end;
+        let mut row = 0;
+        for method in handlers {
+            let key = view.nodes.len();
+            if key >= 40 {
+                return Err(invalid("Graph limit 40 nodes"));
+            }
+            let event = method.signal_source.is_some();
+            let start = if event {
+                // Skip other declarations, stopping at this signal's exact name.
+                loop {
+                    let at = view.until("signal")?.start;
+                    let name = view.next()?;
+                    if view.source[name] == method.name {
+                        break at;
+                    }
+                }
+            } else {
+                loop {
+                    let at = view.until("function")?.start;
+                    let name = view.next()?;
+                    if &view.source[name] == "tick" {
+                        break at;
+                    }
+                }
+            };
+            view.until("{")?;
+            view.nodes.push(Node {
+                span: method.span,
+                access: None,
+                port: event.then(|| method.name.clone()),
+                label: if event {
+                    format!("Event  ·  {}", method.name)
+                } else {
+                    "Each frame  ·  tick".into()
+                },
+                inputs: vec![],
+                outputs: method.parameters.clone(),
+                binding: None,
+                range: start..start,
+                ends: vec![],
+                parent: None,
+                depth: 1,
+                column: 0,
+                row,
+            });
+            let scope = method
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (name.clone(), (key, i)))
+                .collect();
+            let (end, next) = view.block(&method.statements, scope, (key, 0), 2, row)?;
+            view.nodes[key].ends.push(end);
+            view.nodes[key].range.end = end + 1;
+            row = next;
+        }
+        let end = tokens
+            .iter()
+            .rev()
+            .find(|t| &text[t.offset..t.offset + t.byte_len] == "}")
+            .ok_or_else(|| invalid("Missing component closing brace"))?
+            .offset;
+        let defs = super::functions::discover(text, &tokens)?;
+        if defs.len() != ports.values().filter(|p| p.pure).count()
+            || defs
+                .keys()
+                .any(|name| !ports.get(name).is_some_and(|p| p.pure))
+        {
+            return Err(invalid("Pure function signature mismatch"));
+        }
+        let declarations: Vec<_> = doc.components[0]
+            .members
+            .iter()
+            .filter_map(|member| match member {
+                Member::Callback(cb) if fields::valid_declaration(cb) => Some(cb.name.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut requests = Vec::new();
+        for node in &view.nodes {
+            if let Some(access) = &node.access {
+                if !declarations.contains(&access.channel()) {
+                    return Err(io::Error::other(format!(
+                        "L{} · Missing declaration {}",
+                        node.span.line,
+                        access.declaration()
+                    )));
+                }
+                if !requests.contains(access) {
+                    requests.push(access.clone());
+                }
+            }
+        }
+        let mut doc = Self {
+            anchors: Vec::new(),
+            text: text.into(),
+            nodes: view.nodes,
+            defs,
+            ports,
+            end,
+            header,
+            declarations,
+            requests,
+        };
+        doc.anchors = super::marks::anchors(&doc);
+        Ok(doc)
+    }
+    pub fn local(&self) -> io::Result<String> {
+        (1..=41)
+            .map(|i| format!("value{i}"))
+            .find(|name| !self.nodes.iter().any(|n| n.outputs.contains(name)))
+            .ok_or_else(|| invalid("Too many variables"))
+    }
+    pub fn add_field(
+        &self,
+        key: usize,
+        pin: usize,
+        access: &Access,
+        statement: &str,
+    ) -> io::Result<String> {
+        let mut text = self.add(key, pin, statement)?;
+        if !self.declarations.contains(&access.channel()) {
+            text.insert_str(self.header, &format!("\n    {}", access.declaration()));
+        }
+        Ok(text)
+    }
+    pub fn node(&self, i: usize) -> io::Result<&Node> {
+        self.nodes
+            .get(i)
+            .ok_or_else(|| invalid("Node changed, Select again"))
+    }
+}
+
+impl Projection {
+    pub fn replace(&self, key: usize, changes: &[(usize, &str)]) -> io::Result<String> {
+        let mut text = self.text.clone();
+        let node = self.node(key)?;
+        for &(index, value) in changes.iter().rev() {
+            let slot = node
+                .inputs
+                .get(index)
+                .ok_or_else(|| invalid("No such input"))?;
+            let value = value.trim();
+            if value.is_empty()
+                || value.contains([';', '{', '}', ',', '\n', '\r'])
+                || value.contains("//")
+                || value.contains("/*")
+            {
+                return Err(invalid("Enter a single XRack Expression"));
+            }
+            text.replace_range(slot.text.clone(), value);
+        }
+        Ok(text)
+    }
+    pub fn insertion(&self, key: usize, pin: usize) -> io::Result<(usize, usize)> {
+        let n = self.node(key)?;
+        let (mut at, indent) = n.insert(pin)?;
+        // The entry output inserts before the first statement. A branch
+        // output appends before the corresponding closing brace.
+        if n.parent.is_none()
+            && let Some(first) = self.nodes.get(key + 1).filter(|c| c.parent.is_some())
+        {
+            at = first.range.start;
+        }
+        Ok((at, indent))
+    }
+    pub fn add(&self, key: usize, pin: usize, body: &str) -> io::Result<String> {
+        let (at, depth) = self.insertion(key, pin)?;
+        let indent = "    ".repeat(depth);
+        let code = body.replace('\n', &format!("\n{indent}"));
+        let mut text = self.text.clone();
+        if self.nodes[key].parent.is_some() && pin == 0 {
+            text.insert_str(at, &format!("\n{indent}{code}"));
+        } else {
+            let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            if text[line..at].trim().is_empty() {
+                text.insert_str(line, &format!("{indent}{code}\n"));
+            } else {
+                let after = "    ".repeat(
+                    if self.nodes[key].parent.is_none()
+                        && self.nodes.get(key + 1).is_some_and(|n| n.parent.is_some())
+                    {
+                        depth
+                    } else {
+                        depth - 1
+                    },
+                );
+                text.insert_str(at, &format!("\n{indent}{code}\n{after}"));
+            }
+        }
+        Ok(text)
+    }
+    /// Copy only the selected statement, including its nested blocks. A
+    /// local definition needs a fresh name in its enclosing scope. Never
+    /// replace matching identifiers in the initializer or in comments.
+    pub fn duplicate(&self, key: usize) -> io::Result<(String, usize)> {
+        let n = self.node(key)?;
+        if n.parent.is_none() {
+            return Err(invalid("Cannot duplicate entry nodes"));
+        }
+        let mut body = self.text[n.range.clone()].to_owned();
+        if let Some(name) = &n.binding {
+            body.replace_range(
+                name.start - n.range.start..name.end - n.range.start,
+                &self.local()?,
+            );
+        }
+        let mut text = self.text.clone();
+        text.insert_str(n.range.end, &format!("\n{}{body}", "    ".repeat(n.depth)));
+        let copy = self
+            .nodes
+            .iter()
+            .take_while(|s| s.range.start < n.range.end)
+            .count();
+        Ok((text, copy))
+    }
+    pub fn guard(&self, key: usize) -> io::Result<String> {
+        let n = self.node(key)?;
+        if n.parent.is_none() {
+            return Err(invalid("Entry nodes cannot move inside conditions"));
+        }
+        let mut text = self.text.clone();
+        let body = self.text[n.range.clone()].replace('\n', "\n    ");
+        let indent = "    ".repeat(n.depth);
+        text.replace_range(
+            n.range.clone(),
+            &format!("if true {{\n{indent}    {body}\n{indent}}} else {{\n{indent}}}"),
+        );
+        Ok(text)
+    }
+    pub fn remove(&self, key: usize, destination: Option<(usize, usize)>) -> io::Result<String> {
+        let n = self.node(key)?;
+        if key == 0 || n.parent.is_none() && destination.is_some() {
+            return Err(invalid("Cannot move or remove entry tick Function"));
+        }
+        let mut range = n.range.clone();
+        let line = self.text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+        if self.text[line..range.start].trim().is_empty()
+            && self.text[range.end..].starts_with('\n')
+        {
+            range.start = line;
+            range.end += 1;
+        }
+        let mut text = if let Some((k, p)) = destination {
+            let (at, _) = self.insertion(k, p)?;
+            if k == key
+                || n.range.contains(&at)
+                || (k != 0 && n.range.contains(&self.node(k)?.range.start))
+            {
+                return Err(invalid("Cannot connect to self or a child branch"));
+            }
+            let code =
+                self.text[n.range.clone()].replace(&format!("\n{}", "    ".repeat(n.depth)), "\n");
+            let result = self.add(k, p, &code)?;
+            if at < range.start {
+                let delta = result.len() - self.text.len();
+                range = range.start + delta..range.end + delta;
+            }
+            result
+        } else {
+            self.text.clone()
+        };
+        text.replace_range(range, "");
+        Ok(text)
+    }
+}

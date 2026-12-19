@@ -180,7 +180,7 @@ bazel-bin/examples/game-editor/editor --join 127.0.0.1:47031 --scene scene
 
 Omit `--scene` to choose the project's entry scene. Join the same scene twice to see cursor markers and collaborative edits. Scene selection is fixed for a connection. Rejoin to switch scenes. Each scene writes to its own Tiled map.
 
-At startup, [the editor host](../examples/game-editor/online.rs) validates all scenes and snapshots declared, actually used asset inputs under `assets/`. Every connected project client receives the project assets across all scenes. The total cap is 128 MiB with at most 4,096 files including the manifest. A standalone map server still uses client-provided models.
+At startup, [the editor host](../crates/xrack-game-editor/src/desktop/online.rs) validates all scenes and snapshots declared, actually used asset inputs under `assets/`. Every connected project client receives the project assets across all scenes. The total cap is 128 MiB with at most 4,096 files including the manifest. A standalone map server still uses client-provided models.
 
 ### Live incremental asset publication
 
@@ -209,7 +209,7 @@ cp -n original.gltf working.gltf
 
 Each command performs the regular project bootstrap. The return path carries the base generation, numerical file index, new length, digest and changed 256 KiB blocks. A single edit must fit a 2 MiB + 64 byte packet including metadata. Large existing files can receive small deltas. The authority stages one replacement at a time. It refuses additions, deletion, manifest changes, stale versions, invalid digests and invalid model imports. Use the host workflow for larger updates or changed dependencies. Keep your local draft on rejection and fetch a fresh base before merging.
 
-[The upload protocol](../crates/xrack-game/src/collaboration/project/upload.rs) exposes `Collaborator::push_asset`, `sync` and `take_asset_result`. The host's `allow_uploads` hook prepares a candidate on Tokio's blocking pool. The [editor authority](../examples/game-editor/online.rs) reimports the staged project and verifies disk contents before replacing a single file. It publishes the next catalog after commit. A socket failure can leave a sender uncertain of the result. Fetch the resource again before retrying.
+[The upload protocol](../crates/xrack-game/src/collaboration/project/upload.rs) exposes `Collaborator::push_asset`, `sync` and `take_asset_result`. The host's `allow_uploads` hook prepares a candidate on Tokio's blocking pool. The [editor authority](../crates/xrack-game-editor/src/desktop/online.rs) reimports the staged project and verifies disk contents before replacing a single file. It publishes the next catalog after commit. A socket failure can leave a sender uncertain of the result. Fetch the resource again before retrying.
 
 ### Resolve independently edited blocks
 

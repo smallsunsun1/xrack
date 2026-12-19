@@ -111,8 +111,8 @@ impl WorldPartition {
             if id.0 == 0 || !next.dirty.insert(id) {
                 return Err(invalid("invalid or duplicate persistent ID"));
             }
-            if let Some(mut row) = row {
-                reg.upgrade(&mut row.data).map_err(io::Error::other)?;
+            if let Some(row) = row {
+                reg.validate_data(&row.data).map_err(io::Error::other)?;
                 validate(&row, reg, j.tick)?;
                 next.put(id, row);
             } else {

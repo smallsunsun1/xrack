@@ -283,3 +283,33 @@ fn rejects_invalid_factory_inputs_and_effectful_bindings() {
         assert!(error.to_string().contains(expected), "{error}");
     }
 }
+
+#[test]
+fn rust_mount_routes_input_and_unmounts_in_both_hosts() {
+    fn check(parent: impl Component, slot: std::rc::Rc<xrack_runtime::DynamicChildren>) {
+        let mut ui = UiDriver::new(parent, Text, Size::new(480., 270.));
+        let child = dynamic_children_ui::HostTool::new();
+        let weak = child.as_weak();
+        let handle = slot.mount(child, weak.clone());
+        ui.update(|_| {});
+        ui.click("host-action");
+        assert_eq!(weak.upgrade().unwrap().get_taps(), 1);
+        assert_eq!(ui.node("host-action").text("text"), Some("Taps 1"));
+        ui.update(|_| assert!(slot.remove(handle)));
+        assert!(ui.scene().find("host-action").is_none());
+        assert!(weak.upgrade().is_none());
+    }
+    let a = dynamic_children_ui::DynamicDemo::new();
+    assert!(a.dynamic_container("missing").is_none());
+    let slot = a.dynamic_container("left").unwrap();
+    check(a, slot);
+    let preview =
+        xrack_compiler::prepare_preview(SOURCE, "dynamic_children.xr", Default::default()).unwrap();
+    let b = Program::from_module(&preview.module)
+        .unwrap()
+        .create("DynamicDemo")
+        .unwrap();
+    assert!(b.dynamic_container("missing").is_none());
+    let slot = b.dynamic_container("left").unwrap();
+    check(b, slot);
+}

@@ -1,0 +1,284 @@
+//! Addressing and reflected values are independent of Rust layouts.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const PAGE: usize = 12;
+pub const MAX_EDITS: usize = 32;
+pub const MAX_SIGNALS: usize = 16;
+pub const MAX_TEXT: usize = 1024;
+pub const MAX_PATH: usize = 256;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Document,
+    Live,
+}
+
+/// Local to a single connection and world lifetime. Never a raw ECS slot.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct Target {
+    pub world: u64,
+    pub object: u64,
+    pub component: String,
+    pub version: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct Object {
+    pub id: u64,
+    pub scope: Scope,
+    pub label: String,
+    pub components: BTreeMap<String, u32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Int,
+    Uint,
+    Float,
+    Bool,
+    Text,
+    Choice,
+    Asset,
+    Entity,
+    Optional,
+    Length,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Value {
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    Bool(bool),
+    Text(String),
+    Choice(String),
+    Asset(String),
+    Entity(u32),
+    Optional(bool),
+    Length(u32),
+}
+impl Value {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Int(_) => Kind::Int,
+            Self::Uint(_) => Kind::Uint,
+            Self::Float(_) => Kind::Float,
+            Self::Bool(_) => Kind::Bool,
+            Self::Text(_) => Kind::Text,
+            Self::Choice(_) => Kind::Choice,
+            Self::Asset(_) => Kind::Asset,
+            Self::Entity(_) => Kind::Entity,
+            Self::Optional(_) => Kind::Optional,
+            Self::Length(_) => Kind::Length,
+        }
+    }
+    pub fn text(&self) -> String {
+        match self {
+            Self::Int(n) => n.to_string(),
+            Self::Uint(n) => n.to_string(),
+            Self::Float(n) => n.to_string(),
+            Self::Bool(v) | Self::Optional(v) => v.to_string(),
+            Self::Text(s) | Self::Choice(s) | Self::Asset(s) => s.clone(),
+            Self::Entity(id) | Self::Length(id) => id.to_string(),
+        }
+    }
+    pub fn parse(kind: Kind, text: &str) -> Option<Self> {
+        if text.len() > MAX_TEXT {
+            return None;
+        }
+        Some(match kind {
+            Kind::Int => Self::Int(text.parse().ok()?),
+            Kind::Uint => Self::Uint(text.parse().ok()?),
+            Kind::Float => Self::Float(text.parse::<f64>().ok().filter(|v| v.is_finite())?),
+            Kind::Bool => Self::Bool(text.parse().ok()?),
+            Kind::Text => Self::Text(text.to_owned()),
+            Kind::Choice => Self::Choice(text.to_owned()),
+            Kind::Asset => Self::Asset(text.to_owned()),
+            Kind::Entity => Self::Entity(text.parse().ok()?),
+            Kind::Optional => Self::Optional(text.parse().ok()?),
+            Kind::Length => Self::Length(text.parse().ok()?),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct Choice {
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct Field {
+    pub path: String,
+    pub label: String,
+    pub kind: Kind,
+    pub ty: String,
+    pub read_only: bool,
+    pub min: Option<String>,
+    pub max: Option<String>,
+    pub step: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Signature {
+    pub name: String,
+    pub signal: bool,
+    pub args: Vec<(String, Kind)>,
+    pub result: Option<Kind>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Inspector {
+    pub target: Target,
+    pub revision: u64,
+    pub offset: u32,
+    pub total: u32,
+    pub fields: Vec<Field>,
+    pub values: BTreeMap<String, Value>,
+    pub calls: Vec<Signature>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mixed: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Edit {
+    Set { path: String, value: Value },
+    Insert { path: String, index: u32 },
+    Remove { path: String, index: u32 },
+    Move { path: String, from: u32, to: u32 },
+}
+impl Edit {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Set { path, .. }
+            | Self::Insert { path, .. }
+            | Self::Remove { path, .. }
+            | Self::Move { path, .. } => path,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Change {
+    Values {
+        target: Target,
+        base: u64,
+        revision: u64,
+        changed: BTreeMap<String, Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mixed: Vec<String>,
+    },
+    Refresh {
+        target: Target,
+    },
+    Removed {
+        target: Target,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Signal {
+    pub tick: u64,
+    pub name: String,
+    pub args: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct SimulationReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<TrialControls>,
+    pub tick: u64,
+    pub actors: u32,
+    pub trial: bool,
+    pub stopped: Option<Breakpoint>,
+    pub sample: Option<PoseSample>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PoseSample {
+    pub id: u32,
+    pub yaw: Option<f64>,
+    pub scale: Option<f64>,
+    pub offset: [f64; 3],
+    pub model: bool,
+    pub material: bool,
+    pub clip: String,
+    pub collider: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Breakpoint {
+    pub actor: u32,
+    pub node: u32,
+    pub line: u32,
+    pub column: u32,
+    pub frame: String,
+    pub locals: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct View {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulation: Option<SimulationReport>,
+    pub world: u64,
+    pub catalog: u64,
+    pub tick: u64,
+    pub visible: u32,
+    pub selected: String,
+    /// Current selection as a stable object handle in this world.
+    pub focus: Option<u64>,
+    pub can_export: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<Vec<[u32; 3]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<crate::ipc::scene::Timeline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<Signal>,
+    pub dropped: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TrialControls {
+    pub selected: Option<u32>,
+    pub revision: u64,
+    pub recording: bool,
+    pub cursor: Option<u64>,
+    pub moments: Vec<Moment>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Moment {
+    pub id: u64,
+    pub tick: u64,
+    pub simulation_tick: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Control {
+    Record { enabled: bool },
+    Snapshot,
+    Seek { point: u64 },
+    Observe { id: u32 },
+    KeepPosition { id: u32 },
+    KeepAppearance { id: u32 },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Captured {
+    Position {
+        id: u32,
+        at: [u32; 2],
+    },
+    Appearance {
+        id: u32,
+        angles: Option<[i32; 3]>,
+        scale: Option<i32>,
+    },
+}

@@ -116,7 +116,8 @@ impl<A: Atom, B: Atom> ArgumentList for (A, B) {
 trait Draft: Send {
     fn value(&self) -> &dyn Any;
     fn read(&self, path: &str) -> Option<String>;
-    fn set(&mut self, path: &str, text: &str) -> Result<(), EditError>;
+    fn edit(&mut self, edits: &[FieldEdit<'_>]) -> Result<(), EditError>;
+    fn inspect(&self) -> Inspection;
     fn stage(self: Box<Self>, origin: u64, id: Entity, pending: &mut Commands);
 }
 struct CopyOf<T>(T);
@@ -127,9 +128,12 @@ impl<T: Component + Reflect + Clone> Draft for CopyOf<T> {
     fn read(&self, path: &str) -> Option<String> {
         self.0.read_field(document_key::<T>(path))
     }
-    fn set(&mut self, path: &str, text: &str) -> Result<(), EditError> {
+    fn inspect(&self) -> Inspection {
+        Inspection::collect(&self.0)
+    }
+    fn edit(&mut self, edits: &[FieldEdit<'_>]) -> Result<(), EditError> {
         let mut next = self.0.clone();
-        next.write_field(document_key::<T>(path), text)?;
+        edit_value(&mut next, edits)?;
         self.0 = next;
         Ok(())
     }
@@ -155,9 +159,23 @@ impl Receiver {
         self.draft.read(path)
     }
     pub fn write(&mut self, path: &str, value: &str) -> Result<(), EditError> {
-        self.draft.set(path, value)?;
-        self.dirty = true;
+        self.edit(&[FieldEdit::Set(path, value)])
+    }
+    /// Inspect the tentative value before committing a transaction.
+    pub fn inspect(&self) -> Inspection {
+        self.draft.inspect()
+    }
+    /// All edits must succeed before the receiver itself changes.
+    pub fn edit(&mut self, edits: &[FieldEdit<'_>]) -> Result<(), EditError> {
+        self.draft.edit(edits)?;
+        self.dirty |= !edits.is_empty();
         Ok(())
+    }
+    /// Explicitly restore a captured live value. Publishing a preview receiver
+    /// is always a no-op. The caller must check its world revision first.
+    pub fn restore(mut self, out: &mut Commands) {
+        self.dirty = true;
+        self.stage(out);
     }
     pub fn stage(self, out: &mut Commands) {
         if self.dirty
@@ -171,7 +189,20 @@ type Invoke = dyn Fn(&dyn Any, &[Scalar]) -> Result<(Box<dyn Draft>, Option<Scal
     + Send
     + Sync;
 type Route = dyn Fn(&World, &mut dyn FnMut(Entity, Vec<Scalar>)) + Send + Sync;
-type Make = fn(&World, Entity) -> Option<Box<dyn Draft>>;
+pub(super) type Make = fn(&str, &World, Entity) -> Result<Receiver, EditError>;
+pub(super) fn receiver<T: Component + Reflect + Clone>(
+    owner: &str,
+    world: &World,
+    id: Entity,
+) -> Result<Receiver, EditError> {
+    let item = world.get::<T>(id).ok_or(EditError::MissingComponent)?;
+    Ok(Receiver {
+        owner: owner.to_owned(),
+        entity: Some((world.id, id)),
+        draft: Box::new(CopyOf(item.clone())),
+        dirty: false,
+    })
+}
 type Preview = fn(&Fields) -> Result<Box<dyn Draft>, EditError>;
 #[derive(Clone)]
 enum Action {
@@ -211,13 +242,7 @@ impl Callable {
         let Action::Method { live, .. } = &self.action else {
             return Err(EditError::InvalidValue);
         };
-        let draft = live(world, id).ok_or(EditError::MissingComponent)?;
-        Ok(Receiver {
-            owner: self.owner.clone(),
-            entity: Some((world.id, id)),
-            draft,
-            dirty: false,
-        })
+        live(&self.owner, world, id)
     }
     pub fn preview(&self, registry: &Registry, fields: &Fields) -> Result<Receiver, EditError> {
         let Action::Method { preview, .. } = &self.action else {
@@ -334,7 +359,7 @@ impl Registry {
             params,
             R::TYPE,
             Action::Method {
-                live: |w, id| Some(Box::new(CopyOf(w.get::<T>(id)?.clone()))),
+                live: receiver::<T>,
                 preview: |fields| Ok(Box::new(CopyOf(T::from_fields(fields)?))),
                 invoke: Arc::new(invoke),
             },

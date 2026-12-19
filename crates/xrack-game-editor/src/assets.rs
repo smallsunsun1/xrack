@@ -1,0 +1,117 @@
+//! The same declared asset loader is used for preview and remote playback.
+use super::invalid;
+use std::{collections::BTreeMap, fs, io, path::Path};
+use xrack_assets::AssetDatabase;
+use xrack_runtime::MeshAsset3D;
+pub type Images = BTreeMap<String, xrack_runtime::TextureData2D>;
+pub fn image_key(key: &str) -> bool {
+    key.ends_with(".xrtex")
+}
+pub fn image(path: &Path) -> io::Result<xrack_runtime::TextureData2D> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    let f = fs::File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(invalid("Select PNG File"));
+    }
+    f.take(xrack_assets::MAX_ASSET_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > xrack_assets::MAX_ASSET_BYTES {
+        return Err(invalid("Texture exceeds size limit"));
+    }
+    let raster = xrack_assets::decode_png(&raw).map_err(io::Error::other)?;
+    let [w, h] = raster.size;
+    let data = xrack_runtime::TextureData2D::from_rgba8(w.into(), h.into(), raster.rgba);
+    if !data.is_valid() {
+        return Err(invalid("Invalid texture size"));
+    }
+    Ok(data)
+}
+pub fn images(db: &AssetDatabase) -> io::Result<Images> {
+    db.iter()
+        .filter(|(key, _)| image_key(key))
+        .map(|(key, s)| {
+            if s.inputs.len() != 1 || !s.inputs.contains(&s.file) {
+                return Err(invalid("Texture missing from manifest"));
+            }
+            Ok((key.to_owned(), image(&s.file)?))
+        })
+        .collect()
+}
+pub fn models(db: &AssetDatabase) -> io::Result<BTreeMap<String, MeshAsset3D>> {
+    db.iter()
+        .filter(|(key, _)| !image_key(key))
+        .map(|(key, s)| {
+            let loaded =
+                xrack_scene_import::load_declared_mesh(&s.file, Default::default(), &s.inputs)
+                    .map_err(io::Error::other)?;
+            Ok((key.to_owned(), loaded.asset))
+        })
+        .collect()
+}
+
+#[derive(Clone, Default)]
+pub struct Assets {
+    pub identity: u64,
+    pub meshes: BTreeMap<String, MeshAsset3D>,
+    pub images: Images,
+    pub marks: crate::logic::SceneMarks,
+}
+impl Assets {
+    pub fn load(root: &Path) -> io::Result<Self> {
+        let db =
+            AssetDatabase::from_manifest(&fs::read(root.join("assets.json"))?)?.resolve(root)?;
+        let marks = match fs::read(root.join("debug.json")) {
+            Ok(data) if data.len() <= 256 * 1024 => serde_json::from_slice(&data)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Default::default(),
+            _ => return Err(invalid("Invalid breakpoint metadata")),
+        };
+        // A map without a companion and a project with no declared assets
+        // have the same inputs, including when replayed in another process.
+        if db.iter().next().is_none() {
+            return Ok(Self {
+                marks,
+                ..Self::default()
+            });
+        }
+        // Content identity excludes debugger marks and temporary directory names.
+        use std::{
+            hash::{DefaultHasher, Hash, Hasher},
+            io::Read,
+        };
+        let mut stamp = DefaultHasher::new();
+        let root = root.canonicalize()?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut buffer = vec![0u8; 65536];
+        for (name, item) in db.iter() {
+            name.hash(&mut stamp);
+            item.file
+                .strip_prefix(&root)
+                .map_err(io::Error::other)?
+                .hash(&mut stamp);
+            for file in &item.inputs {
+                file.strip_prefix(&root)
+                    .map_err(io::Error::other)?
+                    .hash(&mut stamp);
+                if !seen.insert(file) {
+                    continue;
+                }
+                let mut input = fs::File::open(file)?;
+                input.metadata()?.len().hash(&mut stamp);
+                loop {
+                    let n = input.read(&mut buffer)?;
+                    if n == 0 {
+                        break;
+                    }
+                    stamp.write(&buffer[..n]);
+                }
+            }
+        }
+        Ok(Self {
+            identity: stamp.finish(),
+            meshes: models(&db)?,
+            images: images(&db)?,
+            marks,
+        })
+    }
+}

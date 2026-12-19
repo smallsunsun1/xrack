@@ -102,18 +102,31 @@ impl<'a> Generator<'a> {
             methods: self.loader_item_accessor()?,
             ..Default::default()
         };
+        let mut containers = TokenStream::new();
         for (&owner, element) in &self.elements {
             if element.item_kind() == Some(ItemKind::DynamicContainer) {
                 let slot = dynamic_children(owner);
                 parts
                     .fields
-                    .extend(quote!(#slot: ::xrack_runtime::DynamicChildren,));
+                    .extend(quote!(#slot: ::std::rc::Rc<::xrack_runtime::DynamicChildren>,));
+                if let Some(id) = xrack_mlir::host_element_id(owner, element.attr("id")?) {
+                    containers.extend(
+                        quote!(#id => ::core::option::Option::Some(self.__state.#slot.clone()),),
+                    );
+                }
                 parts
                     .defaults
                     .extend(quote!(#slot: ::core::default::Default::default(),));
             }
         }
 
+        if !containers.is_empty() {
+            parts.methods.extend(quote! {
+                pub fn dynamic_container(&self, id: &str) -> ::core::option::Option<::std::rc::Rc<::xrack_runtime::DynamicChildren>> {
+                    match id { #containers _ => ::core::option::Option::None }
+                }
+            });
+        }
         self.declare_templates(&mut parts)?;
         self.declare_control_reads(&mut parts)?;
         self.declare_geometry(&mut parts)?;

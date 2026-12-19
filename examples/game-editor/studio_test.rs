@@ -1,4 +1,6 @@
 use studio_ui::{InspectorField, Studio};
+mod projects;
+use xrack_game_editor as studio;
 use xrack_runtime::{Component, Value};
 use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
 
@@ -113,16 +115,82 @@ fn imports_and_subtree_moves_survive_save() -> Result<(), Box<dyn std::error::Er
 }
 
 #[test]
-fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::error::Error>> {
+fn embedded_game_frames_are_independent_of_simulation_in_both_hosts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+    let path = "crates/xrack-game-editor/ui/studio.xr";
     let mut preview = xrack_compiler::prepare_preview(
-        include_str!("studio.xr"),
-        "examples/game-editor/studio.xr",
+        include_str!("../../crates/xrack-game-editor/ui/studio.xr"),
+        path,
         Default::default(),
     )?;
     let catalog = preview.take_translation_catalog();
     let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
         &preview.module,
-        "examples/game-editor/studio.xr",
+        path,
+        catalog,
+    )?;
+    let live = program.create("Studio")?;
+    let mut native = Studio::new();
+    native.set_game_host(true);
+    native.set_game_mode(2);
+    live.set("game-host", Value::Bool(true))?;
+    live.set("game-mode", Value::Int(2))?;
+    let a = Rc::new(RefCell::new(Vec::new()));
+    let b = Rc::new(RefCell::new(Vec::new()));
+    let record = a.clone();
+    let _a = native.issue().connect(move |(verb, seconds, _, _, _)| {
+        if matches!(verb.as_str(), "pie-tick" | "pie-present") {
+            record.borrow_mut().push((verb.clone(), *seconds));
+        }
+    });
+    let record = b.clone();
+    let _b = live.connect("issue", move |args| {
+        if let [Value::String(verb), Value::Float(seconds), ..] = args
+            && matches!(verb.as_str(), "pie-tick" | "pie-present")
+        {
+            record.borrow_mut().push((verb.clone(), *seconds));
+        }
+    })?;
+    let mut generated = UiDriver::headless(native, Size::new(1440., 900.));
+    let mut interpreted = UiDriver::headless(live, Size::new(1440., 900.));
+    for ms in [0, 16, 17, 17, 16, 17, 17] {
+        generated.advance_frame(Duration::from_millis(ms));
+        interpreted.advance_frame(Duration::from_millis(ms));
+    }
+    assert_eq!(*a.borrow(), *b.borrow());
+    assert_eq!(
+        a.borrow().iter().filter(|(k, _)| k == "pie-tick").count(),
+        2
+    );
+    assert!(
+        a.borrow()
+            .iter()
+            .filter(|(k, _)| k == "pie-present")
+            .count()
+            >= 5
+    );
+    let count = a.borrow().len();
+    generated.update(|g| g.set_game_paused(true));
+    interpreted.update(|g| g.set("game-paused", Value::Bool(true)).unwrap());
+    generated.advance_frame(Duration::from_millis(100));
+    interpreted.advance_frame(Duration::from_millis(100));
+    assert_eq!(a.borrow().len(), count);
+    assert_eq!(*a.borrow(), *b.borrow());
+    Ok(())
+}
+
+#[test]
+fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::error::Error>> {
+    let mut preview = xrack_compiler::prepare_preview(
+        include_str!("../../crates/xrack-game-editor/ui/studio.xr"),
+        "crates/xrack-game-editor/ui/studio.xr",
+        Default::default(),
+    )?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &preview.module,
+        "crates/xrack-game-editor/ui/studio.xr",
         catalog,
     )?;
     let locale = xrack_runtime::LocaleContext::default();
@@ -167,12 +235,58 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     }
     a.update(|u| u.set_hub(true));
     b.update(|u| u.set("hub", Value::Bool(true)).unwrap());
+    fn caption(root: &xrack_runtime::Node, label: &str) -> bool {
+        root.text("text") == Some(label) || root.children.iter().any(|child| caption(child, label))
+    }
+    for scene in [a.scene(), b.scene()] {
+        assert!(caption(scene, "Empty level"));
+        assert!(!caption(scene, "Patrol route"));
+    }
+    a.update(|ui| {
+        ui.set_project_examples(vec![studio_ui::Entry {
+            slot: 0,
+            key: 0,
+            label: "patrol".into(),
+            chosen: false,
+        }])
+    });
+    b.update(|ui| {
+        ui.set(
+            "project-examples",
+            Value::RecordList(xrack_runtime::RecordList::new(
+                "Entry",
+                vec![xrack_runtime::RecordValue::new(
+                    "Entry",
+                    [
+                        ("slot".into(), Value::Int(0)),
+                        ("key".into(), Value::Int(0)),
+                        ("label".into(), Value::String("patrol".into())),
+                        ("chosen".into(), Value::Bool(false)),
+                    ]
+                    .into(),
+                )],
+            )),
+        )
+        .unwrap()
+    });
+    assert!(caption(a.scene(), "Patrol route"));
+    assert!(caption(b.scene(), "Patrol route"));
     for (id, tag) in [("hub-zh", "zh-CN"), ("hub-en", "en-US")] {
         a.click(id);
         b.click(id);
         assert_eq!(a.component().get_ui_language(), tag);
         assert_eq!(live.get("ui-language")?, Value::String(tag.into()));
     }
+    assert!(caption(a.scene(), "Patrol route"));
+    assert!(caption(b.scene(), "Patrol route"));
+    a.update(|ui| ui.set_native_project(true));
+    b.update(|ui| ui.set("native-project", Value::Bool(true)).unwrap());
+    a.click("sync-native");
+    b.click("sync-native");
+    assert_eq!(a.component().get_command(), "review-native");
+    assert_eq!(live.get("command")?, Value::String("review-native".into()));
+    a.click("files");
+    b.click("files");
     a.click("hub-close");
     b.click("hub-close");
     a.update(|u| u.set_linked_prefab(true));
@@ -939,6 +1053,34 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     b.click("xr-source-locate");
     assert_eq!(generated_offset.get(), (arg + 3) as f64);
     assert_eq!(interpreted_offset.get(), generated_offset.get());
+    a.click("xr-text-tab");
+    b.click("xr-text-tab");
+    a.update(|ui| {
+        ui.set_xr_project(true);
+        ui.set_xr_shared(String::new());
+    });
+    b.update(|ui| {
+        ui.set("xr-project", Value::Bool(true)).unwrap();
+        ui.set("xr-shared", Value::String(String::new())).unwrap();
+    });
+    for (button, action) in [
+        ("xr-file-link", "xr-file-link"),
+        ("xr-file-reload", "xr-file-reload"),
+        ("xr-file-write", "xr-file-write"),
+        ("xr-file-unlink", "xr-unique"),
+    ] {
+        a.click(button);
+        b.click(button);
+        assert_eq!(a.component().get_command(), action);
+        assert_eq!(live.get("command")?, Value::String(action.into()));
+        if button == "xr-file-link" {
+            a.update(|ui| ui.set_xr_linked_file("scripts/Hero.xr".into()));
+            b.update(|ui| {
+                ui.set("xr-linked-file", Value::String("scripts/Hero.xr".into()))
+                    .unwrap()
+            });
+        }
+    }
     a.update(|ui| ui.set_panel(0));
     b.update(|ui| ui.set("panel", Value::Int(0)).unwrap());
     for (id, property) in [
@@ -1217,6 +1359,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     generated.set_properties(true);
     generated.set_playing(true);
     generated.set_paused(true);
+    generated.set_can_keep_spawn(true);
     generated.set_many_scenes(true);
     generated.set_has_skill(true);
     generated.set_fields(vec![InspectorField {
@@ -1239,6 +1382,8 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
                     ("label", Value::String("Speed".into())),
                     ("choice", Value::String(String::new())),
                     ("modified", Value::Bool(false)),
+                    ("inherited", Value::String(String::new())),
+                    ("prefab", Value::String(String::new())),
                     ("key", Value::String("speed".into())),
                     ("component-name", Value::String("Motion".into())),
                     ("value", Value::String("0".into())),
@@ -1261,6 +1406,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         "paused",
         "many-scenes",
         "has-skill",
+        "can-keep-spawn",
     ] {
         live.set(name, Value::Bool(true))?;
     }
@@ -1280,6 +1426,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         ("reload-logic", "reload-logic"),
         ("spawn-instance", "spawn"),
         ("retire-instance", "retire"),
+        ("keep-spawn", "keep-spawn"),
         ("save-game", "save-game"),
         ("restore-game", "restore-game"),
         ("stop", "stop"),
@@ -1691,7 +1838,7 @@ fn model_reference_and_rgb_survive_export_and_resolve_in_new_location()
 }
 
 #[test]
-fn old_collider_migrates_in_memory_and_future_reload_preserves_the_open_draft()
+fn unsupported_collider_records_are_rejected_without_replacing_the_draft()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_game::map::WorldMap;
     let path = std::env::temp_dir().join(format!("old-collider-{}.tmj", std::process::id()));
@@ -1709,19 +1856,28 @@ fn old_collider_migrates_in_memory_and_future_reload_preserves_the_open_draft()
         )]
         .into(),
     )?;
-    let legacy = map.to_tiled()?;
-    std::fs::write(&path, &legacy)?;
+    let unsupported = map.to_tiled()?;
+    std::fs::write(&path, &unsupported)?;
+    assert!(studio::open(&path, &[]).is_err());
+    assert_eq!(std::fs::read(&path)?, unsupported);
+    map.set_components(
+        id,
+        [(
+            "Collider".into(),
+            [
+                ("$version".into(), "2".into()),
+                ("shape".into(), "box".into()),
+                ("radius".into(), "80".into()),
+            ]
+            .into(),
+        )]
+        .into(),
+    )?;
+    std::fs::write(&path, map.to_tiled()?)?;
     let (app, _scope) = studio::open(&path, &[])?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
-    assert!(ui.component().get_dirty());
-    assert_eq!(std::fs::read(&path)?, legacy);
+    assert!(!ui.component().get_dirty());
     assert!(!ui.component().get_points()[0].round_body);
-    ui.click("save");
-    let saved = WorldMap::from_tiled(&std::fs::read(&path)?)?;
-    let migrated = &saved.scene.components(id).unwrap()["Collider"];
-    assert_eq!(migrated["$version"], "2");
-    assert_eq!(migrated["shape"], "box");
-    assert!(!migrated.contains_key("sphere"));
     map.set_components(
         id,
         [("Collider".into(), [("$version".into(), "99".into())].into())].into(),
@@ -2021,7 +2177,7 @@ fn savegame_continues_manual_destination_and_falling_body() -> Result<(), Box<dy
 #[test]
 fn scene_tabs_keep_drafts_history_and_entry_point() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("studio-tabs-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (app, _scope) = studio::open_project(&root, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     let initial = ui.component().get_points()[0].x;
@@ -2061,7 +2217,7 @@ fn edit_rules_cast_checkpoint_and_profile_with_actual_controls()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::KeyEvent;
     let root = std::env::temp_dir().join(format!("studio-combat-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (app, _scope) = studio::open_project(&root, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     drag(&mut ui, [55., 177.], [55., 177.])?;
@@ -2189,7 +2345,7 @@ fn dropped_model_and_sidecar_are_portable_after_project_save()
     let dir = std::env::temp_dir().join(format!("import-assets-{}", std::process::id()));
     let root = dir.join("project");
     std::fs::create_dir(&dir)?;
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let obj = dir.join("token.obj");
     let mtl = dir.join("metal.mtl");
     std::fs::write(
@@ -2233,7 +2389,7 @@ fn dropped_model_and_sidecar_are_portable_after_project_save()
 #[test]
 fn arena_win_restart_and_inactive_scene_conflict() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("studio-win-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, true)?;
     for _ in 0..6 {
         app.invoke_action("cast".into());
@@ -2264,7 +2420,7 @@ fn arena_win_restart_and_inactive_scene_conflict() -> Result<(), Box<dyn std::er
 #[test]
 fn graph_canvas_links_moves_rejects_cycles_and_reopens() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("graph-canvas-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (app, _scope) = studio::open_project(&root, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     drag(&mut ui, [55., 177.], [55., 177.])?;
@@ -2377,7 +2533,7 @@ fn orbit_and_pan_keep_gizmo_alignment_and_do_not_edit_the_document()
 fn spawned_actor_survives_a_checkpoint_and_can_be_recycled()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("live-pool-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (app, _scope) = studio::open_project(&root, true)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     let count = ui.component().get_points().len();
@@ -2422,7 +2578,7 @@ fn reloading_logic_rejects_incomplete_batches_and_preserves_runtime_state()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_game::map::WorldMap;
     let root = std::env::temp_dir().join(format!("studio-refresh-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut ui, _scope) = studio::open_project(&root, true)?;
     let path = root.join("arena.tmj");
     let mut map = WorldMap::from_tiled(&std::fs::read(&path)?)?;
@@ -2468,7 +2624,7 @@ fn reloading_logic_rejects_incomplete_batches_and_preserves_runtime_state()
 fn motion_graph_wire_selection_and_guard_changes_survive_disk()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("studio-animation-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (app, _scope) = studio::open_project(&root, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     ui.click("logic-tab");
@@ -2499,7 +2655,7 @@ fn motion_graph_wire_selection_and_guard_changes_survive_disk()
 #[test]
 fn formation_order_restores_a_moving_squad_in_place() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("squad-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, true)?;
     let count = app.get_points().len();
     app.invoke_action("ally".into());
@@ -2572,7 +2728,7 @@ fn two_live_studios_follow_the_same_authority() -> Result<(), Box<dyn std::error
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async {
         let dir = std::env::temp_dir().join(format!("studio-pair-{}", std::process::id()));
-        studio::create_project(&dir, "empty")?;
+        projects::create(&dir, "empty")?;
         let path = dir.join("scene.tmj");
         let mut host = studio::Authority::open("127.0.0.1:0".parse()?, &path).await?;
         let addr = host.address()?;
@@ -2634,7 +2790,7 @@ fn shared_project_transfers_assets_and_isolates_scene_cursors()
         .build()?;
     tokio::task::LocalSet::new().block_on(&runtime, async {
         let dir = std::env::temp_dir().join(format!("studio-project-{}", std::process::id()));
-        studio::create_project(&dir, "arena")?;
+        projects::create(&dir, "arena")?;
         let mut host = studio::Authority::project("127.0.0.1:0".parse()?, &dir).await?;
         let addr = host.address()?;
         let server = tokio::task::spawn_local(async move {
@@ -2711,7 +2867,7 @@ fn live_asset_revision_survives_bad_source_then_replaces_models()
         .build()?;
     tokio::task::LocalSet::new().block_on(&rt, async {
         let dir = std::env::temp_dir().join(format!("live-asset-{}", std::process::id()));
-        studio::create_project(&dir, "arena")?;
+        projects::create(&dir, "arena")?;
         let path = dir.join("assets/prism.gltf");
         let mut original = std::fs::read(&path)?;
         let mut host = studio::Authority::project("127.0.0.1:0".parse()?, &dir).await?;
@@ -2761,7 +2917,7 @@ fn live_asset_revision_survives_bad_source_then_replaces_models()
 fn recovery_and_save_all_preflight_inactive_scene_conflicts()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("workspace-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let file = root.join("arena.tmj");
     let before = std::fs::read(&file)?;
     let manifest = std::fs::read(root.join("scenes.json"))?;
@@ -2855,7 +3011,7 @@ fn plugin_validation_is_atomic_and_success_is_undoable() -> Result<(), Box<dyn s
         }
     }
     let root = std::env::temp_dir().join(format!("plugin-{}.xrgame", std::process::id()));
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let (mut ui, _scope) = studio::open_project_with_plugins(
         &root,
         vec![Box::new(Tool(false)), Box::new(Tool(true))],
@@ -2879,7 +3035,7 @@ fn plugin_validation_is_atomic_and_success_is_undoable() -> Result<(), Box<dyn s
 fn graph_layout_and_profile_history_keep_source_and_live_state_separate()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("graph-history-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut ui, _scope) = studio::open_project(&root, false)?;
     ui.invoke_send("select".into(), 2., 0., 0., 0.);
     ui.invoke_send("panel".into(), 2., 0., 0., 0.);
@@ -2934,7 +3090,7 @@ fn material_graph_roundtrip_and_color_evaluation() -> Result<(), Box<dyn std::er
     assert_eq!(material.tint([255; 3])?, [127, 0, 128]);
     assert!(material.graph.validate(Domain::Behavior).is_err());
     let root = std::env::temp_dir().join(format!("material-{}.xrgame", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("graph-material".into());
     app.invoke_action("graph-enable".into());
@@ -2957,7 +3113,7 @@ fn material_graph_roundtrip_and_color_evaluation() -> Result<(), Box<dyn std::er
 #[test]
 fn drag_hierarchy_to_reparent_and_reject_cycles() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("tree-drag-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (app, _scope) = studio::open_project(&root, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     let parent = |app: &Studio| app.get_tree().iter().find(|p| p.key == 2).unwrap().parent;
@@ -3007,13 +3163,46 @@ fn editor_at_map_capacity_keeps_distant_cells_addressable() -> Result<(), Box<dy
 }
 
 #[test]
+fn project_examples_are_owned_by_the_host() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let empty = folder.path().join("empty");
+    let sample = folder.path().join("sample");
+    let basic = studio::GameProfile::new()?;
+    assert!(basic.create_project(&sample, "arena").is_err());
+    assert!(!sample.exists());
+    basic.create_project(&empty, "empty")?;
+    let (plain, _scope) = studio::open_project(&empty, false)?;
+    assert!(plain.get_project_examples().is_empty());
+    let custom = basic.with_project_templates(projects::SAMPLES)?;
+    let (mut app, _scope) = studio::open_project_with_profile(&empty, false, custom)?;
+    assert_eq!(
+        app.get_project_examples()
+            .into_iter()
+            .map(|r| r.label)
+            .collect::<Vec<_>>(),
+        ["patrol", "arena"]
+    );
+    app.invoke_request_file(
+        "example-arena".into(),
+        sample.to_string_lossy().into_owned(),
+    );
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert!(app.get_scene_label().starts_with("arena"));
+    assert!(sample.join("assets/prism.gltf").is_file());
+    assert_eq!(app.get_project_examples().len(), 2);
+    assert!(projects::create(&sample, "patrol").is_err());
+    assert!(sample.join("arena.tmj").is_file());
+    Ok(())
+}
+
+#[test]
 fn switch_workspace_validates_before_discard_and_retains_edit_sessions()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("studio-navigation-{}", std::process::id()));
     std::fs::create_dir(&root)?;
     let a = root.join("a.xrgame");
     let b = root.join("b.xrgame");
-    studio::create_project(&a, "arena")?;
+    projects::create(&a, "arena")?;
     let (mut app, _scope) = studio::open_project(&a, false)?;
     let x = app.get_points()[0].x;
     app.invoke_send("move".into(), 1., 0., 0., 0.);
@@ -3058,7 +3247,7 @@ fn switch_workspace_validates_before_discard_and_retains_edit_sessions()
 fn numeric_transforms_are_atomic_and_views_belong_to_each_tab()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("studio-poses-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let original = app.get_axes_input();
@@ -3093,7 +3282,7 @@ fn numeric_transforms_are_atomic_and_views_belong_to_each_tab()
 fn browser_filter_placement_visibility_and_scene_cameras() -> Result<(), Box<dyn std::error::Error>>
 {
     let root = std::env::temp_dir().join(format!("browser-studio-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     app.invoke_open_drawer();
@@ -3177,7 +3366,7 @@ fn drag_payload(ui: &mut UiDriver<Studio>, from: [f32; 2], to: [f32; 2]) {
 fn drag_content_card_onto_3d_view_and_follow_references() -> Result<(), Box<dyn std::error::Error>>
 {
     let root = std::env::temp_dir().join(format!("drop-3d-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -3214,7 +3403,7 @@ fn drag_content_card_onto_3d_view_and_follow_references() -> Result<(), Box<dyn 
 fn actor_labels_roundtrip_without_changing_gameplay_class() -> Result<(), Box<dyn std::error::Error>>
 {
     let root = std::env::temp_dir().join(format!("names-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     app.invoke_edit_transform(1, "label".into(), "Player spawn".into());
@@ -3235,7 +3424,7 @@ fn actor_labels_roundtrip_without_changing_gameplay_class() -> Result<(), Box<dy
 fn viewport_shortcuts_and_details_commit_through_controls() -> Result<(), Box<dyn std::error::Error>>
 {
     let root = std::env::temp_dir().join(format!("editor-controls-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -3282,7 +3471,7 @@ fn terrain_strokes_use_screen_hits_and_undo_as_one_operation()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_game::terrain::Surface;
     let root = std::env::temp_dir().join(format!("editor-ground-{}", std::process::id()));
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let (app, _scope) = studio::open_project(&root, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     ui.click("terrain-mode");
@@ -3317,7 +3506,7 @@ fn terrain_strokes_use_screen_hits_and_undo_as_one_operation()
 #[test]
 fn view_deck_shares_selection_drag_and_undo() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("deck-{}", std::process::id()));
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -3358,7 +3547,7 @@ fn view_deck_shares_selection_drag_and_undo() -> Result<(), Box<dyn std::error::
 #[test]
 fn right_mouse_flight_and_release_never_edit_objects() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("fly-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     app.invoke_action("projection".into());
@@ -3400,7 +3589,7 @@ fn right_mouse_flight_and_release_never_edit_objects() -> Result<(), Box<dyn std
 fn workspace_layout_and_bookmarks_survive_reopen_without_dirtying_scenes()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("camera-profiles-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let original = std::fs::read(root.join("arena.tmj"))?;
     let (mut app, scope) = studio::open_project(&root, false)?;
     app.invoke_preset(1);
@@ -3445,7 +3634,7 @@ fn workspace_layout_and_bookmarks_survive_reopen_without_dirtying_scenes()
 #[test]
 fn competing_layout_writers_cannot_clobber_each_other() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("concurrent-layout-{}", std::process::id()));
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let path = root.join(".xrack-recovery.layout");
     std::fs::write(&path, br#"["",0.55]"#)?;
     let (mut a, _a) = studio::open_project(&root, false)?;
@@ -3484,7 +3673,7 @@ fn directory_import_is_atomic_cancelable_and_preserves_dependencies()
     let project = root.join("game");
     let inputs = root.join("source");
     std::fs::create_dir_all(inputs.join("inner"))?;
-    studio::create_project(&project, "empty")?;
+    projects::create(&project, "empty")?;
     let model = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     std::fs::write(inputs.join("a.obj"), model)?;
     let second = inputs.join("inner/a.obj");
@@ -3545,7 +3734,7 @@ fn directory_import_is_atomic_cancelable_and_preserves_dependencies()
 fn reference_viewer_follows_parked_drafts_and_preserves_history()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("references-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     app.invoke_send("select".into(), 4., 0., 0., 0.);
@@ -3599,7 +3788,7 @@ fn reference_viewer_follows_parked_drafts_and_preserves_history()
 fn timeline_scrubs_and_plays_in_editor_without_ticking_gameplay()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("timeline-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -3683,7 +3872,7 @@ fn timeline_scrubs_and_plays_in_editor_without_ticking_gameplay()
 fn layout_picker_hides_and_reopens_panels_without_changing_history()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("pick-layout-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (app, _scope) = studio::open_project(&root, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     ui.click("layouts");
@@ -3706,7 +3895,7 @@ fn layout_picker_hides_and_reopens_panels_without_changing_history()
 #[test]
 fn procedural_surface_controls_compile_and_persist() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("surface-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -3795,7 +3984,7 @@ fn procedural_surface_controls_compile_and_persist() -> Result<(), Box<dyn std::
 fn panel_tabs_move_between_sides_and_remember_resized_widths()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("dock-tabs-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -3869,7 +4058,7 @@ fn foliage_strokes_regions_undo_and_paged_playback() -> Result<(), Box<dyn std::
     let root = std::env::temp_dir().join(format!("brush-play-{}", std::process::id()));
     let source = root.join("source");
     std::fs::create_dir(&root)?;
-    studio::create_project(&source, "empty")?;
+    projects::create(&source, "empty")?;
     let (editor, scope) = studio::open_project(&source, false)?;
     let mut ui = UiDriver::headless(editor, Size::new(1200., 740.));
     ui.click("terrain-mode");
@@ -4011,7 +4200,7 @@ fn foliage_strokes_regions_undo_and_paged_playback() -> Result<(), Box<dyn std::
 fn freehand_foliage_commits_once_and_cancel_discards_preview()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("grove-trace-{}", std::process::id()));
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let (editor, _owner) = studio::open_project(&root, false)?;
     let mut ui = UiDriver::headless(editor, Size::new(1200., 740.));
     ui.click("terrain-mode");
@@ -4065,7 +4254,7 @@ fn freehand_foliage_commits_once_and_cancel_discards_preview()
 fn foliage_mesh_selection_is_undoable_and_checked_after_save()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("grove-mesh-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, scope) = studio::open_project(&root, false)?;
     app.invoke_toggle_landscape();
     app.invoke_landscape_tool(1);
@@ -4119,7 +4308,7 @@ fn packed_static_actors_and_terrain_follow_the_player_and_unload()
     let root = std::env::temp_dir().join(format!("xrack-static-{}", std::process::id()));
     let source = root.join("source");
     std::fs::create_dir(&root)?;
-    studio::create_project(&source, "empty")?;
+    projects::create(&source, "empty")?;
     let mut map = WorldMap::from_tiled(&std::fs::read(source.join("scene.tmj"))?)?;
     let west = map.place("camp", [48, 305])?;
     let west_second = map.place("camp", [52, 307])?;
@@ -4209,7 +4398,7 @@ fn packed_static_actors_and_terrain_follow_the_player_and_unload()
 fn partition_preview_uses_a_private_save_and_returns_to_untouched_drafts()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("xrack-preview-static-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let before = std::fs::read(root.join("arena.tmj"))?;
     let (mut editor, _scope) = studio::open_project(&root, false)?;
     editor.invoke_action("model".into());
@@ -4254,7 +4443,7 @@ fn partition_preview_uses_a_private_save_and_returns_to_untouched_drafts()
 fn instances_follow_parent_preserve_overrides_and_detach() -> Result<(), Box<dyn std::error::Error>>
 {
     let root = std::env::temp_dir().join(format!("xrack-overrides-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, scope) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     let select = |app: &mut Studio, id: f64| {
@@ -4316,7 +4505,7 @@ fn instances_follow_parent_preserve_overrides_and_detach() -> Result<(), Box<dyn
 #[test]
 fn actor_source_has_identical_signal_delivery() -> Result<(), Box<dyn std::error::Error>> {
     use std::{cell::RefCell, rc::Rc};
-    let source = include_str!("samples/actor.xr");
+    let source = studio::logic::source::EXAMPLE;
     let doc = xrack_compiler::parse_document(source, "actor.xr", None)?;
     let (module, _) = xrack_compiler::prepare_runtime_module(&doc, "actor.xr", Some(&[]))?;
     let live = xrack_interpreter::Program::from_module(&module)?.create("ActorLogic")?;
@@ -4363,7 +4552,7 @@ fn actor_graph_is_source_backed_transactional_and_playable()
     app.invoke_action("xr-create".into());
     assert!(app.get_xr_attached(), "{}", app.get_notice());
     let template = app.get_xr_source();
-    assert_eq!(template, include_str!("samples/actor.xr"));
+    assert_eq!(template, studio::logic::source::EXAMPLE);
     app.invoke_action("xr-preview".into());
     assert!(
         app.get_xr_result().contains("125%"),
@@ -4497,7 +4686,7 @@ fn actor_blueprint_pin_gestures_and_source_commit() -> Result<(), Box<dyn std::e
     ui.click("undo");
     assert_eq!(
         ui.component().get_xr_source(),
-        include_str!("samples/actor.xr")
+        studio::logic::source::EXAMPLE
     );
     drag_payload(&mut ui, [638., 326.], [714., 476.]);
     assert!(
@@ -4519,7 +4708,7 @@ fn actor_blueprint_pin_gestures_and_source_commit() -> Result<(), Box<dyn std::e
     assert_eq!(ui.component().get_xr_buffer(), "export component Broken");
     assert_eq!(
         ui.component().get_xr_source(),
-        include_str!("samples/actor.xr")
+        studio::logic::source::EXAMPLE
     );
     ui.click("xr-reset");
     ui.click("xr-graph-tab");
@@ -4573,7 +4762,7 @@ fn actor_trace_separates_statements_on_one_line_and_rejects_external_code()
     let (mut app, _scope) = studio::open(&map, &[])?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("xr-open".into());
-    let text = include_str!("samples/actor.xr").replace('\n', " ");
+    let text = studio::logic::source::EXAMPLE.replace('\n', " ");
     app.set_xr_buffer(text.clone());
     app.invoke_action("xr-apply".into());
     assert!(!app.get_failed(), "{}", app.get_notice());
@@ -4657,7 +4846,7 @@ fn actor_reload_rejects_invalid_source_without_disturbing_live_tick()
         std::fs::write(&file, map.to_tiled()?)?;
         Ok(())
     };
-    replace(&include_str!("samples/actor.xr").replace("frame * 2", "frame * 5"))?;
+    replace(&studio::logic::source::EXAMPLE.replace("frame * 2", "frame * 5"))?;
     app.invoke_action("reload-logic".into());
     assert!(!app.get_failed(), "{}", app.get_notice());
     assert_eq!(app.get_points()[0].yaw, 5.);
@@ -5455,8 +5644,7 @@ fn blueprint_source_navigation_uses_utf8_offsets_and_the_innermost_statement()
     let file = event_scene("bp-locate")?;
     let (mut app, _scope) = studio::open(&file, &[])?;
     app.invoke_action("xr-open".into());
-    let text =
-        include_str!("samples/actor.xr").replace("if hp", "// 示例: 分支选择\n        if hp");
+    let text = studio::logic::source::EXAMPLE.replace("if hp", "// 示例: 分支选择\n        if hp");
     app.set_xr_buffer(text.clone());
     app.invoke_action("xr-apply".into());
     let byte = text.find("125").unwrap();
@@ -5505,7 +5693,7 @@ fn blueprint_source_navigation_uses_utf8_offsets_and_the_innermost_statement()
 #[test]
 fn blueprint_project_stops_are_local_to_the_editor() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("debug-project-{}", std::process::id()));
-    studio::create_project(&dir, "patrol")?;
+    projects::create(&dir, "patrol")?;
     let (mut app, scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("xr-open".into());
@@ -5640,7 +5828,7 @@ fn authoring_arrangement_preview_is_non_destructive_and_single_step()
 fn authoring_replace_previews_parked_models_before_committing_and_preserves_per_scene_history()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("review-model-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (app, _scope) = studio::open_project(&dir, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     ui.click("content-drawer");
@@ -5776,7 +5964,7 @@ fn authoring_extract_uses_compiler_types_for_local_dependencies_and_rejects_unsa
     let file = event_scene("locals")?;
     let (mut app, _scope) = studio::open(&file, &[])?;
     app.invoke_action("xr-open".into());
-    let source = include_str!("samples/actor.xr").replace(
+    let source = studio::logic::source::EXAMPLE.replace(
         "if hp < 50",
         "let low = hp < 50;\n        let alert = low && angle > 5;\n        if alert",
     );
@@ -5881,7 +6069,7 @@ fn workbench_prefab_isolation_and_variant_creation_restore_the_view_and_history(
 fn workbench_cross_actor_reads_are_typed_retargetable_and_aot_compatible()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("work-links-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("xr-open".into());
@@ -5965,7 +6153,7 @@ fn workbench_cross_actor_reads_are_typed_retargetable_and_aot_compatible()
 fn workbench_curve_scrubbing_and_animator_assignments_are_undoable()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("work-clip-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -6020,7 +6208,14 @@ fn workbench_joint_validation_playback_and_restore_use_stable_references()
             id,
             [
                 ("Motion".into(), [("height".into(), "4".into())].into()),
-                ("Collider".into(), [("radius".into(), "40".into())].into()),
+                (
+                    "Collider".into(),
+                    [
+                        ("$version".into(), "2".into()),
+                        ("radius".into(), "40".into()),
+                    ]
+                    .into(),
+                ),
             ]
             .into(),
         )?;
@@ -6114,7 +6309,7 @@ fn workbench_relink_stages_valid_mesh_and_preserves_both_old_source_and_manifest
     let dir = std::env::temp_dir().join(format!("work-source-{}", std::process::id()));
     let project = dir.join("work.xrgame");
     std::fs::create_dir(&dir)?;
-    studio::create_project(&project, "patrol")?;
+    projects::create(&project, "patrol")?;
     let file = project.join("assets.json");
     let before = std::fs::read(&file)?;
     let (mut app, scope) = studio::open_project(&project, false)?;
@@ -6158,7 +6353,7 @@ fn workbench_binding_updates_the_active_motion_graph_and_base_clip_in_one_edit()
         graph::{MotionGraph, NodeKind},
     };
     let dir = std::env::temp_dir().join(format!("work-graph-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("animation-view".into());
@@ -6192,7 +6387,7 @@ fn workbench_binding_updates_the_active_motion_graph_and_base_clip_in_one_edit()
 fn workbench_edits_bone_pose_and_keeps_independent_document_cursors()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-bones-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -6305,7 +6500,7 @@ fn workbench_routed_methods_and_events_use_typed_targets_and_shared_drafts()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{cell::Cell, rc::Rc};
     let dir = std::env::temp_dir().join(format!("xr-routes-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("xr-open".into());
@@ -6420,7 +6615,7 @@ fn workbench_routed_methods_and_events_use_typed_targets_and_shared_drafts()
 fn workbench_fk_ik_drag_authors_missing_track_once_and_restores_pose()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-rig-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_open_workbench();
@@ -6522,7 +6717,7 @@ fn workbench_fk_ik_drag_authors_missing_track_once_and_restores_pose()
 fn workbench_blend_pad_drives_preview_history_and_live_pose()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-space-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -6577,7 +6772,7 @@ fn workbench_blend_pad_drives_preview_history_and_live_pose()
 fn workbench_shared_blueprints_validate_all_instances_and_fork()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-reuse-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("xr-open".into());
@@ -6648,7 +6843,7 @@ fn workbench_shared_blueprints_validate_all_instances_and_fork()
 fn workbench_native_window_edits_mounted_document_and_redocks_to_selection()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-dock-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_open_workbench();
@@ -6696,10 +6891,10 @@ fn production_blueprint_catalog_preserves_instances_across_projects_and_revision
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("asset-library-{}", std::process::id()));
     let export = root.with_extension("copy");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     let (mut stale, _other) = studio::open_project(&root, false)?;
-    let source = include_str!("samples/actor.xr").replace(
+    let source = studio::logic::source::EXAMPLE.replace(
         "let angle = frame * 2 % 360;",
         "let speed = 2; let angle = frame * speed % 360;",
     );
@@ -6751,7 +6946,7 @@ fn production_blueprint_catalog_preserves_instances_across_projects_and_revision
     choose(&mut app, 1.);
     app.invoke_send("xr-bp-select".into(), 1., 0., 0., 0.);
     let first = std::fs::read(root.join("blueprints.json"))?;
-    app.set_xr_buffer(include_str!("samples/actor.xr").into());
+    app.set_xr_buffer(studio::logic::source::EXAMPLE.into());
     app.invoke_action("xr-apply".into());
     app.invoke_action("xr-bp-update".into());
     assert!(app.get_failed(), "variant parameter must still exist");
@@ -6795,7 +6990,7 @@ fn production_blueprint_catalog_preserves_instances_across_projects_and_revision
 fn production_two_pinned_windows_and_vertical_split_restore()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("pin-pair-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_open_workbench();
@@ -6845,7 +7040,7 @@ fn production_two_pinned_windows_and_vertical_split_restore()
 fn production_free_blend_grid_edits_survive_play_and_export_validation()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("blend-grid-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_open_workbench();
@@ -6892,7 +7087,7 @@ fn production_free_blend_grid_edits_survive_play_and_export_validation()
 fn production_rig_constraints_reject_cycles_solve_live_and_bake_contacts()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("rig-graph-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_open_workbench();
@@ -6982,7 +7177,7 @@ fn production_cinematic_tracks_are_portable_and_seek_never_dispatches_cues()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("xr-cutscene-{}", std::process::id()));
     let export = root.with_extension("copy");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("model".into());
@@ -7095,7 +7290,7 @@ fn production_animation_graph_breaks_after_actual_guard_and_browses_without_repl
         map::WorldMap,
     };
     let dir = std::env::temp_dir().join(format!("motion-stop-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let path = dir.join("arena.tmj");
     let mut map = WorldMap::from_tiled(&std::fs::read(&path)?)?;
     let mut graph = Graph::from_animator(&Animator::default());
@@ -7193,7 +7388,7 @@ fn production_plugin_preview_is_validated_committed_once_and_observable()
         }
     }
     let dir = std::env::temp_dir().join(format!("extension-{}", std::process::id()));
-    studio::create_project(&dir, "empty")?;
+    projects::create(&dir, "empty")?;
     let count = Rc::new(Cell::new(0));
     let events = Rc::new(RefCell::new(vec![]));
     let (mut app, _scope) = studio::open_project_with_plugins(
@@ -7233,7 +7428,7 @@ fn production_plugin_preview_is_validated_committed_once_and_observable()
 fn production_retarget_transfers_rotations_between_two_assets_without_moving_the_bind_joints()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-retarget-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let source = std::fs::read_to_string(dir.join("assets/prism.gltf"))?
         .replace("[-0.22,0.65,0]", "[-0.44,0.58,0]")
         .replace("[0.22,0.65,0]", "[0.44,0.58,0]");
@@ -7284,7 +7479,7 @@ fn production_retarget_transfers_rotations_between_two_assets_without_moving_the
 fn forge_layered_particles_survive_timeline_undo_and_playback()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("forge-fx-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_action("model".into());
     app.invoke_send("select".into(), 1., 0., 0., 0.);
@@ -7340,7 +7535,7 @@ fn forge_material_channels_preview_and_independent_reset() -> Result<(), Box<dyn
         map::WorldMap,
     };
     let dir = std::env::temp_dir().join(format!("forge-material-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("graph-material".into());
@@ -7454,7 +7649,7 @@ fn forge_material_channels_preview_and_independent_reset() -> Result<(), Box<dyn
 fn forge_split_stacks_persist_move_collapse_and_restore() -> Result<(), Box<dyn std::error::Error>>
 {
     let dir = std::env::temp_dir().join(format!("forge-dock-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, scope) = studio::open_project(&dir, false)?;
     app.invoke_preferences("tabs".into(), 0);
     app.invoke_dock(1, 2, 1.);
@@ -7501,7 +7696,7 @@ fn forge_split_stacks_persist_move_collapse_and_restore() -> Result<(), Box<dyn 
 fn forge_profiler_freezes_independently_and_exports_capture()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("forge-profile-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_action("play".into());
     app.invoke_send("panel".into(), 3., 0., 0., 0.);
@@ -7575,7 +7770,7 @@ fn forge_bent_sculpt_and_masked_forest_are_distinct_transactions()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_game::{foliage::Species, map::WorldMap};
     let dir = std::env::temp_dir().join(format!("forge-path-{}", std::process::id()));
-    studio::create_project(&dir, "empty")?;
+    projects::create(&dir, "empty")?;
     let (app, _scope) = studio::open_project(&dir, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     ui.click("terrain-mode");
@@ -7725,7 +7920,7 @@ fn conditional_breakpoints_match_committed_frames_and_real_locals()
     let (mut app, _scope) = studio::open(&file, &[])?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("xr-open".into());
-    app.set_xr_buffer(include_str!("samples/actor.xr").into());
+    app.set_xr_buffer(studio::logic::source::EXAMPLE.into());
     app.invoke_action("xr-apply".into());
     app.invoke_send("xr-select".into(), 2., 0., 0., 0.);
     app.set_xr_rule_source("angle".into());
@@ -7753,7 +7948,7 @@ fn conditional_breakpoints_match_committed_frames_and_real_locals()
 fn named_regions_compose_and_reopen_without_modifying_authored_scene()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xrack-regions-{}", std::process::id()));
-    studio::create_project(&dir, "empty")?;
+    projects::create(&dir, "empty")?;
     let (app, scope) = studio::open_project(&dir, false)?;
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     ui.click("terrain-mode");
@@ -7804,7 +7999,7 @@ fn named_regions_compose_and_reopen_without_modifying_authored_scene()
 fn material_isolation_swap_prune_and_undo_preserve_scene_output()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xrack-focus-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("graph-material".into());
@@ -7845,7 +8040,7 @@ fn transition_probe_matches_runtime_priority_and_is_read_only()
     use xrack_ecs::Reflect;
     use xrack_game::{animation::Pose, graph::MotionGraph, map::WorldMap};
     let dir = std::env::temp_dir().join(format!("xrack-transitions-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("animation-view".into());
@@ -7909,7 +8104,7 @@ fn transition_probe_matches_runtime_priority_and_is_read_only()
 fn extension_presets_recall_both_offsets_and_preview_is_atomic()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xrack-plugin-preset-{}", std::process::id()));
-    studio::create_project(&dir, "empty")?;
+    projects::create(&dir, "empty")?;
     let (mut app, scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("plugin".into());
@@ -7960,7 +8155,7 @@ fn extension_presets_recall_both_offsets_and_preview_is_atomic()
 fn material_cleanup_rejects_removing_an_inherited_override_target()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xrack-prune-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("graph-material".into());
@@ -8024,7 +8219,7 @@ fn named_plugin_schema_and_cross_plugin_search_respect_stable_ids()
         }
     }
     let dir = std::env::temp_dir().join(format!("xrack-schemas-{}", std::process::id()));
-    studio::create_project(&dir, "empty")?;
+    projects::create(&dir, "empty")?;
     assert!(studio::open_project_with_plugins(&dir, vec![Box::new(Tool("a", "A", true))]).is_err());
     assert!(
         studio::open_project_with_plugins(
@@ -8065,7 +8260,7 @@ fn named_plugin_schema_and_cross_plugin_search_respect_stable_ids()
 fn transaction_window_groups_reversible_changes_and_rejects_stale_targets()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("history-tools-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_action("model".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
@@ -8115,7 +8310,7 @@ fn transaction_window_groups_reversible_changes_and_rejects_stale_targets()
 #[test]
 fn local_handles_nudges_and_drag_share_the_yaw_basis() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("local-tools-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, scope) = studio::open_project(&dir, false)?;
     app.invoke_action("model".into());
     app.invoke_edit_transform(1, "yaw".into(), "90".into());
@@ -8157,7 +8352,7 @@ fn local_handles_nudges_and_drag_share_the_yaw_basis() -> Result<(), Box<dyn std
 fn nested_blend_tree_preserves_clips_across_undo_save_and_play()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("blend-tree-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_send("wb-tab".into(), 7., 0., 0., 0.);
@@ -8212,7 +8407,7 @@ fn nested_blend_tree_preserves_clips_across_undo_save_and_play()
 fn functions_expand_as_typed_nodes_and_survive_without_the_library()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("mf-tools-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, scope) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("graph-material".into());
@@ -8262,7 +8457,7 @@ fn functions_expand_as_typed_nodes_and_survive_without_the_library()
 fn shared_reimport_rejects_stale_reviews_and_publishes_complete_batch()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("impact-tools-{}", std::process::id()));
-    studio::create_project(&dir, "patrol")?;
+    projects::create(&dir, "patrol")?;
     let file = dir.join("assets.json");
     let second = dir.join("assets/paired.obj");
     let original = dir.join("assets/beacon.obj");
@@ -8365,7 +8560,7 @@ fn registered_panels_render_values_and_route_only_declared_commands()
         }
     }
     let dir = std::env::temp_dir().join(format!("panel-tools-{}", std::process::id()));
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     assert!(studio::open_project_with_plugins(&dir, vec![Box::new(Inspector(true))]).is_err());
     let (mut app, _scope) =
         studio::open_project_with_plugins(&dir, vec![Box::new(Inspector(false))])?;
@@ -8397,7 +8592,7 @@ fn asset_tabs_preserve_staged_edits_and_protect_pinned_or_dirty_documents()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_send("wb-tab".into(), 9., 0., 0., 0.);
@@ -8443,7 +8638,7 @@ fn tree_canvas_addresses_branches_and_uses_bone_subtree_in_play()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_send("wb-tab".into(), 7., 0., 0., 0.);
@@ -8508,7 +8703,7 @@ fn linked_materials_publish_across_scenes_and_do_not_clobber_local_edits()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     let select = |app: &mut Studio, level: f64| {
         app.invoke_action("close-panel".into());
@@ -8574,7 +8769,7 @@ fn layers_hide_in_viewport_and_sublevels_refresh_and_undo() -> Result<(), Box<dy
 {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut a, _scope) = studio::open_project(&root, false)?;
     a.invoke_send("select".into(), 1., 0., 0., 0.);
     a.invoke_action("layer-open".into());
@@ -8619,7 +8814,7 @@ fn property_inspector_filters_pins_and_commits_only_valid_drafts()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.set_details_search("Appearance.yaw".into());
@@ -8661,7 +8856,7 @@ fn loopback_play_instances_recover_missed_steps_and_keep_source_untouched()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     let original = std::fs::read(root.join("arena.tmj"))?;
     app.invoke_action("lab-open".into());
@@ -8810,7 +9005,7 @@ fn skeletal_subtree_mask_leaves_opposite_wing_on_base_clip()
     use xrack_runtime::scene3d::{MeshAnimationBlend, MeshAnimationLayer, MeshAsset, MeshPlayback};
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_send("wb-tab".into(), 7., 0., 0., 0.);
@@ -8910,7 +9105,7 @@ fn plugin_controls_validate_registration_and_live_widget_limits()
     }
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     assert!(studio::open_project_with_plugins(&root, vec![Box::new(Controls(true))]).is_err());
     let (mut app, _scope) =
         studio::open_project_with_plugins(&root, vec![Box::new(Controls(false))])?;
@@ -8938,7 +9133,7 @@ fn project_material_history_survives_migration_export_install_and_stale_writers(
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("source");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let open = |dir: &std::path::Path| -> std::io::Result<_> {
         let (mut app, scope) = studio::open_project(dir, false)?;
         app.invoke_send("select".into(), 1., 0., 0., 0.);
@@ -8985,7 +9180,7 @@ fn project_material_history_survives_migration_export_install_and_stale_writers(
     assert!(a.get_failed());
     assert_eq!(std::fs::read(&exchange)?, saved);
     let imported = temp.path().join("imported");
-    studio::create_project(&imported, "arena")?;
+    projects::create(&imported, "arena")?;
     let (mut target, _target) = open(&imported)?;
     target.set_function_path(exchange.to_string_lossy().into_owned());
     target.invoke_action("mf-import".into());
@@ -9015,7 +9210,7 @@ fn project_material_history_survives_migration_export_install_and_stale_writers(
         assert!(!app.get_failed(), "{}", app.get_notice());
         assert_eq!(app.get_graph_nodes().len(), 6);
     }
-    // A legacy workspace only has the two maps inside its layout file.
+    // A private layout cannot repopulate a deleted shared catalog.
     let encoded = String::from_utf8(v1)?;
     let start = encoded.find("\"library\": ").unwrap() + "\"library\": ".len();
     std::fs::write(
@@ -9023,11 +9218,9 @@ fn project_material_history_survives_migration_export_install_and_stale_writers(
         &encoded[start..encoded.rfind('}').unwrap()],
     )?;
     std::fs::remove_file(&catalog)?;
-    let (mut legacy, _scope) = open(&root)?;
-    legacy.invoke_send("mf-select".into(), 0., 0., 0., 0.);
-    assert_eq!(legacy.get_function_name(), "Panels");
-    legacy.invoke_action("save".into());
-    assert!(catalog.exists());
+    let (mut isolated, _scope) = open(&root)?;
+    isolated.invoke_action("save".into());
+    assert!(!catalog.exists());
     std::fs::write(&catalog, b"{\"version\":2,\"library\":{}}")?;
     assert!(studio::open_project(&root, false).is_err());
     Ok(())
@@ -9038,7 +9231,7 @@ fn nested_layer_plan_rejects_cycles_stale_review_and_preserves_offsets()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("game");
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let (mut app, _scope) = studio::open_project(&root, false)?;
     let switch = |a: &mut Studio, scene: f64| {
         a.invoke_send("open-scene".into(), scene, 0., 0., 0.);
@@ -9102,7 +9295,7 @@ fn pinned_tabs_restore_camera_and_draft_undo_stays_in_document()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("game");
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, owner) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_send("wb-tab".into(), 7., 0., 0., 0.);
@@ -9137,7 +9330,7 @@ fn details_clipboard_and_reset_are_atomic_on_a_mixed_selection()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("game");
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _owner) = studio::open_project(&dir, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.set_details_search("Appearance.yaw".into());
@@ -9169,7 +9362,7 @@ fn play_lab_retries_delayed_inputs_and_rejoins_after_history_eviction()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("game");
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut a, _scope) = studio::open_project(&dir, false)?;
     a.invoke_action("lab-open".into());
     a.invoke_action("lab-start".into());
@@ -9243,7 +9436,7 @@ fn play_lab_retries_delayed_inputs_and_rejoins_after_history_eviction()
 fn sequencer_batch_edit_is_atomic_and_loop_respects_both_markers()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("studio-sequencer-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _owner) = studio::open_project(&root, false)?;
     app.invoke_send("select".into(), 1., 0., 0., 0.);
     app.invoke_action("model".into());
@@ -9299,7 +9492,7 @@ fn sequencer_batch_edit_is_atomic_and_loop_respects_both_markers()
 #[test]
 fn effect_module_order_and_state_trees_survive_reopen() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("studio-modules-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut app, _owner) = studio::open_project(&root, false)?;
     app.invoke_action("model".into());
     app.invoke_send("select".into(), 1., 0., 0., 0.);
@@ -9375,7 +9568,7 @@ fn effect_module_order_and_state_trees_survive_reopen() -> Result<(), Box<dyn st
 fn painted_masks_and_model_batch_keep_separate_undo_history()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("studio-batch-{}", std::process::id()));
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut a, _owner) = studio::open_project(&root, false)?;
     a.invoke_action("model".into());
     a.invoke_toggle_landscape();
@@ -9437,8 +9630,8 @@ fn authoritative_preview_assigns_seats_replays_input_and_checks_sources()
     let root = tempfile::tempdir()?;
     let p = root.path().join("local");
     let other = root.path().join("different");
-    studio::create_project(&p, "empty")?;
-    studio::create_project(&other, "empty")?;
+    projects::create(&p, "empty")?;
+    projects::create(&other, "empty")?;
     let path = p.join("scene.tmj");
     let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&path)?)?;
     map.place("spawn", [420, 320])?;
@@ -9587,7 +9780,7 @@ fn tool_bindings_search_across_levels_and_reopen_with_dock_position()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("tools");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut a, _owner) = studio::open_project(&root, false)?;
     a.invoke_open_workbench();
     a.invoke_send("wb-bind-tool".into(), 0., 0., 0., 0.);
@@ -9641,7 +9834,7 @@ fn rig_bakes_clip_and_extracts_root_translation_transactionally()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("root-motion");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut a, _owner) = studio::open_project(&root, false)?;
     a.invoke_send("select".into(), 1., 0., 0., 0.);
     a.invoke_send("wb-tab".into(), 5., 0., 0., 0.);
@@ -9688,7 +9881,7 @@ fn pbr_inputs_compile_independent_of_order_and_diagnose_unused_nodes()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("packed");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut a, _owner) = studio::open_project(&root, false)?;
     a.invoke_send("select".into(), 1., 0., 0., 0.);
     a.invoke_action("graph-material".into());
@@ -9729,7 +9922,7 @@ fn pbr_inputs_compile_independent_of_order_and_diagnose_unused_nodes()
 fn scene_stream_profile_roundtrips_and_is_undoable() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("lod");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut a, _owner) = studio::open_project(&root, false)?;
     a.invoke_action("model".into());
     a.invoke_toggle_landscape();
@@ -9771,7 +9964,7 @@ fn floating_group_preserves_identity_drag_resize_and_layout()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("floating");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut a, _owner) = studio::open_project(&root, false)?;
     a.invoke_preferences("tabs".into(), 0);
     a.invoke_dock(1, 4, 1.);
@@ -9819,7 +10012,7 @@ fn multiplayer_conflicts_keep_other_edits_and_create_a_recovery_copy()
     use std::time::Duration;
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("review");
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let path = root.join("scene.tmj");
     let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&path)?)?;
     map.place("oak", [200, 205])?;
@@ -9896,7 +10089,7 @@ fn root_motor_uses_collision_and_matching_uses_actual_displacement()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("locomotion");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let path = root.join("arena.tmj");
     let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&path)?)?;
     map.scene.terrain = None;
@@ -9911,6 +10104,7 @@ fn root_motor_uses_collision_and_matching_uses_actual_displacement()
         [(
             "Collider".to_string(),
             [
+                ("$version".into(), "2".into()),
                 ("shape".into(), "box".into()),
                 ("radius".into(), "60".into()),
                 ("bounce".into(), "0".into()),
@@ -10034,7 +10228,7 @@ fn catalog_counts_unplaced_assets_and_reviews_unrelated_sources()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("catalog");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let path = root.join("assets.json");
     std::fs::copy(
         root.join("assets/prism.gltf"),
@@ -10093,7 +10287,7 @@ fn restrictive_budget_defers_expensive_pages_without_stalling()
     };
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("budget");
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let path = root.join("scene.tmj");
     let mut map = WorldMap::from_tiled(&std::fs::read(&path)?)?;
     map.scene.terrain = Some(Terrain::sample([128, 96], 40, |_| 0, |_| Surface::Grass)?);
@@ -10119,7 +10313,7 @@ fn geometry_preflight_uses_real_static_pages_without_replacing_the_source()
     use std::fmt::Write;
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("geometry");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let file = root.join("assets/beacon.obj");
     let mut grid = String::new();
     const N: usize = 20;
@@ -10174,7 +10368,7 @@ fn nested_float_groups_collapse_and_preserve_single_ownership()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("tiles");
-    studio::create_project(&dir, "arena")?;
+    projects::create(&dir, "arena")?;
     let (mut app, _scope) = studio::open_project(&dir, false)?;
     app.invoke_preferences("tabs".into(), 0);
     for i in [1, 3, 0] {
@@ -10221,7 +10415,7 @@ fn package_versions_validate_inertly_and_never_install_native_code()
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("packages");
     let file = temp.path().join("tools.json");
-    studio::create_project(&root, "arena")?;
+    projects::create(&root, "arena")?;
     let (mut a, _s) = studio::open_project(&root, false)?;
     a.invoke_send("select".into(), 1., 0., 0., 0.);
     a.invoke_action("plugin".into());
@@ -10279,7 +10473,7 @@ fn distant_models_keep_material_identity_until_near_instances_replace_them()
     use xrack_game::map::{MapFile, WorldMap};
     let tmp = tempfile::tempdir()?;
     let project = tmp.path().join("materials");
-    studio::create_project(&project, "patrol")?;
+    projects::create(&project, "patrol")?;
     let path = project.join("scene.tmj");
     let mut m = WorldMap::new([32, 20], [32, 32])?;
     m.place("spawn", [512, 320])?;
@@ -10336,7 +10530,7 @@ fn workspace_dependencies_guard_install_rollback_and_uninstall()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("extensions");
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let file = temp.path().join("ext.json");
     let package = |id: &str, n: u32, deps: &str| {
         format!(
@@ -10394,7 +10588,7 @@ fn physical_replay_rebuilds_gravity_and_reports_first_divergence()
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("physical");
     let tape = temp.path().join("flight.xrreplay");
-    studio::create_project(&root, "empty")?;
+    projects::create(&root, "empty")?;
     let file = root.join("scene.tmj");
     let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&file)?)?;
     let id = map.place("box", [200, 200])?;
@@ -10440,7 +10634,7 @@ fn authoritative_tapes_replay_after_animated_properties_and_falling_bodies()
     local.block_on(&runtime, async {
         for physical in [false, true] {
             let project = tmp.path().join(format!("world-{physical}"));
-            studio::create_project(&project, "arena")?;
+            projects::create(&project, "arena")?;
             let file = project.join("arena.tmj");
             let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&file)?)?;
             let mut data = map.scene.components(1).unwrap().clone();
@@ -10538,8 +10732,8 @@ fn language_switch_preserves_draft_and_follows_user_between_projects()
     let first = temp.path().join("first");
     let second = temp.path().join("second");
     let settings = temp.path().join("user-settings");
-    studio::create_project(&first, "arena")?;
-    studio::create_project(&second, "empty")?;
+    projects::create(&first, "arena")?;
+    projects::create(&second, "empty")?;
     let scene = first.join("arena.tmj");
     let saved = std::fs::read(&scene)?;
     let (mut app, _scope) = studio::open_project(&first, false)?;
@@ -10621,5 +10815,354 @@ fn invalid_preferences_do_not_prevent_session_language_changes()
     assert!(editor.get_failed());
     assert_eq!(editor.get_ui_language(), "zh-CN");
     assert_eq!(std::fs::read_to_string(preference)?.trim(), "zh-CN");
+    Ok(())
+}
+
+#[test]
+fn linked_sources_guard_conflicts_and_reload_live_world() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("project");
+    projects::create(&dir, "arena")?;
+    let (mut app, _scope) = studio::open_project(&dir, false)?;
+    let run = |a: &mut Studio, command: &str| {
+        a.invoke_action(command.into());
+        assert!(!a.get_failed(), "{command} · {}", a.get_notice());
+    };
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    run(&mut app, "xr-open");
+    run(&mut app, "xr-create");
+    let original = app.get_xr_source();
+    app.set_xr_file("scripts/../Bad.xr".into());
+    app.invoke_action("xr-file-link".into());
+    assert!(app.get_failed());
+    assert!(!dir.join("Bad.xr").exists());
+    let name = "scripts/Spin.xr";
+    let file = dir.join(name);
+    app.set_xr_file(name.into());
+    run(&mut app, "xr-file-link");
+    assert_eq!(std::fs::read_to_string(&file)?, original);
+    assert!(app.get_xr_watch_files());
+    assert_eq!(app.get_xr_linked_file(), name);
+    run(&mut app, "save");
+    let fast = original.replace("frame * 2", "frame * 5");
+    let slow = original.replace("frame * 2", "frame * 3");
+    std::fs::write(&file, &fast)?;
+    run(&mut app, "xr-file-tick");
+    assert_eq!(app.get_xr_buffer(), fast);
+    run(&mut app, "undo");
+    assert_eq!(app.get_xr_source(), original);
+    run(&mut app, "xr-file-tick");
+    assert_eq!(app.get_xr_source(), original);
+    run(&mut app, "redo");
+    app.set_xr_buffer(slow.clone());
+    std::fs::write(&file, &original)?;
+    app.invoke_action("xr-file-tick".into());
+    assert!(app.get_failed());
+    assert_eq!(app.get_xr_buffer(), slow);
+    run(&mut app, "xr-apply");
+    assert!(app.get_xr_file_dirty());
+    for cmd in ["xr-file-write", "save"] {
+        app.invoke_action(cmd.into());
+        assert!(app.get_failed(), "{cmd}");
+        assert_eq!(std::fs::read_to_string(&file)?, original);
+    }
+    run(&mut app, "xr-file-reload");
+    assert_eq!(app.get_xr_source(), original);
+    app.set_xr_buffer(slow.clone());
+    run(&mut app, "xr-apply");
+    run(&mut app, "xr-file-write");
+    assert_eq!(std::fs::read_to_string(&file)?, slow);
+    run(&mut app, "save");
+    run(&mut app, "play");
+    run(&mut app, "pause");
+    run(&mut app, "step");
+    assert_eq!(app.get_points()[0].yaw, 3.);
+    run(&mut app, "spawn");
+    std::fs::write(&file, "invalid")?;
+    app.invoke_action("xr-file-tick".into());
+    assert!(app.get_failed());
+    run(&mut app, "step");
+    assert_eq!(app.get_points()[0].yaw, 6.);
+    std::fs::write(&file, &fast)?;
+    run(&mut app, "xr-file-tick");
+    run(&mut app, "step");
+    assert_eq!(app.get_points()[0].yaw, 15.);
+    assert_eq!(app.get_points().last().unwrap().yaw, 15.);
+    run(&mut app, "stop");
+    let output = tmp.path().join("snapshot");
+    studio::build_project(&dir, &output, false)?;
+    assert_eq!(std::fs::read_to_string(output.join(name))?, fast);
+    std::fs::remove_file(&file)?;
+    assert_eq!(studio::check_project(&output, 4)?, 4);
+    assert!(studio::check_project(&dir, 0).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(output.join(name), &file)?;
+        assert!(studio::check_project(&dir, 0).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn rust_module_and_linked_actor_share_one_profile_across_worlds()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rotor::RotorModule;
+    use std::{collections::BTreeMap, time::Duration};
+    let profile = studio::GameProfile::new()?.with::<RotorModule>()?;
+    assert!(profile.clone().with::<RotorModule>().is_err());
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("project");
+    projects::create(&dir, "empty")?;
+    let path = dir.join("scene.tmj");
+    let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&path)?)?;
+    let mut data = map.scene.components(1).cloned().unwrap_or_default();
+    profile.attach_data(&mut data, "Rotor")?;
+    profile.attach_data(&mut data, "XRack")?;
+    map.set_components(1, data)?;
+    std::fs::write(&path, map.to_tiled()?)?;
+    let (mut app, _scope) = studio::open_project_with_profile(&dir, false, profile.clone())?;
+    let actor = rotor::SCRIPT;
+    let name = rotor::NAME;
+    std::fs::create_dir(dir.join("scripts"))?;
+    std::fs::write(dir.join(name), actor)?;
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    app.invoke_action("xr-open".into());
+    app.set_xr_file(name.into());
+    for cmd in ["xr-file-link", "save", "play", "pause", "step"] {
+        app.invoke_action(cmd.into());
+        assert!(!app.get_failed(), "{cmd} · {}", app.get_notice());
+    }
+    assert_eq!(app.get_points()[0].yaw, 7.);
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("scripts/Rotor.xr.fields.json"))?)?;
+    assert!(
+        meta["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field["owner"] == "Rotor"
+                && field["path"] == "angle"
+                && field["kind"] == "int"
+                && field.get("value").is_none())
+    );
+    assert!(studio::check_project(&dir, 1).is_err());
+    assert_eq!(
+        studio::check_project_with_profile(&dir, 1, profile.clone())?,
+        1
+    );
+    let source = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&path)?)?;
+    let exported = tmp.path().join("exported");
+    studio::build_project_with_profile(&dir, &exported, false, profile.clone())?;
+    assert_eq!(
+        std::fs::read_to_string(exported.join(rotor::NAME))?,
+        rotor::SCRIPT
+    );
+    assert_eq!(
+        studio::check_project_with_profile(&exported, 2, profile.clone())?,
+        2
+    );
+    let mut sim = xrack_game_editor::Simulation::with_profile(
+        source.clone(),
+        Default::default(),
+        false,
+        BTreeMap::new(),
+        profile,
+    )?;
+    sim.advance_to(Duration::from_millis(20))?;
+    let angle = |sim: &xrack_game_editor::Simulation| {
+        sim.session.inspect(1, "Rotor").unwrap().stored["angle"].clone()
+    };
+    assert_eq!(angle(&sim), "7");
+    let mut replica = sim.session.fork(&source)?;
+    assert_eq!(replica.profile().modules(), sim.session.profile().modules());
+    let copy = replica.spawn(1)?;
+    replica.step().map_err(std::io::Error::other)?;
+    for id in [1, copy] {
+        assert_eq!(replica.inspect(id, "Rotor").unwrap().stored["angle"], "14");
+    }
+    assert_eq!(replica.retire(copy)?, 1);
+    assert_eq!(angle(&sim), "7");
+    let mut restored = sim.restored(&sim.checkpoint()?)?;
+    restored.advance_to(Duration::from_millis(40))?;
+    assert_eq!(angle(&restored), "14");
+    let mut changed = source;
+    changed.place("guard", [800, 400])?;
+    let mut next = restored.reconfigured(changed, Default::default(), Default::default())?;
+    next.advance_to(Duration::from_millis(60))?;
+    assert_eq!(angle(&next), "21");
+    Ok(())
+}
+
+#[test]
+fn paused_spawn_becomes_an_undoable_registered_prefab() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("project");
+    projects::create(&dir, "empty")?;
+    let profile = studio::GameProfile::new()?.with::<rotor::RotorModule>()?;
+    let path = dir.join("scene.tmj");
+    let mut map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&path)?)?;
+    let mut data = Default::default();
+    profile.attach_data(&mut data, "Rotor")?;
+    map.set_components(1, data)?;
+    std::fs::write(&path, map.to_tiled()?)?;
+    let (mut app, _scope) = studio::open_project_with_profile(&dir, true, profile.clone())?;
+    app.invoke_action("keep-spawn".into());
+    assert!(app.get_failed() && app.get_playing());
+    app.invoke_action("spawn".into());
+    assert!(app.get_can_keep_spawn());
+    app.invoke_action("keep-spawn".into());
+    assert!(app.get_failed() && app.get_playing());
+    app.invoke_action("pause".into());
+    app.invoke_action("step".into());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("keep-spawn");
+    assert!(
+        !ui.component().get_playing(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert!(ui.component().get_linked_prefab());
+    ui.click("undo");
+    assert_eq!(ui.component().get_points().len(), 1);
+    ui.click("redo");
+    assert_eq!(ui.component().get_points().len(), 2);
+    ui.click("save");
+    let map = xrack_game::map::WorldMap::from_tiled(&std::fs::read(dir.join("scene.tmj"))?)?;
+    assert_eq!(map.scene.prefabs().len(), 1);
+    let fields = map.scene.components(map.objects[1].id).unwrap();
+    assert_eq!(fields["Rotor"]["angle"], "7");
+    assert!(!fields.keys().any(|name| name.starts_with("studio.")));
+    assert_eq!(studio::check_project_with_profile(&dir, 2, profile)?, 2);
+    Ok(())
+}
+
+#[test]
+fn native_review_keeps_local_overrides_until_selected_and_rejects_stale_data()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::{
+        map::{EditChoice, WorldMap},
+        scenes::SceneCatalog,
+    };
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("native");
+    projects::create(&dir, "empty")?;
+    let profile = studio::GameProfile::new()?.with::<rotor::RotorModule>()?;
+    let mut catalog = SceneCatalog::default();
+    catalog.set_modules(profile.modules())?;
+    std::fs::write(dir.join("scenes.json"), catalog.encode()?)?;
+    std::fs::create_dir(dir.join("scripts"))?;
+    std::fs::write(dir.join(rotor::NAME), rotor::SCRIPT)?;
+    let mut defaults = profile.declarations("scene")?;
+    let r = defaults[0].components.get_mut("Rotor").unwrap();
+    r.insert("angle".into(), "10".into());
+    r.insert("step".into(), "3".into());
+    let initial = WorldMap::new([32, 20], [32, 32])?;
+    let plan = initial.regenerate(defaults, &profile, |_| Ok(EditChoice::Local))?;
+    let mut map = plan.preview().clone();
+    let id = map.generated_id("rotor.main").unwrap();
+    let mut data = map.scene.components(id).unwrap().clone();
+    data.get_mut("Rotor")
+        .unwrap()
+        .insert("angle".into(), "90".into());
+    map.set_components(id, data)?;
+    map.set_label(id, "Edited")?;
+    let path = dir.join("scene.tmj");
+    std::fs::write(&path, map.to_tiled()?)?;
+    let allowed = studio::GameProfile::new()?.allow::<rotor::RotorModule>()?;
+    let (app, _scope) = studio::open_project_with_profile(&dir, false, allowed)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("files");
+    ui.click("sync-native");
+    assert_eq!(
+        ui.component().get_review_mode(),
+        4,
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(ui.component().get_review_options().len(), 1);
+    assert!(!ui.component().get_review_options()[0].chosen);
+    ui.click("review-commit");
+    ui.click("save");
+    let merged = WorldMap::from_tiled(&std::fs::read(&path)?)?;
+    let values = &merged.scene.components(id).unwrap()["Rotor"];
+    assert_eq!(values["angle"], "90");
+    assert_eq!(values["step"], "7");
+    assert_eq!(merged.label(id), Some("Edited"));
+    ui.click("undo");
+    ui.click("files");
+    ui.click("sync-native");
+    ui.update(|app| app.invoke_send("review-native-toggle".into(), 0., 0., 0., 0.));
+    assert!(
+        ui.component().get_review_options()[0].chosen,
+        "{}",
+        ui.component().get_notice()
+    );
+    ui.click("review-commit");
+    ui.click("save");
+    let accepted = WorldMap::from_tiled(&std::fs::read(&path)?)?;
+    assert_eq!(
+        accepted.scene.components(id).unwrap()["Rotor"]["angle"],
+        "0"
+    );
+    assert_eq!(accepted.generated_id("rotor.main"), Some(id));
+    Ok(())
+}
+
+#[test]
+fn project_readers_share_file_checks_and_preserve_distinct_version_policies() -> std::io::Result<()>
+{
+    use std::fs;
+    use studio::{GameProject, ProjectDocument};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("project");
+    let game = GameProject {
+        game: "sample",
+        validate: xrack_game::map::WorldMap::validate,
+    };
+    let map = xrack_game::map::WorldMap::new([16, 16], [32, 32])?;
+    game.create(&root, &[("Start", map.clone())])?;
+    let file = root.join("game.json");
+    let original = fs::read(&file)?;
+    let path = game.level(&root, None)?;
+    assert_eq!(ProjectDocument::load(&root, None)?.path, path);
+    let rejected = || {
+        assert!(game.level(&root, None).is_err());
+        assert!(ProjectDocument::load(&root, None).is_err());
+    };
+    for levels in [
+        vec!["Start", "Start"],
+        vec!["Start", "../Other"],
+        vec!["Other"],
+    ] {
+        fs::write(
+            &file,
+            serde_json::to_vec(
+                &serde_json::json!({"version":1,"game":"sample","entry":"Start","levels":levels}),
+            )?,
+        )?;
+        rejected();
+    }
+    fs::write(&file, [original.as_slice(), &vec![b' '; 16384]].concat())?;
+    rejected();
+    let mut extra: serde_json::Value = serde_json::from_slice(&original)?;
+    extra["requires"] = serde_json::json!(["simulation"]);
+    extra["scene_schema"] = 2.into();
+    fs::write(&file, serde_json::to_vec(&extra)?)?;
+    assert!(game.level(&root, None).is_err());
+    let linked = ProjectDocument::load(&root, None)?;
+    let copy = linked.save_copy(&linked.bytes, None)?;
+    let reopened = ProjectDocument::load(copy.parent().unwrap(), None)?;
+    assert_eq!(reopened.requires, ["simulation"]);
+    assert_eq!(reopened.schema, 2);
+    assert_eq!(reopened.bytes, linked.bytes);
+    #[cfg(unix)]
+    {
+        let real = root.join("original.json");
+        fs::write(&real, original)?;
+        fs::remove_file(&file)?;
+        std::os::unix::fs::symlink(real, file)?;
+        rejected();
+    }
     Ok(())
 }

@@ -31,6 +31,7 @@ tokio = "=1.54.1"
 xrack-macros = { path = "crates/xrack-macros", version = "0.14.0" }
 xrack-ecs = { path = "crates/xrack-ecs", version = "0.14.0" }
 xrack-game = { path = "crates/xrack-game", version = "0.14.0" }
+xrack-game-editor = { path = "crates/xrack-game-editor" }
 xrack-parser = { path = "crates/xrack-parser", version = "0.14.0" }
 xrack-core = { path = "crates/xrack-core", version = "0.14.0" }
 xrack-runtime = { path = "crates/xrack-runtime", version = "0.14.0" }

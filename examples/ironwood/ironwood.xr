@@ -4,9 +4,10 @@ export struct SystemLine {
     slot: int, phase: string, label: string, needs: string, count: string, queued: int, ratio: float, cost: string,
 }
 
-export struct StudioRow { slot: int, key: int, caption: string, chosen: bool, group: bool }
 
 export struct Figure {
+    custom-mesh:bool, model:meshasset3d, surface:meshmaterial3d, tinted:bool, tint:color,
+    pitch:float, roll:float, once-only:bool, next-clip:string, next-phase:float, next-loop:bool, blend:float,
     kind: int, x: float, z: float, altitude: float, size: float, yaw: float, clip: string, phase: float,
     radius: float, health: float, height: float, chosen: bool, enemy: bool, flash: bool, warded: bool, chilled: bool, inspired: bool,
 }
@@ -20,6 +21,100 @@ export struct Guide { x: float, y: float, label: string, hostile: bool }
 export struct Mark { x: float, z: float, text: string, heal: bool, phase: float }
 export struct Effect { x: float, z: float, altitude: float, radius: float, kind: int, phase: float }
 
+struct RiverFrame { x:float, y:float, z:float, w:float }
+struct FieldMaterial {
+    material-shader: string, shader-parameters: vector3d, roughness: float, metallic: float,
+}
+
+export struct SpellBurst { time:float, count:int }
+export struct SpellEmitter {
+    position:point3d, color:color, size:float, end-size:float, lifetime:float,
+    velocity:vector3d, velocity-spread:vector3d, gravity:vector3d,
+    seed:int, intensity:float, start-time:float, bursts:[SpellBurst],
+    fade-out:float, size-variation:float, max-particles:int,
+}
+
+export struct Surge {
+    model:meshasset3d, x:float, z:float, y:float, radius:float, height:float, spin:float, alpha:float,
+}
+
+export struct Trail {
+    x:float, z:float, altitude:float, dx:float, dz:float, rise:float,
+    kind:int, enemy:bool, landed:bool, phase:float,
+}
+
+// Each cell is a white alpha mask, so terrain and transient light use the
+// same palette. Leave one transparent texel at each edge for filtering.
+component Arcana inherits Image {
+    in property <int> tile;
+    in property <color> hue: #ffffff;
+    colorize <- root.hue;
+    source: @image-url("assets/arcana.svg"); image-fit:fill;
+    source-clip-x <- root.tile % 4 * 256 + 1;
+    source-clip-y <- (root.tile - root.tile % 4) / 4 * 256 + 1;
+    source-clip-width:254; source-clip-height:254;
+}
+
+component SpellFront inherits Rectangle {
+    in property <Effect> fx;
+    in property <float> zoom;
+    in property <image> warning;
+    in property <length> wide;
+    in property <length> tall;
+    width <- root.wide; height <- root.tall;
+    border-radius:300px; border-width <- root.fx.kind==5 ? 2px : 0px;
+    border-color:#ff5625;
+    background <- root.fx.kind==5 ? #ed411e45 : #00000000;
+    opacity <- (root.fx.kind==5 ? 1 : 0.53)*(1-root.fx.phase*root.fx.phase);
+    Image { visible <- root.fx.kind==5; width:100%;height:100%;source <- root.warning;
+        image-fit:fill; colorize:#ff6c42; }
+    Arcana { visible <- root.fx.kind!=5; width:100%;height:100%;
+        opacity <- root.fx.kind==7 ? 0.24 : root.fx.kind==2 ? 0.55 : 0.76;
+        tile <- root.fx.kind>=6 ? root.fx.kind - 3 : root.fx.kind>=2 ? root.fx.kind - 2 : 0;
+        hue <- root.fx.kind==2 || root.fx.kind==9 ? #ffc457 : root.fx.kind==3 ? #60ffeb :
+            root.fx.kind==10 ? #c09aff : root.fx.kind==8 || root.fx.kind==6 || root.fx.kind==11 ? #aaf87a : #9ce6ff; }
+    Arcana { visible <- root.fx.kind!=5; tile:11; width:72%;height:72%;x <- root.wide*0.14;y <- root.tall*0.14;
+        opacity <- 1-root.fx.phase; hue <- root.fx.kind==2 || root.fx.kind==9 ? #ffaf3c : #d2fffb; }
+    // Directional meteor and layered contact flare for Starfall.
+    Rectangle { visible <- root.fx.kind==2; x <- root.wide/2;y <- root.tall/2;width:1px;height:1px;
+        transform <- Transform2D.rotation(29);
+        Rectangle { x:-16px; y <- -154px*root.zoom; width:32px; height <- 154px*root.zoom;
+            background: @linear-gradient(180deg,#ff833000,#ff7f2340,#ffc860a0); opacity <- (1-root.fx.phase)*(1-root.fx.phase); }
+        Path {x:-9px;y <- -176px*root.zoom;width:18px;height <- 176px*root.zoom;viewbox-width:18;viewbox-height:176;
+            commands:"M9 0L13 118L17 68L14 169L9 176L3 167L0 83L6 129Z";fill:#fff6c4;opacity <- 1-root.fx.phase; }
+        Arcana { x:-57px;y:-57px; width:114px; height:114px; tile:9; opacity <- 1-root.fx.phase; }
+    }
+}
+
+component AttackTrace inherits Rectangle {
+    in property <Trail> hit;
+    in property <float> angle;
+    in property <float> magnification;
+    private property <color> tint <- root.hit.enemy ? #ff7034 : root.hit.kind==2 ? #55cdff : #ffce70;
+    private property <length> span <- root.magnification * 64px;
+    width <- root.span; height <- root.span; background:#00000000;
+    transform <- Transform2D.around(Transform2D.rotation(root.angle),Point2D.new(root.span/2,root.span/2));
+    opacity <- root.hit.landed ? 1-root.hit.phase*root.hit.phase : 1;
+    // The nose is the projected damage point. The trail tapers behind it.
+    Rectangle { visible <- !root.hit.landed; x <- -root.span*0.46; y <- root.span*0.46;
+        width <- root.span*0.96; height <- root.span*0.08; border-radius:6px;
+        background <- root.hit.enemy ? @linear-gradient(90deg,#ff632000,#ff722091,#fff9ce)
+            : root.hit.kind==1 ? @linear-gradient(90deg,#ffd48100,#ffcf6680,#fff9c9) : @linear-gradient(90deg,#308eff00,#60d5ffa3,#ffffff); }
+    Path {visible <- !root.hit.landed && root.hit.kind==1; x <- root.span*0.03; y <- root.span*0.44;
+        width <- root.span*0.52; height <- root.span*0.12; viewbox-width:42;viewbox-height:10;
+        commands:"M0 0L10 4H31L28 0L42 5L28 10L31 6H10L0 10L4 5Z"; fill:#fff8db;stroke:#754723;stroke-width:0.6px;}
+    Arcana { tile:11; width <- root.span*0.68; height <- root.span*0.68; x <- root.span*0.16; y <- root.span*0.16; hue <- root.tint; }
+    Arcana { tile:11; width <- root.span*0.31; height <- root.span*0.31; x <- root.span*0.345; y <- root.span*0.345; }
+    private property <length> scatter <- root.span*(0.48+root.hit.phase*0.95);
+    Arcana { visible <- root.hit.landed; tile:9; hue <- root.tint;
+        width <- root.scatter; height <- root.scatter;
+        x <- (root.span - root.scatter)/2; y <- (root.span - root.scatter)/2; }
+    Arcana {visible <- root.hit.kind==0; tile:10; width <- root.span*1.35; height <- root.span*1.35;
+        x <- -root.span*0.29; y <- -root.span*0.175;
+        transform <- Transform2D.around(Transform2D.rotation(-58+root.hit.phase*108),Point2D.new(root.span*0.675,root.span*0.675));
+        hue <- root.hit.enemy ? #ffb173 : #fffbe5; }
+}
+
 export struct CampView {
     x: float, z: float, altitude: float, tier: int, known: bool, cleared: bool, label: string,
 }
@@ -29,7 +124,7 @@ export struct Treasure {
 export struct UnitSlot { idx: int, slot: int, kind: int, title: string, ratio: float, chosen: bool }
 export struct Squad { idx: int, kind: int, number: int, chosen: bool }
 export struct CardEntry {
-    slot: int, icon: int, key: string, cap: string, title: string, note: string, ready: bool, badge: string,
+    slot: int, icon: int, key: string, cap: string, title: string, caption: string, note: string, ready: bool, badge: string,
 }
 export struct PackSlot { index: int, icon: int, tier: int, hint: string }
 
@@ -115,11 +210,13 @@ component Emblem inherits Image {
     in property <int> kind;
     private property <int> column <- root.kind == 0 || root.kind == 7 || root.kind == 33 ? 1
         : root.kind == 1 || root.kind == 27 || root.kind == 8 ? 2 : root.kind == 2 || root.kind == 29 || root.kind == 31 || root.kind == 25 || root.kind == 18 || root.kind == 13 ? 3 : 0;
-    source <- root.kind == 35 ? @image-url("assets/tactics.svg") : @image-url("assets/portraits.png");
+    private property <int> legend <- root.kind == 11 || root.kind == 23 ? 0 : root.kind == 18 || root.kind == 24 ? 1
+        : root.kind == 29 || root.kind == 30 ? 2 : root.kind == 0 || root.kind == 3 ? 3 : -1;
+    source <- root.legend >= 0 ? @image-url("assets/legends.png") : root.kind == 35 ? @image-url("assets/tactics.svg") : @image-url("assets/portraits.png");
     image-fit: fill;
-    source-clip-x <- root.kind == 35 ? 1024 : root.column * 443 + 5;
-    source-clip-y <- root.kind == 5 || root.kind == 7 || root.kind == 8 || root.kind == 27 || root.kind == 13 ? 448 : 5;
-    source-clip-width <- root.kind == 35 ? 128 : 432; source-clip-height <- root.kind == 35 ? 128 : 432;
+    source-clip-x <- root.legend >= 0 ? root.legend * 313 + 6 : root.kind == 35 ? 1024 : root.column * 443 + 5;
+    source-clip-y <- root.legend >= 0 ? 6 : root.kind == 5 || root.kind == 7 || root.kind == 8 || root.kind == 27 || root.kind == 13 ? 448 : 5;
+    source-clip-width <- root.legend >= 0 ? 301 : root.kind == 35 ? 128 : 432; source-clip-height <- root.legend >= 0 ? 301 : root.kind == 35 ? 128 : 432;
 }
 
 component UnitPortrait inherits Rectangle {
@@ -188,21 +285,23 @@ component CardKey inherits Rectangle {
     background <- hit.pressed ? #75532e : @linear-gradient(180deg,#574330,#201c19 8%,#161619 75%,#332921);
     Sigil { x: 3px; y: 3px; width: 40px; height: 40px; visible <- root.entry.icon < 16;
         glyph <- root.entry.icon < 16 ? root.entry.icon : 0; }
+    private property <bool> ability <- root.entry.icon >= 40;
     Image { x: 3px; y: 3px; width: 40px; height: 40px; visible <- root.entry.icon >= 16;
-        source: @image-url("assets/tactics.svg"); image-fit: fill;
-        source-clip-x <- root.entry.icon >= 16 ? (root.entry.icon - 16) * 128 : 0;
-        source-clip-width: 128; source-clip-height: 128; }
+        source <- root.ability ? @image-url("assets/legends.png") : @image-url("assets/tactics.svg"); image-fit: fill;
+        source-clip-x <- root.ability ? root.entry.icon % 4 * 313 + 6 : root.entry.icon >= 16 ? (root.entry.icon - 16) * 128 : 0;
+        source-clip-y <- root.ability ? (root.entry.icon - root.entry.icon % 4 - 36) / 4 * 313 + 6 : 0;
+        source-clip-width <- root.ability ? 301 : 128; source-clip-height <- root.ability ? 301 : 128; }
     Rectangle { visible <- !root.entry.ready; x: 3px; y: 3px; width: 40px; height: 40px; background: #090a0eb0; }
-    Rectangle { visible <- root.entry.badge != ""; x: 1px; y: 22px; width: 44px; height: 19px;
+    Rectangle { visible <- !root.ability && root.entry.badge != ""; x: 1px; y: 22px; width: 44px; height: 19px;
         background <- root.entry.ready ? #3d2716ee : #090b10ef; border-radius: 1px; }
-    Text { x: 1px; y: 22px; width: 44px; height: 19px; text <- root.entry.badge; font-size: 11px;
+    Text { x <- root.ability ? 43px : 1px; y: 22px; width: 42px; height: 19px; text <- root.entry.badge; font-size: 11px;
         font-weight: 740; color <- root.entry.ready ? #fff6a2 : #ffe4ca;
         horizontal-alignment: center; vertical-alignment: center; }
-    Text { x: 44px; y: 3px; width: 39px; height: 18px; font-size: 13px; font-weight: 800;
+    Text { x: 44px; y <- root.ability && root.entry.badge == "" ? 12px : 3px; width: 39px; height: 18px; font-size <- root.ability ? 16px : 13px; font-weight: 800;
         color: #f2c265; text <- root.entry.cap; horizontal-alignment: center; vertical-alignment: center; }
-    Text { x: 44px; y: 21px; width: 39px; height: 21px; font-size: 12px; font-weight: 630;
+    Text { visible <- !root.ability; x: 44px; y: 21px; width: 39px; height: 21px; font-size: 11px; font-weight: 630;
         color <- root.entry.ready ? #f9e9c4 : #aaa49d;
-        text <- root.entry.title; horizontal-alignment: center; vertical-alignment: center; }
+        text <- root.entry.caption; max-lines:1; overflow <- elide; horizontal-alignment: center; vertical-alignment: center; }
     sensor := HoverHandler { width: 100%; height: 100%;
         hit := TouchArea { width: 100%; height: 100%; accessible-name <- root.entry.title + " " + root.entry.cap;
             clicked => { root.invoke.emit(); } }
@@ -245,36 +344,6 @@ component MenuKey inherits Button {
 }
 
 
-component StudioEntry inherits Rectangle {
-    in property <StudioRow> entry;
-    signal activate(inside:bool, dx:float, dy:float);
-    x: 16px; y <- 50px + root.entry.slot * 29px; width: 250px; height: 27px;
-    background <- root.entry.chosen ? #65522a : root.entry.slot % 2 == 0 ? #15201e : #1d2622;
-    Text { x: 8px; width: 236px; height: 27px; vertical-alignment: center; font-size: 12px; font-weight: 580;
-        color <- root.entry.chosen ? #fff0c1 : root.entry.group ? #92dcc0 : #d6d2bd; text <- root.entry.caption; }
-    entry-hit := TouchArea { width: 100%; height: 100%; accessible-name <- root.entry.caption;
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.up {root.activate.emit(e.inside,e.x / 1px,e.y / 1px);}
-        }
-    }
-}
-
-component Brush inherits Button {
-    in property <bool> chosen;
-    in property <string> label;
-    in property <int> glyph;
-    signal invoke();
-    width: 120px; height: 40px; padding: 0px; border-width: 1px; border-radius: 2px;
-    border-color <- root.chosen ? #f0d490 : #666448;
-    background <- self.pressed ? #4c4c32 : root.chosen ? #5b522c : #171f1d;
-    text <- root.label; clicked => { root.invoke.emit(); }
-    ButtonContent {
-        Sigil { x: 7px; y: 6px; width: 27px; height: 27px; glyph <- root.glyph; }
-        Text { x: 39px; height: 40px; vertical-alignment: center; font-size: 13px; font-weight: 650;
-            color <- root.chosen ? #ffe6a8 : #e3daca; text <- root.label; }
-    }
-}
-
 struct FieldClip { x: length, y: length, width: length, height: length, enabled: bool }
 
 export component Ironwood inherits Window {
@@ -283,6 +352,7 @@ export component Ironwood inherits Window {
     private property <[string]> battle-meshes: [
         @mesh-url("assets/army_Skeleton_Warrior.glb"), @mesh-url("assets/army_Skeleton_Mage.glb"),
         @mesh-url("assets/army_Knight.glb"), @mesh-url("assets/army_Mage.glb"),
+        @mesh-url("assets/hero_sun.glb"), @mesh-url("assets/hero_frost.glb"), @mesh-url("assets/hero_grove.glb"),
         @mesh-url("assets/army_Barbarian.glb"), @mesh-url("assets/warden.glb"),
         @mesh-url("assets/building_castle_red.glb"), @mesh-url("assets/building_tower_A_red.glb"),
         @mesh-url("assets/hearth.glb"), @mesh-url("assets/reliquary.glb"),
@@ -295,6 +365,7 @@ export component Ironwood inherits Window {
     title <- @tr("ironwood-siege-of-duskridge");
     width: 1280px; height: 720px; background: #101918;
     in property <[Figure]> figures;
+    in property <[Figure]> actor-props;
     in property <[Figure]> altars;
     in property <[Figure]> flight;
     in property <meshasset3d> wing-mesh;
@@ -304,6 +375,7 @@ export component Ironwood inherits Window {
     in property <int> foe-tier: 1;
     in property <[Figure]> forts;
     in property <[Effect]> sparks;
+    in property <[Trail]> trails;
     in property <[Figure]> scenery;
     in property <string> selection: "";
     in property <string> detail: "";
@@ -321,31 +393,9 @@ export component Ironwood inherits Window {
     in property <bool> system-open: false;
     in property <string> system-summary: "";
     in property <[SystemLine]> system-lines: [];
-    in property <bool> editing: false;
+    in property <bool> profiling-allowed: false;
     in property <bool> custom-ground: false;
     in property <meshasset3d> ground-mesh;
-    in property <int> draft-tab;
-    in property <int> draft-brush;
-    in property <float> brush-radius: 1.6;
-    in property <[StudioRow]> studio-list;
-    in property <string> studio-page;
-    in property <string> studio-info;
-    in property <bool> group-move;
-    in property <bool> capture-prefab;
-    private property <length> brush-ring <- root.draft-tab == 1 ? root.brush-radius * 15px : 11px;
-    private property <bool> framing: false;
-    in property <bool> edit-allowed: false;
-    in property <image> draft-image;
-    in property <string> draft-name;
-    in property <string> draft-counts;
-    in property <string> draft-note;
-    in property <string> draft-help;
-    in property <string> draft-detail;
-    in property <int> draft-tool;
-    in property <bool> draft-error;
-    in property <bool> draft-grid;
-    in property <bool> can-undo;
-    in property <bool> can-redo;
     in property <bool> uhd: false;
     in property <int> benchmark-ticks: 0;
     in property <bool> benchmark-windowed: false;
@@ -353,6 +403,13 @@ export component Ironwood inherits Window {
     in property <bool> retain-hud: false;
     signal sample-motion(seconds: float);
     in property <bool> playing: false;
+    in property <bool> scene-only;
+    in property <bool> hosted;
+    out property <image> command-art: @image-url("assets/commands.png");
+    out property <image> hero-art: @image-url("assets/legends.png");
+    in property <int> sample-ticket;
+    out property <renderstats3d> view-sample <- stage.render-stats();
+    function request-input() { keys.focus(); }
     in property <bool> spectator: false;
     in property <float> beacon-x: -100;
     in property <float> beacon-y: -100;
@@ -410,6 +467,15 @@ export component Ironwood inherits Window {
     in property <image> veil;
     in property <image> mini;
     in property <[Effect]> effects;
+    in property <[Surge]> surges;
+    in property <[SpellEmitter]> spell-emitters;
+    in property <meshasset3d> river-mesh;
+    in property <bool> has-river;
+    private property <FieldMaterial> terrain-paint <- FieldMaterial {
+        material-shader: @material-shader-url("effects/ground.wgsl"),
+        shader-parameters: Vector3D.new(0,0,0), roughness: 0.86, metallic: 0,
+    };
+    in property <[Figure]> hero-lights;
     in property <[Mark]> marks;
     in property <int> timber: 0;
     in property <int> gold: 0;
@@ -470,11 +536,11 @@ export component Ironwood inherits Window {
     private property <length> down-y: 0px;
     private property <length> pointer-x: 0px;
     private property <length> pointer-y: 0px;
-    private property <length> wide <- root.content-width > 0px ? root.content-width : 1280px;
-    private property <length> tall <- root.content-height > 0px ? root.content-height : 720px;
+    private property <length> wide <- !root.hosted && root.content-width > 0px ? root.content-width : 1280px;
+    private property <length> tall <- !root.hosted && root.content-height > 0px ? root.content-height : 720px;
     private property <float> fit <- Math.min(root.wide / 1280px, root.tall / 720px);
     function send(code: string, x: float, y: float, tx: float, ty: float) {
-        if !root.editing && !root.setup && code != "pan" && code != "wheel" { keys.focus(); }
+        if !root.setup && code != "pan" && code != "wheel" { keys.focus(); }
         root.last-order = code;
         root.target-x = tx;
         root.target-y = ty;
@@ -504,7 +570,7 @@ export component Ironwood inherits Window {
     }
     function action(code: string) { root.send(code, 0, 0, 0, 0); }
     mounted => {
-        keys.focus();
+        if !root.hosted {keys.focus();}
         if root.benchmark-ticks > 0 { root.quiet = true; }
         if root.uhd && !root.benchmark-windowed { root.set-full-screen(true); }
     }
@@ -551,7 +617,7 @@ export component Ironwood inherits Window {
                     || event.key == "^" || event.key == "&" || event.key == "*" || event.key == "(") {
                     root.action("add" + (event.key == ")" ? "0" : event.key == "!" ? "1" : event.key == "@" ? "2" : event.key == "#" ? "3"
                         : event.key == "$" ? "4" : event.key == "%" ? "5" : event.key == "^" ? "6" : event.key == "&" ? "7" : event.key == "*" ? "8" : event.key == "(" ? "9" : event.key));
-                } else if (event.key == "F7" || event.key == "f7") && root.edit-allowed && (!root.setup || root.editing) {
+                } else if (event.key == "F7" || event.key == "f7") && root.profiling-allowed && !root.setup {
                     root.action("ecs-panel");
                 } else if event.key == "F8" || event.key == "f8" {
                     root.action("idle-worker");
@@ -566,14 +632,22 @@ export component Ironwood inherits Window {
             transform <- Transform2D.compose(Transform2D.scale(root.fit, root.fit),
                 Transform2D.translation((root.wide - 1280px * root.fit) / 2, (root.tall - 720px * root.fit) / 2));
             stage := SceneView3D {
+                render-stats-revision <- root.sample-ticket;
+                particle-emitters <- root.spell-emitters;
+                particle-time <- root.world-time;
+                particle-budget: 2048;
                 width: 1280px; height: 720px;
                 texture-width <- root.uhd ? 3840 : 0; texture-height <- root.uhd ? 2160 : 0;
                 // Opaque HUD panels cover [0,49) and [544,720). Keep a
                 // two-pixel guard for filtering at non-integral window scale.
                 scissor-rect <- FieldClip { x: 0px, y: 47px, width: 1280px, height: 499px, enabled: root.uhd };
-                camera: "eye"; scene-background: #181e20; scene-tone-map: none;
-                ambient-color: #c4d2ed; ambient-intensity <- 0.94 - root.darkness * 0.36; shadows: true; shadow-map-size: 2048;
-                ambient-occlusion: true; ao-strength: 0.32; multisampling: true;
+                camera: "eye"; scene-background: #151c25; scene-tone-map: aces;
+                scene-exposure <- 0.86 + root.darkness * 0.12;
+                bloom: true; bloom-threshold: 1.12; bloom-strength: 0.16;
+                bloom-soft-knee: 0.42; bloom-levels: 4; bloom-hdr-max: 6;
+                bloom-high-quality <- root.uhd; bloom-bicubic-upscale <- root.uhd;
+                ambient-color: #b5d1ed; ambient-intensity <- 0.89 - root.darkness * 0.36; shadows: true; shadow-map-size: 2048;
+                ambient-occlusion: true; ao-strength: 0.46; multisampling: true;
                 eye := Camera3D {
                     position <- Point3D.new(root.pan-x, 30, root.pan-z + 16);
                     look-at-point <- Point3D.new(root.pan-x, 0, root.pan-z);
@@ -582,7 +656,7 @@ export component Ironwood inherits Window {
                 Light3D {
                     kind: "directional"; intensity <- 2.52 - root.darkness * 1.96; casts-shadow: true;
                     shadow-filter: "pcf16"; shadow-strength: 0.85;
-                    color: #ffdea5; orientation: Quaternion3D.look-rotation(Vector3D.new(0.78, -0.86, -0.49));
+                    color: #ffe5bb; orientation: Quaternion3D.look-rotation(Vector3D.new(0.78, -0.86, -0.49));
                 }
                 for lamp in 20 : Light3D {
                     kind: "point"; range: 2.3; color: #f8ad51;
@@ -593,8 +667,21 @@ export component Ironwood inherits Window {
                     kind: "point"; range: 4.0; color: #ffad55;
                     position: Point3D.new(-15.3, 1.2, 2.2); intensity <- root.glow;
                 }
-                Model3D { visible <- root.custom-ground; mesh-asset <- root.ground-mesh; casts-shadow: false; }
-                Model3D { visible <- !root.custom-ground; mesh: @mesh-url("assets/twin_ridge.glb"); casts-shadow: false; }
+                Model3D { visible <- root.custom-ground; mesh-asset <- root.ground-mesh;
+                    material <- root.terrain-paint; casts-shadow: false; }
+                Model3D { visible <- !root.custom-ground; mesh: @mesh-url("assets/twin_ridge.glb");
+                    material <- root.terrain-paint; casts-shadow: false; }
+                Model3D {
+                    visible <- root.has-river;
+                    mesh-asset <- root.river-mesh;
+                    instance-data <- RiverFrame { x:root.world-time, y:0, z:0, w:0 };
+                    casts-shadow: false;
+                    material <- FieldMaterial {
+                        material-shader: @material-shader-url("effects/river.wgsl"),
+                        shader-parameters: Vector3D.new(0,0,0),
+                        roughness: 0.2, metallic: 0,
+                    };
+                }
                 Model3D { visible <- !root.custom-ground; mesh: @mesh-url("assets/twin_underbrush.glb"); casts-shadow: false; }
                 Light3D { kind: "point"; range: 3.2; color: #ff9829;
                     position: Point3D.new(-20.0, 1.05, 0.94); intensity <- 1.85 + Math.sin(root.world-time * 6) * 0.14; }
@@ -604,10 +691,27 @@ export component Ironwood inherits Window {
                 Light3D { kind: "point"; range: 3.2; color: #ff9829; position: Point3D.new(20.0, 1.05, -0.94); intensity: 1.85; }
                 Light3D { kind: "directional"; intensity <- 0.64 + root.darkness * 0.55; color: #90bafa;
                     orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.2, 0.75)); }
+                // Reflected fill on the selected hero and a soft moonlit rim.
+                for hero in root.hero-lights : Light3D {
+                    kind: "point";
+                    range: 2.6;
+                    intensity: 0.94;
+                    color <- hero.kind==11 ? #ffc57d : hero.kind==18 ? #82e1ff : #c6ffa1;
+                    position <- Point3D.new(hero.x - 0.5,hero.altitude + 1.8,hero.z - 0.6);
+                }
+                for crest in root.surges : Model3D {
+                    casts-shadow: false;
+                    mesh-asset <- crest.model;
+                    position <- Point3D.new(crest.x,crest.y,crest.z);
+                    scale <- Vector3D.new(crest.radius,crest.height,crest.radius);
+                    orientation <- Quaternion3D.from-euler(Vector3D.new(0,crest.spin,0));
+                    opacity <- crest.alpha;
+                }
                 for burst in root.effects : Light3D {
-                    kind: "point"; range <- burst.kind < 2 ? 1.35 : 4;
-                    color <- burst.kind == 5 ? #ff4d20 : burst.kind == 3 ? #5af798 : burst.kind == 1 ? #ff7343 : #49baff;
-                    intensity <- burst.kind < 2 ? 0.62 : (1 - burst.phase) * 5.5;
+                    kind: "point"; range <- burst.kind < 2 ? 1.35 : 2.1 + burst.radius * 0.94;
+                    color <- burst.kind == 5 || burst.kind == 1 ? #ff5520 : burst.kind == 2 || burst.kind == 9 ? #ffa33a :
+                        burst.kind == 10 ? #9661ff : burst.kind == 6 || burst.kind == 8 || burst.kind == 11 ? #65ea65 : burst.kind == 3 ? #55ffdd : #49baff;
+                    intensity <- burst.kind < 2 ? 0.62 : (1 - burst.phase) * (3.9 + 3.4 * (1 - burst.phase));
                     position <- Point3D.new(burst.x, burst.altitude + 1.45, burst.z);
                 }
                 Model3D { visible <- !root.custom-ground; mesh: @mesh-url("assets/twin_crossings.glb"); }
@@ -651,9 +755,12 @@ export component Ironwood inherits Window {
                     orientation <- Quaternion3D.from-euler(Vector3D.new(0, prop.yaw, 0));
                 }
                 for remnant in root.fallen : Model3D {
-                    mesh <- remnant.kind == 33 || remnant.kind == 0 || remnant.kind == 11 ? @mesh-url("assets/army_Knight.glb")
+                    mesh <- remnant.kind == 11 ? @mesh-url("assets/hero_sun.glb")
+                        : remnant.kind == 18 ? @mesh-url("assets/hero_frost.glb")
+                        : remnant.kind == 29 ? @mesh-url("assets/hero_grove.glb")
+                        : remnant.kind == 33 || remnant.kind == 0 ? @mesh-url("assets/army_Knight.glb")
                         : remnant.kind == 1 || remnant.kind == 17 ? @mesh-url("assets/army_Barbarian.glb")
-                        : remnant.kind == 29 || remnant.kind == 31 || remnant.kind == 2 || remnant.kind == 25 || remnant.kind == 18 ? @mesh-url("assets/army_Mage.glb")
+                        : remnant.kind == 31 || remnant.kind == 2 || remnant.kind == 25 ? @mesh-url("assets/army_Mage.glb")
                         : remnant.kind == 3 ? @mesh-url("assets/army_Skeleton_Warrior.glb")
                         : remnant.kind == 4 ? @mesh-url("assets/army_Skeleton_Mage.glb")
                         : @mesh-url("assets/warden.glb");
@@ -696,14 +803,30 @@ export component Ironwood inherits Window {
                     kind: "point"; range: 2.8; intensity: 1.35; color <- f.enemy ? #ff6839 : #6deaff;
                     position <- Point3D.new(f.x,f.altitude - 0.49,f.z);
                 }
+                for item in root.actor-props : Model3D {
+                    mesh <- item.custom-mesh ? "" : "primitive:box";
+                    mesh-asset <- item.model; material <- item.surface;
+                    color <- item.surface.valid || (item.custom-mesh && !item.tinted) ? #ffffff : item.tinted ? item.tint : #9dc2bf;
+                    position <- Point3D.new(item.x,item.altitude,item.z);
+                    scale <- Vector3D.new(item.size,item.size,item.size);
+                    orientation <- Quaternion3D.from-euler(Vector3D.new(item.pitch,item.yaw,item.roll));
+                    animation <- item.clip; animation-time <- item.phase; animation-loop <- !item.once-only;
+                    animation-to <- item.next-clip; animation-to-time <- item.next-phase;
+                    animation-to-loop <- item.next-loop; animation-blend <- item.blend;
+                }
                 for f in root.figures : Model3D {
                     visible <- f.kind != 35;
-                    mesh <- f.kind == 27 ? @mesh-url("assets/beacon.glb")
-                        : f.kind == 29 || f.kind == 31 ? @mesh-url("assets/army_Mage.glb")
+                    mesh-asset <- f.model;
+                    material <- f.surface;
+                    mesh <- f.custom-mesh ? "" : f.kind == 27 ? @mesh-url("assets/beacon.glb")
+                        : f.kind == 11 ? @mesh-url("assets/hero_sun.glb")
+                        : f.kind == 18 ? @mesh-url("assets/hero_frost.glb")
+                        : f.kind == 29 ? @mesh-url("assets/hero_grove.glb")
+                        : f.kind == 31 ? @mesh-url("assets/army_Mage.glb")
                         : f.kind == 33 ? @mesh-url("assets/army_Knight.glb")
-                        : f.kind == 0 || f.kind == 11 ? @mesh-url("assets/army_Knight.glb")
+                        : f.kind == 0 ? @mesh-url("assets/army_Knight.glb")
                         : f.kind == 1 || f.kind == 17 ? @mesh-url("assets/army_Barbarian.glb")
-                        : f.kind == 2 || f.kind == 25 || f.kind == 18 ? @mesh-url("assets/army_Mage.glb")
+                        : f.kind == 2 || f.kind == 25 ? @mesh-url("assets/army_Mage.glb")
                         : f.kind == 3 ? @mesh-url("assets/army_Skeleton_Warrior.glb")
                         : f.kind == 4 ? @mesh-url("assets/army_Skeleton_Mage.glb")
                         : f.kind == 5 ? @mesh-url("assets/building_castle_blue.glb")
@@ -717,9 +840,11 @@ export component Ironwood inherits Window {
                         : Math.sin(Math.abs(f.x * 13 + f.z)) < 0 ? @mesh-url("assets/pine.glb") : @mesh-url("assets/fir.glb");
                     position <- Point3D.new(f.x,f.altitude + (f.kind == 27 ? f.size * 0.20 : 0),f.z);
                     scale <- f.kind == 27 ? Vector3D.new(f.size * 0.48,f.size * 0.95,f.size * 0.48) : f.kind <= 4 || f.kind == 11 || f.kind == 17 || f.kind == 25 || f.kind == 18 ? Vector3D.new(f.size * 0.77, f.size, f.size * 0.77) : Vector3D.new(f.size, f.size, f.size);
-                    orientation <- Quaternion3D.from-euler(Vector3D.new(f.flash && (f.kind <= 4 || f.kind >= 14 || f.kind == 11) ? -9 : 0, f.yaw, 0));
-                    animation <- f.clip; animation-time <- f.phase; animation-loop: true;
-                    color <- f.flash ? #ff8367 : f.kind >= 27 && f.enemy ? #ff7850 : f.kind == 27 ? #65dfff : f.kind == 29 ? #a2ef74 : f.kind == 31 ? #ffd188 : f.kind == 33 ? #ff915a : f.chilled ? #6dcaff : f.kind == 25 ? (f.enemy ? #ff956c : #74ffb7) : f.enemy && (f.kind == 7 || f.kind == 13 || f.kind == 11 || f.kind == 18) ? #ff785c : f.kind == 18 ? #81edff : f.kind == 19 ? #79c8ff : f.kind == 20 ? #ff8463 : f.kind == 11 ? #ffce81 : f.kind == 10 ? #cbc29c : f.kind == 16 ? #ffa76c : f.kind == 17 ? #f77959 : f.kind == 14 ? #d9f7ed : #ffffff;
+                    orientation <- Quaternion3D.from-euler(Vector3D.new(f.flash && (f.kind <= 4 || f.kind >= 14 || f.kind == 11) ? -9 : f.pitch, f.yaw, f.roll));
+                    animation <- f.clip; animation-time <- f.phase; animation-loop <- !f.once-only;
+                    animation-to <- f.next-clip; animation-to-time <- f.next-phase;
+                    animation-to-loop <- f.next-loop; animation-blend <- f.blend;
+                    color <- f.flash ? #ff8367 : f.surface.valid ? #ffffff : f.tinted ? f.tint : f.custom-mesh ? #ffffff : f.kind >= 27 && f.enemy ? #ff7850 : f.kind == 27 ? #65dfff : f.kind == 29 ? #aaf58a : f.kind == 18 && !f.enemy ? #9cddff : f.kind == 31 ? #ffd188 : f.kind == 33 ? #ff915a : f.chilled ? #6dcaff : f.kind == 25 ? (f.enemy ? #ff956c : #74ffb7) : f.enemy && (f.kind == 7 || f.kind == 13 || f.kind == 11 || f.kind == 18) ? #ff785c : f.kind == 18 ? #81edff : f.kind == 19 ? #79c8ff : f.kind == 20 ? #ff8463 : f.kind == 11 ? #ffce81 : f.kind == 10 ? #cbc29c : f.kind == 16 ? #ffa76c : f.kind == 17 ? #f77959 : f.kind == 14 ? #d9f7ed : #ffffff;
                 }
             }
             Image {
@@ -759,32 +884,18 @@ export component Ironwood inherits Window {
                 Text { x: 26px; height: 22px; color: #ffdb88; font-size: 12px; vertical-alignment: center;
                     text <- @tr("gold-mine"); }
             }
-            for fx in root.effects : Rectangle {
+            for fx in root.effects : SpellFront {
+                visible <- fx.kind>=2;
                 x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
-                y <- 360px + (fx.z - root.pan-z - fx.altitude * root.height-px / root.ground-px - fx.radius) * root.zoom * root.ground-px * 1px;
-                width <- fx.radius * root.zoom * 90px; height <- fx.radius * root.zoom * root.ground-px * 2px;
-                border-radius: 300px; border-width <- fx.kind <= 1 ? 2px : 1px;
-                border-color <- fx.kind == 5 ? #ff563c : fx.kind == 4 ? #91ddff : fx.kind == 3 ? #80ffb8 : fx.kind == 2 ? #aceeff : fx.kind == 1 ? #ffad61 : #71eaff;
-                background <- fx.kind == 5 ? #fa381940 : fx.kind <= 1 ? #fff7c8 : fx.kind == 2 ? #4388fb09 : #3ede932a;
-                opacity <- 1 - fx.phase * 0.8;
+                y <- 360px + ((fx.z - root.pan-z - fx.radius) * root.ground-px - fx.altitude * root.height-px) * root.zoom * 1px;
+                wide <- fx.radius * root.zoom * 90px; tall <- fx.radius * root.zoom * root.ground-px * 2px;
+                fx <- fx; zoom <- root.zoom; warning <- root.pulse-art;
             }
-            for fx in root.effects : Image {
-                visible <- fx.kind >= 2;
-                x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
-                y <- 360px + (fx.z - root.pan-z - fx.altitude * root.height-px / root.ground-px - fx.radius) * root.zoom * root.ground-px * 1px;
-                width <- fx.radius * root.zoom * 90px; height <- fx.radius * root.zoom * root.ground-px * 2px;
-                source <- root.pulse-art; image-fit: fill;
-                colorize <- fx.kind == 5 ? #ff593c : fx.kind == 4 ? #91c6ff : fx.kind == 2 ? #a2eaff : #86ffac;
-                opacity <- 0.76 * (1 - fx.phase * fx.phase);
-            }
-            for fx in root.effects : Rectangle {
-                visible <- fx.kind == 2;
-                x <- 636px + (fx.x - root.pan-x) * root.zoom * 45px;
-                y <- 360px + (fx.z - root.pan-z - fx.altitude * root.height-px / root.ground-px - 4) * root.zoom * root.ground-px * 1px;
-                width: 6px; height <- 4px * root.ground-px * root.zoom;
-                background: @linear-gradient(180deg,#81e6ff00,#bafaffbb,#ffffffee);
-                opacity <- 1 - fx.phase;
-                Rectangle { x: -8px; y: 0px; width: 25px; height: 100%; background: @linear-gradient(180deg,#92eaff00,#65caff66); }
+            for hit in root.trails : AttackTrace {
+                hit <- hit; magnification <- root.zoom;
+                angle <- Math.to-degrees(Math.atan2(hit.dz*root.ground-px - hit.rise*root.height-px, hit.dx*45));
+                x <- 640px + (hit.x - root.pan-x)*root.zoom*45px - 32px*root.zoom;
+                y <- 360px + ((hit.z - root.pan-z)*root.ground-px - hit.altitude*root.height-px)*root.zoom*1px - 32px*root.zoom;
             }
             for spark in root.sparks : Rectangle {
                 x <- 639px + (spark.x - root.pan-x) * 45px * root.zoom;
@@ -810,6 +921,7 @@ export component Ironwood inherits Window {
                 y <- g.y * 1px - (g.label == "" ? 2px : 11px);
                 width <- g.label == "" ? 5px : 22px; height <- g.label == "" ? 5px : 22px;
                 border-radius: 11px; border-width: 1px;
+                opacity <- g.label == "" ? 0.55 : 1;
                 border-color <- g.hostile ? #ff7757 : #e4c381;
                 background <- g.label == "" ? (g.hostile ? #f78255ab : #ebd293ac) : #181411e8;
                 Text { visible <- g.label != ""; width: 22px; height: 22px;
@@ -858,15 +970,15 @@ export component Ironwood inherits Window {
                 border-width: 1px; border-color: #a5ffdb; background: #80e2bd26;
             }
             field-hover := HoverHandler {
-                width: 1280px; height: 544px;
+                width: 1280px; height <- root.scene-only ? 720px : 544px;
                 zoom-wheel := WheelHandler {
-                    width: 1280px; height: 544px; orientation: vertical;
+                    width: 1280px; height <- root.scene-only ? 720px : 544px; orientation: vertical;
                     wheel(e) => {
                         if e.y >= 49px { root.send("wheel", e.delta-y / 1px, 0, e.x / 1px, e.y / 1px); }
                         accept
                     }
                     field := TouchArea {
-                        y: 0px; width: 1280px; height: 544px; accepted-buttons: [primary, secondary, middle];
+                        y: 0px; width: 1280px; height <- root.scene-only ? 720px : 544px; accepted-buttons: [primary, secondary, middle];
                         pointer-event(e) => {
                             if e.kind == PointerEventKind.down {
                                 keys.focus();
@@ -907,6 +1019,7 @@ export component Ironwood inherits Window {
             }
             // The resource bar is opaque. Retain its complete paint between
             // counter, clock, pointer and theme changes.
+            Rectangle { visible <- !root.scene-only; width:1280px; height:720px; background:#00000000;
             Rectangle {
                 cache-rendering-hint <- root.retain-hud;
                 width: 1280px; height: 49px; background: #171514;
@@ -916,8 +1029,8 @@ export component Ironwood inherits Window {
                 Rectangle { y: 44px; width: 1280px; height: 5px; background: @linear-gradient(180deg,#523e2d,#d4b87b,#5b452d,#101015); }
                 for i in 5 : Rectangle { x <- 526px + i * 99px; y: 8px; width: 1px; height: 27px; background: #8e75547d; }
                 Text { x: 18px; y: 9px; text <- @tr("ironwood"); color: #f6dc9f; font-size: 21px; font-weight: 780; }
-                Text { x: 161px; y: 16px; text <- root.spectator ? @tr("spectating") : "IRONWOOD"; color: #bbad87; font-size: 12px; font-weight: 720; }
-                Text { x: 275px; y: 12px; text <- root.paused ? @tr("paused") : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
+                Text { visible <- root.spectator; x: 161px; y: 16px; text <- @tr("spectating"); color: #bbad87; font-size: 12px; font-weight: 720; }
+                Text { visible <- !root.spectator; x: 164px; y: 13px; width:190px; max-lines:1; overflow <- elide; text <- root.paused ? @tr("paused") : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
                 key-contracts := MenuKey { visible <- root.modern; x: 363px; y: 9px; width: 76px; label <- @tr("bounties-f4"); invoke => {root.action("f4");} }
                 Text { visible <- root.modern; x: 451px; y: 15px; font-size: 13px; text <- @tr("mining-income", income: root.income);
                     color <- root.income == 100 ? #abd6b1 : #ffb66a; }
@@ -933,7 +1046,7 @@ export component Ironwood inherits Window {
                 Text { visible <- root.duel; x: 1119px; y: 14px; font-size: 14px; color: #99ebd3; text <- root.seat; }
                 key-z := MenuKey { x: 1039px; y: 9px; label <- @tr("view-z"); invoke => { root.action("z"); } }
                 key-p := MenuKey { visible <- !root.duel; x: 1115px; y: 9px; label <- root.paused ? @tr("resume") : @tr("pause"); invoke => { root.action(" "); } }
-                key-r := MenuKey { visible <- !root.duel; x: 1191px; y: 9px; label <- @tr("match"); invoke => { root.action("configure"); } }
+                key-r := MenuKey { visible <- !root.duel && !root.hosted; x: 1191px; y: 9px; label <- @tr("match"); invoke => { root.action("configure"); } }
             }
             Rectangle {
                 visible <- true;
@@ -941,7 +1054,7 @@ export component Ironwood inherits Window {
                 border-width: 1px; border-color <- root.hero-selected && !root.frost && !root.ranger-selected ? #ffe19b : #73593a; border-radius: 4px;
                 Emblem { x: 5px; y: 7px; width: 44px; height: 44px; kind: 11; }
                 Rectangle { x: 4px; y: 6px; width: 46px; height: 46px; border-color: #b79256; border-width: 1px; }
-                Text { x: 54px; y: 7px; font-size: 14px; font-weight: 680; color: #ffe1a2; text <- root.hero; }
+                Text { x: 54px; y: 7px; font-size: 13px; font-weight: 650; color: #ffe1a2; text <- root.hero; }
                 Rectangle { x: 54px; y: 30px; width: 119px; height: 8px; background: #070b09;
                     Rectangle { width <- root.health-one * 119px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
                 Rectangle { x: 54px; y: 41px; width: 119px; height: 6px; background: #050e14;
@@ -954,7 +1067,7 @@ export component Ironwood inherits Window {
                 border-width: 1px; border-color <- root.hero-selected && root.frost ? #ffe19b : #73593a; border-radius: 4px;
                 Emblem { x: 5px; y: 7px; width: 44px; height: 44px; kind: 18; }
                 Rectangle { x: 4px; y: 6px; width: 46px; height: 46px; border-color: #b79256; border-width: 1px; }
-                Text { x: 54px; y: 7px; font-size: 14px; font-weight: 680; color: #ffe1a2; text <- root.companion; }
+                Text { x: 54px; y: 7px; font-size: 13px; font-weight: 650; color: #ffe1a2; text <- root.companion; }
                 Rectangle { x: 54px; y: 30px; width: 119px; height: 8px; background: #070b09;
                     Rectangle { width <- root.health-two * 119px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
                 Rectangle { x: 54px; y: 41px; width: 119px; height: 6px; background: #050e14;
@@ -967,7 +1080,7 @@ export component Ironwood inherits Window {
                 border-width: 1px; border-color <- root.hero-selected && root.ranger-selected ? #ffe19b : #73593a; border-radius: 4px;
                 Emblem { x: 5px; y: 7px; width: 44px; height: 44px; kind: 29; }
                 Rectangle { x: 4px; y: 6px; width: 46px; height: 46px; border-color: #b79256; border-width: 1px; }
-                Text { x: 54px; y: 7px; font-size: 14px; font-weight: 680; color: #ffe1a2; text <- root.ranger; }
+                Text { x: 54px; y: 7px; font-size: 13px; font-weight: 650; color: #ffe1a2; text <- root.ranger; }
                 Rectangle { x: 54px; y: 30px; width: 119px; height: 8px; background: #070b09;
                     Rectangle { width <- root.health-three * 119px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
                 Rectangle { x: 54px; y: 41px; width: 119px; height: 6px; background: #050e14;
@@ -1057,7 +1170,7 @@ export component Ironwood inherits Window {
             }
             Rectangle { x: 1076px; y: 102px; width: 184px; height: 28px; background: #131614d9;
                 border-color: #796440; border-width: 1px; border-radius: 3px;
-                Text { width: 184px; height: 28px; font-size: 13px; color: #efd79f;
+                Text { width: 184px; height: 28px; font-size: 12px; color: #efd79f;
                     horizontal-alignment: center; vertical-alignment: center; text <- root.expedition; }
                 key-n := TouchArea { width: 100%; height: 100%; clicked => { root.action("n"); } }
             }
@@ -1153,7 +1266,7 @@ export component Ironwood inherits Window {
                 Image { visible <- Model.count(root.roster) == 0 && root.portrait == 19; x: 277px; y: 19px; width: 136px; height: 140px; image-fit: fill;
                     source: @image-url("assets/tactics.svg"); source-clip-x: 1152; source-clip-width: 128; source-clip-height: 128; }
                 Rectangle { x: 423px; y: 15px; width: 171px; height: 148px; background: #130f0e84; }
-                Text { x: 435px; y: 23px; text <- root.selection == "" ? @tr("warden") : root.selection; color: #f8d998; font-size: 17px; font-weight: 730; }
+                Text { x: 435px; y: 23px; width:148px; max-lines:1; overflow <- elide; text <- root.selection == "" ? @tr("warden") : root.selection; color: #f8d998; font-size: 17px; font-weight: 730; }
                 Text { x: 435px; y: 45px; color: #a6caba; text <- root.altitude-label; font-size: 11px; }
                 Rectangle { x: 434px; y: 62px; width: 149px; height: 10px; background: #090907; border-width: 1px; border-color: #735e38;
                     Rectangle { x: 1px; y: 1px; width <- root.hp * 147px; height: 8px;
@@ -1245,8 +1358,9 @@ export component Ironwood inherits Window {
                 Text { y: 28px; width: 440px; text <- root.result; horizontal-alignment: center; font-size: 33px; color: #ffd688; font-weight: 790; }
                 Text { y: 92px; width: 440px; text <- root.timer + ("    " + @tr("restart-help")); horizontal-alignment: center; font-size: 16px; color: #c3d2ca; }
             }
+            }
             Rectangle {
-                visible <- root.setup && !root.editing; width: 1280px; height: 720px; background: #04080cbd;
+                visible <- root.setup; width: 1280px; height: 720px; background: #04080cbd;
                 setup-block := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary, middle]; }
                 Rectangle {
                     x: 210px; y: 118px; width: 860px; height: 484px;
@@ -1271,8 +1385,8 @@ export component Ironwood inherits Window {
                         Text { x: 75px; y: 131px; text <- @tr("west-keep"); color: #bbeaff; font-size: 14px; font-weight: 760; }
                         Text { x: 285px; y: 92px; text <- @tr("east-keep"); color: #ffbaa6; font-size: 14px; font-weight: 760; }
                     }
-                    Text { x: 31px; y: 340px; font-size: 13px; color: #d6c5a0; text <- @tr("gold-diamonds-mark-mines-dots-mark-camps-squares-mark-outposts"); }
-                    Text { x: 31px; y: 369px; font-size: 13px; color: #abb8b7; text <- @tr("each-side-starts-with-a-keep-a-watchtower-two-workers-and-four"); }
+                    Text { x: 31px; y: 337px; width: 396px; height: 32px; wrap: word-wrap; font-size: 13px; color: #d6c5a0; text <- @tr("battlefield-legend"); }
+                    Text { x: 31px; y: 369px; width: 396px; height: 34px; wrap: word-wrap; font-size: 13px; color: #abb8b7; text <- @tr("starting-units"); }
                     Text { x: 458px; y: 84px; text <- @tr("battlefield"); color: #ead6ae; font-weight: 700; font-size: 16px; }
                     map-ford := CouncilKey { x: 458px; y: 112px; width: 175px; height: 39px;
                         label <- root.arena-choice == 0 ? @tr("three-bridges") : @tr("three-bridges-2"); ready <- root.arena-choice == 0;
@@ -1300,212 +1414,21 @@ export component Ironwood inherits Window {
                     Text { x: 459px; y: 350px; font-size: 13px; color: #9ad4df; text <- root.own-trait; }
                     Text { x: 459px; y: 374px; font-size: 13px; color: #efb698; text <- root.other-trait; }
                     Rectangle { x: 28px; y: 405px; width: 804px; height: 1px; background: #735835; }
-                    open-atelier := CouncilKey { x: 29px; y: 421px; width: 144px; height: 40px; label <- @tr("map-workshop"); visible <- root.edit-allowed;
-                        invoke => { root.action("atelier"); } }
-                    Text { x: 190px; y: 433px; color: #ded0b7; font-size: 13px; text <- @tr("destroy-the-enemy-keep-to-win"); }
+                    Text { x: 30px; y: 433px; color: #ded0b7; font-size: 13px; text <- @tr("destroy-the-enemy-keep-to-win"); }
                     cancel-setup := CouncilKey { x: 470px; y: 421px; width: 135px; height: 40px; label <- @tr("back-esc"); invoke => { root.action("close-setup"); } }
                     start-match := CouncilKey { x: 621px; y: 421px; width: 203px; height: 40px; label <- @tr("start-match-enter");
                         invoke => {root.action("begin");} }
                 }
             }
             Rectangle {
-                visible <- root.editing; width: 1280px; height: 720px; background: #111918;
-                TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary, middle]; }
-                Image { width: 1280px; height: 720px; source: @image-url("assets/iron.png"); image-fit: cover; }
-                Rectangle { width: 100%; height: 100%; background: @linear-gradient(130deg,#111818db,#0a1216f4,#151714ed); }
-                Rectangle { x: 30px; y: 68px; width: 1220px; height: 1px; background: #917743; }
-                Sigil { x: 34px; y: 17px; width: 38px; height: 38px; glyph: 10; }
-                Text { x: 85px; y: 16px; font-size: 26px; font-weight: 770; color: #ffe6ae; text <- @tr("map-workshop"); }
-                Text { x: 212px; y: 27px; font-size: 13px; font-weight: 640; color: #bfab80; text: "60 × 36"; }
-                tab-objects := CouncilKey { x: 295px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 0 ? @tr("map-layout") : @tr("map-layout-2"); ready <- root.draft-tab == 0;
-                    invoke => { root.send("atlas-tab", 0, 0, 0, 0); } }
-                tab-terrain := CouncilKey { x: 403px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 1 ? @tr("terrain") : @tr("terrain-2"); ready <- root.draft-tab == 1;
-                    invoke => { root.send("atlas-tab", 1, 0, 0, 0); } }
-                tab-tree := CouncilKey { x: 511px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 2 ? @tr("hierarchy") : @tr("hierarchy-2"); ready <- root.draft-tab == 2;
-                    invoke => { root.send("atlas-tab", 2, 0, 0, 0); } }
-                tab-assets := CouncilKey { x: 619px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 3 ? @tr("prefabs") : @tr("prefabs-2"); ready <- root.draft-tab == 3;
-                    invoke => { root.send("atlas-tab", 3, 0, 0, 0); } }
-                tab-rules := CouncilKey { x: 727px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 4 ? @tr("abilities") : @tr("abilities-2"); ready <- root.draft-tab == 4;
-                    invoke => {root.send("atlas-tab",4,0,0,0);} }
-                tab-campaign := CouncilKey { x: 835px; y: 16px; width: 104px; height: 37px;
-                    label <- root.draft-tab == 5 ? @tr("missions") : @tr("missions-2"); ready <- root.draft-tab == 5;
-                    invoke => { root.send("atlas-tab",5,0,0,0); } }
-                atelier-systems := CouncilKey { x: 948px; y: 16px; width: 94px; height: 37px;
-                    label <- @tr("systems-f7"); invoke => { root.action("ecs-panel"); } }
-                atelier-route := CouncilKey { x: 1048px; y: 16px; width: 94px; height: 37px;
-                    label <- root.draft-tool == 6 ? @tr("check-paths") : @tr("check-paths-2"); invoke => { root.action("atlas-route"); } }
-                atelier-back := CouncilKey { x: 1148px; y: 16px; width: 97px; height: 37px; label <- @tr("back-esc-2"); invoke => { root.action("atelier-back"); } }
-                Rectangle { x: 32px; y: 86px; width: 916px; height: 556px; background: #101a1c; border-color: #a88d59; border-width: 2px; }
-                Rectangle { x: 40px; y: 94px; width: 900px; height: 540px; clip: true;
-                    Image { width: 900px; height: 540px; source <- root.draft-image; image-fit: fill; }
-                    for col in 30 : Rectangle { visible <- root.draft-grid; x <- col * 30px; width: 1px; height: 540px; background: #eee4c228; }
-                    for row in 18 : Rectangle { visible <- root.draft-grid; y <- row * 30px; width: 900px; height: 1px; background: #eee4c228; }
-                    Rectangle { visible <- atlas-hover.hovered; x <- atlas-hover.hover-x - root.brush-ring; y <- atlas-hover.hover-y - root.brush-ring;
-                        width <- 2 * root.brush-ring; height <- 2 * root.brush-ring; border-radius <- root.brush-ring; border-width: 2px; border-color: #ffedb4; background: #fff1b421; }
-                    Rectangle { visible <- atlas-hover.hovered; x <- 900px - root.brush-ring - atlas-hover.hover-x; y <- 540px - root.brush-ring - atlas-hover.hover-y;
-                        width <- 2 * root.brush-ring; height <- 2 * root.brush-ring; border-radius <- root.brush-ring; border-width: 2px; border-color: #8bdbcf; background: #a0e7d833; }
-                    Rectangle {
-                        visible <- root.framing && root.draft-tab == 3;
-                        x <- Math.min(root.down-x, atlas-hover.hover-x); y <- Math.min(root.down-y, atlas-hover.hover-y);
-                        width <- Math.abs(atlas-hover.hover-x - root.down-x); height <- Math.abs(atlas-hover.hover-y - root.down-y);
-                        background: #fbd97a28; border-width: 1px; border-color: #ffdf93;
-                    }
-                    atlas-hover := HoverHandler {
-                        width: 900px; height: 540px;
-                        atlas-surface := TouchArea { width: 900px; height: 540px; accepted-buttons: [primary, secondary];
-                            accessible-name <- @tr("mirrored-map-canvas");
-                            pointer-event(e) => {
-                                if e.kind == PointerEventKind.down {
-                                    keys.focus(); root.down-x = e.x; root.down-y = e.y; root.framing = root.capture-prefab;
-                                }
-                                if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel { root.framing = false; }
-                                if e.kind == PointerEventKind.up && e.inside {
-                                    root.send(e.button == PointerButton.secondary ? "atlas-erase" : "atlas-stroke",
-                                        root.down-x / 1px,root.down-y / 1px,e.x / 1px,e.y / 1px);
-                                }
-                            }
-                        }
-                    }
-                }
-                Text { x: 42px; y: 654px; text <- @tr("gold-mine-trees-camp-level-outpost-supplies-blue-red-both-armie");
-                    font-size: 14px; font-weight: 630; color: #e6ce9b; }
-                Text { x: 625px; y: 654px; text <- root.draft-name; width: 312px; height: 20px; color: #b2bfb4; font-size: 12px; horizontal-alignment: right; }
-                Text { x: 42px; y: 681px; width: 905px; text <- root.draft-note; font-size: 14px; color <- root.draft-error ? #ffa47e : #a4d6c3; }
-                Rectangle { x: 966px; y: 86px; width: 282px; height: 556px;
-                    background: @linear-gradient(150deg,#262925,#111819 53%,#1b1d1a); border-width: 1px; border-color: #7f6d47;
-                    Rectangle { visible <- root.draft-tab == 0; width: 282px; height: 316px;
-                        Text { x: 16px; y: 15px; font-size: 17px; font-weight: 700; color: #ffdf9e; text <- @tr("mirror"); }
-                        Text { x: 143px; y: 18px; color: #a7d2bf; font-size: 12px; text <- @tr("label-180-auto-sync"); }
-                        Text { x: 16px; y: 47px; text <- root.draft-counts; color: #c9cabb; font-size: 12px; }
-                        atelier-move := Brush { x: 16px; y: 77px; glyph: 0; label <- @tr("select-move"); chosen <- root.draft-tool == 0; invoke => { root.action("atlas-move"); } }
-                        atelier-tree := Brush { x: 145px; y: 77px; glyph: 15; label <- @tr("plant-trees"); chosen <- root.draft-tool == 1; invoke => { root.action("atlas-wood"); } }
-                        atelier-mine := Brush { x: 16px; y: 126px; glyph: 14; label <- @tr("place-mine"); chosen <- root.draft-tool == 2; invoke => { root.action("atlas-mine"); } }
-                        atelier-camp := Brush { x: 145px; y: 126px; glyph: 5; label <- @tr("camp-level"); chosen <- root.draft-tool == 3; invoke => { root.action("atlas-camp"); } }
-                        atelier-chest := Brush { x: 16px; y: 175px; glyph: 9; label <- @tr("supply-chest"); chosen <- root.draft-tool == 4; invoke => { root.action("atlas-chest"); } }
-                        atelier-erase := Brush { x: 145px; y: 175px; glyph: 3; label <- @tr("erase-resources"); chosen <- root.draft-tool == 5; invoke => { root.action("atlas-delete"); } }
-                        Rectangle { x: 16px; y: 230px; width: 249px; height: 77px; background: #0e1615; border-width: 1px; border-color: #525743;
-                            Text { x: 11px; y: 11px; text <- root.draft-detail; color: #ffdf9e; font-size: 13px; font-weight: 660; }
-                            Text { x: 11px; y: 36px; width: 229px; height: 38px; wrap: word-wrap; text <- root.draft-help; color: #bdc6bc; font-size: 12px; }
-                        }
-                    }
-                    Rectangle { visible <- root.draft-tab == 1; width: 282px; height: 316px;
-                        Text { x: 16px; y: 13px; font-size: 17px; color: #ffdf9e; font-weight: 700; text <- @tr("terrain-brush"); }
-                        Text { x: 144px; y: 15px; text <- @tr("label-0-5-cell-samples"); font-size: 13px; color: #96bfb0; }
-                        brush-raise := CouncilKey { x: 16px; y: 49px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 0 ? @tr("raise") : @tr("raise-2"); ready <- root.draft-brush == 0;
-                            invoke => { root.send("atlas-brush", 0, 0, 0, 0); } }
-                        brush-lower := CouncilKey { x: 145px; y: 49px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 1 ? @tr("lower") : @tr("lower-2"); ready <- root.draft-brush == 1;
-                            invoke => { root.send("atlas-brush", 1, 0, 0, 0); } }
-                        brush-smooth := CouncilKey { x: 16px; y: 87px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 2 ? @tr("smooth") : @tr("smooth-2"); ready <- root.draft-brush == 2;
-                            invoke => { root.send("atlas-brush", 2, 0, 0, 0); } }
-                        brush-level := CouncilKey { x: 145px; y: 87px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 3 ? @tr("flatten") : @tr("flatten-2"); ready <- root.draft-brush == 3;
-                            invoke => { root.send("atlas-brush", 3, 0, 0, 0); } }
-                        brush-water := CouncilKey { x: 16px; y: 125px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 4 ? @tr("river") : @tr("river-2"); ready <- root.draft-brush == 4;
-                            invoke => { root.send("atlas-brush", 4, 0, 0, 0); } }
-                        brush-bridge := CouncilKey { x: 145px; y: 125px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 5 ? @tr("bridge") : @tr("bridge-2"); ready <- root.draft-brush == 5;
-                            invoke => { root.send("atlas-brush", 5, 0, 0, 0); } }
-                        brush-road := CouncilKey { x: 16px; y: 163px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 6 ? @tr("road") : @tr("road-2"); ready <- root.draft-brush == 6;
-                            invoke => { root.send("atlas-brush", 6, 0, 0, 0); } }
-                        brush-grass := CouncilKey { x: 145px; y: 163px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 7 ? @tr("grass") : @tr("grass-2"); ready <- root.draft-brush == 7;
-                            invoke => { root.send("atlas-brush", 7, 0, 0, 0); } }
-                        brush-earth := CouncilKey { x: 16px; y: 201px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 8 ? @tr("red-soil") : @tr("red-soil-2"); ready <- root.draft-brush == 8;
-                            invoke => { root.send("atlas-brush", 8, 0, 0, 0); } }
-                        brush-rock := CouncilKey { x: 145px; y: 201px; width: 120px; height: 32px;
-                            label <- root.draft-brush == 9 ? @tr("rock") : @tr("rock-2"); ready <- root.draft-brush == 9;
-                            invoke => { root.send("atlas-brush", 9, 0, 0, 0); } }
-                        radius-down := CouncilKey { x: 16px; y: 244px; width: 40px; label: "−"; invoke => { root.action("atlas-smaller"); } }
-                        Text { x: 60px; y: 250px; width: 155px; horizontal-alignment: center; color: #f0d79a; font-size: 13px; text <- root.studio-info; }
-                        radius-up := CouncilKey { x: 226px; y: 244px; width: 40px; label: "+"; invoke => { root.action("atlas-larger"); } }
-                        Text { x: 17px; y: 286px; font-size: 12px; color: #aacbbd; text <- @tr("mirror-banks-right-click-to-restore-terrain"); }
-                    }
-                    Rectangle { visible <- root.draft-tab >= 2; width: 282px; height: 316px;
-                        Text { x: 16px; y: 14px; font-size: 16px; color: #ffdf9e; font-weight: 710; text <- root.draft-tab == 2 ? @tr("hierarchy-and-properties") : root.draft-tab == 4 ? @tr("abilities-2") : root.draft-tab == 5 ? @tr("missions-2") : @tr("prefabs-3"); }
-                        studio-prev := CouncilKey { x: 139px; y: 10px; width: 34px; label: "‹"; invoke => { root.action("atlas-prev"); } }
-                        Text { x: 173px; y: 16px; width: 59px; font-size: 12px; horizontal-alignment: center; text <- root.studio-page; color: #b3d6cc; }
-                        studio-next := CouncilKey { x: 232px; y: 10px; width: 34px; label: "›"; invoke => { root.action("atlas-next"); } }
-                        for item in root.studio-list : StudioEntry {
-                            entry <- item;
-                            activate(inside,dx,dy) => {
-                                if inside { root.send("atlas-row",item.key,item.group ? 1 : 0,0,0); }
-                                else if root.draft-tab == 3 {
-                                    root.send("atlas-drop",item.key,0,942 + dx,42 + item.slot * 29 + dy);
-                                }
-                            }
-                        }
-                        Text { x: 16px; y: 229px; width: 249px; height: 20px; color: #f2d796; font-size: 12px; text <- root.studio-info; }
-                        Rectangle { visible <- root.draft-tab == 5; y: 254px; width: 282px; height: 62px;
-                            task-0 := CouncilKey { x: 16px; y: 0px; width: 58px; height: 27px; label <- @tr("add"); invoke => {root.send("task-add",0,0,0,0);} }
-                            task-1 := CouncilKey { x: 80px; y: 0px; width: 58px; height: 27px; label <- @tr("target"); invoke => {root.send("task-type",0,0,0,0);} }
-                            task-2 := CouncilKey { x: 144px; y: 0px; width: 58px; height: 27px; label <- @tr("move-up"); invoke => {root.send("task-up",0,0,0,0);} }
-                            task-3 := CouncilKey { x: 208px; y: 0px; width: 58px; height: 27px; label <- @tr("delete"); invoke => {root.send("task-delete",0,0,0,0);} }
-                            task-4 := CouncilKey { x: 16px; y: 32px; width: 58px; height: 27px; label <- @tr("quantity"); invoke => {root.send("task-count",-1,0,0,0);} }
-                            task-5 := CouncilKey { x: 80px; y: 32px; width: 58px; height: 27px; label <- @tr("quantity-2"); invoke => {root.send("task-count",1,0,0,0);} }
-                            task-6 := CouncilKey { x: 144px; y: 32px; width: 58px; height: 27px; label <- @tr("gold"); invoke => {root.send("task-pay",-1,0,0,0);} }
-                            task-7 := CouncilKey { x: 208px; y: 32px; width: 58px; height: 27px; label <- @tr("gold-2"); invoke => {root.send("task-pay",1,0,0,0);} }
-                        }
-                        Rectangle { visible <- root.draft-tab == 4; y: 254px; width: 282px; height: 62px;
-                            mana-dec := CouncilKey { x: 16px; width: 58px; height: 27px; label <- @tr("mana"); invoke => {root.send("atlas-ability",-1,0,0,0);} }
-                            mana-inc := CouncilKey { x: 80px; width: 58px; height: 27px; label <- @tr("mana-2"); invoke => {root.send("atlas-ability",1,0,0,0);} }
-                            cd-dec := CouncilKey { x: 144px; width: 58px; height: 27px; label <- @tr("cooldown"); invoke => {root.send("atlas-ability",0,-1,0,0);} }
-                            cd-inc := CouncilKey { x: 208px; width: 58px; height: 27px; label <- @tr("cooldown-2"); invoke => {root.send("atlas-ability",0,1,0,0);} }
-                            restore-spell := CouncilKey { x: 16px; y: 32px; width: 250px; height: 26px; label <- @tr("reset-ability"); invoke => {root.action("atlas-default");} }
-                        }
-                        Rectangle { visible <- root.draft-tab == 2; y: 254px; width: 282px; height: 62px;
-                            nudge-left := CouncilKey { x: 16px; width: 58px; height: 27px; label: "X −"; invoke => {root.send("atlas-nudge",-1,0,0,0);} }
-                            nudge-right := CouncilKey { x: 80px; width: 58px; height: 27px; label: "X +"; invoke => {root.send("atlas-nudge",1,0,0,0);} }
-                            nudge-up := CouncilKey { x: 144px; width: 58px; height: 27px; label: "Z −"; invoke => {root.send("atlas-nudge",0,-1,0,0);} }
-                            nudge-down := CouncilKey { x: 208px; width: 58px; height: 27px; label: "Z +"; invoke => {root.send("atlas-nudge",0,1,0,0);} }
-                            move-group := CouncilKey { x: 16px; y: 32px; width: 119px; height: 26px; label <- root.group-move ? @tr("move-group") : @tr("move-one"); invoke => {root.action("atlas-group");} }
-                            unlink-group := CouncilKey { x: 145px; y: 32px; width: 120px; height: 26px; label <- @tr("unlink"); invoke => {root.action("atlas-detach");} }
-                        }
-                        Rectangle { visible <- root.draft-tab == 3; y: 254px; width: 282px; height: 62px;
-                            studio-capture := CouncilKey { x: 16px; width: 250px; height: 27px; label <- root.capture-prefab ? @tr("drag-to-select-map-resources") : @tr("select-map-objects-to-create-a-prefab"); invoke => {root.action("atlas-capture");} }
-                            studio-apply := CouncilKey { x: 16px; y: 32px; width: 119px; height: 26px; label <- @tr("apply-to-shared"); invoke => {root.action("atlas-apply");} }
-                            studio-revert := CouncilKey { x: 145px; y: 32px; width: 120px; height: 26px; label <- @tr("reset"); invoke => {root.action("atlas-revert");} }
-                        }
-                    }
-                    atelier-undo := CouncilKey { x: 16px; y: 324px; width: 119px; height: 35px; label <- @tr("undo-z"); ready <- root.can-undo; invoke => { root.action("atlas-undo"); } }
-                    atelier-redo := CouncilKey { x: 145px; y: 324px; width: 120px; height: 35px; label <- @tr("redo-y"); ready <- root.can-redo; invoke => { root.action("atlas-redo"); } }
-                    atelier-grid := CouncilKey { x: 16px; y: 368px; width: 119px; height: 35px; label <- root.draft-grid ? @tr("hide-grid") : @tr("show-grid"); invoke => { root.action("atlas-grid"); } }
-                    atelier-reset := CouncilKey { x: 145px; y: 368px; width: 120px; height: 35px; label <- @tr("use-template"); invoke => { root.action("atlas-reset"); } }
-                    Rectangle { x: 16px; y: 422px; width: 249px; height: 1px; background: #736042; }
-                    Text { x: 16px; y: 439px; text <- @tr("map-file-tiled"); color: #d6c69e; font-size: 13px; font-weight: 650; }
-                    atelier-load := CouncilKey { x: 16px; y: 470px; width: 119px; height: 39px; label <- @tr("load-map"); invoke => { root.action("atlas-load"); } }
-                    atelier-save := CouncilKey { x: 145px; y: 470px; width: 120px; height: 39px; label <- @tr("save-s"); invoke => { root.action("atlas-save"); } }
-                    Text { x: 16px; y: 521px; font-size: 12px; color: #acb4a3; text <- @tr("return-to-workshop"); }
-                }
-                atelier-play := Button { x: 966px; y: 654px; width: 282px; height: 46px; padding: 0px;
-                    border-width: 2px; border-color: #ecce88; border-radius: 3px;
-                    background <- self.pressed ? #603d1f : @linear-gradient(180deg,#926732,#543418 75%,#634524);
-                    text <- @tr("play-map"); clicked => { root.action("atlas-play"); }
-                    ButtonContent { Text { width: 100%; height: 100%; font-size: 17px; color: #fff0bf; font-weight: 700; text <- @tr("play-map-enter");
-                        horizontal-alignment: center; vertical-alignment: center; } }
-                }
-            }
-            Rectangle {
-                visible <- root.system-open && root.edit-allowed;
-                x <- root.editing ? 252px : 476px; y <- root.editing ? 145px : 92px;
+                visible <- root.system-open && root.profiling-allowed;
+                x: 476px; y: 92px;
                 width: 772px; height: 421px; border-width: 2px; border-color: #b49862;
                 border-radius: 6px; background: @linear-gradient(145deg,#172427fc,#111619fc,#1c1a18fc);
                 system-shield := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary, middle]; }
                 Rectangle { x: 24px; y: 24px; width: 4px; height: 48px; background: #e3b768; }
                 Text { x: 42px; y: 17px; font-size: 23px; font-weight: 750; color: #ffe8b8; text <- @tr("ecs-systems"); }
                 Text { x: 42px; y: 53px; width: 454px; height: 23px; font-size: 14px; color: #a9d6cd; text <- root.system-summary; }
-                system-refresh := CouncilKey { visible <- root.editing; x: 508px; y: 24px; width: 120px; height: 36px;
-                    label <- @tr("recalculate"); invoke => {root.action("ecs-refresh");} }
                 system-close := CouncilKey { x: 638px; y: 24px; width: 108px; height: 36px; label <- @tr("close-f7"); invoke => {root.action("ecs-panel");} }
                 Rectangle { x: 24px; y: 89px; width: 724px; height: 32px; background: #344343;
                     Text { x: 12px; y: 7px; font-size: 13px; color: #e5e2ce; text <- @tr("stage-wave"); }
@@ -1530,7 +1453,7 @@ export component Ironwood inherits Window {
                 }
                 Rectangle { x: 24px; y: 366px; width: 724px; height: 1px; background: #6e6449; }
                 Text { x: 36px; y: 381px; font-size: 13px; color: #bcb9a6;
-                    text <- root.editing ? @tr("profile-help") : @tr("profile-note"); }
+                    text <- @tr("profile-note"); }
             }
         }
     }

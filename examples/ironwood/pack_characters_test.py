@@ -62,6 +62,44 @@ def motions(
 
 
 class Characters(unittest.TestCase):
+    def test_animated_hero_attachments(self) -> None:
+        assets: Path = Path(__file__).parent / "assets"
+        for role in ("sun", "frost", "grove"):
+            with self.subTest(role=role):
+                doc, streams = read((assets / f"hero_{role}.glb").read_bytes())
+                self.assertEqual(len(motions(doc, streams)), 4)
+                parents: dict[str, str] = {
+                    doc["nodes"][child]["name"]: node["name"]
+                    for node in doc["nodes"]
+                    for child in node.get("children", [])
+                }
+                for joint in ("chest", "head"):
+                    self.assertEqual(parents[role + "_" + joint], joint)
+                added: int = 0
+                for mesh in doc["meshes"]:
+                    for primitive in mesh["primitives"]:
+                        if doc["materials"][primitive["material"]]["name"] not in (
+                            "Chased metal",
+                            "Rune glass",
+                        ):
+                            continue
+                        index: Doc = doc["accessors"][primitive["indices"]]
+                        count: int = doc["accessors"][
+                            primitive["attributes"]["POSITION"]
+                        ]["count"]
+                        self.assertEqual(index["count"] % 3, 0)
+                        self.assertLess(
+                            max(
+                                v[0]
+                                for v in struct.iter_unpack(
+                                    "<H", streams[index["bufferView"]]
+                                )
+                            ),
+                            count,
+                        )
+                        added += index["count"] // 3
+                self.assertGreater(added, 3000)
+
     def test_every_character(self) -> None:
         folder = Path(__file__).parent / "bundle/assets"
         outputs = sorted(folder.glob("army_*.glb"))

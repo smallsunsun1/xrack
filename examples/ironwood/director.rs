@@ -114,9 +114,9 @@ impl Battle {
             } else {
                 [(14.1, -4.3), (12.5, 4.9), (15.5, 5.4), (18.5, 5.7)]
             };
-            // A workshop map may cover every built-in plot. Search a limited
+            // A custom map may cover every built-in plot. Search a limited
             // set of nearby rings using the same placement and payment rules.
-            let fallback = if (self.arena == crate::skirmish::Arena::Workshop || kind == Altar)
+            let fallback = if (self.arena == crate::skirmish::Arena::Custom || kind == Altar)
                 && self.red.afford(kind)
             {
                 72
@@ -369,6 +369,9 @@ impl Battle {
             Bot::Passive => return,
         };
         if !self.classic {
+            let first = self
+                .rules()
+                .map_or(first, |rules| rules.first_sortie(first));
             intel.ready &= self.tick >= first.max(self.commander.next_wave);
         }
         decide(&mut intel);
@@ -424,7 +427,7 @@ impl Battle {
         }
         if matches!(intel.decision, Some(Goal::Scout)) {
             // Scout the nearest friendly-bank camp, then regroup at the keep.
-            let camp = if self.arena == crate::skirmish::Arena::Workshop {
+            let camp = if self.arena == crate::skirmish::Arena::Custom {
                 self.wilds
                     .camps
                     .iter()
@@ -492,7 +495,7 @@ impl Battle {
                         && !v.kind.resource()
                         && v.kind.mobile()
                         && self.red.vision.sees(v.pos)
-                        && v.pos.dist(b.pos) <= 6.
+                        && v.pos.dist(b.pos) <= self.red.heroes[i].cast_range(i)
                         && self.red.vision.line(b.pos, v.pos, false)
                 })
                 .collect();
@@ -537,9 +540,9 @@ mod tests {
     use super::*;
     use crate::skirmish::{Arena, Side};
     #[test]
-    fn workshop_bot_can_build_outside_the_four_default_plots() -> std::io::Result<()> {
+    fn custom_map_bot_can_build_outside_the_four_default_plots() -> std::io::Result<()> {
         let map = crate::maps::Scenario::new(crate::maps::template(Arena::Ford)?)?;
-        let mut b = Battle::from_layout(7, Arena::Workshop, Bot::Normal, Some(map));
+        let mut b = Battle::from_layout(7, Arena::Custom, Bot::Normal, Some(map));
         let plots = [
             Pos(11.3, -3.9),
             Pos(14.3, -4.),

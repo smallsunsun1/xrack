@@ -3,18 +3,29 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io};
 pub const MAX_SCENES: usize = 32;
+/// Ordered native system requirements. A catalog is data and cannot launch code.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleRequirement {
+    pub id: String,
+    pub version: u32,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
     version: u32,
     entry: usize,
     names: Vec<String>,
+    #[serde(default)]
+    modules: Vec<ModuleRequirement>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SceneCatalog {
     version: u32,
     entry: usize,
     names: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    modules: Vec<ModuleRequirement>,
 }
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid scene catalog")
@@ -25,10 +36,21 @@ impl Default for SceneCatalog {
             version: 1,
             entry: 0,
             names: vec!["scene".into()],
+            modules: vec![],
         }
     }
 }
 impl SceneCatalog {
+    pub fn modules(&self) -> &[ModuleRequirement] {
+        &self.modules
+    }
+    pub fn set_modules(&mut self, modules: &[ModuleRequirement]) -> io::Result<()> {
+        let mut next = self.clone();
+        next.modules = modules.to_vec();
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
     pub fn entry(&self) -> usize {
         self.entry
     }
@@ -62,6 +84,21 @@ impl SceneCatalog {
         ))
     }
     fn validate(&self) -> io::Result<()> {
+        let mut modules = BTreeSet::new();
+        if self.modules.len() > 64
+            || self.modules.iter().any(|m| {
+                m.version == 0
+                    || m.id.is_empty()
+                    || m.id.len() > 96
+                    || !m
+                        .id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                    || !modules.insert(&m.id)
+            })
+        {
+            return Err(invalid());
+        }
         let mut seen = BTreeSet::new();
         if self.version != 1
             || self.entry >= self.names.len()
@@ -91,11 +128,13 @@ impl SceneCatalog {
             version,
             entry,
             names,
+            modules,
         } = serde_json::from_slice(bytes)?;
         let value = Self {
             version,
             entry,
             names,
+            modules,
         };
         value.validate()?;
         Ok(value)

@@ -1,18 +1,14 @@
-//! Top-down workshop drawing. The river, bridge spans and contour lines
-//! use the same functions as collision and visibility in the battle.
-use crate::{
-    battle::Pos,
-    frontier::{BANK, BRIDGES, LIMIT_X, LIMIT_Z, channel},
-    maps,
-    skirmish::Side,
-    terrain,
+//! Terrain and animated unit mesh generation for the Ironwood viewport.
+use crate::terrain;
+use xrack_runtime::{
+    MeshAsset3D,
+    scene3d::{
+        Mesh3D, MeshAlphaMode, MeshAsset, MeshCullMode, MeshMaterial, MeshPart, MeshPbr,
+        MeshTopology, MeshVertex,
+    },
 };
-use std::sync::LazyLock;
-use xrack_game::{
-    map::Placement,
-    terrain::{Surface, Terrain},
-};
-use xrack_runtime::{Image, LoadedImage};
+
+use xrack_game::terrain::{Surface, Terrain};
 const W: usize = 1800;
 const H: usize = 1080;
 const SCALE: f64 = 30.;
@@ -20,68 +16,6 @@ type Color = [u8; 3];
 fn shade(c: Color, d: f64) -> Color {
     c.map(|v| (f64::from(v) * d) as u8)
 }
-static GROUND: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    let mut pixels = Vec::with_capacity(W * H * 4);
-    for y in 0..H {
-        let z = (y as f64 - H as f64 * 0.5) / SCALE;
-        let mid = channel(z);
-        let span = BRIDGES
-            .iter()
-            .find(|(center, width)| (z - center).abs() <= *width);
-        for x in 0..W {
-            let a = (x as f64 - W as f64 * 0.5) / SCALE;
-            let river = (a - mid).abs();
-            let height = terrain::elevation(Pos(a, z));
-            let grain = ((x * 113 + y * 37 + x * y * 23) % 71) as f64 / 670. - 0.05;
-            let texture = 1.
-                + grain
-                + (a * 2.83 + z).sin() * (z * 2.72 - a).cos() * 0.055
-                + (a * 0.54 + z).cos() * 0.045;
-            let rgb = if let Some(&(center, width)) = span
-                && river < 1.65
-            {
-                if (z - center).abs() > width - 0.15 {
-                    [227, 194, 127]
-                } else if x % 11 < 2 {
-                    [91, 66, 45]
-                } else {
-                    [166, 123, 74]
-                }
-            } else if river < BANK {
-                let light = (a * 29. + z * 10.).sin() * (z * 14.).sin() * 0.12;
-                shade([44, 105, 123], 0.87 + light + 0.38 * river)
-            } else if river < BANK + 0.13 {
-                [188, 176, 116]
-            } else if river < BANK + 0.38 {
-                [117, 119, 81]
-            } else if height > 0.04 {
-                let ramp = if (height * 3.).fract() < 0.085 {
-                    0.70
-                } else {
-                    1.
-                };
-                let slope = terrain::elevation(Pos(a + 0.09, z + 0.09)) - height;
-                shade([110, 123, 81], (0.96 + height * 0.12 + slope * 1.6) * ramp)
-            } else if (z - 0.96 * (a * 0.32).sin()).abs() < 0.7
-                || (z.abs() - 10.).abs() < 0.43 && a.abs() < 11.
-            {
-                [142, 126, 83]
-            } else {
-                [77, 105, 77]
-            };
-            let edge = if a.abs() > LIMIT_X || z.abs() > LIMIT_Z {
-                0.50
-            } else {
-                1.
-            };
-            pixels.extend(shade(rgb, texture * edge));
-            pixels.push(255);
-        }
-    }
-    pixels
-});
-
-// Only soften the visual boundary. Collision uses the exact water cells.
 // Blend around cell centres with irregular edges for worn paths and soil.
 fn pigment(grid: &Terrain, x: f64, z: f64, grain: f64) -> Color {
     let sample = |p: f64| {
@@ -104,7 +38,7 @@ fn pigment(grid: &Terrain, x: f64, z: f64, grain: f64) -> Color {
     )
 }
 
-fn raster(t: &Terrain, preview: bool) -> Vec<u8> {
+fn raster(t: &Terrain) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(W * H * 4);
     for j in 0..H {
         let z = (j as f64 + 0.5) / SCALE - 18.;
@@ -174,16 +108,6 @@ fn raster(t: &Terrain, preview: bool) -> Vec<u8> {
                     }
                 }
             }
-            if preview {
-                let h = t.elevation(p);
-                gain *= 0.91 + 0.10 * h + 1.75 * (t.elevation([x + 0.08, z + 0.08]) - h);
-                if h.abs() > 0.02 && (h * 3.).fract().abs() < 0.09 {
-                    gain *= 0.70
-                }
-                if x.abs() > LIMIT_X || z.abs() > LIMIT_Z {
-                    gain *= 0.5
-                }
-            }
             rgba.extend(shade(color, gain));
             rgba.push(255);
         }
@@ -192,181 +116,92 @@ fn raster(t: &Terrain, preview: bool) -> Vec<u8> {
 }
 
 pub fn mesh(t: &Terrain) -> std::io::Result<xrack_runtime::MeshAsset3D> {
-    t.textured_mesh([W as u32, H as u32], raster(t, false))
+    t.textured_mesh([W as u32, H as u32], raster(t))
 }
 
-#[derive(Default)]
-pub struct Backdrop(Option<(Terrain, Vec<u8>)>);
-impl Backdrop {
-    fn background(&mut self, grid: Option<&Terrain>) -> Vec<u8> {
-        let Some(t) = grid else { return GROUND.clone() };
-        if let Some((old, pixels)) = &self.0
-            && old == t
-        {
-            return pixels.clone();
-        }
-        let pixels = raster(t, true);
-        self.0 = Some((t.clone(), pixels.clone()));
-        pixels
-    }
-}
-
-struct Ink(Vec<u8>);
-impl Ink {
-    fn plot(&mut self, x: i32, y: i32, r: i32, color: Color, inside: impl Fn(i32, i32) -> bool) {
-        for dy in -r..=r {
-            for dx in -r..=r {
-                if !(0..W as i32).contains(&(x + dx))
-                    || !(0..H as i32).contains(&(y + dy))
-                    || !inside(dx, dy)
-                {
-                    continue;
-                }
-                let i = ((x + dx) as usize + (y + dy) as usize * W) * 4;
-                self.0[i..i + 3].copy_from_slice(&color);
+/// Bake only the water footprint. Heights share the terrain's cell diagonal.
+/// UV0 stores shore proximity and the local river tangent for GPU shading.
+pub fn river(terrain: Option<&Terrain>) -> std::io::Result<MeshAsset3D> {
+    use crate::frontier::{BANK, BRIDGES, channel};
+    let mut vertices = Vec::new();
+    let vertex = |x: f64, y: f64, z: f64, edge: f32, tangent: f32| MeshVertex {
+        position: [x as f32, y as f32 + 0.018, z as f32],
+        normal: [0., 1., 0.],
+        uv: [edge, tangent],
+        uv1: [0.; 2],
+        color: [1.; 4],
+    };
+    let mut quad = |points: [MeshVertex; 4]| vertices.extend([0, 2, 1, 1, 2, 3].map(|i| points[i]));
+    if let Some(grid) = terrain {
+        let [w, h] = grid.size();
+        let step = grid.spacing();
+        for (i, cell) in grid.surfaces().iter().enumerate() {
+            if *cell != Surface::Water {
+                continue;
             }
-        }
-    }
-    fn disc(&mut self, x: i32, y: i32, r: i32, color: Color) {
-        self.plot(x, y, r, color, |a, b| a * a + b * b <= r * r)
-    }
-    fn diamond(&mut self, x: i32, y: i32, r: i32, color: Color) {
-        self.plot(x, y, r, color, |a, b| a.abs() + b.abs() <= r)
-    }
-    fn rect(&mut self, x: i32, y: i32, r: i32, color: Color) {
-        self.plot(x, y, r, color, |_, _| true)
-    }
-    fn marker(&mut self, p: Pos, kind: &str, side: Side, selected: bool) {
-        let (x, y) = (
-            (W as f64 * 0.5 + p.0 * SCALE).round() as i32,
-            (H as f64 * 0.5 + p.1 * SCALE).round() as i32,
-        );
-        let ink = [16, 28, 25];
-        let ivory = [255, 238, 185];
-        let team = if side == Side::West {
-            [95, 199, 254]
-        } else {
-            [249, 119, 84]
-        };
-        if let Some(tier) = maps::tier(kind) {
-            let color = [[123, 239, 171], [251, 177, 63], [255, 100, 72]][tier as usize];
-            self.disc(x, y, 25, ink);
-            self.disc(x, y, 22, color);
-            self.disc(x, y, 17, [52, 40, 32]);
-            for i in 0..=tier {
-                self.disc(x + 10 * i32::from(i) - 5 * i32::from(tier), y, 4, color);
-            }
-        } else if maps::SITES.contains(&kind) {
-            self.rect(x, y, 16, ink);
-            self.rect(x, y, 14, ivory);
-            self.rect(x, y, 10, [39, 48, 55]);
-            self.diamond(x, y, 6, [203, 163, 87]);
-        } else {
-            match kind {
-                "wood" => {
-                    self.disc(x + 2, y + 3, 13, [34, 57, 43]);
-                    self.disc(x, y, 12, [21, 63, 44]);
-                    self.plot(x, y, 11, [79, 146, 78], |a, b| {
-                        b <= 6 && a.abs() * 2 <= b + 11
-                    });
-                    self.plot(x, y, 8, [156, 192, 95], |a, b| {
-                        b <= 3 && a <= 0 && a.abs() * 2 <= b + 9
-                    });
-                }
-                "mine" => {
-                    self.diamond(x, y, 25, ink);
-                    self.diamond(x, y, 20, [248, 183, 53]);
-                    self.diamond(x - 2, y - 3, 10, [255, 239, 156]);
-                }
-                "chest" => {
-                    self.diamond(x, y, 17, [65, 30, 30]);
-                    self.diamond(x, y, 13, [247, 141, 85]);
-                    self.plot(x, y, 7, ivory, |a, b| a.abs() < 3 || b.abs() < 3);
-                }
-                "keep" => {
-                    self.rect(x, y, 23, ink);
-                    self.rect(x, y, 20, team);
-                    self.rect(x, y, 15, ink);
-                    self.plot(x, y, 11, team, |a, b| {
-                        b >= -3 || a.abs() >= 7 || a.abs() <= 2
-                    });
-                }
-                "tower" => {
-                    self.rect(x, y, 14, ink);
-                    self.rect(x, y, 10, team);
-                }
-                "hero" => {
-                    self.diamond(x, y, 20, ink);
-                    self.diamond(x, y, 16, team);
-                    self.diamond(x, y, 9, ivory);
-                }
-                _ => {
-                    self.disc(x, y, 10, ink);
-                    self.disc(x, y, 7, team);
-                    if kind == "worker" {
-                        self.disc(x, y, 4, ink);
-                    }
-                }
-            }
-        }
-        if selected {
-            self.plot(x, y, 32, ivory, |a, b| {
-                (840..=1024).contains(&(a * a + b * b))
-            });
-        }
-    }
-}
-pub fn render(
-    world: &xrack_ecs::World,
-    selected: &[u32],
-    grid: Option<&Terrain>,
-    backdrop: &mut Backdrop,
-    path: &[Pos],
-    reached: bool,
-) -> Image {
-    let mut ink = Ink(backdrop.background(grid));
-    for (_, point) in world.ordered::<Placement>() {
-        for side in Side::ALL {
-            ink.marker(
-                side.position(maps::position(point)),
-                &point.kind,
-                side,
-                selected.contains(&point.id),
+            let (x, z) = (i % w, i / w);
+            quad(
+                [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].map(|(u, v)| {
+                    let px = (u as f64 - w as f64 * 0.5) * step;
+                    let pz = (v as f64 - h as f64 * 0.5) * step;
+                    let near =
+                        |a, b| grid.surface([px + a * step, pz + b * step]) != Surface::Water;
+                    let edge = [-0.5, 0.5]
+                        .into_iter()
+                        .any(|a| [-0.5, 0.5].into_iter().any(|b| near(a, b)));
+                    vertex(
+                        px,
+                        grid.elevation([px, pz]),
+                        pz,
+                        if edge { 1. } else { 0. },
+                        0.,
+                    )
+                }),
             );
         }
+    } else {
+        // The analytic map bends on 20 cm stations. Its three decks cover
+        // the channel completely and must never receive a water layer.
+        for line in -90..90 {
+            let z = f64::from(line) * 0.2;
+            if BRIDGES
+                .iter()
+                .any(|(centre, width)| (z + 0.1 - centre).abs() < *width)
+            {
+                continue;
+            }
+            for strip in -4..4 {
+                quad(
+                    [
+                        (strip, z),
+                        (strip + 1, z),
+                        (strip, z + 0.2),
+                        (strip + 1, z + 0.2),
+                    ]
+                    .map(|(i, depth)| {
+                        let across = f64::from(i) * 0.25;
+                        let slope = (channel(depth + 0.1) - channel(depth - 0.1)) * 5.;
+                        vertex(
+                            channel(depth) + BANK * across,
+                            0.,
+                            depth,
+                            across.abs().powi(3) as f32,
+                            slope as f32,
+                        )
+                    }),
+                );
+            }
+        }
     }
-    for (i, p) in path.iter().enumerate() {
-        let (x, y) = (
-            (W as f64 * 0.5 + p.0 * SCALE).round() as i32,
-            (H as f64 * 0.5 + p.1 * SCALE).round() as i32,
-        );
-        let r = if i == 0 || i + 1 == path.len() { 14 } else { 5 };
-        ink.disc(x, y, r + 2, [13, 41, 46]);
-        ink.disc(
-            x,
-            y,
-            r,
-            if reached {
-                [130, 255, 237]
-            } else {
-                [255, 159, 75]
-            },
-        );
+    if vertices.is_empty() {
+        return Ok(Default::default());
     }
-    LoadedImage::from_rgba8([W as u32, H as u32], ink.0)
-        .map(Image::Loaded)
-        .unwrap_or_default()
+    finish_mesh(vertices, None)
 }
 
 // Low-poly clockwork bird. The keel, gilded spars, fan tail and overlapping
 // flight feathers share one mesh. Vertex normals keep the facets crisp.
 pub fn wing_mesh() -> std::io::Result<xrack_runtime::MeshAsset3D> {
-    use xrack_runtime::{
-        MeshAsset3D,
-        scene3d::{
-            Mesh3D, MeshAlphaMode, MeshAsset, MeshMaterial, MeshPart, MeshTopology, MeshVertex,
-        },
-    };
     type V = [f32; 3];
     let mut vertices = Vec::new();
     let mut facet = |a: V, b: V, c: V, color: V| {
@@ -414,6 +249,13 @@ pub fn wing_mesh() -> std::io::Result<xrack_runtime::MeshAsset3D> {
             facet(point(t), point(t + 1. / 7.), crease, ivory);
         }
     }
+    finish_mesh(vertices, None)
+}
+
+fn finish_mesh(
+    vertices: Vec<MeshVertex>,
+    radiance: Option<[f32; 3]>,
+) -> std::io::Result<MeshAsset3D> {
     let part = MeshPart {
         lighting: Default::default(),
         topology: MeshTopology::Triangles,
@@ -431,16 +273,183 @@ pub fn wing_mesh() -> std::io::Result<xrack_runtime::MeshAsset3D> {
         channels: Default::default(),
         vertex_colors: true,
         vertex_masks: Default::default(),
-        cull_mode: Default::default(),
+        cull_mode: if radiance.is_some() {
+            MeshCullMode::None
+        } else {
+            Default::default()
+        },
         depth_draw_mode: Default::default(),
         blend_mode: Default::default(),
         base_color: [1.; 4],
-        alpha_mode: MeshAlphaMode::Opaque,
+        alpha_mode: if radiance.is_some() {
+            MeshAlphaMode::Blend
+        } else {
+            MeshAlphaMode::Opaque
+        },
         base_texture: None,
         base_item: None,
-        pbr: None,
+        pbr: radiance.map(|emissive| MeshPbr {
+            emissive,
+            metallic: 0.18,
+            roughness: 0.32,
+            occlusion_strength: 1.,
+            workflow: Default::default(),
+            fresnel: Default::default(),
+            anisotropy: None,
+            surface_texture: None,
+            height_map: None,
+            iridescence: None,
+            sheen: None,
+            diffuse_transmission: None,
+            specular_reflection: None,
+            light_probe: None,
+            separate_surface_maps: None,
+            emissive_texture: None,
+            occlusion_texture: None,
+            normal_map: None,
+            clearcoat: None,
+            dielectric: None,
+            transmission: None,
+        }),
     };
     let mesh = Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material])
         .map_err(std::io::Error::other)?;
     Ok(MeshAsset3D::new(MeshAsset::Static(mesh)))
+}
+
+/// Build once per shape and reuse the immutable vertex buffers across casts.
+/// Geometry lives in a unit disc. The scene expands it at the simulation clock,
+/// so pause, replay and an isolated Studio frame all sample the same instant.
+pub fn spell_mesh(kind: i64) -> std::io::Result<MeshAsset3D> {
+    use std::f32::consts::TAU;
+    let mut vertices = Vec::new();
+    let glow = match kind {
+        2 | 9 => [3.7, 0.86, 0.08],
+        3 => [0.12, 2.5, 1.65],
+        4 => [0.16, 1.35, 3.9],
+        6 | 8 | 11 => [0.55, 2.1, 0.13],
+        7 => [0.22, 0.64, 2.9],
+        10 => [1.1, 0.32, 3.5],
+        _ => return Err(std::io::Error::other("Unknown spell geometry")),
+    };
+    let point = |angle: f32, r: f32, y: f32, alpha: f32| {
+        let (s, c) = angle.sin_cos();
+        MeshVertex {
+            position: [c * r, y, s * r],
+            normal: [c * 0.6, 0.8, s * 0.6],
+            uv: [0., 0.],
+            uv1: [0., 0.],
+            color: [0.36 * alpha, 0.48 * alpha, 0.57 * alpha, alpha],
+        }
+    };
+    // Vary the envelope deterministically. Separate the spokes from the
+    // spiral strips so that the target beneath the centre stays readable.
+    let count = match kind {
+        4 | 10 => 18,
+        6 => 9,
+        7 => 12,
+        _ => 32,
+    };
+    for i in 0..count {
+        let a = TAU * (i as f32) / count as f32;
+        let noise = (a * 37.1).sin() * 0.5 + 0.5;
+        let r = 0.52 + noise * 0.39;
+        let h = 0.31 + noise * 0.65;
+        if matches!(kind, 4 | 10) {
+            // Ice splinters have overlapping pale and dark facets.
+            let base = point(a, r * 0.72, 0., 0.17);
+            let tip = point(a + 0.024, r, h, 0.95);
+            let ridge = point(a, r * 0.96, 0.23 * h, 0.72);
+            for side in [-1., 1.] {
+                let edge = point(a + side * 0.077, r * 0.84, 0.12 * h, 0.42 + side * 0.24);
+                vertices.extend([base, edge, ridge, ridge, edge, tip]);
+            }
+        } else if matches!(kind, 2 | 9) {
+            // Short, off-axis sparks emerge at different radii. A few
+            // wider veils catch the glow between the bright cores.
+            let offset = (noise - 0.5) * 0.14;
+            let angle = a + offset;
+            let apex = h * (0.16 + 0.58 * (a * 13.6).cos().abs());
+            let width = 0.006 + noise * 0.019;
+            vertices.extend([
+                point(a, r * (0.44 + 0.41 * noise), apex * 0.36, 0.),
+                point(angle - width, r, apex, 0.61),
+                point(angle + width, r, apex, 0.91),
+                point(angle - width, r, apex, 0.61),
+                point(angle, r + 0.045, apex + 0.025, 1.),
+                point(angle + width, r, apex, 0.91),
+            ]);
+            if i % 3 == 0 {
+                vertices.extend([
+                    point(angle - 0.09, 0.13, 0.04, 0.11),
+                    point(angle + 0.14, 0.22, 0.03, 0.29),
+                    point(a + 0.27, r * 0.76, apex, 0.),
+                ]);
+            }
+            for n in 0..3 {
+                let seed = (a * 53. + n as f32 * 7.17).sin();
+                let drift = angle + seed * 0.26;
+                let d = 0.56 + 0.48 * seed;
+                let lift = 0.13 + apex * (0.81 + 0.3 * seed);
+                let w = 0.014 + 0.013 * noise;
+                vertices.extend([
+                    point(drift - w, d, lift, 0.27),
+                    point(drift, d + w, lift + w, 0.85),
+                    point(drift + w, d, lift, 0.5),
+                ]);
+            }
+        } else {
+            let curve = |t: f32, edge: f32| {
+                let (angle, rad, height) = match kind {
+                    6 => (a + t * 1.52, 0.88 - 0.69 * t, t * h),
+                    7 => (a + 0.67 * t, (1. - t * t).sqrt() * 0.94, t),
+                    8 => (a + 2.1 * t, r * (0.36 + 0.62 * t), 0.22 * h + t * 0.28),
+                    _ => (a + 0.85 * t, r * (1. - 0.39 * t), h * t),
+                };
+                let width = if kind == 6 { 0.076 } else { 0.017 };
+                point(
+                    angle + width * edge * (1. - t),
+                    rad,
+                    height,
+                    (1. - t * t) * (0.42 + 0.26 * edge),
+                )
+            };
+            for step in 0..12 {
+                let u = step as f32 / 12.;
+                let v = (step + 1) as f32 / 12.;
+                vertices.extend([
+                    curve(u, -1.),
+                    curve(u, 1.),
+                    curve(v, -1.),
+                    curve(v, -1.),
+                    curve(u, 1.),
+                    curve(v, 1.),
+                ]);
+            }
+        }
+    }
+    // Short curling arcs at the edge fade at both ends.
+    for arm in 0..5 {
+        let edge = |t: f32, w: f32| {
+            point(
+                arm as f32 * TAU / 5. + t * 1.11,
+                0.91 + t * 0.085 + w * 0.015,
+                0.05 + 0.11 * t,
+                (t * TAU * 0.5).sin().max(0.) * 0.65,
+            )
+        };
+        for step in 0..20 {
+            let a = step as f32 / 20.;
+            let b = (step + 1) as f32 / 20.;
+            vertices.extend([
+                edge(a, 0.),
+                edge(a, 1.),
+                edge(b, 0.),
+                edge(b, 0.),
+                edge(a, 1.),
+                edge(b, 1.),
+            ]);
+        }
+    }
+    finish_mesh(vertices, Some(glow))
 }

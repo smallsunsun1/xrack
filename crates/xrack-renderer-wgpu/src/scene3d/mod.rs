@@ -1526,6 +1526,10 @@ struct MeshBundleBindings {
     hdr: bool,
     fog: volumetric_fog::FogMode,
     compact_stream: Option<wgpu::Buffer>,
+    // Slot 4 uses either the direct attributes, the compacted attributes
+    // or zero_data. Reuse commands across uploads only for the same buffers.
+    instance_data: Option<wgpu::Buffer>,
+    compact_data: Option<wgpu::Buffer>,
     compact_view: bool,
     light_ambient: bool,
     no_sections: bool,
@@ -1592,10 +1596,14 @@ fn bundle_mesh_compatible(mesh: &Mesh3D) -> bool {
     mesh.model_blend().is_none()
         && !matches!(mesh, Mesh3D::Imported(data)
             if !data.item_sources().is_empty() || !data.capture_sources().is_empty())
-        && mesh
-            .materials()
-            .iter()
-            .all(|material| material.shader.is_none())
+        // A fragment-only program without extra bindings is immutable in
+        // the mesh key. Instance data is uploaded for every replay. Texture
+        // inputs and custom vertex programs still require live preparation.
+        && mesh.materials().iter().all(|material| {
+            material.shader.as_ref().is_none_or(|shader| {
+                shader.textures.is_empty() && shader.vertex_program().is_none()
+            })
+        })
 }
 
 struct MeshBundle<K> {
@@ -7737,13 +7745,10 @@ impl MeshColorDraws<'_> {
                 plan.compact.as_ref()?.clone(),
                 plan.indirect.as_ref()?.args.clone(),
             )),
-            Some(plan) if plan.compact_data.is_some() => return None,
-            Some(_) => None,
-            None => None,
+            _ => None,
         };
         if !self.geometry.shader_constants.is_empty()
             || !self.geometry.offsets.is_empty()
-            || self.geometry.instance_data.is_some()
             || self.material_override.is_some()
             || output.raster != RasterMode::Fill
         {
@@ -7755,6 +7760,11 @@ impl MeshColorDraws<'_> {
             fog: output.fog,
             receiver: output.receiver,
             compact_stream: self.plan.and_then(|plan| plan.compact.clone()),
+            instance_data: self.geometry.instance_data.cloned(),
+            compact_data: self
+                .plan
+                .and_then(|plan| plan.compact_data.as_ref())
+                .map(|data| data.buffer.clone()),
             compact_view: output.compact_view,
             light_ambient: output.light_ambient,
             no_sections: output.no_sections,

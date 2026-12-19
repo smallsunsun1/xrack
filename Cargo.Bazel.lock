@@ -1,5 +1,5 @@
 {
-  "checksum": "01ed1390a5e8b2a89a8b564d4b94539afd1e66a62ba4815d1f1ddc892a715e16",
+  "checksum": "96f5c9b83e789661cb4c3b3ae3233a21a3fa0f9bcdc61b3430b1a23e2f0c8cb2",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -30993,6 +30993,10 @@
     "xrack 0.14.0": {
       "build_script_attrs": {},
       "common_attrs": {
+        "crate_features": [
+          "ecs",
+          "game"
+        ],
         "edition": "2024",
         "extra_deps": [
           ":build_script_build"
@@ -31299,6 +31303,71 @@
           "Library": {
             "crate_name": "xrack_game",
             "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.14.0"
+    },
+    "xrack-game-editor 0.14.0": {
+      "build_script_attrs": {},
+      "common_attrs": {
+        "deps": {
+          "common": [
+            {
+              "id": "serde 1.0.229",
+              "target": "serde"
+            },
+            {
+              "id": "serde_json 1.0.154",
+              "target": "serde_json"
+            },
+            {
+              "id": "tempfile 3.27.0",
+              "target": "tempfile"
+            },
+            {
+              "id": "wgpu 30.0.0",
+              "target": "wgpu"
+            }
+          ],
+          "selects": {
+            "cfg(target_os = \"macos\")": [
+              {
+                "id": "block2 0.6.2",
+                "target": "block2"
+              },
+              {
+                "id": "objc2 0.6.5",
+                "target": "objc2"
+              }
+            ]
+          }
+        },
+        "edition": "2024",
+        "extra_deps": [
+          ":build_script_build"
+        ]
+      },
+      "library_target_name": "xrack_game_editor",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrack-game-editor",
+      "package_url": "https://github.com/smallsunsun1/xrack",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "xrack_game_editor",
+            "crate_root": "src/lib.rs"
+          }
+        },
+        {
+          "BuildScript": {
+            "crate_name": "build_script_build",
+            "crate_root": "build.rs"
           }
         }
       ],
@@ -34519,6 +34588,7 @@
     "xrack-core 0.14.0": "crates/xrack-core",
     "xrack-ecs 0.14.0": "crates/xrack-ecs",
     "xrack-game 0.14.0": "crates/xrack-game",
+    "xrack-game-editor 0.14.0": "crates/xrack-game-editor",
     "xrack-interpreter 0.14.0": "crates/xrack-interpreter",
     "xrack-ir 0.14.0": "crates/xrack-ir",
     "xrack-layout 0.14.0": "crates/xrack-layout",

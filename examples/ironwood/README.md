@@ -1,5 +1,155 @@
 # 铁木 · 暮岭围城 | Ironwood
 
+[Project workflow and publishing](WORKFLOW.md) · [Melee tuning and references](BALANCE.md)
+
+## Independent player
+
+Build `//examples/ironwood:game_host` and connect it to the unmodified generic
+`//examples/game-editor:editor` executable. Try the
+[linked project](samples/linked-project/game.json). The
+[process protocol](../../crates/xrack-game-editor/IPC.md) describes the command
+line, feature negotiation and read-only behavior. A scene session starts
+paused. Pick an object in **Scene**, choose **Center**, then drag a selected
+point or paint terrain. The west bank determines the mirrored east bank.
+The game checks fixed anchors, required actors, footprints and navigation
+before accepting a draft. Switch to **Live** for entity debugging.
+Pause the simulation,
+select a unit and press **Inspect pick**. Try `Status.stun` at 50 ticks,
+then step once to see 49. Inspect `Actor` on the keep to observe the
+`recruited` signal when training finishes. The scene and `IronwoodRules` edits
+affect exported copies. Live changes are temporary. For in-process development
+with dual views and game-specific tools, use the static target below.
+
+**Workbench** opens the full Studio authoring surface for a
+single draft. It uses the mirrored placement layout and the game palette.
+Studio's Play and debugger preview standard XRack components. The standalone
+battle still uses Ironwood's Rust simulation and embedded art. Apply validates
+the game layout and preserves the keep rules. **Save a copy** then includes a
+portable asset project in `Studio/`. Choose **Local duel** to test the map
+with two separate game processes running Ironwood's lockstep socket protocol.
+The original player stays paused during the session.
+
+### Run the current Studio draft
+
+Open **Workbench**, select the hero, click **Blueprint**
+and attach a script. Choose **Run in game** to test before saving. A
+breakpoint reports the real actor ID, source location, arguments and
+locals. Use **Edit trial** to patch an existing script while
+paused. **Stop** restores the previous battle and returns to Studio.
+
+The [shared simulation runtime](../../crates/xrack-game-editor/README.md)
+advances at 50 Hz alongside Ironwood's 20 Hz battle. It maps authored
+movement, collision radius, scale, orientation, mesh, material and
+animation to units by their original placement IDs. The simulator reads
+western unit health. The mirrored unit receives the same authored output.
+Terrain landmarks without a corresponding unit have no unit binding.
+Native orders, combat and the dedicated multiplayer seats remain under
+Ironwood's own simulation. To launch a connected draft directly, add
+`--surface trial` to the editor command.
+
+### Live changes and paired simulation
+
+IPC 2 supports an `actor` class for independent scene objects. **Update trial**
+accepts compatible live layout, model, material, animation and physics edits.
+Required units, objectives and battle rules remain constrained by the game.
+The two local network players also run the same authored simulation and
+compare their ticks and pose digests. Recording and selective writeback
+are covered in [the IPC 2 protocol](../../crates/xrack-game-editor/IPC.md#live-simulation).
+
+To compare script reload requests on one build, run the following commands
+from the repository root.
+
+```sh
+bazel build --config=fast-ui //examples/ironwood:game_host
+python3 examples/ironwood/bench_reload.py "$(bazel info bazel-bin)/examples/ironwood/game_host"
+```
+
+The benchmark edits a bound actor while holding the simulation tick fixed.
+It uses the three hero GLBs as declared inputs and verifies the resulting
+scale on every request. It measures the IPC request and acknowledged
+response, including uploads when required. Process startup, preparing the
+editor draft, compiling the Rust host and painting a new frame are outside
+the measured interval. Each session discards two warm-ups and reports
+median and nearest-rank P95 for full uploads and asset reuse under IPC 2.
+
+## Author a melee match in XRack Studio
+
+Open a project or a single map. A new project folder receives a data-only
+`game.json` and two validated maps. A missing `--map-file` creates one map.
+
+```sh
+bazel run --config=fast-ui //examples/ironwood:studio -- --project "$HOME/Duskridge.xrgame"
+bazel run --config=fast-ui //examples/ironwood:studio -- --project "$HOME/Duskridge.xrgame" --level Forest
+bazel run --config=fast-ui //examples/ironwood:studio -- --map-file "$HOME/Duskridge.tmj"
+bazel run --config=fast-ui //examples/ironwood:studio_live -- --map-file "$HOME/Duskridge.tmj"
+```
+
+The editor selects the keep and opens **IronwoodRules**. The central viewport
+uses the same Ironwood component, terrain, meshes and battle renderer as the
+standalone player. Editing reveals both banks. Click a unit to select it, drag
+to move it, right-drag to pan, and scroll to zoom. The game palette places
+resources or moves unique starting actors. **Map** opens the schematic view.
+**Terrain**, **Skills** and **Missions** edit the active Studio draft. Changes go
+through the document's undo history. Save with Ctrl / Cmd S.
+
+| Control | What happens |
+| --- | --- |
+| HUD | Show or hide the in-game overlay. The live target watches compatible edits to the game .xr file. |
+| Play / F5 | Start a fresh embedded match from the current draft, including unsaved edits. Click a game control to focus the player. |
+| Simulate / Inspect | Run the world under editor controls. Click a unit to inspect it. Use Play to take control of the same session. |
+| Pause / F6, Step / F10 | Pause or advance one 50 ms tick. Speed changes the number of steps per editor clock event. |
+| Runtime inspector | Adjust live health or resources. When paused, apply an authored unit's position or the viewed side's stockpile to the draft. Each apply is undoable. |
+| Stop / Shift F5 | Release both players, discard remaining transient changes and restore the editing camera. |
+| Standalone | Open the draft in a separate process with an anonymous snapshot handle. |
+| Split view | Show both seats in one world, with independent vision and selection. Switch the active seat by clicking the other view. |
+| Local duel | Start two real TCP clients on a loopback-only port with the authored map. Close both windows to finish. |
+| Profiler | Inspect ECS system time and scene draw calls. GPU time requires a complete hardware sample. Update and peak measure the CPU simulation and UI update batch, excluding presentation. |
+
+Playtests use seed 1 and a normal AI unless a second local player joins the
+duel. Editing writes only the western bank. The runtime rotates it for the
+east. Save and play validate the fixed keep, mirrored footprints and routes.
+
+```sh
+bazel run --config=fast-ui //examples/ironwood:studio -- --project "$HOME/Duskridge.xrgame" --check
+bazel run --config=fast-ui //examples/ironwood:studio -- --project "$HOME/Duskridge.xrgame" --local-duel --check
+```
+
+The first check mounts the embedded player, steps it, stops and verifies a
+standalone launch. The second runs 120 lockstep frames on two processes and
+reports their final digests.
+
+| Inspector setting | New map | Effect |
+| --- | ---: | --- |
+| Starting gold / lumber | 500 / 150 | Both teams receive the same stockpile. |
+| Starting XP | 0 | Applies to starting and newly recruited heroes. |
+| Experience % | 100 | Scales experience after sharing and creep penalties. |
+| Mana cost % / Cooldown % | 100 / 100 | Scales the per-spell settings authored in Studio. Melee costs are capped at the 300-point hero mana pool. |
+| First attack (s) | 105 | Earliest normal AI march. Difficulty scales this delay. Scouting and defense remain active. |
+| Hero damage taken % | 80 | Scales direct weapon damage to heroes after armor. Spells and soldiers are unaffected. |
+
+A map without this component keeps the legacy economy, progression and combat.
+Use the same build for recording and playback. [Project recordings](WORKFLOW.md#record-replay-and-resume)
+include the scene, resolved XRack actor sources and declared asset inputs.
+The application chooses the native host. Use the Ironwood Studio target
+or select the Ironwood host with the standalone editor for these maps.
+
+The [classic hero guide](https://classic.battle.net/war3/basics/heroes.shtml)
+informed the ten experience thresholds, skill gates, creep falloff, hero kill
+rewards and solo higher-tier bonus. The Ironwood roster, economy, unit tiers,
+seven-unit sharing radius, damage modifiers and pacing are game-specific.
+An allied hero within range shares the award with other living heroes nearby.
+If none is nearby, the award is shared across living heroes on that side.
+Creeps stop awarding XP at level five. The ultimate becomes available at six.
+This is an original ruleset, without a claim of parity with a live patch.
+
+For a headless check, append `--check` to the Studio command. Use
+`bazel test --config=fast-ui //examples/ironwood:studio_test //examples/ironwood:simulation_test`
+to verify editor fields, draft isolation, undo/redo, invalid maps, symmetry and replays.
+The original [art and provenance](CREDITS.md) cover the portrait and ability
+atlas, hero models and combat effects.
+
+## Standard skirmish
+
 这是原创的 1 对 1 即时战略遭遇战。玩家从西堡出发，电脑从东堡出发。摧毁对方主堡获胜。普通启动先进入自定义对局，选择战场、对手后按 Enter。对局中点右上角“对局”可以更改设置，按 Esc 返回原局，开始新对局才会重置战场。
 
 - **三桥河谷**中路开阔。**雾松林道**使用相同的河道和高地，增加阻挡视线和移动的密林，可以砍树开路。
@@ -789,7 +939,7 @@ Apple M1 Max，Metal，当前内屏全屏表面 3456 × 2168，3D 使用 3840 ×
 
 ### 查看 ECS 系统耗时
 
-在本地单人对局中按 **F7** 打开系统分析，再按一次 F7 或 Esc 关闭。工坊顶部的「系统 F7」会用当前草稿的独立副本试算第一步，点击「重新试算」可重复采样。试算保留暂停的对局、随机数状态和编辑历史。联网、录制和回放模式关闭此入口。
+在本地单人对局中按 **F7** 打开系统分析，再按一次 F7 或 Esc 关闭。联网、录制和回放模式关闭此入口。
 
 面板显示阶段、调度波次、直接前置系统、匹配行数、延迟命令数和耗时。横条以本次采样中最慢的系统为基准。计时只覆盖已注册到 ECS 的系统，渲染、AI、网络和调度器外的移动结算另计。暂停时保持上次结果。
 
@@ -839,7 +989,7 @@ Apple M1 Max，Metal，当前内屏全屏表面 3456 × 2168，3D 使用 3840 ×
 
 ### 战役任务
 
-在「战场工坊 → 战役任务」添加最多六个依次执行的阶段。选中阶段后可更换目标、调整数量、金币奖励、上移或删除。交金和清营从阶段开始重新计数，集结按当前存活部队人数计算，主堡升级看当前等级，驻守要求连续拥有至少一个据点。双方独立推进，率先完成全部阶段或先摧毁对方主堡获胜。阶段奖励各发一次。清空列表即可恢复普通遭遇战。
+在「Studio → Missions」添加最多六个依次执行的阶段。选中阶段后可更换目标、调整数量、金币奖励或删除。交金和清营从阶段开始重新计数，集结按当前存活部队人数计算，主堡升级看当前等级，驻守要求连续拥有至少一个据点。双方独立推进，率先完成全部阶段或先摧毁对方主堡获胜。阶段奖励各发一次。清空列表即可恢复普通遭遇战。
 
 ### 双人对战
 
@@ -852,7 +1002,7 @@ bazel run //examples/ironwood:play -- --join 127.0.0.1:43171 --house ember
 
 在可信局域网中，两端将 127.0.0.1 换成主机的局域网 IP。主机可用 `--map-file` 提供自定义地图，客机自动接收。双方各自用 `--house` 选择阵营。单人用 `--opponent` 直接指定电脑阵营。
 
-联机要求相同版本，停用电脑、暂停、重开、工坊和录像。每步最多 48 条输入，连接超时或检测到状态摘要不一致会停止推进。没有账号认证、加密、中途加入或重连，只在可信网络中使用。双方都模拟完整世界，适合好友对局，不能防止修改客户端查看隐藏状态。
+联机要求相同版本，停用电脑、暂停、重开和录像。每步最多 48 条输入，连接超时或检测到状态摘要不一致会停止推进。没有账号认证、加密、中途加入或重连，只在可信网络中使用。双方都模拟完整世界，适合好友对局，不能防止修改客户端查看隐藏状态。
 
 
 ### 局域网协同指挥和观战
@@ -871,7 +1021,7 @@ bazel run //examples/ironwood:play -- --room-join 127.0.0.1:43172 --seat watch
 
 每隔 32 个模拟步，客户端会保存一份独立的内存检查点。摘要不一致时，客户端从检查点重演已确认的指令并逐步校验。恢复成功后显示纠偏次数。若重演仍无法匹配，房间将停止，以免继续运行错误状态。该机制只修复能由本地重演恢复的偏差。
 
-观众可中途进入，按 F6 在四个席位之间切换，不能下达指令。短暂断线后，保留进程的客户端会自动重连，按序补齐缺失的命令并校验状态摘要。重试窗口约 24 秒，席位预留 30 秒。主机关闭即结束房间。房间使用两张内置地图，暂不支持工坊地图、录像或主机迁移。最多同时连接 12 个客户端，历史命令上限 64 MiB。仅用于可信网络，不提供账号认证、加密和防作弊。原有双人模式仍使用独立协议。
+观众可中途进入，按 F6 在四个席位之间切换，不能下达指令。短暂断线后，保留进程的客户端会自动重连，按序补齐缺失的命令并校验状态摘要。重试窗口约 24 秒，席位预留 30 秒。主机关闭即结束房间。房间使用两张内置地图，暂不支持自定义地图、录像或主机迁移。最多同时连接 12 个客户端，历史命令上限 64 MiB。仅用于可信网络，不提供账号认证、加密和防作弊。原有双人模式仍使用独立协议。
 
 ## 部队微操和基地生产
 
@@ -882,7 +1032,7 @@ bazel run //examples/ironwood:play -- --room-join 127.0.0.1:43172 --seat watch
 
 ## 边境规则与操作
 
-在「战场工坊 → 技能规则」修改三名英雄的 Q、W、R。每次调整 5 点法力或 1 秒冷却。法力范围 0–100，冷却范围 1–120 秒。带星号的技能使用地图覆盖值，点击还原可恢复默认。玩家与电脑读取同一份技能配置。
+在「Studio → Skills」修改三名英雄的 Q、W、R。每次调整 5 点法力或 1 秒冷却。法力范围 0–100，冷却范围 1–120 秒。带星号的技能使用地图覆盖值，点击还原可恢复默认。玩家与电脑读取同一份技能配置。
 
 - **编队**　Ctrl 或 Command 加 0–9 保存，Shift 加数字向该队追加当前选择，按数字召回，快速连按定位。未设置 1、2 队时分别选择全军和工匠。左下角两个按钮始终选择全军和工匠。调试时 0 优先恢复碰撞半径。
 - **经济**　按 F8 或点击左上角空闲工匠逐个定位。选中工匠后右键受损的己方建筑，每 0.5 秒支付 1 木，最多恢复 8 点生命。木材耗尽时停止。采金收入按在场存活单位计算，训练队列和等待复苏者不计维护费。11 人及以下全额，12–17 人保留 80%，18 人起保留 60%。只影响工匠交金。
@@ -1021,60 +1171,17 @@ bazel run //examples/ironwood:play -- --room-join 127.0.0.1:43172 --seat watch
 | Esc / 空格 / O | 取消操作或返回主卡 / 暂停或继续 / 音效开关 |
 | 右上角“对局” | 暂停并选择对手或地图 |
 
-## 战场工坊
+## Editing and playing maps
 
-在大厅选好地图和电脑难度，再打开左下角的「战场工坊」。试玩时点右上角「对局 → 战场工坊」可以回到原草稿。Esc 退出工坊，Enter 在当前草稿上开始一局新游戏。未保存的草稿只在本次运行中保留。
-
-| 操作 | 效果 |
-| --- | --- |
-| 选择 / 移动 | 点击查看对象编号和坐标，拖动部队、哨塔、据点、营地或资源。西岸与东岸自动旋转 180° 同步。 |
-| 种植树林 | 点击放置一棵树，拖动绘制一排树。整笔作为一步撤销。树木影响采集、遮挡和通行。 |
-| 放置金矿、补给宝箱 | 每次放置一对。英雄可用 G 拾取宝箱中的治疗药剂。 |
-| 营地升降级 | 点击营地在一至三级间循环。等级会改变守卫、技能和掉落。 |
-| 擦除资源 | 左键使用橡皮，或任意工具下右键点击或拖动。保留主堡附近必要的金矿和林木。 |
-| 路径检查 | 点击目的地从守望者出发，或拖动指定起点、终点。青色为可达路线，橙色为最接近目标的路线。 |
-| Z、Y、S | 撤销、重做、保存。保留最近 64 步操作。 |
-
-默认文件为 `~/.xrack/ironwood.tmj`。若该文件已经存在，请先「读取地图」再修改。读取前会提示确认是否替换未保存的草稿。文件被外部程序修改后保存会被拒绝，旧文件和当前草稿均保留。可以指定不同路径管理多张地图。
+Use [XRack Studio](#author-a-melee-match-in-xrack-studio) for authoring. The
+player loads a validated Tiled map directly. Use the same file in the
+headless simulator for reproducible tests.
 
 ```sh
-bazel run //examples/ironwood:play -- --edit-map "$HOME/forest.tmj" --map forest
-bazel run //examples/ironwood:play -- --map-file "$HOME/forest.tmj" --bot hard
-bazel run //examples/ironwood:play -- --map-file "$HOME/forest.tmj" --record "$HOME/forest.iw"
+bazel run --config=fast-ui //examples/ironwood:studio -- --map-file "$HOME/forest.tmj"
+bazel run --config=fast-ui //examples/ironwood:play -- --map-file "$HOME/forest.tmj"
+bazel run --config=fast-ui //examples/ironwood:simulate -- --map-file "$HOME/forest.tmj" --ticks 0
 ```
-
-`--edit-map` 打开已有文件，路径不存在时从选定模板开始。已有地图优先。主堡位置固定。可在地形页修改高低、河道和桥面。路径检查以英雄半径和静态障碍为准，实际移动还会避让其他单位。录像、主机和观战期间不能从工坊替换战场。
-
-### 地形绘制
-
-进入「地形绘制」，选笔刷后点击或拖动画布。两侧的圆环显示作用范围。用加减键调整半径，最小 1 格，最大 5 格。右键沿笔迹逐渐恢复初始高度和原有地表。
-
-- 「抬高」「降低」每笔最多改变 0.3 格高度。「整平」以起笔高度为准。「平滑」按周围顶点的平均高度修整坡面。
-- 「河道」会阻止移动。用「桥面」连通两岸，确保桥宽足够容纳单位。桥上不能建造。水面和桥面沿用当前地形高度，建议先整平。
-- 「道路」使单位速度提高 18%，「岩石」降低 22%。「草地」和「赤土」以正常速度通行。
-- 每笔都会检查出生点、营地、资源和据点。阻断必要通路、淹没现有对象、坡度过陡或高度超出 −1 到 4 格的操作会整笔撤销。可以先挪走树木、留出过河口，再分段绘制。
-
-第一次有效地形编辑会把当前场地转换成 120 × 72 的高度和地表网格。编辑后的三维地形、坡度、遮挡、地图和点击选点共用这些数据。未绘制地形的地图仍使用原有场景模型。
-
-### 场景层级与预制资源
-
-1. 打开「预制资源」，将松林、矿场或补给站拖进画布。也可以选中资源，再点击地图连续放置。
-2. 创建自己的预制体时，先在「地图布置」放好树木、矿场、宝箱。点击「框选地图对象创建预制体」，拖框圈选未关联的资源。原对象成为第一个实例。每次放置会生成有独立对象 ID 的副本。
-3. 在「场景层级」点组名或成员，拖动调整位置，或用 X、Z 按钮每次微调 0.1 格。坐标按西岸显示。选中组名时整组移动，单个成员的局部修改以星号标记。
-4. 选中实例的成员后切回「预制资源」。点「应用到共享」更新共享定义，其他实例只跟随未覆盖的属性。「还原实例」会重置该组全部局部覆盖。「解除关联」保留原对象并解除该组关联。擦除关联成员也会拆散该组。
-
-当前层级包含实例和成员两层。主堡和双方编队仍受遭遇战规则约束。地图保存在一个文件内，游戏资产路径不会由外部地图指定。
-
-### 使用 Tiled
-
-使用有限正交地图，尺寸 60 × 36，每格 100 × 100 像素。单个对象图层从左上角开始，无偏移。用点对象的类指定玩法，位置以像素为单位。只需要编辑西半场，地图中心为 (3000, 1800)。点 ID 需要保持唯一，位置载入时取整。
-
-- 保留一个 `keep`、一个 `tower`、两个 `guard`、一个 `mystic`、两个 `worker` 和一个 `hero`。主堡坐标固定为 (1400, 1840)。
-- 四组营地可分别使用 `camp1`、`camp2` 或 `camp3`。四类据点 `beacon`、`spring`、`outpost` 和 `caravan` 各一个。
-- `wood`、`mine` 和 `chest` 可自由增减。单岸共计最多 256 个点。地图校验检查单位和野怪编队占地、双方资源、河道、边缘和通路。
-
-
-带有地形或预制体的地图含有 Tiled 字符串属性 `xrack.scene.v1`。用 Tiled 调整普通点时请保留该属性和点 ID。直接删除已关联的点会导致校验失败，请先在工坊解除关联。
 
 ## 录像、回放和续玩
 
@@ -1134,7 +1241,7 @@ bazel run //examples/ironwood:simulate -- --join 127.0.0.1:43171 --house ember -
 
 ## Implementation and tests
 
-- [maps.rs](maps.rs) converts Tiled points to mirrored gameplay objects. [workshop.rs](workshop.rs) owns the draft and preview ECS world. [atlas.rs](atlas.rs) draws the map, markers and route overlay.
+- [maps.rs](maps.rs) converts Tiled points to mirrored gameplay objects. [viewport/authoring.rs](viewport/authoring.rs) translates Studio input into map edits. [atlas.rs](atlas.rs) builds the terrain and unit meshes.
 
 - [ironwood.xr](ironwood.xr) contains the camera, illustrated selection portraits, tactical map, HUD and input surface. [lib.rs](lib.rs) projects the simulation into those views and streams scenery cells.
 - [battle.rs](battle.rs) resolves the economy, projectiles, spells, raids and victory conditions at 20 Hz. [orders.rs](orders.rs) handles targeting, formation spacing and control groups.

@@ -1,24 +1,9 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
-_TRANSLATIONS = [
-    "i18n/catalog.toml",
-    "i18n/en-US.ftl",
-    "i18n/zh-CN.ftl",
-]
+_PROJECT_FILES = glob(["samples/*.obj", "samples/*.mtl", "samples/*.tmj", "samples/*.gltf"])
 
-xr_ui_library(
-    assets = _TRANSLATIONS,
-    name = "studio_ui",
-    src = "studio.xr",
-    component = "Studio",
-)
-
-xr_ui_library(
-    name = "actor_ui",
-    src = "samples/actor.xr",
-    component = "ActorLogic",
-)
+_TRANSLATIONS = ["//crates/xrack-game-editor:translations"]
 
 xr_ui_library(
     name = "field_actor_ui",
@@ -51,107 +36,51 @@ xr_ui_library(
 )
 
 rust_library(
-    name = "studio",
-    compile_data = [
-        "samples/actor.xr",
-        "samples/arena.tmj",
-        "samples/beacon.mtl",
-        "samples/beacon.obj",
-        "samples/patrol.tmj",
-        "samples/prism.gltf",
-    ],
-    srcs = [
-        "content.rs",
-        "tool_windows.rs",
-        "property_tools.rs",
-        "play_lab.rs",
-        "play_lab/remote.rs",
-        "layer_tools.rs",
-        "details.rs",
-        "district.rs",
-        "documents.rs",
-        "imports.rs",
-        "inspector.rs",
-        "lib.rs",
-        "landscape.rs",
-        "levels.rs",
-        "logic.rs",
-        "logic/assets.rs",
-        "logic/debug.rs",
-        "logic/fields.rs",
-        "logic/functions.rs",
-        "logic/host.rs",
-        "logic/library.rs",
-        "logic/host/live.rs",
-        "logic/marks.rs",
-        "logic/ports.rs",
-        "logic/source.rs",
-        "logic/view.rs",
-        "materials.rs",
-        "materials/catalog.rs",
-        "motion_debug.rs",
-        "nodes.rs",
-        "online.rs",
-        "panels.rs",
-        "play.rs",
-        "plugins.rs",
-        "plugins/packages.rs",
-        "preferences.rs",
-        "preferences/docks.rs",
-        "preferences/track.rs",
-        "project.rs",
-        "profiler.rs",
-        "review.rs",
-        "sequencer.rs",
-        "viewports.rs",
-        "watch.rs",
-        "workspace.rs",
-        "workbench.rs",
-        "workbench/inspect.rs",
-        "workbench/geometry.rs",
-        "workbench/search.rs",
-        "workbench/blend.rs",
-        "workbench/effects.rs",
-        "workbench/motion.rs",
-        "workbench/motion/rig.rs",
-        "workbench/motion/controls.rs",
-        "workbench/surface.rs",
-        "workbench/tabs.rs",
-        "workbench/transfer.rs",
-        "workbench/windows.rs",
-        "world.rs",
-        "world/cells.rs",
-        "world/resident.rs",
-        "world/stream.rs",
-    ],
+    name = "rotor",
+    srcs = ["samples/rotor.rs"],
+    compile_data = ["samples/rotor.xr"],
+    crate_root = "samples/rotor.rs",
     edition = "2024",
     deps = [
-        ":studio_ui",
-        "@crates//:serde",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
-        "@crates//:tokio",
-        "//crates/xrack:xrack_with_game",
-        "//crates/xrack-assets:xrack_assets",
-        "//crates/xrack-compiler:xrack_compiler",
-        "//crates/xrack-interpreter:xrack_interpreter",
-        "//crates/xrack-parser:xrack_parser",
         "//crates/xrack-ecs:xrack_ecs",
         "//crates/xrack-game:xrack_game",
-        "//crates/xrack-painter:xrack_painter",
-        "//crates/xrack-runtime:xrack_runtime",
-        "//crates/xrack-resources:xrack_resources",
-        "//crates/xrack-scene-import:xrack_scene_import",
+    ],
+)
+
+rust_binary(
+    name = "hybrid",
+    srcs = ["hybrid.rs"],
+    crate_root = "hybrid.rs",
+    edition = "2024",
+    deps = [
+        ":rotor",
+        "//crates/xrack-game-editor:desktop",
+        "@crates//:tempfile",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "@crates//:clap",
     ],
 )
 
 rust_binary(
     name = "editor",
-    srcs = ["main.rs"],
+    version = "0.14.0",
+    compile_data = _PROJECT_FILES,
+    srcs = ["main.rs", "projects.rs", "connected.rs", "connected/scene.rs", "connected/client.rs", "connected/tools.rs", "connected/pair.rs", "connected/objects.rs", "connected/presenter.rs", "connected/checks.rs"],
+    crate_root = "main.rs",
     edition = "2024",
     deps = [
-        ":studio",
+        "//crates/xrack-game-editor:desktop",
+        ":rotor",
+        "//crates/xrack-game-editor:connected_ui",
+        "//crates/xrack-game:xrack_game",
+        "@crates//:tempfile",
         "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:wgpu",
+        "@crates//:pollster",
         "@crates//:clap",
         "@crates//:tokio",
     ],
@@ -160,18 +89,20 @@ rust_binary(
 rust_test(
     name = "studio_test",
     data = _TRANSLATIONS,
-    srcs = ["studio_test.rs"],
-    compile_data = ["samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/actor.xr", "samples/field-actor.xr", "studio.xr"],
+    srcs = ["studio_test.rs", "projects.rs"],
+    compile_data = _PROJECT_FILES + ["samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
     edition = "2024",
     deps = [
-        ":actor_ui",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-game-editor:actor_ui",
+        ":rotor",
         ":field_actor_ui",
         ":functions_ui",
         ":linked_ui",
         ":routed_ui",
         ":events_ui",
-        ":studio",
-        ":studio_ui",
+        "//crates/xrack-game-editor:desktop",
+        "//crates/xrack-game-editor:studio_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-ecs:xrack_ecs",
         "//crates/xrack-game:xrack_game",
@@ -192,13 +123,13 @@ _SAMPLE = [
 ]
 
 _SAMPLE_ENV = {
-    "XRACK_TEST_MAP": "$(rootpath samples/patrol.tmj)",
-    "XRACK_TEST_MODEL": "$(rootpath samples/beacon.obj)",
+    "XRACK_TEST_MAP": "$(rootpath :samples/patrol.tmj)",
+    "XRACK_TEST_MODEL": "$(rootpath :samples/beacon.obj)",
 }
 
 rust_test(
     name = "gpu_test",
-    compile_data = [
+    compile_data = _PROJECT_FILES + [
         "samples/functions.xr",
         "samples/events.xr",
         "samples/field-actor.xr",
@@ -206,14 +137,14 @@ rust_test(
         "samples/kit-2.json",
         "samples/kit-traversal.json",
     ],
-    srcs = ["gpu_test.rs"],
+    srcs = ["gpu_test.rs", "projects.rs"],
     data = _SAMPLE,
     edition = "2024",
     env = _SAMPLE_ENV,
     tags = ["manual"],
     deps = [
-        ":studio",
-        ":studio_ui",
+        "//crates/xrack-game-editor:desktop",
+        "//crates/xrack-game-editor:studio_ui",
         "//crates/xrack-game:xrack_game",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-assets:xrack_assets",
@@ -227,7 +158,47 @@ rust_test(
 rust_test(
     name = "export_test",
     srcs = ["export_test.rs"],
-    data = [":editor"] + _SAMPLE,
+    data = [":editor", ":hybrid"] + _SAMPLE,
+    deps = ["@crates//:serde_json", "@crates//:tempfile", "//crates/xrack-game:xrack_game"],
     edition = "2024",
-    env = _SAMPLE_ENV | {"XRACK_TEST_EDITOR": "$(rootpath :editor)"},
+    env = _SAMPLE_ENV | {"XRACK_TEST_EDITOR": "$(rootpath :editor)", "XRACK_TEST_HYBRID":"$(rootpath :hybrid)"},
+)
+
+rust_test(
+    name = "connection_test",
+    crate = ":editor",
+    data = [
+        "//examples/ironwood:game_host",
+        "//examples/ironwood:linked_project",
+    ],
+    env = {"STUDIO_TEST_HOST": "$(rootpath //examples/ironwood:game_host)"},
+    deps = ["//crates/xrack-testing:xrack_testing", "@crates//:serde_json"],
+    tags = ["manual"],
+)
+
+rust_test(
+    name = "connected_ui_test",
+    srcs = ["connected_ui_test.rs"],
+    compile_data = ["//crates/xrack-game-editor:ui/connected.xr"],
+    data = _TRANSLATIONS,
+    edition = "2024",
+    deps = [
+        "//crates/xrack-game-editor:connected_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+rust_binary(
+    name = "world_bench",
+    srcs = ["world_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack:xrack_with_game",
+        "@crates//:clap",
+        "@crates//:tempfile",
+    ],
 )

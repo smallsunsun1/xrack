@@ -10,6 +10,7 @@ pub(crate) const ROLES: [Kind; 3] = [Kind::Champion, Kind::Oracle, Kind::Ranger]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hero {
     pub classic: bool,
+    pub melee: bool,
     pub item_cd: [u32; 2],
     pub mana: u32,
     pub summon_cd: u32,
@@ -25,6 +26,7 @@ impl Default for Hero {
     fn default() -> Self {
         Self {
             classic: false,
+            melee: false,
             item_cd: [0; 2],
             mana: 100,
             summon_cd: 0,
@@ -48,10 +50,12 @@ pub const SKILLS: [(&str, &str, usize, usize); 9] = [
     ("tailwind", "Ranger    W   Tailwind", 2, 1),
     ("renewal", "Ranger    R   Revival grove", 2, 3),
 ];
-pub fn spell(hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
+pub fn spell(hero: usize, slot: usize, melee: bool) -> xrack_game::gameplay::Ability {
     let (cost, cooldown) = match (hero, slot) {
         (0, 0) => (30, 180),
         (0, 1) => (40, 300),
+        (1, 0) if melee => (125, 160),
+        (2, 0) if melee => (75, 160),
         (1, 0) => (35, 220),
         (1, 1) => (35, 280),
         (2, 0) => (28, 160),
@@ -63,7 +67,18 @@ pub fn spell(hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
     xrack_game::gameplay::Ability { cost, cooldown }
 }
 
+pub const MELEE_MANA: u32 = 300;
 impl Hero {
+    pub fn max_mana(&self) -> u32 {
+        if self.melee { MELEE_MANA } else { 100 }
+    }
+    pub fn cast_range(&self, index: usize) -> f64 {
+        if self.melee && (index == 1 || (index == 2 && self.rank(0) == 3)) {
+            8.
+        } else {
+            6.
+        }
+    }
     pub fn max_rank(&self, i: usize) -> u8 {
         if i == 3 {
             1
@@ -79,6 +94,8 @@ impl Hero {
     pub fn learn_block(&self, i: usize) -> Option<&'static str> {
         if i >= 4 || self.rank(i) >= self.max_rank(i) {
             Some("Max level")
+        } else if self.melee && i == 3 && self.level() < 6 {
+            Some("Requires level 6")
         } else if (i == 3 || self.rank(i) == 1) && self.level() < 3 {
             Some("requires 3 levels")
         } else if self.rank(i) == 2 && self.level() < 5 {
@@ -104,7 +121,25 @@ impl Hero {
     }
 
     pub fn level(&self) -> u32 {
-        (1 + self.experience / 90).min(self.max_level())
+        if self.melee {
+            crate::balance::level(self.experience)
+        } else {
+            (1 + self.experience / 90).min(self.max_level())
+        }
+    }
+    pub fn progress(&self) -> (u32, u32) {
+        if self.melee {
+            crate::balance::progress(self.experience)
+        } else {
+            (
+                if self.level() == self.max_level() {
+                    90
+                } else {
+                    self.experience % 90
+                },
+                90,
+            )
+        }
     }
     pub fn count(&self, relic: Relic) -> usize {
         self.bag
@@ -199,39 +234,40 @@ impl Battle {
     }
     pub fn ability(&self, hero: usize, slot: usize) -> xrack_game::gameplay::Ability {
         if !self.classic
-            && self.arena == crate::skirmish::Arena::Workshop
+            && self.arena == crate::skirmish::Arena::Custom
             && let Some(map) = &self.scenario
             && let Some(&(name, _, _, _)) = SKILLS.iter().find(|s| s.2 == hero && s.3 == slot)
             && let Some(ability) = map.map().scene.abilities.get(name)
         {
-            return *ability;
+            return self.tune_spell(*ability);
         }
-        spell(hero, slot)
+        self.tune_spell(spell(hero, slot, self.rules().is_some()))
     }
     pub fn spell_cost(&self, support: bool) -> u32 {
         self.ability(self.active, usize::from(support)).cost
     }
     pub fn skill_meta(&self, i: usize) -> (&'static str, i64, &'static str) {
-        match (self.active, i) {
-            (0, 0) => ("Starfall", 7, "Area damage and brief stun"),
-            (0, 1) => ("Spring Tide", 8, "Heal nearby allies now"),
-            (1, 0) => ("Frost Ring", 26, "Area damage and slow 4 s"),
-            (1, 1) => ("Star Veil", 27, "Give nearby allies 6 s shield"),
-            (2, 0) => ("Entangle", 26, "Area damage and root 2 s"),
-            (2, 1) => ("Tailwind", 24, "Ally speed increased 30%, Duration 6 s"),
-            (2, 3) => (
-                "Revival grove",
-                8,
-                "Cleanse and heal nearby allies 110 Health",
+        let icon = 40 + (self.active * 4 + i) as i64;
+        let (name, detail) = match (self.active, i) {
+            (0, 0) => ("Starfall", "Area damage and brief stun"),
+            (0, 1) => ("Spring Tide", "Heal nearby allies now"),
+            (1, 0) if self.profile().melee => {
+                ("Frost Ring", "Strike one enemy and chill nearby enemies")
+            }
+            (2, 0) if self.profile().melee => (
+                "Entangle",
+                "Bind one ground enemy and deal damage each second",
             ),
-            (_, 2) => ("Iron Fist", 21, "Per level 4 attack damage"),
-            (0, _) => ("War Cry", 28, "Nearby ally attack +12, Duration 10 s"),
-            _ => (
-                "Polar Night",
-                29,
-                "Freeze nearby enemies 3 s and deals 85 damage",
-            ),
-        }
+            (1, 0) => ("Frost Ring", "Area damage and slow for 4 s"),
+            (1, 1) => ("Star Veil", "Shield nearby allies for 6 s"),
+            (2, 0) => ("Entangle", "Area damage and root for 2 s"),
+            (2, 1) => ("Tailwind", "Allies move 30% faster for 6 s"),
+            (2, 3) => ("Revival Grove", "Cleanse allies and restore 110 health"),
+            (_, 2) => ("Iron Fist", "+4 attack damage per level"),
+            (0, _) => ("War Cry", "Allies gain 12 attack for 10 s"),
+            _ => ("Polar Night", "Freeze enemies for 3 s and deal 85 damage"),
+        };
+        (name, icon, detail)
     }
     pub fn learn_block(&self, i: usize) -> Option<&'static str> {
         self.profile().learn_block(i)
@@ -249,6 +285,10 @@ impl Battle {
         );
     }
     pub fn grant_experience(&mut self, side: Side, fallen: Body, points: u32) {
+        if let Some(rules) = self.rules() {
+            self.share_experience(side, fallen, rules);
+            return;
+        }
         for b in self.bodies() {
             if !side.owns(b.kind) {
                 continue;
@@ -264,7 +304,7 @@ impl Battle {
             h.experience += points;
             let level = h.level();
             if level > before {
-                h.mana = 100;
+                h.mana = h.max_mana();
                 if let Some(unit) = self.edit(b.id) {
                     unit.hp = (unit.hp + 60).min(b.kind.max_hp());
                 }

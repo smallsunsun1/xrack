@@ -8,7 +8,7 @@ use crate::{
 };
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Seek, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::Path,
     sync::mpsc::{self, Receiver, SyncSender},
@@ -323,7 +323,7 @@ fn read_layout(r: &mut impl Read, hello: [u8; 4]) -> io::Result<Battle> {
     let scenario = Scenario::new(map)?;
     Ok(Battle::from_layout(
         seed,
-        Arena::Workshop,
+        Arena::Custom,
         Bot::Normal,
         Some(scenario),
     ))
@@ -331,30 +331,51 @@ fn read_layout(r: &mut impl Read, hello: [u8; 4]) -> io::Result<Battle> {
 
 /// Use the spectator wire representation for both streaming playback and
 /// restoring at the end of a recording. A partial input is an error, even at EOF.
-pub(crate) struct Tape(BufReader<File>);
+pub(crate) struct Tape {
+    input: BufReader<File>,
+    pub assets: std::rc::Rc<xrack_game_editor::assets::Assets>,
+}
+// This local recording envelope never changes the network handshake.
+const PROJECT: &[u8; 4] = b"IW14";
 impl Tape {
-    pub fn create(path: &Path, seed: u64, scenario: Option<&Scenario>) -> io::Result<File> {
+    pub fn create(
+        path: &Path,
+        seed: u64,
+        scenario: Option<&Scenario>,
+        snapshot: Option<File>,
+    ) -> io::Result<File> {
         let mut file = File::create_new(path)?;
+        if let Some(mut input) = snapshot {
+            file.write_all(PROJECT)?;
+            io::copy(&mut input, &mut file)?;
+        }
         match_header(&mut file, seed, scenario)?;
         Ok(file)
     }
     pub fn open(path: &Path) -> io::Result<(Battle, Self)> {
-        let mut file = BufReader::new(File::open(path)?);
-        let game = read_header(&mut file)?;
-        Ok((game, Self(file)))
-    }
-    pub fn restore(path: &Path) -> io::Result<Battle> {
-        let (mut game, mut tape) = Self::open(path)?;
-        while let Some(event) = tape.next_event()? {
-            event.apply(&mut game);
-        }
-        Ok(game)
+        let mut input = BufReader::new(File::open(path)?);
+        let mut magic = [0; 4];
+        input.read_exact(&mut magic)?;
+        let assets = if &magic == PROJECT {
+            xrack_game_editor::ipc::pack::read_snapshot(&mut input)?
+        } else {
+            input.rewind()?;
+            Default::default()
+        };
+        let game = read_header(&mut input)?;
+        Ok((
+            game,
+            Self {
+                input,
+                assets: std::rc::Rc::new(assets),
+            },
+        ))
     }
     pub fn next_event(&mut self) -> io::Result<Option<Event>> {
-        if self.0.fill_buf()?.is_empty() {
+        if self.input.fill_buf()?.is_empty() {
             return Ok(None);
         }
-        Event::read(&mut self.0).map(Some)
+        Event::read(&mut self.input).map(Some)
     }
 }
 
@@ -438,12 +459,12 @@ mod tests {
             std::process::id(),
             Battle::new().wilds.seed
         ));
-        let mut file = Tape::create(&path, 73, None)?;
+        let mut file = Tape::create(&path, 73, None, None)?;
         let input = Event::input("map-order", Pos::default(), Pos(-6., -1.)).unwrap();
         input.write(&mut file)?;
         Event::Step.write(&mut file)?;
         assert_eq!(
-            Tape::create(&path, 88, None).unwrap_err().kind(),
+            Tape::create(&path, 88, None, None).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
         let (state, mut t) = Tape::open(&path)?;
@@ -481,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn workshop_header_is_self_contained_and_bounded() -> io::Result<()> {
+    fn custom_map_header_is_self_contained_and_bounded() -> io::Result<()> {
         let mut map = crate::maps::template(Arena::Forest)?;
         map.place("chest", crate::maps::pixel(Pos(-4., 0.)))?;
         let scenario = Scenario::new(map)?;

@@ -266,3 +266,99 @@ fn workbench_repairs_a_missing_source_without_changing_its_key_or_scenes() -> io
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn module_catalog_and_linked_source_survive_a_delta_and_real_replay() -> io::Result<()> {
+    use xrack_game::map::WorldMap;
+    let tmp = tempfile::tempdir()?;
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_EDITOR").unwrap()).canonicalize()?;
+    let hybrid = PathBuf::from(std::env::var_os("XRACK_TEST_HYBRID").unwrap()).canonicalize()?;
+    let root = tmp.path();
+    let command = |args: &[&str]| {
+        Command::new(&editor)
+            .current_dir(root)
+            .env("HOME", root)
+            .args(args)
+            .output()
+    };
+    let run = |args: &[&str]| -> io::Result<()> {
+        let output = command(args)?;
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    };
+    let created = Command::new(&hybrid)
+        .current_dir(root)
+        .env("HOME", root)
+        .args(["--project", "project", "--create", "--check", "3"])
+        .output()?;
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    run(&["--project", "project", "--check", "120"])?;
+    run(&["--project", "project", "--cook", "full"])?;
+    run(&["--install", "full", "--export", "base"])?;
+    let script = root.join("project/scripts/Rotor.xr");
+    let file = root.join("project/scene.tmj");
+    let original = fs::read(&file)?;
+    let source = fs::read_to_string(&script)?;
+    let changed = source.replace("angle, 100", "angle, 167");
+    assert_ne!(source, changed);
+    fs::write(script, &changed)?;
+    run(&[
+        "--project",
+        "project",
+        "--cook",
+        "patch",
+        "--previous",
+        "full",
+    ])?;
+    run(&[
+        "--install",
+        "patch",
+        "--base",
+        "base",
+        "--export",
+        "installed",
+    ])?;
+    run(&["--project", "project", "--export", "exported"])?;
+    for folder in ["exported", "installed"] {
+        let map = WorldMap::from_tiled(&fs::read(root.join(folder).join("scene.tmj"))?)?;
+        let id = map.generated_id("rotor.main").unwrap();
+        assert_eq!(
+            map.scene.components(id).unwrap()["XRack"]["source"],
+            changed
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(folder).join("scripts/Rotor.xr"))?,
+            changed
+        );
+        run(&["--project", folder, "--check", "12"])?;
+    }
+    assert_eq!(fs::read(file)?, original);
+    run(&[
+        "--project",
+        "installed",
+        "--check",
+        "8",
+        "--record-replay",
+        "saved",
+    ])?;
+    run(&["--project", "installed", "--verify-replay", "saved"])?;
+    let path = root.join("installed/scenes.json");
+    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(catalog["modules"][0]["id"], "example.rotor");
+    for (id, version) in [("example.rotor", 99), ("missing.module", 1)] {
+        catalog["modules"][0] = serde_json::json!({"id":id,"version":version});
+        fs::write(&path, serde_json::to_vec(&catalog)?)?;
+        let result = command(&["--project", "installed", "--check", "1"])?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(id));
+    }
+    Ok(())
+}

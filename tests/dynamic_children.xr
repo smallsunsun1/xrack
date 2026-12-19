@@ -56,3 +56,13 @@ export component DynamicDemo inherits Window {
         height <- 220px;
     }
 }
+
+export component HostTool inherits Rectangle {
+    width: 160px; height: 80px;
+    out property <int> taps: 0;
+    host-action := Button {
+        width: 130px; height: 40px;
+        text <- "Taps " + root.taps;
+        clicked => { root.taps += 1; }
+    }
+}

@@ -1,3 +1,5 @@
 # Local editor copies from //examples/ironwood:prepare_assets.
 /assets/*.glb
 /assets/*.png
+!/assets/legends.png
+!/assets/hero_*.glb

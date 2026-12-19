@@ -1,0 +1,518 @@
+translations "i18n/catalog.toml";
+
+export struct RemoteField { slot:int, key:string, label:string, value:string, range:string, locked:bool, cycle:bool }
+export struct RemoteCall {slot:int, name:string, args:string, event:bool}
+component Setting inherits Rectangle {
+    in property <RemoteField> field;
+    in property <bool> writable;
+    signal change(name:string,value:string);
+    private property <string> draft:root.field.value;
+    width:234px;height:42px;background:#00000000;
+    Text {x:4px;y:3px;width:136px;max-lines:1;overflow <- elide;font-size:13px;font-weight:600;
+        color:#dbe7f5;text <- root.field.label;}
+    Text {x:4px;y:21px;width:136px;max-lines:1;overflow <- elide;font-size:11px;color:#92a9c5;text <- root.field.range;}
+    number := LineEdit {x:145px;y:2px;width:82px;height:32px;font-size:13px;
+        visible <- !root.field.cycle && !root.field.locked;enabled <- root.writable;accessible-name <- root.field.label;text <-> root.draft;
+        editing-finished(value,valid)=>{if valid && value!=root.field.value {
+            root.draft=root.field.value;root.change.emit(root.field.key,value);
+        }}
+    }
+    Text {x:135px;y:10px;width:92px;max-lines:1;overflow <- elide;horizontal-alignment:right;
+        visible <- root.field.locked;color:#abc6da;font-size:13px;text <- root.field.value;}
+    LinkedButton {x:138px;y:2px;width:89px;height:32px;visible <- root.field.cycle && !root.field.locked;
+        available <- root.writable;caption <- root.field.value;run=>{root.change.emit(root.field.key,"");}}
+}
+component LinkedButton inherits Button {
+    in property <bool> accent;
+    in property <bool> available:true;
+    in property <string> description;
+    enabled <- root.available;
+    accessible-name <- root.description=="" ? root.caption : root.description;
+    in property <string> caption;
+    signal run();
+    text <- root.caption;
+    width:88px;height:34px;padding:0px;border-radius:6px;border-width:1px;
+    border-color <- root.accent ? #47c596 : #35495f;
+    background <- self.pressed ? #355169 : root.accent ? #15634e : #223142;
+    clicked=>{root.run.emit();}
+    ButtonContent {Text {width:100%;height:100%;vertical-alignment:center;horizontal-alignment:center;
+        text <- root.caption;font-size:13px;font-weight:620;color <- !root.available ? #6f859a : root.accent ? #ccfff1 : #d4e1ed;}}
+}
+
+component MethodRow inherits Rectangle {
+    in property <RemoteCall> item;
+    in property <bool> writable;
+    signal run(name:string,args:string);
+    width:231px;height:44px;background:#00000000;
+    Text {x:3px;y:3px;width:134px;max-lines:1;overflow <- elide;font-size:13px;color:#87dcca;text <- root.item.name;}
+    Text {x:3px;y:22px;width:224px;max-lines:1;overflow <- elide;font-size:11px;color:#97b4cf;visible <- root.item.event || root.item.args=="";
+        text <- root.item.event ? @tr("ipc-signal",args:root.item.args) : @tr("ipc-method");}
+    private property <string> arguments;
+    LineEdit {text <-> root.arguments;x:1px;y:19px;width:136px;height:25px;visible <- !root.item.event && root.item.args!="";font-size:11px;
+        placeholder-text <- root.item.args;accessible-name <- root.item.args;}
+    LinkedButton {x:144px;y:4px;width:83px;visible <- !root.item.event;available <- root.writable;
+        caption <- @tr("ipc-invoke");run=>{root.run.emit(root.item.name,root.arguments);}}
+}
+
+export struct ViewMark { screen-x:int, screen-y:int, active:bool }
+export struct TreeItem { slot:int, key:int, level:int, title:string, branch:bool, folded:bool, marked:bool, primary:bool }
+component OutlinerRow inherits Rectangle {
+    in property <TreeItem> item;
+    signal pick(key:int,mode:string);
+    width:218px;height:30px;border-radius:4px;
+    background <- root.item.primary ? #235246 : root.item.marked ? #24425a : #00000000;
+    private property <length> indent <- Math.min(root.item.level,6)*12px;
+    fold-row := Button {x <- root.indent;y:2px;width:19px;height:26px;padding:0px;visible <- root.item.branch;
+        background:#00000000;border-width:0px;accessible-name <- @tr("ipc-fold");
+        clicked=>{root.pick.emit(root.item.key,"fold");}
+        ButtonContent {Text {x:4px;y:3px;color:#b0c7db;text <- root.item.folded ? "›" : "⌄";}}
+    }
+    pick-row := Button {x <- root.indent + 20px;width <- 165px - root.indent;height:30px;padding:0px;
+        background <- self.pressed ? #ffffff0e : #00000000;border-width:0px;
+        accessible-name <- root.item.title;clicked=>{root.pick.emit(root.item.key,"pick");}
+        ButtonContent {Text {x:2px;y:6px;width <- 160px - root.indent;max-lines:1;overflow <- elide;
+            color <- root.item.primary ? #b6ffe5 : #c5d8e9;font-size:13px;text <- root.item.title;}}
+    }
+    toggle-row := Button {x:188px;y:3px;width:26px;height:24px;padding:0px;border-width:0px;border-radius:5px;
+        background <- root.item.marked ? #245e53 : #202f40;accessible-name <- @tr("ipc-toggle",name:root.item.title);
+        clicked=>{root.pick.emit(root.item.key,"toggle");}
+        ButtonContent {Text {width:100%;height:100%;vertical-alignment:center;horizontal-alignment:center;
+            color <- root.item.marked ? #93f1ce : #a5bcd1;text <- root.item.marked ? "✓" : "+";}}
+    }
+}
+
+export struct PeerMetric {slot:int, label:string, value:string}
+export struct PeerSample {slot:int, elapsed:float}
+export struct PeerStats {metrics:[PeerMetric],samples:[PeerSample],update-ms:string,render-ms:string,inputs:int,steps:int}
+
+component SeatView inherits Rectangle {
+    in property <PeerStats> stats;
+    private property <length> gap <- (root.tall - 42px - 720px*root.zoom)/2;
+    private property <length> card <- (root.span - 50px)/4;
+    private property <length> bar <- (root.span - 42px)/60;
+    in property <length> span;
+    in property <length> tall;
+    width <- root.span;height <- root.tall;
+    in property <bool> east;
+    in property <bool> shared;
+    in property <int> revision;
+    in property <image> frame;
+    in property <string> summary;
+    signal key-event(key:string,down:bool,shift:bool,ctrl:bool);
+    signal point(phase:int,x:float,y:float,shift:bool);
+    signal spin(x:float,y:float,amount:float);
+    private property <bool> pressed;
+    private property <bool> order;
+    private property <float> zoom <- Math.min(root.span/1280px,(root.tall - 46px)/720px);
+    background:#0a1119;clip:true;border-radius:8px;
+    Rectangle {width:100%;height:42px;background:#192736;
+        Rectangle {x:13px;y:16px;width:10px;height:10px;border-radius:5px;background <- root.east ? #ff9880 : #7ae4c4;}
+        Text {x:32px;y:11px;font-size:15px;font-weight:670;color:#d5e7f6;text <- root.east ? @tr("pie-east") : @tr("pie-west");}
+        Text {x:112px;y:12px;width <- root.span - 130px;max-lines:1;overflow <- elide;color:#accaeb;font-size:13px;text <- root.summary;}
+    }
+    Rectangle {visible <- root.gap>=89px;x:13px;y <- 42px + (root.gap - 72px)/2;width <- root.span - 26px;height:72px;background:#00000000;
+        for metric in root.stats.metrics : Rectangle {
+            x <- metric.slot*(root.card+8px);width <- root.card;height:72px;border-radius:6px;background:#172433;
+            Text {x:14px;y:10px;width <- root.card - 24px;max-lines:1;overflow <- elide;font-size:12px;color:#99afc6;text <- metric.label;}
+            Text {x:14px;y:31px;width <- root.card - 24px;max-lines:1;overflow <- elide;font-weight:660;font-size:20px;color:#e1eef8;text <- metric.value;}
+        }
+    }
+    Rectangle {visible <- root.gap>=104px;x:14px;y <- root.tall - (root.gap + 94px)/2;width <- root.span - 28px;height:94px;border-radius:6px;background:#111e2c;
+        Text {x:12px;y:9px;color:#bad0e4;font-size:12px;text <- @tr("ipc-turn-time",wait:root.stats.update-ms,render:root.stats.render-ms);}
+        Text {x <- root.span - 292px;y:9px;width:246px;horizontal-alignment:right;color:#88b9cf;font-size:12px;
+            text <- @tr("ipc-turn-input",steps:root.stats.steps,inputs:root.stats.inputs);}
+        Rectangle {x:8px;y:77px;width <- root.span - 46px;height:1px;background:#2b4051;}
+        for sample in root.stats.samples : Rectangle {
+            x <- 8px+sample.slot*root.bar;y <- 77px - Math.max(2,Math.min(sample.elapsed,50))*1px;
+            width <- Math.max(1px,root.bar - 2px);height <- Math.max(2,Math.min(sample.elapsed,50))*1px;
+            background <- sample.elapsed>50 ? #ffbc69 : root.east ? #d68e80 : #4ebca3;
+        }
+    }
+            stage := FocusScope {
+                width:1280px;height:720px;
+                transform <- Transform2D.compose(Transform2D.scale(root.zoom,root.zoom),Transform2D.translation(
+                    (root.span - 1280px*root.zoom)/2,(root.tall + 42px - 720px*root.zoom)/2));
+                key-pressed(e)=>{root.key-event.emit(e.key,true,e.modifiers.shift,e.modifiers.control || e.modifiers.meta);accept}
+                key-released(e)=>{root.key-event.emit(e.key,false,e.modifiers.shift,e.modifiers.control || e.modifiers.meta);accept}
+                display := CustomRender {visible <- root.shared && !root.east && root.revision>0; width:1280px;height:720px;
+                    renderer:"studio-west";revision <- root.revision;}
+                portable := Image {visible <- !root.shared; width:1280px;height:720px;image-fit:fill;source <- root.frame;}
+                east-frame := CustomRender {visible <- root.shared && root.east && root.revision>0; width:1280px;height:720px;
+                    renderer:"studio-east";revision <- root.revision;}
+                viewport := TouchArea {width:100%;height:100%;accepted-buttons:[primary,secondary];
+                    enabled <- true;
+                    accessible-name <- @tr("ipc-player");
+                    scroll-event(e)=>{root.spin.emit(e.x/1px,e.y/1px,e.delta-y/1px);accept}
+                    pointer-event(e)=>{
+                        if e.kind==PointerEventKind.down {
+                            stage.focus();root.order=e.button==PointerButton.secondary;root.pressed=true;
+                            if !root.order {root.point.emit(0,e.x/1px,e.y/1px,e.modifiers.shift);}
+                        }
+                        if e.kind==PointerEventKind.move && root.pressed && !root.order {root.point.emit(1,e.x/1px,e.y/1px,e.modifiers.shift);}
+                        if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel {
+                            if root.pressed && !root.order {root.point.emit(e.kind==PointerEventKind.cancel || !e.inside ? 3 : 2,e.x/1px,e.y/1px,e.modifiers.shift);}
+                            if root.pressed && root.order && e.kind==PointerEventKind.up && e.inside {root.point.emit(4,e.x/1px,e.y/1px,e.modifiers.shift);}
+                            root.pressed=false;root.order=false;
+                        }
+                    }
+                }
+            }
+}
+
+export component ConnectedPlayer inherits Window {
+    title <- root.game+"  /  "+root.level+"  —  XRack Studio";
+    width:1456px;height:860px;background:#0d141e;
+    out property <string> language <- I18n.locale();
+    in property <string> game;
+    in property <string> level;
+    in property <string> player-build;
+    in property <string> wire;
+    in property <bool> shared;
+    in property <image> frame;
+    in property <int> revision;
+    in property <int> tick;
+    in property <int> units;
+    in property <string> selected;
+    in property <[RemoteField]> fields;
+    in property <bool> tools-enabled;
+    in property <bool> trial;
+    in property <bool> recording;
+    in property <bool> has-earlier;
+    in property <bool> has-later;
+    in property <[string]> moments;
+    in property <int> moment-index;
+    in property <[string]> trial-actors;
+    in property <int> trial-index;
+    in property <bool> can-keep-pose;
+    in property <int> simulation-tick;
+    in property <int> simulation-actors;
+    in property <bool> breakpoint-hit;
+    in property <string> location-text;
+    in property <string> debug-values;
+    in property <string> pose-text;
+    in property <bool> tools-open;
+    in property <bool> applying;
+    in property <bool> confirm-discard;
+    in property <bool> pair-enabled;
+    in property <bool> pair-open;
+    in property <bool> pair-ready;
+    in property <bool> pair-shared;
+    in property <int> pair-revision;
+    in property <string> pair-status;
+    in property <image> west-frame;
+    in property <image> east-frame;
+    in property <PeerStats> west-stats;
+    in property <PeerStats> east-stats;
+    in property <string> west-name;
+    in property <string> east-name;
+    private property <int> enlarged;
+    private property <float> desk-zoom <- Math.min(root.wide/1200px,(root.tall - 66px)/740px);
+    callback seat-key(east:bool,key:string,down:bool,shift:bool,ctrl:bool);
+    callback seat-point(east:bool,phase:int,x:float,y:float,shift:bool);
+    callback seat-wheel(east:bool,x:float,y:float,amount:float);
+    in property <[TreeItem]> tree;
+    in property <int> selection-size;
+    in property <string> primary-name;
+    in property <string> position;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> confirm-delete;
+    in property <bool> linked;
+    in property <[string]> palette-items;
+    in-out property <string> rename-text;
+    in-out property <string> query;
+    callback pick(key:int,mode:string);
+    callback author(op:int,x:string,z:string,kind:int);
+    private property <int> operation;
+    in-out property <int> asset-index;
+    in-out property <int> viewport-mode;
+    in-out property <int> brush-index;
+    in-out property <string> brush-size:"4";
+    in property <[string]> brushes;
+    in property <[ViewMark]> marks;
+    in property <bool> viewport-tools;
+    private property <string> coord-x:"100";
+    private property <string> coord-z:"0";
+    private property <bool> authoring <- root.writable && root.paused && !root.live && !root.disconnected;
+    private property <bool> can-link <- root.paused && root.writable && !root.disconnected;
+    private property <bool> can-change <- root.authoring && root.selection-size>0;
+    private property <length> extra <- !root.trial && !root.live ? (root.linked ? 80px : 40px) : 0px;
+    private property <length> pane <- !root.trial ? 252px : 0px;
+    private property <length> stage-height <- root.tall - 130px - (!root.trial ? (root.live ? 52px : 166px) : 0px);
+    in property <bool> has-focus-object;
+    in property <bool> live;
+    in property <[string]> components;
+    in property <int> component-index;
+    in property <int> object-count;
+    in property <int> object-number;
+    in property <int> page-count;
+    in property <int> field-page;
+    in property <[RemoteCall]> calls;
+    in property <string> observation;
+    callback choose(group:string,item:string);
+    callback invoke-method(name:string,args:string);
+    in property <bool> writable;
+    in property <bool> interactive;
+    in property <bool> paused;
+    in property <bool> disconnected;
+    in property <bool> connecting;
+    in property <string> notice;
+    in property <bool> failed;
+    in property <string> saved;
+    in property <bool> dirty;
+    callback pulse();
+    callback action(command:string);
+    callback edit(name:string,value:string);
+    callback key-input(key:string,down:bool,shift:bool,control:bool);
+    callback pointer(phase:int,x:float,y:float,shift:bool);
+    callback wheel(x:float,y:float,delta:float);
+    private property <length> wide <- Math.max(1200px,root.content-width);
+    private property <length> tall <- Math.max(752px,root.content-height);
+    private property <float> fit <- Math.min(1,Math.min(root.content-width/1200px,root.content-height/752px));
+    private property <length> space <- root.wide - 300px - root.pane;
+    private property <float> zoom <- Math.min(root.space/1280px,(root.stage-height - 8px)/720px);
+    private property <bool> pressed;
+    private property <bool> order;
+    heartbeat := Timer {interval:16;repeat:true;running <- !root.disconnected || root.connecting; triggered=>{root.pulse();}}
+    Rectangle {visible <- !root.tools-open && !root.pair-open;width <- root.wide;height <- root.tall;transform <- Transform2D.scale(root.fit,root.fit);
+        background:#0e151e;
+        Rectangle {width:100%;height:64px;background:#141e2b;
+            Path {x:17px;y:19px;width:26px;height:26px;viewbox-width:32;viewbox-height:32;stroke:#00000000;fill:#6ce1cc;
+                commands:"M1 4 H10 L17 13 L13 18 Z M20 4 H30 L20 16 L30 28 H20 L14 20 L18 15 Z M8 20 L12 25 L10 28 H1 Z";}
+            Text {x:53px;y:20px;font-size:17px;font-weight:670;color:#d7e3ef;text:"XRack Studio";}
+            Rectangle {x:181px;y:18px;width:1px;height:27px;background:#314153;}
+            Text {x:199px;y:21px;width:248px;max-lines:1;overflow <- elide;font-size:15px;color:#a9c1d6;text <- root.game+"   /   "+root.level;}
+            pause-game := LinkedButton {x <- root.wide/2 - 137px;y:15px;accent:true;caption <- root.paused ? @tr("resume") : @tr("pause");run=>{root.action("pause");}}
+            step-game := LinkedButton {x <- root.wide/2 - 42px;y:15px;width:74px;caption <- @tr("step");run=>{root.action("step");}}
+            stop-trial := LinkedButton {visible <- root.trial;x <- root.wide/2 + 39px;y:15px;caption <- @tr("stop");run=>{root.action("stop-trial");}}
+            edit-trial := LinkedButton {visible <- root.trial;x <- root.wide/2 + 137px;y:15px;width:178px;caption <- @tr("trial-edit");run=>{root.action("edit-trial");}}
+            restart-game := LinkedButton {visible <- !root.trial;x <- root.wide/2 + 39px;y:15px;caption <- @tr("restart");run=>{root.action("restart");}}
+            open-tools := LinkedButton {visible <- !root.trial && root.tools-enabled && root.writable;x <- root.wide/2 + 135px;y:15px;width:99px;
+                caption <- @tr("ipc-workbench");run=>{root.action("workbench");}}
+            open-pair := LinkedButton {visible <- !root.trial && root.pair-enabled;x <- root.wide/2 + 240px;y:15px;width:98px;
+                caption <- @tr("pie-pair");run=>{root.enlarged=0;root.action("pair");}}
+            switch-locale := LinkedButton {x <- root.wide - 249px;y:15px;width:81px;caption <- I18n.locale()=="zh-CN" ? @tr("language-english") : @tr("language-chinese");
+                run=>{root.action("locale");}}
+            copy-draft := LinkedButton {x <- root.wide - 160px;y:15px;width:144px;visible <- root.writable && !root.trial;
+                caption <- @tr("ipc-save");run=>{root.action("export");}}
+            Text {x <- root.wide - 130px;y:22px;visible <- !root.writable;text <- @tr("read-only");font-size:13px;color:#e3c089;}
+        }
+        Rectangle {visible <- !root.trial;x:12px;y:76px;width:240px;height <- root.tall - 130px;background:#172331;border-radius:8px;
+            draft-tab := LinkedButton {x:10px;y:10px;width:108px;accent <- !root.live;caption <- @tr("scene");run=>{root.action("draft-tab");}}
+            live-tab := LinkedButton {x:122px;y:10px;width:108px;accent <- root.live;caption <- @tr("ipc-live");run=>{root.action("live-tab");}}
+            scene-search := LineEdit {x:11px;y:53px;width:218px;height:33px;font-size:13px;
+                placeholder-text <- @tr("filter-hierarchy");accessible-name <- @tr("filter-hierarchy");
+                text <-> root.query;edited=>{root.choose("filter",root.query);}}
+            scene-list := ScrollView {x:10px;y:96px;width:223px;height <- root.tall - 284px;
+                content-height <- Model.count(root.tree)*31px;
+                for entry in root.tree : OutlinerRow {y <- entry.slot*31px;item <- entry;pick(key,mode)=>{root.pick(key,mode);}}
+            }
+            select-visible := LinkedButton {x:10px;y <- root.tall - 176px;width:134px;
+                caption <- @tr("ipc-select",count:Model.count(root.tree));run=>{root.action("select-visible");}}
+            clear-selection := LinkedButton {x:150px;y <- root.tall - 176px;width:79px;caption <- @tr("clear");run=>{root.action("clear-selection");}}
+        }
+        Rectangle {visible <- !root.trial;x:264px;y:76px;width <- root.space;height:44px;background:#182431;border-radius:8px;
+            undo-scene := LinkedButton {x:6px;y:5px;width:70px;available <- root.can-undo && !root.disconnected;caption <- @tr("undo");run=>{root.action("undo");}}
+            redo-scene := LinkedButton {x:81px;y:5px;width:70px;available <- root.can-redo && !root.disconnected;caption <- @tr("redo");run=>{root.action("redo");}}
+            center-scene := LinkedButton {x:156px;y:5px;width:77px;visible <- root.viewport-tools && !root.live;
+                available <- root.selection-size>0 && root.paused;caption <- @tr("center");run=>{root.action("center");}}
+            Text {x <- root.live ? 167px : 246px;y:13px;font-size:13px;color:#c6d9ed;text <- @tr("ipc-selected",count:root.selection-size);}
+            parent-scene := LinkedButton {x <- root.space - 251px;y:5px;width:139px;
+                available <- root.can-link && root.selection-size>1;caption <- @tr("ipc-parent");run=>{root.action("parent");}}
+            unparent-scene := LinkedButton {x <- root.space - 106px;y:5px;width:100px;
+                available <- root.can-link && root.selection-size>0;caption <- @tr("ipc-unparent");run=>{root.action("unparent");}}
+            Text {visible <- root.live && root.space>850px;x:283px;y:13px;width:280px;max-lines:1;overflow <- elide;
+                font-size:12px;color:#9cc6d6;text <- @tr("ipc-history-live");}
+        }
+        Rectangle {visible <- !root.trial && !root.live;x:264px;y <- root.tall - 160px;width <- root.space;height:106px;background:#172432;border-radius:8px;
+            scene-tool := ComboBox {x:12px;y:12px;width:153px;height:34px;accessible-name <- @tr("ipc-tool");
+                model <- [@tr("move"),@tr("duplicate"),@tr("place"),@tr("align-x"),@tr("align-z"),@tr("distribute-x"),@tr("distribute-z"),@tr("ipc-right"),@tr("ipc-left"),@tr("snap"),@tr("ipc-scale"),@tr("ipc-set-x"),@tr("ipc-set-z")];
+                current-index <-> root.operation;}
+            Text {x:177px;y:21px;font-size:12px;color:#a2c3dc;text <- root.operation==10 ? "%" : root.operation==9 ? @tr("ipc-grid") : root.operation<2 ? "ΔX" : "X";}
+            scene-x := LineEdit {x:211px;y:12px;width:76px;height:34px;accessible-name:"X";text <-> root.coord-x;enabled <- root.operation<3 || (root.operation>=9 && root.operation!=12);}
+            Text {x:299px;y:21px;font-size:12px;color:#a2c3dc;text <- root.operation<2 ? "ΔZ" : "Z";}
+            scene-z := LineEdit {x:322px;y:12px;width:76px;height:34px;accessible-name:"Z";text <-> root.coord-z;enabled <- root.operation<3 || root.operation==12;}
+            scene-kind := ComboBox {x:409px;y:12px;width <- root.space - 533px;height:34px;model <- root.palette-items;
+                enabled <- root.operation==2 || root.viewport-mode==1;accessible-name <- @tr("ipc-asset");current-index <-> root.asset-index;}
+            apply-scene := LinkedButton {x <- root.space - 112px;y:12px;width:100px;accent:true;
+                available <- root.authoring && (root.selection-size>0 || root.operation==2);caption <- @tr("apply");
+                run=>{root.author(root.operation,root.coord-x,root.coord-z,root.asset-index);}}
+            viewport-tool := ComboBox {x:12px;y:58px;width:153px;height:34px;visible <- root.viewport-tools && root.paused;
+                model <- [@tr("ipc-drag"),@tr("ipc-drop"),@tr("terrain"),@tr("ipc-raw")];
+                current-index <-> root.viewport-mode;accessible-name <- @tr("ipc-mode");}
+            terrain-kind := ComboBox {x:177px;y:58px;width:144px;height:34px;visible <- root.viewport-tools && root.paused && root.viewport-mode==2;
+                current-index <-> root.brush-index;model <- root.brushes;accessible-name <- @tr("brush");}
+            Text {visible <- root.viewport-tools && root.paused && root.viewport-mode==2;x:335px;y:66px;color:#aec8dc;font-size:13px;text <- @tr("radius");}
+            brush-radius := LineEdit {x:387px;y:58px;width:64px;height:34px;visible <- root.viewport-tools && root.paused && root.viewport-mode==2;
+                accessible-name <- @tr("radius");text <-> root.brush-size;}
+            Text {visible <- !root.viewport-tools || !root.paused || root.viewport-mode!=2;x <- root.paused && root.viewport-tools ? 177px : 13px;
+                y:59px;width <- root.space - 326px;height:42px;wrap:word-wrap;font-size:12px;color:#a2bbcf;
+                text <- !root.paused ? @tr("ipc-pause-help") : root.viewport-mode==1 ? @tr("ipc-drop-help") : root.viewport-mode==3 ? @tr("ipc-raw-help") : @tr("ipc-layout-help");}
+            delete-scene := LinkedButton {x <- root.space - 132px;y:58px;width:120px;available <- root.can-change;
+                caption <- root.confirm-delete ? @tr("ipc-confirm") : @tr("delete");run=>{root.action("delete");}}
+        }
+        Rectangle {x <- root.pane + 12px;y <- !root.trial ? 128px : 76px;width <- root.space;height <- root.stage-height;clip:true;background:#090e15;border-radius:8px;
+            stage := FocusScope {
+                width:1280px;height:720px;
+                transform <- Transform2D.compose(Transform2D.scale(root.zoom,root.zoom),Transform2D.translation(
+                    (root.space - 1280px*root.zoom)/2,(root.stage-height - 720px*root.zoom)/2));
+                key-pressed(e)=>{root.key-input(e.key,true,e.modifiers.shift,e.modifiers.control || e.modifiers.meta);accept}
+                key-released(e)=>{root.key-input(e.key,false,e.modifiers.shift,e.modifiers.control || e.modifiers.meta);accept}
+                display := CustomRender {visible <- root.shared && root.revision>0; width:1280px;height:720px;
+                    renderer:"studio-ipc";revision <- root.revision;}
+                portable := Image {visible <- !root.shared; width:1280px;height:720px;image-fit:fill;source <- root.frame;}
+                for mark in root.marks : Rectangle {
+                    visible <- !root.trial && !root.live && root.paused && root.viewport-mode!=3;
+                    x <- mark.screen-x*1px - 20px;y <- mark.screen-y*1px - 11px;width:40px;height:22px;border-radius:11px;
+                    background:#00000000;border-width:2px;border-color <- mark.active ? #83ffd2 : #6cc3ff;
+                }
+                viewport := TouchArea {width:100%;height:100%;accepted-buttons:[primary,secondary];
+                    enabled <- root.interactive && !root.disconnected;
+                    accessible-name <- @tr("ipc-player");
+                    scroll-event(e)=>{root.wheel(e.x/1px,e.y/1px,e.delta-y/1px);accept}
+                    pointer-event(e)=>{
+                        if e.kind==PointerEventKind.down {
+                            stage.focus();root.order=e.button==PointerButton.secondary;root.pressed=true;
+                            if !root.order {root.pointer(0,e.x/1px,e.y/1px,e.modifiers.shift);}
+                        }
+                        if e.kind==PointerEventKind.move && root.pressed && !root.order {root.pointer(1,e.x/1px,e.y/1px,e.modifiers.shift);}
+                        if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel {
+                            if root.pressed && !root.order {root.pointer(e.kind==PointerEventKind.cancel || !e.inside ? 3 : 2,e.x/1px,e.y/1px,e.modifiers.shift);}
+                            if root.pressed && root.order && e.kind==PointerEventKind.up && e.inside {root.pointer(4,e.x/1px,e.y/1px,e.modifiers.shift);}
+                            root.pressed=false;root.order=false;
+                        }
+                    }
+                }
+            }
+            Rectangle {visible <- root.disconnected;width:100%;height:100%;background:#08101bdc;
+                Text {x:32px;y:38px;color:#ffd3b3;font-size:18px;font-weight:630;text <- @tr("ipc-ended");}
+                Text {x:32px;y:77px;width <- root.space - 72px;height:90px;wrap:word-wrap;color:#d0ddef;font-size:14px;text <- root.notice;}
+                reconnect := LinkedButton {x:32px;y:177px;width:180px;accent:true;caption <- root.connecting ? @tr("ipc-connecting") : @tr("reconnect");run=>{root.action("reconnect");}}
+            }
+        }
+        Rectangle {visible <- root.trial;x <- root.wide - 276px;y:76px;width:264px;height <- root.tall - 130px;background:#162333;border-radius:8px;
+            Text {x:16px;y:18px;color:#e6eff7;font-size:16px;font-weight:670;text <- @tr("ipc-running-draft");}
+            Text {x:16px;y:50px;width:232px;height:53px;wrap:word-wrap;color:#b0c6e2;font-size:13px;text <- @tr("ipc-running-info");}
+            Rectangle {x:14px;y:108px;width:236px;height:69px;background:#203449;border-radius:6px;
+                Text {x:12px;y:10px;font-size:14px;color:#8ee9ce;text <- @tr("ipc-sim-clock",tick:root.simulation-tick);}
+                Text {x:12px;y:37px;font-size:13px;color:#b5cee6;text <- @tr("ipc-sim-actors",count:root.simulation-actors);}
+            }
+            Rectangle {x:14px;y:190px;width:236px;height:79px;background:#00000000;
+                trial-record := LinkedButton {width:112px;height:31px;accent <- root.recording;
+                    caption <- root.recording ? @tr("trial-stop-record") : @tr("trial-record");run=>{root.action("trial-record");}}
+                trial-snapshot := LinkedButton {x:119px;width:117px;height:31px;caption <- @tr("trial-snapshot");run=>{root.action("trial-snapshot");}}
+                earlier := LinkedButton {y:39px;width:31px;height:32px;caption:"‹";description <- @tr("previous-3");available <- root.has-earlier;run=>{root.action("earlier");}}
+                moments-list := ComboBox {x:36px;y:39px;width:164px;height:32px;model <- root.moments;current-index <- root.moment-index;
+                    accessible-name <- @tr("trial-history");selected(value)=>{root.choose("moment",value);}}
+                Text {visible <- root.moment-index<0;x:45px;y:47px;width:124px;max-lines:1;overflow <- elide;font-size:12px;color:#b6cde0;
+                    text <- @tr("ipc-sim-clock",tick:root.simulation-tick);}
+                later := LinkedButton {x:205px;y:39px;width:31px;height:32px;caption:"›";description <- @tr("next-2");available <- root.has-later;run=>{root.action("later");}}
+            }
+            Text {x:16px;y:275px;font-size:14px;font-weight:670;color <- root.breakpoint-hit ? #ffbc6b : #9de5d6;
+                text <- root.breakpoint-hit ? @tr("ipc-breakpoint") : root.paused ? @tr("paused") : @tr("ipc-running");}
+            Text {x:16px;y:298px;width:232px;height:32px;wrap:word-wrap;color:#c7ddf6;font-size:13px;text <- root.location-text;}
+            ScrollView {x:16px;y:323px;width:232px;height <- Math.max(60px,root.tall - 688px);content-height:180px;
+                Text {width:223px;height:179px;wrap:word-wrap;color:#daebfc;font-size:13px;text <- root.debug-values;}}
+            trial-target := ComboBox {x:14px;y <- root.tall - 359px;width:236px;height:32px;
+                model <- root.trial-actors;current-index <- root.trial-index;accessible-name <- @tr("ipc-object");selected(value)=>{root.choose("trial-actor",value);}}
+            keep-at := LinkedButton {x:14px;y <- root.tall - 230px;width:112px;height:32px;
+                caption <- @tr("trial-keep-at");available <- root.paused && root.trial-index>=0;run=>{root.action("keep-at");}}
+            keep-look := LinkedButton {x:132px;y <- root.tall - 230px;width:118px;height:32px;
+                caption <- @tr("trial-keep-look");available <- root.paused && root.can-keep-pose;run=>{root.action("keep-look");}}
+            Text {x:16px;y <- root.tall - 321px;font-size:13px;color:#87cabd;text <- @tr("ipc-live-pose");}
+            Text {x:16px;y <- root.tall - 299px;width:232px;height:65px;wrap:word-wrap;color:#c6dbee;font-size:12px;text <- root.pose-text;}
+            trial-return := LinkedButton {x:14px;y <- root.tall - 186px;width:236px;accent:true;caption <- @tr("ipc-to-workbench");run=>{root.action("stop-trial");}}
+        }
+        Rectangle {visible <- !root.trial;x <- root.wide - 276px;y:76px;width:264px;height <- root.tall - 130px; background:#182431;border-radius:8px;
+            Text {x:17px;y:16px;font-size:15px;font-weight:670;color:#dfedf9;text <- @tr("ipc-player");}
+            focus-object := LinkedButton {x:139px;y:10px;width:110px;height:31px;visible <- root.has-focus-object;
+                caption <- @tr("ipc-focus");run=>{root.action("focus-object");}}
+            Text {x:17px;y:47px;font-size:13px;color:#87dcca;text <- root.player-build;}
+            Text {x:17px;y:70px;font-size:12px;color:#a3bad1;text <- root.wire;}
+            Rectangle {x:16px;y:104px;width:232px;height:1px;background:#354557;}
+            Rectangle {y:114px;x:14px;width:236px;height:160px;background:#00000000;
+                Text {x:2px;y:2px;color:#a2bacf;font-size:12px;text <- @tr("ipc-objects",index:root.object-number,count:root.object-count);}
+                Text {x:143px;y:2px;width:90px;horizontal-alignment:right;color <- root.live ? #78d7c6 : #e2bf85;
+                    font-size:12px;font-weight:650;text <- root.live ? @tr("ipc-live") : @tr("ipc-draft");}
+                Text {x:2px;y:28px;width:232px;max-lines:1;overflow <- elide;font-size:14px;font-weight:650;color:#d2ebee;text <- root.primary-name;}
+                Text {x:2px;y:48px;width:231px;max-lines:1;overflow <- elide;font-size:11px;color:#9dbbd3;text <- root.position;}
+                Text {visible <- !root.trial && Model.count(root.components)==0;x:2px;y:79px;font-size:12px;color:#97aebe;text <- @tr("ipc-no-common");}
+                component-picker := ComboBox {visible <- Model.count(root.components)>0;x:0px;y:65px;width <- root.page-count>1 ? 151px : 235px;height:34px;model <- root.components;
+                    current-index <- root.component-index;accessible-name <- @tr("ipc-component");selected(value)=>{root.choose("component",value);}}
+                next-page := LinkedButton {visible <- root.page-count>1;x:156px;y:65px;width:79px;
+                    caption <- @tr("ipc-page",index:root.field-page,count:root.page-count);run=>{root.action("next-page");}}
+                Text {x:2px;y:109px;width:231px;height:43px;wrap:word-wrap;font-size:12px;color:#a5bcd1;
+                    text <- root.live ? @tr("ipc-live-hint") : root.writable ? @tr("ipc-draft-hint") : @tr("ipc-safe");}
+            }
+            Rectangle {x:14px;y:267px;width:236px;height:82px;background:#00000000;visible <- !root.trial && !root.live;
+                scene-name := LineEdit {x:0px;y:0px;width:153px;height:32px;enabled <- root.can-change && root.selection-size==1;
+                    placeholder-text <- @tr("ipc-label");accessible-name <- @tr("ipc-label");text <-> root.rename-text;}
+                rename-scene := LinkedButton {x:159px;y:0px;width:77px;height:32px;available <- root.can-change && root.selection-size==1;
+                    caption <- @tr("ipc-rename");run=>{root.action("rename");}}
+                LinkedButton {visible <- root.linked;x:0px;y:39px;width:74px;available <- root.can-change;caption <- @tr("apply");run=>{root.action("prefab-apply");}}
+                LinkedButton {visible <- root.linked;x:79px;y:39px;width:74px;available <- root.can-change;caption <- @tr("reset");run=>{root.action("prefab-reset");}}
+                LinkedButton {visible <- root.linked;x:158px;y:39px;width:77px;available <- root.can-change;caption <- @tr("detach");run=>{root.action("prefab-detach");}}
+            }
+            field-list := ScrollView {x:14px;y <- 270px + root.extra;width:242px;
+                height <- root.tall - (428px + root.extra);
+                content-height <- Model.count(root.fields)*46px+Model.count(root.calls)*48px;
+                for item in root.fields : Setting { y <- item.slot*46px;field <- item;writable <- root.paused && !root.disconnected;
+                    change(key,value)=>{root.edit(key,value);}}
+                for entry in root.calls : MethodRow {
+                    y <- Model.count(root.fields)*46px + entry.slot*48px;
+                    item <- entry;writable <- root.paused && !root.disconnected;
+                    run(name,args)=>{root.invoke-method(name,args);}
+                }
+            }
+        }
+        Rectangle {y <- root.tall - 42px;width:100%;height:42px;background:#162332;
+            Rectangle {x:16px;y:16px;width:9px;height:9px;border-radius:5px;background <- root.disconnected ? #ff9577 : root.paused ? #e3c68d : #7df4c3;}
+            Text {x:35px;y:12px;font-size:13px;color:#c8d9e9;text <- @tr("ipc-summary",tick:root.tick,units:root.units);}
+            Text {x:445px;y:12px;width <- root.wide - 458px;max-lines:1;overflow <- elide;font-size:13px;color <- root.failed ? #ffa185 : #a5c6d6;
+                text <- root.notice!="" ? root.notice : root.observation!="" ? root.observation : root.saved!="" ? @tr("ipc-saved",file:root.saved) : root.dirty ? @tr("ipc-modified") : root.selected;}
+        }
+    }
+    Rectangle {visible <- root.tools-open;width <- root.wide;height <- root.tall;background:#0e151e;transform <- Transform2D.scale(root.fit,root.fit);
+        Rectangle {width:100%;height:60px;background:#142231;
+            Text {x:22px;y:10px;color:#9ce2d2;font-size:15px;font-weight:660;text <- @tr("ipc-workbench-title",level:root.level);}
+            Text {x:22px;y:32px;width <- root.wide - 550px;max-lines:1;overflow <- elide;color <- root.failed ? #ffb299 : #a1bbd4;
+                font-size:13px;text <- root.notice!="" ? root.notice : root.trial ? @tr("trial-rebuild-hint") : @tr("ipc-workbench-info");}
+            run-trial := LinkedButton {visible <- root.tools-enabled && !root.trial;x <- root.wide - 516px;y:13px;width:157px;accent:true;available <- !root.applying;
+                caption <- @tr("ipc-run-draft");run=>{root.action("run-trial");}}
+            discard-tools := LinkedButton {x <- root.wide - 349px;y:13px;width:150px;available <- !root.applying;
+                caption <- root.trial ? @tr("ipc-back-trial") : root.confirm-discard ? @tr("ipc-confirm-discard") : @tr("ipc-discard");run=>{root.action("discard-tools");}}
+            publish-tools := LinkedButton {x <- root.wide - 189px;y:13px;width:171px;accent:true;available <- !root.applying;
+                caption <- root.applying ? @tr("ipc-applying") : root.trial ? @tr("trial-rebuild") : @tr("ipc-publish");run=>{root.action("publish-tools");}}
+        }
+        Rectangle {visible <- !root.applying;width:1200px;height:740px;background:#101824;clip:true;
+            transform <- Transform2D.compose(Transform2D.scale(root.desk-zoom,root.desk-zoom),Transform2D.translation(
+                (root.wide - 1200px*root.desk-zoom)/2,62px+(root.tall - 64px - 740px*root.desk-zoom)/2));
+            workbench-slot := DynamicContainer {width:1200px;height:740px;}
+        }
+    }
+    Rectangle {visible <- root.pair-open;width <- root.wide;height <- root.tall;background:#0d151f;transform <- Transform2D.scale(root.fit,root.fit);
+        Text {x:20px;y:20px;font-size:17px;color:#b8ecdf;font-weight:680;text <- @tr("ipc-duel-title");}
+        pair-pause := LinkedButton {x:268px;y:13px;available <- root.pair-ready;accent:true;caption <- root.paused ? @tr("resume") : @tr("pause");run=>{root.action("pair-pause");}}
+        pair-step := LinkedButton {x:364px;y:13px;available <- root.pair-ready;caption <- @tr("step");run=>{root.action("pair-step");}}
+        pair-west := LinkedButton {x <- root.wide - 426px;y:13px;accent <- root.enlarged==1;caption <- @tr("pie-west");run=>{root.enlarged=1;}}
+        pair-split := LinkedButton {x <- root.wide - 330px;y:13px;accent <- root.enlarged==0;caption <- @tr("ipc-split");run=>{root.enlarged=0;}}
+        pair-east := LinkedButton {x <- root.wide - 234px;y:13px;accent <- root.enlarged==2;caption <- @tr("pie-east");run=>{root.enlarged=2;}}
+        pair-stop := LinkedButton {x <- root.wide - 135px;y:13px;width:118px;caption <- @tr("stop");run=>{root.action("pair-stop");}}
+        west-view := SeatView {x <- 13px;y:61px;visible <- root.enlarged!=2 && root.pair-ready;
+            span <- root.enlarged==0 ? root.wide/2 - 18px : root.wide - 26px;tall <- root.tall - 117px;
+            east:false;stats <- root.west-stats;summary <- root.west-name;frame <- root.west-frame;shared <- root.pair-shared;revision <- root.pair-revision;
+            key-event(k,d,s,c)=>{root.seat-key(false,k,d,s,c);}
+            point(p,x,y,s)=>{root.seat-point(false,p,x,y,s);}
+            spin(x,y,a)=>{root.seat-wheel(false,x,y,a);}
+        }
+        east-view := SeatView {x <- root.enlarged==0 ? root.wide/2 + 5px : 13px;y:61px;visible <- root.enlarged!=1 && root.pair-ready;
+            span <- root.enlarged==0 ? root.wide/2 - 18px : root.wide - 26px;tall <- root.tall - 117px;
+            east:true;stats <- root.east-stats;summary <- root.east-name;frame <- root.east-frame;shared <- root.pair-shared;revision <- root.pair-revision;
+            key-event(k,d,s,c)=>{root.seat-key(true,k,d,s,c);}
+            point(p,x,y,s)=>{root.seat-point(true,p,x,y,s);}
+            spin(x,y,a)=>{root.seat-wheel(true,x,y,a);}
+        }
+        Text {x:20px;y <- root.tall - 37px;width <- root.wide - 40px;max-lines:1;overflow <- elide;font-size:14px;
+            color <- root.failed ? #ffb299 : #b0cadd;text <- root.pair-status!="" ? root.pair-status : @tr("ipc-linking");}
+    }
+}

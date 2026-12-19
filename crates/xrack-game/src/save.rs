@@ -158,7 +158,7 @@ impl SceneSave {
         Ok(())
     }
     fn validate(&self, map: &WorldMap) -> io::Result<()> {
-        if !(1..=FORMAT).contains(&self.version) || self.step_ns == 0 || self.tick == u64::MAX {
+        if self.version != FORMAT || self.step_ns == 0 || self.tick == u64::MAX {
             return Err(invalid("unsupported checkpoint header"));
         }
         if self.rows.len() != map.objects.len() {
@@ -189,8 +189,8 @@ impl SceneSave {
             .transpose()
     }
     pub fn restore(&self, expected: &WorldMap, registry: &Registry) -> io::Result<RestoredScene> {
-        let mut authored = WorldMap::from_tiled(&serde_json::to_vec(&self.source)?)?;
-        authored.upgrade_components(registry)?;
+        let authored = WorldMap::from_tiled(&serde_json::to_vec(&self.source)?)?;
+        authored.validate_components(registry)?;
         if authored != *expected {
             return Err(invalid("checkpoint belongs to a different scene revision"));
         }
@@ -206,7 +206,7 @@ impl SceneSave {
         for row in &self.rows {
             map.set_components(row.id, row.components.clone())?;
         }
-        map.upgrade_components(registry)?;
+        map.validate_components(registry)?;
         let (mut world, layer) = map.instantiate_world(registry)?;
         for row in &self.rows {
             let id = layer
@@ -263,9 +263,7 @@ impl SceneSave {
             return Err(invalid("checkpoint too large"));
         }
         let save: Self = serde_json::from_slice(bytes)?;
-        if !(1..=FORMAT).contains(&save.version)
-            || save.version == 1 && (save.layout.is_some() || !save.resources.is_empty())
-        {
+        if save.version != FORMAT {
             return Err(invalid("unsupported checkpoint version"));
         }
         Ok(save)

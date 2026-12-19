@@ -28,7 +28,13 @@ class AssetLicensesTest(unittest.TestCase):
         for filename, entry in index["assets"].items():
             self.assertNotIn(filename, expected)
             expected[filename] = entry["sha256"]
-            if filename in {"ground.png", "commands.png", "portraits.png", "iron.png"}:
+            if filename in {
+                "ground.png",
+                "commands.png",
+                "portraits.png",
+                "iron.png",
+                "legends.png",
+            }:
                 self.assertEqual(entry["generator"], "OpenAI ImageGen")
                 prompts = (ROOT / "ART.md").read_text(encoding="utf-8")
                 self.assertIn(f"[{filename}](assets/{filename})", prompts)
@@ -59,6 +65,7 @@ class AssetLicensesTest(unittest.TestCase):
                 "orders.svg",
                 "tactics.svg",
                 "starfall.svg",
+                "arcana.svg",
                 "chassis.svg",
             }:
                 self.assertTrue(entry["origin"])

@@ -16,7 +16,7 @@ use xrack_game::map::{Placement, WorldMap};
 
 pub const SITES: [&str; 4] = ["beacon", "spring", "outpost", "caravan"];
 pub const CAMPS: [&str; 3] = ["camp1", "camp2", "camp3"];
-pub const ARMY: [(&str, Kind, usize); 7] = [
+pub const ARMY: [(&str, Kind, usize); 9] = [
     ("keep", Keep, 1),
     ("tower", Tower, 1),
     ("guard", Guard, 2),
@@ -24,6 +24,8 @@ pub const ARMY: [(&str, Kind, usize); 7] = [
     ("worker", Worker, 2),
     ("hero", Champion, 1),
     ("mine", Mine, 0),
+    ("frostcaller", Oracle, 0),
+    ("ranger", Ranger, 0),
 ];
 
 pub fn position(point: &Placement) -> Pos {
@@ -41,13 +43,17 @@ pub fn pixel(p: Pos) -> [u32; 2] {
 pub fn west(p: Pos) -> Pos {
     if p.0 > 0. { Side::East.position(p) } else { p }
 }
-fn unit(s: &str) -> Option<Kind> {
+pub(crate) fn is_actor(kind: &str) -> bool {
+    kind == "actor" || kind.ends_with(".glb") || kind.ends_with(".gltf") || kind.ends_with(".obj")
+}
+pub(crate) fn unit(s: &str) -> Option<Kind> {
     if s == "wood" {
         Some(Wood)
     } else {
         ARMY.iter().find(|entry| entry.0 == s).map(|entry| entry.1)
     }
 }
+#[cfg(feature = "studio")]
 pub fn label(class: &str) -> &str {
     match class {
         "chest" => "Supply chest",
@@ -96,14 +102,15 @@ pub fn template(arena: Arena) -> io::Result<WorldMap> {
 
 /// Validated entry point for authored matches, replays and spectators.
 #[derive(Debug)]
-pub struct Scenario(WorldMap);
+pub struct Scenario(WorldMap, pub Option<crate::balance::Rules>);
 impl Scenario {
     pub fn map(&self) -> &WorldMap {
         &self.0
     }
     pub fn new(map: WorldMap) -> io::Result<Arc<Self>> {
         validate(&map)?;
-        Ok(Arc::new(Self(map)))
+        let rules = crate::balance::read(&map)?;
+        Ok(Arc::new(Self(map, rules)))
     }
     pub fn populate(&self, b: &mut Battle) -> Vec<(Kind, Pos)> {
         let mut layout = Vec::new();
@@ -161,7 +168,8 @@ fn navigation(map: &WorldMap) -> io::Result<xrack_game::navigation::NavGrid> {
     Ok(nav)
 }
 
-pub fn probe(map: &WorldMap, from: Pos, goal: Pos) -> io::Result<(Vec<Pos>, bool)> {
+#[cfg(test)]
+pub(crate) fn probe(map: &WorldMap, from: Pos, goal: Pos) -> io::Result<(Vec<Pos>, bool)> {
     let origin = if from.dist(goal) < 0.2 {
         let hero = map
             .objects
@@ -202,12 +210,19 @@ pub fn probe(map: &WorldMap, from: Pos, goal: Pos) -> io::Result<(Vec<Pos>, bool
 pub fn validate(map: &WorldMap) -> io::Result<()> {
     map.validate()?;
     crate::realm::validate(&map.scene.missions)?;
+    let max_mana = if crate::balance::read(map)?.is_some() {
+        crate::heroes::MELEE_MANA
+    } else {
+        100
+    };
     for (name, ability) in &map.scene.abilities {
         if !crate::heroes::SKILLS.iter().any(|entry| entry.0 == name)
-            || ability.cost > 100
+            || ability.cost > max_mana
             || !(20..=2400).contains(&ability.cooldown)
         {
-            return Err(error("Use 0–100 mana and a cooldown of 1–120 seconds."));
+            return Err(error(
+                "Ability cost exceeds the mana pool or cooldown is outside 1–120 seconds.",
+            ));
         }
     }
     if let Some(t) = &map.scene.terrain {
@@ -219,7 +234,10 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
         ));
     }
     let count = |s: &str| map.objects.iter().filter(|o| o.kind == s).count();
-    for (class, _, required) in ARMY {
+    for (class, kind, required) in ARMY {
+        if required == 0 && kind.hero_index().is_some() && count(class) > 1 {
+            return Err(error(format!("Only one {class} per side is allowed")));
+        }
         if required > 0 && count(class) != required {
             return Err(error(format!("{class} Count must be {required}")));
         }
@@ -296,6 +314,9 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
                 add(q, k.radius())?
             }
             essential.push((p, 1.8, o.id));
+        } else if is_actor(&o.kind) {
+            // Studio actors use the shared physics world.
+            add(p, 0.15)?;
         } else if SITES.contains(&o.kind.as_str()) || o.kind == "chest" {
             add(p, if o.kind == "chest" { 0.32 } else { 0.8 })?;
             essential.push((p, if o.kind == "chest" { 0.65 } else { 1.7 }, o.id));
@@ -361,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn workshop_route_stays_on_land_and_reports_blocked_goals() -> io::Result<()> {
+    fn custom_route_stays_on_land_and_reports_blocked_goals() -> io::Result<()> {
         let map = template(Arena::Ford)?;
         assert!(probe(&map, Pos(-5., 6.), Pos(5., 6.)).is_err());
         let (path, arrived) = probe(&map, Pos(-6., 2.8), Pos(6., 2.8))?;
@@ -383,7 +404,7 @@ mod tests {
             let restored = WorldMap::from_tiled(&layout.to_tiled()?)?;
             assert_eq!(layout, restored);
             let map = Scenario::new(restored)?;
-            let b = Battle::from_layout(7, Arena::Workshop, Bot::Normal, Some(map));
+            let b = Battle::from_layout(7, Arena::Custom, Bot::Normal, Some(map));
             let builtin = Battle::skirmish(7, arena, Bot::Normal);
             assert_eq!(b.bodies().len(), builtin.bodies().len());
             for (a, b) in b.bodies().iter().zip(builtin.bodies()) {

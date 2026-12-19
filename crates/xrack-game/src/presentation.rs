@@ -6,6 +6,30 @@ use xrack_ecs::Entity;
 use xrack_runtime::scene3d::{MAX_SCENE_LIGHTS, SceneLight, SceneLightSource};
 pub type Position = [f64; 3];
 
+/// The portable simulation's output for an authored placement. Horizontal
+/// motion is a displacement in map pixels, independent of the host scale.
+#[derive(Clone, Default)]
+pub struct AuthoredPose {
+    pub translation: Position,
+    pub orientation: Option<[f64; 3]>,
+    pub scale: Option<f64>,
+    pub collision_radius: Option<f64>,
+    pub model: xrack_runtime::MeshAsset3D,
+    pub material: xrack_runtime::MeshMaterial3D,
+    pub tint: Option<xrack_runtime::Color>,
+    pub animation: Option<ClipSample>,
+}
+#[derive(Clone, Default)]
+pub struct ClipSample {
+    pub source: String,
+    pub time: f64,
+    pub looping: bool,
+    pub target: String,
+    pub target_time: f64,
+    pub target_loop: bool,
+    pub blend: f64,
+}
+
 /// Persistent link between an ordered ECS projection and a typed scene model.
 /// Entity includes the originating world and generation, so a recycled slot
 /// never inherits a despawned object's row or visual state.

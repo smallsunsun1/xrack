@@ -89,8 +89,8 @@ struct Document {
 impl Document {
     fn open(path: &Path, reg: &Registry) -> io::Result<Self> {
         let mut file = MapFile::new(path);
-        let mut map = file.load(|_| Ok(()))?;
-        map.upgrade_components(reg)?;
+        let map = file.load(|_| Ok(()))?;
+        map.validate_components(reg)?;
         map.instantiate_world(reg)?;
         Ok(Self {
             revision: 1,
@@ -106,8 +106,8 @@ impl Document {
         blocked: &std::collections::BTreeSet<Cell>,
         check: &mut impl FnMut(&WorldMap) -> io::Result<()>,
     ) -> io::Result<Vec<u8>> {
-        let (base, mut draft) = decode(bytes)?;
-        draft.upgrade_components(reg)?;
+        let (base, draft) = decode(bytes)?;
+        draft.validate_components(reg)?;
         let map = if base == self.revision {
             draft
         } else {

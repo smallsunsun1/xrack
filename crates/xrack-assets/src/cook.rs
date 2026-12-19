@@ -15,7 +15,7 @@ fn bad(s: &str) -> io::Error {
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Stamp(u64, u64);
-fn hash(mut input: File, mut output: impl Write) -> io::Result<Stamp> {
+fn hash(mut input: impl Read, mut output: impl Write) -> io::Result<Stamp> {
     let mut buf = [0; 32768];
     let mut hash = 0xcbf29ce484222325u64;
     let mut bytes = 0;
@@ -38,6 +38,16 @@ fn read(root: &Path, path: &Path) -> io::Result<File> {
         return Err(bad("input outside bundle root"));
     }
     File::open(p)
+}
+fn input<'a>(
+    root: &Path,
+    path: &Path,
+    documents: &'a BTreeMap<PathBuf, Vec<u8>>,
+) -> io::Result<Box<dyn Read + 'a>> {
+    match documents.get(path) {
+        Some(data) => Ok(Box::new(data.as_slice())),
+        None => Ok(Box::new(read(root, path)?)),
+    }
 }
 fn valid(p: &Path) -> bool {
     crate::database::safe(p)
@@ -63,6 +73,16 @@ impl CookIndex {
         part: usize,
         count: usize,
     ) -> io::Result<Self> {
+        Self::index(db, root, profile, part, count, &BTreeMap::new())
+    }
+    fn index(
+        db: &AssetDatabase,
+        root: &Path,
+        profile: &str,
+        part: usize,
+        count: usize,
+        documents: &BTreeMap<PathBuf, Vec<u8>>,
+    ) -> io::Result<Self> {
         if part >= count {
             return Err(bad("invalid cook shard"));
         }
@@ -82,9 +102,10 @@ impl CookIndex {
                     return Err(bad("invalid input path"));
                 }
                 if !index.files.contains_key(path) {
-                    index
-                        .files
-                        .insert(path.clone(), hash(read(&root, path)?, io::sink())?);
+                    index.files.insert(
+                        path.clone(),
+                        hash(input(&root, path, documents)?, io::sink())?,
+                    );
                 }
             }
             index.deps.insert(key.to_string(), source.inputs.clone());
@@ -188,16 +209,41 @@ impl CookIndex {
     }
     /// Publish only changed files. The manifest describes the entire target.
     pub fn publish(&self, root: &Path, previous: Option<&Self>, out: &Path) -> io::Result<usize> {
+        self.publish_inputs(root, previous, out, &BTreeMap::new())
+    }
+    /// Hash and publish the exact same resolved documents. Large referenced
+    /// assets still stream from disk and undergo the usual stamp checks.
+    pub fn publish_snapshot(
+        db: &AssetDatabase,
+        root: &Path,
+        profile: &str,
+        documents: &BTreeMap<PathBuf, Vec<u8>>,
+        previous: Option<&Self>,
+        out: &Path,
+    ) -> io::Result<usize> {
+        let index = Self::index(db, root, profile, 0, 1, documents)?;
+        if documents.keys().any(|path| !index.files.contains_key(path)) {
+            return Err(bad("snapshot contains an undeclared input"));
+        }
+        index.publish_inputs(root, previous, out, documents)
+    }
+    fn publish_inputs(
+        &self,
+        root: &Path,
+        previous: Option<&Self>,
+        out: &Path,
+        documents: &BTreeMap<PathBuf, Vec<u8>>,
+    ) -> io::Result<usize> {
         let root = root.canonicalize()?;
         let prev = previous.filter(|prev| prev.profile == self.profile);
         self.copy_into(out, Some(self.encode()?), |path, stamp| {
             if prev.and_then(|v| v.files.get(path)) == Some(stamp) {
-                if hash(read(&root, path)?, io::sink())? != *stamp {
+                if hash(input(&root, path, documents)?, io::sink())? != *stamp {
                     return Err(bad("base input changed during cook"));
                 }
                 return Ok(None);
             }
-            read(&root, path).map(Some)
+            input(&root, path, documents).map(Some)
         })
     }
     /// Verify and assemble a new tree. Removed entries do not carry over.
@@ -216,11 +262,11 @@ impl CookIndex {
             Ok(Some(f))
         })
     }
-    fn copy_into(
+    fn copy_into<R: Read>(
         &self,
         out: &Path,
         index: Option<Vec<u8>>,
-        mut open: impl FnMut(&Path, &Stamp) -> io::Result<Option<File>>,
+        mut open: impl FnMut(&Path, &Stamp) -> io::Result<Option<R>>,
     ) -> io::Result<usize> {
         fs::create_dir(out)?;
         let result = (|| {

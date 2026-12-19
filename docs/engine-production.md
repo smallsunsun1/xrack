@@ -1,6 +1,6 @@
 # XRack 游戏引擎能力与验收边界
 
-从[场景制作面板](../examples/game-editor/stage/README.md)开始，可以使用同一份工程查看材质、粒子、关键帧、程序化布局和从磁盘挂载的分区。平台宿主继续使用原有的 `GameRuntime`，XRG 的 MLIR 编译仍然可选。
+从[场景制作面板](../examples/game-editor/README.md)开始，可以使用同一份工程查看材质、粒子、关键帧、程序化布局和从磁盘挂载的分区。平台宿主继续使用原有的 `GameRuntime`，XRG 的 MLIR 编译仍然可选。
 
 ## P0 公共能力
 
@@ -57,7 +57,7 @@ let sample = game.step()?;
 
 | 方向 | 已验证的能力 | 边界 |
 | --- | --- | --- |
-| 1. 材质与粒子 | [面板](../examples/game-editor/stage/stage.xr) 调用共享材质图和粒子程序，GPU 可截图比较。 | 参数面板与图案模板，未提供完整特效节点编辑器。 |
+| 1. 材质与粒子 | [面板](../crates/xrack-game-editor/ui/studio.xr) 调用共享材质图和粒子程序，GPU 可截图比较。 | 参数面板与图案模板，未提供完整特效节点编辑器。 |
 | 2. 时间线 | [Sequence](../crates/xrack-game/src/content/studio.rs) 有多轨采样、插入、删除、平滑插值、循环提示和跳转。面板展示四条轨道。 | 尚无多镜头剪辑、嵌套序列和影视输出。 |
 | 3. PCG | 固定种子、跨分区道路留白、独立对象 ID、密度与街区参数，面板可预览并生成分区。 | 规则化示例布局，尚无通用程序化图和复杂道路生成。 |
 | 4. 音频 | [Mixer](../crates/xrack-game/src/content/mix.rs) 有双声道声像、衰减、遮挡低通、延迟发送、总线、虚拟声部时钟和 WAV 输出。 | 已接离线混音，设备实时混音线程、HRTF 和房间声学仍需接入。 |

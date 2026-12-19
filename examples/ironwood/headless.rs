@@ -5,6 +5,8 @@
     reason = "the headless driver omits the interactive HUD and local player"
 )]
 
+mod authored;
+mod balance;
 mod battle;
 mod commands;
 mod director;
@@ -56,6 +58,11 @@ struct Options {
     /// Check and run a mirrored Tiled point map.
     #[arg(long,conflicts_with_all=["map","replay"])]
     map_file: Option<PathBuf>,
+    /// Open a complete game project, including external scripts and assets.
+    #[arg(long,conflicts_with_all=["map_file","map","replay","export_map","duel_host","room_host","room_join","join"])]
+    project: Option<PathBuf>,
+    #[arg(long, requires = "project")]
+    level: Option<String>,
     /// Start from one of the built-in arenas.
     #[arg(long,value_parser=["ford","forest"],conflicts_with="replay")]
     map: Option<String>,
@@ -70,7 +77,7 @@ struct Options {
     /// Write a new playable recording of the selected opening.
     #[arg(long, requires = "opening")]
     record: Option<PathBuf>,
-    /// Rebuild an IW07-IW13 match, then optionally advance more ticks.
+    /// Rebuild an IW07-IW14 match, then optionally advance more ticks.
     #[arg(long, conflicts_with = "seed")]
     replay: Option<PathBuf>,
     /// Use this match seed instead of the default seed 1.
@@ -171,7 +178,7 @@ fn main() -> io::Result<()> {
                 addr,
                 options.seed.unwrap_or(1),
                 if scenario.is_some() {
-                    Arena::Workshop
+                    Arena::Custom
                 } else {
                     arena
                 },
@@ -179,6 +186,7 @@ fn main() -> io::Result<()> {
                 house,
             )?
         };
+        let mut runner = authored::Runner::new(&mut game.game, Default::default())?;
         for n in 0..ticks {
             if !game.game.result.is_empty() {
                 break;
@@ -206,7 +214,7 @@ fn main() -> io::Result<()> {
                     input.push(e);
                 }
             }
-            socket.step(&mut game, input)?;
+            socket.step(&mut game, input, runner.as_mut())?;
         }
         println!(
             "seat={:?} tick={} digest={:016x} west={}/{} east={}/{} tiers={}/{} result={:?}",
@@ -223,31 +231,46 @@ fn main() -> io::Result<()> {
         );
         return Ok(());
     }
-    let replay = options.replay.is_some();
-    let mut game = if let Some(path) = options.replay {
-        link::Tape::restore(&path)?
-    } else if let Some(path) = options.map_file {
-        Battle::from_layout(
-            options.seed.unwrap_or(1),
-            Arena::Workshop,
-            bot,
-            Some(maps::Scenario::new(
-                xrack_game::map::MapFile::new(path).load(|_| Ok(()))?,
-            )?),
-        )
+    let mut snapshot = None;
+    let (mut game, mut runner) = if let Some(path) = options.replay {
+        authored::restore(&path)?
     } else {
-        Battle::skirmish(options.seed.unwrap_or(1), arena, bot)
-    };
-    if !replay {
+        let mut assets = Default::default();
+        let map = if let Some(root) = options.project {
+            let doc = xrack_game_editor::ProjectDocument::game_level(
+                &root,
+                options.level.as_deref(),
+                "ironwood",
+            )?;
+            (assets, snapshot) = authored::project_assets(&doc, options.record.is_some())?;
+            Some(xrack_game::map::WorldMap::from_tiled(&doc.bytes)?)
+        } else {
+            options
+                .map_file
+                .map(|path| xrack_game::map::MapFile::new(path).load(|_| Ok(())))
+                .transpose()?
+        };
+        let mut game = if let Some(map) = map {
+            Battle::from_layout(
+                options.seed.unwrap_or(1),
+                Arena::Custom,
+                bot,
+                Some(maps::Scenario::new(map)?),
+            )
+        } else {
+            Battle::skirmish(options.seed.unwrap_or(1), arena, bot)
+        };
         game.set_houses([
             options.house.unwrap_or_default(),
             options.opponent.unwrap_or_default(),
         ]);
-    }
+        let runner = authored::Runner::new(&mut game, assets)?;
+        (game, runner)
+    };
     let mut tape = options
         .record
         .as_ref()
-        .map(|p| link::Tape::create(p, game.wilds.seed, game.scenario.as_deref()))
+        .map(|p| link::Tape::create(p, game.wilds.seed, game.scenario.as_deref(), snapshot))
         .transpose()?;
     if let Some(writer) = &mut tape {
         let settings = link::Event::input(
@@ -280,7 +303,7 @@ fn main() -> io::Result<()> {
         if let Some(writer) = &mut tape {
             link::Event::Step.write(writer)?;
         }
-        game.step();
+        authored::event(&mut game, &mut runner, link::Event::Step)?;
         if options.opening.is_some() {
             audit.sample(&game);
         }
@@ -296,6 +319,25 @@ fn main() -> io::Result<()> {
             game.commander.sorties,
             audit.hall,
             game.blue.missions.deliveries.progress()
+        );
+    }
+    if let Some(r) = runner {
+        println!(
+            "authored_tick={} pose_digest={:016x} actors={}",
+            r.runtime.tick(),
+            r.runtime.pose_digest(),
+            r.runtime.poses().len()
+        );
+    }
+    if let Some(rules) = game.rules() {
+        println!(
+            "melee west_level={} east_level={} west_xp={} east_xp={} normal_sortie_s={} hero_damage_pct={}",
+            game.blue.heroes[0].level(),
+            game.red.heroes[0].level(),
+            game.blue.heroes[0].experience,
+            game.red.heroes[0].experience,
+            rules.first_attack_seconds,
+            rules.hero_damage_percent
         );
     }
     println!(

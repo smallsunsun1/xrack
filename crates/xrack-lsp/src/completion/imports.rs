@@ -14,6 +14,7 @@ use std::{
 pub(super) use xrack_ir::modules::normalize_source_path as normalize;
 use xrack_parser::builtins;
 
+pub(super) mod actor;
 mod animation;
 mod animation_graph;
 mod assets;

@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 use xrack_ecs::Entity;
-const LIMIT: usize = 48;
+pub(crate) const LIMIT: usize = 48;
 const MAGIC: &[u8; 4] = b"ID03";
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
@@ -138,6 +138,9 @@ impl Seat {
             for (kind, _) in &mut u.queue {
                 *kind = opposite(*kind)
             }
+        }
+        for impact in &mut b.impacts {
+            impact.credit = impact.credit.map(flip);
         }
         for hit in &mut b.bolts {
             hit.credit = hit.credit.map(flip);
@@ -406,7 +409,12 @@ impl Duel {
         }
         hash
     }
-    fn resolve(&mut self, local: Frame, remote: Frame) -> io::Result<()> {
+    fn resolve(
+        &mut self,
+        local: Frame,
+        remote: Frame,
+        runner: Option<&mut crate::authored::Runner>,
+    ) -> io::Result<()> {
         if local.tick != self.game.tick
             || remote.tick != local.tick
             || local.digest != remote.digest
@@ -427,6 +435,11 @@ impl Duel {
                 event.apply(&mut self.game);
             }
             self.other.exchange(&mut self.game);
+        }
+        // Both seats have submitted their turn. Advance the shared world
+        // once, after restoring the western coordinate system.
+        if let Some(runtime) = runner {
+            runtime.advance(&mut self.game)?;
         }
         self.game.step();
         self.other.observe(&self.game);
@@ -469,7 +482,16 @@ impl Socket {
         scenario: Option<Arc<Scenario>>,
         house: House,
     ) -> io::Result<(Duel, Self)> {
-        let mut socket = Self::new(listener.accept()?.0)?;
+        Self::serve_stream(listener.accept()?.0, seed, arena, scenario, house)
+    }
+    pub(crate) fn serve_stream(
+        stream: TcpStream,
+        seed: u64,
+        arena: Arena,
+        scenario: Option<Arc<Scenario>>,
+        house: House,
+    ) -> io::Result<(Duel, Self)> {
+        let mut socket = Self::new(stream)?;
         let s = &mut socket.stream;
         if &receive::<4>(s)? != MAGIC {
             return Err(invalid("incompatible duel version"));
@@ -497,10 +519,10 @@ impl Socket {
         let arena = match map {
             0 => Arena::Ford,
             1 => Arena::Forest,
-            2 if initial.scenario.is_some() => Arena::Workshop,
+            2 if initial.scenario.is_some() => Arena::Custom,
             _ => return Err(invalid("invalid battlefield")),
         };
-        if !initial.expedition || initial.scenario.is_some() != (arena == Arena::Workshop) {
+        if !initial.expedition || initial.scenario.is_some() != (arena == Arena::Custom) {
             return Err(invalid("incompatible duel layout"));
         }
         let mut game =
@@ -516,10 +538,15 @@ impl Socket {
         dead_code,
         reason = "the headless binary drives turns synchronously, desktop uses worker()"
     )]
-    pub fn step(&mut self, duel: &mut Duel, events: Vec<Event>) -> io::Result<()> {
+    pub fn step(
+        &mut self,
+        duel: &mut Duel,
+        events: Vec<Event>,
+        runner: Option<&mut crate::authored::Runner>,
+    ) -> io::Result<()> {
         let local = duel.frame(events);
         let remote = self.exchange(&local)?;
-        duel.resolve(local, remote)
+        duel.resolve(local, remote, runner)
     }
     pub fn worker(mut self) -> io::Result<Worker> {
         let (out, inputs) = mpsc::sync_channel::<Frame>(1);
@@ -566,13 +593,17 @@ impl Worker {
         self.events.push(event);
         true
     }
-    pub fn advance(&mut self, duel: &mut Duel) -> io::Result<bool> {
+    pub fn advance(
+        &mut self,
+        duel: &mut Duel,
+        runner: Option<&mut crate::authored::Runner>,
+    ) -> io::Result<bool> {
         let mut changed = false;
         if self.pending {
             match self.rx.try_recv() {
                 Ok(response) => {
                     let (local, remote) = response?;
-                    duel.resolve(local, remote)?;
+                    duel.resolve(local, remote, runner)?;
                     self.pending = false;
                     changed = true;
                 }
@@ -612,7 +643,7 @@ mod tests {
         ]);
         let at = duel.view(|b| b.screen(Side::East.position(mine)));
         let east = duel.frame(vec![Event::input("select", at, at).unwrap()]);
-        duel.resolve(east, west)?;
+        duel.resolve(east, west, None)?;
         let digest = duel.digest();
         duel.view(|b| {
             assert_eq!(b.inspected_unit().unwrap().1.kind, Kind::Mine);
@@ -638,7 +669,7 @@ mod tests {
             .unwrap(),
         ]);
         let west = duel.frame(vec![]);
-        duel.resolve(east, west)?;
+        duel.resolve(east, west, None)?;
         assert_eq!(duel.game.red.gold, 185);
         assert_eq!(duel.game.blue.gold, 160);
         assert_eq!(duel.game.unit(keep).unwrap().queue.len(), 1);
@@ -651,7 +682,7 @@ mod tests {
         let local = g.frame(vec![]);
         let mut remote = g.frame(vec![]);
         remote.digest ^= 1;
-        assert!(g.resolve(local, remote).is_err());
+        assert!(g.resolve(local, remote, None).is_err());
         assert_eq!(g.game.tick, 0);
         for k in ["i", "configure", "restart", " ", "houses", "["] {
             assert!(g.frame(vec![input(k)]).write(&mut vec![]).is_err());
@@ -685,7 +716,7 @@ mod tests {
                     ],
                     _ => vec![],
                 };
-                net.step(&mut duel, commands)?;
+                net.step(&mut duel, commands, None)?;
                 let digest = duel.digest();
                 duel.view(|b| {
                     assert_eq!(b.local, duel_side(west));
