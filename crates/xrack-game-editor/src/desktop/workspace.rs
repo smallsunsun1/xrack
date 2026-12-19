@@ -11,6 +11,7 @@ use xrack_game::scenes::SceneCatalog;
 #[derive(Default)]
 pub(super) struct Workspace {
     pub recoverable: bool,
+    observed: Option<DraftStamp>,
     pub helpers_hidden: bool,
     pub snap: bool,
     pub extension: usize,
@@ -81,6 +82,32 @@ fn utf8(bytes: &[u8]) -> io::Result<String> {
     String::from_utf8(bytes.to_vec()).map_err(io::Error::other)
 }
 
+// Recovery files are replaced atomically. Remember the file the user was
+// offered so that a later action cannot discard another window's new draft.
+#[derive(PartialEq)]
+struct DraftStamp {
+    bytes: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+impl DraftStamp {
+    fn read(path: &std::path::Path) -> io::Result<Self> {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() {
+            return Err(invalid("Expected a regular recovery file"));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            bytes: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
+        })
+    }
+}
+
 impl Editor {
     pub(super) fn draft_path(&self) -> PathBuf {
         self.levels.directory.as_ref().map_or_else(
@@ -91,6 +118,25 @@ impl Editor {
     pub(super) fn open_workspace(&mut self) {
         self.work.catalog = self.levels.catalog.clone();
         self.work.recoverable = self.peer.is_none() && self.draft_path().is_file();
+        self.work.observed = if self.work.recoverable {
+            DraftStamp::read(&self.draft_path()).ok()
+        } else {
+            None
+        };
+    }
+    fn lock_draft(&self) -> io::Result<fs::File> {
+        let path = self.draft_path();
+        let before = DraftStamp::read(&path)?;
+        let file = fs::File::open(&path)?;
+        file.try_lock().map_err(io::Error::other)?;
+        if (self.work.recoverable && Some(&before) != self.work.observed.as_ref())
+            || DraftStamp::read(&path)? != before
+        {
+            return Err(invalid(
+                "Recovery changed in another window. Reopen the project to review it.",
+            ));
+        }
+        Ok(file)
     }
     pub(super) fn pending_changes(&self) -> usize {
         usize::from(self.doc.dirty())
@@ -103,19 +149,19 @@ impl Editor {
             + usize::from(self.work.catalog != self.levels.catalog)
             + usize::from(self.levels.imported)
     }
-    fn read_draft(&self) -> io::Result<Vec<u8>> {
-        let path = self.draft_path();
-        let meta = path.symlink_metadata()?;
+    fn read_draft(file: &fs::File) -> io::Result<Vec<u8>> {
+        let meta = file.metadata()?;
         if !meta.is_file() || meta.len() > 280 * 1024 * 1024 {
             return Err(invalid("Invalid recovery file size or type"));
         }
         let mut v = Vec::new();
-        fs::File::open(path)?.take(meta.len()).read_to_end(&mut v)?;
+        file.take(meta.len()).read_to_end(&mut v)?;
         Ok(v)
     }
     pub(super) fn clear_owned(&mut self) -> io::Result<()> {
         if let Some(bytes) = &self.work.owned {
-            if self.read_draft()? != *bytes {
+            let locked = self.lock_draft()?;
+            if Self::read_draft(&locked)? != *bytes {
                 return Err(invalid("Recovery file changed, Kept"));
             }
             fs::remove_file(self.draft_path())?;
@@ -146,6 +192,10 @@ impl Editor {
         };
         let bytes = serde_json::to_vec(&draft).map_err(io::Error::other)?;
         if self.work.owned.as_ref() == Some(&bytes) {
+            let locked = self.lock_draft()?;
+            if Self::read_draft(&locked)? != bytes {
+                return Err(invalid("Recovery file changed in another window"));
+            }
             return Ok(());
         }
         let path = self.draft_path();
@@ -156,7 +206,8 @@ impl Editor {
         tmp.write_all(&bytes)?;
         tmp.as_file().sync_all()?;
         if let Some(old) = &self.work.owned {
-            if *old != self.read_draft()? {
+            let locked = self.lock_draft()?;
+            if *old != Self::read_draft(&locked)? {
                 return Err(invalid("Recovery file changed in another window"));
             }
             tmp.persist(path).map_err(|e| e.error)?;
@@ -173,7 +224,8 @@ impl Editor {
         {
             return Err(invalid("No restorable version or modified project"));
         }
-        let raw = self.read_draft()?;
+        let locked = self.lock_draft()?;
+        let raw = Self::read_draft(&locked)?;
         let d: Draft = serde_json::from_slice(&raw).map_err(io::Error::other)?;
         let catalog = SceneCatalog::decode(d.catalog.as_bytes())?;
         let current = self.levels.catalog.names().len();
@@ -253,6 +305,7 @@ impl Editor {
         self.levels.catalog = catalog;
         self.selected_set.clear();
         self.work.recoverable = false;
+        self.work.observed = None;
         self.work.owned = Some(raw);
         Ok(())
     }
@@ -421,8 +474,10 @@ impl Editor {
             }
             Discard => {
                 if self.work.recoverable {
-                    self.read_draft()?;
+                    let locked = self.lock_draft()?;
+                    Self::read_draft(&locked)?;
                     fs::remove_file(self.draft_path())?;
+                    self.work.observed = None;
                     self.work.recoverable = false;
                 } else {
                     self.clear_owned()?

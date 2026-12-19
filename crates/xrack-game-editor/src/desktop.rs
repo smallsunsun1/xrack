@@ -3,6 +3,7 @@ mod content;
 mod details;
 mod district;
 mod documents;
+pub use documents::inspect_project;
 mod online;
 mod play_lab;
 pub use play_lab::remote::{
@@ -38,7 +39,8 @@ pub use plugins::{
 use xrack_ecs::{FieldEdit, Fields, ListEdit, Registry};
 mod preferences;
 pub use preferences::{
-    configure_desktop_language, configure_language, desktop_language, remember_desktop_language,
+    configure_desktop_language, configure_language, configure_project_history, desktop_language,
+    remember_desktop_language,
 };
 mod profiler;
 mod project;
@@ -149,6 +151,7 @@ struct Editor {
     palette: Vec<String>,
     marked_assets: std::collections::BTreeSet<String>,
     usage_index: std::cell::RefCell<content::UsageIndex>,
+    search_index: workbench::SearchIndex,
     selected: Option<u32>,
     brush: Option<usize>,
     linking: bool,
@@ -667,6 +670,7 @@ impl Editor {
             palette,
             marked_assets: Default::default(),
             usage_index: Default::default(),
+            search_index: Default::default(),
             selected,
             brush: None,
             linking: false,
@@ -712,6 +716,27 @@ impl Editor {
         }
         let ids = self.targets(id);
         self.doc.edit(|map| {
+            // A mixed switch or enum should converge on one choice, whereas
+            // numeric +/- buttons retain the differences between targets.
+            if let FieldEdit::Adjust(key, _) = edit
+                && ids.len() > 1
+                && self.inspector.mixed_choice(key)
+            {
+                let name = self.inspector.name();
+                self.inspector.update(map, id, name, Some(edit))?;
+                let value = map
+                    .scene
+                    .components(id)
+                    .and_then(|data| data.get(name))
+                    .and_then(|fields| fields.get(key))
+                    .cloned()
+                    .ok_or_else(|| invalid("Missing component field"))?;
+                for target in ids.into_iter().filter(|other| *other != id) {
+                    self.inspector
+                        .update(map, target, name, Some(FieldEdit::Set(key, &value)))?;
+                }
+                return Ok(());
+            }
             for id in ids {
                 self.inspector
                     .update(map, id, self.inspector.name(), Some(edit))?;
@@ -1505,7 +1530,20 @@ impl Editor {
                 match action {
                     "reset-field" => {
                         let path = self.inspector.field(key as usize)?;
-                        self.doc.edit(|map| self.inspector.reset(map, id, &path))?;
+                        let targets = self.targets(id);
+                        self.doc.transaction(
+                            format!("Reset {}.{path}", self.inspector.name()),
+                            |map| {
+                                for &target in &targets {
+                                    if map.scene.components(target).is_some_and(|data| {
+                                        data.contains_key(self.inspector.name())
+                                    }) {
+                                        self.inspector.reset(map, target, &path)?;
+                                    }
+                                }
+                                Ok::<_, io::Error>(())
+                            },
+                        )?;
                     }
                     "waypoint" if self.properties && self.inspector.name() == "Patrol" => {
                         self.placing = !self.placing;
@@ -1992,8 +2030,9 @@ impl Editor {
         }
         if self.properties {
             if !simulation_only || self.session.as_ref().is_some_and(|s| s.live) {
+                let targets = self.selected.map(|id| self.targets(id)).unwrap_or_default();
                 self.inspector
-                    .show(ui, map, self.selected, self.session.as_ref());
+                    .show(ui, map, self.selected, &targets, self.session.as_ref());
             }
         } else {
             ui.set_inspector(

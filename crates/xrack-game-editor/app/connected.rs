@@ -43,22 +43,23 @@ pub enum Surface {
     Duel,
 }
 
-fn validate_frame(shared: bool, body: &[u8]) -> io::Result<()> {
+fn validate_frame(shared: bool, raster: wire::FrameSize, body: &[u8]) -> io::Result<()> {
+    let [width, height] = raster.dimensions();
     if shared {
         if !body.is_empty() {
             return Err(invalid("Expected a shared frame"));
         }
     } else if body.get(0..8) != Some(b"\x89PNG\r\n\x1a\n")
-        || body.get(16..20) != Some(&wire::WIDTH.to_be_bytes())
-        || body.get(20..24) != Some(&wire::HEIGHT.to_be_bytes())
+        || body.get(16..20) != Some(&width.to_be_bytes())
+        || body.get(20..24) != Some(&height.to_be_bytes())
     {
         return Err(invalid("Unexpected image dimensions or encoding"));
     }
     Ok(())
 }
-fn png(body: Vec<u8>) -> Image {
+fn png(body: Vec<u8>, raster: wire::FrameSize) -> Image {
     Image::Loaded(
-        LoadedImage::new(ImageFormat::Png, body, [wire::WIDTH, wire::HEIGHT]).with_recent_texture(),
+        LoadedImage::new(ImageFormat::Png, body, raster.dimensions()).with_recent_texture(),
     )
 }
 enum Pending {
@@ -152,6 +153,7 @@ struct Workspace {
     sequence: u64,
     deadline: Instant,
     last_frame: Option<Instant>,
+    raster: wire::FrameSize,
     sample_tick: Option<u64>,
     single: u32,
     refresh: bool,
@@ -181,6 +183,7 @@ impl Workspace {
             sequence: 0,
             deadline: Instant::now(),
             last_frame: None,
+            raster: Default::default(),
             sample_tick: None,
             single: 0,
             refresh: true,
@@ -218,7 +221,11 @@ impl Workspace {
         self.panel = objects::Panel::default();
         Self::wire(ui, session);
         ui.set_tools_enabled(session.workbench);
-        ui.set_tools_open(session.workbench && self.desk.is_some());
+        if session.workbench && self.desk.is_some() {
+            self.show_tools(ui)?;
+        } else {
+            self.hide_tools(ui);
+        }
         ui.set_pair_enabled(session.pair);
         ui.set_paused(true);
         match state {
@@ -263,7 +270,7 @@ impl Workspace {
         ui.set_trial(false);
         self.client = None;
         self.staged = None;
-        ui.set_tools_open(false);
+        self.hide_tools(ui);
         ui.set_applying(false);
         self.pending = None;
         self.commands.clear();
@@ -377,7 +384,7 @@ impl Workspace {
                 self.trial_world = Some(view.world);
                 self.accept_trial(ui)?;
                 ui.set_trial(true);
-                ui.set_tools_open(false);
+                self.hide_tools(ui);
                 ui.set_applying(false);
                 ui.set_paused(false);
                 self.deadline = Instant::now();
@@ -389,7 +396,7 @@ impl Workspace {
                 Reply::TrialReloaded { view },
             ) if self.trial_world == Some(world) && body.is_empty() => {
                 self.accept_trial(ui)?;
-                ui.set_tools_open(false);
+                self.hide_tools(ui);
                 ui.set_applying(false);
                 ui.set_failed(false);
                 ui.set_notice(String::new());
@@ -426,7 +433,7 @@ impl Workspace {
                 if let Some(value) = captured {
                     match self.keep_trial(value) {
                         Ok(()) => {
-                            ui.set_tools_open(true);
+                            self.show_tools(ui)?;
                             ui.set_paused(true);
                             ui.set_confirm_discard(false);
                         }
@@ -448,7 +455,7 @@ impl Workspace {
                 self.events.clear();
                 self.single = 0;
                 ui.set_trial(false);
-                ui.set_tools_open(true);
+                self.show_tools(ui)?;
                 ui.set_paused(true);
                 ui.set_breakpoint_hit(false);
                 ui.set_tick(
@@ -489,7 +496,7 @@ impl Workspace {
                 ) {
                     Ok(desk) => {
                         self.desk = Some(desk);
-                        ui.set_tools_open(true);
+                        self.show_tools(ui)?;
                         ui.set_failed(false);
                         ui.set_notice(String::new());
                     }
@@ -560,11 +567,14 @@ impl Workspace {
                 self.sample_tick =
                     (client.session.present && client.session.metal && !ui.get_paused())
                         .then_some(view.tick);
-                validate_frame(client.session.metal, &body)?;
+                validate_frame(client.session.metal, lease.raster, &body)?;
+                let [width, height] = lease.raster.dimensions();
+                ui.set_raster_width(i64::from(width));
+                ui.set_raster_height(i64::from(height));
                 if client.session.metal {
                     self.display.borrow_mut().show(&client.frames, lease);
                 } else {
-                    ui.set_frame(png(body));
+                    ui.set_frame(png(body, lease.raster));
                 }
                 ui.set_revision(ui.get_revision().wrapping_add(1));
                 if self.trial_world.is_some() {
@@ -850,7 +860,12 @@ impl Workspace {
             .as_mut()
             .ok_or_else(|| invalid("Game process is not running"))?;
         self.display.borrow().poll();
-        let Some(lease) = client.frames.acquire() else {
+        let raster = if client.session.native_frames {
+            self.raster
+        } else {
+            wire::FrameSize::default()
+        };
+        let Some(lease) = client.frames.acquire_at(raster) else {
             return Ok(false);
         };
         self.sequence += 1;
@@ -858,6 +873,7 @@ impl Workspace {
         if let Some(tick) = sample {
             let phase_micros = phase_micros.ok_or_else(|| invalid("Missing presentation phase"))?;
             client.submit(Request::Present {
+                raster,
                 seq,
                 slot: lease.index,
                 tick,
@@ -868,6 +884,7 @@ impl Workspace {
             return Ok(true);
         }
         let request = Request::Step {
+            raster,
             phase_micros,
             seq,
             slot: lease.index,
@@ -976,6 +993,17 @@ impl Workspace {
         if ui.get_tools_open() && self.commands.is_empty() {
             return Ok(());
         }
+        // Existing frames keep the raster in their lease until the new
+        // output is ready, including during a paused window resize.
+        let raster = if client.session.native_frames {
+            wire::FrameSize::for_scale(ui.get_frame_scale())
+        } else {
+            wire::FrameSize::default()
+        };
+        if self.raster != raster {
+            self.raster = raster;
+            self.refresh = true;
+        }
         let failure = self.display.borrow_mut().problem.take();
         if let Some(message) = failure {
             if self.transport == Transport::Metal {
@@ -1008,7 +1036,11 @@ impl Workspace {
             if active
                 && let Some(tick) = self.sample_tick
                 && self.last_frame.is_some_and(|previous| {
-                    now.saturating_duration_since(previous) >= Duration::from_millis(15)
+                    // Allow at most four pose samples per simulation period.
+                    // A fast reply just before the next heartbeat should not
+                    // leave a 30 ms gap on high-refresh displays.
+                    now.saturating_duration_since(previous)
+                        >= Duration::from_micros(u64::from(wire::TICK_MICROS) / 4)
                 })
             {
                 self.submit_frame(0, phase, Some(tick), now)?;
@@ -1084,7 +1116,7 @@ impl Workspace {
                         ) =>
                 {
                     ui.set_paused(true);
-                    ui.set_tools_open(true);
+                    self.show_tools(ui)?;
                     self.single = 0;
                     self.events.clear();
                     if let Some(hit) = self.report.as_ref().and_then(|r| r.stopped.as_ref())
@@ -1304,7 +1336,18 @@ pub fn run(
         return probe(&mut state, ui, steps, surface);
     }
     bind(&mut ui, state);
-    xrack_platform_winit::run(ui).map_err(io::Error::other)
+    let mut profile = xrack_platform_winit::FrameProfileOptions::default();
+    if std::env::var_os("XRACK_FRAME_PROFILE_DIR").is_some_and(|dir| !dir.is_empty()) {
+        profile.presentation = xrack_platform_winit::PresentationProfile::Presented;
+    }
+    xrack_platform_winit::run_with_viewport_metrics_and_frame_profile(
+        ui,
+        |ui, metrics| {
+            ui.set_device_scale(metrics.scale_factor);
+        },
+        profile,
+    )
+    .map_err(io::Error::other)
 }
 
 fn bind(ui: &mut ConnectedPlayer, state: Workspace) {
@@ -1507,12 +1550,50 @@ fn probe(
     if steps > 7200 {
         return Err(invalid("Check at most 7200 simulation steps"));
     }
+    let capture = std::env::var_os("XRACK_STUDIO_CAPTURE");
+    let scale = match std::env::var("XRACK_STUDIO_CAPTURE_SCALE") {
+        Ok(s) => s
+            .parse::<f32>()
+            .ok()
+            .filter(|s| (1.0..=2.5).contains(s))
+            .ok_or_else(|| invalid("Capture scale must be between 1 and 2.5"))?,
+        Err(_) => {
+            if capture.is_some() {
+                2.
+            } else {
+                1.
+            }
+        }
+    };
+    ui.set_device_scale(f64::from(scale));
     ui.set_paused(true);
+    // Evaluate the actual client layout before asking the game to render.
+    // A new component has no content size until its first layout pass.
+    let handle = ui.as_weak();
+    let mut gpu = pollster::block_on(xrack_renderer_wgpu::Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .map_err(io::Error::other)?;
+    let mut scene = xrack_renderer_wgpu::preview::PreviewScene::new(Box::new(ui));
+    scene.set_simulation_paused(true);
+    scene.advance(&mut gpu);
+    let mut ui = handle
+        .upgrade()
+        .ok_or_else(|| invalid("Released preview window"))?;
     drain(state, &mut ui)?;
+    if state
+        .client
+        .as_ref()
+        .is_some_and(|client| client.session.native_frames)
+    {
+        state.raster = wire::FrameSize::for_scale(ui.get_frame_scale());
+    }
     if surface == Surface::Duel {
         let mut players = pair::Players::connect(&state.document, &state.exe, state.transport)?;
         ui.set_pair_open(true);
         ui.set_pair_ready(true);
+        players.set_density(ui.get_seat_scale());
         // Exercise repeated slot reuse and collect a full timing history
         // while keeping long headless checks bounded to 60 presentations.
         let batch = steps.div_ceil(60).clamp(1, wire::MAX_STEPS);
@@ -1592,14 +1673,9 @@ fn probe(
             ui.get_writable()
         );
     }
-    let mut gpu = pollster::block_on(xrack_renderer_wgpu::Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .map_err(io::Error::other)?;
-    let mut scene = xrack_renderer_wgpu::preview::PreviewScene::new(Box::new(ui));
-    scene.set_simulation_paused(true);
-    let png = scene.render(&mut gpu).map_err(io::Error::other)?;
+    let png = scene
+        .render_scaled(&mut gpu, scale)
+        .map_err(io::Error::other)?;
     if let Some(e) = state.display.borrow_mut().problem.take() {
         return Err(invalid(e));
     }
@@ -1608,11 +1684,15 @@ fn probe(
             return Err(invalid(e));
         }
     }
-    if let Some(path) = std::env::var_os("XRACK_STUDIO_CAPTURE") {
+    if let Some(path) = capture {
         std::fs::write(path, png)?;
     }
     let img = xrack_assets::decode_png(png).map_err(io::Error::other)?;
     println!("GPU composition {}x{}", img.size[0], img.size[1]);
+    if matches!(surface, Surface::Scene | Surface::Trial) {
+        let [w, h] = state.raster.dimensions();
+        println!("Game raster {w}x{h}");
+    }
     if let Some(client) = &mut state.client {
         client.close()?;
     }

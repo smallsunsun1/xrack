@@ -332,29 +332,27 @@ impl Screen {
         };
         let commands = player.get_command_art();
         let legends = player.get_hero_art();
+        let orders = player.get_order_art();
+        let supplies = player.get_supply_art();
         let tiles = [
-            ("wood", 15, false),
-            ("mine", 14, false),
-            ("chest", 3, false),
-            ("hero", 0, true),
-            ("tower", 11, false),
-            ("mystic", 10, false),
+            ("wood", 15, &commands),
+            ("mine", 15, &supplies),
+            ("chest", 4, &orders),
+            ("hero", 0, &legends),
+            ("tower", 11, &commands),
+            ("mystic", 10, &commands),
         ];
         ui.set_game_assets(
             tiles
                 .into_iter()
                 .enumerate()
-                .filter_map(|(slot, (name, icon, hero))| {
+                .filter_map(|(slot, (name, icon, art))| {
                     let key = PALETTE.iter().position(|&k| k == name)?;
                     Some(studio::GameAsset {
                         slot: slot as i64,
                         key: key as i64,
                         title: maps::label(name).rsplit(" · ").next()?.to_owned(),
-                        art: if hero {
-                            legends.clone()
-                        } else {
-                            commands.clone()
-                        },
+                        art: art.clone(),
                         sx: (icon % 4) * 313 + 6,
                         sy: (icon / 4) * 313 + 6,
                         span: 301,

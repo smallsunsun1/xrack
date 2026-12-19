@@ -47,6 +47,28 @@ fn scene_path(root: &Path, catalog: &SceneCatalog, i: usize) -> io::Result<PathB
     }
     Ok(file)
 }
+// Read only the small catalog for preflight. The full load uses the same checks.
+pub(super) fn read_catalog(root: &Path) -> io::Result<(SceneCatalog, Option<Vec<u8>>)> {
+    let manifest = root.join("scenes.json");
+    let original = if manifest.try_exists()? {
+        if manifest.canonicalize()? != manifest
+            || !manifest.is_file()
+            || manifest.metadata()?.len() > 16384
+        {
+            return Err(invalid("Invalid scene directory"));
+        }
+        Some(fs::read(&manifest)?)
+    } else {
+        None
+    };
+    let catalog = original
+        .as_deref()
+        .map(SceneCatalog::decode)
+        .transpose()?
+        .unwrap_or_default();
+    Ok((catalog, original))
+}
+
 impl Editor {
     pub(super) fn project_levels(
         dir: &Path,
@@ -65,23 +87,7 @@ impl Editor {
         streaming: bool,
     ) -> io::Result<Self> {
         let root = dir.canonicalize()?;
-        let manifest = root.join("scenes.json");
-        let original = if manifest.try_exists()? {
-            if manifest.canonicalize()? != manifest
-                || !manifest.is_file()
-                || manifest.metadata()?.len() > 16384
-            {
-                return Err(invalid("Invalid scene directory"));
-            }
-            Some(fs::read(&manifest)?)
-        } else {
-            None
-        };
-        let catalog = original
-            .as_deref()
-            .map(SceneCatalog::decode)
-            .transpose()?
-            .unwrap_or_default();
+        let (catalog, original) = read_catalog(&root)?;
         let profile = profile.resolve(&catalog)?;
         let index = catalog.entry();
         let (db, assets) = project::read_assets(&root)?;

@@ -362,3 +362,73 @@ fn module_catalog_and_linked_source_survive_a_delta_and_real_replay() -> io::Res
     }
     Ok(())
 }
+
+#[test]
+fn independent_studio_defaults_to_empty_and_diagnoses_native_requirements() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_STUDIO").unwrap()).canonicalize()?;
+    let hybrid = PathBuf::from(std::env::var_os("XRACK_TEST_HYBRID").unwrap()).canonicalize()?;
+    let project = tmp.path().join("My workspace");
+    let create = Command::new(&editor).arg("--new").arg(&project).output()?;
+    assert!(create.status.success(), "{:?}", create.stderr);
+    assert!(project.join("scene.tmj").is_file());
+    assert!(!project.join("arena.tmj").exists());
+    let inspect = |path: &std::path::Path| -> io::Result<serde_json::Value> {
+        let result = Command::new(&editor)
+            .arg("--inspect-project")
+            .arg(path)
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(serde_json::from_slice(&result.stdout)?)
+    };
+    let ready = inspect(&project)?;
+    assert_eq!(ready["compatible"], true);
+    assert_eq!(ready["entry"], "scene");
+    let out = tmp.path().join("export");
+    assert!(
+        Command::new(&editor)
+            .arg("--project")
+            .arg(&project)
+            .arg("--export")
+            .arg(&out)
+            .arg("--bundle")
+            .status()?
+            .success()
+    );
+    assert!(
+        Command::new(
+            out.join("xrack-player")
+                .with_extension(std::env::consts::EXE_EXTENSION)
+        )
+        .args(["--check", "60"])
+        .status()?
+        .success()
+    );
+    fs::rename(project.join("scene.tmj"), project.join("renamed.tmj"))?;
+    let missing = inspect(&project)?;
+    assert_eq!(missing["compatible"], false);
+    assert_eq!(missing["missing_scenes"][0], "scene.tmj");
+    let mixed = tmp.path().join("native");
+    assert!(
+        Command::new(hybrid)
+            .arg("--project")
+            .arg(&mixed)
+            .args(["--create", "--check", "3"])
+            .status()?
+            .success()
+    );
+    let required = inspect(&mixed)?;
+    assert_eq!(required["compatible"], false);
+    assert_eq!(required["modules"][0]["id"], "example.rotor");
+    assert!(
+        required["module_error"]
+            .as_str()
+            .unwrap()
+            .contains("example.rotor")
+    );
+    Ok(())
+}

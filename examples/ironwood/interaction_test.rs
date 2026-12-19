@@ -94,6 +94,32 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     live.set("modern", Value::Bool(true))?;
     let (mounted, _mount) = ironwood_game::launch(false);
     let entries = mounted.get_commands();
+    // The same source rect must address both native and interpreted tiles.
+    for (key, expected) in [
+        ("m", 16),
+        ("s", 17),
+        ("h", 18),
+        ("a", 28),
+        ("p", 19),
+        ("g", 20),
+        ("v", 35),
+        ("k", 22),
+    ] {
+        assert!(
+            entries.iter().any(|e| e.key == key && e.icon == expected),
+            "{key}"
+        );
+    }
+    for (key, image) in [
+        ("order-art", mounted.get_order_art()),
+        ("supply-art", mounted.get_supply_art()),
+    ] {
+        let Some(interpreted) = live.get(key)?.host_image() else {
+            return Err(format!("Missing atlas {key}").into());
+        };
+        assert_eq!(image.size(), [1254, 1254]);
+        assert_eq!(image.size(), interpreted.size());
+    }
     let commands = entries
         .iter()
         .map(|entry| {
@@ -105,7 +131,6 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
                     ("ready".into(), Value::Bool(entry.ready)),
                     ("key".into(), Value::String(entry.key.clone())),
                     ("title".into(), Value::String(entry.title.clone())),
-                    ("caption".into(), Value::String(entry.caption.clone())),
                     ("cap".into(), Value::String(entry.cap.clone())),
                     ("badge".into(), Value::String(entry.badge.clone())),
                     ("note".into(), Value::String(entry.note.clone())),

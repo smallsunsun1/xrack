@@ -273,7 +273,18 @@ fn run(options: Options) -> io::Result<()> {
             Ok(())
         };
     }
-    xrack_platform_winit::run(ui).map_err(io::Error::other)
+    let mut profile = xrack_platform_winit::FrameProfileOptions::default();
+    if std::env::var_os("XRACK_FRAME_PROFILE_DIR").is_some_and(|dir| !dir.is_empty()) {
+        profile.presentation = xrack_platform_winit::PresentationProfile::Presented;
+    }
+    xrack_platform_winit::run_with_viewport_metrics_and_frame_profile(
+        ui,
+        |ui, metrics| {
+            ui.set_game_device_scale(metrics.scale_factor);
+        },
+        profile,
+    )
+    .map_err(io::Error::other)
 }
 
 #[cfg(test)]

@@ -226,21 +226,11 @@ impl Editor {
             let locked = locked || incomplete;
             let can_reset = defaults && modified > 0 && !locked && self.session.is_none();
             ui.set_details_resettable(can_reset);
-            ui.set_details_comparison(if incomplete {
-                "Some objects lack a writable field. Cannot commit in bulk".to_owned()
-            } else if self.session.is_some() {
-                "Runtime snapshot".to_owned()
-            } else {
-                format!(
-                    "{} objects   ·   {}",
-                    targets.len(),
-                    if defaults {
-                        format!("{modified} nondefault values")
-                    } else {
-                        "No default".into()
-                    }
-                )
-            });
+            ui.set_details_incomplete(incomplete);
+            ui.set_details_runtime(self.session.is_some());
+            ui.set_details_defaults(defaults);
+            ui.set_details_objects(targets.len() as i64);
+            ui.set_details_overrides(modified as i64);
             ui.set_details_pasteable(
                 !locked
                     && self

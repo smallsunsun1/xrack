@@ -3318,16 +3318,39 @@ impl PreviewScene {
     /// trade bandwidth for latency and bound growth on high-detail scenes.
     /// Screenshot and file export callers should use `render` instead.
     pub fn render_local_png(&mut self, renderer: &mut Renderer) -> Result<Vec<u8>, String> {
+        self.advance(renderer);
+        self.encode_local_frame(renderer, self.logical_size())
+    }
+
+    /// Render a high-density local frame without changing logical layout.
+    pub fn render_local_png_at(
+        &mut self,
+        renderer: &mut Renderer,
+        size: [u32; 2],
+    ) -> Result<Vec<u8>, String> {
+        self.advance(renderer);
+        self.encode_local_frame(renderer, size)
+    }
+
+    fn encode_local_frame(
+        &mut self,
+        renderer: &mut Renderer,
+        size: [u32; 2],
+    ) -> Result<Vec<u8>, String> {
         use ::image::{
             ExtendedColorType, ImageEncoder,
             codecs::png::{CompressionType, FilterType, PngEncoder},
         };
-        self.advance(renderer);
-        let size = self.logical_size();
-        if u64::from(size[0]) * u64::from(size[1]) > 3840 * 2160 {
-            return Err("Local preview exceeds the readback budget".into());
+        let [w, h] = self.logical_size();
+        if w == 0
+            || h == 0
+            || size.contains(&0)
+            || u64::from(size[0]) * u64::from(h) != u64::from(size[1]) * u64::from(w)
+            || u64::from(size[0]) * u64::from(size[1]) > 3840 * 2160
+        {
+            return Err("Invalid local preview dimensions or readback budget".into());
         }
-        let snapshot = self.snapshot_embedded(renderer, size, 1.)?;
+        let snapshot = self.snapshot_embedded(renderer, size, size[0] as f32 / w as f32)?;
         let mut frame = Vec::with_capacity(snapshot.rgba.len() + 65536);
         PngEncoder::new_with_quality(
             &mut frame,

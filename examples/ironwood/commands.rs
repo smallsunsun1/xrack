@@ -299,8 +299,8 @@ impl Battle {
                 recruit(2, "j", 25, Breaker, "Break ranks");
                 recruit(3, "l", 27, Oracle, "Frostwhisper");
                 if self.expanded {
-                    recruit(7, "d", 0, Archer, "Archer");
-                    recruit(9, "r", 1, Rider, "Knight");
+                    recruit(7, "d", 29, Archer, "Archer");
+                    recruit(9, "r", 30, Rider, "Knight");
                 }
                 if !self.classic {
                     recruit(6, "e", 8, Mender, "Healer");
@@ -327,7 +327,7 @@ impl Battle {
             add(
                 8,
                 "f",
-                24,
+                33,
                 "Rally",
                 "Click to set rally point".into(),
                 None,
@@ -381,7 +381,7 @@ impl Battle {
         add(
             3,
             "a",
-            0,
+            28,
             "Attack",
             "Click an enemy to focus. Click ground to attack move".into(),
             None,
@@ -400,7 +400,7 @@ impl Battle {
             add(
                 5,
                 "g",
-                3,
+                34,
                 "Gather",
                 "Select trees, gold mine or unfinished building".into(),
                 None,
@@ -409,7 +409,7 @@ impl Battle {
             add(
                 7,
                 "b",
-                5,
+                31,
                 "Build",
                 "Show buildings".into(),
                 None,
@@ -438,8 +438,8 @@ impl Battle {
                     26,
                     self.blue.realm.house.wing().1,
                 ),
-                Archer => ("Volley", 0, "6 s of faster attacks, Cooldown 18 s"),
-                Rider => ("Gallop", 24, "5 s speed boost 40%, Cooldown 16 s"),
+                Archer => ("Volley", 29, "6 s of faster attacks, Cooldown 18 s"),
+                Rider => ("Gallop", 30, "5 s speed boost 40%, Cooldown 16 s"),
                 Guard => (
                     "Shield wall",
                     18,
@@ -500,7 +500,7 @@ impl Battle {
             add(
                 6,
                 "v",
-                14,
+                35,
                 "Supplies",
                 "Trade near a keep or mine outpost".into(),
                 None,

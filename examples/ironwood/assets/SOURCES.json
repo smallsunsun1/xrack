@@ -405,10 +405,6 @@
       "origin": "Original procedural metal-bound treasure coffer.",
       "sha256": "02561c5c417c83b4de012e7517afe8138e1e94a56f8c8125fb4248105eb01939"
     },
-    "relics.svg": {
-      "origin": "Original vector inventory atlas for six passive relics, four consumables and two reusable active items.",
-      "sha256": "249ec458bb5c634bc3cd82f9c9185d5cc01583d73095289e689ea164fa73a372"
-    },
     "clash.wav": {
       "origin": "Original Ironwood synthesized clash cue, additive partials and seeded noise. Mono PCM, 32 kHz. No third-party samples.",
       "sha256": "f907c0dd643f796fede971a07bb0ad05c17e3f283c4eef77206fafe714557326"
@@ -420,10 +416,6 @@
     "horn.wav": {
       "origin": "Original Ironwood synthesized horn cue, additive partials and seeded noise. Mono PCM, 32 kHz. No third-party samples.",
       "sha256": "6d9c6f97e5f8d07587c9afd930d10d7203382fe4b4259487df662c5e99b2f420"
-    },
-    "tactics.svg": {
-      "origin": "Original Ironwood vector command glyphs for movement, unit abilities, rallying, technology and hero skills.",
-      "sha256": "0fb27128b815d827c5ab9fb8d717a637464cac4ff0961632fc25b672a489bad3"
     },
     "army_Barbarian.glb": {
       "pack": "Adventures",
@@ -500,6 +492,18 @@
     "twin_underbrush.glb": {
       "origin": "Derived with examples/ironwood/mirror.py from the original Ironwood underbrush.glb. Rotated west-bank geometry, no external art.",
       "sha256": "5157597d685a5439474969a85b33e2c3ae4cdac402dd09bee0b04107a848ce44"
+    },
+    "maneuvers.png": {
+      "origin": "Original command, martial ability and unit artwork for the Ironwood action grid.",
+      "generator": "OpenAI ImageGen",
+      "prompt": "ART.md#maneuverspng",
+      "sha256": "41db5c94b4e382735245462c19268f68801e1163808af205531ad0b1c02a0f91"
+    },
+    "treasures.png": {
+      "origin": "Original equipment, consumables and supply artwork for the Ironwood inventory and resource strip.",
+      "generator": "OpenAI ImageGen",
+      "prompt": "ART.md#treasurespng",
+      "sha256": "e9ac9e23ab3da5d492c19d446278ddc4d717b01d1f28173cc5600875d6711c46"
     }
   }
 }

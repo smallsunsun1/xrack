@@ -34,6 +34,8 @@ class AssetLicensesTest(unittest.TestCase):
                 "portraits.png",
                 "iron.png",
                 "legends.png",
+                "maneuvers.png",
+                "treasures.png",
             }:
                 self.assertEqual(entry["generator"], "OpenAI ImageGen")
                 prompts = (ROOT / "ART.md").read_text(encoding="utf-8")
@@ -53,7 +55,6 @@ class AssetLicensesTest(unittest.TestCase):
                 "hearth.glb",
                 "reliquary.glb",
                 "warden.glb",
-                "relics.svg",
                 "beacon.glb",
                 "spring.glb",
                 "caravan.glb",
@@ -63,7 +64,6 @@ class AssetLicensesTest(unittest.TestCase):
                 "fir.glb",
                 "underbrush.glb",
                 "orders.svg",
-                "tactics.svg",
                 "starfall.svg",
                 "arcana.svg",
                 "chassis.svg",

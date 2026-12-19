@@ -65,7 +65,7 @@ impl Pipe {
                         }
                     }
                     let result = wire::write(&mut output, &message, &data)
-                        .and_then(|()| wire::read::<Reply>(&mut input));
+                        .and_then(|()| wire::read_response(&mut input, &message));
                     let done = result.is_err() || matches!(result, Ok((Reply::Closed, _)));
                     if responses.send(result).is_err() || done {
                         break;

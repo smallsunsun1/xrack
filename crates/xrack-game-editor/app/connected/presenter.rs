@@ -1,22 +1,22 @@
 //! The UI holds one lease while a frame is visible. Each GPU submission
 //! retains its own reference until the consumer has finished sampling it.
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use xrack_game_editor::ipc::frames::{Frames, Lease};
+use xrack_game_editor::ipc::{
+    FrameSize,
+    frames::{Frames, Lease},
+};
 use xrack_renderer_wgpu::{GpuPaintContext, PaintRegistration};
 
 struct Imported {
+    raster: Option<FrameSize>,
+    sampler: wgpu::Sampler,
     device: wgpu::Device,
     format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     groups: Vec<wgpu::BindGroup>,
 }
 impl Imported {
-    fn new(
-        frames: &Frames,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-    ) -> Result<Self, String> {
-        let slots = frames.textures(device, false).map_err(|e| e.to_string())?;
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Studio linked viewport"),
             source: wgpu::ShaderSource::Wgsl(
@@ -61,12 +61,30 @@ impl Imported {
             mag_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let layout = pipeline.get_bind_group_layout(0);
-        let groups = slots
+        Self {
+            device: device.clone(),
+            format,
+            pipeline,
+            sampler,
+            groups: Vec::new(),
+            raster: None,
+        }
+    }
+    // A resize changes only the imported textures. Keep the compositor
+    // pipeline and sampler for the lifetime of this device/target format.
+    fn bind_raster(&mut self, frames: &Frames, raster: FrameSize) -> Result<(), String> {
+        if self.raster == Some(raster) {
+            return Ok(());
+        }
+        let slots = frames
+            .textures(&self.device, false, raster)
+            .map_err(|e| e.to_string())?;
+        let layout = self.pipeline.get_bind_group_layout(0);
+        self.groups = slots
             .iter()
             .map(|tex| {
                 let view = tex.create_view(&Default::default());
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Studio shared texture slot"),
                     layout: &layout,
                     entries: &[
@@ -76,18 +94,14 @@ impl Imported {
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&sampler),
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
                         },
                     ],
                 })
             })
             .collect();
-        Ok(Self {
-            device: device.clone(),
-            format,
-            pipeline,
-            groups,
-        })
+        self.raster = Some(raster);
+        Ok(())
     }
 }
 
@@ -142,11 +156,12 @@ impl Presenter {
             .as_ref()
             .is_none_or(|saved| saved.device != *ctx.device || saved.format != ctx.format)
         {
-            self.textures = Some(Imported::new(frames, ctx.device, ctx.format)?);
+            self.textures = Some(Imported::new(ctx.device, ctx.format));
         }
-        let Some(imported) = self.textures.as_ref() else {
+        let Some(imported) = self.textures.as_mut() else {
             return Err("No shared textures".into());
         };
+        imported.bind_raster(frames, lease.raster)?;
         let group = imported
             .groups
             .get(lease.index)

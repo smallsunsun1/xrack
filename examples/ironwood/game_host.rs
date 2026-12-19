@@ -470,7 +470,8 @@ fn main() -> io::Result<()> {
         None,
     ))
     .map_err(io::Error::other)?;
-    let producer = file.and_then(|f| match Producer::new(f, &gpu.device) {
+    let native = host.negotiate(&offer)?.native_frames;
+    let mut producer = file.and_then(|f| match Producer::with_density(f, &gpu.device, native) {
         Ok(p) => Some(p),
         Err(e) => {
             eprintln!("Metal frame transport disabled: {e}");
@@ -508,6 +509,26 @@ fn main() -> io::Result<()> {
             wire::write(&mut output, &game.opened()?, &[])?;
             continue;
         }
+        let raster = request.raster();
+        if !session.native_frames && !raster.is_default() {
+            wire::write(
+                &mut output,
+                &Reply::Error {
+                    message: "Native frames were not negotiated".into(),
+                },
+                &[],
+            )?;
+            continue;
+        }
+        if session.metal
+            && matches!(
+                request,
+                Request::Step { .. } | Request::Present { .. } | Request::PeerStep { .. }
+            )
+            && let Some(store) = producer.as_mut()
+        {
+            store.resize(&gpu.device, raster)?;
+        }
         match serve(
             request,
             blob,
@@ -516,7 +537,7 @@ fn main() -> io::Result<()> {
             &mut gpu,
             producer.as_ref(),
         ) {
-            Ok((reply, body)) => wire::write(&mut output, &reply, &body)?,
+            Ok((reply, body)) => wire::write_response(&mut output, &reply, &body, raster)?,
             Err(e) => wire::write(
                 &mut output,
                 &Reply::Error {
@@ -991,6 +1012,7 @@ fn serve(
             return game.update(update, gpu);
         }
         Request::PeerStep {
+            raster,
             seq,
             slot,
             steps,
@@ -1005,7 +1027,7 @@ fn serve(
             game.step(gpu, events, steps)?;
             let update_us = began.elapsed().as_micros() as u64;
             let render_start = std::time::Instant::now();
-            let body = render(game, gpu, producer, slot)?;
+            let body = render(game, gpu, producer, slot, raster)?;
             let render_us = render_start.elapsed().as_micros() as u64;
             let (tick, digest) = game
                 .peer
@@ -1041,6 +1063,7 @@ fn serve(
             ));
         }
         Request::Present {
+            raster,
             seq,
             slot,
             tick,
@@ -1053,10 +1076,11 @@ fn serve(
             }
             *last = seq;
             game.present(Some(alpha))?;
-            let body = render(game, gpu, producer, slot)?;
+            let body = render(game, gpu, producer, slot, raster)?;
             return Ok((Reply::Presented { seq, slot, tick }, body));
         }
         Request::Step {
+            raster,
             seq,
             slot,
             steps,
@@ -1085,7 +1109,10 @@ fn serve(
                 fence.complete()?;
                 (Vec::new(), view?)
             } else {
-                (render(game, gpu, producer, slot)?, game.remote_view()?)
+                (
+                    render(game, gpu, producer, slot, raster)?,
+                    game.remote_view()?,
+                )
             };
             return Ok((Reply::Rendered { seq, slot, view }, body));
         }
@@ -1111,6 +1138,7 @@ fn render(
     gpu: &mut Renderer,
     producer: Option<&Producer>,
     slot: usize,
+    raster: wire::FrameSize,
 ) -> io::Result<Vec<u8>> {
     if game.session.metal {
         producer
@@ -1118,6 +1146,8 @@ fn render(
             .draw(&mut game.scene, gpu, slot)?;
         Ok(Vec::new())
     } else {
-        game.scene.render_local_png(gpu).map_err(io::Error::other)
+        game.scene
+            .render_local_png_at(gpu, raster.dimensions())
+            .map_err(io::Error::other)
     }
 }

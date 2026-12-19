@@ -377,3 +377,216 @@ fn aot_and_interpreter_dispatch_and_suspend_the_same_controls()
     assert_eq!(*calls.borrow(), *live_calls.borrow());
     Ok(())
 }
+
+#[test]
+fn display_density_preserves_logical_picking_and_follows_the_viewport()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep};
+    let path = "crates/xrack-game-editor/ui/connected.xr";
+    let mut preview = xrack_compiler::prepare_preview(
+        include_str!("../../crates/xrack-game-editor/ui/connected.xr"),
+        path,
+        Default::default(),
+    )?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &preview.module,
+        path,
+        catalog,
+    )?;
+    let vm = program.create("ConnectedPlayer")?;
+    let mut app = ConnectedPlayer::new();
+    let left = Rc::new(RefCell::new(vec![]));
+    let right = Rc::new(RefCell::new(vec![]));
+    let native = left.clone();
+    app.on_pointer(move |p, x, y, _| native.borrow_mut().push((p, x, y)));
+    let live = right.clone();
+    vm.on_mut("pointer", move |args| {
+        let [Value::Int(p), Value::Float(x), Value::Float(y), _] = args else {
+            return Err("Missing coordinates".into());
+        };
+        live.borrow_mut().push((*p, *x, *y));
+        Ok(None)
+    })?;
+    app.set_interactive(true);
+    app.set_disconnected(false);
+    vm.set("interactive", Value::Bool(true))?;
+    vm.set("disconnected", Value::Bool(false))?;
+    let size = Size::new(1456., 860.);
+    let mut a = UiDriver::headless(app, size);
+    let mut b = UiDriver::headless(vm.clone(), size);
+    for scale in [1., 2., 1.5, 2.] {
+        a.update(|ui| ui.set_device_scale(scale));
+        b.update(|ui| ui.set("device-scale", Value::Float(scale)).unwrap());
+        let z = a.component().get_frame_scale();
+        assert_eq!(vm.get("frame-scale")?, Value::Float(z));
+        if scale == 2. {
+            assert!(
+                (z - 1.4125).abs() < 1e-5,
+                "Expected a 1808px raster, got {z}x"
+            );
+        }
+        for phase in [ContactPhase::Down, ContactPhase::Up] {
+            let press = || PointerStep {
+                contact: 1,
+                device: PointerDevice::Mouse,
+                button: ContactButton::Primary,
+                phase,
+                at: [716., 410.],
+            };
+            a.dispatch_pointer_event(press())?;
+            b.dispatch_pointer_event(press())?;
+        }
+        assert_eq!(*left.borrow(), *right.borrow());
+        assert_eq!(left.borrow().len(), 2);
+        for &(_, x, y) in left.borrow().iter() {
+            assert!(
+                (x - 640.).abs() < 1. && (y - 360.).abs() < 1.,
+                "Incorrect pick at {x} {y}"
+            );
+        }
+        left.borrow_mut().clear();
+        right.borrow_mut().clear();
+    }
+    a.update(|ui| {
+        ui.set_raster_width(1808);
+        ui.set_raster_height(1017);
+    });
+    b.update(|ui| {
+        ui.set("raster-width", Value::Int(1808)).unwrap();
+        ui.set("raster-height", Value::Int(1017)).unwrap();
+    });
+    assert_eq!(a.node("raster-label").text("text"), Some("1808 × 1017"));
+    assert_eq!(b.node("raster-label").text("text"), Some("1808 × 1017"));
+    let initial = a.component().get_frame_scale();
+    for expanded in [true, false] {
+        a.click("maximize-viewport");
+        b.click("maximize-viewport");
+        assert_eq!(a.component().get_expanded_view(), expanded);
+        assert_eq!(vm.get("expanded-view")?, Value::Bool(expanded));
+        assert_eq!(a.component().get_frame_scale() > initial, expanded);
+        assert_eq!(
+            vm.get("frame-scale")?,
+            Value::Float(a.component().get_frame_scale())
+        );
+    }
+    a.resize(Size::new(1920., 1080.));
+    b.resize(Size::new(1920., 1080.));
+    assert!(a.component().get_frame_scale() > initial);
+    assert_eq!(
+        vm.get("frame-scale")?,
+        Value::Float(a.component().get_frame_scale())
+    );
+    assert_eq!(
+        vm.get("seat-scale")?,
+        Value::Float(a.component().get_seat_scale())
+    );
+    Ok(())
+}
+
+#[test]
+fn large_connected_tree_tracks_visible_rows_and_scrolls_to_last_object()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut app = ConnectedPlayer::new();
+    let items = (0..2000)
+        .map(|slot| TreeItem {
+            slot,
+            key: 10000 + slot,
+            title: format!("Actor {slot}"),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    app.set_tree(items);
+    let chosen = Rc::new(Cell::new(-1));
+    let capture = chosen.clone();
+    app.on_pick(move |key, _| capture.set(key));
+    app.set_disconnected(false);
+    app.set_paused(true);
+    let start = std::time::Instant::now();
+    let mut driver = UiDriver::headless(app, Size::new(1456., 860.));
+    let cold = start.elapsed();
+    let mut measurements = Vec::new();
+    for i in 0..12 {
+        let start = std::time::Instant::now();
+        driver.update(|app| app.set_tick(i));
+        measurements.push(start.elapsed().as_micros());
+    }
+    fn count(node: &Node) -> usize {
+        usize::from(
+            node.kind == ItemKind::Button
+                && node
+                    .text("accessible-name")
+                    .is_some_and(|t| t.starts_with("Actor ")),
+        ) + node.children.iter().map(|n| count(n)).sum::<usize>()
+    }
+    let rows = count(driver.node("scene-list"));
+    measurements.sort_unstable();
+    eprintln!(
+        "Outliner: {cold:?} cold, {rows} rows, median {} us, max {} us",
+        measurements[6], measurements[11]
+    );
+    assert!(
+        (18..=21).contains(&rows),
+        "Unexpected visible row count {rows}"
+    );
+    assert!(button(driver.scene(), "Actor 1999").is_none());
+    assert!(driver.scroll("scene-list", xrack_testing::Point { x: 0., y: 62000. }));
+    let path = button(driver.scene(), "Actor 1999").unwrap();
+    driver.click_at_path(&path);
+    assert_eq!(chosen.get(), 11999);
+
+    let source = "crates/xrack-game-editor/ui/connected.xr";
+    let mut preview = xrack_compiler::prepare_preview(
+        include_str!("../../crates/xrack-game-editor/ui/connected.xr"),
+        source,
+        Default::default(),
+    )?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &preview.module,
+        source,
+        catalog,
+    )?;
+    let live = program.create("ConnectedPlayer")?;
+    let data = driver
+        .component()
+        .get_tree()
+        .into_iter()
+        .map(|item| {
+            RecordValue::new(
+                "TreeItem",
+                [
+                    ("slot".into(), Value::Int(item.slot)),
+                    ("key".into(), Value::Int(item.key)),
+                    ("title".into(), Value::String(item.title)),
+                    ("level".into(), Value::Int(0)),
+                    ("branch".into(), Value::Bool(false)),
+                    ("folded".into(), Value::Bool(false)),
+                    ("marked".into(), Value::Bool(false)),
+                    ("primary".into(), Value::Bool(false)),
+                ]
+                .into(),
+            )
+        })
+        .collect();
+    live.set("tree", Value::RecordList(RecordList::new("TreeItem", data)))?;
+    live.set("paused", Value::Bool(true))?;
+    live.set("disconnected", Value::Bool(false))?;
+    let picked = Rc::new(Cell::new(-1));
+    let callback = picked.clone();
+    live.on_mut("pick", move |args| {
+        let [Value::Int(key), Value::String(mode)] = args else {
+            return Err("Missing selection".into());
+        };
+        assert_eq!(mode, "pick");
+        callback.set(*key);
+        Ok(None)
+    })?;
+    let mut vm = UiDriver::headless(live, Size::new(1456., 860.));
+    assert_eq!(count(vm.node("scene-list")), rows);
+    assert!(vm.scroll("scene-list", xrack_testing::Point { x: 0., y: 62000. }));
+    let path = button(vm.scene(), "Actor 1999").unwrap();
+    vm.click_at_path(&path);
+    assert_eq!(chosen.get(), picked.get());
+    Ok(())
+}

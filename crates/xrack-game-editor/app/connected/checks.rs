@@ -126,6 +126,7 @@ fn metal_presentation_reuses_one_tick_and_rejects_stale_requests() -> io::Result
     let client = state.client.as_mut().unwrap();
     for (at, phase) in [(sample + 1, 100), (sample, 50000)] {
         client.submit(Request::Present {
+            raster: Default::default(),
             seq: seq + 1,
             slot: 1,
             tick: at,
@@ -168,19 +169,28 @@ fn shared_frames_match_portable_output_and_recycle_after_gpu_completion() -> io:
         let mut scene = xrack_renderer_wgpu::preview::PreviewScene::new(Box::new(ui));
         scene.set_simulation_paused(true);
         let mut ui = weak.upgrade().unwrap();
+        // Exercise the old and new row pitches and retain the exact
+        // caller-selected size until each submitted frame has been sampled.
         for turn in 1..=7 {
+            state.raster =
+                wire::FrameSize::for_scale([1., 2., 1.4125, 3., 1., 1.5, 1.8][(turn - 1) as usize]);
             assert!(state.send_frame(3)?);
             state.receive(&mut ui, true)?;
             assert_eq!(ui.get_tick(), turn * 3);
-            let pixels = scene.render(&mut gpu).map_err(io::Error::other)?;
+            let pixels = scene
+                .render_scaled(&mut gpu, if turn == 7 { 2. } else { 1. })
+                .map_err(io::Error::other)?;
             assert!(state.display.borrow().problem.is_none());
+            if transport == Transport::Png {
+                assert_eq!(ui.get_frame().size(), state.raster.dimensions());
+            }
             if turn == 7 {
                 let image = xrack_assets::decode_png(pixels).map_err(io::Error::other)?;
-                assert_eq!(image.size, [1456, 860]);
+                assert_eq!(image.size, [2912, 1720]);
                 let mut viewport = Vec::new();
-                for row in 118..764 {
-                    let start = 4 * (row * 1456 + 14);
-                    viewport.extend_from_slice(&image.rgba[start..start + 1152 * 4]);
+                for row in 340..1300 {
+                    let start = 4 * (row * 2912 + 540);
+                    viewport.extend_from_slice(&image.rgba[start..start + 1780 * 4]);
                 }
                 pictures.push(viewport);
             }
@@ -205,6 +215,44 @@ fn shared_frames_match_portable_output_and_recycle_after_gpu_completion() -> io:
             > 1000
     );
     Ok(())
+}
+
+#[test]
+fn portable_raster_follows_a_paused_viewport_without_advancing_the_game() -> io::Result<()> {
+    let temp = fixture();
+    let mut state = Workspace::new(Document::load(temp.path(), None)?, &exe(), Transport::Png);
+    let mut ui = ConnectedPlayer::new();
+    state.connect(&mut ui)?;
+    let mut gpu = pollster::block_on(xrack_renderer_wgpu::Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .map_err(io::Error::other)?;
+    let weak = ui.as_weak();
+    let mut scene = xrack_renderer_wgpu::preview::PreviewScene::new(Box::new(ui));
+    scene.set_simulation_paused(true);
+    scene.advance(&mut gpu);
+    let mut ui = weak.upgrade().unwrap();
+    until_idle(&mut state, &mut ui)?;
+    assert!(ui.get_paused());
+    let tick = ui.get_tick();
+    for (scale, expanded) in [(2., false), (2., true), (4., true), (1., false)] {
+        ui.set_device_scale(scale);
+        ui.set_expanded_view(expanded);
+        let revision = ui.get_revision();
+        until_idle(&mut state, &mut ui)?;
+        let expected = wire::FrameSize::for_scale(ui.get_frame_scale()).dimensions();
+        assert_eq!(ui.get_frame().size(), expected);
+        assert_eq!(ui.get_raster_width(), i64::from(expected[0]));
+        assert_eq!(ui.get_raster_height(), i64::from(expected[1]));
+        if scale == 4. {
+            assert_eq!(expected, [3840, 2160]);
+        }
+        assert_eq!(ui.get_revision(), revision + 1);
+        assert_eq!(ui.get_tick(), tick);
+        assert!(ui.get_paused());
+    }
+    state.client.as_mut().unwrap().close()
 }
 
 #[test]
@@ -1119,7 +1167,10 @@ fn live_draft_hits_a_real_actor_breakpoint_and_reloads_without_restarting() -> i
     tools.invoke_action("xr-break".into());
     assert!(tools.get_xr_marked(), "{}", tools.get_notice());
     tools.set_xr_buffer(source.clone());
+    let slot = ui.dynamic_container("workbench-slot").unwrap();
+    assert_eq!(slot.render().len(), 1);
     command(&mut state, &mut ui, "run-trial")?;
+    assert!(slot.render().is_empty());
     assert!(
         ui.get_trial() && ui.get_paused() && ui.get_breakpoint_hit(),
         "{} {}",
@@ -1135,6 +1186,11 @@ fn live_draft_hits_a_real_actor_breakpoint_and_reloads_without_restarting() -> i
     let trial = state.trial_world;
     command(&mut state, &mut ui, "edit-trial")?;
     assert!(ui.get_tools_open());
+    assert_eq!(slot.render().len(), 1);
+    assert_eq!(
+        state.desk.as_ref().unwrap().child()?.get_xr_buffer(),
+        source
+    );
     tools.set_xr_buffer(format!("{source} invalid"));
     command(&mut state, &mut ui, "publish-tools")?;
     assert!(ui.get_failed() && ui.get_tools_open() && ui.get_trial());
@@ -1214,6 +1270,7 @@ fn authored_assets_and_simulation_change_real_player_pixels() -> io::Result<()> 
     let capture = |doc: &Document| -> io::Result<_> {
         let (mut player, _) = Client::connect(doc, &exe(), Transport::Png)?;
         player.submit(Request::Step {
+            raster: Default::default(),
             phase_micros: None,
             seq: 1,
             slot: 0,
@@ -1484,6 +1541,7 @@ fn reconfigure_assets_roster_and_history_are_transactional() -> io::Result<()> {
     }
     fn frame(client: &mut Client, seq: u64, steps: u32) -> io::Result<(View, Vec<u8>)> {
         client.submit(Request::Step {
+            raster: Default::default(),
             phase_micros: None,
             seq,
             steps,

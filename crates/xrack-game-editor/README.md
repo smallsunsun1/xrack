@@ -3,15 +3,105 @@
 XRack exposes two game packages. [xrack-game](../xrack-game/) owns world
 data, the ECS application, native module declarations and scene reconciliation.
 This package supplies the authored runtime, [IPC](IPC.md) and the optional
-[Studio desktop library](src/desktop.rs). Commands, example modules and host
-launchers remain in [examples/game-editor](../../examples/game-editor/).
+[Studio desktop library](src/desktop.rs). The [application](app/lib.rs)
+and [independent game client](app/connected.rs) live here. Sample templates
+and game-specific module registration live in
+[examples/game-editor](../../examples/game-editor/).
+
+## Run Studio
+
+```sh
+bazel run //:studio
+bazel build //:studio
+studio="$(bazel info bazel-bin)/crates/xrack-game-editor/xrack-studio"
+project="$HOME/FirstWorld.xrgame"
+"$studio" --new "$project"
+"$studio" --inspect-project "$project"
+"$studio" --project "$project" --check 120
+"$studio" --project "$project"
+```
+
+Choose a fresh folder for `--new`. The standalone distribution starts
+with an empty level. Its binary is independent of sample assets and game
+executables. On macOS, build a relocatable development app in a fresh output
+directory with `bazel run //crates/xrack-game-editor:package_macos -- "$HOME/StudioBuild"`.
+The package uses a local ad hoc signature and does not include notarization.
+
+**File** opens the project center. Use it to create a project, open a map
+or search recent entries by name or path. Pin keeps a project near the
+top and Remove only forgets that entry. Up to 16 entries are stored next
+to the desktop language preference. History never grants permission to
+run an executable. For a `game.json` project, choose the matching trusted
+host explicitly in the file picker. The game opens in another Studio
+window. The current draft stays in the original window.
+
+Use **Save draft** to checkpoint pending scene edits. **Restore draft**
+leaves the saved scenes unchanged until you save. If another editor
+replaces the recovery file while a prompt is open, reopen the project
+to review the latest checkpoint. A recovery file from a different
+project revision cannot silently replace an open scene.
+
+Use Ctrl/Cmd+K for Quick Find and Ctrl/Cmd+Shift+P for tool search.
+A leading `>` restricts the search to workbench tools. The search accepts
+the localized page title and English keywords such as `collision`,
+`retarget` and `shader`. Enter opens the first match.
+
+### Personal workspaces
+
+Open **Layout** and start with Level editing, Quad, Content creation or
+Wide viewport. Toggle the side panels or enable docking and drag the tabs.
+Use **Float monitor** for the separate monitor window. The pop-out button
+next to **Details** opens a second inspector that follows the selection.
+
+Enter a name and choose **Save current**. Each project or standalone map
+can hold 12 layouts. Names are trimmed, unique ignoring case and limited
+to 48 printable characters. Apply a saved layout to restore panel widths,
+tab groups, splits, floating panel placement and the open monitor and
+properties windows. Rename keeps the saved arrangement. Overwrite captures
+the current arrangement and requires confirmation, as does removal.
+**Previous layout** switches back after applying a saved arrangement, a
+built-in preset or defaults. This return point lasts for the session.
+Resetting the active layout preserves saved entries. Workspace changes
+do not add scene undo steps.
+
+### Editing a selection
+
+Open **Properties** and select a component. The inline inspector gives
+the property list the available height. **Quick add** brings back the
+asset palette. Use **Back** to return. The **Edited** filter combines
+with the field search and shows overrides of defaults or prefab values.
+
+When several objects differ, **Multiple values** marks the field. Enter a
+value to apply it across the selection, or use the numeric step buttons
+to change each object relative to its own value. Mixed toggles and choices
+use the primary object's next value for the group. Reset resolves each
+object's inherited value separately. One Undo restores the whole change.
+An invalid edit leaves the other selected objects unchanged.
+
+### Project search
+
+Use `#` to find scene objects across levels, `.` to find components,
+`/` to find scenes, `@` to find models and `!` to find extensions.
+Object labels, hierarchy order and component names are indexed on demand
+per scene revision. Repeating a query reuses that index. Editing,
+undoing, redoing or replacing a scene rebuilds its entries when needed.
+
+**Project inspection** checks the scene catalog, file presence, recovery
+marker and native module compatibility. For independent games it reports
+the selected level, schema and required capabilities without starting
+the host. Read the JSON properties for compatibility errors. Use
+`--check` for a full simulation check. If a project uses a native
+module, open it with a compatible registered host. The [example
+launcher](../../examples/game-editor/main.rs) shows how to supply trusted
+modules and templates to the same desktop application.
 
 | Consumer | Bazel dependency | Cargo features |
 | --- | --- | --- |
 | Native game without authoring integration | `//crates/xrack-game:xrack_game` | `xrack-game` |
 | Windowless simulation without the renderer | `//crates/xrack-game-editor:headless` | Bazel only |
 | Game host | `//crates/xrack-game-editor:xrack_game_editor` | default |
-| Studio application | `//crates/xrack-game-editor:desktop` | `desktop` |
+| Embedded Studio library | `//crates/xrack-game-editor:desktop` | `desktop` |
+| Standalone Studio executable | `//:studio` | Bazel only |
 
 Both editor targets compile the same crate. Choose one per executable.
 The default build does not compile the Studio component or window tools.

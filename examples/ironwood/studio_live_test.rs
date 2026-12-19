@@ -49,10 +49,7 @@ fn reload_the_mounted_player_without_restarting_or_rebinding_the_match()
     let generation = ui.component().get_game_version();
     let x = ui.bounds("key-base").x;
     let source = fs::read_to_string(&path)?;
-    let changed = source.replace(
-        "key-base := CouncilKey { x: 128px;",
-        "key-base := CouncilKey { x: 121px;",
-    );
+    let changed = live_fixture::shift_keep_key(&source, 7);
     assert_ne!(source, changed);
     fs::write(&path, changed)?;
     let deadline = Instant::now() + Duration::from_secs(25);

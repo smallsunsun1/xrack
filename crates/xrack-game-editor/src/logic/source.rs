@@ -233,9 +233,7 @@ impl Ranges<'_> {
     fn exact(&mut self, value: &str) -> io::Result<Range<usize>> {
         let r = self.next()?;
         if &self.source[r.clone()] != value {
-            return Err(invalid(
-                "Graph requires an explicit if { … } else { … } Structure",
-            ));
+            return Err(invalid("Expected a braced block in the visual logic graph"));
         }
         Ok(r)
     }
@@ -400,7 +398,7 @@ impl Ranges<'_> {
                 }
                 _ => {
                     return Err(invalid(
-                        "This view edits only let, if/else and host signal calls",
+                        "This view edits immutable locals, branches and registered host calls",
                     ));
                 }
             };
@@ -426,12 +424,24 @@ impl Ranges<'_> {
             } = stmt
             {
                 let (yes, next) = self.block(then_body, scope.clone(), (key, 1), depth + 1, row)?;
-                self.exact("else")?;
-                self.exact("{")?;
-                let (no, next) = self.block(else_body, scope.clone(), (key, 2), depth + 1, next)?;
-                self.nodes[key].ends = vec![yes, no];
-                self.nodes[key].range.end = no + 1;
-                row = next;
+                // Leave the original source untouched for a guard without
+                // an else block. Its false output points just past the
+                // statement, unlike a written block's closing brace.
+                let has_else = self.tokens.first().is_some_and(|t| {
+                    self.source.get(t.offset..t.offset + t.byte_len) == Some("else")
+                });
+                if has_else {
+                    self.exact("else")?;
+                    self.exact("{")?;
+                    let (no, next) =
+                        self.block(else_body, scope.clone(), (key, 2), depth + 1, next)?;
+                    self.nodes[key].ends = vec![yes, no];
+                    row = next;
+                } else {
+                    self.nodes[key].ends = vec![yes, self.last_end];
+                    row = next;
+                }
+                self.nodes[key].range.end = self.last_end;
             } else {
                 self.nodes[key].range.end = self.last_end;
             }
@@ -634,7 +644,10 @@ impl Projection {
         let indent = "    ".repeat(depth);
         let code = body.replace('\n', &format!("\n{indent}"));
         let mut text = self.text.clone();
-        if self.nodes[key].parent.is_some() && pin == 0 {
+        if pin == 2 && self.nodes[key].branch() && at == self.nodes[key].range.end {
+            let closing = "    ".repeat(depth - 1);
+            text.insert_str(at, &format!(" else {{\n{indent}{code}\n{closing}}}"));
+        } else if self.nodes[key].parent.is_some() && pin == 0 {
             text.insert_str(at, &format!("\n{indent}{code}"));
         } else {
             let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
@@ -727,5 +740,47 @@ impl Projection {
         };
         text.replace_range(range, "");
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_else_is_materialized_only_when_a_false_wire_is_used() -> io::Result<()> {
+        let text = EXAMPLE.replace(
+            "} else {\n            root.pose.emit(angle, 100);\n        }",
+            "} // keep this comment",
+        );
+        assert!(!text.contains("else"));
+        let graph = Projection::parse(&text)?;
+        assert_eq!(graph.text, text);
+        assert!(graph.nodes[2].branch());
+        let yes = graph.add(2, 1, "root.tilt.emit(0, 3);")?;
+        assert!(!yes.contains("else"));
+        assert_eq!(Projection::parse(&yes)?.nodes[4].parent, Some((3, 0)));
+        let no = graph.add(2, 2, "root.drive.emit(1, 0);")?;
+        assert!(no.contains("} else {"));
+        assert!(no.contains("} // keep this comment"));
+        let extended = Projection::parse(&no)?;
+        assert_eq!(extended.nodes[4].parent, Some((2, 2)));
+        let second = extended.add(2, 2, "root.drive.emit(2, 1);")?;
+        assert_eq!(second.matches("else").count(), 1);
+        assert_eq!(Projection::parse(&second)?.nodes[5].parent, Some((4, 0)));
+        Ok(())
+    }
+
+    #[test]
+    fn nested_guards_can_receive_an_existing_statement() -> io::Result<()> {
+        let text=EXAMPLE.replace("let angle = frame * 2 % 360;", "let angle = frame * 2 % 360;\n        if frame > 0 { if hp > 0 { root.drive.emit(1, 2); } }");
+        let doc = Projection::parse(&text)?;
+        assert_eq!(doc.nodes[5].parent, Some((2, 0)));
+        let moved = doc.remove(4, Some((2, 2)))?;
+        let parsed = Projection::parse(&moved)?;
+        assert_eq!(parsed.nodes[4].parent, Some((2, 2)));
+        assert_eq!(moved.matches("drive.emit").count(), 1);
+        assert!(parsed.remove(2, Some((3, 2))).is_err());
+        Ok(())
     }
 }

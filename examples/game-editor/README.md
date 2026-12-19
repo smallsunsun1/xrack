@@ -1,6 +1,11 @@
 # XRack Game Editor
 
-For a complete Ironwood game, see the [multi-level Studio workflow](../ironwood/WORKFLOW.md).
+Start the independent editor with `bazel run //:studio`. The
+[Studio guide](../../crates/xrack-game-editor/README.md#run-studio)
+covers the project center, local recovery, native module diagnostics
+and macOS packaging. The launcher in this directory adds the Patrol and
+Arena starters and registers the Rotor example. For a complete Ironwood
+game, see the [multi-level Studio workflow](../ironwood/WORKFLOW.md).
 
 ## Language and toolbar
 
@@ -407,7 +412,7 @@ Enable tabbed docking and click the diagonal arrow in a group to move its active
 
 Move at least two tabs into the floating group. Use **左右** or **上下** to split the selected tab from its current leaf. Select a different tab and repeat to nest splits. The + and − buttons adjust the active leaf's parent split in five percentage point increments. **合并** returns the group to one tab stack. Moving the last tab out of a leaf collapses that branch. If the viewport is too small, only the active tab is shown until the split can fit again. Splits and relative sizing are part of the local layout.
 
-**布局** offers level editing, four views, content editing and a wide viewport. Toggle the outliner and details panel independently, resize the dividers, then save the arrangement in one of three local slots. **还原默认** resets the current layout and keeps the slots. **固定到左侧栏** in the content drawer replaces the outliner with a searchable shelf. **返回大纲** switches back.
+**布局** offers level editing, four views, content editing and a wide viewport. Toggle the outliner and details panel independently, resize the dividers, then save up to 12 named arrangements in the local workspace. **还原默认** keeps your saved layouts. See [personal workspaces and the property inspector](../../crates/xrack-game-editor/README.md#personal-workspaces) for the return point, window visibility and multi-selection editing. **固定到左侧栏** in the content drawer replaces the outliner with a searchable shelf. **返回大纲** switches back.
 
 In 3D, **四视图** shows the main camera plus top (XZ), front (XY) and side (ZY) orthographic views. The selection is shared. Drag an object in an auxiliary view to translate it in that plane. Release inside to commit one undo step or outside to cancel. In the side and front views, vertical movement adjusts authored elevation. Pan with RMB or MMB and zoom with the wheel. The grid and ruler follow zoom and pan. **G** hides the guides. Place assets in the main view. Terrain mode, immersive mode, camera tracks and Play use one view.
 
@@ -566,7 +571,11 @@ During a debug session select **设为基线** to retain one immutable execution
 4. Use **源码 .xr** to edit the same component, then **检查并应用到对象**. The compiler checks each edit before it enters scene history. Repair a rejected text draft or use **还原文本**. Apply before changing objects, saving the scene or playing. **另存为 .xr** writes a new file from the text buffer and refuses to overwrite an existing path. Edit it in the XRack LSP and use **导入到对象** to apply the file as one edit. One-time imports remain embedded when the project moves. Use a file link for continuous editing.
 5. To try movement, select a root with no collider or other motion controller, insert **移动** after tick, then use **试玩** and **返回场景**. The two inputs are velocities on X and Z. Stop to return to the authored position.
 
-The editable subset is a standalone, stateless XRack Object with the signal declarations and public tick signature in the sample. It supports immutable local bindings, integer, float and Boolean literals, references, unary and binary expressions, explicit if/else blocks, reflected field reads, registered host methods, event slots and host signal emissions. Limits are 8 KiB of source per object, 40 nodes including the entry, eight levels of statements and 64 distinct sources per scene. Imports, resource lookups, loops and general function bodies are outside this view. Use the regular XRack toolchain for other documents.
+The editable subset is a standalone, stateless XRack Object with the signal declarations and public tick signature in the sample. It supports immutable local bindings, integer, float and Boolean literals, references, unary and binary expressions, braced conditions with an optional else block, reflected field reads, registered host methods, event slots and host signal emissions. Limits are 8 KiB of source per object, 40 nodes including the entry, eight levels of statements and 64 distinct sources per scene. Imports, resource lookups, loops and general function bodies are outside this view. Use the regular XRack toolchain for other documents.
+
+A condition without an `else` branch exposes both outputs. Connecting the
+first action to the false output adds the missing block. Edits to the
+condition or true output preserve the original single-branch form.
 
 The editor projects parser spans and token offsets onto cards. It stores only the XRack source in the reflected XRack component. The compiler and MLIR interpreter run the component, and Rust slots receive signals synchronously. Play and the bundled desktop player share an instance per distinct source within a session. Tests also compile the sample with Rust AOT. Saving a scene does not generate a native executable for its edited source.
 

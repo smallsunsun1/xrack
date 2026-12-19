@@ -23,11 +23,11 @@
 - `army_Knight.glb`、`army_Mage.glb`、`army_Barbarian.glb`、`army_Skeleton_Mage.glb` 和 `army_Skeleton_Warrior.glb` 由 [pack_characters.py](pack_characters.py) 从上述 KayKit CC0 模型生成。仅合并相邻且共用蒙皮和材质的不透明部件。原始输入和生成物均在清单中记录归属与 SHA-256。
 - `twin_ridge.glb`、`twin_underbrush.glb`、`twin_scree.glb` 与 `twin_crossings.glb` 由 Bazel 运行 [mirror.py](mirror.py)，用原有地形、草丛、岩石和河道模型生成。两岸共享旋转配对的地形，桥面与河流保留一份。生成物与输入模型分别登记 SHA-256。
 
-- `tactics.svg` 是为四列三行指令卡绘制的原创矢量图标，包含移动、坚守、巡逻、学习、集结、重装和英雄技能等命令。霜语者使用本示例现有的法师骨骼，重装单位使用自制岩灵模型，阵营和状态通过着色区分。
+- [maneuvers.png](assets/maneuvers.png) contains original action and unit icons. The Frostcaller reuses the mage rig and the heavy unit uses the stone guardian model.
 
 - `clash.wav`、`fall.wav` 和 `horn.wav` 是原创的短音效，使用正弦波、包络和带种子的噪声合成，均为 32 kHz 单声道 PCM，没有引入第三方采样。
 
-- 七处坡地的高度来自 `terrain.rs`，地表、林下植被、桥头小径和 `scree.glb` 的碎石层按同一组参数生成。`hearth.glb` 是篝火与营旗，`reliquary.glb` 是掉落宝箱，`warden.glb` 是由六个独立部位组成的岩灵，包含待机、跑动和攻击动画。`relics.svg` 包含六件装备、两种药剂、踏风鼓、归城行印、雾纱坠和清泉铃的原创矢量图标。这批素材均为本示例原创，与 KayKit 的 CC0 资源分开登记。
+- [treasures.png](assets/treasures.png) contains original equipment, consumable and supply icons. The terrain, camp, loot chest and animated stone guardian are original Ironwood assets, separate from the KayKit packs.
 
 - `crossings.glb` 包含河面、浪纹、河岸、芦苇和三座木桥。`beacon.glb`、`spring.glb`、`outpost.glb` 和 `caravan.glb` 分别是烽台、泉水、前哨和商队。均为本示例原创的程序化几何体，来源与文件哈希见 [SOURCES.json](assets/SOURCES.json)。
 - `ridge.glb` 和 `underbrush.glb` 为程序生成的地形、石块与草丛。`fir.glb` 和 `pine.glb` 为程序生成的三维针叶树。`chassis.svg` 为原创的铜饰框架。
@@ -52,3 +52,5 @@ XRack 代码沿用仓库的 [MIT](../../LICENSE-MIT) 或 [Apache-2.0](../../LICE
 ### Hero variants
 
 The CC0 [KayKit Adventurers](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/tree/672074b73ba276876a19e8816ecdc5241817ab47) pack by Kay Lousberg supplies the Knight, Mage and [hooded Rogue](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/blob/672074b73ba276876a19e8816ecdc5241817ab47/addons/kaykit_character_pack_adventures/Characters/gltf/Rogue_Hooded.glb). [License](assets/licenses/Adventures.txt) · [CC0 terms](assets/licenses/CC0-1.0.txt). The three hero meshes have custom head and shoulder geometry attached to the skeleton. The crown bands, layered pauldrons, chased metal and luminous glass inlays are original Ironwood additions. Weapon details follow the shield, wand and crossbow attachments. The Ranger uses a crossbow and a ranged attack animation. [author_heroes.py](author_heroes.py) generates the derivative meshes. [arcana.svg](assets/arcana.svg) contains original vector masks for nine spells and three attack effects.
+
+Both new atlases were created with OpenAI ImageGen using original text prompts, without third-party game images. See [maneuvers](ART.md#maneuverspng), [treasures](ART.md#treasurespng) and the SHA-256 entries in [SOURCES.json](assets/SOURCES.json).

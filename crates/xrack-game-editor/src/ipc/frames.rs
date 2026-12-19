@@ -1,5 +1,5 @@
 //! Shared viewport transport for trusted, independently built local players.
-use crate::ipc::{HEIGHT, SLOTS, WIDTH, invalid};
+use crate::ipc::{FrameSize, SLOTS, invalid};
 use std::{
     fs::File,
     io,
@@ -14,10 +14,11 @@ use std::{
 mod metal;
 
 pub const SUPPORTED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-pub fn extent() -> wgpu::Extent3d {
+fn extent(raster: FrameSize) -> wgpu::Extent3d {
+    let [width, height] = raster.dimensions();
     wgpu::Extent3d {
-        width: WIDTH,
-        height: HEIGHT,
+        width,
+        height,
         depth_or_array_layers: 1,
     }
 }
@@ -41,25 +42,34 @@ impl Frames {
         self.file.try_clone()
     }
     pub fn acquire(&self) -> Option<Arc<Lease>> {
+        self.acquire_at(FrameSize::default())
+    }
+    pub fn acquire_at(&self, raster: FrameSize) -> Option<Arc<Lease>> {
         self.slots.iter().enumerate().find_map(|(index, flag)| {
             flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .ok()?;
             Some(Arc::new(Lease {
                 index,
+                raster,
                 flag: flag.clone(),
             }))
         })
     }
-    pub fn textures(&self, device: &wgpu::Device, writing: bool) -> io::Result<Vec<wgpu::Texture>> {
+    pub fn textures(
+        &self,
+        device: &wgpu::Device,
+        writing: bool,
+        raster: FrameSize,
+    ) -> io::Result<Vec<wgpu::Texture>> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
             (0..SLOTS)
-                .map(|n| metal::texture(&self.file, device, n, writing))
+                .map(|n| metal::texture(&self.file, device, n, writing, raster))
                 .collect()
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
-            let _ = (device, writing);
+            let _ = (device, writing, raster);
             Err(invalid("Shared Metal frames are unavailable"))
         }
     }
@@ -67,6 +77,7 @@ impl Frames {
 
 pub struct Lease {
     pub index: usize,
+    pub raster: FrameSize,
     flag: Arc<AtomicBool>,
 }
 impl Drop for Lease {
@@ -76,15 +87,38 @@ impl Drop for Lease {
 }
 
 pub struct Producer {
+    frames: Frames,
+    raster: FrameSize,
     target: wgpu::Texture,
     textures: Vec<wgpu::Texture>,
 }
 impl Producer {
     pub fn new(file: File, device: &wgpu::Device) -> io::Result<Self> {
-        let textures = Frames::new(file).textures(device, true)?;
-        let target = device.create_texture(&wgpu::TextureDescriptor {
+        Self::with_density(file, device, false)
+    }
+    pub fn with_density(file: File, device: &wgpu::Device, native: bool) -> io::Result<Self> {
+        // Reserve fixed slot offsets before either peer imports a texture.
+        // Never truncate an existing mapping while it may still be sampled.
+        if native {
+            if file.metadata()?.len() != (crate::ipc::FRAME_BYTES * SLOTS) as u64 {
+                return Err(invalid("Invalid initial frame store size"));
+            }
+            file.set_len((crate::ipc::MAX_FRAME_BYTES * SLOTS) as u64)?;
+        }
+        let frames = Frames::new(file);
+        let raster = FrameSize::default();
+        let textures = frames.textures(device, true, raster)?;
+        Ok(Self {
+            frames,
+            raster,
+            textures,
+            target: Self::target(device, raster),
+        })
+    }
+    fn target(device: &wgpu::Device, raster: FrameSize) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Studio player output"),
-            size: extent(),
+            size: extent(raster),
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -94,8 +128,16 @@ impl Producer {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
-        });
-        Ok(Self { target, textures })
+        })
+    }
+    pub fn resize(&mut self, device: &wgpu::Device, raster: FrameSize) -> io::Result<()> {
+        if self.raster != raster {
+            let textures = self.frames.textures(device, true, raster)?;
+            self.target = Self::target(device, raster);
+            self.textures = textures;
+            self.raster = raster;
+        }
+        Ok(())
     }
     /// A slot cannot be handed back until the final copy completes. The
     /// caller may assemble a simulation report in parallel with GPU work.
@@ -111,13 +153,13 @@ impl Producer {
             .ok_or_else(|| invalid("Invalid frame slot"))?;
         scene.advance(renderer);
         scene
-            .draw_embedded(renderer, &self.target, 1.)
+            .draw_embedded(renderer, &self.target, self.raster.scale())
             .map_err(io::Error::other)?;
         let mut commands = renderer.device.create_command_encoder(&Default::default());
         commands.copy_texture_to_texture(
             self.target.as_image_copy(),
             output.as_image_copy(),
-            extent(),
+            extent(self.raster),
         );
         let submitted = renderer.queue.submit([commands.finish()]);
         Ok(PendingFrame {

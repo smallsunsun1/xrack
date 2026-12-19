@@ -119,21 +119,29 @@ export struct CampView {
     x: float, z: float, altitude: float, tier: int, known: bool, cleared: bool, label: string,
 }
 export struct Treasure {
-    x: float, z: float, altitude: float, serial: int, tier: int, icon: int, name: string, left: float, top: float,
+    x: float, z: float, altitude: float, serial: int, tier: int, icon: int, name: string, center: float, top: float,
 }
 export struct UnitSlot { idx: int, slot: int, kind: int, title: string, ratio: float, chosen: bool }
 export struct Squad { idx: int, kind: int, number: int, chosen: bool }
 export struct CardEntry {
-    slot: int, icon: int, key: string, cap: string, title: string, caption: string, note: string, ready: bool, badge: string,
+    slot: int, icon: int, key: string, cap: string, title: string, note: string, ready: bool, badge: string,
 }
 export struct PackSlot { index: int, icon: int, tier: int, hint: string }
 
-component RelicIcon inherits Image {
-    in property <int> glyph;
-    source: @image-url("assets/relics.svg");
+// All painted sheets use a four-column grid. Inset the UVs on each
+// side to avoid sampling the next cell under bilinear filtering.
+component AtlasTile inherits Image {
+    in property <int> tile;
     image-fit: fill;
-    source-clip-x <- root.glyph < 0 ? 0 : root.glyph * 128;
-    source-clip-width: 128; source-clip-height: 128;
+    source-clip-x <- root.tile % 4 * 313 + 6;
+    source-clip-y <- (root.tile - root.tile % 4) / 4 * 313 + 6;
+    source-clip-width: 301; source-clip-height: 301;
+}
+
+component RelicIcon inherits AtlasTile {
+    in property <int> glyph;
+    source: @image-url("assets/treasures.png");
+    tile <- Math.max(0,root.glyph);
 }
 
 component InventorySlot inherits Rectangle {
@@ -146,12 +154,11 @@ component InventorySlot inherits Rectangle {
     background: @linear-gradient(140deg,#080808,#30261f); border-width: 1px; border-radius: 2px;
     border-color <- slot-hover.hovered ? #ffe5a0 : root.entry.icon < 0 ? #634e36
         : root.entry.tier == 2 ? #fbc368 : root.entry.tier == 1 ? #6fc6ff : #96ca9c;
-    Text { visible <- root.entry.icon < 0; width: 43px; height: 41px; font-size: 13px;
-        horizontal-alignment: center; vertical-alignment: center; text: "◇"; color: #634f3b; }
     RelicIcon { visible <- root.entry.icon >= 0; glyph <- root.entry.icon; x: 3px; y: 2px; width: 37px; height: 37px; }
-    Rectangle { x: 1px; y: 26px; width: 14px; height: 14px; background: #0f1010ea; border-radius: 2px;
+    Rectangle { x <- root.entry.icon < 0 ? 12px : 1px; y <- root.entry.icon < 0 ? 11px : 22px;
+        width: 19px; height: 18px; background <- root.entry.icon < 0 ? #00000000 : #0f1010ea; border-radius: 2px;
         Text { width: 100%; height: 100%; vertical-alignment: center; horizontal-alignment: center;
-            text <- "" + (root.entry.index + 1); font-size: 10px; color: #f6dba0; } }
+            text <- "" + (root.entry.index + 1); font-size: 13px; color <- root.entry.icon < 0 ? #97856b : #f6dba0; } }
     slot-hover := HoverHandler { width: 100%; height: 100%;
         slot-area := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary];
             pointer-event(e) => {
@@ -185,25 +192,25 @@ component InventorySlot inherits Rectangle {
 component GroundItem inherits Rectangle {
     in property <Treasure> entry;
     signal take();
-    x <- root.entry.left * 1px; y <- root.entry.top * 1px;
-    width: 66px; height: 24px; border-width: 1px; border-radius: 3px; background: #151314f5;
+    private property <length> span: 122px;
+    x <- root.entry.center * 1px - root.span / 2; y <- root.entry.top * 1px;
+    width <- root.span; height: 28px; border-width: 1px; border-radius: 3px; background: #151314f5;
     border-color <- root.entry.tier == 2 ? #f9bb59 : root.entry.tier == 1 ? #7aceff : #9ecb8c;
-    RelicIcon { glyph <- root.entry.icon; x: 2px; y: 2px; width: 20px; height: 20px; }
-    Text { x: 23px; height: 24px; text <- root.entry.name; color: #fff0c4; font-size: 12px; vertical-alignment: center; }
-    take-loot := TouchArea { width: 100%; height: 100%; accepted-buttons: [primary, secondary];
+    RelicIcon { glyph <- root.entry.icon; x: 3px; y: 3px; width: 22px; height: 22px; }
+    Text { x: 30px; width: 89px; height: 28px; text <- root.entry.name; color: #fff0c4; font-size: 13px; vertical-alignment: center; }
+    take-loot := TouchArea { width: 100%; height: 100%; accessible-name <- root.entry.name; accepted-buttons: [primary, secondary];
         pointer-event(e) => { if e.kind == PointerEventKind.up && e.inside {
             root.take.emit();
         } }
     }
 }
 
-component Sigil inherits Image {
+component Sigil inherits AtlasTile {
     in property <int> glyph;
-    source: @image-url("assets/commands.png");
-    image-fit: fill;
-    source-clip-x <- root.glyph % 4 * 313 + 6;
-    source-clip-y <- (root.glyph - root.glyph % 4) / 4 * 313 + 6;
-    source-clip-width: 301; source-clip-height: 301;
+    source <- root.glyph >= 40 ? @image-url("assets/legends.png")
+        : root.glyph >= 32 ? @image-url("assets/treasures.png")
+        : root.glyph >= 16 ? @image-url("assets/maneuvers.png") : @image-url("assets/commands.png");
+    tile <- root.glyph >= 40 ? root.glyph - 36 : root.glyph >= 32 ? root.glyph - 20 : root.glyph % 16;
 }
 
 component Emblem inherits Image {
@@ -212,11 +219,11 @@ component Emblem inherits Image {
         : root.kind == 1 || root.kind == 27 || root.kind == 8 ? 2 : root.kind == 2 || root.kind == 29 || root.kind == 31 || root.kind == 25 || root.kind == 18 || root.kind == 13 ? 3 : 0;
     private property <int> legend <- root.kind == 11 || root.kind == 23 ? 0 : root.kind == 18 || root.kind == 24 ? 1
         : root.kind == 29 || root.kind == 30 ? 2 : root.kind == 0 || root.kind == 3 ? 3 : -1;
-    source <- root.legend >= 0 ? @image-url("assets/legends.png") : root.kind == 35 ? @image-url("assets/tactics.svg") : @image-url("assets/portraits.png");
+    source <- root.legend >= 0 ? @image-url("assets/legends.png") : root.kind == 35 ? @image-url("assets/maneuvers.png") : @image-url("assets/portraits.png");
     image-fit: fill;
-    source-clip-x <- root.legend >= 0 ? root.legend * 313 + 6 : root.kind == 35 ? 1024 : root.column * 443 + 5;
-    source-clip-y <- root.legend >= 0 ? 6 : root.kind == 5 || root.kind == 7 || root.kind == 8 || root.kind == 27 || root.kind == 13 ? 448 : 5;
-    source-clip-width <- root.legend >= 0 ? 301 : root.kind == 35 ? 128 : 432; source-clip-height <- root.legend >= 0 ? 301 : root.kind == 35 ? 128 : 432;
+    source-clip-x <- root.legend >= 0 ? root.legend * 313 + 6 : root.kind == 35 ? 6 : root.column * 443 + 5;
+    source-clip-y <- root.legend >= 0 ? 6 : root.kind == 35 ? 632 : root.kind == 5 || root.kind == 7 || root.kind == 8 || root.kind == 27 || root.kind == 13 ? 448 : 5;
+    source-clip-width <- root.legend >= 0 || root.kind == 35 ? 301 : 432; source-clip-height <- root.legend >= 0 || root.kind == 35 ? 301 : 432;
 }
 
 component UnitPortrait inherits Rectangle {
@@ -233,8 +240,7 @@ component UnitPortrait inherits Rectangle {
     border-width: 1px; border-radius: 2px; background: #130f10;
     border-color <- hit.has-hover ? #ffebbc : root.entry.chosen ? #d9ad51 : #645335;
     Emblem { visible <- root.entry.kind != 19; x: 2px; y: 2px; width <- root.stride - 6px; height <- root.tall - 10px; kind <- root.entry.kind; }
-    Image { visible <- root.entry.kind == 19; x: 2px; y: 2px; width <- root.stride - 6px; height <- root.tall - 10px;
-        source: @image-url("assets/tactics.svg"); source-clip-x: 1152; source-clip-width: 128; source-clip-height: 128; image-fit: fill; }
+    Sigil { visible <- root.entry.kind == 19; x: 2px; y: 2px; width <- root.stride - 6px; height <- root.tall - 10px; glyph: 25; }
     Rectangle { x: 2px; y <- root.tall - 6px; height: 4px; width <- (root.stride - 6px) * root.entry.ratio;
         background <- root.recruit ? #f2c16a : root.entry.ratio > 0.55 ? #8cca91 : root.entry.ratio > 0.28 ? #ffbf51 : #ff6644; }
     Rectangle { visible <- root.recruit; x: 2px; y: 2px; width: 14px; height: 14px; background: #140d08e8;
@@ -267,8 +273,7 @@ component SquadPortrait inherits Rectangle {
     border-color <- root.entry.chosen ? #ffd677 : #634d2b;
     background: #181415;
     Emblem { visible <- root.entry.kind != 19; kind <- root.entry.kind; x: 2px; y: 2px; width <- root.dense ? 25px : 34px; height <- root.dense ? 24px : 35px; }
-    Image { visible <- root.entry.kind == 19; x: 2px; y: 2px; width <- root.dense ? 25px : 34px; height <- root.dense ? 24px : 35px;
-        source: @image-url("assets/tactics.svg"); source-clip-x: 1152; source-clip-width: 128; source-clip-height: 128; image-fit: fill; }
+    Sigil { visible <- root.entry.kind == 19; x: 2px; y: 2px; width <- root.dense ? 25px : 34px; height <- root.dense ? 24px : 35px; glyph: 25; }
     Rectangle { x <- root.dense ? 9px : 18px; y <- root.dense ? 11px : 22px; width: 18px; height: 15px; background: #0b0b0de8;
         Text { width: 18px; height: 15px; font-size: 11px; font-weight: 740; color: #f7db99; text <- "" + root.entry.number;
             horizontal-alignment: center; vertical-alignment: center; } }
@@ -283,35 +288,31 @@ component CardKey inherits Rectangle {
     width: 86px; height: 46px; border-width: 1px; border-radius: 2px;
     border-color <- sensor.hovered ? #ffe6a3 : root.entry.ready ? #99754b : #534533;
     background <- hit.pressed ? #75532e : @linear-gradient(180deg,#574330,#201c19 8%,#161619 75%,#332921);
-    Sigil { x: 3px; y: 3px; width: 40px; height: 40px; visible <- root.entry.icon < 16;
-        glyph <- root.entry.icon < 16 ? root.entry.icon : 0; }
-    private property <bool> ability <- root.entry.icon >= 40;
-    Image { x: 3px; y: 3px; width: 40px; height: 40px; visible <- root.entry.icon >= 16;
-        source <- root.ability ? @image-url("assets/legends.png") : @image-url("assets/tactics.svg"); image-fit: fill;
-        source-clip-x <- root.ability ? root.entry.icon % 4 * 313 + 6 : root.entry.icon >= 16 ? (root.entry.icon - 16) * 128 : 0;
-        source-clip-y <- root.ability ? (root.entry.icon - root.entry.icon % 4 - 36) / 4 * 313 + 6 : 0;
-        source-clip-width <- root.ability ? 301 : 128; source-clip-height <- root.ability ? 301 : 128; }
-    Rectangle { visible <- !root.entry.ready; x: 3px; y: 3px; width: 40px; height: 40px; background: #090a0eb0; }
-    Rectangle { visible <- !root.ability && root.entry.badge != ""; x: 1px; y: 22px; width: 44px; height: 19px;
-        background <- root.entry.ready ? #3d2716ee : #090b10ef; border-radius: 1px; }
-    Text { x <- root.ability ? 43px : 1px; y: 22px; width: 42px; height: 19px; text <- root.entry.badge; font-size: 11px;
-        font-weight: 740; color <- root.entry.ready ? #fff6a2 : #ffe4ca;
+    // Preserve the entire icon. The adjacent key stays in one place
+    // whether the action is ready, locked or cooling down.
+    Sigil { x: 3px; y: 3px; width: 40px; height: 40px; glyph <- root.entry.icon; }
+    Rectangle { visible <- !root.entry.ready; x: 3px; y: 3px; width: 40px; height: 40px; background: #06091480; }
+    private property <bool> locked <- !root.entry.ready && root.entry.badge == "";
+    Text { x: 44px; y <- root.entry.ready && root.entry.badge == "" ? 11px : 3px; width: 40px; height: 22px;
+        font-size: 16px; font-weight: 740; color <- root.entry.ready ? #ffdc94 : #c9bcaa;
+        text <- root.entry.cap; horizontal-alignment: center; vertical-alignment: center; }
+    Text { visible <- root.entry.badge != ""; x: 43px; y: 24px; width: 42px; height: 18px;
+        text <- root.entry.badge; font-size: 14px; font-weight: 740;
+        color <- root.entry.ready ? #a8f2c5 : #ffd4aa;
         horizontal-alignment: center; vertical-alignment: center; }
-    Text { x: 44px; y <- root.ability && root.entry.badge == "" ? 12px : 3px; width: 39px; height: 18px; font-size <- root.ability ? 16px : 13px; font-weight: 800;
-        color: #f2c265; text <- root.entry.cap; horizontal-alignment: center; vertical-alignment: center; }
-    Text { visible <- !root.ability; x: 44px; y: 21px; width: 39px; height: 21px; font-size: 11px; font-weight: 630;
-        color <- root.entry.ready ? #f9e9c4 : #aaa49d;
-        text <- root.entry.caption; max-lines:1; overflow <- elide; horizontal-alignment: center; vertical-alignment: center; }
+    Path { visible <- root.locked; x: 57px; y: 25px; width: 14px; height: 15px;
+        viewbox-width: 14; viewbox-height: 15; fill: #cfb386;
+        commands: "M2 7V5C2 -1 12 -1 12 5V7H10V5C10 1 4 1 4 5V7ZM1 7H13V15H1Z"; }
     sensor := HoverHandler { width: 100%; height: 100%;
         hit := TouchArea { width: 100%; height: 100%; accessible-name <- root.entry.title + " " + root.entry.cap;
             clicked => { root.invoke.emit(); } }
     }
-    Rectangle { visible <- sensor.hovered; x <- 6px - root.entry.slot % 4 * 89px; y <- -94px - (root.entry.slot - root.entry.slot % 4) * 12.25px;
-        width: 344px; height: 64px; border-color: #ac884c; border-width: 1px; border-radius: 4px;
+    Rectangle { visible <- sensor.hovered; x <- -74px - root.entry.slot % 4 * 89px; y <- -111px - (root.entry.slot - root.entry.slot % 4) * 12.25px;
+        width: 424px; height: 86px; border-color: #ac884c; border-width: 1px; border-radius: 4px;
         background: #100f12f5;
         Text { x: 13px; y: 9px; font-size: 15px; font-weight: 690; color: #ffda8c;
             text <- root.entry.title + "   [" + root.entry.cap + "]     " + root.entry.badge; }
-        Text { x: 13px; y: 34px; font-size: 13px; color: #f0e4ce; text <- root.entry.note; }
+        Text { x: 13px; y: 34px; width: 398px; height: 48px; wrap: word-wrap; font-size: 14px; color: #f0e4ce; text <- root.entry.note; }
     }
 }
 
@@ -338,8 +339,8 @@ component MenuKey inherits Button {
     text <- root.label;
     clicked => { root.invoke.emit(); }
     ButtonContent {
-        Text { width: 69px; height: 29px; horizontal-alignment: center; vertical-alignment: center;
-            color: #ffdf9f; font-size: 12px; font-weight: 600; text <- root.label; }
+        Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+            color: #ffdf9f; font-size: 13px; font-weight: 600; text <- root.label; }
     }
 }
 
@@ -406,6 +407,8 @@ export component Ironwood inherits Window {
     in property <bool> scene-only;
     in property <bool> hosted;
     out property <image> command-art: @image-url("assets/commands.png");
+    out property <image> order-art: @image-url("assets/maneuvers.png");
+    out property <image> supply-art: @image-url("assets/treasures.png");
     out property <image> hero-art: @image-url("assets/legends.png");
     in property <int> sample-ticket;
     out property <renderstats3d> view-sample <- stage.render-stats();
@@ -732,7 +735,7 @@ export component Ironwood inherits Window {
                     orientation: Quaternion3D.from-euler(Vector3D.new(0, 22, 0));
                 }
                 for site in root.sites : Model3D {
-                    visible <- site.known;
+                    visible <- site.known && Math.abs(site.x - root.pan-x) * root.zoom * 45 < 584;
                     position <- Point3D.new(site.x, site.altitude, site.z);
                     mesh <- site.kind == 0 ? @mesh-url("assets/beacon.glb")
                         : site.kind == 1 ? @mesh-url("assets/spring.glb")
@@ -854,17 +857,17 @@ export component Ironwood inherits Window {
                 image-fit: fill; source <- root.veil;
             }
             for camp in root.camps : Rectangle {
-                visible <- !camp.cleared && (camp.known || (Math.abs(camp.x - root.pan-x) < 6 && Math.abs(camp.z - root.pan-z) < 6));
+                visible <- !camp.cleared && Math.abs(camp.x - root.pan-x) * root.zoom * 45 < 581 && (camp.known || (Math.abs(camp.x - root.pan-x) < 6 && Math.abs(camp.z - root.pan-z) < 6));
                 x <- 584px + (camp.x - root.pan-x) * root.zoom * 45px;
                 y <- 325px + ((camp.z - root.pan-z - 1.5) * root.ground-px - (camp.altitude + 2.6) * root.height-px) * root.zoom * 1px;
                 width: 112px; height: 22px; border-width: 1px; border-radius: 2px; background: #130f0ce0;
                 border-color <- camp.tier == 0 ? #72a67f : camp.tier == 1 ? #d09746 : #cb5644;
-                Text { width: 112px; height: 22px; font-size: 12px; font-weight: 660;
+                Text { width: 112px; height: 22px; font-size: 13px; font-weight: 660;
                     text <- camp.label; horizontal-alignment: center; vertical-alignment: center;
                     color <- camp.tier == 0 ? #ace2b2 : camp.tier == 1 ? #ffcd79 : #ff9470; }
             }
             for site in root.sites : Rectangle {
-                visible <- site.known;
+                visible <- site.known && Math.abs(site.x - root.pan-x) * root.zoom * 45 < 584;
                 x <- 587px + (site.x - root.pan-x) * root.zoom * 45px;
                 y <- 328px + ((site.z - root.pan-z - 1) * root.ground-px - (2 + site.altitude) * root.height-px) * root.zoom * 1px;
                 width: 106px; height: 25px; background: #131410ed; border-width: 1px;
@@ -875,13 +878,13 @@ export component Ironwood inherits Window {
                 Rectangle { x: 2px; y: 21px; width <- 102px * site.progress; height: 2px; background: #63d7b8; }
             }
             for f in root.figures : Rectangle {
-                visible <- f.kind == 12;
-                x <- f.kind == 12 ? 602px + (f.x - root.pan-x) * root.zoom * 45px : 0px;
+                visible <- f.kind == 12 && Math.abs(f.x - root.pan-x) * root.zoom * 45 < 587;
+                x <- f.kind == 12 ? 590px + (f.x - root.pan-x) * root.zoom * 45px : 0px;
                 y <- f.kind == 12 ? 335px + ((f.z - root.pan-z) * root.ground-px * 1px - (2 + f.altitude) * 1px * root.height-px) * root.zoom : 0px;
-                width: 76px; height: 22px; border-color: #a18246; border-width: 1px;
+                width: 100px; height: 24px; border-color: #a18246; border-width: 1px;
                 background: #231f13e0; border-radius: 3px;
-                Image { x: 3px; y: 1px; width: 20px; height: 20px; source: @image-url("assets/commands.png"); source-clip-x: 633; source-clip-y: 946; source-clip-width: 301; source-clip-height: 301; image-fit: fill; }
-                Text { x: 26px; height: 22px; color: #ffdb88; font-size: 12px; vertical-alignment: center;
+                Image { x: 3px; y: 2px; width: 20px; height: 20px; source: @image-url("assets/treasures.png"); source-clip-x: 945; source-clip-y: 945; source-clip-width: 301; source-clip-height: 301; image-fit: fill; }
+                Text { x: 26px; width: 72px; height: 24px; color: #ffdb88; font-size: 13px; vertical-alignment: center;
                     text <- @tr("gold-mine"); }
             }
             for fx in root.effects : SpellFront {
@@ -1009,7 +1012,7 @@ export component Ironwood inherits Window {
                 }
             }
             for loot in root.treasures : Rectangle {
-                x <- (loot.left + 30) * 1px; y <- (loot.top - 71) * 1px;
+                x <- (loot.center - 3) * 1px; y <- (loot.top - 71) * 1px;
                 width: 6px; height: 55px;
                 background: @linear-gradient(180deg,#ffdb7600,#ffe394ae,#ffcf5a2b);
             }
@@ -1030,15 +1033,15 @@ export component Ironwood inherits Window {
                 for i in 5 : Rectangle { x <- 526px + i * 99px; y: 8px; width: 1px; height: 27px; background: #8e75547d; }
                 Text { x: 18px; y: 9px; text <- @tr("ironwood"); color: #f6dc9f; font-size: 21px; font-weight: 780; }
                 Text { visible <- root.spectator; x: 161px; y: 16px; text <- @tr("spectating"); color: #bbad87; font-size: 12px; font-weight: 720; }
-                Text { visible <- !root.spectator; x: 164px; y: 13px; width:190px; max-lines:1; overflow <- elide; text <- root.paused ? @tr("paused") : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
-                key-contracts := MenuKey { visible <- root.modern; x: 363px; y: 9px; width: 76px; label <- @tr("bounties-f4"); invoke => {root.action("f4");} }
-                Text { visible <- root.modern; x: 451px; y: 15px; font-size: 13px; text <- @tr("mining-income", income: root.income);
+                Text { visible <- !root.spectator; x: 160px; y: 13px; width:177px; max-lines:1; overflow <- elide; text <- root.paused ? @tr("paused") : root.target; color: #e4ddcb; font-size: 15px; font-weight: 600; }
+                key-contracts := MenuKey { visible <- root.modern; x: 343px; y: 9px; width: 88px; label <- @tr("bounties-f4"); invoke => {root.action("f4");} }
+                Text { visible <- root.modern; x: 438px; y: 14px; width: 86px; horizontal-alignment: center; font-size: 13px; text <- @tr("mining-income", income: root.income);
                     color <- root.income == 100 ? #abd6b1 : #ffb66a; }
-                Sigil { x: 542px; y: 8px; glyph: 14; width: 30px; height: 30px; }
+                Sigil { x: 542px; y: 8px; glyph: 35; width: 30px; height: 30px; }
                 Text { x: 575px; y: 11px; text <- "" + root.gold; color: #ffd16e; font-weight: 770; font-size: 18px; }
                 Sigil { x: 644px; y: 8px; glyph: 15; width: 30px; height: 30px; }
                 Text { x: 677px; y: 11px; text <- "" + root.timber; color: #edc48a; font-weight: 770; font-size: 18px; }
-                Sigil { x: 748px; y: 8px; glyph: 2; width: 30px; height: 30px; }
+                Sigil { x: 748px; y: 8px; glyph: 32; width: 30px; height: 30px; }
                 Text { x: 782px; y: 11px; text <- root.treasury; color: #c5e3dc; font-size: 18px; font-weight: 670; }
                 Text { x: 851px; y: 13px; width: 72px; font-size: 15px; font-weight: 650;
                     color <- root.darkness > 0.5 ? #b7d6ff : #efd69a; text <- @tr("time-of-day", period: root.season); }
@@ -1050,47 +1053,47 @@ export component Ironwood inherits Window {
             }
             Rectangle {
                 visible <- true;
-                x: 19px; y: 65px; width: 188px; height: 59px; background: #141313eb;
+                x: 19px; y: 65px; width: 213px; height: 59px; background: @linear-gradient(90deg,#18161bfa,#101216e9);
                 border-width: 1px; border-color <- root.hero-selected && !root.frost && !root.ranger-selected ? #ffe19b : #73593a; border-radius: 4px;
                 Emblem { x: 5px; y: 7px; width: 44px; height: 44px; kind: 11; }
                 Rectangle { x: 4px; y: 6px; width: 46px; height: 46px; border-color: #b79256; border-width: 1px; }
-                Text { x: 54px; y: 7px; font-size: 13px; font-weight: 650; color: #ffe1a2; text <- root.hero; }
-                Rectangle { x: 54px; y: 30px; width: 119px; height: 8px; background: #070b09;
-                    Rectangle { width <- root.health-one * 119px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
-                Rectangle { x: 54px; y: 41px; width: 119px; height: 6px; background: #050e14;
-                    Rectangle { width <- root.energy * 119px; height: 6px; background: #3888d1; } }
+                Text { x: 58px; y: 6px; width: 148px; overflow <- elide; max-lines: 1; font-size: 15px; font-weight: 650; color: #ffe1a2; text <- root.hero; }
+                Rectangle { x: 58px; y: 31px; width: 143px; height: 8px; background: #070b09;
+                    Rectangle { width <- root.health-one * 143px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
+                Rectangle { x: 58px; y: 43px; width: 143px; height: 6px; background: #050e14;
+                    Rectangle { width <- root.energy * 143px; height: 6px; background: #3888d1; } }
                 hero-select := TouchArea { width: 100%; height: 100%; clicked => { root.action("f1"); } }
             }
             Rectangle {
                 visible <- root.has-companion;
-                x: 19px; y: 128px; width: 188px; height: 59px; background: #141313eb;
+                x: 19px; y: 128px; width: 213px; height: 59px; background: @linear-gradient(90deg,#18161bfa,#101216e9);
                 border-width: 1px; border-color <- root.hero-selected && root.frost ? #ffe19b : #73593a; border-radius: 4px;
                 Emblem { x: 5px; y: 7px; width: 44px; height: 44px; kind: 18; }
                 Rectangle { x: 4px; y: 6px; width: 46px; height: 46px; border-color: #b79256; border-width: 1px; }
-                Text { x: 54px; y: 7px; font-size: 13px; font-weight: 650; color: #ffe1a2; text <- root.companion; }
-                Rectangle { x: 54px; y: 30px; width: 119px; height: 8px; background: #070b09;
-                    Rectangle { width <- root.health-two * 119px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
-                Rectangle { x: 54px; y: 41px; width: 119px; height: 6px; background: #050e14;
-                    Rectangle { width <- root.mana-two * 119px; height: 6px; background: #3888d1; } }
+                Text { x: 58px; y: 6px; width: 148px; overflow <- elide; max-lines: 1; font-size: 15px; font-weight: 650; color: #ffe1a2; text <- root.companion; }
+                Rectangle { x: 58px; y: 31px; width: 143px; height: 8px; background: #070b09;
+                    Rectangle { width <- root.health-two * 143px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
+                Rectangle { x: 58px; y: 43px; width: 143px; height: 6px; background: #050e14;
+                    Rectangle { width <- root.mana-two * 143px; height: 6px; background: #3888d1; } }
                 companion-select := TouchArea { width: 100%; height: 100%; clicked => { root.action("f2"); } }
             }
             Rectangle {
                 visible <- root.has-ranger;
-                x: 19px; y <- root.ranger-top; width: 188px; height: 59px; background: #141313eb;
+                x: 19px; y <- root.ranger-top; width: 213px; height: 59px; background: @linear-gradient(90deg,#18161bfa,#101216e9);
                 border-width: 1px; border-color <- root.hero-selected && root.ranger-selected ? #ffe19b : #73593a; border-radius: 4px;
                 Emblem { x: 5px; y: 7px; width: 44px; height: 44px; kind: 29; }
                 Rectangle { x: 4px; y: 6px; width: 46px; height: 46px; border-color: #b79256; border-width: 1px; }
-                Text { x: 54px; y: 7px; font-size: 13px; font-weight: 650; color: #ffe1a2; text <- root.ranger; }
-                Rectangle { x: 54px; y: 30px; width: 119px; height: 8px; background: #070b09;
-                    Rectangle { width <- root.health-three * 119px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
-                Rectangle { x: 54px; y: 41px; width: 119px; height: 6px; background: #050e14;
-                    Rectangle { width <- root.mana-three * 119px; height: 6px; background: #3888d1; } }
+                Text { x: 58px; y: 6px; width: 148px; overflow <- elide; max-lines: 1; font-size: 15px; font-weight: 650; color: #ffe1a2; text <- root.ranger; }
+                Rectangle { x: 58px; y: 31px; width: 143px; height: 8px; background: #070b09;
+                    Rectangle { width <- root.health-three * 143px; height: 8px; background: @linear-gradient(180deg,#aed480,#427e48); } }
+                Rectangle { x: 58px; y: 43px; width: 143px; height: 6px; background: #050e14;
+                    Rectangle { width <- root.mana-three * 143px; height: 6px; background: #3888d1; } }
                 ranger-select := TouchArea { width: 100%; height: 100%; clicked => { root.action("f3"); } }
             }
-            Rectangle { x: 19px; y <- root.has-companion && root.has-ranger ? 260px : root.has-companion || root.has-ranger ? 198px : 133px; width: 164px; height: 31px;
+            Rectangle { x: 19px; y <- root.has-companion && root.has-ranger ? 260px : root.has-companion || root.has-ranger ? 198px : 133px; width: 182px; height: 31px;
                 visible <- root.modern && root.idle-count > 0 && !root.spectator;
                 border-color: #927445; border-width: 1px; background: #211a13ea; border-radius: 3px;
-                Sigil { x: 5px; y: 4px; width: 23px; height: 23px; glyph: 4; }
+                Sigil { x: 5px; y: 4px; width: 23px; height: 23px; glyph: 34; }
                 Text { x: 34px; y: 6px; text <- (@tr("idle-workers") + "  ") + root.idle-count + "    F8"; font-size: 13px; color: #ffdb94; }
                 idle-worker := TouchArea { width: 100%; height: 100%; accessible-name <- @tr("cycle-idle-workers"); clicked => {root.action("idle-worker");} }
             }
@@ -1115,10 +1118,6 @@ export component Ironwood inherits Window {
             Rectangle { visible <- root.chapter != "" && !root.setup; x: 420px; y: 53px; width: 440px; height: 32px;
                 background: #0f1415ec; border-color: #a68249; border-width: 1px; border-radius: 3px;
                 Text { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; color: #ffe2a0; font-size: 14px; text <- root.chapter; }
-            }
-            Rectangle { visible <- root.realms && root.queue-note == ""; x: 269px; y: 469px; width: 242px; height: 25px;
-                background: #151615df; border-color: #84683e; border-width: 1px; border-radius: 2px;
-                Text { x: 9px; height: 25px; vertical-alignment: center; font-size: 13px; color: #e6d0a4; text <- root.stronghold; }
             }
             Rectangle { visible <- root.conditions != ""; x: 271px; y: 430px; width: 420px; height: 27px;
                 background: #0a171ad9; border-color: #6d9c95; border-width: 1px;
@@ -1155,29 +1154,29 @@ export component Ironwood inherits Window {
                 Text { visible <- root.hire-note == ""; x: 14px; y <- root.realms ? 227px : root.modern ? 194px : 158px; text <- root.selling ? @tr("sell-help") : @tr("recipes-moon-charm-hawkstone-30-gold");
                     color: #d4c5a1; font-size: 13px; }
             }
-            Rectangle { x: 38px; y: 509px; width: 188px; height: 27px;
-                key-1 := CouncilKey { x: 0px; width: 61px; height: 26px; label <- @tr("label-1-army"); invoke => { root.action(root.modern ? "all-army" : "1"); } }
-                key-2 := CouncilKey { x: 64px; width: 61px; height: 26px; label <- @tr("label-2-worker"); invoke => { root.action(root.modern ? "all-workers" : "2"); } }
-                key-base := CouncilKey { x: 128px; width: 60px; height: 26px; label <- @tr("keep"); invoke => { root.action("home"); } }
+            Rectangle { x: 20px; y: 504px; width: 227px; height: 32px;
+                key-1 := CouncilKey { x: 0px; width: 70px; height: 31px; label <- @tr("label-1-army"); invoke => { root.action(root.modern ? "all-army" : "1"); } }
+                key-2 := CouncilKey { x: 74px; width: 81px; height: 31px; label <- @tr("label-2-worker"); invoke => { root.action(root.modern ? "all-workers" : "2"); } }
+                key-base := CouncilKey { x: 159px; width: 68px; height: 31px; label <- @tr("keep"); invoke => { root.action("home"); } }
             }
-            key-audio := MenuKey { x: 1191px; y: 166px; label <- root.quiet ? @tr("mute-o") : @tr("audio-o");
+            // The two overview rows share one backdrop and remain separate targets.
+            Rectangle { x: 1044px; y: 65px; width: 216px; height: 99px;
+                border-color: #8e7450; border-width: 1px; background: #101318ec; border-radius: 4px;
+                Text { x: 12px; y: 7px; width: 194px; max-lines: 1; overflow <- elide; font-size: 15px;
+                    color: #ffda9e; font-weight: 660; text <- root.raid; }
+                Rectangle { x: 12px; y: 32px; width: 192px; height: 1px; background: #725e43; }
+                Text { x: 12px; y: 34px; height: 30px; width: 194px; font-size: 14px; color: #f5ebd5;
+                    vertical-alignment: center; text <- root.expedition; }
+                key-n := TouchArea { y: 33px; width: 100%; height: 32px; accessible-name <- root.expedition;
+                    clicked => { root.action("n"); } }
+                Text { x: 12px; y: 64px; height: 30px; text <- root.hunt; vertical-alignment: center; font-size: 14px; color: #f4d394; }
+                Text { x: 132px; y: 64px; width: 72px; height: 30px; text <- @tr("patrol");
+                    horizontal-alignment: right; vertical-alignment: center; font-size: 14px; color: #b4dac9; }
+                key-c := TouchArea { y: 65px; width: 100%; height: 34px; accessible-name <- root.hunt;
+                    clicked => { root.action("c"); } }
+            }
+            key-audio := MenuKey { x: 1184px; y: 169px; width: 76px; label <- root.quiet ? @tr("mute-o") : @tr("audio-o");
                 invoke => { root.quiet = !root.quiet; } }
-            Rectangle { x: 1076px; y: 134px; width: 184px; height: 28px; background: #18140edb;
-                border-color: #796440; border-width: 1px; border-radius: 3px;
-                Text { x: 12px; height: 28px; text <- root.hunt; vertical-alignment: center; font-size: 13px; color: #e8cc8a; }
-                Text { x: 126px; height: 28px; text <- @tr("patrol"); vertical-alignment: center; font-size: 13px; color: #c4ddb8; }
-                key-c := TouchArea { width: 100%; height: 28px; clicked => { root.action("c"); } }
-            }
-            Rectangle { x: 1076px; y: 102px; width: 184px; height: 28px; background: #131614d9;
-                border-color: #796440; border-width: 1px; border-radius: 3px;
-                Text { width: 184px; height: 28px; font-size: 12px; color: #efd79f;
-                    horizontal-alignment: center; vertical-alignment: center; text <- root.expedition; }
-                key-n := TouchArea { width: 100%; height: 100%; clicked => { root.action("n"); } }
-            }
-            Rectangle { x: 1076px; y: 66px; width: 184px; height: 32px; border-color: #886841; border-width: 1px; background: #1c1210db; border-radius: 3px;
-                Text { width: 184px; height: 32px; font-size: 14px; color: #f2c796; font-weight: 660;
-                    horizontal-alignment: center; vertical-alignment: center; text <- root.raid; }
-            }
             Rectangle { visible <- root.queue-note != ""; x: 270px; y: 466px;
                 width: 298px; height: 27px; border-color: #91744b; border-width: 1px;
                 background: #100e0ddf; border-radius: 3px;
@@ -1195,9 +1194,9 @@ export component Ironwood inherits Window {
                     text <- root.aim-error != "" ? root.aim-error : root.mode == "q" ? (root.frost ? @tr("frost-ring-ready") : @tr("starfall-ready")) : @tr("can-build"); }
             }
             Rectangle {
-                x: 270px; y: 499px; width: 539px; height: 33px; background: @linear-gradient(90deg,#0b0c10e8,#211c1ba2,#15111300); border-radius: 3px;
-                Rectangle { width: 3px; height: 33px; background: #d3ae68; }
-                Text { x: 12px; height: 33px; vertical-alignment: center; text <- root.hint; color: #ffe3ac; font-size: 14px; font-weight: 570; }
+                visible <- root.hint != ""; x: 270px; y: 499px; width: 759px; height: 36px; background: @linear-gradient(90deg,#0b0c10e8,#211c1ba2,#15111300); border-radius: 3px;
+                Rectangle { width: 3px; height: 36px; background: #d3ae68; }
+                Text { x: 12px; height: 36px; width: 737px; max-lines: 1; overflow <- elide; vertical-alignment: center; text <- root.hint; color: #ffe3ac; font-size: 15px; font-weight: 570; }
             }
             Rectangle {
                 y: 544px; width: 1280px; height: 176px;
@@ -1263,23 +1262,31 @@ export component Ironwood inherits Window {
                 Emblem { visible <- Model.count(root.roster) == 0 && root.portrait != 19 && root.portrait != 10 && root.portrait != 12 && root.portrait >= 0; x: 277px; y: 19px; width: 136px; height: 140px; kind <- root.portrait; }
                 Sigil { visible <- root.portrait == 10 || root.portrait == 12; glyph <- root.portrait == 12 ? 14 : 15;
                     x: 277px; y: 19px; width: 136px; height: 140px; }
-                Image { visible <- Model.count(root.roster) == 0 && root.portrait == 19; x: 277px; y: 19px; width: 136px; height: 140px; image-fit: fill;
-                    source: @image-url("assets/tactics.svg"); source-clip-x: 1152; source-clip-width: 128; source-clip-height: 128; }
-                Rectangle { x: 423px; y: 15px; width: 171px; height: 148px; background: #130f0e84; }
-                Text { x: 435px; y: 23px; width:148px; max-lines:1; overflow <- elide; text <- root.selection == "" ? @tr("warden") : root.selection; color: #f8d998; font-size: 17px; font-weight: 730; }
-                Text { x: 435px; y: 45px; color: #a6caba; text <- root.altitude-label; font-size: 11px; }
-                Rectangle { x: 434px; y: 62px; width: 149px; height: 10px; background: #090907; border-width: 1px; border-color: #735e38;
+                Sigil { visible <- Model.count(root.roster) == 0 && root.portrait == 19; x: 277px; y: 19px; width: 136px; height: 140px; glyph: 25; }
+                Image { width: 1280px; height: 176px; image-fit: fill; source: @image-url("assets/chassis.svg"); }
+                Rectangle { x: 425px; y: 17px; width: 167px; height: 144px; background: #121115; }
+                Text { x: 434px; y: 21px; width: 150px; max-lines: 1; overflow <- elide;
+                    text <- root.selection == "" ? @tr("warden") : root.selection; color: #ffe2a9; font-size: 18px; font-weight: 730; }
+                Rectangle { x: 434px; y: 48px; width: 149px; height: 10px; background: #090907; border-width: 1px; border-color: #735e38;
                     Rectangle { x: 1px; y: 1px; width <- root.hp * 147px; height: 8px;
                         background: @linear-gradient(180deg,#a6d589,#43855b,#24563e); }
                 }
-                Text { x: 434px; y: 76px; text <- root.detail; color: #eadfc9; font-size: 12px; font-weight: 600; }
-                Text { x: 434px; y: 96px; text <- root.status; color: #c0c4cd; font-size: 12px; }
-                Rectangle { x: 434px; y: 129px; width: 149px; height: 8px; background: #0c0b0b; border-width: 1px; border-color: #625036;
+                Text { x: 434px; y: 62px; width: 150px; height: 40px; wrap: word-wrap;
+                    text <- root.detail; color: #f5e8cf; font-size: 14px; font-weight: 620; }
+                Text { x: 434px; y: 104px; width: 150px; height: 39px; wrap: word-wrap;
+                    text <- root.status; color: #bcd7ed; font-size: 14px; }
+                Rectangle { x: 434px; y: 144px; width: 149px; height: 8px; background: #0c0b0b; border-width: 1px; border-color: #625036;
                     Rectangle { x: 1px; y: 1px; width <- root.progress * 147px; height: 6px;
                         background: @linear-gradient(180deg,#f4d394,#9b622a); }
                 }
-                Text { x: 434px; y: 139px; text <- root.study-status; font-size: 11px; color: #c7ab79; }
-                Image { width: 1280px; height: 176px; image-fit: fill; source: @image-url("assets/chassis.svg"); }
+                unit-info := HoverHandler { x: 423px; y: 15px; width: 171px; height: 148px; }
+                Rectangle { visible <- unit-info.hovered; x: 278px; y: -118px; width: 392px; height: 108px;
+                    border-color: #ac884c; border-width: 1px; background: #101216fa; border-radius: 4px;
+                    Text { x: 14px; y: 10px; width: 362px; font-size: 16px; font-weight: 680; color: #ffde99; text <- root.selection; }
+                    Text { x: 14px; y: 36px; width: 362px; font-size: 14px; color: #d9e8de; text <- root.altitude-label; }
+                    Text { x: 14px; y: 59px; width: 362px; font-size: 14px; color: #dbc294; text <- root.study-status; }
+                    Text { visible <- root.realms; x: 14px; y: 81px; width: 362px; font-size: 14px; color: #c5d8de; text <- root.stronghold; }
+                }
                 Rectangle { visible <- Model.count(root.roster) > 0; x: 278px; y: 20px; width: 134px; height: 137px; background: #100f10fb;
                     Text { width: 134px; height: 21px; font-size: 12px; font-weight: 620; color: #edcb87;
                         horizontal-alignment: center; vertical-alignment: center;
@@ -1297,9 +1304,9 @@ export component Ironwood inherits Window {
                 Rectangle { x: 759px; y: 20px; width: 1px; height: 136px; background: #654d31; }
                 Rectangle { x: 894px; y: 20px; width: 1px; height: 136px; background: #654d31; }
                 Text { x: 625px; y: 22px; width: 126px; horizontal-alignment: center; text <- root.command-title;
-                    color: #ffde98; font-weight: 720; font-size: 14px; }
+                    color: #ffde98; font-weight: 720; font-size: 15px; }
                 Text { x: 625px; y: 45px; width: 126px; horizontal-alignment: center; text <- root.roster-hint;
-                    color: #adcbbb; font-size: 12px; }
+                    color: #baddcc; font-size: 13px; }
                 Rectangle { visible <- root.mixed; x: 626px; y: 67px; width: 124px; height: 88px;
                     for group in root.squads : SquadPortrait {
                         entry <- group; dense <- Model.count(root.squads) > 6; choose => { root.send("subgroup",group.idx,0,0,0); }
@@ -1307,9 +1314,9 @@ export component Ironwood inherits Window {
                 }
                 Rectangle { visible <- !root.mixed; x: 630px; y: 67px; width: 114px; height: 84px;
                     Rectangle { width: 114px; height: 1px; background: #6a5437; }
-                    Text { y: 10px; width: 114px; horizontal-alignment: center; font-size: 13px; text <- root.line-one; color: #efcf98; }
-                    Text { y: 34px; width: 114px; horizontal-alignment: center; font-size: 13px; text <- root.line-two; color: #c8c6ba; }
-                    Text { y: 58px; width: 114px; horizontal-alignment: center; font-size: 12px; text <- root.line-three; color: #c8c6ba; }
+                    Text { y: 10px; x: -8px; width: 130px; max-lines: 1; overflow <- elide; horizontal-alignment: center; font-size: 14px; text <- root.line-one; color: #efcf98; }
+                    Text { y: 34px; x: -8px; width: 130px; max-lines: 1; overflow <- elide; horizontal-alignment: center; font-size: 14px; text <- root.line-two; color: #c8c6ba; }
+                    Text { y: 58px; x: -8px; width: 130px; max-lines: 1; overflow <- elide; horizontal-alignment: center; font-size: 14px; text <- root.line-three; color: #c8c6ba; }
                 }
                 Rectangle { visible <- root.hero-selected; x <- root.bag-x; y <- root.bag-y - 544px; width: 96px; height: 130px;
                     for item in root.pack : InventorySlot {

@@ -25,7 +25,7 @@ link an XRack script and build a consistent snapshot.
 
 ## Open the standalone game editor
 
-Use the [standalone game editor](../examples/game-editor/README.md#workspace-and-recovery) to edit Tiled maps, scene hierarchies, prefabs and graphs. It supports local model imports, 3D selection and dragging, checked motion fields, isolated play sessions and desktop export.
+Run `bazel run //:studio` to open the [standalone game editor](../crates/xrack-game-editor/README.md#run-studio) to edit Tiled maps, scene hierarchies, prefabs and graphs. It supports local model imports, 3D selection and dragging, checked motion fields, isolated play sessions and desktop export.
 
 To preview a UI, open its `.xr` file in VS Code and run [XRack: Open Live Preview](editor.md#live-preview).
 

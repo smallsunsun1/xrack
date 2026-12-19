@@ -894,7 +894,7 @@ impl Battle {
                     x: d.pos.0,
                     z: d.pos.1,
                     altitude: self.surface.height(d.pos),
-                    left: self.screen(d.pos).0 - 33.,
+                    center: self.screen(d.pos).0,
                     top: self.screen(d.pos).1 + 11.,
                     serial: i64::from(d.id),
                     tier: i64::from(d.item.tier),
@@ -1352,11 +1352,7 @@ impl Battle {
                     {
                         format!("+{}", self.profile().skill_points())
                     } else {
-                        match c.blocked {
-                            Some(reason) if reason.chars().count() > 4 => "Locked".to_owned(),
-                            Some(reason) => reason.to_owned(),
-                            None => String::new(),
-                        }
+                        String::new()
                     };
                     CardEntry {
                         slot: c.index as i64,
@@ -1368,11 +1364,6 @@ impl Battle {
                             c.key.to_ascii_uppercase()
                         },
                         title: c.name.into(),
-                        caption: if c.name.chars().count() <= 6 {
-                            c.name.into()
-                        } else {
-                            String::new()
-                        },
                         note: c.blocked.map_or_else(
                             || c.note.clone(),
                             |reason| format!("{reason}  ·  {}", c.note),
@@ -1650,7 +1641,7 @@ impl Battle {
         ui.set_detail(match primary {
             Some(u) if self.debug => format!("Collision radius   {:.2}", u.radius),
             Some(u) if selected.len() == 1 && u.kind.power() > 0 => format!(
-                "Health {hp}/{max}   Attack {}",
+                "Health {hp}/{max}\nAttack {}",
                 u.kind.power()
                     + if self.expanded {
                         realm.attack(u.kind)
@@ -1669,7 +1660,7 @@ impl Battle {
                         0
                     }
             ),
-            Some(_) => format!("Health {hp} / {max}    Forge {}", self.blue.academy.forge),
+            Some(_) => format!("Health {hp} / {max}\nForge {}", self.blue.academy.forge),
             None => "Drag to select units".into(),
         });
         let lifetime =
@@ -1700,7 +1691,7 @@ impl Battle {
             Some(u) if u.kind == self.active_kind() => {
                 let (earned, required) = self.profile().progress();
                 (
-                    format!("Mana {}    XP {earned}/{required}", self.profile().mana),
+                    format!("Mana {}\nXP {earned}/{required}", self.profile().mana),
                     f64::from(earned) / f64::from(required),
                 )
             }
@@ -1781,7 +1772,7 @@ impl Battle {
             ui.set_status(if k.resource() {
                 "Right-click to gather".into()
             } else if k.power() > 0 {
-                format!("Base attack {}   Distance {:.1}", k.power(), k.reach())
+                format!("Base attack {}\nDistance {:.1}", k.power(), k.reach())
             } else {
                 "No active attacks".into()
             });

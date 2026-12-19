@@ -211,6 +211,10 @@ impl Tabs {
             (&mut self.lower[side - 2], &mut self.lower_active[side - 2])
         }
     }
+    pub(super) fn has_floating(&self) -> bool {
+        !self.floating.is_empty()
+    }
+
     pub fn valid(&self) -> bool {
         let mut ids = Vec::new();
         for side in 0..5 {

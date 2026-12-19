@@ -2,4 +2,6 @@
 /assets/*.glb
 /assets/*.png
 !/assets/legends.png
+!/assets/maneuvers.png
+!/assets/treasures.png
 !/assets/hero_*.glb

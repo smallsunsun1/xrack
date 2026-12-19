@@ -1,5 +1,7 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
+exports_files(["assets/xrack.png"], visibility = ["//crates/xrack-game-editor:__pkg__"])
+
 rust_binary(
     name = "reference_generator",
     srcs = ["reference.rs"],

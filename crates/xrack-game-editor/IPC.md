@@ -60,7 +60,10 @@ owns runtime asset resolution and component behavior.
 ## Wire format
 
 Each message has two little-endian unsigned 32-bit lengths, a UTF-8 JSON
-header (1 to 32 KiB) and an optional binary body (at most 3,751,936 bytes).
+header (1 to 32 KiB) and an optional binary body. The default body limit
+is 3,751,936 bytes. A negotiated high-density PNG response is bounded by
+the requested RGBA8 frame size plus 64 KiB. This exception only applies
+to a matching frame response. Scene and command limits stay unchanged.
 The client sends one request at a time. The player starts with
 `--studio-ipc`. Logs go to stderr. The portable channel uses stdin/stdout.
 
@@ -249,7 +252,7 @@ negotiated capabilities determine which buttons are available.
    In Ironwood, the keep's `IronwoodRules` record stays with the game.
    Placement IDs survive the round trip. The host also supplies the palette
    in the outliner.
-2. [The linked surface](../../examples/game-editor/connected/tools.rs)
+2. [The linked surface](app/connected/tools.rs)
    mounts the actual [Studio component](ui/studio.xr)
    in a dynamic child with its own scope and logical window geometry. It
    uses a temporary single-level project while the main player is paused.
@@ -440,6 +443,34 @@ worker posts completion through a weak UI reference. A heartbeat continues
 to handle timeouts and idle requests. Neither endpoint waits for GPU work on
 the editor UI thread. A host without this capability continues using `step`.
 
+During trial play the editor retains the authoring component and its
+session outside the active dynamic container. Returning to edit or
+stopping the trial remounts that same component, including unsaved
+changes and history. Only the foreground view participates in layout.
+While a shared Metal session plays, an 8 ms heartbeat complements reply
+notifications. Pose-only requests are spaced by at least one quarter
+of a fixed simulation step. Input and authoritative steps retain priority.
+
+## Native viewport density
+
+`native-frame-size` is negotiated independently of the transfer method.
+The editor uses the measured game rectangle and the window scale factor
+to choose a physical size. It sends `raster` in `step`, `present` and
+`peer_step`. Its integer value counts 16 × 9 pixel blocks per axis. The
+valid range is 80 through 240. A value of 144 requests 2304 × 1296.
+A missing field or an endpoint without this feature uses 1280 × 720.
+The logical scene, mouse input, drag offsets, picking and selection
+overlays all stay in the same 1280 × 720 coordinate system.
+
+A size change schedules a fresh frame even when the game is paused.
+A new density applies to the next available slot. Each lease retains
+its own dimensions until all GPU reads finish. A Metal producer reserves
+fixed offsets for three 4K frames before the first import, maps the
+required page range per slot, and aligns each row to 256 bytes. An
+existing mapping is never truncated on resize. The importer only rebuilds
+texture bindings when the raster changes. The pipeline and sampler stay
+live across resizes.
+
 ## Frame transport
 
 - `--transport auto` prefers Metal on Apple silicon. The game and editor
@@ -454,11 +485,15 @@ the editor UI thread. A host without this capability continues using `step`.
 - `--transport png` requests GPU rendering with PNG readback and upload.
   Local frames use stored DEFLATE blocks without adaptive scanline filters,
   trading pipe bandwidth for shorter encode and decode times. Allow about
-  3.7 MB per 1280 × 720 frame. File exports keep their usual compression.
+  3.7 MB per 1280 × 720 frame, or about 12 MB at 2304 × 1296. File
+  exports keep their usual compression.
   Platforms without Metal use this route. The check command
   also reads back the final editor window to test actual composition.
 - `--check 20` steps the game and composites an offscreen editor frame.
-  An optional `XRACK_STUDIO_CAPTURE` path saves that frame.
+  An optional `XRACK_STUDIO_CAPTURE` path saves that frame at 2× by
+  default. `XRACK_STUDIO_CAPTURE_SCALE` accepts a value from 1 to 2.5.
+  The command prints the game raster separately from the editor image.
+  Interactive windows always follow the active monitor.
 
 ## Verification
 

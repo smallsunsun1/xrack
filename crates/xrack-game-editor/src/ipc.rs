@@ -14,6 +14,56 @@ pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
 pub const SLOTS: usize = 3;
 pub const FRAME_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
+pub const MAX_FRAME_BYTES: usize = FRAME_BYTES * 9;
+pub const NATIVE_FRAMES: &str = "native-frame-size";
+
+/// Output density in 16 by 9 pixel cells. Input coordinates and the
+/// simulation remain in the 1280 by 720 logical space at every density.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u16", into = "u16")]
+pub struct FrameSize(u16);
+impl Default for FrameSize {
+    fn default() -> Self {
+        Self(80)
+    }
+}
+impl TryFrom<u16> for FrameSize {
+    type Error = io::Error;
+    fn try_from(n: u16) -> io::Result<Self> {
+        if (80..=240).contains(&n) {
+            Ok(Self(n))
+        } else {
+            Err(invalid("Invalid viewport raster size"))
+        }
+    }
+}
+impl From<FrameSize> for u16 {
+    fn from(size: FrameSize) -> Self {
+        size.0
+    }
+}
+impl FrameSize {
+    pub fn for_scale(scale: f64) -> Self {
+        if !scale.is_finite() {
+            return Self::default();
+        }
+        Self(((scale.clamp(1., 3.) * 80.) - 1e-7).ceil() as u16)
+    }
+    pub fn dimensions(self) -> [u32; 2] {
+        [u32::from(self.0) * 16, u32::from(self.0) * 9]
+    }
+    pub fn scale(self) -> f32 {
+        f32::from(self.0) / 80.
+    }
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    fn payload(self) -> usize {
+        let [w, h] = self.dimensions();
+        (w * h * 4) as usize + 64 * 1024
+    }
+}
+
 pub const MAX_SCENE: usize = 2 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 96;
 pub const MAX_STEPS: u32 = 120;
@@ -47,8 +97,30 @@ pub fn invalid(s: impl Into<String>) -> io::Error {
 }
 
 pub fn write<T: Serialize>(w: &mut impl Write, msg: &T, body: &[u8]) -> io::Result<()> {
+    write_bounded(w, msg, body, PAYLOAD)
+}
+
+pub fn write_response(
+    w: &mut impl Write,
+    reply: &Reply,
+    body: &[u8],
+    raster: FrameSize,
+) -> io::Result<()> {
+    let limit = if matches!(reply, Reply::Rendered { .. } | Reply::PeerFrame { .. }) {
+        raster.payload()
+    } else {
+        PAYLOAD
+    };
+    write_bounded(w, reply, body, limit)
+}
+fn write_bounded<T: Serialize>(
+    w: &mut impl Write,
+    msg: &T,
+    body: &[u8],
+    limit: usize,
+) -> io::Result<()> {
     let header = serde_json::to_vec(msg)?;
-    if header.len() > HEADER || body.len() > PAYLOAD {
+    if header.len() > HEADER || body.len() > limit {
         return Err(invalid("Packet exceeds protocol limits"));
     }
     w.write_all(&(header.len() as u32).to_le_bytes())?;
@@ -59,17 +131,34 @@ pub fn write<T: Serialize>(w: &mut impl Write, msg: &T, body: &[u8]) -> io::Resu
 }
 
 pub fn read<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<(T, Vec<u8>)> {
+    read_bounded(r, |_| PAYLOAD)
+}
+/// Large binary bodies are permitted only for requested frame responses.
+pub fn read_response(r: &mut impl Read, request: &Request) -> io::Result<(Reply, Vec<u8>)> {
+    read_bounded(r, |reply| match (request, reply) {
+        (Request::Step { raster, .. }, Reply::Rendered { .. })
+        | (Request::PeerStep { raster, .. }, Reply::PeerFrame { .. }) => raster.payload(),
+        _ => PAYLOAD,
+    })
+}
+fn read_bounded<T: DeserializeOwned>(
+    r: &mut impl Read,
+    limit: impl FnOnce(&T) -> usize,
+) -> io::Result<(T, Vec<u8>)> {
     let mut word = [0; 4];
     r.read_exact(&mut word)?;
     let size = u32::from_le_bytes(word) as usize;
     r.read_exact(&mut word)?;
     let payload = u32::from_le_bytes(word) as usize;
-    if !(1..=HEADER).contains(&size) || payload > PAYLOAD {
+    if !(1..=HEADER).contains(&size) || payload > MAX_FRAME_BYTES + 64 * 1024 {
         return Err(invalid("Bad packet size"));
     }
     let mut header = vec![0; size];
     r.read_exact(&mut header)?;
     let message = serde_json::from_slice(&header)?;
+    if payload > limit(&message) {
+        return Err(invalid("Unexpected packet size"));
+    }
     let mut bytes = vec![0; payload];
     r.read_exact(&mut bytes)?;
     Ok((message, bytes))
@@ -89,6 +178,7 @@ impl Hello {
     pub fn new(game: &str, build: &str, metal: bool) -> Self {
         let mut capabilities = vec![
             SIM.into(),
+            NATIVE_FRAMES.into(),
             PNG.into(),
             INPUT.into(),
             OBJECTS.into(),
@@ -143,6 +233,7 @@ impl Hello {
                 WORKBENCH => workbench,
                 PAIR => pair,
                 PRESENT => supports(METAL) && supports(PRESENT),
+                NATIVE_FRAMES => supports(NATIVE_FRAMES),
                 SIM | OBJECTS | SCENE | SIMULATION | LIVE | METAL | PNG | INPUT | EDIT => {
                     supports(name)
                 }
@@ -157,6 +248,7 @@ impl Hello {
         }
         Ok(Session {
             metal: supports(METAL),
+            native_frames: supports(NATIVE_FRAMES),
             present: supports(METAL) && supports(PRESENT),
             input,
             edit,
@@ -169,6 +261,8 @@ impl Hello {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub metal: bool,
+    #[serde(default)]
+    pub native_frames: bool,
     #[serde(default)]
     pub present: bool,
     pub input: bool,
@@ -229,6 +323,8 @@ pub enum Request {
         schema: u32,
     },
     Step {
+        #[serde(default, skip_serializing_if = "FrameSize::is_default")]
+        raster: FrameSize,
         seq: u64,
         slot: usize,
         steps: u32,
@@ -237,6 +333,8 @@ pub enum Request {
         phase_micros: Option<u16>,
     },
     Present {
+        #[serde(default, skip_serializing_if = "FrameSize::is_default")]
+        raster: FrameSize,
         seq: u64,
         slot: usize,
         tick: u64,
@@ -285,6 +383,8 @@ pub enum Request {
         port: u16,
     },
     PeerStep {
+        #[serde(default, skip_serializing_if = "FrameSize::is_default")]
+        raster: FrameSize,
         seq: u64,
         slot: usize,
         steps: u32,
@@ -456,6 +556,17 @@ pub enum Reply {
     Closed,
 }
 
+impl Request {
+    pub fn raster(&self) -> FrameSize {
+        match self {
+            Self::Step { raster, .. }
+            | Self::PeerStep { raster, .. }
+            | Self::Present { raster, .. } => *raster,
+            _ => FrameSize::default(),
+        }
+    }
+}
+
 pub fn validate_step(
     session: Session,
     steps: u32,
@@ -515,6 +626,45 @@ mod tests {
             .negotiate(&Hello::new("sample", "other", false))
             .unwrap();
         assert!(frame_phase(portable, 1).is_err());
+    }
+    #[test]
+    fn raster_density_is_bounded_without_rescaling_input() {
+        assert_eq!(FrameSize::for_scale(f64::NAN).dimensions(), [1280, 720]);
+        assert_eq!(FrameSize::for_scale(0.45).dimensions(), [1280, 720]);
+        assert_eq!(FrameSize::for_scale(1.4125).dimensions(), [1808, 1017]);
+        assert_eq!(FrameSize::for_scale(2.).dimensions(), [2560, 1440]);
+        assert_eq!(FrameSize::for_scale(100.).dimensions(), [3840, 2160]);
+        for n in [0, 79, 241, 65535] {
+            assert!(serde_json::from_str::<FrameSize>(&n.to_string()).is_err());
+        }
+        let mut old = Hello::new("demo", "a", true);
+        let new = old.clone();
+        old.capabilities.retain(|f| f != NATIVE_FRAMES);
+        assert!(!new.negotiate(&old).unwrap().native_frames);
+        let session = new.negotiate(&new).unwrap();
+        assert!(session.native_frames);
+        assert!(
+            validate_step(
+                session,
+                1,
+                0,
+                &[Input::Pointer {
+                    phase: 0,
+                    x: 1280,
+                    y: 720
+                }]
+            )
+            .is_err()
+        );
+        let mut oversized = Vec::new();
+        let header = br#"{"op":"closed"}"#;
+        oversized.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        oversized.extend_from_slice(&((PAYLOAD + 1) as u32).to_le_bytes());
+        oversized.extend_from_slice(header);
+        assert_eq!(
+            read::<Reply>(&mut oversized.as_slice()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
     #[test]
     fn optional_permissions_do_not_change_the_protocol() {

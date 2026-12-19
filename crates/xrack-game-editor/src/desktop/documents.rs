@@ -1,5 +1,6 @@
 //! Desktop document navigation. Stage the target before replacing the
 //! live editor. File dialogs never get direct write access to open maps.
+mod history;
 use super::{Editor, SceneScope, Studio, invalid};
 use std::{
     cell::RefCell,
@@ -32,7 +33,7 @@ impl Target {
 #[derive(Default)]
 pub(super) struct Navigation {
     pending: Option<Target>,
-    recent: Vec<Target>,
+    recent: history::History,
 }
 
 impl Editor {
@@ -80,11 +81,15 @@ impl Editor {
         self.clear_owned()?;
         next.open_workspace();
         next.nav.recent = std::mem::take(&mut self.nav.recent);
-        next.nav.recent.retain(|p| p != &previous && p != &current);
-        if previous.path().exists() {
-            next.nav.recent.insert(0, previous);
-        }
-        next.nav.recent.truncate(4);
+        next.nav.recent.search("");
+        // History is optional. Never roll back a successful open because
+        // the settings directory is locked or read-only.
+        let recent = next
+            .nav
+            .recent
+            .visit(&previous)
+            .and_then(|()| next.nav.recent.visit(&current));
+        ui.set_history_warning(recent.is_err());
         next.plugins = std::mem::take(&mut self.plugins);
         next.preview = matches!(current, Target::Project(_));
         *self = next;
@@ -100,19 +105,7 @@ impl Editor {
         ui.set_content_model(Default::default());
         ui.set_browser_model(Default::default());
         ui.set_candidates(Vec::new());
-        ui.set_recent_files(
-            self.nav
-                .recent
-                .iter()
-                .enumerate()
-                .map(|(i, target)| crate::studio_ui::Entry {
-                    slot: i as i64,
-                    key: i as i64,
-                    label: target.label(),
-                    chosen: false,
-                })
-                .collect(),
-        );
+        self.nav.recent.publish(ui, &current);
         ui.invoke_reset_workspace();
         self.set_terrain(ui)?;
         Ok(())
@@ -178,14 +171,25 @@ impl Editor {
                         Target::New(path.into(), template.id)
                     }
                     "empty" => Target::New(path.into(), "empty"),
-                    "recent" => path
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| self.nav.recent.get(i))
-                        .cloned()
-                        .ok_or_else(|| invalid("Select a recent project"))?,
+                    "recent" => self.nav.recent.target(path, &self.location())?,
                     _ => return Err(invalid("Unknown file action")),
                 };
+                // Starting a separate executable is always an explicit user
+                // action. A manifest may describe levels but never its host.
+                if let Target::Project(root) = &target
+                    && root.join("game.json").is_file()
+                {
+                    let root = root.canonicalize()?;
+                    crate::ProjectDocument::load(&root, None)?;
+                    if !ui.get_can_connect_host() {
+                        return Err(invalid(
+                            "Open this game with Studio and a trusted game host",
+                        ));
+                    }
+                    ui.set_game_folder(root.to_string_lossy().into_owned());
+                    ui.set_hub(true);
+                    return Ok("Select the trusted executable built for this project");
+                }
                 if !self.can_leave() {
                     self.nav.pending = Some(target);
                     return Ok("Choose what to do with unsaved edits");
@@ -195,6 +199,23 @@ impl Editor {
         };
         self.move_to(ui, destination)?;
         Ok("Workspace switched")
+    }
+
+    fn history_action(&mut self, ui: &mut Studio, operation: &str, path: &str) -> io::Result<()> {
+        let current = self.location();
+        let history = &mut self.nav.recent;
+        match operation {
+            "history-init" => history.attach(Path::new(path), &current)?,
+            "history-refresh" => history.refresh()?,
+            "history-search" => history.search(path),
+            "history-pin" | "history-remove" => {
+                history.change(path, &current, operation == "history-remove")?
+            }
+            "history-host" => history.visit(&Target::Project(path.into()))?,
+            _ => return Err(invalid("Unknown history action")),
+        }
+        history.publish(ui, &current);
+        Ok(())
     }
 
     pub(super) fn bind_documents(
@@ -207,6 +228,13 @@ impl Editor {
             ui.file_action()
                 .connect_component(ui.as_weak(), move |ui, (action, path)| {
                     let mut state = editor.borrow_mut();
+                    if action.starts_with("history-") {
+                        let result = state.history_action(ui, action, path);
+                        if action != "history-search" {
+                            ui.set_history_warning(result.is_err());
+                        }
+                        return;
+                    }
                     let result = state.navigate(ui, action, path);
                     ui.set_pending_file(
                         state
@@ -235,4 +263,45 @@ impl Editor {
                 }),
         );
     }
+}
+
+/// Inspect the manifest and entry points without starting game code or
+/// rewriting project files. Use check_project_with_profile for simulation.
+pub fn inspect_project(root: &Path, profile: &crate::GameProfile) -> io::Result<String> {
+    use serde_json::json;
+    let root = root.canonicalize()?;
+    let result = if root.join("game.json").is_file() {
+        let levels = crate::ProjectDocument::levels(&root)?;
+        let entry = crate::ProjectDocument::load(&root, None)?;
+        for name in &levels {
+            crate::ProjectDocument::load(&root, Some(name))?;
+        }
+        json!({
+            "type":"game","game":entry.game,"levels":levels,"entry":entry.level,
+            "scene_schema":entry.schema,"requires":entry.requires,"needs_host":true,
+            "workspace":entry.workspace.is_some()
+        })
+    } else {
+        let (catalog, _) = super::levels::read_catalog(&root)?;
+        let missing: Vec<_> = (0..catalog.names().len())
+            .filter_map(|idx| {
+                let name = catalog.file(idx).ok()?;
+                let path = root.join(&name);
+                (!path.is_file() || path.canonicalize().ok().as_ref() != Some(&path))
+                    .then_some(name)
+            })
+            .collect();
+        let reason = profile
+            .clone()
+            .resolve(&catalog)
+            .err()
+            .map(|e| e.to_string());
+        json!({
+            "type":"studio","levels":catalog.names(),"entry":catalog.names()[catalog.entry()],
+            "modules":catalog.modules(),"module_error":reason,"missing_scenes":missing,
+            "recovery":root.join(".xrack-recovery").is_file(),
+            "compatible":reason.is_none() && missing.is_empty()
+        })
+    };
+    Ok(serde_json::to_string_pretty(&result)?)
 }

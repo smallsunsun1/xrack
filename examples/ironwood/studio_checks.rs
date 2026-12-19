@@ -20,11 +20,13 @@ fn capture_after(
             None,
         ))
         .map_err(|e| io::Error::other(e.to_string()))?;
-        scene.render(&mut gpu).map_err(io::Error::other)?;
+        scene
+            .render_scaled(&mut gpu, 2.)
+            .map_err(io::Error::other)?;
         gpu.poll_viewport_gpu_timing();
         advance();
         let data = scene
-            .render(&mut gpu)
+            .render_scaled(&mut gpu, 2.)
             .map_err(|e| io::Error::other(e.to_string()))?;
         std::fs::write(PathBuf::from(dir).join(name), data)?;
     }
@@ -52,7 +54,8 @@ fn open_view(path: &std::path::Path) -> io::Result<(studio::Studio, xrack_runtim
 fn game_viewport_owns_the_clock_and_preserves_the_draft() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("edit.tmj");
-    let (app, _scope) = open_view(&path)?;
+    let (mut app, _scope) = open_view(&path)?;
+    app.set_game_device_scale(2.);
     let source = std::fs::read(&path)?;
     let weak = app.as_weak();
     let mut driver = UiDriver::headless(app, Size::new(1440., 900.));

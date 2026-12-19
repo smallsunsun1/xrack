@@ -44,14 +44,15 @@ pub(super) struct Draft {
 }
 pub(super) struct Desk {
     slot: Rc<DynamicChildren>,
-    handle: i64,
+    handle: Option<i64>,
+    editor: studio::Studio,
     session: studio::LinkedStudio,
     _scope: SceneScope,
     _work: Bundle,
 }
 impl Drop for Desk {
     fn drop(&mut self) {
-        self.slot.remove(self.handle);
+        self.detach();
     }
 }
 impl Desk {
@@ -81,20 +82,35 @@ impl Desk {
             size: [1200., 740.],
             ..Default::default()
         });
-        let weak = child.as_weak();
-        let handle = slot.mount(child, weak);
         Ok(Self {
             slot,
-            handle,
+            editor: child,
+            handle: None,
             session,
             _scope: scope,
             _work: work,
         })
     }
     pub fn child(&self) -> io::Result<studio::Studio> {
-        self.slot
-            .get(self.handle)
-            .ok_or_else(|| invalid("Detached workbench"))
+        self.editor
+            .as_weak()
+            .upgrade()
+            .ok_or_else(|| invalid("Released workbench"))
+    }
+    // A hidden dynamic child still participates in scene preparation.
+    // Retain the live draft, history and callbacks outside the scene tree.
+    fn detach(&mut self) {
+        if let Some(id) = self.handle.take() {
+            self.slot.remove(id);
+        }
+    }
+    fn mount(&mut self) -> io::Result<()> {
+        if self.handle.is_none() {
+            let child = self.child()?;
+            let weak = child.as_weak();
+            self.handle = Some(self.slot.mount(child, weak));
+        }
+        Ok(())
     }
     pub(super) fn stage(
         &self,
@@ -158,6 +174,20 @@ impl Desk {
     }
 }
 impl Workspace {
+    pub(super) fn hide_tools(&mut self, ui: &mut ConnectedPlayer) {
+        if let Some(desk) = &mut self.desk {
+            desk.detach();
+        }
+        ui.set_tools_open(false);
+    }
+    pub(super) fn show_tools(&mut self, ui: &mut ConnectedPlayer) -> io::Result<()> {
+        self.desk
+            .as_mut()
+            .ok_or_else(|| invalid("Missing workbench"))?
+            .mount()?;
+        ui.set_tools_open(true);
+        Ok(())
+    }
     pub(super) fn tools_command(&mut self, ui: &mut ConnectedPlayer, cmd: &str) -> io::Result<()> {
         if !self.panel_ready() || !ui.get_tools_enabled() || !ui.get_writable() {
             return Ok(());
@@ -173,7 +203,7 @@ impl Workspace {
                 });
             }
             "discard-tools" if ui.get_trial() => {
-                ui.set_tools_open(false);
+                self.hide_tools(ui);
                 ui.set_failed(false);
                 ui.set_notice(String::new());
                 self.refresh = true;
@@ -195,7 +225,7 @@ impl Workspace {
                                 && prev.bytes == draft.bytes
                                 && prev.marks == draft.marks
                         }) {
-                            ui.set_tools_open(false);
+                            self.hide_tools(ui);
                             ui.set_failed(false);
                             ui.set_notice(String::new());
                             self.refresh = true;
@@ -263,7 +293,7 @@ impl Workspace {
         self.refresh = true;
         self.desk = None;
         self.staged = None;
-        ui.set_tools_open(false);
+        self.hide_tools(ui);
         ui.set_applying(false);
         ui.set_confirm_discard(false);
         ui.set_failed(false);

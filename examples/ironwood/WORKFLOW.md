@@ -51,6 +51,49 @@ The independent editor prefers Metal on Apple silicon. Its game host uses
 the same interpolation model with negotiated presentation requests.
 Portable PNG and multiplayer lockstep retain fixed-step updates.
 
+### High-density displays
+
+Studio uses the current monitor scale. The connected player renders at the
+physical viewport resolution up to 3840 × 2160. Select **Maximize** above
+the connected viewport to hide the side panels, then **Restore** to bring
+them back. The game continues at the same tick rate and keeps its selection.
+The static editor also has a maximize control in the game viewport toolbar.
+
+The connected editor footer shows the physical dimensions of the last
+received game frame. Its width and height can differ from the whole
+window. In the Ironwood HUD, hover over an action for its name, shortcut,
+requirements and effects. Hover over the selected unit's vitals to see
+terrain, sight, armor, current research and stronghold information.
+
+To inspect pixels without opening a window, run the following command from
+the initialized shell above. The file shows the entire editor at twice its
+logical resolution. The terminal also reports the physical game raster.
+
+```sh
+XRACK_STUDIO_CAPTURE="$HOME/Ironwood-Trial.png" "$editor" --project "$project" --game-host "$host" --level Training --surface trial --check 4
+```
+
+### Native presentation timing
+
+Use an optimized build on macOS with an unobstructed Metal window. The
+following launches a live trial using the same project variables.
+
+```sh
+profile_dir="$(mktemp -d /tmp/ironwood-profile.XXXXXXXX)"
+XRACK_FRAME_PROFILE_DIR="$profile_dir" XRACK_FRAME_STREAM=1 "$editor" --project "$project" --game-host "$host" --level Training --surface trial --transport metal
+```
+
+Run for at least 20 seconds and close the window normally. The same
+environment variables work with embedded Studio. Start Play in that
+window and measure only the playback interval. In the resulting
+`window-*.stream.csv`, join `submit` and `present` records by frame number.
+Discard the first three seconds of warmup. Sort the nonzero Metal
+presentation timestamps and divide the number of intervals by their total
+duration. Use differences between successive timestamps for percentiles.
+The two event kinds use different clock origins. Check the terminal
+`lost` count before trusting a run. The presentation rate includes
+interpolated frames and is independent of the 20 Hz game simulation.
+
 ## Record, replay and resume
 
 To save a live project session, select a fresh file name. Recording ends

@@ -1,7 +1,115 @@
 //! Search results are reconstructed before use, so a stale row cannot jump
 //! to an unrelated object after an asset refresh or a level switch.
-use super::{Editor, Entry, Studio, invalid, title};
-use std::io;
+use super::{Editor, Entry, Studio, WorldMap, invalid, row};
+use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
+
+// A revision is allocated by History on every committed change, including
+// branching after undo. Keep only the current index of each visited scene.
+// No mutable scene references or live ECS handles survive an edit.
+#[derive(Default)]
+pub(crate) struct SearchIndex(RefCell<HashMap<usize, Rc<SceneIndex>>>);
+
+struct SceneIndex {
+    revision: u64,
+    name: String,
+    objects: Vec<ObjectEntry>,
+    tree: Vec<(usize, usize)>,
+    components: Vec<(String, String)>,
+}
+
+struct ObjectEntry {
+    id: u32,
+    label: String,
+    folded: String,
+    component_ids: Vec<usize>,
+}
+
+impl SceneIndex {
+    fn build(map: &WorldMap, revision: u64, name: &str) -> Self {
+        let mut slots = HashMap::with_capacity(map.objects.len());
+        let mut names = HashMap::new();
+        let mut components = Vec::new();
+        let objects = map
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(slot, object)| {
+                let id = object.id;
+                slots.insert(id, slot);
+                let label = format!("#{id}   {}", map.label(id).unwrap_or(&object.kind));
+                let component_ids = map
+                    .scene
+                    .components(id)
+                    .into_iter()
+                    .flat_map(|fields| fields.keys())
+                    .map(|key| {
+                        *names.entry(key).or_insert_with(|| {
+                            components.push((key.clone(), key.to_lowercase()));
+                            components.len() - 1
+                        })
+                    })
+                    .collect();
+                ObjectEntry {
+                    id,
+                    folded: label.to_lowercase(),
+                    label,
+                    component_ids,
+                }
+            })
+            .collect();
+        let tree = map
+            .hierarchy()
+            .into_iter()
+            .map(|(id, depth)| (slots[&id], depth))
+            .collect();
+        Self {
+            revision,
+            name: name.to_string(),
+            objects,
+            tree,
+            components,
+        }
+    }
+}
+
+impl Editor {
+    fn indexed_scene(&self, level: usize) -> Option<Rc<SceneIndex>> {
+        let doc = if level == self.levels.index {
+            &self.doc
+        } else {
+            &self.levels.parked.get(&level)?.doc
+        };
+        let name = self.levels.catalog.names().get(level)?;
+        let revision = doc.cursor();
+        let mut cache = self.search_index.0.borrow_mut();
+        if let Some(index) = cache.get(&level)
+            && index.revision == revision
+            && &index.name == name
+        {
+            return Some(index.clone());
+        }
+        let index = Rc::new(SceneIndex::build(doc.current(), revision, name));
+        cache.insert(level, index.clone());
+        Some(index)
+    }
+
+    pub(super) fn append_hierarchy(&self, query: &str, selected: u32, rows: &mut Vec<Entry>) {
+        let Some(index) = self.indexed_scene(self.levels.index) else {
+            return;
+        };
+        for &(slot, depth) in &index.tree {
+            let object = &index.objects[slot];
+            if query.is_empty() || object.folded.contains(query) {
+                let label = if depth == 0 {
+                    object.label.clone()
+                } else {
+                    format!("{}{}", "  ".repeat(depth.min(5)), object.label)
+                };
+                row(rows, object.id.into(), label, object.id == selected);
+            }
+        }
+    }
+}
 
 const TOOLS: [&str; 11] = [
     "Unassigned",
@@ -91,27 +199,47 @@ impl Editor {
             if scope == '/' || scope == '@' {
                 continue;
             }
-            let Some(map) = self.level_map(level) else {
+            let Some(index) = self.indexed_scene(level) else {
                 continue;
             };
-            for p in &map.objects {
+            let include_objects = scope != '.' && (scope == '#' || level != self.levels.index);
+            let prefix = format!("{scene}  /  ").to_lowercase();
+            let component_matches = index
+                .components
+                .iter()
+                .map(|(_, folded)| {
+                    matches!(scope, '.' | ' ') && terms.iter().all(|t| folded.contains(t))
+                })
+                .collect::<Vec<_>>();
+            if !include_objects && !component_matches.contains(&true) {
+                continue;
+            }
+            for object in &index.objects {
                 if results.len() >= 300 {
                     return results;
                 }
-                let label = format!("{scene}  /  {}", title(map, p.id));
-                if scope != '.' && (scope == '#' || level != self.levels.index) && matches(&label) {
-                    results.push(Match {
-                        label,
-                        target: Target::Actor(level, p.id, None),
-                    });
-                } else if matches!(scope, '.' | ' ')
-                    && let Some(components) = map.scene.components(p.id)
+                let id = object.id;
+                if include_objects
+                    && terms
+                        .iter()
+                        .all(|t| prefix.contains(t) || object.folded.contains(t))
                 {
-                    for name in components.keys().filter(|name| matches(name)) {
-                        results.push(Match {
-                            label: format!("{name}   ·   {scene} #{}", p.id),
-                            target: Target::Actor(level, p.id, Some(name.clone())),
-                        });
+                    results.push(Match {
+                        label: format!("{scene}  /  {}", object.label),
+                        target: Target::Actor(level, id, None),
+                    });
+                } else {
+                    for &key in &object.component_ids {
+                        if component_matches[key] {
+                            let name = &index.components[key].0;
+                            results.push(Match {
+                                label: format!("{name}   ·   {scene} #{id}"),
+                                target: Target::Actor(level, id, Some(name.clone())),
+                            });
+                            if results.len() >= 300 {
+                                return results;
+                            }
+                        }
                     }
                 }
             }

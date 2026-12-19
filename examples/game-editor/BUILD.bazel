@@ -66,23 +66,15 @@ rust_binary(
     name = "editor",
     version = "0.14.0",
     compile_data = _PROJECT_FILES,
-    srcs = ["main.rs", "projects.rs", "connected.rs", "connected/scene.rs", "connected/client.rs", "connected/tools.rs", "connected/pair.rs", "connected/objects.rs", "connected/presenter.rs", "connected/checks.rs"],
+    srcs = ["main.rs", "projects.rs"],
     crate_root = "main.rs",
     edition = "2024",
     deps = [
-        "//crates/xrack-game-editor:desktop",
         ":rotor",
-        "//crates/xrack-game-editor:connected_ui",
-        "//crates/xrack-game:xrack_game",
-        "@crates//:tempfile",
-        "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-assets:xrack_assets",
-        "//crates/xrack-runtime:xrack_runtime",
-        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
-        "@crates//:wgpu",
-        "@crates//:pollster",
-        "@crates//:clap",
-        "@crates//:tokio",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-game-editor:desktop",
+        "//crates/xrack-game-editor:studio_app",
     ],
 )
 
@@ -158,15 +150,19 @@ rust_test(
 rust_test(
     name = "export_test",
     srcs = ["export_test.rs"],
-    data = [":editor", ":hybrid"] + _SAMPLE,
+    data = [":editor", ":hybrid", "//crates/xrack-game-editor:xrack-studio"] + _SAMPLE,
     deps = ["@crates//:serde_json", "@crates//:tempfile", "//crates/xrack-game:xrack_game"],
     edition = "2024",
-    env = _SAMPLE_ENV | {"XRACK_TEST_EDITOR": "$(rootpath :editor)", "XRACK_TEST_HYBRID":"$(rootpath :hybrid)"},
+    env = _SAMPLE_ENV | {
+        "XRACK_TEST_EDITOR": "$(rootpath :editor)",
+        "XRACK_TEST_HYBRID": "$(rootpath :hybrid)",
+        "XRACK_TEST_STUDIO": "$(rootpath //crates/xrack-game-editor:xrack-studio)",
+    },
 )
 
 rust_test(
     name = "connection_test",
-    crate = ":editor",
+    crate = "//crates/xrack-game-editor:studio_app",
     data = [
         "//examples/ironwood:game_host",
         "//examples/ironwood:linked_project",

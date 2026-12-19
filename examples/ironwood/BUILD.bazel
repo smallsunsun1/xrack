@@ -7,8 +7,13 @@ _SOUNDS = glob(["assets/*.wav"])
 
 _HEROES = glob(["assets/hero_*.glb"])
 
-_LOCAL = glob(["assets/*.svg", "effects/*.wgsl"]) + _HEROES + _SOUNDS + [
+_ATLASES = [
     "assets/legends.png",
+    "assets/maneuvers.png",
+    "assets/treasures.png",
+]
+
+_LOCAL = glob(["assets/*.svg", "effects/*.wgsl"]) + _HEROES + _SOUNDS + _ATLASES + [
     "i18n/catalog.toml",
     "i18n/en-US.ftl",
     "i18n/zh-CN.ftl",
@@ -127,8 +132,7 @@ py_test(
     data = [
         "ART.md",
         "CREDITS.md",
-        "assets/legends.png",
-    ] + _HEROES + _BUNDLE.downloads + glob(
+    ] + _ATLASES + _HEROES + _BUNDLE.downloads + glob(
         ["assets/**"],
         exclude = [
             "assets/*.glb",

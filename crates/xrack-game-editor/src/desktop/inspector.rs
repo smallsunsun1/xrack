@@ -185,6 +185,13 @@ impl Inspector {
             .map(|f| f.key)
             .ok_or_else(|| invalid("Invalid field"))
     }
+    pub fn mixed_choice(&self, key: &str) -> bool {
+        self.rows
+            .snapshot()
+            .iter()
+            .any(|row| row.key == key && row.toggle && row.mixed && !row.locked)
+    }
+
     pub fn bind(&self, ui: &mut Studio) {
         ui.bind_model_fields(self.rows.clone());
     }
@@ -276,6 +283,7 @@ impl Inspector {
         ui: &mut Studio,
         map: &WorldMap,
         id: Option<u32>,
+        targets: &[u32],
         session: Option<&super::play::Session>,
     ) {
         let name = &self.names[self.selected];
@@ -323,7 +331,9 @@ impl Inspector {
                     } else {
                         String::new()
                     };
-                    if graph_scope.is_empty() {
+                    let filter = ui.get_field_query().trim().to_lowercase();
+                    let changed_only = session.is_none() && ui.get_modified_only();
+                    if graph_scope.is_empty() && filter.is_empty() && !changed_only {
                         self.pages = result.values.len().div_ceil(ROWS).max(1);
                     }
                     self.page = self.page.min(self.pages - 1);
@@ -344,7 +354,6 @@ impl Inspector {
                             format!("   {}/{}", self.page + 1, self.pages)
                         }
                     ));
-                    let filter = ui.get_field_query().to_lowercase();
                     for (i, (key, p, value)) in result
                         .iter()
                         .enumerate()
@@ -418,6 +427,7 @@ impl Inspector {
                                 .map(|text| text.chars().take(80).collect())
                                 .unwrap_or_default(),
                             prefab: prefab.map(|p| p.name.clone()).unwrap_or_default(),
+                            mixed: false,
                             modified: !p.read_only
                                 && !super::nodes::locked(name, key)
                                 && live.is_none()
@@ -431,6 +441,36 @@ impl Inspector {
             }
         } else {
             ui.set_inspector("Select an object first".into());
+        }
+        // Compare one object at a time. Keep the primary value for relative
+        // edits, and use each target's own prefab when detecting overrides.
+        if session.is_none()
+            && let Some(primary) = id
+        {
+            for &target in targets.iter().filter(|&&key| key != primary) {
+                let values = map.scene.components(target).and_then(|m| m.get(name));
+                let other = self.profile.inspect_fields(name, values, None).ok();
+                let base = self.inherited(map, target).ok();
+                for field in &mut rows {
+                    let Some(value) = other.as_ref().and_then(|d| d.stored.get(&field.key)) else {
+                        field.mixed = true;
+                        field.locked = true;
+                        continue;
+                    };
+                    field.mixed |= value != &field.value;
+                    if !field.locked
+                        && let Some(default) = base.as_ref().and_then(|d| d.stored.get(&field.key))
+                    {
+                        field.modified |= value != default;
+                    }
+                }
+            }
+            if ui.get_modified_only() {
+                rows.retain(|row| row.modified);
+                for (slot, row) in rows.iter_mut().enumerate() {
+                    row.slot = slot as i64;
+                }
+            }
         }
         ui.set_has_pages(self.pages > 1);
         ui.set_patrol(name == "Patrol");

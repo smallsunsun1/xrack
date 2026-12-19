@@ -87,9 +87,14 @@ pub fn configure_language(ui: &mut Studio, directory: Option<&Path>) {
 }
 
 const LIMIT: usize = 256 * 1024;
+const MAX_LAYOUTS: usize = 12;
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Layout {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    name: String,
+    monitor: bool,
+    inspector: bool,
     float_bounds: Option<[f64; 4]>,
     column_ratios: [f64; 2],
     work_side: i64,
@@ -105,6 +110,9 @@ struct Layout {
 impl Layout {
     fn capture(ui: &Studio, split: &str, ratio: f64, previous: &Layout) -> Self {
         Self {
+            name: String::new(),
+            monitor: ui.get_detached(),
+            inspector: ui.get_details_open(),
             float_bounds: Some([
                 ui.get_float_x(),
                 ui.get_float_y(),
@@ -198,7 +206,9 @@ pub(super) struct Preferences {
     pub(super) packages: BTreeMap<String, super::plugins::packages::Installed>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) regions: BTreeMap<String, Vec<super::world::Bookmark>>,
-    layouts: [Option<Layout>; 3],
+    layouts: Vec<Option<Layout>>,
+    #[serde(skip)]
+    prior: Option<Layout>,
     cameras: BTreeMap<String, [Option<CameraPose>; 4]>,
     pub(super) stars: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -223,7 +233,48 @@ impl Preferences {
                 ..Default::default()
             });
         }
-        serde_json::from_slice(data).map_err(io::Error::other)
+        let prefs: Self = serde_json::from_slice(data).map_err(io::Error::other)?;
+        if prefs.layouts.len() > MAX_LAYOUTS {
+            return Err(invalid("Too many workspace layouts"));
+        }
+        Ok(prefs)
+    }
+
+    fn layout_name(&self, name: &str, except: Option<usize>) -> io::Result<String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 48 || name.chars().any(char::is_control) {
+            return Err(invalid("Use a layout name of 1 to 48 printable characters"));
+        }
+        let folded = name.to_lowercase();
+        if self.layouts.iter().enumerate().any(|(slot, layout)| {
+            Some(slot) != except
+                && layout
+                    .as_ref()
+                    .is_some_and(|l| l.name.to_lowercase() == folded)
+        }) {
+            return Err(invalid("This layout name is already in use"));
+        }
+        Ok(name.to_owned())
+    }
+
+    fn save_profile(
+        &mut self,
+        slot: usize,
+        name: String,
+        ui: &Studio,
+        split: &str,
+    ) -> io::Result<()> {
+        if slot >= MAX_LAYOUTS {
+            return Err(invalid("Remove a layout before adding another"));
+        }
+        if self.layouts.len() <= slot {
+            self.layouts.resize_with(slot + 1, || None);
+        }
+        self.layout = Layout::capture(ui, split, ui.get_stage_ratio(), &self.layout);
+        let mut saved = self.layout.clone();
+        saved.name = name;
+        self.layouts[slot] = Some(saved);
+        Ok(())
     }
 }
 impl Editor {
@@ -258,6 +309,7 @@ impl Editor {
             return Err(invalid("Workspace layout exceeds limit"));
         }
         if self.prefs.original.as_ref() == Some(&data) {
+            self.prefs.prior = next.prior;
             return Ok(());
         }
         let path = self.draft_path().with_extension("layout");
@@ -311,19 +363,31 @@ impl Editor {
                 })
                 .collect(),
         );
-        ui.set_profiles(
-            self.prefs
-                .layouts
-                .iter()
-                .enumerate()
-                .map(|(i, l)| super::Entry {
-                    slot: i as i64,
-                    key: i as i64,
-                    label: format!("Layout {}", i + 1),
-                    chosen: l.is_some(),
+        let saved = self
+            .prefs
+            .layouts
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, profile)| {
+                let layout = profile.as_ref()?;
+                Some(crate::studio_ui::WorkspaceProfile {
+                    key: slot as i64,
+                    label: layout.name.clone(),
+                    chosen: true,
+                    quad: layout.quad,
+                    shelf: layout.shelf,
+                    docked: layout.tabs.is_some(),
+                    floating: layout.monitor
+                        || layout.inspector
+                        || layout.tabs.as_ref().is_some_and(|tabs| tabs.has_floating()),
+                    wide: layout.hide_outline || layout.hide_details,
                 })
-                .collect(),
-        );
+            })
+            .collect::<Vec<_>>();
+        if ui.get_profiles() != saved {
+            ui.set_profiles(saved);
+        }
+        ui.set_can_return_layout(self.prefs.prior.is_some());
     }
     pub(super) fn preference(
         &mut self,
@@ -336,20 +400,83 @@ impl Editor {
             return Err(invalid("Use workspace settings in local edit mode"));
         }
         let i = usize::try_from(index).map_err(|_| invalid("Invalid ID"))?;
+        if request == "remember-layout" {
+            self.prefs.prior = Some(Layout::capture(
+                ui,
+                split,
+                ui.get_stage_ratio(),
+                &self.prefs.layout,
+            ));
+            return Ok("Current layout captured");
+        }
         let mut next = self.prefs.clone();
         let notice = match request {
-            "save" if i < 3 => {
-                next.layout = Layout::capture(ui, split, ui.get_stage_ratio(), &next.layout);
-                next.layouts[i] = Some(next.layout.clone());
+            "save" | "overwrite" => {
+                let saved = next.layouts.get(i).and_then(Option::as_ref);
+                if request == "overwrite" && saved.is_none() {
+                    return Err(invalid("Layout not saved"));
+                }
+                let name = saved
+                    .map(|profile| profile.name.clone())
+                    .unwrap_or_default();
+                next.save_profile(i, name, ui, split)?;
                 "Layout saved"
             }
-            "restore" if i < 3 => {
-                next.layout = next.layouts[i]
-                    .clone()
+            "create-layout" => {
+                let name = next.layout_name(&ui.get_layout_name(), None)?;
+                let slot = next
+                    .layouts
+                    .iter()
+                    .position(Option::is_none)
+                    .unwrap_or(next.layouts.len());
+                next.save_profile(slot, name, ui, split)?;
+                "Layout saved"
+            }
+            "rename-layout" => {
+                let name = next.layout_name(&ui.get_layout_name(), Some(i))?;
+                next.layouts
+                    .get_mut(i)
+                    .and_then(Option::as_mut)
+                    .ok_or_else(|| invalid("Layout not saved"))?
+                    .name = name;
+                "Layout renamed"
+            }
+            "delete-layout" => {
+                let slot = next
+                    .layouts
+                    .get_mut(i)
+                    .filter(|entry| entry.is_some())
                     .ok_or_else(|| invalid("Layout not saved"))?;
+                *slot = None;
+                "Layout removed"
+            }
+            "restore" | "previous-layout" => {
+                let layout = if request == "restore" {
+                    next.layouts.get(i).and_then(Option::as_ref)
+                } else {
+                    next.prior.as_ref()
+                }
+                .cloned()
+                .ok_or_else(|| invalid("Layout not saved"))?;
+                if layout.tabs.as_ref().is_some_and(|tabs| !tabs.valid()) {
+                    return Err(invalid("Invalid saved docking arrangement"));
+                }
+                next.prior = Some(Layout::capture(
+                    ui,
+                    split,
+                    ui.get_stage_ratio(),
+                    &next.layout,
+                ));
+                next.layout = layout;
                 "Workspace layout restored"
             }
             "tabs" => {
+                next.prior = Some(Layout::capture(
+                    ui,
+                    split,
+                    ui.get_stage_ratio(),
+                    &next.layout,
+                ));
                 let mut layout = Layout::capture(ui, split, 0., &next.layout);
                 layout.tabs = if ui.get_tabbed() {
                     None
@@ -367,6 +494,12 @@ impl Editor {
                 }
             }
             "reset" => {
+                next.prior = Some(Layout::capture(
+                    ui,
+                    split,
+                    ui.get_stage_ratio(),
+                    &next.layout,
+                ));
                 next.layout = Layout::default();
                 "Default layout restored. Keep personal presets"
             }
@@ -408,7 +541,22 @@ impl Editor {
             _ => return Err(invalid("Workspace action unavailable")),
         };
         self.persist(next)?;
-        if matches!(request, "restore" | "reset" | "tabs") {
+        if matches!(
+            request,
+            "create-layout" | "rename-layout" | "delete-layout" | "overwrite"
+        ) {
+            ui.set_layout_name(String::new());
+            ui.set_layout_edit(-1);
+            ui.set_layout_prompt(String::new());
+        }
+        if matches!(request, "restore" | "previous-layout" | "reset" | "tabs") {
+            if request != "tabs" {
+                ui.set_detached(self.prefs.layout.monitor);
+                ui.set_details_open(self.prefs.layout.inspector);
+                if self.prefs.layout.quad {
+                    self.preview = true;
+                }
+            }
             self.prefs.layout.apply(ui);
             ui.invoke_apply_layout();
         }
@@ -431,6 +579,14 @@ fn settings_directory() -> Option<std::path::PathBuf> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let dir = root("XDG_CONFIG_HOME").or_else(|| root("HOME").map(|p| p.join(".config")))?;
     Some(dir.join("xrack-studio"))
+}
+
+/// Attach desktop history only for an interactive Studio window. Players,
+/// collaboration peers and embedded authoring tools keep a session-only list.
+pub fn configure_project_history(ui: &mut Studio) {
+    if let Some(folder) = settings_directory() {
+        ui.invoke_request_file("history-init".into(), folder.to_string_lossy().into_owned());
+    }
 }
 
 pub fn configure_desktop_language(ui: &mut Studio) {

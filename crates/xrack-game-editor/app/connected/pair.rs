@@ -34,6 +34,7 @@ struct Turn {
 pub(super) struct Players {
     clients: [Client; 2],
     serial: u64,
+    raster: wire::FrameSize,
     history: [std::collections::VecDeque<f64>; 2],
     pending: Option<Turn>,
     events: [Vec<Input>; 2],
@@ -92,6 +93,7 @@ impl Players {
         Ok(Self {
             clients: [west, east],
             serial: 0,
+            raster: Default::default(),
             history: Default::default(),
             pending: None,
             events: Default::default(),
@@ -99,6 +101,17 @@ impl Players {
             digest,
             first: true,
         })
+    }
+    pub fn set_density(&mut self, scale: f64) {
+        let raster = if self.clients.iter().all(|c| c.session.native_frames) {
+            wire::FrameSize::for_scale(scale)
+        } else {
+            wire::FrameSize::default()
+        };
+        if self.raster != raster {
+            self.raster = raster;
+            self.first = true;
+        }
     }
     pub fn submit(&mut self, steps: u32, display: &Screens) -> io::Result<bool> {
         if self.pending.is_some() {
@@ -112,8 +125,8 @@ impl Players {
             }
         }
         let (Some(a), Some(b)) = (
-            self.clients[0].frames.acquire(),
-            self.clients[1].frames.acquire(),
+            self.clients[0].frames.acquire_at(self.raster),
+            self.clients[1].frames.acquire_at(self.raster),
         ) else {
             return Ok(false);
         };
@@ -122,6 +135,7 @@ impl Players {
         let inputs = self.events.each_ref().map(Vec::len);
         for (i, client) in self.clients.iter_mut().enumerate() {
             client.submit(Request::PeerStep {
+                raster: self.raster,
                 seq: self.serial,
                 slot: leases[i].index,
                 steps,
@@ -171,7 +185,7 @@ impl Players {
             if seq != turn.seq || slot != turn.leases[i].index || tick < self.tick {
                 return Err(invalid("Expired peer frame"));
             }
-            super::validate_frame(client.session.metal, &body)?;
+            super::validate_frame(client.session.metal, turn.leases[i].raster, &body)?;
             turn.replies[i] = Some(Packet {
                 simulation,
                 body,
@@ -255,7 +269,7 @@ impl Players {
                     .borrow_mut()
                     .show(&client.frames, turn.leases[i].clone());
             } else if let Some(packet) = turn.replies[i].take() {
-                let image = super::png(packet.body);
+                let image = super::png(packet.body, turn.leases[i].raster);
                 if i == 0 {
                     ui.set_west_frame(image);
                 } else {
@@ -401,6 +415,7 @@ impl Pair {
         } else {
             (elapsed.as_millis() / 50).min(4) as u32
         };
+        players.set_density(ui.get_seat_scale());
         if (players.first || steps > 0) && players.submit(steps, &self.screens)? {
             self.steps = self.steps.saturating_sub(steps);
             self.deadline = Some(if elapsed > Duration::from_millis(250) || ui.get_paused() {

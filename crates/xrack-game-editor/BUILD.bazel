@@ -1,4 +1,5 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 package(default_visibility = ["//visibility:public"])
@@ -100,4 +101,49 @@ rust_library(
     crate_features = ["bazel_headless"],
     version = "0.14.0",
     deps = _DEPS,
+)
+
+# Shared desktop launcher and independent game client. Embedded hosts need
+# only :desktop, so they do not link the command line or connection shell.
+rust_library(
+    name = "studio_app",
+    version = "0.14.0",
+    srcs = ["app/lib.rs", "app/connected.rs"] + glob(["app/connected/*.rs"]),
+    crate_root = "app/lib.rs",
+    edition = "2024",
+    deps = [
+        ":connected_ui",
+        ":desktop",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:tempfile",
+        "@crates//:tokio",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_binary(
+    name = "xrack-studio",
+    srcs = ["app/main.rs"],
+    crate_root = "app/main.rs",
+    edition = "2024",
+    deps = [":desktop", ":studio_app"],
+)
+
+# Package the very same executable used by the project checker and player.
+sh_binary(
+    name = "package_macos",
+    srcs = ["app/package_macos.sh"],
+    args = [
+        "$(rlocationpath :xrack-studio)",
+        "$(rlocationpath //site:assets/xrack.png)",
+    ],
+    data = [":xrack-studio", "//site:assets/xrack.png"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
 )

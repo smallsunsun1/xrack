@@ -11,6 +11,7 @@ mod geometry;
 mod inspect;
 pub(crate) mod motion;
 mod search;
+pub(super) use search::SearchIndex;
 mod surface;
 mod tabs;
 pub(crate) use tabs::Pin;

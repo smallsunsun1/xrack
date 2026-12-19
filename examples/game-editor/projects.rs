@@ -3,7 +3,7 @@
 use std::{fs, io, path::Path};
 use xrack_assets::AssetDatabase;
 use xrack_game::scenes::SceneCatalog;
-use xrack_game_editor::{GameProfile, ProjectTemplate};
+use xrack_game_editor::ProjectTemplate;
 
 pub const SAMPLES: &[ProjectTemplate] = &[
     ProjectTemplate {
@@ -16,8 +16,9 @@ pub const SAMPLES: &[ProjectTemplate] = &[
     },
 ];
 
+#[cfg(test)]
 pub fn create(output: &Path, name: &str) -> io::Result<()> {
-    GameProfile::new()?
+    xrack_game_editor::GameProfile::new()?
         .with_project_templates(SAMPLES)?
         .create_project(output, name)
 }

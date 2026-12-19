@@ -24,6 +24,27 @@ fn scene_editor_renders_both_views() -> Result<(), Box<dyn std::error::Error>> {
         if let Ok(dir) = std::env::var("IRONWOOD_CAPTURE") {
             std::fs::write(format!("{dir}/hub-en.png"), english)?;
             std::fs::write(format!("{dir}/hub-zh.png"), chinese)?;
+            // Presentation fixtures contain no real workstation paths.
+            editor.set_recent_files(
+                ["Harbor", "Summit", "Workshop", "Orchard"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, label)| studio::studio_ui::RecentPlace {
+                        key: i as i64,
+                        label: label.into(),
+                        location: format!("/Projects/{label}"),
+                        pinned: i == 0,
+                        available: i != 3,
+                        recovery: i == 1,
+                        project: i != 2,
+                    })
+                    .collect(),
+            );
+            editor.invoke_select_language("zh-CN".into());
+            let populated = scene.render_scaled(&mut renderer, 2.)?;
+            std::fs::write(format!("{dir}/project-center.png"), populated)?;
+            editor.set_recent_files(Vec::new());
+            editor.invoke_select_language("en-US".into());
         }
         editor.set_hub(false);
     }
@@ -393,11 +414,37 @@ fn arena_renders_graph_clips_and_profile_from_the_running_world()
     app.invoke_pin_content(true);
     app.invoke_preferences("save".into(), 2);
     assert!(app.get_shelf());
-    assert_ne!(record("shelf")?, level);
+    let shelf = record("shelf")?;
+    assert_ne!(shelf, level);
+    // Capture only the title line, between the colored preview rule and
+    // the secondary type label. A blank line used to pass whole-frame checks.
+    let shelf_pixels = xrack_assets::decode_png(&shelf)?;
+    let ink = (254..269)
+        .flat_map(|y| (16..99).map(move |x| (y * 1200 + x) * 4))
+        .filter(|&offset| {
+            shelf_pixels.rgba[offset..offset + 3]
+                .iter()
+                .all(|&c| c > 160)
+        })
+        .count();
+    assert!(ink > 20, "Missing asset title ink ({ink} pixels)");
     app.invoke_pin_content(false);
     app.set_layout_menu(true);
+    for (slot, name) in ["Scene editing", "Camera review", "Asset placement"]
+        .iter()
+        .enumerate()
+    {
+        app.set_layout_name((*name).into());
+        app.invoke_preferences("rename-layout".into(), slot as i64);
+        assert!(!app.get_failed(), "{}", app.get_notice());
+    }
+    assert_eq!(app.get_profiles().len(), 3);
     assert!(app.get_profiles().iter().all(|p| p.chosen));
-    assert_ne!(record("layouts")?, level);
+    let layouts = record("layouts")?;
+    assert_ne!(layouts, level);
+    app.invoke_select_language("zh-CN".into());
+    assert_ne!(record("layouts-zh")?, layouts);
+    app.invoke_select_language("en-US".into());
     app.set_layout_menu(false);
     app.set_hub(true);
     assert_ne!(level, record("files")?);
@@ -2478,5 +2525,80 @@ fn generated_package_preserves_viewport_registrations_and_physics()
     if fixture.is_none() {
         std::fs::remove_dir_all(folder)?;
     }
+    Ok(())
+}
+
+#[test]
+fn studio_workspace_renders_named_layouts_and_mixed_edits_at_native_density()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("studio-workspace-{}", std::process::id()));
+    projects::create(&root, "arena")?;
+    let (mut ui, _scope) = studio::open_project(&root, false)?;
+    ui.invoke_action("model".into());
+    ui.invoke_select_language("zh-CN".into());
+    ui.invoke_send("select".into(), 1., 0., 0., 0.);
+    let window = ui.as_weak();
+    let mut scene = PreviewScene::new(Box::new(ui));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut ui = window.upgrade().ok_or("Missing Studio")?;
+    let mut capture = |name: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let frame = scene.render_scaled(&mut renderer, 2.)?.to_vec();
+        if let Some(dir) = std::env::var_os("IRONWOOD_CAPTURE") {
+            std::fs::write(
+                std::path::PathBuf::from(dir).join(format!("workspace-{name}.png")),
+                &frame,
+            )?;
+        }
+        Ok(frame)
+    };
+    for (id, name) in [
+        (0, "Scene editing"),
+        (1, "Camera review"),
+        (2, "Asset placement"),
+    ] {
+        ui.invoke_preset(id);
+        ui.set_layout_name(name.into());
+        ui.invoke_preferences("create-layout".into(), 0);
+        assert!(!ui.get_failed(), "{}", ui.get_notice());
+    }
+    assert_eq!(ui.get_profiles().len(), 3);
+    ui.set_layout_menu(true);
+    let layouts = capture("presets")?;
+    ui.invoke_preferences("restore".into(), 0);
+    if let Some(dir) = std::env::var_os("IRONWOOD_CAPTURE") {
+        std::fs::copy(
+            root.join(".xrack-recovery.layout"),
+            std::path::PathBuf::from(dir).join("named.layout"),
+        )?;
+    }
+    assert!(!ui.get_layout_menu());
+    assert!(!ui.get_dirty());
+    assert_ne!(layouts, capture("level")?);
+    ui.invoke_edit_transform(1, "yaw".into(), "72".into());
+    ui.invoke_send("select".into(), 2., 0., 0., 0.);
+    ui.invoke_edit_transform(2, "yaw".into(), "32".into());
+    ui.invoke_action("multi".into());
+    ui.invoke_send("select".into(), 1., 0., 0., 0.);
+    if !ui.get_properties() {
+        ui.invoke_action("properties".into());
+    }
+    for _ in 0..60 {
+        if ui.get_component_name().starts_with("Appearance") {
+            break;
+        }
+        ui.invoke_send("component".into(), 1., 0., 0., 0.);
+    }
+    assert!(ui.get_fields().iter().any(|f| f.mixed && f.key == "yaw"));
+    let view = capture("inspector")?;
+    ui.set_modified_only(true);
+    ui.invoke_action("filter-fields".into());
+    assert!(ui.get_fields().iter().all(|f| f.modified));
+    assert_ne!(view, capture("overrides")?);
+    ui.invoke_select_language("en-US".into());
+    capture("overrides-en")?;
+    std::fs::remove_dir_all(&root)?;
     Ok(())
 }

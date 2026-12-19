@@ -2,16 +2,18 @@ use super::{BenchData, Editor, Entry, Studio, WorldMap, invalid, materials, play
 use std::{fmt::Write, io};
 use xrack_game::animation::Animator;
 use xrack_runtime::scene3d::{MeshAsset3D, MeshInterpolation};
+// Page IDs match the existing workbench tabs. Commands have stable English
+// search terms even when the localized captions change.
 const COMMANDS: [(i64, &str); 9] = [
-    (2, "Prefab    Isolation and variants"),
-    (3, "Resources    Dependencies and relinking"),
-    (4, "Material    Preview and diagnostics"),
-    (5, "Animation    Clips and keyframes"),
-    (6, "Physics    Colliders and joints"),
-    (7, "Animation    Move blend space"),
-    (8, "Animation    Retarget"),
-    (9, "Particles    Emitters and trails"),
-    (10, "Material    Instance and parent parameters"),
+    (2, "prefab isolation variants"),
+    (3, "resources assets dependencies relinking"),
+    (4, "material shader preview diagnostics"),
+    (5, "animation clips keyframes"),
+    (6, "physics collision colliders joints"),
+    (7, "animation move blend space"),
+    (8, "animation retarget"),
+    (9, "particles emitters trails"),
+    (10, "material instance parent parameters"),
 ];
 
 pub(super) fn geometry(
@@ -314,19 +316,25 @@ impl Editor {
         let mut rows = vec![];
         let mut lines = vec![];
         let mut bones = Vec::new();
+        let query = ui.get_work_query().trim().to_lowercase();
+        let only_tools = state.mode == 1 && query.starts_with('>');
         match state.mode {
             1 => {
                 data.shortcuts = self.shortcut_rows().into();
-                for (key, name) in COMMANDS {
-                    row(&mut rows, -key, name.into(), false)
+                let search = query.strip_prefix('>').unwrap_or(&query);
+                let labels = ui.get_work_command_labels();
+                for ((key, keywords), caption) in COMMANDS.into_iter().zip(labels) {
+                    let label = caption.to_lowercase();
+                    if search
+                        .split_whitespace()
+                        .all(|term| label.contains(term) || keywords.contains(term))
+                    {
+                        row(&mut rows, -key, caption, false);
+                    }
                 }
-                for (object, depth) in map.hierarchy() {
-                    row(
-                        &mut rows,
-                        object.into(),
-                        format!("{}{}", "  ".repeat(depth.min(5)), title(map, object)),
-                        object == id,
-                    )
+                // Scoped searches never need the complete scene hierarchy.
+                if !only_tools && !query.starts_with(['#', '@', '.', '/', '!']) {
+                    self.append_hierarchy(&query, id, &mut rows);
                 }
                 data.stats = format!(
                     "{} objects    ·    {} prefabs    ·    {} models",
@@ -625,9 +633,9 @@ impl Editor {
             }
             _ => return Err(invalid("Invalid workbench page")),
         }
-        let query = ui.get_work_query().trim().to_lowercase();
-        rows.retain(|r| r.label.to_lowercase().contains(&query));
-        if state.mode == 1 {
+        if state.mode != 1 {
+            rows.retain(|r| r.label.to_lowercase().contains(&query));
+        } else if !only_tools {
             if query.starts_with(['#', '@', '.', '/', '!']) {
                 rows.clear();
             }

@@ -1,6 +1,19 @@
 //! Re-run a live test in a private source tree. Never edit runfiles.
 use std::{fs, path::PathBuf, process::Command};
 
+// Exercise a real geometry change without pinning the HUD's design coordinates.
+pub fn shift_keep_key(source: &str, shift: u32) -> String {
+    let start = "key-base := CouncilKey { x: ";
+    let (_, tail) = source.split_once(start).unwrap();
+    let (value, _) = tail.split_once("px;").unwrap();
+    let x = value.parse::<u32>().unwrap();
+    source.replacen(
+        &format!("{start}{x}px;"),
+        &format!("{start}{}px;", x - shift),
+        1,
+    )
+}
+
 pub fn start() -> Result<bool, Box<dyn std::error::Error>> {
     const CHILD: &str = "IRONWOOD_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
