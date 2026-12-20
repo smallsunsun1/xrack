@@ -1,0 +1,9 @@
+export component Cell inherits Rectangle {
+    in property <int> count;
+    signal changed(value: int);
+    Text { text <- "" + root.count; }
+    hit := TouchArea {
+        width: 100%; height: 100%;
+        clicked => { root.changed.emit(root.count + 1); }
+    }
+}

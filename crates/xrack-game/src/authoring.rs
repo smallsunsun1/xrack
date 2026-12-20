@@ -17,7 +17,9 @@ mod arrange;
 pub use arrange::PlacementEdit;
 mod assets;
 pub use assets::ModelChanges;
+mod library;
 mod nested;
+pub use library::{MAX_PREFAB_BYTES, PrefabResolution};
 mod overrides;
 mod variant;
 pub use overrides::{OverrideKey, PrefabOverride};
@@ -119,7 +121,7 @@ pub struct Scene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cinematic: Option<crate::view::cinematic::Cinematic>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    components: BTreeMap<u32, ComponentData>,
+    pub(crate) components: BTreeMap<u32, ComponentData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<Terrain>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -136,7 +138,9 @@ pub struct Scene {
     #[serde(default)]
     prefabs: Vec<Prefab>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    parents: BTreeMap<u32, u32>,
+    prefab_sources: BTreeMap<String, library::Source>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) parents: BTreeMap<u32, u32>,
     #[serde(default)]
     instances: Vec<Instance>,
 }
@@ -144,6 +148,9 @@ pub struct Scene {
 #[serde(deny_unknown_fields)]
 pub struct Prefab {
     pub name: String,
+    /// Map origin at capture. Root transforms inherit only the instance delta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spatial_origin: Option<[u32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<usize>,
     parts: Vec<Part>,
@@ -155,6 +162,9 @@ pub struct Prefab {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Part {
+    /// Identity within the source document. Never resolved as a scene handle.
+    #[serde(default)]
+    source_id: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     references: Vec<(String, String, usize)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -165,6 +175,8 @@ struct Part {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    translation: Option<InstanceOffset>,
     prefab: usize,
     origin: [u32; 2],
     members: Vec<u32>,
@@ -175,6 +187,7 @@ fn invalid(msg: &str) -> io::Error {
 }
 fn relative(scene: &Scene, point: &Placement, origin: [u32; 2]) -> Part {
     Part {
+        source_id: point.id,
         references: Vec::new(),
         components: scene.components.get(&point.id).cloned().unwrap_or_default(),
         kind: point.kind.clone(),
@@ -225,7 +238,38 @@ fn absolute(origin: [u32; 2], delta: [i64; 2]) -> io::Result<[u32; 2]> {
     };
     Ok([add(0)?, add(1)?])
 }
+/// The instance frame is expressed in scene units, even for copies placed
+/// using the 2D map. Moving or resizing the grid cannot move an instance.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "[f64; 3]", into = "[f64; 3]")]
+struct InstanceOffset([f64; 3]);
+// Construction and deserialization both exclude NaNs.
+impl Eq for InstanceOffset {}
+impl TryFrom<[f64; 3]> for InstanceOffset {
+    type Error = io::Error;
+    fn try_from(value: [f64; 3]) -> io::Result<Self> {
+        if !value.iter().all(|v| v.is_finite()) {
+            return Err(invalid("Invalid instance translation"));
+        }
+        Ok(Self(value))
+    }
+}
+impl From<InstanceOffset> for [f64; 3] {
+    fn from(offset: InstanceOffset) -> Self {
+        offset.0
+    }
+}
 impl Instance {
+    pub fn translation(&self) -> Option<[f64; 3]> {
+        self.translation.map(|offset| offset.0)
+    }
+    fn shifted(&self, delta: [i64; 2], k: f64) -> io::Result<Option<InstanceOffset>> {
+        self.translation()
+            .map(|[x, y, z]| {
+                InstanceOffset::try_from([x + delta[0] as f64 / k, y, z + delta[1] as f64 / k])
+            })
+            .transpose()
+    }
     pub fn members(&self) -> &[u32] {
         &self.members
     }
@@ -237,6 +281,15 @@ impl Instance {
     }
 }
 impl Prefab {
+    pub fn is_spatial(&self) -> bool {
+        self.parts
+            .first()
+            .is_some_and(|p| p.components.contains_key(crate::scene::TRANSFORM))
+    }
+    /// Authored defaults on the first root, before instance overrides.
+    pub fn root_components(&self) -> Option<&ComponentData> {
+        self.parts.first().map(|part| &part.components)
+    }
     pub fn nested_count(&self) -> usize {
         self.nested.len()
     }
@@ -248,6 +301,9 @@ impl Prefab {
     }
 }
 pub(crate) fn check_data(data: &ComponentData) -> io::Result<()> {
+    if let Some(pose) = data.get(crate::scene::TRANSFORM) {
+        crate::scene::SceneTransform::read(pose)?;
+    }
     if data.len() > 64
         || data.iter().any(|(name, fields)| {
             name.trim().is_empty()
@@ -289,6 +345,11 @@ impl Scene {
                 .get(slot)?
                 .resolved(&group.members),
         )
+    }
+    pub fn has_spatial_objects(&self) -> bool {
+        self.components
+            .values()
+            .any(|d| d.contains_key(crate::scene::TRANSFORM))
     }
     pub fn components(&self, id: u32) -> Option<&ComponentData> {
         self.components.get(&id)
@@ -341,7 +402,8 @@ impl Scene {
             .and_then(|prefab| prefab.parts.get(index))
             .is_some_and(|part| {
                 let local = relative(self, point, group.origin);
-                local.offset != part.offset
+                (!local.components.contains_key(crate::scene::TRANSFORM)
+                    && local.offset != part.offset)
                     || local.kind != part.kind
                     || local.components != part.resolved(&group.members)
             })
@@ -406,6 +468,7 @@ impl Scene {
         {
             return Err(invalid("invalid ability key"));
         }
+        self.validate_sources()?;
         if self.prefabs.len() > 128 || self.instances.len() > 8192 {
             return Err(invalid("scene capacity exceeded"));
         }
@@ -448,6 +511,14 @@ impl Scene {
                     != prefab.links.len()
             {
                 return Err(invalid("prefab children must follow their parents"));
+            }
+            let mut source_ids = BTreeSet::new();
+            if prefab
+                .parts
+                .iter()
+                .any(|p| p.source_id != 0 && !source_ids.insert(p.source_id))
+            {
+                return Err(invalid("Duplicate prefab member identity"));
             }
             if prefab.is_empty()
                 || prefab.len() > 256
@@ -606,7 +677,21 @@ impl WorldMap {
             return Err(invalid("object not found"));
         }
         check_data(&data)?;
-        self.scene.assign(id, data);
+        let previous = self.scene.components(id);
+        let spatial = data.get(crate::scene::TRANSFORM)
+            != previous.and_then(|c| c.get(crate::scene::TRANSFORM))
+            || (data.get("Motion") != previous.and_then(|c| c.get("Motion"))
+                && self.scene.has_spatial_objects());
+        if spatial {
+            let old = self.scene.components(id).cloned().unwrap_or_default();
+            self.scene.assign(id, data);
+            if let Err(e) = self.sync_anchors() {
+                self.scene.assign(id, old);
+                return Err(e);
+            }
+        } else {
+            self.scene.assign(id, data);
+        }
         Ok(())
     }
     pub fn validate_references(&self, registry: &xrack_ecs::Registry) -> io::Result<()> {
@@ -632,6 +717,40 @@ impl WorldMap {
         }
         Ok(())
     }
+    /// Snapshot the reflected runtime roster once. The source has already
+    /// established the IDs. Never rescan the roster or solve the whole
+    /// transform hierarchy after each captured object.
+    pub fn capture_world_components(
+        &self,
+        registry: &xrack_ecs::Registry,
+        world: &xrack_ecs::World,
+        layer: &crate::map::ObjectLayer,
+    ) -> io::Result<Self> {
+        let mut snapshot = self.clone();
+        let mut changed = false;
+        for point in &self.objects {
+            let entity = layer
+                .entity(point.id)
+                .ok_or_else(|| invalid("Missing runtime object"))?;
+            let data = registry
+                .capture_checked(world, entity)
+                .map_err(io::Error::other)?;
+            let original = self.scene.components(point.id);
+            if original.map_or(data.is_empty(), |before| before == &data) {
+                continue;
+            }
+            check_data(&data)?;
+            changed |= [crate::scene::TRANSFORM, "Motion"]
+                .iter()
+                .any(|key| data.get(*key) != original.and_then(|d| d.get(*key)));
+            snapshot.scene.assign(point.id, data);
+        }
+        if changed {
+            snapshot.sync_anchors()?;
+        }
+        Ok(snapshot)
+    }
+
     /// Decode into a fresh world, so a failed component decoder never
     /// replaces the live scene or mutates the editor's current document.
     pub fn instantiate_world(
@@ -649,6 +768,17 @@ impl WorldMap {
             registry
                 .apply(&mut w, entity, data)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        if self.scene.has_spatial_objects() {
+            let poses = self.scene_matrices(|_| 0.)?;
+            for p in &self.objects {
+                let entity = layer
+                    .entity(p.id)
+                    .ok_or_else(|| invalid("missing transform entity"))?;
+                w.insert(entity, poses.local(p.id)?)
+                    .map_err(|_| invalid("cannot install transform"))?;
+            }
+            crate::transform::TransformGraph::default().sync(&mut w, 0);
         }
         Ok((w, layer))
     }
@@ -708,12 +838,23 @@ impl WorldMap {
             .collect();
         draft.scene.prefabs.push(Prefab {
             name,
+            spatial_origin: ids
+                .iter()
+                .any(|&id| {
+                    self.scene
+                        .components(id)
+                        .is_some_and(|c| c.contains_key(crate::scene::TRANSFORM))
+                })
+                .then_some(origin),
             base: None,
             parts,
             links,
             nested: vec![],
         });
         draft.scene.instances.push(Instance {
+            translation: draft.scene.prefabs[prefab]
+                .spatial_origin
+                .map(|_| InstanceOffset([0.; 3])),
             prefab,
             origin,
             members: ids.to_vec(),
@@ -750,12 +891,14 @@ impl WorldMap {
             .iter_mut()
             .find(|g| g.members.contains(&id))
             .ok_or_else(|| invalid("no parent instance"))?;
+        group.translation = group.shifted(delta, self.scene_units().2)?;
         group.origin = absolute(group.origin, delta)?;
         for p in &mut draft.objects {
             if group.members.contains(&p.id) {
                 p.at = absolute(p.at, delta)?;
             }
         }
+        draft.sync_anchors()?;
         draft.validate()?;
         *self = draft;
         Ok(())
@@ -776,10 +919,13 @@ impl WorldMap {
             let point = draft
                 .get_mut(member)
                 .ok_or_else(|| invalid("missing member"))?;
-            point.at = absolute(group.origin, part.offset)?;
+            if !part.components.contains_key(crate::scene::TRANSFORM) {
+                point.at = absolute(group.origin, part.offset)?;
+            }
             point.kind.clone_from(&part.kind);
             draft.scene.assign(member, part.resolved(&group.members));
         }
+        draft.sync_anchors()?;
         draft.validate()?;
         *self = draft;
         Ok(())
@@ -811,6 +957,9 @@ impl WorldMap {
                     .ok_or_else(|| invalid("missing prefab member"))
             })
             .collect::<io::Result<Vec<_>>>()?;
+        for (part, prev) in new.iter_mut().zip(old) {
+            part.source_id = prev.source_id;
+        }
         if let Some(registry) = registry {
             for part in &mut new {
                 part.link(&group.members, registry)?;
@@ -848,7 +997,9 @@ impl WorldMap {
                         local.offset[axis]
                     }
                 });
-                point.at = absolute(instance.origin, offset)?;
+                if !new[i].components.contains_key(crate::scene::TRANSFORM) {
+                    point.at = absolute(instance.origin, offset)?;
+                }
                 if local.kind == old[i].kind {
                     point.kind.clone_from(&new[i].kind);
                 }
@@ -857,6 +1008,7 @@ impl WorldMap {
         for (key, parts) in changes {
             draft.scene.prefabs[key].parts = parts;
         }
+        draft.sync_anchors()?;
         draft.validate()?;
         *self = draft;
         Ok(())
@@ -987,6 +1139,12 @@ impl WorldMap {
             next.parents.remove(&child);
         }
         next.validate(self)?;
+        if self.scene.parent_id(child) != parent && self.transform3d(child)?.is_some() {
+            let local = self.relative_pose(child, self.world_pose(child)?, parent)?;
+            let mut data = next.components(child).cloned().unwrap_or_default();
+            data.insert(crate::scene::TRANSFORM.into(), local.fields()?);
+            next.assign(child, data);
+        }
         self.scene = next;
         Ok(())
     }
@@ -1055,8 +1213,15 @@ impl WorldMap {
         }
         for (index, group) in self.scene.instances.iter().enumerate() {
             if group.members.iter().all(|id| ids.contains(id)) {
-                change.origins.push((index, absolute(group.origin, delta)?));
+                change.origins.push((
+                    index,
+                    absolute(group.origin, delta)?,
+                    group.shifted(delta, self.scene_units().2)?,
+                ));
             }
+        }
+        if self.scene.has_spatial_objects() {
+            change.spatial = self.spatial_moves(&ids, delta)?;
         }
         change.swap(self);
         if let Err(e) = self.validate() {
@@ -1071,18 +1236,25 @@ impl WorldMap {
 /// undone first. Swapping the same slots supplies both undo and redo.
 #[derive(Default)]
 pub(crate) struct Translation {
+    spatial: Vec<(u32, ComponentData)>,
     points: Vec<(usize, [u32; 2])>,
-    origins: Vec<(usize, [u32; 2])>,
+    origins: Vec<(usize, [u32; 2], Option<InstanceOffset>)>,
 }
 impl Translation {
     pub fn is_empty(&self) -> bool {
         self.points.is_empty() && self.origins.is_empty()
     }
     pub fn swap(&mut self, map: &mut WorldMap) {
+        for (id, data) in &mut self.spatial {
+            if let Some(current) = map.scene.components.get_mut(id) {
+                std::mem::swap(data, current);
+            }
+        }
         for (i, pos) in &mut self.points {
             std::mem::swap(pos, &mut map.objects[*i].at);
         }
-        for (i, pos) in &mut self.origins {
+        for (i, pos, offset) in &mut self.origins {
+            std::mem::swap(offset, &mut map.scene.instances[*i].translation);
             std::mem::swap(pos, &mut map.scene.instances[*i].origin);
         }
     }

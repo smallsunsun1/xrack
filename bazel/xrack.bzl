@@ -48,8 +48,15 @@ def xr_ui_test(name, src, sources, assets = [], compiler = _COMPILER, size = "sm
         deps = [_RUNTIME, _TESTING],
     )
 
-def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _GENERATOR, ui_sdk_imports = False, mobile_live = False, crate_name = None, mesh_assets = [], component = None, components = []):
-    """Generate a Rust UI library using the XRack compiler for the execution platform."""
+def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _GENERATOR, ui_sdk_imports = False, mobile_live = False, crate_name = None, mesh_assets = [], component = None, components = [], aot_units = None, aot_values = False):
+    """Generate a Rust UI library using the XRack compiler for the execution platform.
+
+    aot_units maps each private crate suffix to (source or source list, direct
+    dependencies). Sources must also appear in sources. Record-only modules
+    belong to the shared crate. Pin outputs here during Bazel analysis.
+    With aot_values, only the binary should depend on the _values crate.
+    Its main function must call install_aot_values before creating components.
+    """
     generated = name + ".rs"
     if live_reload and mobile_live:
         fail("Select either desktop or mobile live reload")
@@ -73,11 +80,31 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
         pack_arg += " --split-meshes"
     for entry in ([component] if component != None else components):
         pack_arg += " --rust-component " + shell.quote(entry)
+    outputs = [generated] + packed + manifest
+    if aot_values and not aot_units:
+        fail("Separate AOT values require modular generation")
+    if aot_units:
+        if live_host or mesh_assets or not component or components:
+            fail("AOT units require one root without a live host or mesh sidecars")
+        crate = crate_name or name.replace("-", "_")
+        outputs.extend([name + "_shared.rs", generated + ".units.json"])
+        pack_arg += " --aot-crate " + shell.quote(crate)
+        if aot_values:
+            outputs.extend([name + ".values.rs", generated + ".values.json"])
+            pack_arg += " --aot-values"
+        for key, (files, deps) in aot_units.items():
+            if key in ["shared", "root", "values"] or not files or any([dep not in aot_units or dep == key for dep in deps]):
+                fail("Invalid AOT unit or dependency: " + key)
+            outputs.append(name + "_" + key + ".rs")
+            members = files if type(files) == "list" else [files]
+            for file in members:
+                descriptor = key + (":" + ",".join(deps) if deps else "")
+                pack_arg += " --aot-unit " + shell.quote(descriptor) + '="$(location %s)"' % file
     native.genrule(
         name = name + "_codegen",
         tags = _CODEGEN_TAGS,
         srcs = [src] + all_assets + sources,
-        outs = [generated] + packed + manifest,
+        outs = outputs,
         tools = [compiler],
         cmd = imports + '"$(execpath %s)" --emit %s%s --restrict-assets --restrict-sources%s%s -o "$(location :%s)" "$(location %s)"' % (compiler, "rust-live" if live_host else "rust", pack_arg, asset_args, source_args, generated, src),
     )
@@ -112,6 +139,21 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
             deps = [_RUNTIME],
         )
         mesh_deps = [":" + library]
+
+    if aot_units:
+        if aot_values:
+            rust_library(
+                name = name + "_values",
+                crate_name = crate + "_values",
+                srcs = [name + ".values.rs"],
+                crate_root = name + ".values.rs",
+                edition = "2024",
+                rustc_flags = ui_flags,
+                tags = ["no-clippy"],
+                visibility = visibility,
+            )
+        _aot_units(name, crate, generated, packed, aot_units, ui_flags, visibility)
+        return
 
     # A mobile Live app builds its wrapper in a cross-compiled configuration.
     # Also materialize the host copy named by rust-project.json on editor sync.
@@ -188,3 +230,23 @@ def xr_widget_library(name, widgets, visibility = None):
         tags = ["no-clippy"],
         visibility = visibility,
     )
+
+
+def _aot_units(name, crate, generated, packed, units, flags, visibility):
+    """Create a Bazel action boundary for each declared source module."""
+    declared = units.keys()
+    for key in ["shared"] + declared + ["root"]:
+        src = generated if key == "root" else name + "_" + key + ".rs"
+        deps = [] if key == "shared" else ["shared"] + (declared if key == "root" else units[key][1])
+        rust_library(
+            name = name if key == "root" else name + "_" + key,
+            crate_name = crate if key == "root" else crate + "_" + key,
+            srcs = [src],
+            crate_root = src,
+            edition = "2024",
+            rustc_flags = flags,
+            compile_data = packed if key == "shared" else [],
+            tags = ["no-clippy"],
+            deps = [_RUNTIME] + [":" + name + "_" + dep for dep in deps],
+            visibility = visibility if key == "root" else ["//visibility:private"],
+        )

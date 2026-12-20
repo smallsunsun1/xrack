@@ -12,6 +12,7 @@ use std::{
     sync::Arc,
 };
 mod pages;
+pub(crate) use pages::checksum as page_checksum;
 pub use pages::{Page, PageFile, Proxy};
 pub mod mesh;
 #[cfg(test)]

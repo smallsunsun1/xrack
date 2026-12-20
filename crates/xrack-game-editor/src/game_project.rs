@@ -148,7 +148,7 @@ impl GameProject {
             fs::create_dir(&dir)?;
             let dir = dir.canonicalize()?;
             let projection = crate::ipc::author::checkout(&levels[0].1, names)?;
-            fs::write(dir.join("scene.tmj"), projection.to_tiled()?)?;
+            fs::write(dir.join("scene.xrscene"), projection.to_scene()?)?;
             fs::write(
                 dir.join("scenes.json"),
                 xrack_game::scenes::SceneCatalog::default().encode()?,
@@ -364,7 +364,7 @@ pub fn cook_game(
             "blueprints.json",
             "materials.json",
             "scenes.json",
-            "scene.tmj",
+            "scene.xrscene",
         ] {
             let path = dir.join(name);
             if !path.try_exists()? {
@@ -372,15 +372,15 @@ pub fn cook_game(
             }
             let mut bytes = read_file(
                 &path,
-                if name == "scene.tmj" {
+                if name == "scene.xrscene" {
                     wire::MAX_SCENE
                 } else {
                     8 * 1024 * 1024
                 },
             )?;
-            if name == "scene.tmj" {
-                bytes = crate::logic::files::materialize(&dir, bytes)?;
-                for (name, text) in crate::logic::files::groups(&WorldMap::from_tiled(&bytes)?)? {
+            if name == "scene.xrscene" {
+                bytes = crate::logic::files::materialize_scene(&dir, bytes)?;
+                for (name, text) in crate::logic::files::groups(&WorldMap::from_scene(&bytes)?)? {
                     if let Some(old) = frozen.insert(prefix.join(name), text.clone().into_bytes())
                         && old != text.as_bytes()
                     {

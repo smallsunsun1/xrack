@@ -26,10 +26,16 @@ class ReleaseVersionTest(unittest.TestCase):
                 self.assertIsNotNone(tail)
                 name = bundles.compiler_tail_crate_name(host)
                 main = ROOT / "bundles/compiler" / host / "Cargo.toml"
-                dependency = tomllib.loads(main.read_text(encoding="utf-8"))["dependencies"][name]
+                dependency = tomllib.loads(main.read_text(encoding="utf-8"))[
+                    "dependencies"
+                ][name]
                 self.assertEqual((main.parent / dependency["path"]).resolve(), tail)
-                self.assertEqual(dependency["version"], f"={release.workspace_version(ROOT)}")
-                manifest = tomllib.loads((tail / "Cargo.toml").read_text(encoding="utf-8"))
+                self.assertEqual(
+                    dependency["version"], f"={release.workspace_version(ROOT)}"
+                )
+                manifest = tomllib.loads(
+                    (tail / "Cargo.toml").read_text(encoding="utf-8")
+                )
                 self.assertEqual(manifest["package"]["name"], name)
 
     def test_version_sync_and_stale_inputs(self) -> None:
@@ -53,11 +59,11 @@ class ReleaseVersionTest(unittest.TestCase):
                 "MODULE.bazel",
                 "crates/xrack/BUILD.bazel",
                 "bindings/python/BUILD.bazel",
-                "site/starters/native/Cargo.toml",
-                "site/starters/python/requirements.txt",
-                "site/starters/rust/Cargo.toml",
+                "templates/native/Cargo.toml",
+                "templates/python/requirements.txt",
+                "templates/rust/Cargo.toml",
                 "crates/xrack-lsp/vscode/package-lock.json",
-                "crates/xrack-lsp/vscode/templates/switchyard/Cargo.toml",
+                "templates/switchyard/Cargo.toml",
             )
             for relative in expected:
                 self.assertIn(root / relative, changes)
@@ -65,7 +71,7 @@ class ReleaseVersionTest(unittest.TestCase):
                 path.write_text(contents, encoding="utf-8")
             self.assertIn(
                 'version = "0.1.0"',
-                (root / "site/starters/native/Cargo.toml").read_text(),
+                (root / "templates/native/Cargo.toml").read_text(),
             )
             lock = json.loads(
                 (root / "crates/xrack-lsp/vscode/package-lock.json").read_text()

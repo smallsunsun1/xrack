@@ -4,9 +4,9 @@ XRack exposes two game packages. [xrack-game](../xrack-game/) owns world
 data, the ECS application, native module declarations and scene reconciliation.
 This package supplies the authored runtime, [IPC](IPC.md) and the optional
 [Studio desktop library](src/desktop.rs). The [application](app/lib.rs)
-and [independent game client](app/connected.rs) live here. Sample templates
-and game-specific module registration live in
-[examples/game-editor](../../examples/game-editor/).
+and [independent game client](app/connected.rs) live here. The launchers use the
+[shared template catalog](../../templates/). The [example host](../../examples/game-editor/)
+demonstrates custom project factories and game-specific modules.
 
 ## Run Studio
 
@@ -17,13 +17,16 @@ studio="$(bazel info bazel-bin)/crates/xrack-game-editor/xrack-studio"
 project="$HOME/FirstWorld.xrgame"
 "$studio" --new "$project"
 "$studio" --inspect-project "$project"
+"$studio" --audit-scenes "$project"
 "$studio" --project "$project" --check 120
 "$studio" --project "$project"
 ```
 
-Choose a fresh folder for `--new`. The standalone distribution starts
-with an empty level. Its binary is independent of sample assets and game
-executables. On macOS, build a relocatable development app in a fresh output
+Choose a fresh folder for `--new`. Its default is an empty scene. Run
+`"$studio" templates` to list the embedded starters or `"$studio" new MyGame.xrgame --template arena`
+to create a playable project. The `new` subcommand defaults to `basic`, as in the CLI.
+The project center opens scene projects and reports the entry path of a source
+project while keeping the current scene open. On macOS, build a relocatable development app in a fresh output
 directory with `bazel run //crates/xrack-game-editor:package_macos -- "$HOME/StudioBuild"`.
 The package uses a local ad hoc signature and does not include notarization.
 
@@ -110,6 +113,337 @@ use the standard XRack DSL pipeline. See [build prerequisites](../../docs/develo
 for the generated parser and MLIR bindings. For the optional Cargo desktop
 check, also set `XRACKC` to the locally built XRack compiler.
 
+## Editing the Studio interface
+
+Run `bazel run --config=studio-iterate //:studio-dev -- --project "$project"` from
+the checkout. The generated Rust facade exposes Studio's typed properties
+and signals. Saving an imported control such as
+[controls.xr](ui/studio/controls.xr) reloads the live UI while the host
+keeps the current document and undo history. Rebuild for Rust changes or
+changes to the host-facing interface. The development host snapshots visible
+rows for the interpreter. Use `//:studio` for the generated UI, large-scene
+performance checks and standalone player packaging.
+
+The live host caches parsed source trees per window. An edit still resolves
+imports, type checks and optimizes the document. The in-process compiler
+hands verified MLIR bytecode to the UI thread. External compiler output
+keeps the text validation path. If an edit fails, the previous UI stays
+active until the next successful save. To exercise the watcher and verify
+that edits and undo survive a reload, run
+`bazel test --config=studio-iterate --test_output=all //crates/xrack-game-editor:studio_live_test`.
+
+The [entry component](ui/studio.xr) composes the modules in [ui/studio](ui/studio/).
+The [terrain tools](ui/studio/terrain.xr) own the region picker and the terrain
+and foliage controls. The [workspace panels](ui/studio/workspace.xr) contain
+the layout menu and Play inspector. The [project panels](ui/studio/project.xr)
+contain asset browsing and extension management. They forward edits to the
+same Studio session so undo, saving and selection use one history.
+[bindings.rs](src/desktop/bindings.rs) owns UI connections,
+[command.rs](src/desktop/command.rs) applies actions and
+[presentation.rs](src/desktop/presentation.rs) projects state to the viewport.
+Both hosts use the same editor session and XRack DSL.
+
+### Compact local builds
+
+Use `--config=studio-iterate` for frequent local edits. This builds on
+`studio-local` and compiles just the local and live desktop and application
+crates at Rust optimization level zero. It leaves engine optimization and
+the ordinary embedded Studio library unchanged. Use a regular optimized
+build when measuring runtime performance.
+
+On macOS, use `bazel run --config=studio-local //:studio` or
+`bazel test --config=studio-local //examples/game-editor:studio_test` when
+disk space or the link step limits iteration. This configuration enables
+`fast-ui` and drops private symbols at final link time for the selected
+Studio binaries and tests. Symbolic backtraces can lose names. Use the
+default configuration for debugging and release measurements. Other
+platforms use the regular fast UI settings.
+
+## Native scenes
+
+Studio projects use catalog version 2 and one `<level>.xrscene` document per
+level. New levels start with a spatial spawn at the origin. The editor does
+not upgrade older project directories. A standalone Tiled map can still be
+opened explicitly for point-based games. A game host keeps control of its own
+file format and exchanges its projection through the host protocol.
+
+The [scene codec](../xrack-game/src/map/document.rs) stores each stable ID,
+label, parent, components and exactly one spatial representation. A
+`space.local` record holds XYZ translation in scene units, Euler angles in
+degrees and three positive scale factors. A `space.point` record holds XY
+pixels for a map object. The optional grid defines the 2D working surface.
+The position of a 3D node is independent of the grid bounds. Its map pin is
+computed when loading the document and never serialized as a second position.
+
+```rust
+use xrack_game::{map::WorldMap, scene::SceneTransform};
+let mut scene = WorldMap::new_scene()?;
+let crane = scene.place_3d("crane", None, SceneTransform::at([512.75, 0., -389.]))?;
+let hook = scene.place_3d("hook", Some(crane), SceneTransform::at([0., 8., 0.]))?;
+scene.translate_3d(&[crane, hook], [0.25, 0., 1.])?;
+let bytes = scene.to_scene()?;
+let reopened = WorldMap::from_scene(&bytes)?;
+assert_eq!(scene.world_pose(hook)?, reopened.world_pose(hook)?);
+```
+
+Drop a model or spatial prefab into the 3D viewport. Unsnapped placement
+preserves the ray intersection. Select a map object and click **3D transform**
+to give its hierarchy local transforms in one undo step. Reparenting preserves
+world position. An operation requiring shear fails without publishing a partial
+change. Use `instantiate_3d` to place the first prefab root at a world position.
+Moving a whole spatial instance changes its frame and preserves child overrides.
+
+### Indexed scene files
+
+A native level can contain up to 262,144 objects within 128 MiB. Studio keeps
+up to 4,096 objects in plain JSON when the result fits in 2 MiB. Larger
+object sets use an indexed UTF-8 container in the same file. It has a short
+format signature, a directory, scene settings and separately checksummed
+JSON pages. Cells are signed 128 m squares on the XZ plane. A dense cell
+can span multiple pages. Each page holds at most 256 objects and 4 MiB.
+Use `WorldMap::from_scene` for either representation.
+
+The [archive reader](../xrack-game/src/map/document/pages.rs) can seek to a
+cell directly. A node whose parent belongs to another cell carries a cached
+world transform. Full loading reconstructs the original object order,
+resolves local transforms and checks the cached results. A normal open retains the whole authoring document. A cell checkout keeps
+only the selected pages and their hierarchy dependencies in the editor. Its large
+single-camera 3D view skips off-screen spatial markers. The selective reader
+does not change the network packet or save-game budgets.
+
+```sh
+bazel run //examples/game-editor:world_bench -- --scene-objects 100000 --scene-out /tmp/city.xrscene
+bazel run --config=studio-local //:studio -- cells /tmp/city.xrscene
+bazel run --config=studio-local //:studio -- cells /tmp/city.xrscene --x -32 --z -16
+bazel run --config=studio-local //:studio -- edit-cell /tmp/city.xrscene --x -32 --z -16 --radius 1
+```
+
+Choose a fresh path. The benchmark checks a complete round trip and reports
+object creation, file writing, index opening, a single read and full loading.
+The last three columns measure checkout, moving one object and saving the
+edit, and the bytes appended. An independent full read must equal the
+expected scene. These measurements exclude rendering. Generate a large batch with
+`WorldMap::place_many_3d` to validate once and publish all rows together.
+The Tiled adapter retains its own 2 MiB and 8,192 point limits.
+
+### Editing a cell
+
+Choose **Tools → Assets**, enter the signed X and Z coordinates and choose
+**Open cell**. Pick an indexed scene. The new window has a separate history
+and recovery location. You can also call `MapFile::open_cells` in Rust.
+The reader follows parent and prefab membership links in both directions.
+Independent roots in one instance stay together across cells. Layer membership
+is filtered to resident actors. Saving pages leaves global layer metadata intact.
+A checkout with unresolved global dependencies needs a wider region or a
+full open. Edit global settings, terrain and prefab definitions in full mode.
+
+**Save** writes only replacement pages for changed groups. An object can
+move into an occupied cell without rewriting its unrelated pages. The
+[append protocol](../../crates/xrack-game/src/map/document/pages/edit.rs)
+stores a checksummed directory, writes the page data, syncs, and seals each
+revision. It rejects stale writers. The reader ignores an incomplete final
+append. A normal full-scene save compacts the file. The 128 MiB budget
+includes edit history on disk. Avoid editing the same file in two windows
+unless you plan to reload one of them.
+
+### Transform tools and portable prefabs
+
+In **Tools → Transform**, cycle the pivot between individual origins, the
+active object, the selection center and a custom point. Enter XYZ and use
+**Set pivot** to pin a world position. Drag with Rotate or Scale, or use
+**Rotate 90°**. **Drop to ground** moves the roots to the terrain height.
+**Follow terrain** repeats that adjustment on horizontal drags. When the
+scene has no terrain the ground plane is Y = 0. Use **Vertex snap** to drag a vertex close to a vertex on another visible
+mesh. The pick radius is 12 logical pixels. Rotation handles use the same
+projected ring paths for rendering and dragging. Imported mesh picking uses
+the displayed transform and current pose, including clip blends, layers,
+joint overrides, skinning and morph targets. Picking and vertex snapping
+share the sampled triangles within a mesh query. Rendering stays on the GPU.
+For objects
+without imported models, sphere and box colliders can be picked directly.
+
+In **Tools → Prefab**, export the selected definition to a new `.xrprefab`
+file. An unlinked selection exports a private capture of its hierarchy.
+A linked selection exports the template, including variant bases and nested
+templates. Make a named variant to include instance changes. Keep referenced
+models, textures and clips available under the same keys in the destination.
+Import the file, then click in the viewport to place the instance. Matching
+definitions are reused. Conflicting names and external scene references
+are rejected.
+
+When you import a prefab inside the open project, Studio records its relative
+source and baseline. A source outside the project is imported as a snapshot.
+In **Tools → Links**, check for changes or unlink a selected source. Updates
+merge unchanged fields and keep instance overrides. When both sides change
+a default, inspect the conflicting field paths and choose **Keep local changes**
+or **Use incoming changes**. A decision applies to the displayed revision.
+If the source or scene changes, review again. Stable source member IDs allow
+inserting, reordering, reparenting and removing members. Matching objects
+keep their IDs in variants and placed copies. The editor remaps reference
+slots and nested attachment points. Local hierarchy conflicts, edited
+members marked for removal and dangling references block the transaction.
+Keep the root anchor and the set of nested dependencies stable.
+
+The three **Apply** buttons copy only the prefab root's material graph,
+animation components or particle effect into the selection. They leave
+the destination transforms and other components intact. Validation runs on
+the draft before the editor creates a single undo step. Use a material graph
+on the source itself for material transfer. A material instance referencing
+another actor is local to its project.
+
+[SceneTransform](../xrack-game/src/scene.rs) supplies matrices for the ECS
+loader, viewport, physics pivots and static content import. Custom registries
+need to register `xrack_game::scene::SceneTransform` under
+`xrack_game::scene::TRANSFORM`. Studio includes it in the built-in registry.
+
+Use `--audit-scenes` with a Studio project directory or one scene file to
+print JSON without starting a window or a game host. Invalid input returns
+a failing exit code. Each scene reports hierarchy depth, counts by transform
+kind, object-origin bounds and 128 m cell occupancy. The report lists
+out-of-map origins separately from mismatched map pins. Bounds exclude mesh
+extents. The command reads Studio maps, while `--inspect-project` also
+supports independent game manifests.
+
+Run `bazel test --config=fast-ui //crates/xrack-game:game_test //crates/xrack-game-editor:studio_live_test //examples/game-editor:studio_test`
+to exercise the runtime, the source watcher and the generated UI.
+
+## Standalone asset editors
+
+**Tools → Assets** opens independent editors for material graphs
+(`.xrmaterial`), animation curves and clip maps (`.xranim`) and particle systems
+(`.xreffect`). Choose a glTF model for animation preview. Edit reflected
+properties, pause playback, scrub or switch clips. Save writes a new file
+or checks the last observed contents before replacing an existing file.
+Undo and redo belong to that resource. Use the **Apply** buttons under
+**Tools → Prefab** to copy a saved resource into the current scene selection.
+The resource files and scene copies remain independent.
+
+```sh
+bazel build --config=studio-local //:studio
+studio="$(bazel info bazel-bin)/crates/xrack-game-editor/xrack-studio"
+"$studio" asset /tmp/Cobalt.xrmaterial --new
+"$studio" asset /tmp/Scout.xranim --new --model examples/game-editor/samples/prism.gltf
+"$studio" asset /tmp/Mist.xreffect --new --set 'layers[0].rate=68' --check
+```
+
+The three AOT targets are `material_ui`, `animation_ui` and `particles_ui`
+in this package. Each has its own source entry and generated Rust library.
+Changes to a single entry invalidate that library. Shared inspector or
+catalog changes rebuild all three. Final linking can still be necessary.
+
+### Material graphs
+
+Select a node by its header. Drag its header to reposition it. Drag an
+output onto a socket or click an output followed by the input. Clicking an
+occupied socket with no output selected clears its wire. The inspector
+shows the selected node's parameters. Use **Solo node** to check a branch
+without changing the saved output. **Set output** changes the entry point.
+The runtime material compiler checks every edit before it enters history.
+**Texture** and **Normal** load PNGs from the material's folder. Import the
+same images in the destination project with the matching `filename.png.xrtex`
+keys before applying the material.
+
+Select a color expression and use **Extract** to save its dependency graph
+to a new `.xrmaterial`. **Insert function** creates a copy in another graph.
+**Wrap** binds the selected node to the first color parameter and redirects
+its consumers to the new output. To supply a second argument, click the
+second node's output before selecting the first node by its header.
+
+The material instance workbench can save a new `.xrmi` parameter preset.
+Choose a parent and **Load preset** to preview its overrides on another
+object. The parent reference stays local to the destination scene. Missing
+textures and incompatible parameter types stop the import. **Apply** commits
+the preview to scene history.
+
+### Animation and particles
+
+Choose the clip, track and axis. Scrub and use **Add key** to sample the
+current pose. Drag a key to change its time and value, or use the numeric
+fields and **Apply**. The curve supports step, linear and smooth modes.
+A smooth translation or scale key has separate incoming and outgoing slopes
+in units per second. **Auto tangents** resets just the selected axis. The
+blend slider previews the transition to the next mapped clip. The cue marker
+uses the animator's 50 Hz action clock. Saving keeps overrides by clip,
+source node and channel. The glTF stays unchanged. Applying an edited clip
+installs its animator and key overrides in one undo step.
+
+In the rig editor, pin an endpoint with a chain length of two and use
+**Pole** to choose the bend axis in model space. The solver applies the
+analytic limb pose before enforcing rotation limits and other targets.
+In retargeting, select a target bone and cycle **Joint weight** to attenuate
+just its rotation in 25 percent steps. At zero the original track is retained.
+
+In Sequencer, select a clip lane and open **Timing**. The in point is in
+source frames, duration in timeline frames and speed in percent. Use a
+negative speed with a positive in point for reverse playback. Duration zero
+continues until the next clip or end of the sequence. **Split clip** cuts
+at the playhead while preserving the sampled time in both sections. Move
+or copy the resulting keys with the existing multi-track tools.
+
+An effect contains up to eight emitters. The emitter selector cycles through
+layers. **Next preset** replaces only the selected layer. Add, duplicate or
+remove emitters to build a composite effect.
+
+### Main window AOT iteration
+
+The [Studio build](BUILD.bazel) uses the compiler's
+[modular AOT backend](../../docs/development.md#modular-aot-for-a-single-root).
+The root consumes one shared library of records and resources, plus ten
+private units for controls, inspector, graph, panels, workbench, windows,
+viewport, terrain, workspace and project tools. The generator emits Rust directly into these units. The root keeps
+the original `studio_ui` crate name and re-exports the shared record types.
+See `studio_ui.rs.units.json` beside the generated files for module ownership
+and build order.
+
+For short iterations, keep the same target and configuration between edits.
+
+```sh
+bazel run --config=studio-local //:studio-quick -- --project "$project"
+```
+
+This launcher uses compiled Rust for the entire main window. The compiler
+emits scalar and string literal values separately. Bazel supplies the
+matching table through runfiles. Rebuilding a literal-only edit can skip
+both Rust compilation and linking. Restart the app to load the new values.
+Keep the runfiles beside this development binary.
+
+For a self-contained binary use `bazel build --config=studio-local //:studio`.
+It links a small values crate into the launcher. The default optimized build
+and embedded editor API keep literals in generated code. The live host
+continues to interpret .xr sources and supports watching files in place.
+
+The first build populates the cache. Each edit still runs frontend validation,
+optimization and Rust generation. Changes to component structure, dependencies,
+folded branches, resources or event logic can recompile several crates.
+Use the Bazel profile to check exactly which actions ran.
+
+## Separately built editor plugins
+
+Build the [example](../../examples/game-editor/lift_plugin.rs) and explicitly
+supply the trusted executable when opening a project.
+
+```sh
+bazel build --config=studio-local //:studio //examples/game-editor:lift_plugin
+bin="$(bazel info bazel-bin)"
+"$bin/crates/xrack-game-editor/xrack-studio" --project "$project" --editor-plugin "$bin/examples/game-editor/lift_plugin"
+```
+
+Select a spatial root, open **File → Extensions**, preview the command and
+apply it. The example lifts the selection by 1.25 scene units. Undo reverts
+the transaction. The [SDK](src/plugin_api.rs) depends on Serde and JSON.
+Each command launches a new process so rebuilding the executable does not
+require rebuilding Studio. A versioned JSON request contains up to 256
+selected objects. Version 2 supplies world positions and optional local
+transforms. A reply may rename an object, translate subtrees, set a local
+transform or transform a selection around a world pivot. Rotations use
+pitch, yaw and roll in degrees. The host checks membership, finite transforms and scene validity
+before publication. Messages are limited to 1 MiB and the synchronous
+command has a three-second timeout.
+
+Only run trusted plugins. Process isolation does not sandbox file or network
+access. The executable runs with the current user's permissions. No project
+manifest authorizes a native executable.
+
 ## Shared runtime
 
 - [play.rs](src/play.rs) defines the registered components, session, fixed-step
@@ -177,7 +511,7 @@ loads only a Tiled snapshot sees the source stored in that snapshot.
 Each world installs a fresh plugin before actor initialization. Hot script
 replacement keeps the world. Reconfiguration and checkpoint restoration
 rebuild the schedule and preserve compatible reflected component state.
-Arbitrary plugin resources do not automatically become save-game data.
+Opt in to persistent world resources with `GameModule::save_resources`. Registered state survives a session fork, live reconfiguration and the checkpoint round trip. Unregistered resources retain their plugin initialization behavior. See [versioned module state](../../docs/game-readiness.md#versioned-module-state).
 A session owns its authoring profile. Use `session.profile()` to inspect its
 module list. Create sessions with `profile.start`, `profile.load` or
 `profile.restore`. The old constructors that accepted only an ECS registry
@@ -198,9 +532,10 @@ database. Studio checks the resulting project before publishing it. Unknown
 identifiers fail without creating a project. The registry survives native module
 selection and document switches.
 
-Patrol and Arena belong to the [example host](../../examples/game-editor/projects.rs).
-Its CLI and project hub use the same registrations. A standalone engine consumer
-does not link those maps or models. The [default actor](src/logic/actor.xr)
+The [example host](../../examples/game-editor/projects.rs) supplies native callbacks
+for Patrol and Arena. Those callbacks take priority over the shared starters.
+The `desktop` library alone does not embed sample assets. The launcher registers
+them with `GameProfile::with_project_starters`. The [default actor](src/logic/actor.xr)
 is shared by the XRack source editor, the runtime and the AOT parity test.
 
 ## Opening a game project
@@ -211,6 +546,10 @@ editor. `ProjectDocument::load` prepares an isolated player document that
 may require additional protocol capabilities. It preserves the player's
 scene bytes and resolves explicit workspace links. Use `save_copy` to
 export a new project without replacing the source.
+
+### Verify before exporting
+
+Run `xrack-studio preflight --project PATH` for saved local Studio content. Add `--game-host HOST` for an independently compiled game, or `--target content` to verify a content directory without shipping a player. A successful dry run leaves no build output. The development Studio distribution can validate content. Use the AOT distribution for a bundled desktop player. See [release checks](../../docs/game-readiness.md#release-checks) for target selection, incremental installation, and JSON diagnostics.
 
 ### Building complete games
 
@@ -238,10 +577,13 @@ own remote registration policy.
 
 Implement `GameModule::generate` to provide a complete set of
 [generated objects](../xrack-game/src/map/generated.rs) per managed scene.
+Use `GeneratedObject::spatial(key, kind, local)?` to declare a native 3D
+default in Rust. The generator can declare a child before its parent. An
+editor override on one axis can coexist with new code defaults on another.
 Use stable project-wide keys and optional parent keys. Returning `None`
 means the generator does not manage that scene. An empty declaration
 explicitly retires all objects in the generated set. Objects created by hand
-are independent. Code-owned defaults live in the Tiled scene metadata.
+are independent. Code-owned defaults live in the native scene settings.
 
 `WorldMap::regenerate` stages a three-way merge using the previous native
 defaults, current authored values and incoming definitions. New defaults

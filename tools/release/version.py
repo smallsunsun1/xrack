@@ -35,15 +35,14 @@ def patterns(root: Path) -> dict[Path, list[str]]:
         f"{VSCODE}/package-lock.json",
         r'(?m)^    "": \{\s+"name": "xrack",\s+"version": "',
     )
-    add("site/starters/python/requirements.txt", r"^xrack==")
+    add("templates/python/requirements.txt", r"^xrack==")
     add("docs/release.md", r"(?:version\.py set |check --tag v|check-tag v)")
     for glob in (
         "Cargo.toml",
         "crates/*/Cargo.toml",
         "bundles/*/*/Cargo.toml",
         "examples/*/Cargo.toml",
-        f"{VSCODE}/templates/*/Cargo.toml",
-        "site/starters/*/Cargo.toml",
+        "templates/*/Cargo.toml",
     ):
         for file in sorted(root.glob(glob)):
             text = file.read_text(encoding="utf-8")

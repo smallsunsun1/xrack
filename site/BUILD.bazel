@@ -30,80 +30,25 @@ genrule(
     tools = [":reference_generator"],
 )
 
-genrule(
-    name = "native_starter",
-    srcs = [
-        "starters/native/Cargo.toml",
-        "starters/native/main.rs",
-    ],
-    outs = ["xrack-native-starter.zip"],
-    cmd = """
-        $(location @bazel_tools//tools/zip:zipper) c $@ \
-            Cargo.toml=$(location starters/native/Cargo.toml) \
-            src/main.rs=$(location starters/native/main.rs)
-    """,
-    tools = ["@bazel_tools//tools/zip:zipper"],
-)
+# Download archives use exactly the same file set as the native and editor commands.
+[
+    genrule(
+        name = ("game" if template == "switchyard" else template) + "_starter",
+        srcs = ["//templates:packed.json"],
+        outs = ["xrack-" + template + "-starter.zip"],
+        cmd = "$(execpath //templates:pack) archive $< " + template + " $@",
+        tools = ["//templates:pack"],
+    )
+    for template in ["native", "rust", "python", "switchyard"]
+]
 
-genrule(
-    name = "rust_starter",
-    srcs = [
-        "starters/counter.xr",
-        "starters/rust/Cargo.toml",
-        "starters/rust/build.rs",
-        "starters/rust/main.rs",
-    ],
-    outs = ["xrack-rust-starter.zip"],
-    cmd = """
-        $(location @bazel_tools//tools/zip:zipper) c $@ \
-            Cargo.toml=$(location starters/rust/Cargo.toml) \
-            build.rs=$(location starters/rust/build.rs) \
-            src/main.rs=$(location starters/rust/main.rs) \
-            ui/counter.xr=$(location starters/counter.xr)
-    """,
-    tools = ["@bazel_tools//tools/zip:zipper"],
-)
-
-genrule(
-    name = "python_starter",
-    srcs = [
-        "starters/counter.xr",
-        "starters/python/app.py",
-        "starters/python/requirements.txt",
-    ],
-    outs = ["xrack-python-starter.zip"],
-    cmd = """
-        $(location @bazel_tools//tools/zip:zipper) c $@ \
-            app.py=$(location starters/python/app.py) \
-            requirements.txt=$(location starters/python/requirements.txt) \
-            ui/counter.xr=$(location starters/counter.xr)
-    """,
-    tools = ["@bazel_tools//tools/zip:zipper"],
-)
-
-_GAME_STARTER_PATH = "//crates/xrack-lsp/vscode:templates/switchyard/"
-_GAME_STARTER_FILES = [
-    "Cargo.toml",
-    "README.md",
-    "build.rs",
-    "src/main.rs",
+_GAME_STARTER_PATH = "//templates:switchyard/"
+_GAME_STARTER = [_GAME_STARTER_PATH + file for file in [
     "switchyard.xrtest",
     "ui/dock.xrstage",
     "ui/ridge.xrstage",
     "ui/switchyard.xr",
-]
-_GAME_STARTER = [_GAME_STARTER_PATH + file for file in _GAME_STARTER_FILES]
-
-genrule(
-    name = "game_starter",
-    srcs = _GAME_STARTER,
-    outs = ["xrack-switchyard-starter.zip"],
-    cmd = "$(location @bazel_tools//tools/zip:zipper) c $@ " + " ".join([
-        file + "=$(location " + _GAME_STARTER_PATH + file + ")"
-        for file in _GAME_STARTER_FILES
-    ]),
-    tools = ["@bazel_tools//tools/zip:zipper"],
-)
+]]
 
 genrule(
     name = "game_starter_aot_source",

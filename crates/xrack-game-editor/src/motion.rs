@@ -15,6 +15,8 @@ pub struct Edits {
     pub model: String,
     pub keys: Vec<Key>,
     pub pages: Vec<String>,
+    pub curves: Vec<CurveStyle>,
+    pub tangents: Vec<KeyTangent>,
 }
 
 #[derive(Clone, Default, Reflect, serde::Serialize, serde::Deserialize)]
@@ -30,6 +32,83 @@ pub struct Key {
     pub y: f32,
     pub z: f32,
     pub w: f32,
+}
+
+#[derive(Clone, Default, Reflect)]
+pub struct CurveStyle {
+    pub clip: String,
+    pub node: u32,
+    pub channel: String,
+    pub interpolation: String,
+}
+
+/// Signed derivatives in property units per second, per axis.
+#[derive(Clone, Default, Reflect)]
+pub struct KeyTangent {
+    pub clip: String,
+    pub node: u32,
+    pub channel: String,
+    pub time: f32,
+    pub axis: u32,
+    pub incoming: f32,
+    pub outgoing: f32,
+}
+fn find_track_mut<'a>(
+    clips: &'a mut [xrack_runtime::scene3d::MeshAnimationClip],
+    names: &[String],
+    rig: &AnimatedMesh,
+    clip: &str,
+    node: u32,
+    property: &str,
+) -> io::Result<(usize, &'a mut MeshAnimationTrack)> {
+    let slot = names
+        .iter()
+        .position(|s| s == clip)
+        .ok_or_else(|| invalid("Animation clip changed"))?;
+    let track = clips
+        .get_mut(slot)
+        .and_then(|c| {
+            c.tracks.iter_mut().find(|t| {
+                rig.nodes()[t.node].source_node == node && channel(t.property) == property
+            })
+        })
+        .ok_or_else(|| invalid("Animation channel changed"))?;
+    Ok((slot, track))
+}
+fn change_interpolation(track: &mut MeshAnimationTrack, name: &str) -> io::Result<()> {
+    use MeshInterpolation::*;
+    // Preserve the imported tangents until an explicit interpolation edit.
+    if track.interpolation == CubicSpline {
+        track.values = track.values.chunks_exact(3).map(|s| s[1]).collect();
+    }
+    track.interpolation = match name {
+        "step" => Step,
+        "linear" => Linear,
+        "smooth" => {
+            if track.times.len() < 2 {
+                return Err(invalid("Smooth curves require at least two keys"));
+            }
+            let mut samples = Vec::with_capacity(track.values.len() * 3);
+            for (i, value) in track.values.iter().enumerate() {
+                let slope = if i == 0
+                    || i + 1 == track.values.len()
+                    || track.property == Property::Rotation
+                {
+                    [0.; 4]
+                } else {
+                    let dt = track.times[i + 1] - track.times[i - 1];
+                    std::array::from_fn(|axis| {
+                        (track.values[i + 1][axis] - track.values[i - 1][axis]) / dt
+                    })
+                };
+                samples.extend([slope, *value, slope]);
+            }
+            track.values = samples;
+            CubicSpline
+        }
+        _ => return Err(invalid("Unknown interpolation mode")),
+    };
+    Ok(())
 }
 
 pub fn channel(p: Property) -> &'static str {
@@ -114,11 +193,17 @@ impl Edits {
         }
         Ok(self)
     }
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+            && self.pages.is_empty()
+            && self.curves.is_empty()
+            && self.tangents.is_empty()
+    }
     pub fn bake(&self, mesh: &MeshAsset3D, model: &str) -> io::Result<MeshAsset3D> {
         if !self.pages.is_empty() {
             return self.clone().unpack()?.bake(mesh, model);
         }
-        if self.keys.is_empty() {
+        if self.is_empty() {
             return Ok(mesh.clone());
         }
         if self.model != model {
@@ -149,6 +234,17 @@ impl Edits {
             }
         };
         let mut clips = rig.clips().to_vec();
+        for mode in &self.curves {
+            let (_, track) = find_track_mut(
+                &mut clips,
+                &names,
+                rig,
+                &mode.clip,
+                mode.node,
+                &mode.channel,
+            )?;
+            change_interpolation(track, "linear")?;
+        }
         for key in &self.keys {
             let slot = names
                 .iter()
@@ -193,6 +289,44 @@ impl Edits {
                 return Err(invalid("Override extends beyond clip"));
             }
             key.apply(track)?;
+        }
+        for mode in &self.curves {
+            let (_, track) = find_track_mut(
+                &mut clips,
+                &names,
+                rig,
+                &mode.clip,
+                mode.node,
+                &mode.channel,
+            )?;
+            change_interpolation(track, &mode.interpolation)?;
+        }
+        for tangent in &self.tangents {
+            let (_, track) = find_track_mut(
+                &mut clips,
+                &names,
+                rig,
+                &tangent.clip,
+                tangent.node,
+                &tangent.channel,
+            )?;
+            if track.interpolation != MeshInterpolation::CubicSpline
+                || track.property == Property::Rotation
+                || tangent.axis >= 3
+                || !tangent.incoming.is_finite()
+                || !tangent.outgoing.is_finite()
+            {
+                return Err(invalid(
+                    "Tangents require a smooth translation or scale channel",
+                ));
+            }
+            let index = track
+                .times
+                .iter()
+                .position(|t| *t == tangent.time)
+                .ok_or_else(|| invalid("Tangent no longer has a matching keyframe"))?;
+            track.values[index * 3][tangent.axis as usize] = tangent.incoming;
+            track.values[index * 3 + 2][tangent.axis as usize] = tangent.outgoing;
         }
         if clips
             .iter()

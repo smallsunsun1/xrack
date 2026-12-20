@@ -239,10 +239,26 @@ impl Editor {
                 let rows = count.div_ceil(cols);
                 let map = self.doc.current();
                 let size = map.extent().ok_or_else(|| invalid("Invalid dimensions"))?;
-                let center = self.ground_at([360., 240.])?;
+                let spatial = self
+                    .preview
+                    .then(|| self.scene_ground([360., 240.]))
+                    .transpose()?;
+                let center = if spatial.is_none() {
+                    self.ground_at([360., 240.])?
+                } else {
+                    [0, 0]
+                };
                 let mut ids = Vec::new();
                 self.doc.edit(|map| {
                     for (i, name) in self.marked_assets.iter().enumerate() {
+                        if let Some([x, z]) = spatial {
+                            let step = map.tile_size.map(|v| f64::from(v) / map.scene_units().2);
+                            let x = x + ((i % cols) as f64 - (cols - 1) as f64 / 2.) * step[0];
+                            let z = z + ((i / cols) as f64 - (rows - 1) as f64 / 2.) * step[1];
+                            let at = super::spatial::floor(map, [x, z]);
+                            ids.push(super::spatial::place(map, name, at)?);
+                            continue;
+                        }
                         let mut at = [0; 2];
                         for axis in 0..2 {
                             let span = [cols, rows][axis] as u32;
@@ -437,6 +453,24 @@ impl Editor {
         self.linking = false;
         self.brush = None;
         Ok(())
+    }
+    pub(super) fn scene_ground(&self, screen: [f64; 2]) -> io::Result<[f64; 2]> {
+        let map = self.doc.current();
+        let mut at = self.ground_point(screen)?;
+        if self.work.snap {
+            for (value, tile) in at.iter_mut().zip(map.tile_size) {
+                let step = f64::from(self.gizmo().step(tile)) / map.scene_units().2;
+                *value = (*value / step).round() * step;
+            }
+        }
+        if !at.iter().all(|v| v.is_finite()) {
+            return Err(invalid("Invalid world position"));
+        }
+        let [x, z] = at;
+        if !self.region().contains(map.project_position([x, 0., z])) {
+            return Err(invalid("Load the target cell"));
+        }
+        Ok(at)
     }
     pub(super) fn ground_at(&self, b: [f64; 2]) -> io::Result<[u32; 2]> {
         let map = self.doc.current();

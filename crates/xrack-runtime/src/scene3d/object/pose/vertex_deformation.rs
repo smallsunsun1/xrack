@@ -17,6 +17,32 @@ impl SceneObject {
         }
     }
 
+    /// Local triangles share the picking pose. Keep instance transforms out of the BLAS.
+    #[doc(hidden)]
+    pub fn ray_triangles(&self) -> impl Iterator<Item = ([[f32; 3]; 3], [f32; 4])> + '_ {
+        let deformation = self.vertex_deformation();
+        self.mesh
+            .triangle_sections()
+            .filter(|(_, m)| {
+                m.is_none_or(|m| {
+                    m.depth_coverage() == Some(crate::scene3d::MeshDepthCoverage::Opaque)
+                        && !m.is_blended()
+                        && m.transmission_blur().is_none()
+                })
+            })
+            .flat_map(|(range, material)| {
+                let mut response = material.map_or([1.0; 4], |m| m.base_color);
+                response[3] = material
+                    .and_then(|m| m.pbr.as_ref())
+                    .map_or(0.8, |p| p.roughness);
+                range.step_by(3).map(move |vertex| (vertex, response))
+            })
+            .map(move |(vertex, response)| {
+                let points = deformation.deform::<false>(vertex, *self.mesh.triangle_at(vertex));
+                (points.map(|v| v.position), response)
+            })
+    }
+
     pub(crate) fn posed_triangles(&self) -> impl Iterator<Item = [[f32; 3]; 3]> + '_ {
         let deformation = self.vertex_deformation();
         self.mesh

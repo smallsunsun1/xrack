@@ -1,0 +1,341 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "id": "switchyard",
+      "label": "Switchyard",
+      "description": "Cargo project · two editable stages",
+      "kind": "cargo",
+      "entry": "ui/switchyard.xr",
+      "files": {
+        "Cargo.toml": "templates/switchyard/Cargo.toml",
+        "README.md": "templates/switchyard/README.md",
+        "build.rs": "templates/switchyard/build.rs",
+        "src/main.rs": "templates/switchyard/src/main.rs",
+        "switchyard.xrtest": "templates/switchyard/switchyard.xrtest",
+        "ui/dock.xrstage": "templates/switchyard/ui/dock.xrstage",
+        "ui/ridge.xrstage": "templates/switchyard/ui/ridge.xrstage",
+        "ui/switchyard.xr": "templates/switchyard/ui/switchyard.xr"
+      }
+    },
+    {
+      "id": "empty",
+      "label": "Empty",
+      "description": "Studio · Empty scene with a spawn point",
+      "kind": "studio",
+      "entry": "scenes.json",
+      "files": {
+        "assets.json": "templates/empty/assets.json",
+        "scene.xrscene": "templates/empty/scene.xrscene",
+        "scenes.json": "templates/empty/scenes.json"
+      }
+    },
+    {
+      "id": "patrol",
+      "label": "Patrol",
+      "description": "Studio · Patrol route and a reusable beacon",
+      "kind": "studio",
+      "entry": "scenes.json",
+      "files": {
+        "assets.json": "templates/patrol/assets.json",
+        "scenes.json": "templates/patrol/scenes.json",
+        "scene.xrscene": "examples/game-editor/samples/patrol.xrscene",
+        "assets/beacon.mtl": "examples/game-editor/samples/beacon.mtl",
+        "assets/beacon.obj": "examples/game-editor/samples/beacon.obj"
+      }
+    },
+    {
+      "id": "arena",
+      "label": "Arena",
+      "description": "Studio · Two levels with terrain and combat",
+      "kind": "studio",
+      "entry": "scenes.json",
+      "files": {
+        "assets.json": "templates/arena/assets.json",
+        "scenes.json": "templates/arena/scenes.json",
+        "scene.xrscene": "examples/game-editor/samples/patrol.xrscene",
+        "assets/beacon.mtl": "examples/game-editor/samples/beacon.mtl",
+        "assets/beacon.obj": "examples/game-editor/samples/beacon.obj",
+        "arena.xrscene": "examples/game-editor/samples/arena.xrscene",
+        "assets/prism.gltf": "examples/game-editor/samples/prism.gltf"
+      }
+    },
+    {
+      "id": "basic",
+      "label": "Basic",
+      "description": "Single XRack window",
+      "kind": "preview",
+      "entry": "main.xr",
+      "files": {
+        "main.xr": "templates/basic/main.xr"
+      }
+    },
+    {
+      "id": "rust",
+      "label": "Rust desktop",
+      "description": "Counter application",
+      "kind": "cargo",
+      "entry": "ui/counter.xr",
+      "files": {
+        "Cargo.toml": "templates/rust/Cargo.toml",
+        "build.rs": "templates/rust/build.rs",
+        "src/main.rs": "templates/rust/src/main.rs",
+        "ui/counter.xr": "templates/rust/ui/counter.xr"
+      },
+      "aliases": [
+        "desktop"
+      ]
+    },
+    {
+      "id": "native",
+      "label": "Native Rust",
+      "description": "Counter application",
+      "kind": "native",
+      "entry": "src/main.rs",
+      "files": {
+        "Cargo.toml": "templates/native/Cargo.toml",
+        "src/main.rs": "templates/native/src/main.rs"
+      }
+    },
+    {
+      "id": "python",
+      "label": "Python",
+      "description": "Counter application",
+      "kind": "python",
+      "entry": "ui/counter.xr",
+      "files": {
+        "app.py": "templates/python/app.py",
+        "requirements.txt": "templates/python/requirements.txt",
+        "ui/counter.xr": "templates/rust/ui/counter.xr"
+      }
+    },
+    {
+      "id": "mobile",
+      "label": "Mobile",
+      "description": "Android and iOS · XRack Bazel workspace package",
+      "kind": "mobile",
+      "entry": "main.xr",
+      "files": {
+        "main.rs": "templates/mobile/main.rs.in",
+        "main.xr": "templates/mobile/main.xr.in",
+        "main.xrtest": "templates/mobile/main.xrtest.in",
+        "BUILD.bazel": "templates/mobile/package.bazel.in",
+        "README.md": "templates/mobile/README.md"
+      },
+      "replace": {
+        "@APP_NAME@": "\"XRack Starter\""
+      }
+    },
+    {
+      "id": "lane-shift",
+      "label": "Lane Shift",
+      "description": "Live Preview · dynamic navigation and crowd steering",
+      "kind": "preview",
+      "entry": "lane-shift.xr",
+      "files": {
+        "lane-shift.xr": "examples/relay-outpost/lane-shift.xr",
+        "lane-shift.xrtest": "examples/relay-outpost/lane-shift.xrtest"
+      },
+      "aliases": [
+        "game-2d"
+      ],
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "switchline",
+      "label": "Switchline",
+      "description": "Live Preview · coordinated rail traffic and overpasses",
+      "kind": "preview",
+      "entry": "switchline.xr",
+      "files": {
+        "switchline.xr": "examples/relay-outpost/switchline.xr",
+        "switchline.xrtest": "examples/relay-outpost/switchline.xrtest"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "orbit-yard",
+      "label": "Orbit Yard",
+      "description": "Live Preview · a cargo crane with parent and child entities",
+      "kind": "preview",
+      "entry": "orbit-yard.xr",
+      "files": {
+        "orbit-yard.xr": "examples/beacon-relay/orbit-yard.xr",
+        "orbit-yard.xrtest": "examples/beacon-relay/orbit-yard.xrtest"
+      },
+      "aliases": [
+        "game-3d"
+      ],
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "pocket-port",
+      "label": "Pocket Port",
+      "description": "World Inspector · carry a battery across rooms in 2D and 3D",
+      "kind": "preview",
+      "entry": "pocket-port.xr",
+      "files": {
+        "pocket-port.xr": "examples/beacon-relay/pocket-port.xr",
+        "pocket-port.xrtest": "examples/beacon-relay/pocket-port.xrtest",
+        "courier.gltf": "examples/beacon-relay/courier.gltf",
+        "port-kit.xr": "examples/beacon-relay/port-kit.xr"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "prism-stage",
+      "label": "Prism Stage",
+      "description": "Clip Sequencer · time two dancers with a reusable move library",
+      "kind": "preview",
+      "entry": "prism-stage.xr",
+      "files": {
+        "prism-stage.xr": "examples/beacon-relay/prism-stage.xr",
+        "prism-stage.xrtest": "examples/beacon-relay/prism-stage.xrtest",
+        "courier.gltf": "examples/beacon-relay/courier.gltf",
+        "amber-fox.gltf": "examples/beacon-relay/amber-fox.gltf",
+        "dance-library.xr": "examples/beacon-relay/dance-library.xr"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "sky-rings",
+      "label": "Sky Rings",
+      "description": "Curve Editor · fly a courier through three sky rings",
+      "kind": "preview",
+      "entry": "sky-rings.xr",
+      "files": {
+        "sky-rings.xr": "examples/beacon-relay/sky-rings.xr",
+        "sky-rings.xrtest": "examples/beacon-relay/sky-rings.xrtest",
+        "courier.gltf": "examples/beacon-relay/courier.gltf"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "crane-loop",
+      "label": "Crane Loop",
+      "description": "IK Timeline · time a pickup with paired 2D and 3D arms",
+      "kind": "preview",
+      "entry": "crane-loop.xr",
+      "files": {
+        "crane-loop.xr": "examples/relay-outpost/crane-loop.xr",
+        "crane-loop.xrtest": "examples/relay-outpost/crane-loop.xrtest",
+        "ik-arm.gltf": "examples/relay-outpost/assets/ik-arm.gltf"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/",
+        "assets/ik-arm.gltf": "ik-arm.gltf"
+      }
+    },
+    {
+      "id": "animation-relay",
+      "label": "Animation Relay",
+      "description": "Animation Graph · one state machine drives a sprite and a 3D model",
+      "kind": "preview",
+      "entry": "animation-relay.xr",
+      "files": {
+        "animation-relay.xr": "examples/relay-outpost/animation-relay.xr",
+        "animation-relay.xrtest": "examples/relay-outpost/animation-relay.xrtest",
+        "courier.gltf": "examples/beacon-relay/courier.gltf",
+        "runner-atlas.png": "examples/beacon-relay/runner-atlas.png",
+        "animated-panel.glb": "examples/puzzle3d/models/animated-panel.glb",
+        "motion-courier.gltf": "examples/relay-outpost/assets/motion-courier.gltf"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/",
+        "../beacon-relay/courier.gltf": "courier.gltf",
+        "../beacon-relay/runner-atlas.png": "runner-atlas.png",
+        "../puzzle3d/models/animated-panel.glb": "animated-panel.glb",
+        "assets/motion-courier.gltf": "motion-courier.gltf"
+      }
+    },
+    {
+      "id": "pose-echo",
+      "label": "Pose Echo",
+      "description": "Live Preview · transfer moves to another skeleton and repeat the pattern",
+      "kind": "preview",
+      "entry": "pose-echo.xr",
+      "files": {
+        "pose-echo.xr": "examples/beacon-relay/pose-echo.xr",
+        "pose-echo.xrtest": "examples/beacon-relay/pose-echo.xrtest",
+        "courier.gltf": "examples/beacon-relay/courier.gltf",
+        "amber-fox.gltf": "examples/beacon-relay/amber-fox.gltf"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "step-deck",
+      "label": "Step Deck",
+      "description": "Live Preview · solve a landing puzzle with 2D and 3D foot IK",
+      "kind": "preview",
+      "entry": "step-deck.xr",
+      "files": {
+        "step-deck.xr": "examples/beacon-relay/step-deck.xr",
+        "step-deck.xrtest": "examples/beacon-relay/step-deck.xrtest",
+        "courier.gltf": "examples/beacon-relay/courier.gltf",
+        "runner-rig.xr": "examples/beacon-relay/runner-rig.xr"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "twin-run",
+      "label": "Twin Run",
+      "description": "Live Preview · a 2D runner and a skinned 3D courier with root motion",
+      "kind": "preview",
+      "entry": "twin-run.xr",
+      "files": {
+        "twin-run.xr": "examples/beacon-relay/twin-run.xr",
+        "twin-run.xrtest": "examples/beacon-relay/twin-run.xrtest",
+        "courier.gltf": "examples/beacon-relay/courier.gltf",
+        "runner-rig.xr": "examples/beacon-relay/runner-rig.xr"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "prism-link",
+      "label": "Prism Link",
+      "description": "Live Preview · reusable 2D and 3D pieces",
+      "kind": "preview",
+      "entry": "prism-link.xr",
+      "files": {
+        "prism-link.xr": "examples/beacon-relay/prism-link.xr",
+        "prism-link.xrtest": "examples/beacon-relay/prism-link.xrtest",
+        "prism-pieces.xr": "examples/beacon-relay/prism-pieces.xr"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    },
+    {
+      "id": "passing-bay",
+      "label": "Passing Bay",
+      "description": "Live Preview · tile reservations and rerouting",
+      "kind": "preview",
+      "entry": "passing-bay.xr",
+      "files": {
+        "passing-bay.xr": "examples/beacon-relay/passing-bay.xr",
+        "passing-bay.xrtest": "examples/beacon-relay/passing-bay.xrtest"
+      },
+      "replace": {
+        "../../crates/xrack/ui/": "xrack/ui/"
+      }
+    }
+  ]
+}

@@ -76,7 +76,7 @@ impl Editor {
         map.validate()?;
         map.validate_references(self.inspector.registry())?;
         self.inspector.validate(map)?;
-        map.to_tiled()?;
+        map.to_scene()?;
         Ok(())
     }
     fn prefab_review(&mut self, ui: &mut Studio) -> io::Result<&'static str> {

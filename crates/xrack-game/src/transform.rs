@@ -9,6 +9,15 @@ use xrack_runtime::{
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
 pub struct LocalTransform(pub Transform3D);
 impl LocalTransform {
+    /// Change the translation only. Motion must not discard the authored basis.
+    pub fn set_position(&mut self, x: f64, y: f64, z: f64) {
+        self.0 = Transform3D::from_basis(
+            Point3D::new(x, y, z),
+            self.0.basis_x(),
+            self.0.basis_y(),
+            self.0.basis_z(),
+        );
+    }
     pub fn at(x: f64, y: f64, z: f64) -> Self {
         Self(Transform3D::from_trs(
             Point3D::new(x, y, z),

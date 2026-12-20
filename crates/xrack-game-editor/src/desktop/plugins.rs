@@ -1,6 +1,8 @@
 //! Trusted, statically linked Rust extensions. No project file can load code.
 pub(crate) mod packages;
+mod process;
 use super::{Editor, Registry, SceneScope, Studio, WorldMap, invalid};
+pub use process::ProcessPlugin;
 use std::{
     collections::BTreeMap,
     io,
@@ -78,7 +80,14 @@ pub fn open_project_with_plugins(
     directory: &Path,
     plugins: Vec<Box<dyn EditorPlugin>>,
 ) -> io::Result<(Studio, SceneScope)> {
-    let mut profile = crate::GameProfile::new()?;
+    open_project_with_extensions(directory, crate::GameProfile::new()?, plugins)
+}
+
+pub fn open_project_with_extensions(
+    directory: &Path,
+    mut profile: crate::GameProfile,
+    plugins: Vec<Box<dyn EditorPlugin>>,
+) -> io::Result<(Studio, SceneScope)> {
     let mut names = std::collections::BTreeSet::new();
     let mut ids = std::collections::BTreeSet::new();
     for p in &plugins {
@@ -329,6 +338,17 @@ impl EditorPlugin for Align {
                 .any(|&id| map.scene.parent_id(id).is_some())
         {
             return Err(invalid("Select at least two roots"));
+        }
+        if selection.iter().all(|&id| {
+            map.scene
+                .components(id)
+                .is_some_and(|data| data.contains_key(xrack_game::scene::TRANSFORM))
+        }) {
+            return map.arrange(
+                selection,
+                selection[0],
+                xrack_game::authoring::PlacementEdit::AlignX,
+            );
         }
         let positions = selection
             .iter()

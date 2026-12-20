@@ -41,7 +41,10 @@ impl Editor {
             row(
                 lines,
                 i as i64,
-                format!("{source}  →  {label}"),
+                format!(
+                    "{source}  →  {label}   {}%",
+                    pair.map_or(0, |p| p.influence)
+                ),
                 b.joint_slot == i,
             );
         }
@@ -147,6 +150,22 @@ impl Editor {
             "wb-map-select" if (index as usize) < joints(dst).len() => {
                 b.joint_slot = index as usize
             }
+            "wb-map-influence" => {
+                let to = joints(dst)
+                    .get(b.joint_slot)
+                    .ok_or_else(|| invalid("Select a target joint"))?
+                    .0;
+                let pair = m
+                    .pairs
+                    .iter_mut()
+                    .find(|p| p.to == to)
+                    .ok_or_else(|| invalid("Map this joint first"))?;
+                pair.influence = if pair.influence == 0 {
+                    100
+                } else {
+                    pair.influence.saturating_sub(25)
+                };
+            }
             "wb-map-change" => {
                 let names = joints(m.input_mesh(&self.assets)?);
                 let to = joints(dst)
@@ -163,6 +182,7 @@ impl Editor {
                 m.pairs.retain(|p| p.to != to);
                 if next > 0 {
                     m.pairs.push(Pair {
+                        influence: 100,
                         from: names[next - 1].0,
                         to,
                     });

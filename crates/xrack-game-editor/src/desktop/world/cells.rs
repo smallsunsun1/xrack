@@ -1,6 +1,7 @@
 //! The immutable cell cache is owned by a single play session. Nothing in
 //! the cache owns ECS handles; a scene restart must mint new handles.
-use super::super::{Studio, WorldMap, invalid, play, terrain_pixels};
+use super::super::{Studio, WorldMap, invalid, play};
+use crate::scenery::terrain_pixels;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,

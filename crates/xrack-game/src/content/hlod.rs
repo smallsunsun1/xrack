@@ -55,7 +55,8 @@ fn group(rows: &[Object], layer: &Layer) -> Vec<Object> {
             .entry((row.asset, row.layers, bin(0), bin(2)))
             .or_insert_with(Cluster::default);
         c.members.push(idx);
-        c.area += row.scale * row.scale;
+        let [width, _, depth] = row.dimensions();
+        c.area += width * depth;
         for i in 0..3 {
             c.position[i] += row.position[i];
             c.rgb[i] += u64::from(row.tint[i]);

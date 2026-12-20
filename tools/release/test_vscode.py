@@ -34,6 +34,15 @@ def verify_game_starter(package: Path, directory: Path, suffix: str) -> None:
             ),
         )
     root = directory / "extension"
+    templates = root / "templates"
+    index = json.loads((templates / "catalog.json").read_text(encoding="utf-8"))
+    for item in index["templates"]:
+        folder = templates / item["id"]
+        files = {
+            p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()
+        }
+        if files != set(item["files"]) or item["entry"] not in files:
+            raise ValueError(f"Incomplete project template {item['id']}")
     compiler = root / "server" / f"xrackc{suffix}"
     catalog = json.loads(
         subprocess.check_output(
@@ -130,6 +139,14 @@ def main() -> None:
             "game-file.js",
             "game-project.js",
             "schemas/xrtest.schema.json",
+            "templates/catalog.json",
+            "templates/empty/scene.xrscene",
+            "templates/arena/arena.xrscene",
+            "templates/patrol/scene.xrscene",
+            "templates/rust/src/main.rs",
+            "templates/python/app.py",
+            "templates/mobile/BUILD.bazel",
+            "templates/basic/main.xr",
             "templates/switchyard/Cargo.toml",
             "templates/switchyard/src/main.rs",
             "templates/switchyard/switchyard.xrtest",

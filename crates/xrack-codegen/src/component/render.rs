@@ -12,6 +12,7 @@ impl<'a> Generator<'a> {
         component: OperationRef<'a>,
         root: OperationRef<'a>,
     ) -> Result<(TokenStream, TokenStream), String> {
+        let link = &self.link;
         let ComponentParts {
             fields,
             defaults,
@@ -122,7 +123,7 @@ impl<'a> Generator<'a> {
         }
         if component.attribute("xr.object") == Some("true") {
             methods.extend(quote! {
-                fn __object_timers(&self, __timers: &mut ::std::vec::Vec<::xrack_runtime::TimerRegistration>) {
+                #link fn __object_timers(&self, __timers: &mut ::std::vec::Vec<::xrack_runtime::TimerRegistration>) {
                     #object_timers
                 }
             });
@@ -135,7 +136,7 @@ impl<'a> Generator<'a> {
         }
         if !observations.is_empty() || component.attribute("xr.object") == Some("true") {
             methods.extend(quote! {
-                fn __observe_component(&self, __node: &mut ::xrack_runtime::Node) {
+                #link fn __observe_component(&self, __node: &mut ::xrack_runtime::Node) {
                     #observations
                 }
             });
@@ -152,11 +153,11 @@ impl<'a> Generator<'a> {
                                 self.__render_shared().as_ref().clone()
                             }
 
-                            fn __render_shared(&self) -> ::std::rc::Rc<::xrack_runtime::Node> {
+                            #link fn __render_shared(&self) -> ::std::rc::Rc<::xrack_runtime::Node> {
                                 self.__state.__scene.get(|| ::std::rc::Rc::new(self.__render_scene()))
                             }
 
-                            fn __render_scene(&self) -> ::xrack_runtime::Node {
+                            #link fn __render_scene(&self) -> ::xrack_runtime::Node {
                                 #render
                                 #node
                             }

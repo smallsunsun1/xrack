@@ -578,8 +578,8 @@ impl ViewportTextures {
             .sum()
     }
 
-    #[cfg(all(xrg_experiment, xrg_live))]
-    pub(super) fn trim_idle(&mut self, limit: u64) -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn trim_idle(&mut self, limit: u64) -> u64 {
         let mut bytes = self.cached_texture_bytes();
         while bytes > limit {
             let Some(idx) = self.entries.iter().rposition(|e| {

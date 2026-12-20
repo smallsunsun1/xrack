@@ -2041,6 +2041,57 @@ impl AnimatedMesh {
             .collect()
     }
 
+    /// Visit triangles in the same asset-space pose as the renderer.
+    /// This is an on-demand CPU query for editing, never a render fallback.
+    pub fn visit_sampled_triangles(
+        &self,
+        motion: &MeshAnimationBlend,
+        mut visit: impl FnMut([[f32; 3]; 3]),
+    ) {
+        let sample = self.sample(
+            motion,
+            MeshSampleOptions {
+                renderables: true,
+                retain_pose: false,
+                pose: None,
+                overrides: &[],
+                lights: None,
+                cameras: None,
+                instance_space: None,
+                instance_range: InstanceRange::default(),
+                light_overrides: None,
+                camera_overrides: None,
+            },
+        );
+        for placement in sample.placements {
+            let mesh = &self.meshes[placement.mesh];
+            let morph = mesh.morph_geometry().zip(placement.morph.as_deref());
+            let skin = mesh.influences().zip(placement.skin.as_ref());
+            let sample_point = |i: usize| {
+                let mut vertex = mesh.vertices()[i];
+                if let Some((geometry, weights)) = morph {
+                    vertex = geometry.deform::<false, false>(i, weights, vertex);
+                }
+                if let Some((weights, palette)) = skin
+                    && let Some(rows) = weights[i].deformation_rows(palette)
+                {
+                    let [x, y, z] = vertex.position;
+                    vertex.position = rows.map(|[a, b, c, d]| a * x + b * y + c * z + d);
+                }
+                let [x, y, z] = vertex.position;
+                let m = &placement.transform;
+                std::array::from_fn(|row| {
+                    m[(row, 0)] * x + m[(row, 1)] * y + m[(row, 2)] * z + m[(row, 3)]
+                })
+            };
+            for (range, _) in mesh.triangle_sections() {
+                for start in range.step_by(3) {
+                    visit(std::array::from_fn(|i| sample_point(start + i)));
+                }
+            }
+        }
+    }
+
     /// Asset-space node transforms, in the same order as `nodes()`. This uses
     /// the renderer's crossfade, layer masks and node overrides so a rig
     /// controller can solve against the pose being displayed.

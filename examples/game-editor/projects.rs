@@ -44,8 +44,8 @@ fn populate(
         ["assets/beacon.mtl".into()].into(),
     )?;
     fs::write(
-        output.join("scene.tmj"),
-        include_bytes!("samples/patrol.tmj"),
+        output.join("scene.xrscene"),
+        include_bytes!("samples/patrol.xrscene"),
     )?;
     if arena {
         fs::write(
@@ -54,8 +54,8 @@ fn populate(
         )?;
         db.register("prism.gltf", "assets/prism.gltf".into(), Default::default())?;
         fs::write(
-            output.join("arena.tmj"),
-            include_bytes!("samples/arena.tmj"),
+            output.join("arena.xrscene"),
+            include_bytes!("samples/arena.xrscene"),
         )?;
         let index = catalog.add("arena")?;
         catalog.set_entry(index)?;

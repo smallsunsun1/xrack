@@ -1,0 +1,194 @@
+import { SceneLamp, DistantBatch, GroundTile, Grove, Usage, SpaceLayer, Marker, FxLayer, Projection } from "records.xr";
+import { Tool, IconTool } from "controls.xr";
+
+export component LevelSurface inherits Rectangle {
+    in property <[string]> extensions;
+    in property <[SceneLamp]> scene-lamps;
+    in property <int> gi;
+    in property <[FxLayer]> effects;
+    in property <float> effect-time;
+    in property <bool> full;
+    in property <bool> enabled-view;
+    out property <renderstats3d> sample <- lens.render-stats();
+    private property <[SpaceLayer]> no-layers: [];
+    in property <[Marker]> points;
+    in property <[Grove]> forest;
+    in property <[GroundTile]> terrain-tiles;
+    in property <[DistantBatch]> distant-batches;
+    in property <float> eye-x: 0;
+    in property <float> eye-y: 32;
+    in property <float> eye-z: 24;
+    in property <float> aim-x: 0;
+    in property <float> aim-y: 0;
+    in property <float> aim-z: 0;
+    in property <float> view-height: 26;
+    in property <bool> perspective;
+    in property <float> camera-fov: 45;
+    in property <float> span-x: 36;
+    in property <float> span-z: 24;
+    in property <float> ground-x: 1;
+    in property <float> ground-z: 1;
+    in property <bool> has-terrain;
+    in property <meshasset3d> terrain;
+    in property <bool> player;
+    in property <bool> colliders;
+    in property <bool> clean-view;
+    in property <int> sample-revision;
+    lens := SceneView3D { width:100%; height:100%; visible <- root.enabled-view;
+        render-extensions <- root.extensions;
+        render-stats-revision <- root.sample-revision;
+        screen-space-global-illumination <- root.full && root.gi>0;
+        ssgi-indirect-light-enabled <- root.gi>0;
+        ssgi-scale <- root.gi==2?1:0.5;
+        ssgi-rays <- root.gi==2?8:4;
+        ssgi-steps <- root.gi==2?16:8;
+        ssgi-radius:1.8;
+        ssgi-strength:1.0;
+        ssgi-simulated-bounce-enabled <- root.gi==2;
+        ssgi-simulated-bounce-factor:0.4;
+        particle-emitters <- root.effects; particle-time <- root.effect-time;
+        camera: "eye"; scene-background <- root.full ? #1a2532 : #131b25; ambient-intensity: 0.78; shadows <- root.full; multisampling <- root.full;
+        eye := Camera3D { position <- Point3D.new(root.eye-x,root.eye-y,root.eye-z); look-at-point <- Point3D.new(root.aim-x,root.aim-y,root.aim-z); field-of-view <- root.camera-fov; orthographic-height <- root.perspective ? 0 : root.view-height; }
+        Light3D { kind: "directional"; intensity: 1.8; casts-shadow: true;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(0.6,-1,0.5)); }
+        for lamp in root.scene-lamps : Light3D {kind:"point";range <- lamp.radius;intensity <- lamp.power;color <- lamp.rgb;position <- Point3D.new(lamp.x,lamp.y,lamp.z);}
+        Model3D { visible <- !root.has-terrain; mesh: "primitive:box"; color: #374e50;
+            position: Point3D.new(0,-0.12,0); scale <- Vector3D.new(root.span-x,0.22,root.span-z); }
+        for tile in root.terrain-tiles : Model3D {mesh:"";mesh-asset <- tile.model;scale <- Vector3D.new(root.ground-x,1,root.ground-z);}
+        Model3D { visible <- root.has-terrain && Model.count(root.terrain-tiles)==0; mesh-asset <- root.terrain; scale <- Vector3D.new(root.ground-x,1,root.ground-z); }
+        for proxy in root.distant-batches : Model3D {
+            mesh <- proxy.cooked?"":proxy.kind==1 ? "primitive:sphere":"primitive:box";mesh-asset <- proxy.model;
+            color <- proxy.kind==3 ? #ffffff : proxy.kind==1 ? #51ac7d : proxy.kind==2 ? #8f5740 : #407785;
+            pickable:false;instance-table <- proxy.table;
+        }
+        for batch in root.forest : Model3D {
+            mesh:""; mesh-asset <- batch.model; instance-table <- batch.table;
+            pickable:false;color:#ffffff;
+        }
+        for m in root.points : Model3D {
+            visible <- !root.full || !m.gpu-active;
+            animation <- m.clip; animation-time <- m.clip-time; animation-loop <- m.looping;
+            animation-to <- m.target-clip; animation-to-time <- m.target-time; animation-to-loop <- m.target-loop; animation-blend <- m.blend;
+            animation-node-overrides <- m.overrides;
+            animation-layers <- Model.count(m.mix.layers)>0?m.mix.layers:m.mix.vertical-weight>0 ? [SpaceLayer {clip:m.mix.vertical,time:m.mix.vertical-time,looping:true,
+                weight:m.mix.vertical-weight,mode:"blend",root-node:""}] : root.no-layers;
+            mesh <- m.file ? "" : m.class-id == 2 ? "primitive:sphere" : "primitive:box"; mesh-asset <- m.model;
+            material <- m.surface;
+            color <- m.surface.valid || (m.file && !m.custom-tint) ? #ffffff : m.class-id == 1 ? #765033 : m.tint;
+            position <- Point3D.new(m.x+m.ox,m.oy,m.z+m.oz);
+            orientation <- Quaternion3D.from-euler(Vector3D.new(m.pitch,m.yaw,m.roll));
+            scale <- m.class-id == 1 ? Vector3D.new(0.24*m.size-factor*m.axis-scale.x,1.25*m.size-factor*m.axis-scale.y,0.24*m.size-factor*m.axis-scale.z)
+                : m.class-id == 4 ? Vector3D.new(2.4*m.size-factor*m.axis-scale.x,1.4*m.size-factor*m.axis-scale.y,1.9*m.size-factor*m.axis-scale.z)
+                : Vector3D.new(m.scale*m.axis-scale.x,m.scale*m.axis-scale.y,m.scale*m.axis-scale.z);
+        }
+        for m in root.points : Model3D {
+            visible <- m.class-id == 1 || m.class-id == 4;
+            material <- m.surface;
+            mesh <- m.class-id == 1 ? "primitive:sphere" : "primitive:box"; color <- m.surface.valid ? #ffffff : m.class-id == 1 ? m.tint : #b35239;
+            position <- Point3D.new(m.x,m.oy+1.1*m.size-factor*m.axis-scale.y,m.z);
+            orientation <- Quaternion3D.from-euler(Vector3D.new(m.pitch,m.yaw,m.roll));
+            scale <- m.class-id == 1 ? Vector3D.new(1.4*m.size-factor*m.axis-scale.x,1.9*m.size-factor*m.axis-scale.y,1.4*m.size-factor*m.axis-scale.z)
+                : Vector3D.new(2.8*m.size-factor*m.axis-scale.x,0.60*m.size-factor*m.axis-scale.y,2.2*m.size-factor*m.axis-scale.z);
+        }
+        for m in root.points : Model3D {
+            visible <- !root.clean-view && root.colliders && !root.player && m.collider-size > 0;
+            mesh <- m.round-body ? "primitive:sphere" : "primitive:box";
+            position <- Point3D.new(m.x, m.collider-y, m.z);
+            scale <- Vector3D.new(m.collider-size,m.collider-size,m.collider-size);
+            color <- m.chosen ? #ffb64288 : #39ddff77;
+        }
+    }
+}
+
+export component OrthoPanel inherits Rectangle {
+    in property <Projection> plane;
+    in property <bool> current;
+    in property <bool> enabled-view;
+    in property <bool> colliders;
+    in property <bool> clean-view;
+    in property <[Marker]> points;
+    in property <[Grove]> forest;
+    in property <[GroundTile]> terrain-tiles;
+    in property <[DistantBatch]> distant-batches;
+    in property <float> span-x;
+    in property <float> span-z;
+    in property <float> ground-x;
+    in property <float> ground-z;
+    in property <bool> has-terrain;
+    in property <meshasset3d> terrain;
+    private property <length> sx;
+    private property <length> sy;
+    private property <bool> panning;
+    signal input(verb:string, a:float,b:float,c:float,d:float);
+    x <- root.plane.slot == 2 ? 0px : 360px;
+    y <- root.plane.slot == 1 ? 0px : 240px;
+    width:360px;height:240px;clip:true;background:#10151d;
+    LevelSurface {
+        width:100%;height:100%;full:false;enabled-view <- root.enabled-view;
+        eye-x <- root.plane.ex;eye-y <- root.plane.ey;eye-z <- root.plane.ez;
+        aim-x <- root.plane.cx;aim-y <- root.plane.cy;aim-z <- root.plane.cz;
+        camera-fov:45;perspective:false;view-height <- root.plane.height;
+        points <- root.points;forest <- root.forest;span-x <- root.span-x;span-z <- root.span-z;
+        ground-x <- root.ground-x;ground-z <- root.ground-z;
+        has-terrain <- root.has-terrain;terrain <- root.terrain;terrain-tiles <- root.terrain-tiles;distant-batches <- root.distant-batches;
+        colliders <- root.colliders;clean-view <- root.clean-view;
+    }
+    Rectangle {visible <- !root.clean-view; width:100%;height:100%;background:#00000000;
+        for i in 15 : Rectangle {x <- (root.plane.grid-x+i*root.plane.step)*1px; width:1px;height:240px;background:#a2bcdb15;}
+        for i in 10 : Rectangle {y <- (root.plane.grid-y+i*root.plane.step)*1px; width:360px;height:1px;background:#a2bcdb15;}
+        Rectangle {x <- root.plane.zero-x*1px;width:1px;height:240px;background <- root.plane.slot==1 ? #66a9ff72 : #65dfab72;}
+        Rectangle {y <- root.plane.zero-y*1px;width:360px;height:1px;background <- root.plane.slot==3 ? #66a9ff72 : #fa908372;}
+        Rectangle {x:8px;y:212px;width <- 45px+root.plane.step*1px;height:20px;background:#0e151edc;border-radius:4px;
+            Rectangle {x:6px;y:10px;width <- root.plane.step*1px;height:1px;background:#b5c9e1;}
+            Rectangle {x:6px;y:7px;width:1px;height:7px;background:#b5c9e1;}
+            Rectangle {x <- 6px+root.plane.step*1px;y:7px;width:1px;height:7px;background:#b5c9e1;}
+            Text {x <- 12px+root.plane.step*1px;y:3px;width:32px;font-size:11px;color:#cedef4;text <- root.plane.scale;}
+        }
+    }
+    Rectangle {width:100%;height:100%;border-width:1px; background:#00000000;
+        border-color <- root.current ? #5696f1 : #354151; }
+    Rectangle {x:8px;y:8px;width:84px;height:23px;border-radius:4px;background:#10161dda;
+        Text {x:9px;y:4px; text <- root.plane.tag; font-size:11px; font-weight:640; color <- root.current ? #87bcff : #bdcbe0;}
+    }
+    Path { visible <- !root.clean-view; x <- (root.plane.x - 12)*1px; y <- (root.plane.y - 12)*1px;
+        width:24px;height:24px;viewbox-width:24;viewbox-height:24;stroke-width:1.4px;fill:#00000000;stroke:#ffa953;
+        commands:"M2 8 V2 H8 M16 2 H22 V8 M22 16 V22 H16 M8 22 H2 V16 M9 12 H15 M12 9 V15"; }
+    surface := TouchArea {
+        width:100%;height:100%;accepted-buttons:[primary,secondary,middle];
+        scroll-event(e) => {if e.delta-y!=0px {root.input.emit("dolly",e.delta-y/1px,0,0,0);} accept}
+        pointer-event(e) => {
+            if e.kind==PointerEventKind.down {
+                root.sx=e.x;root.sy=e.y;root.panning=e.button!=PointerButton.primary;
+            }
+            if e.kind==PointerEventKind.move && surface.contains-press && e.inside {
+                if root.panning {
+                    root.input.emit("truck",(e.x - root.sx)*2/1px,(e.y - root.sy)*2/1px,0,0);
+                    root.sx=e.x;root.sy=e.y;
+                }else{
+                    root.input.emit("plane-drag",root.sx*2/1px,root.sy*2/1px,e.x*2/1px,e.y*2/1px);
+                }
+            }
+            if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel {
+                if !root.panning {
+                    root.input.emit(e.kind==PointerEventKind.up && e.inside ? "plane-pick" : "plane-cancel",root.sx*2/1px,root.sy*2/1px,e.x*2/1px,e.y*2/1px);
+                }
+                root.panning=false;
+            }
+        }
+    }
+}
+
+export component UsageCard inherits Rectangle {
+    in property <Usage> item;
+    signal choose();
+    width:364px; height:51px; border-radius:5px; clip:true;
+    background <- sense.hovered ? #304566 : #262d39;
+    Rectangle { x:0px; y:8px; width:3px; height:35px; background <- root.item.current ? #64d6b0 : #639dea; }
+    Text { x:14px; y:6px; width:315px; font-size:12px; color <- root.item.current ? #86e1bf : #8fbbfa;
+        text <- root.item.scene + (root.item.current ? ("    " + @tr("scene")) : ""); }
+    Text { x:14px; y:25px; width:315px; font-size:14px; color:#ecf3ff; text <- "#"+root.item.object+"   "+root.item.label; }
+    Text { x:335px;y:14px;font-size:17px;color:#93bcef;text:"→"; }
+    sense := HoverHandler {width:100%;height:100%;
+        follow-object := TouchArea {width:100%;height:100%; accessible-name <- (@tr("locate") + " ")+root.item.scene+" "+root.item.label;clicked=>{root.choose.emit();}}
+    }
+}

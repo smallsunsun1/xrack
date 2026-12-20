@@ -94,9 +94,12 @@ impl Editor {
         next.preview = matches!(current, Target::Project(_));
         *self = next;
         self.plugin_event(super::PluginEvent::Opened);
-        self.inspector.bind(ui);
-        ui.bind_model_tree(self.tree_model.clone());
-        ui.bind_model_projections(self.projection_model.clone());
+        #[cfg(not(feature = "studio_live"))]
+        {
+            self.inspector.bind(ui);
+            ui.bind_model_tree(self.tree_model.clone());
+            ui.bind_model_projections(self.projection_model.clone());
+        }
         ui.set_layout_state(String::new());
         ui.set_stage_ratio(0.);
         self.read_layout(ui);
@@ -161,14 +164,19 @@ impl Editor {
                     "project" => Target::Project(path.into()),
                     "map" => Target::Map(path.into()),
                     name if name.starts_with("example-") => {
-                        let template = self
-                            .inspector
-                            .profile()
-                            .templates
-                            .iter()
-                            .find(|t| Some(t.id) == name.strip_prefix("example-"))
+                        let profile = self.inspector.profile();
+                        let template = profile
+                            .starter_ids()
+                            .find(|&id| Some(id) == name.strip_prefix("example-"))
                             .ok_or_else(|| invalid("Unknown project template"))?;
-                        Target::New(path.into(), template.id)
+                        if let Some(source) = profile.starter(template).filter(|s| !s.scene) {
+                            profile.create_project(Path::new(path), template)?;
+                            ui.set_starter_entry(
+                                Path::new(path).join(source.entry).display().to_string(),
+                            );
+                            return Ok("Source project created");
+                        }
+                        Target::New(path.into(), template)
                     }
                     "empty" => Target::New(path.into(), "empty"),
                     "recent" => self.nav.recent.target(path, &self.location())?,
@@ -235,6 +243,7 @@ impl Editor {
                         }
                         return;
                     }
+                    ui.set_starter_entry(String::new());
                     let result = state.navigate(ui, action, path);
                     ui.set_pending_file(
                         state

@@ -129,7 +129,7 @@ impl Editor {
             let resolved = db.resolve(output)?;
             let exported = models(&resolved)?;
             images(&resolved)?;
-            for (index, (file, map)) in self.documents().enumerate() {
+            for (index, (_, map)) in self.documents().enumerate() {
                 let registry = self.inspector.registry();
                 self.validate_plugins(map)?;
                 self.inspector.validate(map)?;
@@ -138,9 +138,9 @@ impl Editor {
                 let target = output.join(self.levels.catalog.file(index)?);
                 let bytes = if stream {
                     let packed = stream_map(map, registry, &target)?;
-                    file.snapshot(&packed)?
+                    packed.to_scene()?
                 } else {
-                    file.snapshot(map)?
+                    map.to_scene()?
                 };
                 fs::write(target, bytes)?;
                 crate::desktop::logic::files::export(output, map)?;
@@ -260,7 +260,50 @@ pub struct ProjectTemplate {
         fn(&Path, &mut xrack_game::scenes::SceneCatalog, &mut AssetDatabase) -> io::Result<()>,
 }
 
+/// A compiled-in directory recipe. Scene projects are validated and can
+/// replace a Studio session. Source projects only write a new directory.
+#[derive(Clone, Copy)]
+pub struct ProjectStarter {
+    pub id: &'static str,
+    pub entry: &'static str,
+    pub scene: bool,
+    pub populate: fn(&Path, &str) -> io::Result<()>,
+}
+
 impl crate::GameProfile {
+    pub fn with_project_starters(
+        mut self,
+        starters: impl IntoIterator<Item = ProjectStarter>,
+    ) -> io::Result<Self> {
+        for starter in starters {
+            if starter.id.is_empty()
+                || !starter
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || self.starters.iter().any(|s| s.id == starter.id)
+            {
+                return Err(invalid("Invalid or duplicate project starter"));
+            }
+            self.starters.push(starter);
+        }
+        Ok(self)
+    }
+    pub(super) fn starter(&self, id: &str) -> Option<&ProjectStarter> {
+        // Native hosts can supply their own implementation for a named scene.
+        if self.templates.iter().any(|t| t.id == id) {
+            return None;
+        }
+        self.starters.iter().find(|s| s.id == id)
+    }
+    pub(super) fn starter_ids(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.templates.iter().map(|t| t.id).chain(
+            self.starters
+                .iter()
+                .filter(|s| s.id != "empty" && self.starter(s.id).is_some())
+                .map(|s| s.id),
+        )
+    }
     pub fn with_project_templates(
         mut self,
         entries: &'static [ProjectTemplate],
@@ -283,7 +326,7 @@ impl crate::GameProfile {
     }
     pub fn create_project(&self, output: &Path, template: &str) -> io::Result<()> {
         use xrack_game::{map::WorldMap, scenes::SceneCatalog};
-        if output.try_exists()? {
+        if output.symlink_metadata().is_ok() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "Choose a new project directory",
@@ -293,14 +336,28 @@ impl crate::GameProfile {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        if template != "empty"
+            && self.starter(template).is_none()
+            && !self.templates.iter().any(|t| t.id == template)
+        {
+            return Err(invalid("Unknown project template"));
+        }
+        fs::create_dir_all(parent)?;
         let stage = tempfile::tempdir_in(parent)?;
         let dir = stage.path();
+        if let Some(starter) = self.starter(template) {
+            (starter.populate)(dir, starter.id)?;
+            if starter.scene {
+                super::check_project_with_profile(dir, 1, self.clone())?;
+            }
+            return fs::rename(dir, output);
+        }
         let mut db = AssetDatabase::default();
         let mut catalog = SceneCatalog::default();
         if template == "empty" {
-            let mut map = WorldMap::new([32, 20], [32, 32])?;
-            map.place("spawn", [512, 320])?;
-            fs::write(dir.join("scene.tmj"), map.to_tiled()?)?;
+            let mut map = WorldMap::new_scene()?;
+            map.place_3d("spawn", None, xrack_game::scene::SceneTransform::default())?;
+            fs::write(dir.join("scene.xrscene"), map.to_scene()?)?;
         } else {
             let example = self
                 .templates
@@ -420,6 +477,16 @@ pub fn cook_with_profile(
     out: &Path,
     game: crate::GameProfile,
 ) -> io::Result<usize> {
+    cook_content(root, profile, previous, out, game, false)
+}
+pub(super) fn cook_content(
+    root: &Path,
+    profile: &str,
+    previous: Option<&Path>,
+    out: &Path,
+    game: crate::GameProfile,
+    mobile: bool,
+) -> io::Result<usize> {
     use xrack_assets::cook::CookIndex;
     let editor = Editor::project_levels(root, game, false)?;
     let mut db = AssetDatabase::from_manifest(&editor.levels.asset_manifest)?;
@@ -473,10 +540,31 @@ pub fn cook_with_profile(
         editor.inspector.profile().start(map, Default::default())?;
         let name = editor.levels.catalog.file(i)?;
         add(&name)?;
-        // Preserve formatting and extra Tiled metadata when no link or
+        if mobile
+            && let Some((core, archive)) =
+                map.separate_static_cells(editor.inspector.profile(), |p| {
+                    !matches!(p.kind.as_str(), "spawn" | "goal" | "actor")
+                        && !map
+                            .scene
+                            .cinematic
+                            .as_ref()
+                            .is_some_and(|c| c.actors.contains_key(&p.id))
+                        && super::play::appearance(map, p.id).spin == 0
+                })?
+        {
+            let cells = format!("{name}.xrcells");
+            if root.join(&cells).try_exists()? {
+                return Err(invalid("Reserved mobile cell archive path"));
+            }
+            add(&cells)?;
+            documents.insert(cells.into(), archive);
+            documents.insert(name.into(), core.to_scene()?);
+            continue;
+        }
+        // Preserve the authored scene bytes when no link or
         // component upgrade changed the effective snapshot.
         let bytes = match file.baseline() {
-            Some(raw) if xrack_game::map::WorldMap::from_tiled(raw)? == *map => raw.to_vec(),
+            Some(raw) if xrack_game::map::WorldMap::from_scene(raw)? == *map => raw.to_vec(),
             _ => file.snapshot(map)?,
         };
         documents.insert(name.into(), bytes);

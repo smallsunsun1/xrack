@@ -42,7 +42,7 @@ def _vscode_package_impl(ctx):
     sources = []
     extension_prefix = "crates/xrack-lsp/vscode/"
     for file in ctx.files.extension:
-        relative = file.short_path[len(extension_prefix):]
+        relative = file.short_path if file.short_path.startswith("templates/") else file.short_path[len(extension_prefix):]
         if relative.startswith("generated/"):
             relative = relative[len("generated/"):]
         sources.append((relative, file))

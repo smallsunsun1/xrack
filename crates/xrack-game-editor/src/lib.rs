@@ -18,6 +18,8 @@ pub mod materials;
 pub mod motion;
 pub mod nodes;
 pub mod play;
+pub mod plugin_api;
+pub mod resources;
 pub mod transfer;
 use std::io;
 use xrack_game::map::WorldMap;
@@ -25,12 +27,12 @@ fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s)
 }
 pub fn dimensions(map: &WorldMap) -> (f64, f64, f64) {
-    let [w, h] = map.extent().unwrap_or([1, 1]).map(f64::from);
-    let scale = (w / 36.).max(h / 24.);
-    (w, h, scale)
+    map.scene_units()
 }
 
 pub mod assets;
+pub mod scenery;
 mod simulation;
 pub use play::{GameModule, GameProfile};
+pub use simulation::player;
 pub use simulation::{Checkpoint, Simulation};

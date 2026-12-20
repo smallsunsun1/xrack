@@ -192,6 +192,7 @@ impl Inspector {
             .any(|row| row.key == key && row.toggle && row.mixed && !row.locked)
     }
 
+    #[cfg(not(feature = "studio_live"))]
     pub fn bind(&self, ui: &mut Studio) {
         ui.bind_model_fields(self.rows.clone());
     }
@@ -488,6 +489,10 @@ impl Inspector {
             }
             self.rows.insert(i, row);
         }
+        #[cfg(feature = "studio_live")]
+        if ui.get_fields() != self.rows.snapshot() {
+            ui.set_fields(self.rows.snapshot());
+        }
     }
     pub fn edit_many(
         &self,
@@ -518,6 +523,10 @@ impl Inspector {
         self.profile
             .attach_data(&mut data, name)
             .map_err(io::Error::other)?;
+        if name == xrack_game::scene::TRANSFORM && map.transform3d(id)?.is_none() {
+            super::spatial::promote(map, &[id])?;
+            data = map.scene.components(id).cloned().unwrap_or_default();
+        }
         let fields = data.get(name);
         let inspect = |edit| self.profile.inspect_fields(name, fields, edit);
         let details = if edit.is_some() {

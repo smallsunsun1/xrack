@@ -498,7 +498,7 @@ impl super::Editor {
                                 },
                             );
                         }
-                        map.to_tiled()?;
+                        map.to_scene()?;
                         self.inspector.validate(map)
                     })?;
                 self.panels.graph = super::nodes::Selection {
@@ -593,7 +593,7 @@ impl super::Editor {
                     draft.set_components(id, fields)?;
                 }
             }
-            draft.to_tiled()?;
+            draft.to_scene()?;
             self.inspector.validate(&draft)?;
             self.validate_plugins(&draft)?;
             candidates.push((level, draft));

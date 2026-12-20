@@ -13,6 +13,7 @@ impl<'a> Generator<'a> {
         component: OperationRef<'a>,
         allocate: &Ident,
     ) -> Result<(), String> {
+        let link = &self.link;
         let ComponentParts {
             fields,
             defaults,
@@ -88,12 +89,13 @@ impl<'a> Generator<'a> {
         if self.with_appearance {
             fields.extend(quote!(__appearance: ::xrack_runtime::SystemAppearanceBinding,));
             defaults.extend(quote!(__appearance: __inputs.__appearance.clone(),));
-            input_fields.extend(quote!(__appearance: ::xrack_runtime::SystemAppearanceBinding,));
+            input_fields
+                .extend(quote!(#link __appearance: ::xrack_runtime::SystemAppearanceBinding,));
         }
         if self.with_locale {
             fields.extend(quote!(__locale: ::xrack_runtime::LocaleBinding,));
             defaults.extend(quote!(__locale: __inputs.__locale.clone(),));
-            input_fields.extend(quote!(__locale: ::xrack_runtime::LocaleBinding,));
+            input_fields.extend(quote!(#link __locale: ::xrack_runtime::LocaleBinding,));
             if component.attribute("global") != Some("true") {
                 let construct = if self.initialize_once {
                     quote!(Self::__allocate(::core::default::Default::default()))
@@ -121,6 +123,7 @@ impl<'a> Generator<'a> {
         parts: &mut ComponentParts,
         component: OperationRef<'a>,
     ) -> Result<(), String> {
+        let link = &self.link;
         let ComponentParts {
             fields,
             defaults,
@@ -147,7 +150,7 @@ impl<'a> Generator<'a> {
             {
                 quote!(pub)
             } else {
-                TokenStream::new()
+                link.clone()
             };
             let rust_type = ty(&value_type);
             let host_type = host_ty(&value_type);
@@ -237,13 +240,13 @@ impl<'a> Generator<'a> {
             if owner == "root" && value_type == Type::String {
                 let read = property_method("get_shared", owner, property_name);
                 methods.extend(quote! {
-                    fn #read(&self) -> ::std::rc::Rc<::std::string::String> { #shared_read }
+                    #link fn #read(&self) -> ::std::rc::Rc<::std::string::String> { #shared_read }
                 });
             }
             methods.extend(quote! {
                 #getter_visibility fn #getter(&self) -> #rust_type { #read }
-                fn #write_method(&self, value: #rust_type) { #write }
-                fn #reset_method(&self) { #clear }
+                #link fn #write_method(&self, value: #rust_type) { #write }
+                #link fn #reset_method(&self) { #clear }
             });
             if owner == "root" && visibility != "private" && matches!(value_type, Type::Record(_)) {
                 let get = format_ident!("get_{}", rust_name(property_name));
@@ -277,7 +280,7 @@ impl<'a> Generator<'a> {
                 let setter = format_ident!("set_{}", rust_name(property_name));
                 let reset = format_ident!("reset_{}", rust_name(property_name));
                 input_fields.extend(quote! {
-                    #field: ::core::option::Option<::xrack_runtime::InputProperty<#rust_type>>,
+                    #link #field: ::core::option::Option<::xrack_runtime::InputProperty<#rust_type>>,
                 });
                 let input = from_host(quote!(value), &value_type);
                 methods.extend(quote! {

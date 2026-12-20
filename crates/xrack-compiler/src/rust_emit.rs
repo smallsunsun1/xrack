@@ -12,7 +12,33 @@ pub(super) enum Mode {
     Live,
     Meshes,
 }
+#[derive(Debug, clap::Args)]
+pub(super) struct UnitOptions {
+    /// Emit a root crate, shared resources and a portable .units.json manifest.
+    #[arg(long, value_name = "NAME")]
+    aot_crate: Option<String>,
+    /// Emit typed literal data for the launcher to install before constructing UI.
+    #[arg(long, requires = "aot_crate")]
+    aot_values: bool,
+    /// Pin a source to a crate. Repeat for every imported component module.
+    #[arg(long, requires = "aot_crate", value_name = "NAME[:DEP,DEP]=SOURCE")]
+    aot_unit: Vec<String>,
+    /// Group adjacent modules up to this MLIR operation count. Zero keeps them separate.
+    #[arg(
+        long,
+        requires = "aot_crate",
+        conflicts_with = "aot_unit",
+        value_name = "OPS"
+    )]
+    aot_unit_budget: Option<usize>,
+}
+impl UnitOptions {
+    pub(super) fn enabled(&self) -> bool {
+        self.aot_crate.is_some()
+    }
+}
 pub(super) struct Job<'a> {
+    pub units: UnitOptions,
     pub mode: Mode,
     pub input: &'a str,
     pub output: Option<PathBuf>,
@@ -33,6 +59,43 @@ impl Job<'_> {
             path: self.input.into(),
             source,
         })?;
+        if let Some(prefix) = &self.units.aot_crate {
+            if self.mode != Mode::Aot || self.components.len() != 1 || self.split {
+                return Err(CompilerError::Resources(
+                    "AOT units require one root without mesh sidecars".into(),
+                ));
+            }
+            let path = self
+                .output
+                .as_deref()
+                .ok_or_else(|| CompilerError::Resources("AOT units require -o FILE.rs".into()))?;
+            let pack = self.pack.then(|| pack_file(Some(path))).transpose()?;
+            let compiled = xrack_compiler::aot::compile_with_values(
+                &source,
+                self.input,
+                self.sources,
+                self.assets,
+                &xrack_compiler::aot::Options {
+                    component: &self.components[0],
+                    prefix,
+                    units: &self.units.aot_unit,
+                    budget: self.units.aot_unit_budget.unwrap_or(1500),
+                    pack: pack.as_ref().map(|(_, name)| name.as_str()),
+                },
+                self.units.aot_values,
+            )?;
+            let files = compiled.outputs(path)?;
+            if let Some((file, bytes)) = files.values {
+                write_bytes(file, &bytes)?;
+            }
+            if let Some((name, _)) = pack {
+                write_bytes(name, &compiled.program.pack)?;
+            }
+            for (path, tokens) in files.rust {
+                write_output(Some(path), rust_source(tokens))?;
+            }
+            return write_bytes(path.with_added_extension("units.json"), &files.manifest);
+        }
         if self.mode == Mode::Meshes {
             let (path, name) = pack_file(self.output.as_deref())?;
             let (tokens, bytes) = xrack_compiler::generate_mesh_library(

@@ -1,0 +1,24 @@
+{
+  "format": "xrack.scene",
+  "version": 1,
+  "next_id": 2,
+  "objects": [
+    {
+      "id": 1,
+      "kind": "spawn",
+      "space": {
+        "local": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0,
+          "pitch": 0.0,
+          "yaw": 0.0,
+          "roll": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "scale_z": 1.0
+        }
+      }
+    }
+  ]
+}

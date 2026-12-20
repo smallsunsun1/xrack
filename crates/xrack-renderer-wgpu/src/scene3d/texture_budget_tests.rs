@@ -191,9 +191,8 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
         let supported = adapter.limits();
         let limits = wgpu::Limits {
             max_sampled_textures_per_shader_stage: 16,
-            max_inter_stage_shader_variables: wgpu::Limits::default()
-                .max_inter_stage_shader_variables
-                .min(supported.max_inter_stage_shader_variables),
+            // Match the iOS simulator even on desktop adapters with 16 slots.
+            max_inter_stage_shader_variables: 15.min(supported.max_inter_stage_shader_variables),
             ..wgpu::Limits::default().using_resolution(supported)
         };
         let (device, queue) = adapter
@@ -215,6 +214,46 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
         system_fonts: Default::default(),
     })?;
     let input = Interaction::default();
+    let budget = crate::GameGpuBudget::mobile();
+    renderer.set_game_gpu_budget(budget)?;
+    let limits = renderer.game_gpu_usage();
+    assert_eq!(limits.world.limit, budget.world_bytes);
+    assert_eq!(limits.textures.limits.atlas_bytes, budget.atlas_bytes);
+    assert_eq!(limits.transient.cache_limit, budget.transient_cache_bytes);
+    assert!(
+        renderer
+            .set_game_gpu_budget(crate::GameGpuBudget {
+                world_bytes: 2,
+                ..budget
+            })
+            .is_err()
+    );
+    assert_eq!(renderer.game_gpu_usage().world.limit, budget.world_bytes);
+    let caps = renderer.scene_capabilities();
+    let request = crate::SceneRequirements {
+        extent: [64, 64],
+        clearcoat: false,
+        shader_textures: 1,
+        require_gpu_light_grid: false,
+    };
+    assert!(caps.check(request).is_empty());
+    assert_eq!(caps.coated_shader_textures, 0);
+    assert_eq!(
+        caps.check(crate::SceneRequirements {
+            clearcoat: true,
+            ..request
+        })
+        .len(),
+        1
+    );
+    assert_eq!(
+        caps.check(crate::SceneRequirements {
+            extent: [0, 64],
+            ..request
+        })
+        .len(),
+        1
+    );
     let simple = renderer.snapshot(&scene(false, None), 64, 64, 1.0, &input)?;
     assert_eq!(simple.pixel(32, 32), Some([255, 255, 255, 255]));
     assert_eq!(renderer.scene_draw_stats().scene_capture_passes, 4);

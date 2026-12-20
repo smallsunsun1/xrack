@@ -204,6 +204,54 @@ impl CookIndex {
             .cloned()
             .collect()
     }
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.files.keys().map(PathBuf::as_path)
+    }
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+    /// Verify all declared payloads in an installed tree, including files
+    /// shared between several keys. The index must come from a trusted host.
+    pub fn verify(&self, installed: &Path) -> io::Result<()> {
+        let root = installed.canonicalize()?;
+        for (path, stamp) in &self.files {
+            let input = read(&root, path)?.take(stamp.0.saturating_add(1));
+            if hash(input, io::sink())? != *stamp {
+                return Err(bad("installed input does not match index"));
+            }
+        }
+        Ok(())
+    }
+    /// Stream a complete installation from an authenticated manifest. The
+    /// callback opens only changed payloads. The budget includes reused bytes,
+    /// because an active tree is never overwritten or hard-linked to a patch.
+    pub fn install_from<'a, R: Read + 'a>(
+        &self,
+        base: Option<(&Self, &Path)>,
+        out: &Path,
+        max_bytes: u64,
+        mut fetch: impl FnMut(&Path, u64) -> io::Result<R>,
+    ) -> io::Result<usize> {
+        let mut remaining = max_bytes;
+        for stamp in self.files.values() {
+            remaining = remaining
+                .checked_sub(stamp.0)
+                .ok_or_else(|| bad("installation exceeds byte budget"))?;
+        }
+        let base = base
+            .filter(|(index, _)| index.profile == self.profile)
+            .map(|(index, path)| path.canonicalize().map(|p| (index, p)))
+            .transpose()?;
+        self.copy_into(out, None, |path, stamp| {
+            let stream: Box<dyn Read + 'a> = match &base {
+                Some((index, root)) if index.files.get(path) == Some(stamp) => {
+                    Box::new(read(root, path)?)
+                }
+                _ => Box::new(fetch(path, stamp.0)?),
+            };
+            Ok(Some(stream))
+        })
+    }
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
@@ -285,7 +333,7 @@ impl CookIndex {
                     fs::create_dir_all(parent)?
                 }
                 let mut target = File::create_new(dest)?;
-                if hash(f, &mut target)? != *stamp {
+                if hash(f.take(stamp.0.saturating_add(1)), &mut target)? != *stamp {
                     return Err(bad("input does not match index"));
                 }
                 target.sync_all()?;
@@ -334,7 +382,35 @@ mod tests {
         assert_eq!(second.publish(&root, Some(&first), &patch)?, 1);
         CookIndex::install(&patch, Some(&base), &root.join("new"))?;
         assert_eq!(fs::read(root.join("new/shared"))?, b"v2");
+        let mut requested = Vec::new();
+        let staged = root.join("staged");
+        second.install_from(Some((&first, &base)), &staged, 4, |path, bytes| {
+            requested.push((path.to_owned(), bytes));
+            File::open(patch.join("payload").join(path))
+        })?;
+        assert_eq!(requested, vec![(PathBuf::from("shared"), 2)]);
+        second.verify(&staged)?;
+        let too_large = root.join("too-large");
+        assert!(
+            second
+                .install_from(None, &too_large, 3, |_, _| -> io::Result<File> {
+                    panic!("budget checked too late")
+                })
+                .is_err()
+        );
+        assert!(!too_large.exists());
+        let incomplete = root.join("incomplete");
+        assert!(
+            second
+                .install_from(Some((&first, &base)), &incomplete, 4, |_, _| Ok(
+                    io::repeat(0)
+                ))
+                .is_err()
+        );
+        assert!(!incomplete.exists());
         fs::write(base.join("a"), "corrupt")?;
+        assert!(first.verify(&base).is_err());
+        second.verify(&staged)?;
         assert!(CookIndex::install(&patch, Some(&base), &root.join("bad")).is_err());
         assert!(!root.join("bad").exists());
         fs::remove_dir_all(root)

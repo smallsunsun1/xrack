@@ -272,6 +272,28 @@ impl OrbitRig {
         let d = self.height.max(40.);
         self.pixels_per_unit() * d / (d - (u * x + v * z) * c - y * s).max(0.01)
     }
+    /// Conservative bound for staging editor markers. Use a depth-scaled
+    /// margin for perspective views, including spheres crossing the near plane.
+    pub fn sphere_visible(&self, at: [f64; 3], radius: f64) -> bool {
+        let depth = self.depth(at);
+        if depth + radius < 0.01 || depth - radius > 1000. {
+            return false;
+        }
+        if self.perspective && depth <= radius {
+            return true;
+        }
+        let p = self.project(at);
+        let margin = self.scale_at(at) * radius;
+        (0..2).all(|i| {
+            let half = self.view[i] / 2.;
+            let slant = if self.perspective {
+                (half / (self.height.max(40.) * self.pixels_per_unit())).hypot(1.)
+            } else {
+                1.
+            };
+            (p[i] - half).abs() <= half + margin * slant
+        })
+    }
     pub fn pixels_per_unit(&self) -> f64 {
         self.view[1] / self.height
     }

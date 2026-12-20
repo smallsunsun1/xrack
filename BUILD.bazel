@@ -11,6 +11,12 @@ exports_files([
 ])
 
 alias(
+    name = "xrack",
+    actual = "//templates:xrack",
+    visibility = ["//visibility:public"],
+)
+
+alias(
     name = "xrackc",
     actual = "//crates/xrack-compiler:xrackc",
     visibility = ["//tools:__pkg__"],
@@ -25,5 +31,17 @@ alias(
 alias(
     name = "studio",
     actual = "//crates/xrack-game-editor:xrack-studio",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "studio-quick",
+    actual = "//crates/xrack-game-editor:xrack-studio-quick",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "studio-dev",
+    actual = "//crates/xrack-game-editor:xrack-studio-dev",
     visibility = ["//visibility:public"],
 )

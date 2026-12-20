@@ -1,5 +1,9 @@
 use super::play;
-use std::io;
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+};
+use xrack_ecs::{Fields, Inspection, Reflect};
 use xrack_game::{
     graph::{MaterialGraph, MaterialInstance},
     map::WorldMap,
@@ -63,4 +67,70 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// An instance preset has no parent object identity. Resolve the sparse
+/// overrides against the selected parent before replacing a preview draft.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstancePreset {
+    version: u32,
+    parameters: Fields,
+}
+const PRESET_LIMIT: u64 = 1 << 20;
+pub fn save_preset(path: &Path, instance: &MaterialInstance) -> io::Result<()> {
+    if path.extension().is_none_or(|s| s != "xrmi") {
+        return Err(super::invalid("Choose an .xrmi preset file"));
+    }
+    let mut parameters = Inspection::collect(instance).stored;
+    parameters.remove("source");
+    let bytes = serde_json::to_vec_pretty(&InstancePreset {
+        version: 1,
+        parameters,
+    })?;
+    if bytes.len() as u64 > PRESET_LIMIT {
+        return Err(super::invalid("Material preset is too large"));
+    }
+    let parent = path
+        .parent()
+        .filter(|v| !v.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(&bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+pub fn load_preset(path: &Path, map: &WorldMap, parent: u32) -> io::Result<MaterialInstance> {
+    let file = std::fs::File::open(path)?;
+    if path.extension().is_none_or(|s| s != "xrmi") || !file.metadata()?.is_file() {
+        return Err(super::invalid("Expected an .xrmi preset"));
+    }
+    let mut bytes = Vec::new();
+    file.take(PRESET_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > PRESET_LIMIT {
+        return Err(super::invalid("Material preset is too large"));
+    }
+    let mut data: InstancePreset = serde_json::from_slice(&bytes)?;
+    if data.version != 1 || data.parameters.contains_key("source") {
+        return Err(super::invalid("Invalid material preset"));
+    }
+    data.parameters.insert("source".into(), parent.to_string());
+    let instance = MaterialInstance::from_fields(&data.parameters).map_err(io::Error::other)?;
+    if instance.source.id() != Some(parent)
+        || instance.overrides.len() > xrack_ecs::MAX_LIST_ITEMS
+        || Inspection::collect(&instance).stored != data.parameters
+    {
+        return Err(super::invalid("Unexpected material parameter layout"));
+    }
+    let graph = play::read::<MaterialGraph>(map, parent, "MaterialGraph")
+        .ok_or_else(|| super::invalid("Select a parent material"))?;
+    let program = instance
+        .resolve(graph)
+        .map_err(super::invalid)?
+        .surface_program()
+        .map_err(super::invalid)?;
+    xrack_resources::prepare_material_shader(&program.source).map_err(io::Error::other)?;
+    Ok(instance)
 }

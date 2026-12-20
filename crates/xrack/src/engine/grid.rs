@@ -7,10 +7,7 @@ use crate::{
         content::{Object, Snapshot, hlod::Hlod},
         partition::{Cell, CellPlan, SimulationTier, StreamingSource, WorldPosition},
     },
-    runtime::{
-        Quaternion3D, SceneScope,
-        scene3d::{Point3D, Transform3D, Vector3D},
-    },
+    runtime::SceneScope,
 };
 use std::{mem::size_of, sync::Arc};
 
@@ -218,8 +215,6 @@ impl WorldGrid {
                     if !token.is_alive() {
                         return Err("retired cell".into());
                     }
-                    let [x, y, z] = row.position;
-                    let s = row.scale;
                     let mut style = appearance(&row, tier)?;
                     style.layers = row.layers;
                     if tier != SimulationTier::Full {
@@ -229,11 +224,7 @@ impl WorldGrid {
                         source: Authored { key: row.id, cell },
                         model: Model {
                             prefab: row.asset,
-                            transform: Transform3D::from_trs(
-                                Point3D::new(x, y, z),
-                                Quaternion3D::from_axis_angle(Vector3D::new(0., 1., 0.), row.yaw),
-                                Vector3D::new(s, s, s),
-                            ),
+                            transform: row.transform(),
                         },
                         style,
                     });

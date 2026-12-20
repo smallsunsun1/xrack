@@ -218,6 +218,21 @@ worlds should filter their exported set. The [reflection adapter](src/ipc/reflec
 keeps individual page snapshots to detect stale edits even when two values
 already differ.
 
+### Spatial nodes
+
+A spatial outliner row carries the authored parent-local TRS in `local`
+and the resolved world XYZ in `position`. Both are absent on a point row.
+The bounded `at` pin is for map displays. A spatial operation never reads
+the pin to infer three-dimensional position.
+
+The wire actions `create_spatial` and `set_local` accept a complete local
+transform. `translate_spatial` and `duplicate_spatial` accept a three-number
+world-space displacement. A selection containing both a parent and a child
+moves the hierarchy once. The client can set horizontal coordinates with
+signed decimal input. Hosts validate the operation against a draft before
+returning a new world and selection. The same history boundary covers
+spatial edits, map edits and component changes.
+
 ### History ownership
 
 - **Scene** uses the editor's bounded XRack `History` with up to 32 undo
@@ -275,7 +290,7 @@ negotiated capabilities determine which buttons are available.
    The editor requests a fresh projection so later placement edits are
    reflected in the companion scene too.
 5. A copy with `"workspace": 1` in `game.json` carries a `Studio/` directory
-   with the current `scene.tmj`, asset and scene manifests, dependencies,
+   with the current `scene.xrscene`, asset and scene manifests, dependencies,
    shared blueprint and material definitions, plus optional `debug.json`
    for breakpoint, watch and graph layout metadata. Window settings and
    executable plugins are excluded. Reopen the game project normally or

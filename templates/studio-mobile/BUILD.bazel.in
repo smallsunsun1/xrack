@@ -1,0 +1,82 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rules_apple//apple:ios.bzl", "ios_ui_test")
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+
+# Development ID only. Set a stable registered identifier before distribution.
+_APP_ID = "@ID@"
+_DEPS = ["//crates/xrack-game-editor:studio_player"] + @DEPS@
+_FILES = glob(["bundle/**"])
+
+exports_files(glob(["*.mobileprovision"], allow_empty = True), visibility = ["//visibility:private"])
+filegroup(name = "no_profile")
+label_flag(name = "provisioning_profile", build_setting_default = ":no_profile")
+config_setting(name = "device_package", values = {"ios_multi_cpus": "arm64"})
+
+xr_mobile_application(
+    name = "app",
+    src = "main.rs",
+    display_name = "XRack Player",
+    android_application_id = _APP_ID,
+    ios_bundle_id = _APP_ID,
+    ios_options = {
+        "launch_storyboard": "//crates/xrack-game-editor:player/LaunchScreen.storyboard",
+        "provisioning_profile": select({
+            ":device_package": ":provisioning_profile",
+            "//conditions:default": None,
+        }),
+    },
+    app_icon = "//bazel:mobile/launcher.svg",
+    native_mlir = True,
+    deps = _DEPS,
+    compile_data = _FILES,
+)
+
+rust_test(
+    name = "player_test",
+    srcs = ["main.rs"],
+    crate_root = "main.rs",
+    edition = "2024",
+    size = "small",
+    compile_data = _FILES,
+    deps = _DEPS + ["@crates//:tempfile"],
+)
+
+rust_test(
+    name = "player_gpu_test",
+    srcs = ["main.rs"],
+    crate_root = "main.rs",
+    crate_features = ["player_gpu_test"],
+    edition = "2024",
+    size = "medium",
+    tags = ["manual"],
+    compile_data = _FILES,
+    deps = _DEPS + [
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:pollster",
+        "@crates//:tempfile",
+        "@crates//:wgpu",
+    ],
+)
+
+ios_ui_test(
+    name = "ios_player_test",
+    size = "medium",
+    minimum_os_version = "18.2",
+    runner = "//crates/xrack-game-editor:player_simulator_runner",
+    tags = ["manual", "local"],
+    test_host = ":ios_app",
+    deps = ["//crates/xrack-game-editor:player_ios_smoke"],
+)
+
+py_test(
+    name = "ios_lifecycle_test",
+    size = "medium",
+    srcs = ["//tests/mobile:ios/studio_player_lifecycle.py"],
+    main = "//tests/mobile:ios/studio_player_lifecycle.py",
+    args = ["$(rootpath :ios_app)"],
+    data = [":ios_app"],
+    tags = ["manual", "local"],
+    target_compatible_with = ["@platforms//os:macos"],
+)

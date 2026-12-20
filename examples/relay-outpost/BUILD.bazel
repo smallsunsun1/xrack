@@ -475,14 +475,14 @@ xr_ui_library(
 
 exports_files(
     ["animation-relay.xr", "animation-relay.xrtest"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 [
     filegroup(
         name = "animation_relay_" + name,
         srcs = [asset],
-        visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+        visibility = ["//templates:__pkg__"],
     )
     for name, asset in {
         "atlas": "//examples/beacon-relay:runner-atlas.png",
@@ -1077,7 +1077,7 @@ _CRANE_ASSETS = ["assets/ik-arm.gltf"]
 
 exports_files(
     ["crane-loop.xr", "crane-loop.xrtest", "assets/ik-arm.gltf"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 xr_ui_library(
@@ -1671,7 +1671,7 @@ rust_test(
 
 exports_files(
     ["lane-shift.xr", "lane-shift.xrtest"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 _LANE_SHIFT_SOURCES = _NAVIGATION_CHARACTER_SOURCES + ["//crates/xrack:ui/navigation_grid.xr"]
@@ -1739,7 +1739,7 @@ rust_test(
 
 exports_files(
     ["switchline.xr", "switchline.xrtest"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 _SWITCHLINE_SOURCES = _NAVIGATION_MESH_SOURCES + [

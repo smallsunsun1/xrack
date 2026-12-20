@@ -73,6 +73,18 @@ impl SpawnPool {
                 }
             }
         }
+        // A new actor is a root. Preserve the prototype's world basis and
+        // altitude, even when it was a child of a rotated prefab.
+        let spatial = if data.contains_key(crate::scene::TRANSFORM) {
+            let mut pose = crate::scene::SceneTransform::from_matrix(map.world_pose(prototype)?)?;
+            let (w, h, k) = map.scene_units();
+            pose.x = (f64::from(at[0]) - w / 2.) / k;
+            pose.z = (f64::from(at[1]) - h / 2.) / k;
+            data.insert(crate::scene::TRANSFORM.into(), pose.fields()?);
+            Some(crate::transform::LocalTransform(pose.matrix()))
+        } else {
+            None
+        };
         draft.set_components(key, data.clone())?;
         draft.validate_references(registry)?;
         let position = if let Some(mut row) = self.free.pop() {
@@ -92,6 +104,12 @@ impl SpawnPool {
         if let Err(error) = registry.apply(world, id, &data) {
             world.despawn(id);
             return Err(io::Error::other(error));
+        }
+        if let Some(local) = spatial
+            && world.insert(id, local).is_err()
+        {
+            world.despawn(id);
+            return Err(io::Error::other("Cannot install spawned transform"));
         }
         layer.ids.insert(key, id);
         *map = draft;

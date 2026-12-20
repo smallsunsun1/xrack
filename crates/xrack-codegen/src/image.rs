@@ -7,6 +7,7 @@ pub(crate) fn declaration(
     name: &Ident,
     image: &EmbeddedImage,
     buffers: &mut crate::assets::AssetWriter,
+    shared: &TokenStream,
 ) -> TokenStream {
     let [width, height] = image.size();
     let value = match image {
@@ -35,5 +36,5 @@ pub(crate) fn declaration(
             })
         }
     };
-    quote!(static #name: ::xrack_runtime::Image = #value;)
+    quote!(#shared static #name: ::xrack_runtime::Image = #value;)
 }

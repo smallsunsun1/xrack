@@ -1,0 +1,98 @@
+use std::{io, path::Path};
+use studio_player::GameProfile;
+
+fn profile() -> io::Result<GameProfile> {
+    Ok(GameProfile::new()?@MODULES@)
+}
+
+const INDEX: &[u8] = include_bytes!("bundle/bundle.json");
+
+fn payload(path: &Path, _: u64) -> io::Result<&'static [u8]> {
+    match path.to_str().unwrap_or_default() {
+@FILES@        _ => Err(io::Error::other("Missing embedded input")),
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+xrack_platform_winit::mobile_main!(launch);
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn launch(desktop: &xrack_platform_winit::Desktop) -> Result<(), String> {
+    use xrack_platform_winit::ApplicationState;
+    let root = desktop.application_data_dir()?;
+    let host = profile().map_err(|e| e.to_string())?;
+    let (ui, active) = studio_player::mount(&root, host, INDEX, payload).map_err(|e| e.to_string())?;
+    let window = desktop.open_game(ui, xrack_platform_winit::GameGpuBudget::mobile())?;
+    window.set_system_bars(Default::default())?;
+    #[cfg(target_os = "ios")]
+    window.set_display_link_rendering(
+        std::env::var_os("XRACK_IOS_DISPLAY_LINK").is_none_or(|v| v != "0"),
+    )?;
+    if std::env::var_os("XRACK_PLAYER_PACING").is_some_and(|v| v == "1") {
+        window.observe_submissions(|s| {
+            eprintln!("XRack submissions {:.2}/s p50={}us p95={}us p99={}us sustained_hz={}",
+                s.submissions_per_second(), s.p50_us, s.p95_us, s.p99_us, s.sustained_hz.unwrap_or(0));
+        })?;
+    }
+    active(desktop.application_state()? == ApplicationState::Active);
+    desktop.on_application_state_changed(move |state| active(state == ApplicationState::Active))
+}
+
+#[test]
+fn embedded_project_starts_suspends_and_reopens() -> io::Result<()> {
+    let data = tempfile::tempdir()?;
+    let (ui, active) = studio_player::mount(data.path(), profile()?, INDEX, payload)?;
+    let level = ui.get_level();
+    assert!(!level.is_empty());
+    active(false);
+    assert!(data.path().join("saves").join(format!("{level}.xrsave")).is_file());
+    drop((ui, active));
+    let (ui, _guard) = studio_player::mount(data.path(), profile()?, INDEX, |_, _| {
+        Err(io::Error::other("Unexpected embedded reinstall"))
+    })?;
+    assert_eq!(ui.get_level(), level);
+    Ok(())
+}
+
+#[cfg(feature = "player_gpu_test")]
+#[test]
+fn portrait_and_landscape_render_with_touch_controls() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_renderer_wgpu::Renderer;
+    use xrack_testing::{Size, UiDriver};
+    let data = tempfile::tempdir()?;
+    let (view, active) = studio_player::mount(data.path(), profile()?, INDEX, payload)?;
+    let mut ui = UiDriver::headless(view, Size::new(390., 844.));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let first = renderer.snapshot(ui.scene(), 390, 844, 1., ui.input())?;
+    if let Some(path) = std::env::var_os("XRACK_PLAYER_CAPTURE") {
+        first.write_png(std::fs::File::create_new(path)?)?;
+    }
+    ui.click("pause-button");
+    assert!(ui.component().get_paused());
+    active(false);
+    active(true);
+    assert!(ui.component().get_paused());
+    ui.click("pause-button");
+    ui.resize(Size::new(844., 390.));
+    if ui.component().get_multiple() {
+        let level = ui.component().get_level();
+        ui.click("next-button");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ui.component().get_level() == level && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ui.advance_frame(std::time::Duration::from_millis(17));
+        }
+        assert_ne!(ui.component().get_level(), level);
+    }
+    let second = renderer.snapshot(ui.scene(), 844, 390, 1., ui.input())?;
+    for image in [first, second] {
+        assert!(image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]));
+    }
+    active(false);
+    let (restored, _guard) = studio_player::mount(data.path(), profile()?, INDEX, payload)?;
+    assert_eq!(restored.get_level(), ui.component().get_level());
+    Ok(())
+}

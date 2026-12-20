@@ -520,6 +520,11 @@ impl Editor {
                     .unwrap_or_default();
                 data.live_rig = profile.live;
                 data.balance_cm = profile.balance_cm.into();
+                data.pole_axis = control
+                    .node
+                    .and_then(|i| super::motion::rig(&data.model)?.nodes().get(i))
+                    .and_then(|n| profile.contacts.iter().find(|g| g.node == n.source_node))
+                    .map_or(0, |g| i64::from(g.pole));
                 data.limit = 180;
                 let mut report = String::new();
                 let label = |node: u32| data.model.node_at(i64::from(node)).name;

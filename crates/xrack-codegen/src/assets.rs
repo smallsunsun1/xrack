@@ -7,6 +7,7 @@ use super::*;
 /// rustc never has to lex escaped vertex buffers as Rust source.
 #[derive(Default)]
 pub(super) struct AssetWriter {
+    pub(super) modular: bool,
     data: Option<Vec<u8>>,
     mesh_images: BTreeMap<usize, Ident>,
     pub(super) external_meshes: BTreeSet<String>,
@@ -53,6 +54,7 @@ pub(super) fn embed_particle_points(
     assets: &xrack_resources::SceneAssets,
     buffers: &mut AssetWriter,
 ) -> TokenStream {
+    let shared = units::link_visibility(buffers.modular);
     let mut declarations = TokenStream::new();
     let mut embedded = BTreeMap::<Vec<u8>, Ident>::new();
     let keys: Vec<_> = assets.point_clouds.iter().enumerate().map(|(index, (key, shape))| {
@@ -74,7 +76,7 @@ pub(super) fn embed_particle_points(
     }).collect();
     quote! {
         #declarations
-        fn __xr_particle_points(key: &::core::primitive::str) -> ::core::option::Option<::xrack_runtime::scene3d::ParticlePointCloud> {
+        #shared fn __xr_particle_points(key: &::core::primitive::str) -> ::core::option::Option<::xrack_runtime::scene3d::ParticlePointCloud> {
             match key { #(#keys)* _ => ::core::option::Option::None }
         }
     }
@@ -84,6 +86,7 @@ pub(super) fn embed_scene_textures(
     assets: &xrack_resources::SceneAssets,
     buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
+    let shared = units::link_visibility(buffers.modular);
     use xrack_runtime::scene3d::TextureAsset3D;
 
     let mut declarations = TokenStream::new();
@@ -129,7 +132,7 @@ pub(super) fn embed_scene_textures(
     }
     Ok(quote! {
         #declarations
-        fn __xr_texture(key: &::core::primitive::str) -> ::core::option::Option<::xrack_runtime::scene3d::TextureAsset3D> {
+        #shared fn __xr_texture(key: &::core::primitive::str) -> ::core::option::Option<::xrack_runtime::scene3d::TextureAsset3D> {
             match key {
                 #entries
                 _ => ::core::option::Option::None,
@@ -142,6 +145,7 @@ pub(super) fn embed_environments(
     assets: &xrack_resources::SceneAssets,
     buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
+    let shared = units::link_visibility(buffers.modular);
     let mut declarations = TokenStream::new();
     let mut entries = TokenStream::new();
     let mut known = BTreeMap::<usize, Ident>::new();
@@ -171,7 +175,7 @@ pub(super) fn embed_environments(
     }
     Ok(quote! {
         #declarations
-        fn __xr_environment(key: &::core::primitive::str) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::EnvironmentProbe>> {
+        #shared fn __xr_environment(key: &::core::primitive::str) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::EnvironmentProbe>> {
             match key {
                 #entries
                 _ => ::core::option::Option::None,
@@ -184,8 +188,9 @@ pub(super) fn embed_scene_meshes(
     assets: &BTreeMap<String, xrack_runtime::scene3d::MeshAsset>,
     buffers: &mut AssetWriter,
 ) -> Result<TokenStream, String> {
+    let shared = units::link_visibility(buffers.modular);
     let lookup = if buffers.external_meshes.is_empty() {
-        mesh_lookup(assets, buffers, false)?
+        mesh_lookup(assets, buffers, buffers.modular)?
     } else {
         quote!(
             use ::xrack_mesh_library::__xr_scene_mesh;
@@ -194,7 +199,7 @@ pub(super) fn embed_scene_meshes(
     Ok(quote! {
         ::std::thread_local! {
             #[allow(dead_code)]
-            static __XR_SCENE_PROJECTIONS: ::xrack_runtime::scene3d::SceneProjectionCache =
+            #shared static __XR_SCENE_PROJECTIONS: ::xrack_runtime::scene3d::SceneProjectionCache =
                 const { ::xrack_runtime::scene3d::SceneProjectionCache::new() };
         }
         #lookup

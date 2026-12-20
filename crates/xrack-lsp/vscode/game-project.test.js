@@ -3,7 +3,26 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { createGameProject } = require('./game-project');
+const { createGameProject, loadCatalog } = require('./game-project');
+
+test('all catalog entries and aliases create the declared files', async t => {
+    const catalog = await loadCatalog();
+    const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'xrack-templates-'));
+    t.after(() => fs.rm(parent, { recursive: true, force: true }));
+    for (const template of catalog.templates) {
+        for (const id of [template.id, ...(template.aliases ?? [])]) {
+            const root = path.join(parent, id);
+            assert.equal(await createGameProject(parent, id, id), path.join(root, template.entry));
+            for (const [file, index] of Object.entries(template.files)) {
+                const actual = await fs.readFile(path.join(root, file));
+                assert.ok(actual.length > 0, file);
+                if (catalog.mode === 'packed') assert.deepEqual(actual, Buffer.from(catalog.payload[index]), file);
+            }
+        }
+    }
+    await assert.rejects(createGameProject(parent, 'unknown', '../basic'), /Unknown game template/);
+    await assert.rejects(fs.stat(path.join(parent, 'unknown')), { code: 'ENOENT' });
+});
 
 test('creates a complete game tree and preserves existing projects', async () => {
     const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'xrack-game-project-'));

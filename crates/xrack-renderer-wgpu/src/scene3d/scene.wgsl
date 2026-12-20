@@ -247,7 +247,9 @@ struct VertexOut {
     @location(10) @interpolate(flat) model_y_and_lightmap_blend: vec4<f32>,
     @location(11) @interpolate(flat) model_z: vec3<f32>,
     @location(13) @interpolate(flat) lightmap_atlas: vec4<f32>,
-    @location(15) @interpolate(flat) instance_data: vec4<f32>,
+    // Keep instance data inside the 15-varying limit. Vertex attributes
+    // have a separate namespace and still read instance_data from slot 15.
+    @location(5) @interpolate(flat) instance_data: vec4<f32>,
     // XRack vertex binormal varying
     // XRack wireframe varying
     // XRack linked sample varying

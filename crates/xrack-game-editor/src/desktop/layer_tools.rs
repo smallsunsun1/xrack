@@ -77,7 +77,7 @@ impl Editor {
         })
     }
     fn check_layer_candidate(&self, map: &WorldMap) -> io::Result<()> {
-        map.to_tiled()?;
+        map.to_scene()?;
         self.inspector.validate(map)?;
         super::workbench::motion::validate(map, &self.assets)?;
         self.validate_plugins(map)
@@ -219,13 +219,19 @@ impl Editor {
                     key: p.id.into(),
                     slot: i as i64,
                     chosen: self.selected == Some(p.id),
-                    label: format!(
-                        "#{}  {}    {}, {}",
-                        p.id,
-                        map.label(p.id).unwrap_or(&p.kind),
-                        p.at[0],
-                        p.at[1]
-                    ),
+                    label: {
+                        let coordinates = if map.transform3d(p.id).ok().flatten().is_some() {
+                            let [x, y, z] = super::play::position(map, p);
+                            format!("{x:.3}, {y:.3}, {z:.3}")
+                        } else {
+                            format!("{}, {}", p.at[0], p.at[1])
+                        };
+                        format!(
+                            "#{}  {}    {coordinates}",
+                            p.id,
+                            map.label(p.id).unwrap_or(&p.kind)
+                        )
+                    },
                 })
                 .collect(),
         );
@@ -516,7 +522,7 @@ impl Editor {
                 }
                 _ => return Err(invalid("Unknown layer action")),
             }
-            m.to_tiled()?;
+            m.to_scene()?;
             Ok::<_, io::Error>(())
         })?;
         filter.active = next_name;

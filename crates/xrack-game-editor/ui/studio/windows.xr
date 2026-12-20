@@ -1,0 +1,291 @@
+import { Entry, ContentItem, BenchData, BoneMarker, SampleBar } from "records.xr";
+import { Tool } from "controls.xr";
+import { ContentCard } from "inspector.xr";
+import { Workbench } from "workbench.xr";
+
+export component SurfaceView inherits Rectangle {
+    in-out property <int> channel;
+    private property <string> buffer <- root.channel==1?"ambient-occlusion":root.channel==2?"base-color":root.channel==3?"roughness":root.channel==4?"metalness":root.channel==5?"emission":root.channel==6?"normals":"none";
+    in property <meshmaterial3d> finish;
+    in property <string> info;
+    in property <bool> live;
+    in property <length> w:201px;
+    in property <length> h:334px;
+    width <- root.w;height <- root.h;
+    private property <bool> compact <- root.h<238px;
+    private property <length> preview-height <- Math.max(24px,root.h - (root.compact ? 74px : 147px));
+    private property <bool> cube;
+    private property <float> yaw: 24;
+    private property <length> last;
+    clip:true;background:#18202d;border-radius:6px;
+    Text {x:12px;y:9px;font-size:13px;font-weight:650;color:#c9d9ed;text <- @tr("material-preview");}
+    swatch-channel := Tool {x <- root.w - 113px;y:4px;width:106px;height:26px;active <- root.channel!=0;
+        title <- (root.channel==0?@tr("lighting"):root.channel==1?@tr("ambient-occlusion"):root.channel==2?@tr("base-color"):root.channel==3?@tr("roughness"):root.channel==4?@tr("metallic"):root.channel==5?@tr("emission"):@tr("normal"))+"  ›";
+        run=>{root.channel=(root.channel+1)%7;}}
+    material-camera := SceneView3D {x:6px;y:34px;width <- root.w - 12px;height <- root.preview-height;
+        visible <- root.live; material-debug <- root.buffer; camera:"lens"; multisampling:true;scene-background:#10161f; ambient-intensity:0.46;
+        lens := Camera3D {position:Point3D.new(0,1.6,5);look-at-point:Point3D.new(0,0,0);orthographic-height <- 3.4*Math.max(1,root.preview-height/Math.max(1px,root.w - 12px));}
+        Light3D {kind:"directional";intensity:2.4;orientation:Quaternion3D.from-euler(Vector3D.new(-38,-32,0));}
+        Light3D {kind:"directional";intensity:1.2;orientation:Quaternion3D.from-euler(Vector3D.new(10,146,0));}
+        Model3D {mesh <- root.cube ? "primitive:box":"primitive:sphere";
+            scale <- root.cube ? Vector3D.new(1.78,1.78,1.78) : Vector3D.new(1.3,1.3,1.3);
+            color:#ffffff; material <- root.finish;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0,root.yaw,0));}
+    }
+    orbit-swatch := TouchArea {x:6px;y:34px;width <- root.w - 12px;height <- root.preview-height;
+        accessible-name <- @tr("drag-to-rotate-the-material");pointer-event(e)=>{
+            if e.kind==PointerEventKind.down {root.last=e.x;}
+            if e.kind==PointerEventKind.move && self.contains-press {root.yaw=root.yaw+(e.x - root.last)/1px;root.last=e.x;}
+        }}
+    ball := Tool {x:8px;y <- root.compact?root.h - 34px:root.h - 103px;width <- (root.w - 22px)/2; height:30px;title <- @tr("sphere");active <- !root.cube;run=>{root.cube=false;}}
+    cube := Tool {x <- root.w/2+3px;y <- root.compact?root.h - 34px:root.h - 103px;width <- (root.w - 22px)/2; height:30px;title <- @tr("cube");active <- root.cube;run=>{root.cube=true;}}
+    Text {visible <- !root.compact;x:12px; y <- root.h - 60px; width <- root.w - 20px;height:54px; font-size:12px;color:#c0d1e9;wrap:word-wrap;text <- root.info;}
+}
+
+export component PinnedAsset inherits Window {
+    in property <BenchData> data;
+    signal change(verb:string,value:float);
+    title <- "XRack  /  "+root.data.title+"   ·   "+root.data.asset-name;
+    width:534px;height:576px;background:#101620;
+    private property <float> seconds;
+    private property <bool> playing;
+    private property <float> yaw:0.45;
+    private property <length> original;
+    private property <float> fit <- Math.max(0.01,Math.min(root.content-width/534px,root.content-height/576px));
+    pin-clock := Timer {running <- root.playing && root.data.duration>0;interval:33;repeat:true;triggered=>{root.seconds=root.seconds+0.033;if root.seconds>=root.data.duration {root.seconds=0;}}}
+    Rectangle {width:534px;height:576px;background:#191f2a;
+        transform <- Transform2D.compose(Transform2D.scale(root.fit,root.fit),Transform2D.translation((root.content-width - 534px*root.fit)/2,(root.content-height - 576px*root.fit)/2));
+        Text {x:17px;y:17px;width:356px;font-size:16px;font-weight:660;color:#e4ebf7;text <- root.data.title+"    /    "+root.data.asset-name;}
+        pin-dock := Tool {x:398px;y:10px;width:120px;title <- @tr("workbench");run=>{root.playing=false;root.change.emit("wb-pin-dock",Math.round(root.seconds*1000));}}
+        SceneView3D {x:13px;y:56px;width:508px;height:306px;camera:"pin-eye";scene-background:#0d141f;multisampling:true;ambient-intensity:0.56;
+            pin-eye := Camera3D {position <- Point3D.new(5*Math.sin(root.yaw),1.9,5*Math.cos(root.yaw));look-at-point:Point3D.new(0,0,0);orthographic-height:3.4;}
+            Light3D {kind:"directional";orientation:Quaternion3D.from-euler(Vector3D.new(-38,-35,0));intensity:2.2;}
+            Light3D {kind:"directional";orientation:Quaternion3D.from-euler(Vector3D.new(22,143,0));intensity:1.1;}
+            Model3D {mesh:"";mesh-asset <- root.data.model;material <- root.data.finish;color:#ffffff;
+                position <- Point3D.new(root.data.ox,root.data.oy,root.data.oz);
+                scale <- Vector3D.new(root.data.k,root.data.k,root.data.k);
+                animation <- root.data.clip;animation-time <- root.seconds;animation-loop:true;}
+        }
+        orbit-pin := TouchArea {x:13px;y:56px;width:508px;height:306px;accessible-name <- @tr("rotate-pinned-preview");pointer-event(e)=>{
+            if e.kind==PointerEventKind.down {root.original=e.x;}
+            if e.kind==PointerEventKind.move && self.contains-press {root.yaw=root.yaw+(e.x - root.original)/125px;root.original=e.x;}
+        }}
+        pin-back := Tool {visible <- root.data.duration>0;x:14px;y:376px;width:52px;title:"‹";run=>{root.seconds=0;root.change.emit("wb-pin-step",-1);}}
+        Text {x:76px;y:384px;width:167px;font-size:14px;color:#c9def5;text <- root.data.duration>0 ? root.data.clip:@tr("static-model");}
+        pin-next := Tool {visible <- root.data.duration>0;x:245px;y:376px;width:52px;title:"›";run=>{root.seconds=0;root.change.emit("wb-pin-step",1);}}
+        pin-play := Tool {visible <- root.data.duration>0;x:305px;y:376px;width:85px;play-action:true;title <- root.playing ? @tr("pause"):@tr("play");run=>{root.playing=!root.playing;}}
+        pin-bind := Tool {visible <- root.data.duration>0;x:398px;y:376px;width:122px;accent:true;title <- @tr("set-idle");run=>{root.change.emit("wb-pin-bind",0);}}
+        Slider {visible <- root.data.duration>0;x:14px;y:417px;width:506px;height:30px;minimum:0;maximum <- Math.max(0.001,root.data.duration);value <-> root.seconds;}
+        Text {x:14px;y:463px;font-size:13px;color:#9bb8df;text <- @tr("scene-properties");}
+        pin-turn-down := Tool {x:14px;y:496px;width:57px;title:"−15°";run=>{root.change.emit("wb-pin-yaw",-15);}}
+        Text {x:85px;y:504px;width:106px;font-size:13px;color:#e3f0ff;text <- (@tr("heading-2") + "  ")+root.data.object-yaw+"°";}
+        pin-turn-up := Tool {x:187px;y:496px;width:57px;title:"+15°";run=>{root.change.emit("wb-pin-yaw",15);}}
+        pin-small := Tool {x:274px;y:496px;width:54px;title:"−";run=>{root.change.emit("wb-pin-scale",-25);}}
+        Text {x:342px;y:504px;width:115px;font-size:13px;color:#e3f0ff;text <- (@tr("scale") + "  ")+root.data.object-scale+"%";}
+        pin-large := Tool {x:466px;y:496px;width:54px;title:"+";run=>{root.change.emit("wb-pin-scale",25);}}
+        Text {x:15px;y:545px;color:#94aac3;font-size:12px;text <- @tr("preview-help");}
+    }
+}
+
+export component AssetWindow inherits Window {
+    title <- (@tr("xrack-asset-editor") + "   ")+root.data.title;
+    width:1090px;height:703px;background:#111721;
+    in property <int> mode;
+    in property <BenchData> data;
+    in property <[Entry]> documents;
+    in property <[BoneMarker]> bones;
+    in property <[Entry]> rows;
+    in property <[Entry]> links;
+    in property <string> status;
+    in property <bool> failed;
+    in property <bool> isolated;
+    in-out property <float> yaw;
+    in-out property <string> query;
+    in-out property <string> edit-text;
+    in-out property <float> seconds;
+    signal command(verb:string,slot:float);
+    signal gesture(verb:string,dx:float,dy:float);
+    private property <float> fit <- Math.max(0.01,Math.min(root.content-width/1090px,root.content-height/703px));
+    Rectangle {width:1090px;height:703px;background:#111721;
+        transform <- Transform2D.compose(Transform2D.scale(root.fit,root.fit),Transform2D.translation((root.content-width - 1090px*root.fit)/2,(root.content-height - 703px*root.fit)/2));
+        asset-editor := Workbench {w:1090px;h:703px;dock-mode:3;
+            bones <- root.bones;documents <- root.documents;yaw <-> root.yaw;mode <- root.mode;data <- root.data;rows <- root.rows;links <- root.links;
+            status <- root.status;failed <- root.failed;isolated <- root.isolated;
+            query <-> root.query;edit-text <-> root.edit-text;seconds <-> root.seconds;
+            gesture(verb,dx,dy)=>{root.gesture.emit(verb,dx,dy);}
+            command(verb,slot)=>{root.command.emit(verb,slot);}
+        }
+    }
+}
+
+export component SurfaceWindow inherits Window {
+    title <- @tr("xrack-material-preview");width:420px;height:516px;background:#11161e;
+    in property <meshmaterial3d> finish;
+    in property <string> info;
+    SurfaceView {x:8px;y:8px;w <- Math.max(190px,root.content-width - 16px);h <- Math.max(244px,root.content-height - 16px);finish <- root.finish;info <- root.info;live:true;}
+}
+
+export component DockButton inherits Rectangle {
+    in property <Entry> tab;
+    private property <string> caption <- root.tab.key==0 ? @tr("outliner") :
+        root.tab.key==1 ? @tr("content") : root.tab.key==2 ? @tr("details") : @tr("material");
+    in property <length> cell;
+    signal choose();
+    width <- root.cell;height:34px;background:#00000000;
+        pressed-tab := DragArea {
+            width <- root.cell;height:34px;drag-key:"studio-tab";data <- ""+root.tab.key;allow-move:true;allow-copy:false;
+            Rectangle {x:1px;y:2px;width <- root.cell - 2px;height:32px;background <- root.tab.chosen ? #24364a : #121b26;border-radius:4px;
+                Rectangle {visible <- root.tab.chosen; width:100%;height:2px;background:#6caeff;}
+                Text {width:100%;height:32px; horizontal-alignment:center;vertical-alignment:center;color <- root.tab.chosen ? #e1efff : #9eafc5;font-weight:610;font-size:13px;max-lines:1;overflow <- elide;text <- root.caption;}
+            }
+            choose-tab := TouchArea {width:100%;height:100%;accessible-name <- root.caption+" "+@tr("panel");clicked=>{root.choose.emit();}}
+        }
+}
+
+export component DockStrip inherits Rectangle {
+    in property <[Entry]> tabs;
+    in property <length> span;
+    in property <int> side;
+    signal dock(panel:int,side:int,position:float);
+    private property <bool> hovering;
+    private property <length> cursor;
+    in property <int> active;
+    private property <bool> divide <- root.side!=4 && (root.side>=2 || Model.count(root.tabs)>1);
+    private property <length> cell <- (root.span - (root.divide ? 27px:0px) - (root.side==4 ? 0px:26px)) / Math.max(1, Model.count(root.tabs));
+    background <- root.hovering ? #24446a : #12171f; width <- root.span; height:34px; clip:true;
+    tab-drop := DropArea {width:100%;height:100%;keys:["studio-tab"];
+        entered(data,action)=>{root.hovering=true;}
+        position-changed(x,y)=>{root.cursor=x;}
+        exited=>{root.hovering=false;}
+        dropped(data,action)=>{root.hovering=false;root.dock.emit(Strings.to-int(data,-1),root.side,root.cursor/Math.max(1px,root.span));}
+        Text {visible <- Model.count(root.tabs)==0; width:100%;height:34px; horizontal-alignment:center;vertical-alignment:center;font-size:12px;color:#91aacb;text <- @tr("drop-tabs-here");}
+        for tab in root.tabs : DockButton {x <- tab.slot*root.cell;cell <- root.cell;tab <- tab;
+            choose=>{root.dock.emit(tab.key,-1,0);}}
+        Rectangle {visible <- root.hovering;x <- Math.min(root.span - 3px,Math.max(0px,root.cursor - 1px));height:34px;width:3px;background:#85d6ff;}
+    }
+    undock-tab := Tool {visible <- root.side!=4 && root.active>=0;x <- root.span - (root.divide?53px:26px);y:3px;width:25px;height:28px;quiet:true;title:"↗";run=>{root.dock.emit(root.active,4,1);}}
+    split-stack := Tool {visible <- root.divide;x <- root.span - 27px;y:3px;width:26px;height:28px;quiet:true;
+        title <- root.side>=2?"↑":"⊟";
+        run=>{root.dock.emit(root.active,root.side>=2 ? root.side - 2 : root.side+2,1);}}
+}
+
+export component StackHandle inherits Rectangle {
+    in property <length> bar-span;
+    in property <length> line;
+    in property <length> span;
+    private property <length> anchor;
+    signal resize(fraction:float);
+    signal moved();
+    height:7px;background <- hit.pressed?#569fee:hover.hovered ? #425b73 : #10161d;
+    Rectangle {x <- (root.bar-span - 28px)/2;y:2px;width:28px;height:3px;border-radius:1px;background:#63748a;}
+    hover := HoverHandler {width:100%;height:100%;}
+    hit := TouchArea {width:100%;height:100%;accessible-name <- @tr("drag-to-resize-the-panel-split");pointer-event(e)=>{
+        if e.kind==PointerEventKind.down {root.anchor=e.y;}
+        if e.kind==PointerEventKind.move && self.pressed {
+            root.resize.emit(Math.clamp(Math.clamp(root.line+e.y - root.anchor,270px,root.span - 277px)/root.span,0.3,0.7));
+        }
+        if e.kind==PointerEventKind.up {root.moved.emit();}
+    }}
+}
+
+export component LibraryWindow inherits Window {
+    title <- @tr("xrack-content-browser");width:720px;height:460px;background:#171c25;
+    in property <[ContentItem]> entries;
+    in property <int> current;
+    in property <string> label;
+    signal choose(key:int);
+    signal place(key:int);
+    Text {x:18px;y:16px;font-size:17px;font-weight:650;color:#e2ecfa;text <- @tr("content-browser");}
+    Text {x:145px;y:20px;width:300px;font-size:13px;color:#a0bbe2;text <- root.label;}
+    GridView {x:15px;y:58px;width <- Math.max(145px,root.content-width - 30px);height <- Math.max(115px,root.content-height - 122px);
+        cell-width:124px;cell-height:101px;spacing:10px;background:#171c25;
+        for item in root.entries : ContentCard {item <- item;chosen <- root.current==item.key;select=>{root.choose.emit(item.key);}}
+    }
+    Text {x:18px;y <- root.content-height - 40px; font-size:12px;color:#91a7c5;text <- @tr("filter-and-selection-shared-with-the-main-window");}
+    place-here := Tool {visible <- root.current>=0;x <- root.content-width - 160px;y <- root.content-height - 51px;width:142px;accent:true;title <- @tr("place-in-main-view");run=>{root.place.emit(root.current);}}
+}
+
+export component CpuSample inherits Rectangle {
+    in property <SampleBar> data;
+    signal pick();
+    x <- root.data.slot*7px;width:7px;height:124px;
+    background <- root.data.selected ? #374663:#111a25;
+    Rectangle {x:1px;y <- 121px - root.data.sim*116px;width:5px;height <- Math.max(1px,root.data.sim*116px);
+        background <- root.data.late ? #ff986b:root.data.selected ? #e3f0ff:#63afec;}
+    Rectangle {x:1px;y <- 121px - (root.data.sim+root.data.extract)*116px;width:5px;height <- root.data.extract*116px;background:#6cdbb4;}
+    choose-step := TouchArea {width:100%;height:100%;accessible-name <- (@tr("fixed-step") + " ")+root.data.frame;clicked=>{root.pick.emit();}}
+}
+
+export component PerformanceWindow inherits Window {
+    title <- @tr("xrack-profiler");width:912px;height:674px;background:#101620;
+    in property <[SampleBar]> bars;
+    in property <string> cpu;
+    in property <string> gpu;
+    in property <string> present;
+    in property <string> scale-label;
+    in property <string> focus-label;
+    in property <string> view-label;
+    in property <string> total;
+    in property <string> detail;
+    in property <bool> frozen;
+    in property <int> fps;
+    in property <string> path;
+    in property <string> error;
+    signal issue(verb:string,value:int);
+    private property <float> fit <- Math.max(0.01,Math.min(root.content-width/912px,root.content-height/674px));
+    Rectangle {width:912px;height:674px;background:#141b25;
+        transform <- Transform2D.compose(Transform2D.scale(root.fit,root.fit),Transform2D.translation((root.content-width - 912px*root.fit)/2,(root.content-height - 674px*root.fit)/2));
+        Rectangle {x:20px;y:21px;width:4px;height:26px;background:#69e2c2;border-radius:2px;}
+        Text {x:35px;y:22px;color:#ebf3ff;font-size:18px;font-weight:710;text <- @tr("profiler");}
+        Text {x:152px;y:26px;color:#93b0cf;font-size:12px;text <- @tr("independent-recent-120-frame");}
+        for i in 3 : Tool {x <- 354px+i*65px;y:16px;width:60px;title <- i==0?"30":i==1?"60":"120";active <- root.fps==(i==0?30:i==1?60:120);
+            run=>{root.issue.emit("profile-fps",i==0?30:i==1?60:120);}}
+        freeze-profile := Tool {x:562px;y:16px;width:97px;title <- root.frozen?@tr("resume"):@tr("freeze");active <- root.frozen;run=>{root.issue.emit("profile-freeze",0);}}
+        clear-profile := Tool {x:666px;y:16px;width:82px;title <- @tr("clear");run=>{root.issue.emit("profile-clear",0);}}
+        export-profile := Tool {x:757px;y:16px;width:134px;title <- @tr("export-csv");accent:true;run=>{root.issue.emit("profile-export",0);}}
+        Rectangle {x:20px;y:67px;width:872px;height:240px;background:#1b2634;border-radius:9px;
+            Text {x:16px;y:15px;font-size:13px;font-weight:660;color:#91cfff;text <- @tr("game-cpu");}
+            Text {x:111px;y:15px;width:745px;font-size:13px;color:#c8deed;text <- root.cpu;}
+            Rectangle {x:16px;y:42px;width:840px;height:124px;background:#111a25;
+                for point in root.bars : CpuSample {data <- point;pick=>{root.issue.emit("profile-select",point.frame);}}
+                Text {visible <- Model.count(root.bars)==0;x:240px;y:52px;color:#7996b4;font-size:14px;text <- @tr("profiler-empty");}
+            }
+            Text {x:16px;y:177px;font-size:11px;color:#83bdf2;text <- @tr("simulation");}
+            Text {x:78px;y:177px;font-size:11px;color:#7be2bb;text <- @tr("extract");}
+            Text {x:139px;y:177px;font-size:11px;color:#ffab80;text <- @tr("over-budget");}
+            Text {x:248px;y:177px;color:#9ab3ca;font-size:11px;text <- root.scale-label;}
+            slowest-profile := Tool {x:675px;y:171px;width:92px;height:27px;title <- @tr("slow-frames");run=>{root.issue.emit("profile-peak",0);}}
+            follow-profile := Tool {x:774px;y:171px;width:79px;height:27px;title <- @tr("latest");run=>{root.issue.emit("profile-follow",0);}}
+            Text {x:16px;y:209px;width:841px;color:#d5ebff;font-size:13px;text <- root.focus-label;}
+        }
+        Rectangle {x:20px;y:320px;width:872px;height:99px;background:#1b2634;border-radius:9px;
+            Text {x:16px;y:13px;color:#a698ff;font-size:13px;text <- @tr("viewport-gpu");}
+            Text {x:111px;y:13px;width:740px;color:#d4d9fa;font-size:13px;text <- root.gpu;}
+            Text {x:16px;y:40px;color:#70d7bd;font-size:13px;text <- @tr("present-interval");}
+            Text {x:111px;y:40px;width:740px;color:#c5eae0;font-size:13px;text <- root.present;}
+            Text {x:16px;y:70px;width:832px;color:#98aec8;font-size:12px;text <- root.view-label;}
+        }
+        for i in 2 : Rectangle {x <- 20px+i*443px;y:431px;width:429px;height:188px;background:#1c2633;border-radius:9px;
+            Text {x:15px;y:13px;color:#a8c4e4;font-size:13px;font-weight:660;text <- i==0?@tr("system-cost-mean-s-peak-s-calls"):@tr("selected-frame-system-time-and-rows-processed");}
+            Text {x:15px;y:42px;width:399px;height:141px;color:#d5e3f2;font-family:"monospace";font-size:13px;text <- i==0?root.total:root.detail;}
+        }
+        Text {x:23px;y:629px;width:865px;height:41px;wrap:char-wrap;color <- root.error!=""?#ff9a85:#8aa6c0;font-size:12px;
+            text <- root.error!=""?root.error:root.path!=""?root.path:@tr("profiler-help");}
+    }
+}
+
+export component DiagnosticsWindow inherits Window {
+    title <- @tr("xrack-diagnostics"); width:620px; height:520px; background:#151920;
+    in property <string> samples;
+    in property <string> gpu;
+    in property <string> systems;
+    in property <string> events;
+    in property <string> entity;
+    private property <bool> event-tab;
+    Tool { x:20px; y:18px; title <- @tr("systems"); active <- !root.event-tab; run => {root.event-tab=false;} }
+    Tool { x:126px; y:18px; title <- @tr("entities-and-events"); active <- root.event-tab; run => {root.event-tab=true;} }
+    Text { x:20px; y:73px; width:576px; height:52px; wrap:word-wrap; color:#92f6db; text <- root.samples; }
+    Text { x:20px; y:129px; width:576px; height:58px; wrap:word-wrap; color:#b2d8f4; text <- root.gpu; }
+    Text { x:20px; y:195px; width:576px; height:307px; wrap:word-wrap; font-size:14px; color:#d5e4ec;
+        text <- root.event-tab ? root.entity + "\n\n" + root.events : root.systems; }
+}

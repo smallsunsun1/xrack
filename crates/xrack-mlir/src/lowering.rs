@@ -698,6 +698,16 @@ impl Builder<'_> {
         self.state_selectors.clear();
         let exported = if component.exported { "true" } else { "false" };
         let mut attrs = self.strings(&[("sym_name", &component.name), ("exported", exported)]);
+        // Keep declaration ownership separate from diagnostic locations.
+        // Inlining may relocate the latter without changing the owner.
+        if let Some(origin) = component
+            .filename
+            .as_deref()
+            .filter(|file| *file != filename)
+        {
+            let key = ir::modules::module_key(filename.as_ref(), origin.as_ref());
+            attrs.extend(self.strings(&[(crate::module::SOURCE_MODULE, &key)]));
+        }
         if component.nonvisual {
             attrs.extend(self.strings(&[("xr.object", "true")]));
         }

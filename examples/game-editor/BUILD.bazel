@@ -1,7 +1,20 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
+load("//crates/xrack-game-editor:studio.bzl", "studio_link_flags")
 
-_PROJECT_FILES = glob(["samples/*.obj", "samples/*.mtl", "samples/*.tmj", "samples/*.gltf"])
+filegroup(
+    name = "template_inputs",
+    srcs = [
+        "samples/arena.xrscene",
+        "samples/beacon.mtl",
+        "samples/beacon.obj",
+        "samples/patrol.xrscene",
+        "samples/prism.gltf",
+    ],
+    visibility = ["//templates:__pkg__"],
+)
+
+_PROJECT_FILES = glob(["samples/*.obj", "samples/*.mtl", "samples/*.xrscene", "samples/*.gltf"])
 
 _TRANSLATIONS = ["//crates/xrack-game-editor:translations"]
 
@@ -37,6 +50,7 @@ xr_ui_library(
 
 rust_library(
     name = "rotor",
+    visibility = ["//visibility:public"],
     srcs = ["samples/rotor.rs"],
     compile_data = ["samples/rotor.xr"],
     crate_root = "samples/rotor.rs",
@@ -49,6 +63,7 @@ rust_library(
 
 rust_binary(
     name = "hybrid",
+    rustc_flags = studio_link_flags(),
     srcs = ["hybrid.rs"],
     crate_root = "hybrid.rs",
     edition = "2024",
@@ -64,6 +79,7 @@ rust_binary(
 
 rust_binary(
     name = "editor",
+    rustc_flags = studio_link_flags(),
     version = "0.14.0",
     compile_data = _PROJECT_FILES,
     srcs = ["main.rs", "projects.rs"],
@@ -80,7 +96,9 @@ rust_binary(
 
 rust_test(
     name = "studio_test",
-    data = _TRANSLATIONS,
+    rustc_flags = studio_link_flags(),
+    data = _TRANSLATIONS + ["//crates/xrack-game-editor:studio_sources",":lift_plugin"],
+    env = {"XRACK_TEST_LIFT":"$(rootpath :lift_plugin)"},
     srcs = ["studio_test.rs", "projects.rs"],
     compile_data = _PROJECT_FILES + ["samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
     edition = "2024",
@@ -111,16 +129,17 @@ rust_test(
 _SAMPLE = [
     "samples/beacon.mtl",
     "samples/beacon.obj",
-    "samples/patrol.tmj",
+    "samples/patrol.xrscene",
 ]
 
 _SAMPLE_ENV = {
-    "XRACK_TEST_MAP": "$(rootpath :samples/patrol.tmj)",
+    "XRACK_TEST_MAP": "$(rootpath :samples/patrol.xrscene)",
     "XRACK_TEST_MODEL": "$(rootpath :samples/beacon.obj)",
 }
 
 rust_test(
     name = "gpu_test",
+    rustc_flags = studio_link_flags(),
     compile_data = _PROJECT_FILES + [
         "samples/functions.xr",
         "samples/events.xr",
@@ -162,12 +181,17 @@ rust_test(
 
 rust_test(
     name = "connection_test",
+    rustc_flags = studio_link_flags(),
     crate = "//crates/xrack-game-editor:studio_app",
     data = [
         "//examples/ironwood:game_host",
         "//examples/ironwood:linked_project",
+        "samples/prism.gltf",
     ],
-    env = {"STUDIO_TEST_HOST": "$(rootpath //examples/ironwood:game_host)"},
+    env = {
+        "STUDIO_TEST_HOST": "$(rootpath //examples/ironwood:game_host)",
+        "STUDIO_ASSET_MODEL": "$(rootpath :samples/prism.gltf)",
+    },
     deps = ["//crates/xrack-testing:xrack_testing", "@crates//:serde_json"],
     tags = ["manual"],
 )
@@ -197,4 +221,11 @@ rust_binary(
         "@crates//:clap",
         "@crates//:tempfile",
     ],
+)
+
+rust_binary(
+    name = "lift_plugin",
+    srcs = ["lift_plugin.rs"],
+    edition = "2024",
+    deps = ["//crates/xrack-game-editor:plugin_sdk"],
 )

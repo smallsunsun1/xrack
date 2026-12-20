@@ -112,6 +112,10 @@
     ],
     "commands": [
       {
+        "command": "xrack.createProject",
+        "title": "XRack: Create Project…"
+      },
+      {
         "command": "xrack.createGameProject",
         "title": "XRack: Create 2D/3D Game Project…"
       },

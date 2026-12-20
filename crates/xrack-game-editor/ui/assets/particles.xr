@@ -1,0 +1,55 @@
+translations "i18n/catalog.toml";
+import { AssetRow, AssetButton, ResourcePanel } from "common.xr";
+export struct FxBurst { time:float, count:int }
+
+export struct FxLayer {
+    position:point3d,color:color,velocity:vector3d,velocity-spread:vector3d,gravity:vector3d,
+    rate:float,bursts:[FxBurst],start-time:float,lifetime:float,size:float,end-size:float,
+    fade-out:float,intensity:float,trail-segments:int,trail-duration:float,trail-end-scale:float,
+    max-particles:int,seed:int,layers:int,enabled:bool
+}
+
+export component ParticleDesk inherits Window {
+    title <- @tr("particles");
+    in property <[FxLayer]> effects;
+    in property <int> emitter;
+    in property <int> emitter-count;
+    width:1000px;height:680px;background:#0f1722;
+    in property <string> file;
+    in property <string> failure;
+    in property <bool> dirty;
+    private property <bool> closing;
+    callback confirm-discard() -> bool;
+    confirm-discard => {discard-prompt.open();false}
+    close-requested()=>{root.closing || !root.dirty ? true : root.confirm-discard()}
+    discard-prompt := MessageDialog {
+        title <- @tr("discard-title");text <- @tr("discard-text");level:warning;buttons:ok-cancel;
+        accepted => {root.closing=true;root.close();}
+    }
+    in property <[AssetRow]> rows;
+    in-out property <bool> playing:true;
+    in-out property <float> seconds;
+    in property <string> summary;
+    signal command(op:string);
+    signal edit(key:string,value:string);
+    ResourcePanel {heading <- @tr("particles"); file <- root.file; failure <- root.failure;dirty <- root.dirty;rows <- root.rows;
+        command(op)=>{root.command.emit(op);}
+        edit(key,value)=>{root.edit.emit(key,value);}
+    }
+    Shortcut {sequence:"Primary+S";activated=>{root.command.emit("save");}}
+    Shortcut {sequence:"Primary+Z";activated=>{root.command.emit("undo");}}
+    playback := GameClock {steps-per-second:30;running <- root.playing;step(delta,elapsed,tick)=>{root.seconds=root.seconds>=10?0:root.seconds+0.033333333;}}
+    asset-play := AssetButton {x:20px;y:557px;width:88px;caption <- root.playing?@tr("pause"):@tr("play");press=>{root.playing=!root.playing;}}
+    Slider {x:123px;y:558px;width:280px;height:32px;minimum:0;maximum:10; value <-> root.seconds; accessible-name <- @tr("scrub");}
+    Text {x:20px;y:470px;width:540px;height:30px;overflow <- elide;font-size:13px;color:#b5cde4;text <- root.summary;}
+    SceneView3D {x:20px;y:126px;width:540px;height:331px;camera:"lens";ambient-intensity:0.48;scene-background:#192637;multisampling:true;
+        lens := Camera3D {position:Point3D.new(0,1.1,6);look-at-point:Point3D.new(0,0,0);orthographic-height:3.8;}
+        Light3D {kind:"directional";intensity:1.9;orientation:Quaternion3D.look-rotation(Vector3D.new(0.55,-1,0.4));}
+        particle-emitters <- root.effects;particle-time <- root.seconds;
+    }
+    layer-next := AssetButton {x:20px;y:506px;width:167px;caption <- @tr("layer-index",index:root.emitter,count:root.emitter-count);press=>{root.command.emit("layer-next");}}
+    layer-add := AssetButton {x:195px;y:506px;width:123px;available <- root.emitter-count<8;caption <- @tr("add-layer");press=>{root.command.emit("layer-add");}}
+    layer-duplicate := AssetButton {x:326px;y:506px;width:114px;available <- root.emitter-count>0 && root.emitter-count<8;caption <- @tr("duplicate");press=>{root.command.emit("layer-duplicate");}}
+    layer-remove := AssetButton {x:448px;y:506px;width:110px;available <- root.emitter-count>1;caption <- @tr("delete");press=>{root.command.emit("layer-remove");}}
+    cycle-effect := AssetButton {x:420px;y:557px;width:138px;caption <- @tr("preset");press=>{root.command.emit("preset");}}
+}

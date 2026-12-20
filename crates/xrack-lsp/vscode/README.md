@@ -37,6 +37,14 @@ Install the VSIX for your platform with **Extensions → Install from VSIX…** 
 
 Type `Math.`, `Strings.`, `Model.`, or `Log.` for built-in functions and constants. Type `@` for constructs such as `@tr`. Hover over a built-in to see its signature and usage. Signature help follows the active argument in calls such as `Log.write(LogLevel.debug, Strings.format("count={}", root.count))`, and `LogLevel.` offers all five levels inside `Log.write`.
 
+## Create a project
+
+Run **XRack: Create Project…** to choose a desktop, mobile, game or Studio
+template, then select the parent folder and enter a new folder name. The extension
+opens the entry file. It starts Live Preview for `.xr` files. To edit a Studio scene,
+open the generated folder in Studio. This command works with the packaged extension
+without a checkout or a separate CLI installation.
+
 ## Live preview
 
 The platform VSIX includes the media backend for `MediaPlayer` and `SoundEffect`. Use **XRack: Open Live Preview** to play or seek a video. In `examples/sound_effect/sound_effect.xr`, click the play button or press F2 with the preview focused to trigger a preloaded WAV. In a source checkout, build the media-enabled host with `bazel build --config=media //crates/xrack-preview`. Relative media paths are resolved from the `.xr` file. FFmpeg source and build inputs are available with each XRack release. [XRack releases](https://github.com/smallsunsun1/xrack/releases)

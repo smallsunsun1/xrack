@@ -33,7 +33,7 @@ fn invalid() -> io::Error {
 impl Default for SceneCatalog {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             entry: 0,
             names: vec!["scene".into()],
             modules: vec![],
@@ -79,7 +79,7 @@ impl SceneCatalog {
     }
     pub fn file(&self, index: usize) -> io::Result<String> {
         Ok(format!(
-            "{}.tmj",
+            "{}.xrscene",
             self.names.get(index).ok_or_else(invalid)?
         ))
     }
@@ -100,7 +100,7 @@ impl SceneCatalog {
             return Err(invalid());
         }
         let mut seen = BTreeSet::new();
-        if self.version != 1
+        if self.version != 2
             || self.entry >= self.names.len()
             || self.names.len() > MAX_SCENES
             || self.names.iter().any(|name| {
@@ -149,6 +149,6 @@ fn portable_and_unique_scene_names() -> io::Result<()> {
     assert!(catalog.add("../outside").is_err());
     assert_eq!(catalog.next(0, -1), 1);
     assert_eq!(SceneCatalog::decode(&catalog.encode()?)?, catalog);
-    assert!(SceneCatalog::decode(br#"{"version":1,"entry":0,"names":[]}"#).is_err());
+    assert!(SceneCatalog::decode(br#"{"version":2,"entry":0,"names":[]}"#).is_err());
     Ok(())
 }

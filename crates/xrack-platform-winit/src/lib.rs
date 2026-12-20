@@ -66,6 +66,8 @@ mod mobile_accessibility;
 mod mobile_entry;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod mobile_frame_rate;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use mobile_frame_rate::monitor::SubmissionPacing;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod mobile_navigation;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -215,6 +217,7 @@ pub use web_view::{android_web_message_script, android_web_origin};
 pub use xrack_layout::FontScale as EmbeddedFontScale;
 pub use xrack_layout::Point as EmbeddedPoint;
 pub use xrack_layout::Rect as EmbeddedRect;
+pub use xrack_renderer_wgpu::GameGpuBudget;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[doc(hidden)]
 pub use xrack_renderer_wgpu::measure_embedded_frame;
@@ -997,8 +1000,12 @@ pub(crate) enum UserEvent {
     IosSceneActive(bool),
     #[cfg(target_os = "ios")]
     IosDisplayFrame,
+    #[cfg(target_os = "ios")]
+    RenderOnDisplayLink(bool),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     SetAnimationFrameRate(u16),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    ObserveSubmissions(Option<mobile_frame_rate::monitor::Monitor>),
     #[cfg(target_os = "ios")]
     IosScrollToTop,
     #[cfg(target_os = "ios")]
@@ -1436,6 +1443,10 @@ struct Application<C> {
     animation_wake: Option<Instant>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     animation_frame_rate: u16,
+    #[cfg(target_os = "ios")]
+    render_on_display_link: bool,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    submission_monitor: Option<mobile_frame_rate::monitor::Monitor>,
     session: WindowSession,
     button_animations: xrack_runtime::ButtonAnimations,
     image_playback: ImagePlaybackQueue,
@@ -1462,6 +1473,8 @@ struct Application<C> {
     input_batch_started_at: Option<Instant>,
     profile_input_at: Option<Instant>,
     game_window: Option<GameWindowOptions>,
+    game_budget: Option<GameGpuBudget>,
+    game_budget_frames: u32,
     render_quality: Option<RenderQuality>,
     frame_profiler: Option<Box<frame_profiler::WindowProfiler>>,
     #[cfg(target_os = "macos")]
@@ -1550,6 +1563,10 @@ impl<C: Component> Application<C> {
             animation_wake: None,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             animation_frame_rate: 0,
+            #[cfg(target_os = "ios")]
+            render_on_display_link: false,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            submission_monitor: None,
             session: WindowSession::default(),
             button_animations: xrack_runtime::ButtonAnimations::default(),
             image_playback: ImagePlaybackQueue::default(),
@@ -1575,6 +1592,8 @@ impl<C: Component> Application<C> {
             input_batch_started_at: None,
             profile_input_at: None,
             game_window: None,
+            game_budget: None,
+            game_budget_frames: 0,
             render_quality: None,
             frame_profiler: None,
             #[cfg(target_os = "macos")]

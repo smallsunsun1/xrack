@@ -1,0 +1,252 @@
+{
+  "format": "xrack.scene",
+  "version": 1,
+  "next_id": 13,
+  "grid": {
+    "tiles": [
+      32,
+      20
+    ],
+    "tile_size": [
+      32,
+      32
+    ]
+  },
+  "objects": [
+    {
+      "id": 1,
+      "kind": "camp",
+      "space": {
+        "point": [
+          292,
+          270
+        ]
+      },
+      "components": {
+        "Appearance": {
+          "yaw": "30",
+          "scale": "125",
+          "spin": "0"
+        },
+        "Collider": {
+          "$version": "2",
+          "shape": "box",
+          "radius": "125",
+          "bounce": "0"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "kind": "oak",
+      "parent": 1,
+      "space": {
+        "point": [
+          356,
+          242
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "kind": "gate",
+      "parent": 1,
+      "space": {
+        "point": [
+          368,
+          338
+        ]
+      },
+      "components": {
+        "Visual": {
+          "model": "beacon.obj",
+          "tint[0]": "155",
+          "tint[1]": "235",
+          "tint[2]": "255"
+        },
+        "Appearance": {
+          "spin": "25",
+          "scale": "110",
+          "yaw": "0"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "kind": "oak",
+      "space": {
+        "point": [
+          618,
+          145
+        ]
+      },
+      "components": {
+        "Appearance": {
+          "scale": "130"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "kind": "oak",
+      "space": {
+        "point": [
+          659,
+          172
+        ]
+      },
+      "components": {
+        "Appearance": {
+          "scale": "85"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "kind": "oak",
+      "space": {
+        "point": [
+          710,
+          134
+        ]
+      },
+      "components": {
+        "Appearance": {
+          "scale": "155"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "kind": "oak",
+      "space": {
+        "point": [
+          738,
+          188
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "kind": "oak",
+      "space": {
+        "point": [
+          564,
+          429
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "kind": "oak",
+      "space": {
+        "point": [
+          605,
+          470
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "kind": "goal",
+      "space": {
+        "point": [
+          752,
+          364
+        ]
+      },
+      "components": {
+        "Appearance": {
+          "scale": "180",
+          "spin": "-30"
+        },
+        "Visual": {
+          "model": "beacon.obj",
+          "tint[0]": "190",
+          "tint[1]": "255",
+          "tint[2]": "225"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "kind": "spawn",
+      "space": {
+        "point": [
+          150,
+          355
+        ]
+      },
+      "components": {
+        "Patrol": {
+          "points.len": "5",
+          "speed": "4",
+          "mode": "loop",
+          "points[0].x": "2",
+          "points[0].z": "-7",
+          "points[0].wait": "25",
+          "points[1].x": "11",
+          "points[1].z": "-7",
+          "points[1].wait": "10",
+          "points[2].x": "12",
+          "points[2].z": "0",
+          "points[2].wait": "20",
+          "points[3].x": "11",
+          "points[3].z": "6",
+          "points[3].wait": "5",
+          "points[4].x": "3",
+          "points[4].z": "6",
+          "points[4].wait": "15"
+        },
+        "Appearance": {
+          "scale": "135"
+        },
+        "Visual": {
+          "model": "",
+          "tint[0]": "108",
+          "tint[1]": "219",
+          "tint[2]": "255"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "kind": "guide",
+      "space": {
+        "point": [
+          96,
+          408
+        ]
+      },
+      "components": {
+        "Behavior": {
+          "trigger": "delay",
+          "trigger.delay.ticks": "15",
+          "action": "follow",
+          "action.follow.0": "11",
+          "until": "false"
+        },
+        "Motion": {
+          "speed": "0",
+          "gravity": "false",
+          "height": "0"
+        },
+        "Appearance": {
+          "scale": "90",
+          "yaw": "30",
+          "spin": "45"
+        },
+        "Visual": {
+          "model": "",
+          "tint[0]": "246",
+          "tint[1]": "162",
+          "tint[2]": "92"
+        }
+      }
+    }
+  ],
+  "settings": {
+    "prefabs": [],
+    "instances": []
+  }
+}

@@ -325,7 +325,7 @@ impl Editor {
                 } else {
                     map.scene.foliage_meshes.remove(&species);
                 }
-                map.to_tiled().map(|_| ())
+                map.to_scene().map(|_| ())
             })?;
             return Ok("All near instances of this species updated");
         }
@@ -448,7 +448,7 @@ impl Editor {
                 |at| region.contains(at),
             )?;
             if n != 0 {
-                draft.to_tiled()?;
+                draft.to_scene()?;
             }
             Ok::<_, io::Error>(())
         })?;

@@ -595,7 +595,11 @@ impl DevicePrograms for gpu::Device {
         )
     }
     fn cached_render_pipeline(&self, d: &gpu::RenderPipelineDescriptor<'_>) -> gpu::RenderPipeline {
-        super::PipelineActivity::measure(false, || {
+        static TRACE: OnceLock<bool> = OnceLock::new();
+        let timer = (*TRACE
+            .get_or_init(|| std::env::var_os("XRACK_PIPELINE_TRACE").is_some_and(|v| v == "1")))
+        .then(Instant::now);
+        let pipeline = super::PipelineActivity::measure(false, || {
             let Some(c) = find(self) else {
                 return super::PipelineActivity::measure(true, || self.create_render_pipeline(d));
             };
@@ -610,7 +614,13 @@ impl DevicePrograms for gpu::Device {
                     super::PipelineActivity::measure(true, || self.create_render_pipeline(d))
                 }
             })
-        })
+        });
+        if let Some(elapsed) = timer.map(|t| t.elapsed())
+            && elapsed.as_millis() >= 10
+        {
+            eprintln!("XRack pipeline {} us {:?}", elapsed.as_micros(), d.label);
+        }
+        pipeline
     }
     fn cached_compute_pipeline(
         &self,

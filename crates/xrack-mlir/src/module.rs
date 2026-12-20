@@ -11,6 +11,7 @@ use std::{
 use xrack_syntax::ast::{Parameter, Span, Type};
 use xrack_syntax::builtins::ItemKind;
 
+pub(crate) const SOURCE_MODULE: &str = "xr.source_module";
 const MEDIA_SOURCE_FILE: &str = "xr.media_source_file";
 
 pub mod builder;
@@ -777,6 +778,12 @@ impl<'m> OperationRef<'m> {
     /// The declaration path recorded relative to an exported MLIR file.
     pub fn exported_runtime_asset_source_file(self) -> Option<&'m str> {
         self.attribute(MEDIA_SOURCE_FILE)
+    }
+
+    /// The logical module that declared this symbol. Entry components
+    /// have no module attribute. Locations may be rewritten independently.
+    pub fn source_module(self) -> Option<&'m str> {
+        self.attribute(SOURCE_MODULE)
     }
 
     /// The primary authored location, including locations wrapped by MLIR rewrites.

@@ -117,6 +117,59 @@ impl ModuleError {
     }
 }
 
+/// Portable identity relative to the entry document. This uses logical import
+/// paths, not sandbox symlinks or the location of the checkout on disk.
+pub fn module_key(entry: &Path, file: &Path) -> String {
+    fn clean(path: &Path) -> PathBuf {
+        let mut result = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir if result.file_name().is_some() => {
+                    result.pop();
+                }
+                part => result.push(part),
+            }
+        }
+        result
+    }
+    let base = clean(entry.parent().unwrap_or(Path::new("")));
+    relative_directory(&base, &clean(file))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Separate compilation needs a stable disambiguator even if an unrelated
+/// dependency inserts declarations earlier in traversal order. As with the
+/// ordinary allocator, used_names checks every candidate for collisions.
+fn module_number(key: &str) -> u64 {
+    key.bytes().fold(0xcbf29ce484222325, |v, b| {
+        (v ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    })
+}
+
+pub fn resolve_modular_document(
+    entry: ast::Document,
+    file: &Path,
+    declared_sources: Option<&[PathBuf]>,
+) -> Result<ast::Document, ModuleError> {
+    resolve(
+        entry,
+        file,
+        declared_sources,
+        SourceLookup {
+            cache: None,
+            modular: true,
+            widget_library: false,
+            buffers: &BTreeMap::new(),
+            parsed: None,
+            ui_modules: None,
+        },
+        &mut BTreeMap::new(),
+        None,
+    )
+}
+
 /// Resolve imports with optional editor buffers and source provenance.
 /// `inputs` also records attempted reads so failed imports can be invalidated.
 pub fn resolve_document(
@@ -132,6 +185,8 @@ pub fn resolve_document(
         file,
         declared_sources,
         SourceLookup {
+            cache: None,
+            modular: false,
             widget_library: false,
             buffers,
             parsed: None,
@@ -155,6 +210,8 @@ pub fn resolve_document_with_ui_modules(
         file,
         None,
         SourceLookup {
+            cache: None,
+            modular: false,
             widget_library: false,
             buffers,
             parsed: None,
@@ -178,6 +235,8 @@ pub fn resolve_indexed_document(
         file,
         None,
         SourceLookup {
+            cache: None,
+            modular: false,
             widget_library: false,
             buffers: &BTreeMap::new(),
             parsed: Some(parsed),
@@ -201,6 +260,8 @@ pub fn resolve_widget_library(
         file,
         None,
         SourceLookup {
+            cache: None,
+            modular: false,
             widget_library: true,
             buffers: &BTreeMap::new(),
             parsed: Some(parsed),
@@ -211,7 +272,66 @@ pub fn resolve_widget_library(
     )
 }
 
+/// Per-window cache of unmodified syntax trees. A hit still resolves names,
+/// rebases resources and validates the entire document for this generation.
+#[derive(Default)]
+pub struct ParseCache {
+    documents: BTreeMap<PathBuf, (String, ast::Document)>,
+}
+
+impl ParseCache {
+    fn parse(
+        &mut self,
+        key: &Path,
+        file: &Path,
+        source: &str,
+    ) -> Result<ast::Document, ModuleError> {
+        if let Some((previous, document)) = self.documents.get(key)
+            && previous == source
+        {
+            return Ok(document.clone());
+        }
+        let parsed = parse(source).map_err(|errors| ModuleError::syntax(file, errors))?;
+        self.documents
+            .insert(key.to_owned(), (source.to_owned(), parsed.clone()));
+        Ok(parsed)
+    }
+
+    /// Resolve one live editor snapshot. Cache only inputs reached on this
+    /// traversal, including when a newly edited dependency fails to parse.
+    pub fn resolve(
+        &mut self,
+        source: &str,
+        file: &Path,
+        buffers: &BTreeMap<PathBuf, &str>,
+        inputs: &mut BTreeMap<PathBuf, ast::Span>,
+    ) -> Result<ast::Document, ModuleError> {
+        let key = normalize_source_path(file);
+        let entry = self.parse(&key, file, source)?;
+        let result = resolve(
+            entry,
+            file,
+            None,
+            SourceLookup {
+                cache: Some(self),
+                modular: false,
+                widget_library: false,
+                buffers,
+                parsed: None,
+                ui_modules: None,
+            },
+            inputs,
+            None,
+        );
+        self.documents
+            .retain(|path, _| path == &key || inputs.contains_key(path));
+        result
+    }
+}
+
 struct SourceLookup<'a> {
+    cache: Option<&'a mut ParseCache>,
+    modular: bool,
     widget_library: bool,
     buffers: &'a BTreeMap<PathBuf, &'a str>,
     parsed: Option<&'a BTreeMap<PathBuf, &'a ast::Document>>,
@@ -277,6 +397,8 @@ fn resolve(
         active: BTreeSet::new(),
         exports: BTreeMap::new(),
         used_names: BTreeSet::new(),
+        public_records: BTreeMap::new(),
+        entry_path: file.to_owned(),
         next_module: 0,
         components: Vec::new(),
         records: Vec::new(),
@@ -322,7 +444,11 @@ struct Loader<'a> {
     active: BTreeSet<PathBuf>,
     exports: BTreeMap<PathBuf, BTreeMap<String, String>>,
     used_names: BTreeSet<String>,
-    next_module: usize,
+    // Reserve directly imported, unaliased record names for the host API.
+    // Private records and aliases still have module-scoped symbols.
+    public_records: BTreeMap<PathBuf, BTreeSet<String>>,
+    entry_path: PathBuf,
+    next_module: u64,
     components: Vec<ast::Component>,
     records: Vec<ast::RecordDef>,
     fonts: Vec<ast::FontImport>,
@@ -347,6 +473,11 @@ impl Loader<'_> {
         let mut names = BTreeMap::new();
         let mut exports = BTreeMap::new();
         let mut local_names = BTreeSet::new();
+        let stable = self
+            .lookup
+            .modular
+            .then(|| module_number(&module_key(&self.entry_path, file)));
+        let direct = self.public_records.get(&normalize_source_path(file));
         let components = doc
             .components
             .iter()
@@ -370,7 +501,12 @@ impl Loader<'_> {
                     format!("duplicate {kind} `{name}`"),
                 ));
             }
-            let symbol = if entry || (self.lookup.widget_library && exported) {
+            let host_record =
+                kind == "record" && exported && direct.is_some_and(|set| set.contains(name));
+            let symbol = if host_record && !self.used_names.contains(&semantic::rust_name(name)) {
+                self.used_names.insert(semantic::rust_name(name));
+                name.clone()
+            } else if entry || (self.lookup.widget_library && exported) {
                 if !self.used_names.insert(semantic::rust_name(name)) {
                     return Err(ModuleError::at(
                         file,
@@ -380,9 +516,13 @@ impl Loader<'_> {
                 }
                 name.clone()
             } else {
+                let mut number = stable.unwrap_or(self.next_module);
                 loop {
-                    let candidate = format!("XrImport{}-{name}", self.next_module);
-                    self.next_module += 1;
+                    let candidate = format!("XrImport{number}-{name}");
+                    number = number.wrapping_add(1);
+                    if stable.is_none() {
+                        self.next_module = number;
+                    }
                     if self.used_names.insert(semantic::rust_name(&candidate)) {
                         break candidate;
                     }
@@ -394,6 +534,9 @@ impl Loader<'_> {
             }
         }
 
+        // Resolve paths before descending. The entry may import a shared
+        // record after an earlier component has already imported its file.
+        let mut imports = Vec::with_capacity(doc.imports.len());
         for import in doc.imports {
             let diagnostic = |message| ModuleError::at(file, import.span, message);
             let path: String = serde_json::from_str(&import.path)
@@ -461,6 +604,20 @@ impl Loader<'_> {
                     "{path:?} is not declared in xr_ui_library(sources = [...])"
                 )));
             }
+            if entry && !self.lookup.widget_library {
+                let public = self.public_records.entry(canonical.clone()).or_default();
+                public.extend(
+                    import
+                        .names
+                        .iter()
+                        .filter(|n| n.alias.is_none())
+                        .map(|n| n.name.clone()),
+                );
+            }
+            imports.push((import, path, entry_import, input, canonical));
+        }
+        for (import, path, entry_import, input, canonical) in imports {
+            let diagnostic = |message| ModuleError::at(file, import.span, message);
             if !self.exports.contains_key(&canonical) {
                 self.active.insert(canonical.clone());
                 let dependency = if let Some(parsed) = self.lookup.parsed {
@@ -480,7 +637,12 @@ impl Loader<'_> {
                         })?;
                         &disk
                     };
-                    parse(source).map_err(|diagnostics| ModuleError::syntax(&input, diagnostics))?
+                    if let Some(cache) = self.lookup.cache.as_deref_mut() {
+                        cache.parse(&canonical, &input, source)?
+                    } else {
+                        parse(source)
+                            .map_err(|diagnostics| ModuleError::syntax(&input, diagnostics))?
+                    }
                 };
                 let exports = self.resolve(dependency, &input, Some(entry_import))?;
                 self.active.remove(&canonical);
@@ -503,7 +665,10 @@ impl Loader<'_> {
         let asset_prefix = if entry || self.source_files.is_some() {
             PathBuf::new()
         } else {
-            let directory = file.parent().unwrap_or(Path::new("."));
+            let directory = file
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
             let actual = directory.canonicalize().map_err(|source| ModuleError::Io {
                 path: file.into(),
                 source,

@@ -114,7 +114,7 @@ impl Editor {
             let mut edits = play::read::<Edits>(map, id, NAME)
                 .unwrap_or_default()
                 .unpack()?;
-            if !edits.keys.is_empty() && edits.model != data.asset_name {
+            if !edits.is_empty() && edits.model != data.asset_name {
                 return Err(invalid(
                     "Object model changed. Reset key overrides on the source model",
                 ));
@@ -200,7 +200,7 @@ impl Editor {
                     w,
                 });
             }
-            if edits.keys.is_empty() {
+            if edits.is_empty() {
                 components.remove(NAME);
             } else {
                 edits.bake(base, &data.asset_name)?;

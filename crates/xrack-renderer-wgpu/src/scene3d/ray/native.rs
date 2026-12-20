@@ -1,0 +1,170 @@
+//! Inline Ray Query backend. Only opt-in adapters request experimental features.
+use wgpu::{self as w, util::DeviceExt};
+
+pub(crate) fn request(descriptor: &mut w::DeviceDescriptor<'_>, adapter: &w::Adapter) -> bool {
+    let feature = w::Features::EXPERIMENTAL_RAY_QUERY;
+    let limits = adapter.limits();
+    if !adapter.features().contains(feature)
+        || limits.max_acceleration_structures_per_shader_stage == 0
+        || limits.max_tlas_instance_count == 0
+        || limits.max_blas_geometry_count == 0
+        || limits.max_blas_primitive_count == 0
+    {
+        return false;
+    }
+    descriptor.required_features |= feature;
+    descriptor.required_limits = descriptor
+        .required_limits
+        .clone()
+        .using_acceleration_structure_values(limits);
+    // SAFETY: The caller explicitly opted into wgpu's experimental Ray Query contract.
+    // Use only after adapter capability checks, with validated triangles and instance bounds.
+    descriptor.experimental_features = unsafe { w::ExperimentalFeatures::enabled() };
+    true
+}
+
+pub(crate) fn triangles(d: &w::Device, enc: &mut w::CommandEncoder, vertices: &[u8]) -> w::Blas {
+    let buffer = d.create_buffer_init(&w::util::BufferInitDescriptor {
+        label: Some("Ray scene vertices"),
+        contents: vertices,
+        usage: w::BufferUsages::BLAS_INPUT,
+    });
+    let size = w::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: w::VertexFormat::Float32x3,
+        vertex_count: (vertices.len() / 12) as u32,
+        index_format: None,
+        index_count: None,
+        flags: w::AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    let blas = d.create_blas(
+        &w::CreateBlasDescriptor {
+            label: Some("Ray mesh"),
+            flags: w::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: w::AccelerationStructureUpdateMode::Build,
+        },
+        w::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size.clone()],
+        },
+    );
+    let entry = w::BlasBuildEntry {
+        blas: &blas,
+        geometry: w::BlasGeometries::TriangleGeometries(vec![w::BlasTriangleGeometry {
+            size: &size,
+            vertex_buffer: &buffer,
+            vertex_stride: 12,
+            first_vertex: 0,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    enc.build_acceleration_structures([&entry], []);
+    blas
+}
+
+pub(crate) fn instances(d: &w::Device, n: u32) -> w::Tlas {
+    d.create_tlas(&w::CreateTlasDescriptor {
+        label: Some("Ray scene"),
+        max_instances: n,
+        flags: w::AccelerationStructureFlags::PREFER_FAST_BUILD,
+        update_mode: w::AccelerationStructureUpdateMode::Build,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ray_query_triangle() -> Result<(), Box<dyn std::error::Error>> {
+        let a = pollster::block_on(w::Instance::default().request_adapter(&Default::default()))?;
+        let mut desc = w::DeviceDescriptor::default();
+        eprintln!(
+            "Ray adapter {:?} {} query={}",
+            a.get_info().backend,
+            a.get_info().name,
+            a.features().contains(w::Features::EXPERIMENTAL_RAY_QUERY)
+        );
+        if !request(&mut desc, &a) {
+            eprintln!("No ray query adapter, skipping native checks");
+            return Ok(());
+        }
+        let (d, q) = pollster::block_on(a.request_device(&desc))?;
+        let mut enc = d.create_command_encoder(&Default::default());
+        let bytes: Vec<_> = [-1f32, -1., 0., 1., -1., 0., 0., 1., 0.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let blas = triangles(&d, &mut enc, &bytes);
+        let mut top = instances(&d, 1);
+        top[0] = Some(w::TlasInstance::new(
+            &blas,
+            [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 2.],
+            7,
+            255,
+        ));
+        enc.build_acceleration_structures([], [&top]);
+        let shader=d.create_shader_module(w::ShaderModuleDescriptor{label:Some("Ray smoke test"),source:w::ShaderSource::Wgsl(r#"
+enable wgpu_ray_query;
+@group(0) @binding(0) var scene:acceleration_structure;
+@group(0) @binding(1) var<storage,read_write> result:array<u32>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id:vec3u){
+  var rq:ray_query;
+  rayQueryInitialize(&rq,scene,RayDesc(0u,255u,0.001,10.0,vec3f(f32(id.x)*3.,0.,0.),vec3f(0.,0.,1.)));
+  while rayQueryProceed(&rq) {}
+  let h=rayQueryGetCommittedIntersection(&rq);
+  result[id.x]=select(0u,h.instance_custom_data,h.kind!=0u);
+}"#.into())});
+        let pipe = d.create_compute_pipeline(&w::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let buffer = |usage| {
+            d.create_buffer(&w::BufferDescriptor {
+                label: None,
+                size: 8,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let src = buffer(w::BufferUsages::STORAGE | w::BufferUsages::COPY_SRC);
+        let dst = buffer(w::BufferUsages::MAP_READ | w::BufferUsages::COPY_DST);
+        let group = d.create_bind_group(&w::BindGroupDescriptor {
+            label: None,
+            layout: &pipe.get_bind_group_layout(0),
+            entries: &[
+                w::BindGroupEntry {
+                    binding: 0,
+                    resource: top.as_binding(),
+                },
+                w::BindGroupEntry {
+                    binding: 1,
+                    resource: src.as_entire_binding(),
+                },
+            ],
+        });
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(2, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&src, 0, &dst, 0, 8);
+        q.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        dst.slice(..).map_async(w::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        d.poll(w::PollType::wait_indefinitely())?;
+        rx.recv()??;
+        let out = dst.slice(..).get_mapped_range()?;
+        eprintln!("Ray hit + miss: {:?}", &out[..]);
+        assert_eq!(&out[..], &[7, 0, 0, 0, 0, 0, 0, 0]);
+        Ok(())
+    }
+}

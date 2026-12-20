@@ -284,6 +284,36 @@ impl Editor {
                 d.original = !d.original;
                 return Ok("Comparison view toggled");
             }
+            "wb-mi-export" => {
+                d.resolved(map)?.surface_program().map_err(invalid)?;
+                crate::materials::save_preset(
+                    std::path::Path::new(&ui.get_work_text()),
+                    &d.instance,
+                )?;
+                return Ok("Material parameters exported");
+            }
+            "wb-mi-import" => {
+                let parent = d
+                    .instance
+                    .source
+                    .id()
+                    .ok_or_else(|| invalid("Choose a parent material"))?;
+                let next = crate::materials::load_preset(
+                    std::path::Path::new(&ui.get_work_text()),
+                    map,
+                    parent,
+                )?;
+                if next
+                    .overrides
+                    .iter()
+                    .filter_map(|v| v.image.key())
+                    .any(|name| !self.images.contains_key(name))
+                {
+                    return Err(invalid("Import the textures used by this preset first"));
+                }
+                d.instance = next;
+                d.field = 0;
+            }
             "wb-mi-clear" => {
                 d.instance = MaterialInstance {
                     source: d.instance.source,

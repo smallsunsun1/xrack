@@ -1,0 +1,133 @@
+import { Entry } from "records.xr";
+import { Tool, BenchRow } from "controls.xr";
+import { RowItem } from "inspector.xr";
+
+export component ProjectBrowser inherits Rectangle {
+    in property <string> asset-details;
+    in property <meshasset3d> browser-model;
+    in property <float> browser-scale;
+    in property <string> browser-title;
+    in property <float> browser-x;
+    in property <float> browser-y;
+    in property <float> browser-z;
+    in property <[Entry]> levels;
+    in property <bool> online;
+    in property <int> panel;
+    in property <bool> player;
+    in property <bool> playing;
+    in property <string> scene-page;
+    signal issue(verb: string, a: float, b: float, c: float, d: float);
+    function action(verb: string) { root.issue.emit(verb,0,0,0,0); }
+    signal import-files(paths:[string]);
+    background: #00000000;
+    Rectangle { x: 18px; y: 75px; width: 218px; height: 335px; background: #18222f; border-radius: 8px;
+        Text { x: 12px; y: 14px; text <- @tr("scene-2"); color: #e6eff6; font-size: 15px; font-weight: 700; }
+        Text { x: 72px; y: 16px; text <- root.scene-page; color: #a9c0cd; font-size: 12px; }
+        scene-prev := Tool { x: 124px; y: 8px; width: 37px; title: "‹"; run => {root.issue.emit("scene-page",-1,0,0,0);} }
+        scene-next := Tool { x: 168px; y: 8px; width: 37px; title: "›"; run => {root.issue.emit("scene-page",1,0,0,0);} }
+        for level in root.levels : RowItem { entry <- level; pick(inside,dx,dy) => {if inside {root.issue.emit("open-scene",level.key,0,0,0);}} }
+        start-level := Tool { visible <- !root.playing; x: 12px; y: 289px; width: 194px; title <- @tr("set-as-startup-scene"); run => {root.action("start-scene");} }
+    }
+    asset-back := Tool { x: 258px; y: 76px; width: 37px; title: "‹"; run => {root.issue.emit("browse-asset",-1,0,0,0);} }
+    Text { x: 298px; y: 84px; width: 350px; horizontal-alignment: center; font-weight: 620; font-size: 14px; color: #96ead2; text <- root.browser-title; }
+    asset-forward := Tool { x: 665px; y: 76px; width: 37px; title: "›"; run => {root.issue.emit("browse-asset",1,0,0,0);} }
+    asset-preview := SceneView3D { visible <- root.panel == 1 && !root.player; x: 258px; y: 117px; width: 211px; height: 189px;
+        camera: "asset-eye"; scene-background: #223340; ambient-intensity: 1.05;
+        asset-eye := Camera3D { position: Point3D.new(1.5,1.2,4); look-at-point: Point3D.new(0,0,0); orthographic-height: 3.4; }
+        Light3D { kind: "directional"; intensity: 1.9; orientation: Quaternion3D.look-rotation(Vector3D.new(0.6,-1,-0.3)); }
+        Model3D { mesh: ""; mesh-asset <- root.browser-model; position <- Point3D.new(root.browser-x,root.browser-y,root.browser-z); scale <- Vector3D.new(root.browser-scale,root.browser-scale,root.browser-scale); }
+    }
+    Text { x: 482px; y: 125px; text <- @tr("files-and-animation"); font-size: 14px; color: #d6e3e7; font-weight: 700; }
+    Text { x: 482px; y: 153px; width: 210px; height: 152px; font-size: 12px; color: #a7becb; text <- root.asset-details; wrap: word-wrap; }
+    model-drop := DropArea { x: 258px; y: 319px; width: 444px; height: 83px; accept-files <- !root.playing;
+        file-extensions: ["gltf","glb","obj","png"];
+        files-dropped(paths) => { root.import-files.emit(paths); }
+        Rectangle { width: 100%; height: 100%; border-color: #4e8a88; border-width: 1px; border-radius: 7px; background: #1b343b;
+            Text { width: 100%; y: 18px; horizontal-alignment: center; text <- root.playing ? @tr("stop-play-to-import") : @tr("drop-local-models"); font-size: 15px; color: #8fedcf; }
+            Text { width: 100%; y: 46px; horizontal-alignment: center; text <- @tr("glb-gltf-obj-png-heightmap"); font-size: 12px; color: #9cbac8; }
+        }
+    }
+    new-level := Tool { visible <- !root.playing; x: 18px; y: 424px; width: 104px; title <- @tr("new-scene"); run => {root.action("new-scene");} }
+    clone-level := Tool { visible <- !root.playing; x: 132px; y: 424px; width: 104px; title <- @tr("copy-scene"); run => {root.action("duplicate-scene");} }
+    bind-asset := Tool { visible <- !root.playing; x: 258px; y: 424px; width: 211px; title <- @tr("apply-to-selection"); run => {root.action("bind-asset");} }
+    lease := Tool { visible <- root.online && !root.playing; x:482px; y:424px; width:110px; title <- @tr("lock-60-s"); run => {root.action("lease");} }
+    release := Tool { visible <- root.online && !root.playing; x:600px; y:424px; width:102px; title <- @tr("unlock"); run => {root.action("release");} }
+    bundle := Tool { visible <- !root.playing && !root.online; x: 482px; y: 424px; width: 220px; title <- @tr("build-desktop-game"); active: true; run => {root.action("bundle");} }
+}
+
+export component ExtensionManager inherits Rectangle {
+    in property <string> package-dependencies;
+    in property <bool> package-enabled;
+    in property <[Entry]> package-entries;
+    in property <string> package-hint;
+    in property <string> package-name;
+    in property <bool> package-pending;
+    in property <bool> package-remove-armed;
+    in property <bool> package-rollback;
+    in property <[Entry]> packages;
+    in property <bool> packages-open;
+    in property <string> plugin-argument;
+    in property <[Entry]> plugin-commands;
+    in property <string> plugin-info;
+    in property <[Entry]> plugin-parameters;
+    in property <bool> plugin-preset;
+    in-out property <string> plugin-query;
+    in property <bool> plugin-staged;
+    in property <string> plugin-title;
+    in property <string> plugin-tool-name;
+    in property <int> plugin-value;
+    in-out property <int> tools-tab;
+    signal inspect-package();
+    signal issue(verb: string, a: float, b: float, c: float, d: float);
+    function action(verb: string) { root.issue.emit(verb,0,0,0,0); }
+    background:#151920;
+    previous-plugin := Tool { x:20px; y:22px; width:40px; title:"‹"; run => {root.issue.emit("plugin",-1,0,0,0);} }
+    Text { x:72px; y:28px; width:319px; text <- root.plugin-title; color:#81e8d0; font-size:16px; }
+    packages-launch := Tool {x:398px;y:22px;width:118px;title <- @tr("manage");run=>{root.action("package-open");}}
+    ext-open := Tool {x:526px;y:22px;width:122px;title <- @tr("extensions");run=>{root.tools-tab=2;root.action("tools-open");}}
+    next-plugin := Tool { x:658px; y:22px; width:40px; title:"›"; run => {root.issue.emit("plugin",1,0,0,0);} }
+    plugin-search := LineEdit {x:20px;y:71px;width:241px;height:33px;placeholder-text <- @tr("search-extensions-or-commands");text <-> root.plugin-query;edited=>{root.action("plugin-filter");}}
+    GridView {x:20px;y:114px;width:241px;height:277px;cell-width:225px;cell-height:42px;background:#111821;
+        for tool in root.plugin-commands : BenchRow {item <- tool;choose=>{root.issue.emit("plugin-pick",tool.key,0,0,0);}}
+    }
+    Text {visible <- Model.count(root.plugin-commands)==0;x:42px;y:150px;color:#92a7bc;font-size:13px;text <- @tr("no-matching-commands");}
+    Rectangle {x:274px;y:71px;width:423px;height:271px;background:#1e2938;border-radius:8px;
+        Text {x:13px;y:11px;width:390px;color:#89d8c3;font-size:14px;font-weight:660;text <- (root.plugin-staged ? (@tr("change-preview") + "   ") : (@tr("tools-2") + "   "))+root.plugin-tool-name;}
+        Text {x:13px;y:40px;width:396px;height <- root.plugin-argument==""?193px:92px;wrap:word-wrap;color:#c7dbec;font-size:13px;text <- root.plugin-info;}
+        Rectangle {visible <- root.plugin-argument!="";x:11px;y:135px;width:401px;height:126px;background:#00000000;
+            GridView {width:236px;height:83px;cell-width:224px;cell-height:41px;background:#152131;
+                for field in root.plugin-parameters : BenchRow {item <- field;choose=>{root.issue.emit("plugin-parameter",field.key,0,0,0);}}
+            }
+            Text {x:245px;y:6px;width:157px;font-size:11px;color:#abc3da;text <- root.plugin-argument;}
+            plugin-less := Tool {x:245px;y:35px;width:42px;title:"−";run=>{root.issue.emit("plugin-input",root.plugin-value - 1,0,0,0);}}
+            Text {x:289px;y:44px;width:65px;font-size:14px;color:#e8effa;horizontal-alignment:center;text <- ""+root.plugin-value;}
+            plugin-more := Tool {x:357px;y:35px;width:42px;title:"+";run=>{root.issue.emit("plugin-input",root.plugin-value+1,0,0,0);}}
+            plugin-save := Tool {x:0px;y:91px;width:128px;height:31px;title <- @tr("save-preset");run=>{root.action("plugin-save");}}
+            plugin-restore := Tool {x:136px;y:91px;width:127px;height:31px;title <- @tr("load-preset");active <- root.plugin-preset;run=>{root.action("plugin-restore");}}
+            plugin-reset := Tool {x:271px;y:91px;width:128px;height:31px;title <- @tr("defaults-2");run=>{root.action("plugin-reset");}}
+        }
+    }
+    plugin-preview := Tool {x:274px;y:352px;width:117px;title <- @tr("preview-3");run=>{root.action("plugin-preview");}}
+    plugin-cancel := Tool {visible <- root.plugin-staged;x:399px;y:352px;width:121px;title <- @tr("cancel-preview");run=>{root.action("plugin-cancel");}}
+    apply-plugin := Tool { x:531px; y:352px; width:165px; title <- @tr("run-tool"); active:true; run => {root.action("plugin-run");} }
+    Rectangle {visible <- root.packages-open;width:720px;height:422px;background:#151d29;
+        package-body := TouchArea {width:100%;height:100%;}
+        Text {x:18px;y:22px;font-size:16px;color:#dce9f8;font-weight:650;text <- @tr("workspace-extensions");}
+        package-import := Tool {x:436px;y:12px;width:142px;title <- @tr("inspect-package");accent:true;run=>{root.inspect-package.emit();}}
+        package-return := Tool {x:586px;y:12px;width:113px;title <- @tr("back-4");run=>{root.action("package-close");}}
+        GridView {x:16px;y:64px;width:242px;height:330px;cell-width:225px;cell-height:43px;background:#0f1620;
+            for pack in root.packages : BenchRow {item <- pack;choose=>{root.issue.emit("package-pick",pack.key,0,0,0);}}}
+        Rectangle {x:271px;y:64px;width:428px;height:278px;background:#1e2a39;border-radius:6px;
+            Text {x:13px;y:13px;width:398px;height:23px;font-size:15px;color:#89e1cb;text <- root.package-name;}
+            Text {x:13px;y:44px;width:400px;height:43px;wrap:word-wrap;font-size:12px;color:#a8c3e2;text <- root.package-hint;}
+            TextArea {x:12px;y:80px;width:403px;height:50px;read-only:true;font-size:12px;color:#95d7cb;background:#16222e;text <- root.package-dependencies;}
+            GridView {x:12px;y:134px;width:403px;height:128px;cell-width:382px;cell-height:42px;background:#151d29;
+                for item in root.package-entries : Tool {width:379px;height:39px;title <- item.label;quiet:true;run=>{root.issue.emit("package-use",item.key,0,0,0);}}}
+        }
+        package-install := Tool {visible <- root.package-pending;x:272px;y:354px;width:215px;title <- @tr("install-or-upgrade");accent:true;run=>{root.action("package-install");}}
+        package-abort := Tool {visible <- root.package-pending;x:499px;y:354px;width:198px;title <- @tr("cancel");run=>{root.action("package-cancel");}}
+        package-toggle := Tool {visible <- !root.package-pending && Model.count(root.packages)>0;x:272px;y:354px;width:136px;title <- root.package-enabled?@tr("disable"):@tr("enable");run=>{root.action("package-toggle");}}
+        package-back := Tool {visible <- !root.package-pending && root.package-rollback;x:416px;y:354px;width:136px;title <- @tr("roll-back");run=>{root.action("package-rollback");}}
+        package-remove := Tool {visible <- !root.package-pending && Model.count(root.packages)>0;x:560px;y:354px;width:136px;danger:true;title <- root.package-remove-armed?@tr("confirm-removal"):@tr("uninstall");run=>{root.action("package-remove");}}
+    }
+}

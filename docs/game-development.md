@@ -6,7 +6,7 @@ Choose the smallest working game for the behavior you want to build.
 
 | Development task | Runnable starting point | API or workflow |
 | --- | --- | --- |
-| Build a new grid game with 2D and 3D views | [Switchyard](../crates/xrack-lsp/vscode/templates/switchyard/README.md) | [VS Code project creation](editor.md#start-a-2d3d-game-project), stage grid, markers, checkpoints |
+| Build a new grid game with 2D and 3D views | [Switchyard](../templates/switchyard/README.md) | [VS Code project creation](editor.md#start-a-2d3d-game-project), stage grid, markers, checkpoints |
 | Author tile levels and program puzzle logic | [Marker Workshop](../examples/beacon-relay/marker-workshop.xr) | [Stage editing](editor.md), `.xrstage`, Tiled stage import, live preview |
 | Build a Rust game without an application DSL | [Phase Lock](../examples/rust-native/src/lib.rs) | [Native Rust views](cargo.md), state selections, timing and picking |
 | Run a world with independent entities | [Ironwood](../examples/ironwood/README.md) | [ECS](ecs.md), continuous movement, map authoring, fixed ticks, AI and replay |
@@ -25,7 +25,7 @@ link an XRack script and build a consistent snapshot.
 
 ## Open the standalone game editor
 
-Run `bazel run //:studio` to open the [standalone game editor](../crates/xrack-game-editor/README.md#run-studio) to edit Tiled maps, scene hierarchies, prefabs and graphs. It supports local model imports, 3D selection and dragging, checked motion fields, isolated play sessions and desktop export.
+Run `bazel run //:studio` to open the [standalone game editor](../crates/xrack-game-editor/README.md#run-studio) to edit [native scenes](../crates/xrack-game-editor/README.md#native-scenes), Tiled maps, scene hierarchies, prefabs and graphs. It supports local model imports, 3D selection and dragging, checked motion fields, isolated play sessions and desktop export.
 
 To preview a UI, open its `.xr` file in VS Code and run [XRack: Open Live Preview](editor.md#live-preview).
 
@@ -35,7 +35,15 @@ The same editor supports [live inspection and checkpoint recovery](../examples/g
 
 ### Multi-scene projects and playable templates
 
-See [Create and play a project](../examples/game-editor/README.md#create-and-play-a-project) for template, export and standalone playback commands. The optional [scene catalog](../crates/xrack-game/src/scenes.rs) stores an ordered list of up to 32 distinct portable file stems and an entry index. Existing projects without `scenes.json` open `scene.tmj`. A switch prepares the destination before discarding the old preview. Scene-local world handles are never retained across that boundary.
+Use `bazel run //:xrack -- new ../MyGame --template game-3d` for an Orbit Yard
+preview, or choose `arena` to create a scene directory for Studio. See the
+[shared catalog](../templates/) for the CLI and both editors.
+
+See [Create and play a project](../examples/game-editor/README.md#create-and-play-a-project) for template, export and standalone playback commands. The optional [scene catalog](../crates/xrack-game/src/scenes.rs) stores an ordered list of up to 32 distinct portable file stems and an entry index. Studio uses version 2 catalogs and opens `scene.xrscene` when no catalog is present. A switch prepares the destination before discarding the old preview. Scene-local world handles are never retained across that boundary.
+
+### Check a project before distribution
+
+Use [release checks and gameplay integration](game-readiness.md) to verify all saved levels, rehearse an incremental installation, register native save data, route controls when a player changes seats, and plan paths across streamed regions. The same document lists which checks still require a host or a device.
 
 ## Runtime services
 
@@ -59,7 +67,7 @@ The [streaming controller](open-world.md#coupled-streaming) coordinates asynchro
 
 The optional [xrack-game](../crates/xrack-game/src/lib.rs) library works with ordinary Rust games and XRack hosts. Its [map module](../crates/xrack-game/src/map.rs) uses a finite, orthogonal Tiled JSON map containing a single point object layer. A point has a positive ID, a class and pixel coordinates. Its class is taken from `class` or `type`. Positions round to integral pixels. The top left is the origin. Game code determines the conversion to world units and the meaning of each class.
 
-The map loader bounds input to 2 MiB and 8,192 points. Shifted layers, external object templates and tile objects are unsupported. The [stage editor](editor.md) handles grid games with a different tile and marker format. Arbitrary Tiled projects with hand-drawn tile layers cannot be round-tripped by this point loader.
+The Tiled adapter bounds input to 2 MiB and 8,192 points. Native [indexed scenes](../crates/xrack-game-editor/README.md#indexed-scene-files) have a 128 MiB limit and up to 262,144 objects. Shifted layers, external object templates and tile objects are unsupported. The [stage editor](editor.md) handles grid games with a different tile and marker format. Arbitrary Tiled projects with hand-drawn tile layers cannot be round-tripped by this point loader.
 
 ```rust
 use xrack_ecs::World;

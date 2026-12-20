@@ -38,7 +38,7 @@ fn native_package_survives_relocation() -> io::Result<()> {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("simulated 120 ticks"));
-    fs::remove_file(moved.join("content.xrgame/scene.tmj"))?;
+    fs::remove_file(moved.join("content.xrgame/scene.xrscene"))?;
     assert!(!check()?.status.success());
     fs::remove_dir_all(root)
 }
@@ -96,7 +96,7 @@ fn create_two_scenes_build_move_and_validate_every_level() -> io::Result<()> {
         String::from_utf8_lossy(&made.stderr)
     );
     assert!(!create()?.status.success());
-    assert!(project.join("arena.tmj").is_file());
+    assert!(project.join("arena.xrscene").is_file());
     let packaged = Command::new(&editor)
         .arg("--project")
         .arg(&project)
@@ -133,9 +133,9 @@ fn create_two_scenes_build_move_and_validate_every_level() -> io::Result<()> {
         "--export",
         base.to_str().unwrap(),
     ])?;
-    let mut changed = fs::read(project.join("scene.tmj"))?;
+    let mut changed = fs::read(project.join("scene.xrscene"))?;
     changed.push(b' ');
-    fs::write(project.join("scene.tmj"), &changed)?;
+    fs::write(project.join("scene.xrscene"), &changed)?;
     assert!(
         run(&[
             "--project",
@@ -155,7 +155,7 @@ fn create_two_scenes_build_move_and_validate_every_level() -> io::Result<()> {
         "--export",
         updated.to_str().unwrap(),
     ])?;
-    assert_eq!(fs::read(updated.join("scene.tmj"))?, changed);
+    assert_eq!(fs::read(updated.join("scene.xrscene"))?, changed);
     run(&["--project", updated.to_str().unwrap(), "--check", "3"])?;
     fs::remove_dir_all(project)?;
     let moved = dir.join("moved");
@@ -172,7 +172,7 @@ fn create_two_scenes_build_move_and_validate_every_level() -> io::Result<()> {
         "{}",
         String::from_utf8_lossy(&ok.stderr)
     );
-    fs::write(moved.join("content.xrgame/scene.tmj"), "bad")?;
+    fs::write(moved.join("content.xrgame/scene.xrscene"), "bad")?;
     assert!(!run()?.status.success());
     fs::remove_dir_all(dir)
 }
@@ -188,19 +188,19 @@ fn offline_merge_writes_a_new_validated_file() -> io::Result<()> {
             .status
             .success()
     );
-    let source = fs::read_to_string(root.join("base/scene.tmj"))?;
-    let edited = source.replace("\"x\": 512", "\"x\": 612");
+    let source = fs::read_to_string(root.join("base/scene.xrscene"))?;
+    let edited = source.replace("\"x\": 0.0", "\"x\": 612.125");
     assert_ne!(source, edited);
-    fs::write(root.join("their.tmj"), edited)?;
+    fs::write(root.join("their.xrscene"), edited)?;
     let args = [
         "--ancestor",
-        "base/scene.tmj",
+        "base/scene.xrscene",
         "--map",
-        "base/scene.tmj",
+        "base/scene.xrscene",
         "--merge",
-        "their.tmj",
+        "their.xrscene",
         "--export",
-        "next.tmj",
+        "next.xrscene",
     ];
     let output = run(&args)?;
     assert!(
@@ -208,9 +208,9 @@ fn offline_merge_writes_a_new_validated_file() -> io::Result<()> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(fs::read_to_string(root.join("next.tmj"))?.contains("\"x\": 612"));
+    assert!(fs::read_to_string(root.join("next.xrscene"))?.contains("\"x\": 612.125"));
     assert!(!run(&args)?.status.success());
-    assert_eq!(fs::read_to_string(root.join("base/scene.tmj"))?, source);
+    assert_eq!(fs::read_to_string(root.join("base/scene.xrscene"))?, source);
     fs::remove_dir_all(root)
 }
 
@@ -229,7 +229,7 @@ fn workbench_repairs_a_missing_source_without_changing_its_key_or_scenes() -> io
             .status
             .success()
     );
-    let scene = fs::read(project.join("scene.tmj"))?;
+    let scene = fs::read(project.join("scene.xrscene"))?;
     let before = fs::read(project.join("assets.json"))?;
     fs::remove_file(project.join("assets/beacon.obj"))?;
     let check = || {
@@ -260,7 +260,7 @@ fn workbench_repairs_a_missing_source_without_changing_its_key_or_scenes() -> io
     );
     fs::remove_file(&replace)?;
     assert!(check()?.status.success());
-    assert_eq!(fs::read(project.join("scene.tmj"))?, scene);
+    assert_eq!(fs::read(project.join("scene.xrscene"))?, scene);
     let manifest = fs::read_to_string(project.join("assets.json"))?;
     assert!(manifest.contains("beacon.obj") && manifest.contains("replacement.obj"));
     fs::remove_dir_all(dir)?;
@@ -304,7 +304,7 @@ fn module_catalog_and_linked_source_survive_a_delta_and_real_replay() -> io::Res
     run(&["--project", "project", "--cook", "full"])?;
     run(&["--install", "full", "--export", "base"])?;
     let script = root.join("project/scripts/Rotor.xr");
-    let file = root.join("project/scene.tmj");
+    let file = root.join("project/scene.xrscene");
     let original = fs::read(&file)?;
     let source = fs::read_to_string(&script)?;
     let changed = source.replace("angle, 100", "angle, 167");
@@ -328,7 +328,7 @@ fn module_catalog_and_linked_source_survive_a_delta_and_real_replay() -> io::Res
     ])?;
     run(&["--project", "project", "--export", "exported"])?;
     for folder in ["exported", "installed"] {
-        let map = WorldMap::from_tiled(&fs::read(root.join(folder).join("scene.tmj"))?)?;
+        let map = WorldMap::from_scene(&fs::read(root.join(folder).join("scene.xrscene"))?)?;
         let id = map.generated_id("rotor.main").unwrap();
         assert_eq!(
             map.scene.components(id).unwrap()["XRack"]["source"],
@@ -371,8 +371,8 @@ fn independent_studio_defaults_to_empty_and_diagnoses_native_requirements() -> i
     let project = tmp.path().join("My workspace");
     let create = Command::new(&editor).arg("--new").arg(&project).output()?;
     assert!(create.status.success(), "{:?}", create.stderr);
-    assert!(project.join("scene.tmj").is_file());
-    assert!(!project.join("arena.tmj").exists());
+    assert!(project.join("scene.xrscene").is_file());
+    assert!(!project.join("arena.xrscene").exists());
     let inspect = |path: &std::path::Path| -> io::Result<serde_json::Value> {
         let result = Command::new(&editor)
             .arg("--inspect-project")
@@ -408,10 +408,13 @@ fn independent_studio_defaults_to_empty_and_diagnoses_native_requirements() -> i
         .status()?
         .success()
     );
-    fs::rename(project.join("scene.tmj"), project.join("renamed.tmj"))?;
+    fs::rename(
+        project.join("scene.xrscene"),
+        project.join("renamed.xrscene"),
+    )?;
     let missing = inspect(&project)?;
     assert_eq!(missing["compatible"], false);
-    assert_eq!(missing["missing_scenes"][0], "scene.tmj");
+    assert_eq!(missing["missing_scenes"][0], "scene.xrscene");
     let mixed = tmp.path().join("native");
     assert!(
         Command::new(hybrid)
@@ -430,5 +433,137 @@ fn independent_studio_defaults_to_empty_and_diagnoses_native_requirements() -> i
             .unwrap()
             .contains("example.rotor")
     );
+    Ok(())
+}
+
+#[test]
+fn preflight_checks_every_scene_then_publishes_without_overwrite() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_EDITOR").unwrap()).canonicalize()?;
+    let run = |args: &[&str]| {
+        Command::new(&editor)
+            .current_dir(root)
+            .env("HOME", root)
+            .args(args)
+            .output()
+    };
+    let make = run(&["--new", "project", "--template", "arena"])?;
+    assert!(make.status.success(), "{:?}", make.stderr);
+    let check = |options: &[&str], ok: bool| -> io::Result<serde_json::Value> {
+        let mut args = vec!["preflight", "--project", "project", "--ticks", "3"];
+        args.extend_from_slice(options);
+        let r = run(&args)?;
+        assert_eq!(
+            r.status.success(),
+            ok,
+            "{} {}",
+            String::from_utf8_lossy(&r.stdout),
+            String::from_utf8_lossy(&r.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&r.stdout)?;
+        assert_eq!(report["ready"], ok);
+        Ok(report)
+    };
+    let before = fs::read(root.join("project/arena.xrscene"))?;
+    check(&["--target", "mobile-project", "--export", "touch"], true)?;
+    assert!(root.join("touch/BUILD.bazel").is_file());
+    assert!(root.join("touch/main.rs").is_file());
+    assert!(root.join("touch/bundle/payload/arena.xrscene").is_file());
+    let mobile = check(&["--target", "mobile-bundle", "--export", "portable"], true)?;
+    assert_eq!(
+        mobile["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["stage"] == "suspend_and_restart")
+            .count(),
+        2
+    );
+    assert!(root.join("portable/bundle.json").is_file());
+    assert!(root.join("portable/payload/arena.xrscene").is_file());
+    let dry = check(&["--target", "content"], true)?;
+    assert_eq!(dry["published"], false);
+    assert_eq!(
+        dry["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["stage"] == "simulate_and_restore")
+            .count(),
+        2
+    );
+    assert_eq!(before, fs::read(root.join("project/arena.xrscene"))?);
+    let cooked = run(&["--project", "project", "--cook", "initial-cook"])?;
+    assert!(cooked.status.success(), "{:?}", cooked.stderr);
+    let installed = run(&["--install", "initial-cook", "--export", "initial-install"])?;
+    assert!(installed.status.success(), "{:?}", installed.stderr);
+    let original_install = fs::read(root.join("initial-install/arena.xrscene"))?;
+    let mut modified = before.clone();
+    modified.push(b'\n');
+    fs::write(root.join("project/arena.xrscene"), modified)?;
+    let patch = check(
+        &[
+            "--target",
+            "content",
+            "--previous",
+            "initial-cook",
+            "--base",
+            "initial-install",
+            "--export",
+            "updated",
+        ],
+        true,
+    )?;
+    assert_eq!(patch["incremental"], true);
+    assert!(patch["cooked_files"].as_u64() < patch["installed_files"].as_u64());
+    assert_eq!(
+        original_install,
+        fs::read(root.join("initial-install/arena.xrscene"))?
+    );
+    assert!(root.join("updated/arena.xrscene").is_file());
+    check(
+        &[
+            "--target",
+            "content",
+            "--previous",
+            "initial-cook",
+            "--base",
+            "missing",
+            "--export",
+            "partial",
+        ],
+        false,
+    )?;
+    assert!(!root.join("partial").exists());
+    let invalid = check(&["--target", "android", "--export", "unsupported"], false)?;
+    assert_eq!(invalid["checks"][0]["stage"], "target");
+    assert!(!root.join("unsupported").exists());
+    let done = check(&["--export", "build"], true)?;
+    assert_eq!(done["published"], true);
+    let player = root
+        .join("build")
+        .join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX));
+    let r = Command::new(player)
+        .env("HOME", root)
+        .args(["--check", "3"])
+        .output()?;
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    check(&["--export", "build"], false)?;
+    assert!(root.join("build/content.xrgame/arena.xrscene").is_file());
+    for name in dry["levels"].as_array().unwrap() {
+        fs::remove_file(root.join(format!("project/{}.xrscene", name.as_str().unwrap())))?;
+    }
+    let failed = check(&["--export", "bad"], false)?;
+    assert_eq!(
+        failed["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["stage"] == "scene_file" && v["error"].is_string())
+            .count(),
+        2
+    );
+    assert!(!root.join("bad").exists());
     Ok(())
 }

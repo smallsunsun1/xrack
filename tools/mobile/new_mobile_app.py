@@ -7,12 +7,13 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2]
-TEMPLATE = Path(__file__).resolve().with_name("templates")
-TEMPLATES = ("counter", "profile", "permissions", "media")
+TEMPLATE = SOURCE / "templates/mobile"
+TEMPLATES = ("counter", "profile", "permissions", "media", "game")
 PATCHES = (
     "llvm_mobile_platforms.patch",
     "bindgen_apple_sdk.patch",
@@ -67,6 +68,7 @@ def initialize(
     compiler: Path | None = None,
     audio_bindings: Path | None = None,
     mlir_bindings: Path | None = None,
+    game: Path | None = None,
 ) -> None:
     if media:
         if template != "counter":
@@ -83,6 +85,43 @@ def initialize(
     if mlir_bindings is not None and not mlir_bindings.is_file():
         raise ValueError("Missing Bazel-generated MLIR bindings")
     app.validate()
+    if template == "game" or game is not None:
+        if compiler is None:
+            raise ValueError(
+                "Game export requires the host xrackc. Run //tools:new_mobile_app."
+            )
+        if game is not None and template != "counter":
+            raise ValueError("Choose either --game or --template.")
+        from game_export import export_game
+
+        scenario = (
+            game
+            if game is not None
+            else SOURCE / "templates/switchyard/switchyard.xrtest"
+        )
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+            project = Path(staging) / "app"
+            initialize(
+                project,
+                app=app,
+                compiler=compiler,
+                audio_bindings=audio_bindings,
+                mlir_bindings=mlir_bindings,
+            )
+            export_game(
+                project,
+                scenario,
+                compiler.resolve(),
+                SOURCE,
+                app.name if game is None else None,
+            )
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError(destination)
+            project.rename(destination)
+        return
     destination.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(TEMPLATE / ".gitignore.in", destination / ".gitignore")
     if compiler is not None or audio_bindings is not None or mlir_bindings is not None:
@@ -283,7 +322,7 @@ def main() -> None:
         "--template",
         choices=TEMPLATES,
         default="counter",
-        help="start with a counter, an editable profile, a permission request flow or a video player",
+        help="start with a counter, profile, permissions, media or a playable game",
     )
     templates.add_argument(
         "--media",
@@ -291,6 +330,11 @@ def main() -> None:
         action="store_const",
         const="media",
         help="alias for --template media",
+    )
+    templates.add_argument(
+        "--game",
+        type=Path,
+        help="package a standalone XRack Window from a trusted .xrtest scenario",
     )
     options = vars(parser.parse_args())
     base = Path(os.environ.get("BUILD_WORKING_DIRECTORY", "."))
@@ -300,10 +344,12 @@ def main() -> None:
     audio_bindings = options.pop("audio_bindings")
     mlir_bindings = options.pop("mlir_bindings")
     template = options.pop("template")
+    game = options.pop("game")
     try:
         initialize(
             destination,
             template=template,
+            game=(base / game.expanduser()) if game is not None else None,
             app=App(**options),
             compiler=compiler,
             audio_bindings=audio_bindings,

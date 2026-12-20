@@ -441,7 +441,7 @@ mod tests {
                     std::env::temp_dir().join(format!("project-delta-{}", std::process::id()));
                 std::fs::create_dir(&root)?;
                 let initial = WorldMap::new([8, 8], [16, 16])?;
-                MapFile::new(root.join("scene.tmj")).save(&initial)?;
+                MapFile::new(root.join("scene.xrscene")).save(&initial)?;
                 let reg = Registry::default();
                 let key = "assets/tiles.bin".to_string();
                 let mut files = BTreeMap::from([

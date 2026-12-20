@@ -1,5 +1,3 @@
-load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
-load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("@xrack_vscode_npm//:defs.bzl", "npm_link_all_packages")
 
@@ -56,80 +54,6 @@ genrule(
     tools = [":grammar_generator"],
 )
 
-# Package the same sources exercised by the native playthroughs.
-_PREVIEW_GAMES = {
-    "animation-relay": "relay-outpost",
-    "crane-loop": "relay-outpost",
-    "sky-rings": "beacon-relay",
-    "prism-stage": "beacon-relay",
-    "pocket-port": "beacon-relay",
-    "lane-shift": "relay-outpost",
-    "passing-bay": "beacon-relay",
-    "orbit-yard": "beacon-relay",
-    "twin-run": "beacon-relay",
-    "step-deck": "beacon-relay",
-    "pose-echo": "beacon-relay",
-    "prism-link": "beacon-relay",
-    "switchline": "relay-outpost",
-}
-
-_PREVIEW_EXTRAS = {
-    "sky-rings": ["courier.gltf"],
-    "prism-stage": ["courier.gltf", "amber-fox.gltf", "dance-library.xr"],
-    "pocket-port": ["courier.gltf", "port-kit.xr"],
-    "twin-run": ["courier.gltf", "runner-rig.xr"],
-    "step-deck": ["courier.gltf", "runner-rig.xr"],
-    "pose-echo": ["courier.gltf", "amber-fox.gltf"],
-    "prism-link": ["prism-pieces.xr"],
-}
-
-_PREVIEW_FILES = {
-    (game, source): package
-    for game, package in _PREVIEW_GAMES.items()
-    for source in [game + ".xr", game + ".xrtest"] + _PREVIEW_EXTRAS.get(game, [])
-}
-
-[
-    expand_template(
-        name = (game + "_" + source).replace("-", "_").replace(".", "_"),
-        out = "templates/{}/{}".format(game, source),
-        substitutions = {
-            "../../crates/xrack/ui/": "xrack/ui/",
-            "../beacon-relay/runner-atlas.png": "runner-atlas.png",
-            "../beacon-relay/courier.gltf": "courier.gltf",
-            "../puzzle3d/models/animated-panel.glb": "animated-panel.glb",
-            "assets/motion-courier.gltf": "motion-courier.gltf",
-        } if game == "animation-relay" else {
-            "../../crates/xrack/ui/": "xrack/ui/",
-            "assets/ik-arm.gltf": "ik-arm.gltf",
-        } if game == "crane-loop" else {"../../crates/xrack/ui/": "xrack/ui/"},
-        template = "//examples/{}:{}".format(package, source),
-    )
-    for (game, source), package in _PREVIEW_FILES.items()
-]
-
-copy_file(
-    name = "template_ik_arm",
-    src = "//examples/relay-outpost:assets/ik-arm.gltf",
-    out = "templates/crane-loop/ik-arm.gltf",
-)
-
-_ANIMATION_ASSETS = {
-    "atlas": "runner-atlas.png",
-    "panel": "animated-panel.glb",
-    "motion": "motion-courier.gltf",
-    "runner": "courier.gltf",
-}
-
-[
-    copy_file(
-        name = "template_animation_" + name,
-        src = "//examples/relay-outpost:animation_relay_" + name,
-        out = "templates/animation-relay/" + file,
-    )
-    for name, file in _ANIMATION_ASSETS.items()
-]
-
 filegroup(
     name = "vscode_sources",
     srcs = glob(
@@ -139,24 +63,15 @@ filegroup(
             "media/**",
             "schemas/**",
             "syntaxes/**",
-            "templates/**",
         ],
         exclude = ["*.test.js", "syntaxes/xrack.tmLanguage.json"],
     ) + [
         "README.md",
         "preview-host.rs",
         ":xrack_grammar",
-        ":template_ik_arm",
-    ] + [
-        ":" + (game + "_" + source).replace("-", "_").replace(".", "_")
-        for game, source in _PREVIEW_FILES
-    ] + [":template_animation_" + name for name in _ANIMATION_ASSETS],
+        "//templates:packed.json",
+    ],
     visibility = ["//tools:__pkg__"],
-)
-
-exports_files(
-    glob(["templates/switchyard/**"]),
-    visibility = ["//site:__pkg__"],
 )
 
 [

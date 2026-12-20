@@ -19,7 +19,7 @@ CARGO_BAZEL_REPIN=workspace CARGO_BAZEL_REPIN_ONLY=crates \
   bazel query --repo_env=CARGO_BAZEL_ISOLATED=false @crates//:tokio
 ```
 
-When updating the mobile toolchain or rule patches, also check the standalone configuration in `tools/mobile/templates/MODULE.bazel.in` and `tools/mobile/new_mobile_app.py`.
+When updating the mobile toolchain or rule patches, also check the standalone configuration in `templates/mobile/MODULE.bazel.in` and `tools/mobile/new_mobile_app.py`.
 
 The mobile scaffolder copies `bazel/media.MODULE.bazel`, `bazel/media.bazelrc`, and their patches. Update the shared Bazel configuration when adding media decoder flags and verify `--config=mobile-media` in a newly generated standalone project.
 
@@ -178,6 +178,89 @@ xr_ui_groups(
 Depend on `:table_workload_ui` or `:table_workload_probes`. To inspect one group's source, repeat `--rust-component` on `xrackc --emit rust`. Each group includes the selected roots, inherited components, nested children, slot fills and globals. Definitions for shared records are emitted in each Rust crate and have distinct Rust identities. Keep roots that exchange such values together.
 
 A source edit can run both generation actions. If a group's output stays byte-identical, Bazel can reuse that group's compiled library. Edits affecting shared declarations, assets, globals or source locations can change several outputs. A Cargo build script continues to emit one `xrack_ui.rs` and preserves its modification time when the bytes match.
+
+### Modular AOT for a single root
+
+Use `aot_units` when one large root imports independently changing components.
+The compiler resolves the document once, retains the entry-relative module
+key on imported `xr.component` operations as `xr.source_module`, and builds
+the dependency graph from optimized `xr.instance` symbol references. Rust
+emission writes each component and all its generated helpers to the same
+crate. The root re-exports record types from the shared crate so that sibling
+components agree on their Rust identities. The asset pack belongs to that
+shared crate. Internal entry points for cross-crate bindings are hidden
+from rustdoc. The component's public API remains on the root.
+
+Bazel needs a static output list at analysis time. In `xr_ui_library`, list
+the imported files under `sources`, select a single `component` and specify
+each unit as a pair of its source (or source list) and direct dependencies.
+For example, the [executable parity test](../crates/xrack-compiler/tests/modular/BUILD.bazel)
+uses the same document for single-crate output and the following layout.
+
+```python
+xr_ui_library(
+    name = "modular",
+    src = "main.xr",
+    component = "Example",
+    sources = ["left.xr", "right.xr", "panel.xr"],
+    aot_units = {
+        "left": ("left.xr", []),
+        "right": ("right.xr", []),
+        "panel": ("panel.xr", ["left"]),
+    },
+)
+```
+
+A shared unit and the root are implicit. Assign every imported module with
+selected components exactly once. Record-only modules need no entry.
+A dependency must cover each actual cross-unit reference. Extra declared
+edges are allowed, but cycles and unknown dependencies fail. Use a single
+crate for globals, live reload or external mesh sidecars.
+
+For non-Bazel builds, the same backend is available through
+`xrack_compiler::aot::compile` and `xrackc`. To discover the layout automatically,
+run the following in a fresh output directory.
+
+```sh
+bazel build //crates/xrack-compiler:xrackc
+compiler="$(bazel info bazel-bin)/crates/xrack-compiler/xrackc"
+output="$(mktemp -d)"
+"$compiler" --emit rust --rust-component Example --aot-crate example \
+    --aot-unit-budget 1500 -o "$output/example.rs" \
+    crates/xrack-compiler/tests/modular/main.xr
+```
+
+The default budget groups consecutive source modules in deterministic
+topological order up to 1500 MLIR operations. A single larger module stays
+intact. Zero requests one unit per contributing source. For stable build
+targets use repeated `--aot-unit NAME[:DEP,DEP]=SOURCE` options instead.
+List the same unit and dependency set for each of its sources. The versioned
+`example.rs.units.json` manifest names the root, output files and dependencies
+in build order. Resolve files relative to the manifest and compile each unit
+with the shared XRack runtime and the listed crates. The optional
+`--rust-asset-pack` adds a sibling binary referenced by the shared source.
+
+Changing a source still runs the frontend for the whole document. Measure
+separate Rust actions by changing one leaf file, building again with the same
+flags, and inspecting the Bazel profile. Changes to shared records, asset
+tables or the logical module path can invalidate additional units.
+
+### Separate values for modular AOT
+
+Opt in with `aot_values = True` on an `xr_ui_library` with `aot_units`.
+This corresponds to `--aot-values` on the compiler. Each module receives
+an independent table of numeric and text literals. Compiled expressions
+still evaluate operands at their original sites. The compiler preserves
+float bit patterns and never uses a value as a slot key.
+
+The self-contained launcher depends on the generated `_values` crate
+and calls `install_aot_values` before constructing a window. A development
+launcher can instead declare the generated `.rs.values.json` as Bazel
+data and call `install_aot_data` once at startup. Both installers validate
+the bank sizes and reject a second initialization. Keep the data with the
+build that emitted it. It contains no callbacks or executable code.
+See [Studio iteration](../crates/xrack-game-editor/README.md#main-window-aot-iteration)
+and the [table replacement test](../crates/xrack-compiler/tests/modular/values.rs).
 
 ### Iterating on a large UI
 

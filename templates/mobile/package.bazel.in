@@ -1,0 +1,14 @@
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library", "xr_ui_test")
+
+xr_ui_library(name = "app_ui", src = "main.xr")
+xr_ui_test(name = "app_test", src = "main.xrtest", sources = ["main.xr"])
+
+xr_mobile_application(
+    name = "app",
+    src = "main.rs",
+    android_application_id = "dev.xrack.starter",
+    ios_bundle_id = "dev.xrack.starter",
+    display_name = "XRack Starter",
+    deps = [":app_ui"],
+)

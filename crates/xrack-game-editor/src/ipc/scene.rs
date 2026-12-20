@@ -12,6 +12,10 @@ pub struct Node {
     pub label: String,
     pub kind: String,
     pub at: [u32; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<xrack_game::scene::SceneTransform>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f64; 3]>,
     pub object: Option<Object>,
     pub prefab: bool,
     pub overridden: bool,
@@ -49,6 +53,18 @@ impl Tree {
         if tree.world != world || tree.nodes.len() + tree.live.len() > MAX_ROWS {
             return Err(invalid("Invalid scene tree"));
         }
+        for node in &tree.nodes {
+            if node.position.is_some() != node.local.is_some()
+                || node
+                    .position
+                    .is_some_and(|p| p.iter().any(|n| !n.is_finite()))
+            {
+                return Err(invalid("Inconsistent spatial node"));
+            }
+            if let Some(local) = node.local {
+                local.validate()?;
+            }
+        }
         Ok(tree)
     }
 }
@@ -63,6 +79,20 @@ pub enum Action {
         kind: String,
         at: [u32; 2],
         parent: Option<u32>,
+    },
+    CreateSpatial {
+        kind: String,
+        local: xrack_game::scene::SceneTransform,
+        parent: Option<u32>,
+    },
+    SetLocal {
+        local: xrack_game::scene::SceneTransform,
+    },
+    TranslateSpatial {
+        delta: [f64; 3],
+    },
+    DuplicateSpatial {
+        delta: [f64; 3],
     },
     Duplicate {
         delta: [i32; 2],

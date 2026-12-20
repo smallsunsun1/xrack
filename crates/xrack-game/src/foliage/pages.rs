@@ -45,7 +45,7 @@ impl From<Proxy> for ProxyRow {
     }
 }
 // A checksum detects a damaged page or a companion file from the wrong build.
-fn checksum(bytes: &[u8]) -> u32 {
+pub(crate) fn checksum(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c9dc5, |h, &b| {
         (h ^ u32::from(b)).wrapping_mul(0x01000193)
     })

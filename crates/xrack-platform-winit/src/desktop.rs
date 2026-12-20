@@ -712,7 +712,18 @@ impl Desktop {
     }
 
     pub fn open<C: Component + 'static>(&self, component: C) -> Result<DesktopWindow, String> {
-        self.open_window(component, None)
+        self.open_window(component, None, None)
+    }
+
+    /// Apply the resource limits before the first draw and whenever a mobile
+    /// surface is recreated. The renderer's quality policy stays unchanged.
+    pub fn open_game<C: Component + 'static>(
+        &self,
+        component: C,
+        budget: crate::GameGpuBudget,
+    ) -> Result<DesktopWindow, String> {
+        budget.validate()?;
+        self.open_window(component, None, Some(budget))
     }
 
     /// Open a window and report its available logical content size before layout
@@ -727,6 +738,7 @@ impl Desktop {
             Some(Box::new(move |component, metrics| {
                 handler(component, metrics.logical_size)
             })),
+            None,
         )
     }
 
@@ -734,6 +746,7 @@ impl Desktop {
         &self,
         component: C,
         viewport_handler: Option<crate::ViewportHandler<C>>,
+        game_budget: Option<crate::GameGpuBudget>,
     ) -> Result<DesktopWindow, String> {
         let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
         component.set_locale_context(commands.locale.clone());
@@ -744,6 +757,7 @@ impl Desktop {
             Box::new(move |events, clipboard| {
                 let mut window = make_window(component, events, clipboard, frame_profile);
                 window.viewport_handler = viewport_handler;
+                window.game_budget = game_budget;
                 Box::new(window)
             }),
         ))?;
@@ -892,6 +906,60 @@ impl DesktopWindow {
             return Err("Request a location from the active application.".into());
         }
         Ok((commands.events(self.key), lifecycle))
+    }
+
+    /// Render a pending animation from the display-link event on the UI thread.
+    /// Ordinary windows retain UIKit redraw scheduling by default.
+    #[cfg(target_os = "ios")]
+    pub fn set_display_link_rendering(&self, enabled: bool) -> Result<(), String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        if commands
+            .events(self.key)
+            .post(UserEvent::RenderOnDisplayLink(enabled))
+        {
+            Ok(())
+        } else {
+            Err("the XRack desktop is closed".into())
+        }
+    }
+
+    /// Observe foreground surface submissions without changing resolution,
+    /// effects or refresh policy. Replaces any existing observer on this window.
+    /// The callback runs on the UI thread and should return immediately.
+    pub fn observe_submissions(
+        &self,
+        report: impl FnMut(crate::SubmissionPacing) + Send + 'static,
+    ) -> Result<(), String> {
+        self.set_submission_monitor(Some(crate::mobile_frame_rate::monitor::Monitor::new(
+            report,
+        )))
+    }
+
+    pub fn stop_observing_submissions(&self) -> Result<(), String> {
+        self.set_submission_monitor(None)
+    }
+
+    fn set_submission_monitor(
+        &self,
+        monitor: Option<crate::mobile_frame_rate::monitor::Monitor>,
+    ) -> Result<(), String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        if commands
+            .events(self.key)
+            .post(UserEvent::ObserveSubmissions(monitor))
+        {
+            Ok(())
+        } else {
+            Err("the XRack desktop is closed".into())
+        }
     }
 
     /// Limit continuous animation refreshes for this window. Zero uses the display cadence.

@@ -58,6 +58,57 @@ pub struct ClipKey {
     pub name: String,
     pub looping: bool,
     pub fade: u32,
+    /// Trimmed source start in hundredths of a frame.
+    #[serde(default)]
+    pub offset: u32,
+    /// Zero continues to the next section. Explicit spans are half-open.
+    #[serde(default)]
+    pub span: u32,
+    #[serde(default = "normal_rate")]
+    pub speed: i32,
+}
+fn normal_rate() -> i32 {
+    100
+}
+impl ClipKey {
+    fn source_time(&self, elapsed: f64) -> f64 {
+        (f64::from(self.offset) + elapsed * f64::from(self.speed)).max(0.) / (100. * f64::from(FPS))
+    }
+    fn contains(&self, elapsed: f64) -> bool {
+        elapsed >= 0. && (self.span == 0 || elapsed < f64::from(self.span))
+    }
+}
+impl ActorTrack {
+    /// Preserve sub-frame source time and keep the original outer boundaries.
+    pub fn split_clip(&mut self, at: u32) -> io::Result<()> {
+        let (&start, key) = self
+            .clips
+            .range(..=at)
+            .next_back()
+            .ok_or_else(|| io::Error::other("No section at the playhead"))?;
+        let delta = at - start;
+        if delta == 0
+            || at > MAX_FRAME
+            || !key.contains(f64::from(delta))
+            || self.clips.len() + self.cues.len() + self.poses.len() >= 1024
+        {
+            return Err(io::Error::other("Split inside an animation section"));
+        }
+        if delta < key.fade && self.clips.range(..start).next_back().is_some() {
+            return Err(io::Error::other("Split after the transition"));
+        }
+        let mut tail = key.clone();
+        tail.offset =
+            u32::try_from((i64::from(key.offset) + i64::from(delta) * i64::from(key.speed)).max(0))
+                .map_err(|_| io::Error::other("Section offset overflow"))?;
+        tail.span = key.span.saturating_sub(delta);
+        tail.fade = 0;
+        let mut head = key.clone();
+        head.span = delta;
+        self.clips.insert(start, head);
+        self.clips.insert(at, tail);
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -129,23 +180,27 @@ impl ActorTrack {
         let mut clips = self.clips.range(..=at.floor() as u32).rev();
         let (&start, key) = clips.next()?;
         let elapsed = at - f64::from(start);
+        if !key.contains(elapsed) {
+            return None;
+        }
         if elapsed < f64::from(key.fade)
             && let Some((&old, prior)) = clips.next()
+            && (prior.span == 0 || start - old <= prior.span)
         {
             let t = elapsed / f64::from(key.fade);
             return Some(crate::animation::ClipSample {
                 source: &prior.name,
-                source_time: (at - f64::from(old)) / f64::from(FPS),
+                source_time: prior.source_time(at - f64::from(old)),
                 source_loop: prior.looping,
                 target: &key.name,
-                target_time: elapsed / f64::from(FPS),
+                target_time: key.source_time(elapsed),
                 target_loop: key.looping,
                 blend: t * t * (3. - 2. * t),
             });
         }
         Some(crate::animation::ClipSample {
             source: &key.name,
-            source_time: elapsed / f64::from(FPS),
+            source_time: key.source_time(elapsed),
             source_loop: key.looping,
             target: "",
             target_time: 0.,
@@ -173,7 +228,14 @@ impl Cinematic {
                             || k.mm.iter().any(|x| x.unsigned_abs() > 10_000_000_000)
                     })
                     || t.clips.iter().any(|(&n, k)| {
-                        !check(n) || k.name.is_empty() || k.name.len() > 256 || k.fade > MAX_FRAME
+                        !check(n)
+                            || k.name.is_empty()
+                            || k.name.len() > 256
+                            || k.fade > MAX_FRAME
+                            || k.speed == 0
+                            || k.speed.unsigned_abs() > 1600
+                            || k.offset > MAX_FRAME * 1600
+                            || k.span > 0 && k.span > self.end - n + 1
                     })
                     || t.cues.keys().any(|&n| !check(n))
             })
@@ -271,6 +333,9 @@ fn cutscene_blends_turns_sections_and_orders_crossed_cues() {
             name: "Idle".into(),
             looping: true,
             fade: 0,
+            speed: 100,
+            offset: 0,
+            span: 0,
         },
     );
     t.clips.insert(
@@ -279,6 +344,9 @@ fn cutscene_blends_turns_sections_and_orders_crossed_cues() {
             name: "Travel".into(),
             looping: true,
             fade: 2,
+            speed: 100,
+            offset: 0,
+            span: 0,
         },
     );
     let s = t.animation(3.).unwrap();
@@ -429,5 +497,34 @@ fn range_edit_preserves_other_tracks_and_rolls_back_collisions() -> io::Result<(
     film.edit_range(&lanes, [9, 13], RangeEdit::Reverse)?;
     assert_eq!(film.actors[&2].cues[&9], 2);
     assert_eq!(film.actors[&3], before.actors[&3]);
+    Ok(())
+}
+
+#[test]
+fn split_preserves_trimmed_reverse_motion_and_empty_gaps() -> io::Result<()> {
+    let mut track = ActorTrack::default();
+    track.clips.insert(
+        5,
+        ClipKey {
+            name: "Travel".into(),
+            speed: -75,
+            offset: 1250,
+            span: 14,
+            fade: 0,
+            looping: false,
+        },
+    );
+    let times = [5., 7.25, 10., 13.75, 18.9];
+    let before = times.map(|t| track.animation(t).unwrap().source_time);
+    track.split_clip(10)?;
+    assert_eq!(track.clips[&10].offset, 875);
+    for (t, expected) in times.into_iter().zip(before) {
+        assert!((track.animation(t).unwrap().source_time - expected).abs() < 1e-12);
+    }
+    assert!(track.animation(19.).is_none());
+    let old = track.clone();
+    assert!(track.split_clip(10).is_err());
+    assert!(track.split_clip(22).is_err());
+    assert_eq!(track, old);
     Ok(())
 }

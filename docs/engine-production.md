@@ -2,12 +2,14 @@
 
 从[场景制作面板](../examples/game-editor/README.md)开始，可以使用同一份工程查看材质、粒子、关键帧、程序化布局和从磁盘挂载的分区。平台宿主继续使用原有的 `GameRuntime`，XRG 的 MLIR 编译仍然可选。
 
+[项目交付与运行时接入](game-readiness.md)说明了如何在临时目录中验证打包、安装、关卡运行和存档恢复，以及独立游戏宿主的验证范围。
+
 ## P0 公共能力
 
 | 方向 | 执行入口 | 目前的边界 |
 | --- | --- | --- |
 | 1. 世界和 ECS | [CompiledWorld](../crates/xrack/src/engine/content.rs) 将 `PersistentId` 映射到分区与本地序号。`Regions` 挂载 `Authored`、姿态、模型和可选固定碰撞体。`resolve_placement` 返回当前实体和可见时的绘制槽位。 | 静态对象和可移动的持久化实体分开管理，避免分区切换时混淆身份。调用方仍需接入游戏自己的动态状态。 |
-| 2. 资产编译与缓存 | [Cache](../crates/xrack-game/src/content/cache.rs) 对带长度的有序输入、配方版本和目标计算 SHA-256。对象内容单独散列。可生成线性 RGBA8/BGRA8 Mip 链以及刚性几何页。`RenderAsset::cooked_texture` 读取正方形二次幂纹理并按需转换 sRGB 页。 | 本地文件缓存，调用方提供配方依赖。尚无跨机器缓存服务、硬件纹理压缩和完整的 DCC 导入矩阵。 |
+| 2. 资产编译与缓存 | [Cache](../crates/xrack-game/src/content/cache.rs) 对带长度的有序输入、配方版本和目标计算 SHA-256。对象内容单独散列。可生成线性 RGBA8/BGRA8 Mip 链以及刚性几何页。`RenderAsset::cooked_texture` 读取正方形二次幂纹理并按需转换 sRGB 页。 | 这里的页面缓存使用本地文件，调用方提供配方依赖。独立的 [glTF 纹理导入](../crates/xrack-scene-import/src/mesh_materials.rs)与[材质上传](../crates/xrack-renderer-wgpu/src/scene3d/material.rs)已支持按设备转换 Basis KTX2。仍需跨机器共享配方缓存与更多 DCC 导入验证。 |
 | 3. 大世界 | [Snapshot 和 Edit](../crates/xrack-game/src/content.rs) 按需打开对象块，按命名空间导入 Tiled 区域，跨区移动保留身份。一个提交可以同时发布多个分区。`set_load_group_size` 控制单个 Tokio 工作任务读取的分区数。 | 整份目录索引驻内存。每分区最多 65,536 个对象，单块与目录各有 64 MiB 上限。原关卡编辑器的单地图模式仍有自己的规模限制。 |
 | 4. 反射逻辑 | [rules::Graph](../crates/xrack-game/src/rules.rs) 检查数值、布尔和文本类型，按需求值并通过反射接口写入组件字段。 | 数据流图按拓扑序声明，最多 256 个节点和一个写入端。[可视化逻辑编辑器](../examples/game-editor/README.md#xrack-visual-logic) 直接编辑独立的 XRack Object 源码，支持每帧函数、局部变量、条件分支与发给 Rust 宿主的姿态和移动信号。[组件字段](../examples/game-editor/README.md#reflected-component-fields) 由 ECS 注册表生成，支持当前对象的整数、浮点数和布尔值，通过一层 EntityRef 可读取关联对象的标量，写入仅限本对象并按帧批量校验。[方法和事件](../examples/game-editor/README.md#reflected-rust-methods-and-events) 由 Rust 主动注册，支持最多两个标量参数，事件按实体代次投递。 |
 | 5. 技能 | `AbilityPolicy::cast` 在原有技能与效果链上增加分段层级标签、要求、阻止、免疫、驱散和按 tick 到期的叠层。 | 游戏系统需选择策略并传入权威 tick。阻止激活不会消耗法力，也不会启动冷却。 |
@@ -43,8 +45,8 @@ let sample = game.step()?;
 | 2. 虚拟阴影 | [GPU 页表](../crates/xrack-renderer-wgpu/src/scene3d/world/resolve.wgsl) 从实际接收点提出请求，复用驻留页，失效范围包括代理物的新旧位置，超额请求回退到直接查询。 | 该路径支持沿 +Y 的平行光、盒体和可选的静态三角网格。原生图集另有方向光细节页，可使用 GPU 接收点请求。 |
 | 3. GI、反射和距离场 | 同一套 WGSL 对发光盒体计算解析有符号距离，使用有界步进查询一次漫反射和镜面反射，复用 GPU 上的几何缓冲。 | 最多 128 个盒体。辅助路径可另建有界的网格无符号距离场和发光缓存，尚无硬件光追加速结构。 |
 | 4. 时域重建 | [resolve::View](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve.rs) 处理跨分辨率深度引导重建、抖动、运动重投影、反遮挡拒绝、响应掩码和邻域限幅。`LodBudget::adjust_resolution` 可用独立控制器调节源尺寸。 | 原生专项 GPU 通道，需要宿主提供表面数据和运动向量，没有替换普通 SceneView3D 的默认时域处理。 |
-| 5. 动画 | [PoseDatabase、IK 与重定向](../crates/xrack-game/src/motion/solver.rs) 提供加权精确近邻、接触约束、两骨 IK、FABRIK 和局部旋转基变换。 | 需要输入动作特征和骨骼映射。全身约束、动作库制作和完整重定向工具仍缺。 |
-| 6. AI 与导航 | [NavMesh](../crates/xrack-game/src/navigation/mesh.rs) 从三角形排除陡坡，按毫米精度及高度匹配边，支持动态阻断、单向跨层链接、视锥与遮挡回调、地面群体预测转向。 | 查询时重建可通行图，当前使用门户中点。尚无体素导航烘焙、漏斗平滑和完整大群体调度。 |
+| 5. 动画 | [PoseDatabase、IK 与重定向](../crates/xrack-game/src/motion/solver.rs) 提供加权精确近邻、接触约束、两骨 IK、FABRIK 和局部旋转基变换。 | Studio 已支持[动作库与混合空间](../examples/game-editor/README.md#locomotion-blend-space)、多目标 IK 和[角色重定向](../examples/game-editor/README.md#character-retargeting)。仍需准备动作特征和骨骼映射，受角色层级、通道与数量限制。 |
+| 6. AI 与导航 | [NavMesh](../crates/xrack-game/src/navigation/mesh.rs) 从三角形排除陡坡，按毫米精度及高度匹配边，支持动态阻断、单向跨层链接、视锥与遮挡回调、地面群体预测转向。 | 三角形拓扑在分区、障碍或链接变化后重建。原 `route` 保留门户中点，`route_smoothed` 复用 XRack 的漏斗算法，保留高度与单向跨区通道。门户半径过滤不能替代完整碰撞检测。仍需体素烘焙和大群体调度。 |
 | 7. 物理 | [Tires](../crates/xrack-game/src/physics/motors.rs) 可选用内外轮转角、随速转向和前后制动力。`damage_bond` 用累积冲量解除预制碎片关节。`Fabric::collide_sphere` 处理布料球碰撞。 | 需要宿主上报冲量。尚无运行时几何切割、布料自碰撞和完整形变车身。 |
 | 8. GPU 特效 | [ParticleProgram](../crates/xrack-renderer-wgpu/src/scene3d/world/forces.rs) 可组合 16 个有序风场、吸引、旋涡、空气阻力及限速操作，更新现有粒子模拟无需重建位置。 | 有界操作序列，尚无通用事件图、任意发射器间通信和带断点的节点调试。 |
 | 9. 实时网络 | [Outbox、Inbox](../crates/xrack-game/src/network/snapshots.rs) 补充有界 UDP 运动快照。支持优先级、等待加权、过期包丢弃、可见对象过滤、插值和有限预测。 | 需通过可靠通道同步实体和时间线，过滤新基线之前的 tick。裸 UDP 适用于本地测试或可信链路，公网需要受保护的数据报传输、拥塞控制和广域压测。 |

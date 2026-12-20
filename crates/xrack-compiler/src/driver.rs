@@ -8,6 +8,8 @@ use xrack_compiler::CompilerError;
 #[derive(Parser)]
 struct Args {
     input: String,
+    #[command(flatten)]
+    units: rust_emit::UnitOptions,
     #[arg(short, long)]
     output: PathBuf,
     #[arg(long, value_enum, default_value_t=Target::Rust)]
@@ -38,6 +40,11 @@ enum Target {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if args.units.enabled() && !matches!(args.emit, Target::Rust) {
+        return Err(CompilerError::Resources(
+            "AOT units require --emit rust".into(),
+        ));
+    }
     let mode = match args.emit {
         Target::RustWidgets => {
             return rust_emit::widgets(&args.input, &args.rust_component, Some(args.output));
@@ -51,6 +58,7 @@ fn run(args: Args) -> Result<(), CompilerError> {
         input: &args.input,
         output: Some(args.output),
         components: &args.rust_component,
+        units: args.units,
         assets: (args.restrict_assets || !args.assets.is_empty()).then_some(args.assets.as_slice()),
         sources: (args.restrict_sources || !args.sources.is_empty())
             .then_some(args.sources.as_slice()),

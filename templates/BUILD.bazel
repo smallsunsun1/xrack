@@ -1,0 +1,148 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_STARTERS = glob([
+    "arena/*.json",
+    "basic/*.xr",
+    "empty/*.json",
+    "empty/*.xrscene",
+    "native/Cargo.toml",
+    "native/src/*.rs",
+    "patrol/*.json",
+    "python/*.py",
+    "python/requirements.txt",
+    "rust/Cargo.toml",
+    "rust/build.rs",
+    "rust/src/*.rs",
+    "rust/ui/*.xr",
+    "switchyard/Cargo.toml",
+    "switchyard/README.md",
+    "switchyard/build.rs",
+    "switchyard/src/*.rs",
+    "switchyard/*.xrtest",
+    "switchyard/ui/*.xr",
+    "switchyard/ui/*.xrstage",
+])
+_MOBILE = glob(["mobile/*.in"]) + ["mobile/README.md"]
+
+exports_files(_STARTERS + _MOBILE + ["catalog.json"])
+
+filegroup(
+    name = "studio_mobile_scaffold",
+    srcs = glob(["studio-mobile/*.in"]),
+)
+
+filegroup(
+    name = "mobile_scaffold",
+    srcs = _MOBILE,
+)
+
+# These are the only example inputs available to the catalog packer.
+_INPUTS = _STARTERS + [
+    "catalog.json",
+    "mobile/README.md",
+    "mobile/main.rs.in",
+    "mobile/main.xr.in",
+    "mobile/main.xrtest.in",
+    "mobile/package.bazel.in",
+    "//examples/beacon-relay:amber-fox.gltf",
+    "//examples/beacon-relay:dance-library.xr",
+    "//examples/beacon-relay:orbit-yard.xr",
+    "//examples/beacon-relay:orbit-yard.xrtest",
+    "//examples/beacon-relay:passing-bay.xr",
+    "//examples/beacon-relay:passing-bay.xrtest",
+    "//examples/beacon-relay:pocket-port.xr",
+    "//examples/beacon-relay:pocket-port.xrtest",
+    "//examples/beacon-relay:port-kit.xr",
+    "//examples/beacon-relay:pose-echo.xr",
+    "//examples/beacon-relay:pose-echo.xrtest",
+    "//examples/beacon-relay:prism-link.xr",
+    "//examples/beacon-relay:prism-link.xrtest",
+    "//examples/beacon-relay:prism-pieces.xr",
+    "//examples/beacon-relay:prism-stage.xr",
+    "//examples/beacon-relay:prism-stage.xrtest",
+    "//examples/beacon-relay:runner-rig.xr",
+    "//examples/beacon-relay:sky-rings.xr",
+    "//examples/beacon-relay:sky-rings.xrtest",
+    "//examples/beacon-relay:step-deck.xr",
+    "//examples/beacon-relay:step-deck.xrtest",
+    "//examples/beacon-relay:twin-run.xr",
+    "//examples/beacon-relay:twin-run.xrtest",
+    "//examples/game-editor:template_inputs",
+    "//examples/relay-outpost:animation-relay.xr",
+    "//examples/relay-outpost:animation-relay.xrtest",
+    "//examples/relay-outpost:animation_relay_atlas",
+    "//examples/relay-outpost:animation_relay_motion",
+    "//examples/relay-outpost:animation_relay_panel",
+    "//examples/relay-outpost:animation_relay_runner",
+    "//examples/relay-outpost:assets/ik-arm.gltf",
+    "//examples/relay-outpost:crane-loop.xr",
+    "//examples/relay-outpost:crane-loop.xrtest",
+    "//examples/relay-outpost:lane-shift.xr",
+    "//examples/relay-outpost:lane-shift.xrtest",
+    "//examples/relay-outpost:switchline.xr",
+    "//examples/relay-outpost:switchline.xrtest",
+]
+
+py_binary(
+    name = "pack",
+    srcs = ["pack.py"],
+    python_version = "3.11",
+)
+
+genrule(
+    name = "catalog",
+    srcs = _INPUTS,
+    outs = ["packed.json"],
+    cmd = "$(execpath :pack) $(location catalog.json) $@ $(SRCS)",
+    tools = [":pack"],
+)
+
+rust_library(
+    name = "xrack_templates",
+    srcs = ["lib.rs"],
+    compile_data = [":packed.json"],
+    crate_root = "lib.rs",
+    rustc_env = {"XRACK_TEMPLATE_BUNDLE": "$(execpath :packed.json)"},
+    edition = "2024",
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "xrack",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":xrack_templates",
+        "@crates//:clap",
+    ],
+)
+
+rust_test(
+    name = "templates_test",
+    crate = ":xrack_templates",
+    deps = ["@crates//:tempfile"],
+    size = "small",
+)
+
+py_test(
+    name = "project_parity_test",
+    size = "small",
+    srcs = ["project_parity_test.py"],
+    args = [
+        "$(rootpath :xrack)",
+        "$(rootpath //crates/xrack-game-editor:xrack-studio)",
+        "$(rootpath :packed.json)",
+    ],
+    data = [
+        ":packed.json",
+        ":xrack",
+        "//crates/xrack-game-editor:xrack-studio",
+    ],
+    python_version = "3.11",
+)

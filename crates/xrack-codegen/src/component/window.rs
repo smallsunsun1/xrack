@@ -77,8 +77,9 @@ impl<'a> Generator<'a> {
             .require_item_kind()
             .is_ok_and(|kind| matches!(kind, ItemKind::Window | ItemKind::ApplicationWindow))
         {
+            let link = &self.link;
             fields.extend(quote! {
-                __window: ::xrack_runtime::WindowLifecycle,
+                #link __window: ::xrack_runtime::WindowLifecycle,
             });
             defaults.extend(quote! {
                 __window: ::core::default::Default::default(),

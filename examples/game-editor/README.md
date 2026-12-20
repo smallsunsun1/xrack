@@ -3,8 +3,8 @@
 Start the independent editor with `bazel run //:studio`. The
 [Studio guide](../../crates/xrack-game-editor/README.md#run-studio)
 covers the project center, local recovery, native module diagnostics
-and macOS packaging. The launcher in this directory adds the Patrol and
-Arena starters and registers the Rotor example. For a complete Ironwood
+and macOS packaging. The launcher in this directory supplies native Patrol and
+Arena factories and registers the Rotor example. For a complete Ironwood
 game, see the [multi-level Studio workflow](../ironwood/WORKFLOW.md).
 
 ## Language and toolbar
@@ -364,7 +364,21 @@ The CLI repair writes the manifest immediately and leaves the scene files unchan
 
 ## Level editing
 
-When launched without a file, the desktop editor opens the project hub if there is no default map or recoverable draft. Projects open in 3D. Use **文件** to open a project folder with `assets.json` and its scene catalog, or open a standalone Tiled point map. Choose an empty, patrol or arena template to create a new project in a fresh directory. **导出项目副本** packages the current drafts to another directory and leaves the current editor open. The four most recent locations are kept for the lifetime of the window. Standalone files opened from the file panel must be self-contained. Use the project folder to resolve imported assets.
+Choose **Tools → Assets** for [cell editing](../../crates/xrack-game-editor/README.md#editing-a-cell)
+and [standalone resource editors](../../crates/xrack-game-editor/README.md#standalone-asset-editors).
+The [lift plugin](lift_plugin.rs) demonstrates a separately built editor command.
+
+For large authored worlds, see [indexed scene files](../../crates/xrack-game-editor/README.md#indexed-scene-files).
+For pivot controls, surface snapping and project-to-project reuse of
+`.xrprefab` definitions, see [Studio tools](../../crates/xrack-game-editor/README.md#transform-tools-and-portable-prefabs).
+
+Studio creates [native scenes](../../crates/xrack-game-editor/README.md#native-scenes)
+in `.xrscene` files. A new empty level starts with a 3D spawn at the origin.
+The Arena and Patrol samples use point placements on a grid. To edit one as
+a spatial hierarchy, select a root in 3D and click **3D transform**. Edit the
+local axes or drag a handle, save, then reopen the scene to inspect the result.
+
+When launched without a file, the desktop editor opens the project hub if there is no default map or recoverable draft. Projects open in 3D. Use **文件** to open a project folder with `assets.json` and its scene catalog, or open a standalone scene or Tiled point map. Choose an empty, patrol or arena template to create a new project in a fresh directory. **导出项目副本** packages the current drafts to another directory and leaves the current editor open. The four most recent locations are kept for the lifetime of the window. Standalone files opened from the file panel must be self-contained. Use the project folder to resolve imported assets.
 
 When switching, choose **全部保存并打开**, **放弃修改并打开** or **取消**. A failed open leaves the previous editor and its undo history available. Save and open first saves the existing project. Discard and open only releases the previous draft after the replacement has passed validation. A standalone map with new models or multiple scenes should be exported to a project first.
 
@@ -402,7 +416,7 @@ Select an object in the outliner or viewport. In 3D the right panel exposes posi
 | Ctrl+Space | Toggle the content drawer |
 | Ctrl/Cmd+O, Ctrl/Cmd+N | Choose a project or open the project hub |
 
-Renaming writes the standard Tiled object name and keeps the class and object ID unchanged. The 3D details panel lists attached components. Select one to inspect it.
+Renaming writes the object label and keeps the class and object ID unchanged. The 3D details panel lists attached components. Select one to inspect it.
 
 Hidden objects remain in the outliner and return in Play. Switching scene tabs keeps the edit camera and hidden objects per scene during the session. Use **内容浏览器** for mesh, placeable and prefab cards. Filter by category, type a name, then drag a card onto the visible part of the viewport or choose **放置** and click a point. The 3D placement ray uses the current camera and samples terrain elevation. The drawer previews the selected mesh. Use **定位引用** to select its users in the current scene. **应用至所选** assigns the mesh to the selection.
 
@@ -476,7 +490,7 @@ Use **世界 → 分区** to inspect 128 × 128 source-unit cells. The blue dot 
 - These filters belong to the scene tab for the current editing session. The outliner, source documents and simulation remain complete. An editor filter does not suspend actors or unload their component data.
 - In Play, the first spawn actor drives vegetation residency. Full-detail meshes are used in the closest 3 × 3 cells, simplified meshes in the next ring, and small cluster proxies elsewhere. Rendering uses shared GPU instance tables with at most 4096 placements per batch. Decorative instances have no gameplay entity or collider. Use a scene object for interactive trees or physical obstacles.
 
-Portable projects store up to 32,768 decorative instances and 8192 occupied vegetation cells per map, subject to the existing 2 MiB Tiled document limit. **--bundle** writes a directory of cell offsets and proxies into each populated level and packs its detail pages in a sibling `.xrf` file. Keep it with the map. The bundled player uses the shared Tokio asset pool, up to three concurrent cell reads and a 512 KiB page cache. A pending or damaged cell keeps its proxy. A failed checksum is reported independently of healthy cells. Opening a bundle for editing or running **--check** reads all its foliage pages and validates their contents. The height and surface grids stay resident for collision, pathfinding and exact object elevations.
+Portable projects store up to 32,768 decorative instances and 8192 occupied vegetation cells per map, subject to the native scene file size limit. **--bundle** writes a directory of cell offsets and proxies into each populated level and packs its detail pages in a sibling `.xrf` file. Keep it with the map. The bundled player uses the shared Tokio asset pool, up to three concurrent cell reads and a 512 KiB page cache. A pending or damaged cell keeps its proxy. A failed checksum is reported independently of healthy cells. Opening a bundle for editing or running **--check** reads all its foliage pages and validates their contents. The height and surface grids stay resident for collision, pathfinding and exact object elevations.
 
 ### Named region sets
 
@@ -825,8 +839,8 @@ For an asset conflict, use [the optional three-way block merge](../../docs/live-
 
 The [desktop example](projects.rs) registers the Patrol and Arena starters
 from [samples](samples/) with its game profile. Empty projects work in any
-host. The project hub lists only the examples registered by its application.
-Hosts can supply their own scene files and dependency manifests through
+host. The launcher combines the [shared starters](../../templates/) with
+host registrations, which take priority for matching IDs. Hosts can supply their own scene files and dependency manifests through
 `GameProfile::with_project_templates`.
 
 Build the desktop host and choose a new directory. The `arena` template starts in the skill trial and includes a second patrol level. Use `patrol` for the original example or `empty` for a single spawn point.
@@ -874,16 +888,16 @@ In 3D edit mode open **视角** to orbit, pan, zoom, frame the selected object o
 
 During preview **刷新逻辑** imports changes to already attached skill, attribute, behavior and animation configuration from the same map file. It preserves live poses, timers, spawned actors and the running clock. Unsaved drafts, invalid graphs, structural edits and component additions or removals reject the reload. Rust code changes still require recompilation.
 
-## Open a Tiled map
+## Open a native scene or a Tiled map
 
 ```sh
 bazel run --config=fast-ui //examples/game-editor:editor
-bazel run --config=fast-ui //examples/game-editor:editor -- --map "$HOME/level.tmj" --asset "/absolute/path/grove.glb"
+bazel run --config=fast-ui //examples/game-editor:editor -- --map "$HOME/level.xrscene" --asset "/absolute/path/grove.glb"
 ```
 
-The default file is `~/xrack-level.tmj`. A missing file starts with a small editable example. **Save** creates the file. The editor checks for external changes before overwriting a loaded file. Use an absolute path with Bazel. Repeat `--asset` for additional local models. The importer supports glTF, GLB, Wavefront OBJ and grayscale PNG heightfields. Give each model a unique filename. Use trusted files and keep referenced textures beside the source.
+The default file is `~/xrack-level.xrscene`. A missing file starts with a small editable example. **Save** creates the file. The editor checks for external changes before overwriting a loaded file. Use an absolute path with Bazel. Repeat `--asset` for additional local models. The importer supports glTF, GLB, Wavefront OBJ and grayscale PNG heightfields. Give each model a unique filename. Use trusted files and keep referenced textures beside the source.
 
-- Click a marker or hierarchy row to select it. Drag a marker in 2D or a model in the orthographic 3D view to move its entire subtree. The inspector's X and Z controls move it one Tiled pixel at a time.
+- Click a marker or hierarchy row to select it. Drag a marker in 2D or a model in the orthographic 3D view to move its entire subtree. Spatial objects use parent-local decimal coordinates. Map points use integer pixels.
 - Choose **设置父级** and click the new parent. **移到根级** detaches the selected node. Reparenting preserves world positions. Deleting a parent promotes its children to root nodes.
 - Pick a class in the library and click the board, or drag an entry directly to the board. The map stores the filename as the object class. Reopen with the same asset list to render those models. Missing models use proxy geometry.
 - Choose **创建预制体** to capture a selection and all descendants. Place the new library entry again to create linked copies. **应用共享** promotes class, position and component field overrides while preserving local differences. **还原实例** resets a copy and **解除关联** preserves its points. The original parent relationships are copied at placement time. Later hierarchy changes stay local to each instance.
@@ -935,7 +949,7 @@ The orange guide (ID 12) in the sample waits 15 ticks and then follows the blue 
 Open the bundled example with both the map and its local mesh.
 
 ```sh
-bazel run --config=fast-ui //examples/game-editor:editor -- --map "$PWD/examples/game-editor/samples/patrol.tmj" --asset "$PWD/examples/game-editor/samples/beacon.obj"
+bazel run --config=fast-ui //examples/game-editor:editor -- --map "$PWD/examples/game-editor/samples/patrol.xrscene" --asset "$PWD/examples/game-editor/samples/beacon.obj"
 ```
 
 Select the spawn object (ID 11), open **组件属性** and switch to `Patrol`. Objects 3 and 10 use `Visual` references to the same original beacon mesh. The sample geometry and material are distributed under the repository's MIT or Apache-2.0 terms.
@@ -961,10 +975,10 @@ In **3D 编辑**, choose **平移**, **旋转** or **缩放**. Drag on the model
 ```sh
 bazel build --config=fast-ui //examples/game-editor:editor
 editor="$(bazel info bazel-bin)/examples/game-editor/editor"
-"$editor" --map "$HOME/level.tmj" --export "$HOME/demo.xrgame"
+"$editor" --map "$HOME/level.xrscene" --export "$HOME/demo.xrgame"
 "$editor" --project "$HOME/demo.xrgame" --check 100
 "$editor" --project "$HOME/demo.xrgame" --play
-"$editor" --map "$HOME/level.tmj" --export "$HOME/demo-desktop" --bundle
+"$editor" --map "$HOME/level.xrscene" --export "$HOME/demo-desktop" --bundle
 "$HOME/demo-desktop/xrack-player" --check 100
 "$HOME/demo-desktop/xrack-player"
 ```
@@ -1027,7 +1041,7 @@ bazel run //examples/game-editor:editor -- --project /tmp/release-v2 --check 240
 Use a common ancestor and two edited maps. Write the result to a new file.
 
 ```sh
-bazel run //examples/game-editor:editor -- --ancestor /tmp/base.tmj --map /tmp/mine.tmj --merge /tmp/theirs.tmj --export /tmp/merged.tmj
+bazel run //examples/game-editor:editor -- --ancestor /tmp/base.xrscene --map /tmp/mine.xrscene --merge /tmp/theirs.xrscene --export /tmp/merged.xrscene
 ```
 
 The merge accepts independent position and component edits on a shared roster. Conflicts identify the affected object. Topology changes and changes to unsupported incoming Tiled metadata need manual review. The editor validates the merged map by starting a private simulation before writing it.

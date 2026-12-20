@@ -1,0 +1,195 @@
+import { FrameBar, Entry, RuleCard, Dependent, ReviewRow } from "records.xr";
+
+export component TickBar inherits Rectangle {
+    in property <FrameBar> sample;
+    signal choose();
+    width: 5px; height: 43px; background: #182c32;
+    Rectangle { y <- 41px - root.sample.fraction*39px; height <- 1px + root.sample.fraction*39px; width: 4px; background <- root.sample.active ? #ffcb78 : #69c4ab; }
+    hit := TouchArea { width:100%; height:100%; accessible-name <- @tr("sample-frame", number: root.sample.frame); clicked => {root.choose.emit();} }
+}
+
+export component Tool inherits Button {
+    in property <length> label-size: 13px;
+    in property <string> title;
+    in property <string> description;
+    in property <string> glyph;
+    in property <bool> active: false;
+    in property <bool> quiet: false;
+    in property <bool> accent: false;
+    in property <bool> danger: false;
+    in property <bool> play-action: false;
+    signal run();
+    width: 98px; height: 34px; border-radius: 6px; border-width <- root.quiet && !root.active ? 0px:1px;
+    border-color <- self.pressed ? #72b9dc : root.play-action ? #49c69b : root.accent ? #629df1 : root.active ? #446b9c : highlight.hovered ? #4a627e:#303f53; padding: 0px;
+    background <- self.pressed ? #304d70 : root.play-action ? #176253 : root.accent ? #2663b6 : root.active ? #253f61 : highlight.hovered ? #304155 : root.quiet ? #00000000 : #222f40;
+    text <- root.title; accessible-name <- root.description=="" ? root.title : root.description;
+    clicked => { root.run.emit(); }
+    Tooltip { text <- root.description; delay: 320; timeout: 2400; }
+    ButtonContent {
+        highlight := HoverHandler { width:100%; height:100%; }
+        Path { visible <- root.glyph != ""; x: 9px; y: 9px; width:16px; height:16px; stroke-width:1.6px; stroke <- root.play-action ? #84eec5 : root.accent ? #ffffff : root.active ? #95c5ff : #abb9cb; fill <- root.play-action ? #7deaba : #00000000; viewbox-width:20; viewbox-height:20; commands <- root.glyph; }
+        HorizontalLayout {
+            width:100%; height:100%; padding-left <- root.glyph == "" ? 2px : 26px; padding-right: 2px;
+            Text {
+                horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; horizontal-alignment: center;
+                max-lines: 1; overflow <- elide; text <- root.title;
+                color <- root.play-action ? #aeffdc : root.danger ? #ff9691 : root.accent ? #ffffff : root.active ? #acd7ff : #d0dbea;
+                font-weight: 580; font-size <- root.glyph == "" ? root.label-size : 12px;
+            }
+        }
+    }
+}
+// Compact, keyboard-focusable tools keep their names for screen readers.
+
+export component IconTool inherits Button {
+    in property <string> title;
+    in property <string> glyph;
+    in property <bool> active;
+    signal run();
+    width: 36px; height: 34px; padding: 0px; border-radius: 5px; border-width: 0px;
+    text <- root.title; accessible-name <- root.title;
+    background <- self.pressed ? #344c66 : root.active ? #294565 : hover.hovered ? #2c3b4f : #00000000;
+    clicked => {root.run.emit();}
+    Tooltip {text <- root.title; delay:320; timeout:2400;}
+    ButtonContent {
+        hover := HoverHandler {width:100%;height:100%;}
+        Path {x:9px;y:8px;width:18px;height:18px;viewbox-width:20;viewbox-height:20;
+            commands <- root.glyph; stroke-width:1.6px;fill:#00000000;
+            stroke <- root.active ? #9bd4ff : hover.hovered ? #ffffff : #c0d0e3;
+        }
+    }
+}
+
+export component LanguageChoice inherits Button {
+    in property <bool> selected;
+    in property <string> label;
+    signal choose();
+    text <- root.label; accessible-name <- root.label; checked <- root.selected;
+    padding:0px; height:30px; border-radius:5px; border-width:0px;
+    background <- self.pressed ? #34495c : root.selected ? #344858 : over.hovered ? #1c3043 : #00000000;
+    clicked => {root.choose.emit();}
+    ButtonContent {
+        over := HoverHandler {width:100%;height:100%;}
+        Text {width:100%; height:100%; horizontal-alignment:center; vertical-alignment:center;
+            text <- root.label; color <- root.selected ? #9df0dd : #c0cdde;
+            font-weight <- root.selected ? 670 : 500; font-size:13px;
+        }
+    }
+}
+
+export component LogicRow inherits Rectangle {
+    in property <RuleCard> rule;
+    in property <bool> running;
+    signal change(action:string);
+    x: 119px; y <- 111px + root.rule.slot * 62px; width: 578px; height: 54px; border-radius: 7px;
+    background <- root.rule.running ? #14463f : root.rule.chosen ? #2b4052 : #1d2a35;
+    border-width: 1px; border-color <- root.rule.running ? #6ce3b7 : root.rule.chosen ? #668aaa : #314350;
+    rule-index := Tool { x: 10px; y: 10px; width: 57px; title <- (root.rule.running ? "▶ " : "#") + (root.rule.index + 1); active <- root.rule.chosen; run => {root.change.emit("rule");} }
+    rule-condition := Tool { x: 80px; y: 10px; width: 166px; title <- root.rule.condition; run => {root.change.emit(root.running ? "rule" : "condition");} }
+    Path { x: 255px; y: 19px; width: 30px; height: 16px; viewbox-width: 30; viewbox-height: 16; stroke: #81b5bc; stroke-width: 2px; fill: #00000000; commands: "M1 8 H28 M22 2 L28 8 22 14"; }
+    rule-task := Tool { x: 296px; y: 10px; width: 171px; title <- root.rule.task; active <- root.rule.running; run => {root.change.emit(root.running ? "rule" : "task");} }
+    rule-enable := Tool { x: 482px; y: 10px; width: 83px; title <- root.rule.enabled ? @tr("enabled") : @tr("off"); active <- root.rule.enabled; run => {root.change.emit(root.running ? "rule" : "enable-rule");} }
+}
+
+export component DependencyFile inherits Rectangle {
+    in property <Entry> file;
+    in property <bool> selected;
+    signal pick();
+    y <- root.file.slot*59px;width:280px;height:51px;border-radius:5px;clip:true;
+    background <- root.selected ? #2d4d71 : #222a36;
+    Text {x:14px;y:6px;width:221px;font-size:14px;color:#e0ebff;text <- root.file.label;}
+    Text {x:14px;y:27px;font-size:12px;color:#98a8c0;text <- (root.file.chosen ? (@tr("model-file") + "   ") : (@tr("dependency") + "   "))+root.file.key+(" " + @tr("models"));}
+    Text {x:249px;y:14px;color:#a3c8e9;font-size:18px;text:"→";}
+    dependency-hit := TouchArea {width:100%;height:100%;accessible-name <- root.file.label;clicked=>{root.pick.emit();}}
+}
+
+export component DependentModel inherits Rectangle {
+    in property <Dependent> item;
+    signal pick();
+    y <- root.item.slot*59px;width:365px;height:51px;border-radius:5px;background <- root.item.current ? #26405e : #222a36;
+    Text {x:14px;y:6px;width:285px;font-size:14px;color:#dceafa;text <- root.item.name;}
+    Text {x:14px;y:27px;font-size:12px;color:#9fedd3;text <- root.item.count+(" " + @tr("objects"));}
+    Text {x:281px;y:17px;color:#96bbe3;font-size:12px;text <- @tr("references");}
+    dependent-hit := TouchArea {width:100%;height:100%;accessible-name <- root.item.name;clicked=>{root.pick.emit();}}
+}
+
+export component ModelStudy inherits Rectangle {
+    in property <meshasset3d> asset;
+    in property <float> k;
+    in property <float> ox;
+    in property <float> oy;
+    in property <float> oz;
+    in property <string> title;
+    width:306px;height:149px;background:#101923;border-radius:6px;
+    mesh-view := SceneView3D {x:2px;y:2px;width:302px;height:145px;camera:"mesh-eye";cache-rendering:true;scene-background:#111a24;ambient-intensity:0.76;
+        mesh-eye := Camera3D {position:Point3D.new(2.2,1.8,4);look-at-point:Point3D.new(0,0,0);orthographic-height:3.35;}
+        Light3D {kind:"directional";intensity:1.4;}
+        Model3D {mesh:"";mesh-asset <- root.asset;position <- Point3D.new(root.ox,root.oy,root.oz);scale <- Vector3D.new(root.k,root.k,root.k);}
+    }
+    Text {x:10px;y:9px;width:280px;font-size:12px;font-weight:650;color:#a9c9ef;text <- root.title;}
+}
+
+export component ReviewItem inherits Rectangle {
+    in property <ReviewRow> item;
+    in property <bool> prefab;
+    signal change(command:string);
+    width:681px; height:60px;
+    background <- root.item.slot%2==0 ? #262e3b : #222a36; border-radius:5px;
+    Text {x:12px; y:10px; width:168px; color:#dee8f5; font-weight:620; font-size:13px; text <- root.item.title;}
+    Text {x:12px; y:33px; width:174px; color:#90b7ee; font-size:12px; text <- root.item.detail;}
+    Text {x:190px; y:6px; width <- root.prefab ? 134px : 220px; height:48px; wrap:char-wrap; vertical-alignment:center; font-size:12px; color:#a7b7ce; text <- root.item.before;}
+    Text {x <- root.prefab ? 331px : 421px; y:20px; color:#859aba; font-size:15px; text:"→";}
+    Text {x <- root.prefab ? 355px : 454px; y:6px; width <- root.prefab ? 142px : 212px; height:48px; wrap:char-wrap; vertical-alignment:center; font-size:12px; font-weight:610; color:#8ae1c4; text <- root.item.after;}
+    full-change := TouchArea {visible <- root.prefab;width:505px;height:60px;accessible-name <- (@tr("expand") + " ")+root.item.detail;
+        clicked=>{root.change.emit("review-detail");}}
+    promote-one := Tool {visible <- root.prefab;x:510px;y:14px;width:83px;height:32px;title <- @tr("apply");active:true;run=>{root.change.emit("review-promote");}}
+    reset-one := Tool {visible <- root.prefab;x:600px;y:14px;width:69px;height:32px;title <- @tr("reset");run=>{root.change.emit("review-reset");}}
+}
+
+export component ReviewOption inherits Rectangle {
+    in property <Entry> item;
+    in property <bool> prefab;
+    signal pick();
+    y <- root.item.slot*43px;width:218px;height:39px;border-radius:5px;
+    background <- root.item.chosen ? #2b4262 : hover.hovered ? #2c3748 : #202731;
+    Text {x:11px;y:10px;width:20px;font-size:14px;color <- root.item.chosen ? #86c8ff : #8496af;text <- root.item.chosen ? (root.prefab ? "◆" : "✓") : "◇";}
+    Text {x:36px;y:10px;width:168px; font-size:13px;color:#dce6f4;text <- root.item.label;}
+    hover := HoverHandler {width:100%;height:100%;
+        review-pick := TouchArea {width:100%;height:100%;accessible-name <- root.item.label; clicked=>{root.pick.emit();}}
+    }
+}
+
+export component BenchRow inherits Rectangle {
+    in property <Entry> item;
+    signal choose();
+    width:222px;height:37px;border-radius:5px;
+    background <- root.item.chosen ? #293f60 : hover.hovered ? #313b4c : root.item.key<0 ? #1b283b : #202630;
+    Rectangle {visible <- root.item.chosen; y:6px;width:3px;height:25px;background:#72abfc;border-radius:2px;}
+    Text {x:12px;y:10px;width:199px;font-size:13px;color <- root.item.chosen || root.item.key<0 ? #bee0ff : #d0dbea;text <- root.item.label;}
+    hover := HoverHandler {width:100%;height:100%;
+        work-row-hit := TouchArea {width:100%;height:100%;accessible-name <- root.item.label;clicked=>{root.choose.emit();}}
+    }
+}
+
+export component LayoutCard inherits Rectangle {
+    in property <bool> active;
+    in property <int> layout-id;
+    in property <string> caption;
+    signal select();
+    width: 190px; height: 104px; border-radius: 7px; border-width:1px;
+    border-color <- root.active ? #48bdab : hover.hovered ? #75aeff : #34485e;
+    background <- root.active ? #173c40 : hover.hovered ? #2a3d59 : #1e2d40;
+    Rectangle {x:42px;y:10px;width:106px;height:58px;background:#101721;border-radius:3px;
+        Rectangle {x:3px;y:3px;width:100px;height:6px;background:#465365;}
+        Rectangle {x:3px;y:12px;width:18px;height:43px; background <- root.layout-id==2 ? #6195e0 : #364358; visible <- root.layout-id!=3;}
+        Rectangle {x:85px;y:12px;width:18px;height:43px;background:#364358;}
+        Rectangle {x <- root.layout-id==3 ? 3px : 24px; y:12px; width <- root.layout-id==3 ? 79px : 58px; height:43px; background:#31578c;}
+        Rectangle {visible <- root.layout-id==1; x:52px;y:12px; width:2px; height:43px; background:#131a25;}
+        Rectangle {visible <- root.layout-id==1; x:24px;y:33px; width:58px; height:2px; background:#131a25;}
+        for i in 3 : Rectangle { visible <- root.layout-id==2; x:6px; y <- 15px+i*13px; width:12px; height:10px; background:#243c5f; }
+    }
+    Text {width:100%;y:76px;font-size:13px; horizontal-alignment:center; text <- root.caption;color:#e0e9f7;}
+    hover := HoverHandler {width:100%;height:100%;
+        activate := TouchArea {width:100%;height:100%;accessible-name <- root.caption;clicked => {root.select.emit();}}
+    }
+}

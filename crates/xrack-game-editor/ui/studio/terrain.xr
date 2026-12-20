@@ -1,0 +1,200 @@
+import { RegionTile, Entry } from "records.xr";
+import { Tool } from "controls.xr";
+import { AreaRow } from "panels.xr";
+
+export component RegionPicker inherits Rectangle {
+    in property <bool> failed;
+    in property <int> indirect-mode;
+    in property <string> notice;
+    in property <[RegionTile]> region-tiles;
+    in property <int> world-filter;
+    in property <string> world-group-info;
+    in-out property <bool> world-saved;
+    in property <string> world-selection;
+    in-out property <string> world-set-name;
+    in property <[Entry]> world-sets;
+    in property <string> world-size;
+    in property <int> world-stride;
+    signal issue(verb: string, a: float, b: float, c: float, d: float);
+    function action(verb: string) { root.issue.emit(verb,0,0,0,0); }
+    background:#101722;
+    Rectangle {width:720px;height:48px;background:#1e2633;}
+    Text {x:19px;y:13px;font-size:17px;font-weight:680;color:#e6edfa;text <- @tr("world-partition");}
+    Text {x:118px;y:16px;width:272px;font-size:12px;color:#a2bad9;text <- root.world-size;}
+    world-light := Tool {x:397px;y:7px;width:162px;title <- root.indirect-mode==0?@tr("indirect-light-close"):root.indirect-mode==1?@tr("indirect-light-balanced"):@tr("indirect-light-fine");active <- root.indirect-mode>0;run=>{root.action("world-light");}}
+    world-bookmarks := Tool {x:568px;y:7px;width:136px;title <- root.world-saved?@tr("back-to-map"):(@tr("regions") + "   ")+Model.count(root.world-sets)+"/4";active <- root.world-saved || root.world-filter>=5;run=>{root.world-saved=!root.world-saved;}}
+    for tile in root.region-tiles : Rectangle {x <- tile.x*1px;y <- tile.y*1px;
+        width <- tile.side*1px - 2px;height <- tile.side*1px - 2px;clip:true;border-radius:3px;
+        border-width <- tile.selected ? 2px : 1px;
+        border-color <- tile.selected ? #ffc06f : tile.origin ? #80d1ff : tile.active ? #364c64 : #25303f;
+        background <- tile.selected ? #5e462e : !tile.active ? #141b26 : tile.green ? #1b453f : tile.populated ? #263f60 : #1a2637;
+        Text {visible <- tile.side>=56;x:7px;y:4px; font-size:10px;color:#8da6c3;text <- tile.heading;}
+        Text {width:100%;height:100%;font-size <- tile.side>=56 ? 12px:10px;font-weight:620;horizontal-alignment:center;
+            vertical-alignment:center;color <- tile.selected ? #ffdc9b : tile.active ? #e0edf7 : #65728a;text <- tile.caption;}
+        Rectangle {visible <- tile.origin;x <- (tile.side - 14)*1px;y:6px;width:7px;height:7px;border-radius:4px;background:#69baff;}
+        Rectangle {visible <- tile.green;x:5px;y <- (tile.side - 10)*1px;width:12px;height:3px;background:#47dba4;}
+        Rectangle {visible <- tile.populated;x:19px;y <- (tile.side - 10)*1px;width:12px;height:3px;background:#6faafe;}
+    }
+    Rectangle {x:18px;y:422px;width:684px;height:45px;border-radius:6px;background:#1c2532;}
+    Text {x:32px;y:436px;font-size:13px;color:#e3ebf5;text <- root.world-selection;}
+    Text {x:453px;y:437px;color:#8dbdff;font-size:12px;text <- @tr("object"); }
+    Text {x:488px;y:437px;color:#6de1bd;font-size:12px;text <- @tr("foliage"); }
+    Text {x:562px;y:437px;color:#8dbdff;font-size:12px;text <- (@tr("camera") + "    ")+root.world-stride*128+(" " + @tr("cells"));}
+    Rectangle {visible <- root.world-saved;y:49px;width:720px;height:369px;background:#141e2a;
+        TouchArea {width:100%;height:100%;}
+        Text {x:22px;y:21px;font-size:14px;color:#c6d6e9;font-weight:650;text <- @tr("regions-help");}
+        area-title := LineEdit {x:382px;y:10px;width:177px;height:33px;text <-> root.world-set-name;placeholder-text <- @tr("selection-name");accessible-name <- @tr("selection-name");}
+        area-save := Tool {x:567px;y:10px;width:130px;title <- @tr("save-selection");accent:true;run=>{root.action("world-set-save");}}
+        Text {visible <- Model.count(root.world-sets)==0;x:23px;y:110px;width:670px;color:#9fb4c8;font-size:14px;horizontal-alignment:center;text <- @tr("draw-a-box-on-the-map-return-here-to-name-it");}
+        for item in root.world-sets : AreaRow {area <- item;edit(action,index)=>{root.issue.emit(action,index,0,0,0);if action=="world-set-pick" && !root.failed{root.world-saved=false;}}}
+        Text {x:22px;y:296px;width:383px;height:58px;wrap:word-wrap;font-size:13px;color <- root.failed?#f68f8e:#91cdd6;text <- root.failed?root.notice:root.world-group-info;}
+        area-include := Tool {x:411px;y:294px;width:137px;title <- @tr("load-group-only");active <- root.world-filter==5;run=>{root.action("world-set-load");if !root.failed{root.world-saved=false;}}}
+        area-exclude := Tool {x:558px;y:294px;width:137px;title <- @tr("exclude-group");active <- root.world-filter==6;run=>{root.action("world-set-exclude");if !root.failed{root.world-saved=false;}}}
+    }
+}
+
+export component LandscapeTools inherits Rectangle {
+    in-out property <int> biome;
+    in-out property <int> brush-radius;
+    in-out property <int> brush-strength;
+    in property <string> budget-name;
+    in-out property <int> density;
+    in-out property <bool> dragging;
+    in-out property <bool> erasing;
+    in property <bool> failed;
+    in property <string> foliage-model;
+    in property <int> ground-mode;
+    in-out property <int> ground-tool;
+    in property <bool> has-terrain;
+    in-out property <bool> landscape;
+    in property <int> loaded-cells;
+    in-out property <int> max-slope;
+    in-out property <bool> mirror-brush;
+    in-out property <bool> paint-erase;
+    in property <bool> paint-locked;
+    in-out property <int> paint-power;
+    private property <float> paint-pressure: 60;
+    in property <[Entry]> paint-rows;
+    in property <bool> paint-stack;
+    in property <bool> paint-visible;
+    in property <int> plant-count;
+    in-out property <int> plant-radius;
+    in-out property <int> plant-scale;
+    in-out property <int> plant-seed;
+    in property <int> proxy-count;
+    in-out property <int> species;
+    in property <string> stream-quality;
+    in property <int> visible-plants;
+    in property <int> world-filter;
+    in property <bool> world-proxies;
+    in property <int> world-radius;
+    signal focus-editor();
+    signal issue(verb: string, a: float, b: float, c: float, d: float);
+    function action(verb: string) { root.issue.emit(verb,0,0,0,0); }
+    signal landscape-tool(mode:int);
+    background:#192431;
+    terrain-block := TouchArea {width:100%; height:100%;}
+    Rectangle {width:100%;height:45px;background:#202835;
+        sculpt-mode := Tool {x:5px;y:6px;width:51px;height:32px;title <- @tr("terrain");active <- root.ground-mode==0;quiet:true;run=>{root.landscape-tool.emit(0);}}
+        plants-mode := Tool {x:57px;y:6px;width:51px;height:32px;title <- @tr("foliage-2");active <- root.ground-mode==1;quiet:true;run=>{root.landscape-tool.emit(1);}}
+        cells-mode := Tool {x:109px;y:6px;width:51px;height:32px;title <- @tr("cells-2");active <- root.ground-mode==2;quiet:true;run=>{root.landscape-tool.emit(2);}}
+        end-terrain := Tool {x:165px;y:6px;width:50px;height:32px;title <- @tr("done");run=>{root.landscape=false;root.dragging=false;}}
+    }
+    Rectangle {visible <- root.ground-mode==0 && root.paint-stack;width:100%;height:100%;background:#00000000;
+        Text {x:12px;y:56px;color:#a9c2de;font-size:13px;text <- @tr("add-paint-layer");}
+        for t in 6:Tool {x <- 10px+t%3*70px;y <- t<3?81px:116px;width:65px;height:29px;
+            title <- t==0?@tr("grass"):t==1?@tr("soil"):t==2?@tr("rock"):t==3?@tr("road"):t==4?@tr("water"):@tr("bridge");run=>{root.issue.emit("paint-layer-new",t,0,0,0);}}
+        GridView {x:8px;y:155px;width:213px;height:133px;cell-width:197px;cell-height:32px;background:#131e2d;
+            for layer in root.paint-rows:Tool{width:194px;height:30px;title <- layer.label;active <- layer.chosen;run=>{root.issue.emit("paint-layer-pick",layer.key,0,0,0);}}}
+        paint-show := Tool {x:9px;y:296px;width:65px;height:29px;title <- root.paint-visible?@tr("hide"):@tr("show");run=>{root.action("paint-layer-visible");}}
+        paint-lock := Tool {x:79px;y:296px;width:65px;height:29px;title <- root.paint-locked?@tr("unlock-2"):@tr("lock");active <- root.paint-locked;run=>{root.action("paint-layer-lock");}}
+        paint-remove := Tool {x:149px;y:296px;width:65px;height:29px;title <- @tr("remove");danger:true;run=>{root.action("paint-layer-delete");}}
+        paint-up := Tool {x:9px;y:332px;width:99px;height:29px;title <- @tr("move-up-2");run=>{root.issue.emit("paint-layer-move",1,0,0,0);}}
+        paint-down := Tool {x:115px;y:332px;width:99px;height:29px;title <- @tr("move-down-2");run=>{root.issue.emit("paint-layer-move",-1,0,0,0);}}
+        paint-fade := Tool {x:9px;y:368px;width:99px;height:29px;title <- @tr("opacity");run=>{root.issue.emit("paint-layer-fade",-1,0,0,0);}}
+        paint-bold := Tool {x:115px;y:368px;width:99px;height:29px;title <- @tr("opacity-2");run=>{root.issue.emit("paint-layer-fade",1,0,0,0);}}
+        paint-erase := Tool {x:9px;y:406px;width:98px;height:30px;active <- root.paint-erase;title <- root.paint-erase?@tr("erasing"):@tr("painting");run=>{root.paint-erase=!root.paint-erase;}}
+        paint-radius := Tool {x:115px;y:406px;width:99px;height:30px;title <- (@tr("radius") + " ")+root.brush-radius+" ›";run=>{root.brush-radius=root.brush-radius%12+1;}}
+        Text {x:11px;y:448px;color:#abdfcf;font-size:12px;text <- (@tr("strength") + "   ")+root.paint-power+"%";}
+        paint-strength := Slider {x:9px;y:466px;width:203px;height:32px;minimum:1;maximum:100;step:1;value <-> root.paint-pressure;released(v)=>{root.paint-power=Math.round(v);}}
+        Text {x:12px;y:509px;width:200px;height:50px;wrap:word-wrap;color:#93aac6;font-size:12px;text <- @tr("terrain-layer-help");}
+    }
+    Rectangle {visible <- root.ground-mode==0 && !root.paint-stack;width:100%;height:100%;background:#00000000;
+    Text { x:13px; y:60px; text <- @tr("sculpt-2"); font-weight:620; font-size:13px; color:#aab8cf; }
+    for i in 4 : Tool { x <- 12px + (i%2)*105px; y <- 86px + (i>=2 ? 40px : 0px); width:99px;
+        active <- root.ground-tool==i; title <- i==0 ? @tr("raise") : i==1 ? @tr("lower") : i==2 ? @tr("smooth") : @tr("flatten"); run => {root.ground-tool=i;} }
+    Text { x:13px; y:182px; text <- @tr("surface"); color:#aab8cf; font-size:13px; font-weight:620; }
+    for i in 6 : Tool { x <- 12px+(i%2)*105px; y <- 207px+(i>=4 ? 80px : i>=2 ? 40px : 0px); width:99px;
+        active <- root.ground-tool==i+4; title <- i==0 ? @tr("grass-2") : i==1 ? @tr("soil-2") : i==2 ? @tr("rock-2") : i==3 ? @tr("road-2") : i==4 ? @tr("water-2") : @tr("bridge-2");
+        run => {root.ground-tool=i+4;} }
+    for i in 6 : Rectangle { x <- 23px+(i%2)*105px; y <- 219px+(i>=4 ? 80px : i>=2 ? 40px : 0px);
+        width:10px; height:10px; border-radius:3px;
+        background <- i==0 ? #539b74 : i==1 ? #a5745e : i==2 ? #8f97a3 : i==3 ? #d5c6ab : i==4 ? #5797dc : #bd915f; }
+    Text { x:13px; y:337px; text <- @tr("brush"); color:#aab8cf; font-size:13px; font-weight:620; }
+    brush-less := Tool { x:12px; y:364px; width:38px; title:"−"; run => {root.brush-radius=Math.max(1,root.brush-radius - 1);} }
+    Text {x:58px; y:372px; width:112px; horizontal-alignment:center; text <- (@tr("radius") + "  ")+root.brush-radius+(" " + @tr("cells-3")); color:#d4dce8; font-size:13px;}
+    brush-more := Tool { x:177px; y:364px; width:38px; title:"＋"; run => {root.brush-radius=Math.min(12,root.brush-radius+1);} }
+    lift-less := Tool { x:12px; y:406px; width:38px; title:"−"; run => {root.brush-strength=Math.max(5,root.brush-strength - 5);} }
+    Text {x:58px; y:414px; width:112px; horizontal-alignment:center; text <- (@tr("height") + "  ")+root.brush-strength+" cm"; color:#d4dce8; font-size:13px;}
+    lift-more := Tool { x:177px; y:406px; width:38px; title:"＋"; run => {root.brush-strength=Math.min(100,root.brush-strength+5);} }
+    brush-mirror := Tool { x:12px; y:452px; width:203px; active <- root.mirror-brush;
+        title <- root.mirror-brush ? @tr("symmetry-on") : @tr("symmetry-off"); run => {root.mirror-brush=!root.mirror-brush;} }
+    Text { x:14px; y:510px; width:198px; height:76px; wrap:word-wrap; font-size:12px; color:#9aaec5;
+        text <- root.has-terrain ? @tr("sculpt-help") : @tr("terrain-help"); }
+    }
+    Rectangle {visible <- root.ground-mode==1; width:100%;height:100%;background:#00000000;
+        Text {x:12px;y:58px;color:#c9d8eb;font-weight:650;font-size:14px;text <- @tr("foliage-brush");}
+        Text {x:114px;y:59px;width:95px;horizontal-alignment:right;color:#86c9ac;font-size:12px;text <- root.plant-count+(" " + @tr("instances-2"));}
+        for i in 4 : Tool {x <- 12px+(i%2)*104px; y <- 85px+(i>=2 ? 39px:0px);width:98px;height:34px;
+            title <- i==0 ? @tr("fir") : i==1 ? @tr("tree") : i==2 ? @tr("grass-3") : @tr("rock-2"); active <- root.species==i;
+            run=>{root.species=i;root.biome=0;root.action("world-mode");root.focus-editor.emit();}}
+        for i in 4 : Rectangle {x <- 20px+(i%2)*104px; y <- 98px+(i>=2 ? 39px:0px);width:9px;height:9px;border-radius:3px;
+            background <- i==0 ? #43c498 : i==1 ? #aed370 : i==2 ? #dee68c : #a0b2c9;}
+        paint-plants := Tool {x:12px;y:174px;width:98px;height:32px;title <- @tr("paint");active <- !root.erasing;run=>{root.erasing=false;}}
+        erase-plants := Tool {x:116px;y:174px;width:98px;height:32px;title <- @tr("erase");active <- root.erasing;run=>{root.erasing=true;}}
+        for k in 5 : Tool {x:12px;y <- 222px+k*40px;width:37px;height:32px;title:"−";
+            run=>{
+                if k==0 {root.plant-radius=Math.max(8,root.plant-radius - 8);}
+                if k==1 {root.density=Math.max(1,root.density - 5);}
+                if k==2 {root.plant-scale=Math.max(40,root.plant-scale - 10);}
+                if k==3 {root.max-slope=Math.max(0,root.max-slope - 5);}
+                if k==4 {root.plant-seed=Math.max(1,root.plant-seed - 1);}
+            }}
+        for k in 5 : Text {x:50px;y <- 230px+k*40px;width:126px;font-size:13px;horizontal-alignment:center;color:#d9e6f9;
+            text <- k==0 ? (@tr("radius") + "   ")+root.plant-radius : k==1 ? (@tr("density") + "   ")+root.density+"%" : k==2 ? (@tr("scale") + "   ")+root.plant-scale+"%" : k==3 ? (@tr("max-slope") + "   ")+root.max-slope+"°" : (@tr("seed") + "   ")+root.plant-seed;}
+        for k in 5 : Tool {x:177px;y <- 222px+k*40px;width:37px;height:32px;title:"＋";
+            run=>{
+                if k==0 {root.plant-radius=Math.min(320,root.plant-radius+8);}
+                if k==1 {root.density=Math.min(100,root.density+5);}
+                if k==2 {root.plant-scale=Math.min(180,root.plant-scale+10);}
+                if k==3 {root.max-slope=Math.min(90,root.max-slope+5);}
+                if k==4 {root.plant-seed=Math.min(9999,root.plant-seed+1);}
+            }}
+        symmetric-plants := Tool {x:12px;y:427px;width:202px;active <- root.mirror-brush;
+            title <- root.mirror-brush ? @tr("symmetry-on"):@tr("symmetry-off"); run=>{root.mirror-brush=!root.mirror-brush;}}
+        next-plant-mesh := Tool {x:12px;y:468px;width:153px;height:32px;title <- root.foliage-model+"   ›";run=>{root.action("world-model");}}
+        default-plant-mesh := Tool {x:170px;y:468px;width:45px;height:32px;quiet:true;title <- @tr("reset-4");run=>{root.action("world-default");}}
+        Text {x:13px;y:510px;width:199px;height:46px;wrap:word-wrap;color:#93aaca;font-size:12px;
+            text <- @tr("foliage-help");}
+    }
+    Rectangle {visible <- root.ground-mode==2;width:100%;height:100%;background:#00000000;
+        Text {x:12px;y:61px;color:#dae6f8;font-size:14px;font-weight:660;text <- @tr("cells-4");}
+        world-only := Tool {x:12px;y:89px;width:200px;title <- @tr("load-selection");active <- root.world-filter==1;run=>{root.action("world-only");}}
+        world-exclude := Tool {x:12px;y:129px;width:200px;title <- @tr("exclude-selection");active <- root.world-filter==2;run=>{root.action("world-exclude");}}
+        world-all := Tool {x:12px;y:169px;width:200px;title <- @tr("load-all");active <- root.world-filter==0;run=>{root.action("world-all");}}
+        world-focus := Tool {x:12px;y:209px;width:200px;title <- @tr("focus-selection");run=>{root.action("world-focus");if !root.failed {root.landscape=false;}}}
+        Rectangle {x:12px;y:258px;width:200px;height:1px;background:#364153;}
+        world-follow := Tool {x:12px;y:273px;width:200px;title <- @tr("follow-camera");active <- root.world-filter==3;run=>{root.action("world-follow");}}
+        radius-down := Tool {x:12px;y:314px;width:36px;title:"−";run=>{root.issue.emit("world-radius",-1,0,0,0);}}
+        Text {x:52px;y:323px;width:120px;text <- (@tr("range") + "  ")+root.world-radius+(" " + @tr("cells-3"));horizontal-alignment:center;font-size:13px;color:#d6e8fb;}
+        radius-up := Tool {x:176px;y:314px;width:36px;title:"＋";run=>{root.issue.emit("world-radius",1,0,0,0);}}
+        world-proxies := Tool {x:12px;y:354px;width:200px;active <- root.world-proxies;title <- root.world-proxies ? @tr("foliage-proxies-on"):@tr("foliage-proxies-off");run=>{root.action("world-proxies");}}
+        Rectangle {x:12px;y:407px;width:200px;height:75px;background:#131923;border-radius:5px;
+            Text {x:10px;y:13px;color:#c9ddf8;font-size:12px;text <- (@tr("foliage-cells") + "  ")+root.loaded-cells+("     " + @tr("proxy") + "  ")+root.proxy-count;}
+            Text {x:10px;y:42px;color:#81d7b5;font-size:12px;text <- (@tr("instances-2") + "  ")+root.visible-plants+" / "+root.plant-count;}}
+        world-budget := Tool {x:116px;y:539px;width:96px;height:30px;title <- root.budget-name+" ›";run=>{root.action("world-budget");}}
+        world-quality := Tool {x:12px;y:539px;width:100px;height:30px;title <- root.stream-quality+" ›";run=>{root.action("world-quality");}}
+        partition-preview := Tool {x:12px;y:494px;width:200px;height:36px;title <- @tr("play-cells");play-action:true;
+            glyph:"M4 2 L18 10 L4 18 Z";run=>{root.action("world-preview");root.focus-editor.emit();}}
+    }
+}

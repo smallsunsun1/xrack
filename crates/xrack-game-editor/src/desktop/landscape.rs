@@ -112,7 +112,7 @@ impl Editor {
             };
             let path = path.iter().copied().map(convert).collect::<Vec<_>>();
             t.stroke_path(&path, size * t.spacing(), brush, mirror, hardness)?;
-            map.to_tiled()?;
+            map.to_scene()?;
             prepared = Some(terrain_mesh(map)?);
             Ok::<_, io::Error>(())
         })?;
@@ -274,7 +274,7 @@ impl Editor {
                 }
                 _ => return Err(invalid("Unknown paint action")),
             }
-            map.to_tiled()?;
+            map.to_scene()?;
             terrain_mesh(map)?;
             Ok::<_, io::Error>(())
         })?;

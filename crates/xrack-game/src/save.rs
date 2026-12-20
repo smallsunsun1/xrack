@@ -13,8 +13,11 @@ use std::{
     io::{self, Read, Write},
     path::Path,
 };
-use xrack_ecs::{ComponentData, Inspection, Reflect, Registry, Resource, World};
+use xrack_ecs::{ComponentData, Reflect, Registry, Resource, World};
 use xrack_runtime::scene3d::{Transform3D, Vector3D};
+
+mod resources;
+pub use resources::{ModuleResources, ResourceMigration, ResourceSchema};
 
 const FORMAT: u32 = 2;
 pub const MAX_SAVE_BYTES: usize = 16 * 1024 * 1024;
@@ -109,7 +112,7 @@ impl SceneSave {
                 velocity,
             });
         }
-        let source = serde_json::from_slice(&map.to_tiled()?)?;
+        let source = map.scene_value()?;
         let save = Self {
             version: FORMAT,
             tick: time.tick,
@@ -135,10 +138,7 @@ impl SceneSave {
             return Err(invalid("runtime level dimensions differ"));
         }
         let mut save = Self::capture(live, layer, world, registry, time)?;
-        save.layout = Some(std::mem::replace(
-            &mut save.source,
-            serde_json::from_slice(&authored.to_tiled()?)?,
-        ));
+        save.layout = Some(std::mem::replace(&mut save.source, authored.scene_value()?));
         Ok(save)
     }
     pub fn capture_resource<T: Resource + Reflect + Default>(
@@ -149,12 +149,8 @@ impl SceneSave {
         if key.trim().is_empty() || self.resources.contains_key(key) {
             return Err(invalid("missing or duplicate resource key"));
         }
-        let value = world
-            .resource::<T>()
-            .ok_or_else(|| invalid("resource absent"))?;
-        let record = Inspection::collect(value).stored;
-        T::from_fields(&record).map_err(io::Error::other)?;
-        self.resources.insert(key.into(), record);
+        self.resources
+            .insert(key.into(), resources::record::<T>(world)?);
         Ok(())
     }
     fn validate(&self, map: &WorldMap) -> io::Result<()> {
@@ -185,11 +181,11 @@ impl SceneSave {
     pub fn captured_layout(&self) -> io::Result<Option<WorldMap>> {
         self.layout
             .as_ref()
-            .map(|layout| WorldMap::from_tiled(&serde_json::to_vec(layout)?))
+            .map(|layout| WorldMap::from_scene(&serde_json::to_vec(layout)?))
             .transpose()
     }
     pub fn restore(&self, expected: &WorldMap, registry: &Registry) -> io::Result<RestoredScene> {
-        let authored = WorldMap::from_tiled(&serde_json::to_vec(&self.source)?)?;
+        let authored = WorldMap::from_scene(&serde_json::to_vec(&self.source)?)?;
         authored.validate_components(registry)?;
         if authored != *expected {
             return Err(invalid("checkpoint belongs to a different scene revision"));

@@ -91,7 +91,14 @@ struct WindowFrame {
 }
 impl WindowProfiler {
     pub(crate) fn new(options: FrameProfileOptions) -> Option<Self> {
-        let directory = options.output.or_else(|| {
+        #[cfg(target_os = "ios")]
+        let capture = std::env::var("XRACK_IOS_CAPTURE")
+            .ok()
+            .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|id| std::env::temp_dir().join(format!("xrack-profile-{id}")));
+        #[cfg(not(target_os = "ios"))]
+        let capture = None;
+        let directory = options.output.or(capture).or_else(|| {
             std::env::var_os("XRACK_FRAME_PROFILE_DIR")
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from)

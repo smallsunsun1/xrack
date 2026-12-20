@@ -1,5 +1,6 @@
-//! Flat 2D and XZ world authoring. Coordinates are Tiled pixels, measured
-//! from the top left. Gameplay code owns scale, origin and object classes.
+//! Scene documents, revision tracking and map editing. Map point placements
+//! use top-left pixels. Spatial nodes own a parent-local transform and expose
+//! a derived pin for map tooling.
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -8,12 +9,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod document;
+pub use document::pages::{CellObject, CellSession, SceneArchive, ScenePage};
 mod generated;
 pub(crate) use generated::GeneratedRecord;
 pub use generated::{GeneratedObject, Generation};
 
 pub const MAX_MAP_BYTES: usize = 2 * 1024 * 1024;
-const MAX_OBJECTS: usize = 8192;
+const MAX_TILED_OBJECTS: usize = 8192;
+pub const MAX_SCENE_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_SCENE_OBJECTS: usize = 262_144;
+const MAX_OBJECTS: usize = MAX_SCENE_OBJECTS;
 
 #[derive(
     xrack_ecs::Component, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize,
@@ -30,7 +36,7 @@ pub struct WorldMap {
     pub tile_size: [u32; 2],
     pub objects: Vec<Placement>,
     pub scene: crate::authoring::Scene,
-    // Tiled's display name is independent of the gameplay class and object ID.
+    // Display names are independent of the class and object ID.
     labels: BTreeMap<u32, String>,
     next_id: u32,
 }
@@ -100,7 +106,8 @@ impl WorldMap {
             index.check(self, self.next_id, MAX_OBJECTS)?;
         }
         self.validate_generated()?;
-        self.scene.validate(self)
+        self.scene.validate(self)?;
+        self.scene_frame().map(drop)
     }
     pub fn place(&mut self, kind: &str, at: [u32; 2]) -> io::Result<u32> {
         let [w, h] = self.extent().ok_or_else(|| invalid("invalid map size"))?;
@@ -123,7 +130,7 @@ impl WorldMap {
         });
         Ok(id)
     }
-    /// Optional Tiled object name. Classes remain stable across renames.
+    /// Optional object label. Classes remain stable across renames.
     pub fn label(&self, id: u32) -> Option<&str> {
         self.labels.get(&id).map(String::as_str)
     }
@@ -155,10 +162,37 @@ impl WorldMap {
         self.objects.iter_mut().find(|o| o.id == id)
     }
     pub fn remove(&mut self, id: u32) -> bool {
+        if self.scene.has_spatial_objects() {
+            let Ok(frame) = self.scene_frame() else {
+                return false;
+            };
+            let mut detached = Vec::new();
+            for node in frame
+                .objects
+                .values()
+                .filter(|node| node.parent == Some(id))
+            {
+                let Ok(fields) =
+                    crate::scene::SceneTransform::from_matrix(node.world).and_then(|v| v.fields())
+                else {
+                    return false;
+                };
+                let mut data = self.scene.components(node.id).cloned().unwrap_or_default();
+                data.insert(crate::scene::TRANSFORM.into(), fields);
+                detached.push((node.id, data));
+            }
+            if self.detach_prefab(id).is_err() {
+                return false;
+            }
+            for (id, data) in detached {
+                self.scene.assign(id, data);
+            }
+        } else {
+            self.scene.detach(id);
+        }
         if let Some(film) = &mut self.scene.cinematic {
             film.actors.remove(&id);
         }
-        self.scene.detach(id);
         self.scene.unlink(id);
         self.labels.remove(&id);
         let before = self.objects.len();
@@ -192,7 +226,7 @@ impl WorldMap {
         let objects = layer["objects"]
             .as_array()
             .ok_or_else(|| invalid("missing Tiled objects"))?;
-        if objects.len() > MAX_OBJECTS {
+        if objects.len() > MAX_TILED_OBJECTS {
             return Err(invalid("too many map objects"));
         }
         for obj in objects {
@@ -231,6 +265,9 @@ impl WorldMap {
     }
     fn encode(&self, base: Option<&[u8]>) -> io::Result<Vec<u8>> {
         self.validate()?;
+        if self.objects.len() > MAX_TILED_OBJECTS {
+            return Err(invalid("Too many objects for a Tiled map"));
+        }
         let mut doc: Value = match base {
             Some(bytes) => serde_json::from_slice(bytes)?,
             None => {
@@ -282,12 +319,17 @@ impl WorldMap {
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let limit = if path.extension().is_some_and(|v| v == "xrscene") {
+        MAX_SCENE_BYTES
+    } else {
+        MAX_MAP_BYTES
+    };
     let mut bytes = Vec::new();
     File::open(path)?
-        .take(MAX_MAP_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_MAP_BYTES {
-        return Err(invalid("map exceeds size limit"));
+    if bytes.len() > limit {
+        return Err(invalid("Scene or map exceeds size limit"));
     }
     Ok(bytes)
 }
@@ -297,13 +339,28 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 pub struct MapFile {
     path: PathBuf,
     original: Option<Vec<u8>>,
+    partial: Option<CellSession>,
 }
 impl MapFile {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
             original: None,
+            partial: None,
         }
+    }
+    pub fn open_cells(
+        path: impl Into<PathBuf>,
+        cells: &[crate::partition::Cell],
+    ) -> io::Result<(Self, WorldMap)> {
+        let mut file = Self::new(path);
+        let (session, map) = CellSession::open(&file.path, cells)?;
+        file.original = Some(map.to_scene()?);
+        file.partial = Some(session);
+        Ok((file, map))
+    }
+    pub fn cell_session(&self) -> Option<&CellSession> {
+        self.partial.as_ref()
     }
     pub fn path(&self) -> &Path {
         &self.path
@@ -327,8 +384,19 @@ impl MapFile {
         streaming: bool,
         check: impl FnOnce(&WorldMap) -> io::Result<()>,
     ) -> io::Result<WorldMap> {
+        if let Some(session) = &self.partial {
+            let (next, map) = CellSession::open(&self.path, session.cells())?;
+            check(&map)?;
+            self.original = Some(map.to_scene()?);
+            self.partial = Some(next);
+            return Ok(map);
+        }
         let bytes = read(&self.path)?;
-        let mut map = WorldMap::from_tiled(&bytes)?;
+        let mut map = if self.is_scene() {
+            WorldMap::from_scene(&bytes)?
+        } else {
+            WorldMap::from_tiled(&bytes)?
+        };
         if map.scene.foliage.pages().is_some() {
             let file = crate::foliage::PageFile::open(
                 &self.path,
@@ -354,6 +422,9 @@ impl MapFile {
     }
     /// Preflight a multi-document save. Each write repeats the comparison.
     pub fn check_revision(&self) -> io::Result<()> {
+        if let Some(session) = &self.partial {
+            return session.check(&self.path);
+        }
         let same = match self.baseline() {
             Some(original) => read(&self.path)? == original,
             None => !self.path.try_exists()?,
@@ -366,12 +437,34 @@ impl MapFile {
         }
         Ok(())
     }
-    /// Encode the unsaved document, retaining unrelated Tiled layers.
+    pub fn is_scene(&self) -> bool {
+        self.path.extension().is_some_and(|ext| ext == "xrscene")
+    }
+    /// Native scenes are self contained. Preserve foreign metadata only
+    /// when explicitly saving a Tiled file.
+
     pub fn snapshot(&self, map: &WorldMap) -> io::Result<Vec<u8>> {
-        map.encode(self.original.as_deref())
+        if self.is_scene() {
+            map.to_scene()
+        } else {
+            map.encode(self.original.as_deref())
+        }
     }
     pub fn save(&mut self, map: &WorldMap) -> io::Result<()> {
         let bytes = self.snapshot(map)?;
+        if let Some(session) = &mut self.partial {
+            session.save(&self.path, map)?;
+            self.original = Some(bytes);
+            return Ok(());
+        }
+        // Serialize whole-document replacements with incremental writers.
+        let _guard = if self.is_scene() && self.original.is_some() {
+            let f = File::options().read(true).write(true).open(&self.path)?;
+            f.try_lock().map_err(io::Error::other)?;
+            Some(f)
+        } else {
+            None
+        };
         let name = self
             .path
             .file_name()
@@ -1071,7 +1164,8 @@ impl WorldMap {
             }
             let incoming = theirs.at;
             let current = ours.at;
-            if incoming != obj.at
+            if self.transform3d(id)?.is_none()
+                && incoming != obj.at
                 && current != incoming
                 && (current == obj.at
                     || choose(EditConflict {
@@ -1155,6 +1249,7 @@ impl WorldMap {
             }
             merged.scene.assign(id, data);
         }
+        merged.sync_anchors()?;
         merged.validate()?;
         merged.instantiate_world(registry)?;
         Ok(merged)

@@ -71,7 +71,10 @@ pub(super) mod extensions;
 mod fxaa;
 pub mod world;
 pub(super) use custom_effect::{has_history as has_effect_history, uses_clock as has_effect_clock};
+pub(crate) mod capabilities;
 mod environment;
+#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+mod first_draw;
 mod fog;
 mod grid;
 mod instance_compact;
@@ -666,6 +669,8 @@ pub(super) struct SceneRenderer {
     pub(crate) triangle_path: world::TrianglePath,
     pub(crate) triangle_calibration: Option<render_world::calibration::Calibration>,
     pub(crate) world_textures: world::budget::Pool,
+    #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+    pub(crate) first_draw: Option<first_draw::Batch>,
     pub(crate) transient_textures: crate::transient_textures::TransientTextures,
     reflections: Reflections,
     probe_debug: probe_debug::ProbeDebug,
@@ -6668,6 +6673,20 @@ impl SceneRenderer {
         );
         #[cfg(all(xrg_experiment, xrg_live))]
         trace_stages.mark("bindings");
+        #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+        if !capturing
+            && !offscreen
+            && let Some(draws) = &draws
+            && let Some(batch) = &mut self.first_draw
+        {
+            if batch.launch(ctx.device, queue, &mut scene.meshes, draws, opaque_output)
+                && let Some(planner) = &mut scene.planner
+            {
+                // The first-view jobs use the exact visible variants. Avoid
+                // serial compilation of hypothetical skin/cull combinations.
+                planner.preload = false;
+            }
+        }
         if let (Some(planner), Some(batch)) = (&mut scene.planner, &draws)
             && output.receiver.taps != 0
             && planner.preload

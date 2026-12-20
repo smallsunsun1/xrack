@@ -71,7 +71,10 @@ impl<'a> Generator<'a> {
         let value = op.attr("value")?;
         let arg = |i| self.expr_in(self.operand(op, i)?, context);
         Ok(match op.kind() {
-            OperationKind::Literal => literal(value, value_type(op)?)?,
+            OperationKind::Literal => match self.bank {
+                Some(bank) => bank.literal(value, value_type(op)?)?,
+                None => literal(value, value_type(op)?)?,
+            },
             OperationKind::SourceDirectory => self.emit_source_directory(op)?,
             OperationKind::SystemColorScheme
             | OperationKind::SystemLayoutDirection

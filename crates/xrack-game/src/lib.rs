@@ -35,6 +35,7 @@ pub mod partition;
 pub mod replication;
 pub mod rules;
 pub mod save;
+pub mod scene;
 pub mod scenes;
 pub mod spatial;
 pub mod spawn;

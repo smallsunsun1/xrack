@@ -153,11 +153,14 @@ def xr_mobile_application(
         app_icon_background = None,
         ios_development_region = None,
         mobile_live = False,
+        native_mlir = False,
         capabilities = {},
         deep_links = {},
         link_associations = {}):
     """Declare android_<name>, android_<name>_bundle, ios_<name> and ios_<name>_device_binary.
 
+    Set native_mlir for a Rust host that links the actor compiler without
+    enabling the development live-reload service.
     The Rust crate root calls xrack_platform_winit::mobile_main!. A custom Android
     manifest can use ${xrackNativeLibrary} for android.app.lib_name. The native-rule
     options accept app-specific inputs such as Android signing keys and the iOS
@@ -276,6 +279,7 @@ def xr_mobile_application(
             substitutions = metadata | {
                 "@XRACK_DEVELOPMENT_REGION@": _xml(region),
                 "@XRACK_USAGE@": services.usage + links.plist,
+                "@XRACK_LAUNCH_SCREEN@": "" if apple.get("launch_storyboard") else "<key>UILaunchScreen</key><dict/>",
             },
         )
         ios_infoplists = [info_plist]
@@ -287,7 +291,7 @@ def xr_mobile_application(
     rust_shared_library(
         name = android_native,
         crate_features = ["xrack-mobile-live"] if mobile_live else [],
-        rustc_flags = ["-Clink-arg=-lc++_static", "-Clink-arg=-lc++abi"] if mobile_live else [],
+        rustc_flags = ["-Clink-arg=-lc++_static", "-Clink-arg=-lc++abi"] if mobile_live or native_mlir else [],
         crate_name = android_library,
         srcs = [src] + srcs,
         crate_root = src,

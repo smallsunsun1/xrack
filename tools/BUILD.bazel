@@ -10,14 +10,14 @@ expand_template(
     name = "profile_template_source",
     out = "profile/main.xr",
     substitutions = {"@APP_NAME@": '"Pocket ID"'},
-    template = "mobile/templates/profile.xr.in",
+    template = "//templates:mobile/profile.xr.in",
 )
 
 expand_template(
     name = "profile_template_scenario",
     out = "profile/main.xrtest",
     substitutions = {},
-    template = "mobile/templates/profile.xrtest.in",
+    template = "//templates:mobile/profile.xrtest.in",
 )
 
 xr_ui_test(
@@ -30,7 +30,7 @@ expand_template(
     name = "profile_live_main",
     out = "profile/main.rs",
     substitutions = {},
-    template = "mobile/templates/profile.rs.in",
+    template = "//templates:mobile/profile.rs.in",
 )
 
 xr_mobile_live_application(
@@ -256,7 +256,7 @@ expand_template(
     name = "mobile_starter_source",
     out = "mobile_starter.xr",
     substitutions = {"@APP_NAME@": '"XRack Starter"'},
-    template = "mobile/templates/main.xr.in",
+    template = "//templates:mobile/main.xr.in",
 )
 
 xr_ui_library(
@@ -279,7 +279,7 @@ rust_test(
     ],
 )
 
-_MOBILE_SCAFFOLD = glob(["mobile/templates/*.in"]) + [
+_MOBILE_SCAFFOLD = ["//templates:mobile_scaffold"] + [
     "//:.bazelversion",
     "//:MODULE.bazel",
     "//mlir:mobile_binding_inputs",
@@ -290,11 +290,19 @@ _MOBILE_SCAFFOLD = glob(["mobile/templates/*.in"]) + [
     "//examples/mobile-permissions:capabilities.bzl",
     "//examples/mobile-permissions:permissions.xr",
     "//examples/video:mobile.xr",
+    "//crates/xrack:ui_modules",
+    "//templates:switchyard/switchyard.xrtest",
+    "//templates:switchyard/ui/dock.xrstage",
+    "//templates:switchyard/ui/ridge.xrstage",
+    "//templates:switchyard/ui/switchyard.xr",
 ]
 
 py_library(
     name = "mobile_scaffold",
-    srcs = ["mobile/new_mobile_app.py"],
+    srcs = [
+        "mobile/game_export.py",
+        "mobile/new_mobile_app.py",
+    ],
     data = _MOBILE_SCAFFOLD,
     imports = ["mobile"],
 )
@@ -320,6 +328,8 @@ py_test(
     name = "new_mobile_app_test",
     size = "small",
     srcs = ["mobile/new_mobile_app_test.py"],
+    data = ["//crates/xrack-compiler:xrackc"],
+    env = {"XRACK_GAME_COMPILER": "$(rootpath //crates/xrack-compiler:xrackc)"},
     python_version = "3.11",
     deps = [":mobile_scaffold"],
 )

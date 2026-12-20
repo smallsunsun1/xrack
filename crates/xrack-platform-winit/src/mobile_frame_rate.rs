@@ -1,5 +1,7 @@
 //! Schedule a display refresh no sooner than the configured animation interval.
 
+pub(crate) mod monitor;
+
 use std::{
     cell::Cell,
     time::{Duration, Instant},

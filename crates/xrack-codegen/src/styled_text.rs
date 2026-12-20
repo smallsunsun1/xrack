@@ -2,7 +2,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use xrack_runtime::StyledText;
 
-pub(crate) fn declaration(name: &Ident, text: &StyledText) -> TokenStream {
+pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream) -> TokenStream {
     let plain = text.text();
     let runs = text.runs().iter().map(|run| {
         let start = run.start;
@@ -44,7 +44,7 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText) -> TokenStream {
         }
     });
     quote! {
-        static #name: ::xrack_runtime::StyledText = {
+        #shared static #name: ::xrack_runtime::StyledText = {
             static LINKS: &[::xrack_runtime::StyledLink] = &[#(#links),*];
             ::xrack_runtime::StyledText::from_compiled_parts(#plain, &[#(#runs),*], LINKS)
         };

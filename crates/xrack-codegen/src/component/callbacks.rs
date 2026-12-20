@@ -76,6 +76,7 @@ impl<'a> Generator<'a> {
         parts: &mut ComponentParts,
         component: OperationRef<'a>,
     ) -> Result<(), String> {
+        let link = &self.link;
         let ComponentParts {
             fields,
             defaults,
@@ -104,7 +105,7 @@ impl<'a> Generator<'a> {
                     fields.extend(quote!(#field: ::xrack_runtime::Signal<()>,));
                     defaults.extend(quote!(#field: ::xrack_runtime::Signal::new(),));
                     methods.extend(quote! {
-                        fn #invoke_internal(&self #(, #args: #types)*) {
+                        #link fn #invoke_internal(&self #(, #args: #types)*) {
                             self.__state.#field.emit_dsl(#name, &(), || { #body });
                         }
                     });
@@ -130,7 +131,7 @@ impl<'a> Generator<'a> {
                     (!body.is_empty()).then(|| quote!(#(let #args = #positions.clone();)*));
                 let listeners =
                     quote!(::std::vec::Vec<::std::rc::Rc<dyn ::core::ops::Fn(#(#types),*)>>);
-                input_fields.extend(quote!(#input_field: #listeners,));
+                input_fields.extend(quote!(#link #input_field: #listeners,));
                 fields.extend(quote! {
                     #field: ::xrack_runtime::Signal<#payload>,
                     #inputs: #listeners,
@@ -146,7 +147,7 @@ impl<'a> Generator<'a> {
                     pub fn #emit(&mut self #(, #args: #types)*) {
                         self.#invoke_internal(#(#args),*);
                     }
-                    fn #invoke_internal(&self #(, #args: #types)*) {
+                    #link fn #invoke_internal(&self #(, #args: #types)*) {
                         let __xr_event = #event;
                         self.__state.#field.emit_dsl(#name, &__xr_event, || {
                             #locals
@@ -173,7 +174,7 @@ impl<'a> Generator<'a> {
                 let statements = self.statements(callback)?;
                 let fallback = self.callback_fallback(callback)?;
                 methods.extend(quote! {
-                    fn #invoke_internal(&self #(, #args: #types)*) #returns { #statements #fallback }
+                    #link fn #invoke_internal(&self #(, #args: #types)*) #returns { #statements #fallback }
                 });
                 continue;
             }
@@ -184,7 +185,7 @@ impl<'a> Generator<'a> {
             if public {
                 let on = format_ident!("on_{}", rust_name(name));
                 let (call_trait, installed) = super::callback_adapter(pure, params.len());
-                input_fields.extend(quote!(#input_field: ::core::option::Option<#handle>,));
+                input_fields.extend(quote!(#link #input_field: ::core::option::Option<#handle>,));
                 methods.extend(quote! {
                     pub fn #on(&mut self, callback: impl #call_trait(#(#types),*) #returns + 'static) {
                         self.#setter(::std::rc::Rc::new(#installed));
@@ -265,9 +266,9 @@ impl<'a> Generator<'a> {
                 .inline_callback_default()
                 .then(|| quote!(#[inline(always)]));
             methods.extend(quote! {
-                fn #setter(&self, callback: #handle) { #install }
+                #link fn #setter(&self, callback: #handle) { #install }
                 #inline
-                fn #invoke_internal(&self #(, #args: #types)*) #returns { #invoke_body }
+                #link fn #invoke_internal(&self #(, #args: #types)*) #returns { #invoke_body }
             });
         }
 

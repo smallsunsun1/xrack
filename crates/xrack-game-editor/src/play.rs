@@ -242,7 +242,7 @@ impl Cursor {
         } else {
             1.
         };
-        *pose = LocalTransform::at(p.x + dx * fraction, p.y, p.z + dz * fraction);
+        pose.set_position(p.x + dx * fraction, p.y, p.z + dz * fraction);
         if distance <= stride + 1e-9 {
             self.wait = point.wait;
             if self.target == last {
@@ -387,6 +387,8 @@ fn builtin_registry() -> io::Result<Registry> {
     r.register::<logic::ActorSource>(logic::NAME)
         .map_err(io::Error::other)?;
     r.register::<Motion>(NAME).map_err(io::Error::other)?;
+    r.register::<xrack_game::scene::SceneTransform>(xrack_game::scene::TRANSFORM)
+        .map_err(io::Error::other)?;
     r.register::<SceneLight>("SceneLight")
         .map_err(io::Error::other)?;
     r.register::<Appearance>("Appearance")
@@ -512,17 +514,16 @@ fn pivot(map: &WorldMap, id: u32) -> f64 {
     }
 }
 pub fn position(map: &WorldMap, p: &Placement) -> [f64; 3] {
-    let (w, h, scale) = dimensions(map);
-    let [px, pz] = p.at.map(f64::from);
-    let y = map.scene.terrain.as_ref().map_or(0., |t| {
-        let [nx, nz] = t.size().map(|n| n as f64 * t.spacing());
-        t.elevation([(px / w - 0.5) * nx, (pz / h - 0.5) * nz])
-    });
-    [
-        (px - w / 2.) / scale,
-        y + f64::from(height(map, p.id)),
-        (pz - h / 2.) / scale,
-    ]
+    if map
+        .scene
+        .components(p.id)
+        .is_some_and(|d| d.contains_key(xrack_game::scene::TRANSFORM))
+        && let Ok(world) = map.world_pose(p.id)
+    {
+        let v = world.origin();
+        return [v.x, v.y, v.z];
+    }
+    map.map_position(p, f64::from(height(map, p.id)))
 }
 #[derive(Clone, Default, Reflect)]
 enum Trigger {
@@ -619,8 +620,7 @@ fn behaviors(world: &mut World, _: &mut xrack_ecs::Commands) {
                 0.
             };
             let fraction = (4. * time.delta.as_secs_f64()).min((distance - gap).max(0.)) / distance;
-            *pose =
-                LocalTransform::at(origin.x + dx * fraction, origin.y, origin.z + dz * fraction);
+            pose.set_position(origin.x + dx * fraction, origin.y, origin.z + dz * fraction);
         }
     }
 }
@@ -652,11 +652,7 @@ impl Plugin for Movement {
                     }
                     if !m.gravity && m.speed != 0 {
                         let p = t.0.origin();
-                        *t = LocalTransform::at(
-                            p.x + f64::from(m.speed) * STEP.as_secs_f64(),
-                            p.y,
-                            p.z,
-                        );
+                        t.set_position(p.x + f64::from(m.speed) * STEP.as_secs_f64(), p.y, p.z);
                     }
                 },
             ),
@@ -680,7 +676,7 @@ impl Plugin for Movement {
                 }
                 let p = t.0.origin();
                 let [dx, dz] = drive.0.map(|v| f64::from(v) * STEP.as_secs_f64());
-                *t = LocalTransform::at(p.x + dx, p.y, p.z + dz);
+                t.set_position(p.x + dx, p.y, p.z + dz);
             }),
         );
         plan.system(
@@ -719,7 +715,7 @@ impl Plugin for Movement {
                 }
                 let p = pose.0.origin();
                 let [x, z] = walk_step([p.x, p.z], dest.0);
-                *pose = LocalTransform::at(x, p.y, z);
+                pose.set_position(x, p.y, z);
             }),
         );
         plan.system(
@@ -765,13 +761,15 @@ fn configure_actor(
     map: &WorldMap,
     e: xrack_ecs::Entity,
     key: u32,
-    [x, y, z]: [f64; 3],
+    local: LocalTransform,
     restoring: bool,
 ) -> io::Result<()> {
+    let origin = local.0.origin();
+    let (x, z) = (origin.x, origin.z);
     let parent = map.scene.parent_id(key);
     if !restoring {
         world
-            .insert(e, LocalTransform::at(x, y, z))
+            .insert(e, local)
             .map_err(|_| invalid("Invalid transform"))?;
     } else if !world.has::<LocalTransform>(e) {
         return Err(invalid("Save lacks transform"));
@@ -933,6 +931,8 @@ pub struct SessionStats {
     pub defeats: u64,
 }
 pub use xrack_game::GameModule;
+#[cfg(test)]
+mod resource_tests;
 
 type Installer = fn(&mut GameApp<PhysicsBridge>) -> io::Result<()>;
 type Generator = fn(&str, &Registry) -> io::Result<Option<Vec<xrack_game::map::GeneratedObject>>>;
@@ -946,9 +946,14 @@ struct NativeModule {
 pub struct GameProfile {
     #[cfg(feature = "desktop")]
     pub(crate) templates: &'static [crate::desktop::ProjectTemplate],
+    #[cfg(feature = "desktop")]
+    pub(crate) starters: Vec<crate::desktop::ProjectStarter>,
+    #[cfg(feature = "desktop")]
+    pub(crate) mobile: BTreeMap<&'static str, (&'static str, &'static str)>,
     registry: Registry,
     modules: Vec<xrack_game::scenes::ModuleRequirement>,
     plugins: Vec<NativeModule>,
+    resources: xrack_game::save::ResourceSchema,
     available: BTreeMap<&'static str, (u32, Factory)>,
 }
 impl std::ops::Deref for GameProfile {
@@ -962,9 +967,14 @@ impl GameProfile {
         Ok(Self {
             #[cfg(feature = "desktop")]
             templates: &[],
+            #[cfg(feature = "desktop")]
+            starters: vec![],
+            #[cfg(feature = "desktop")]
+            mobile: BTreeMap::new(),
             registry: builtin_registry()?,
             modules: Vec::new(),
             plugins: Vec::new(),
+            resources: Default::default(),
             available: BTreeMap::new(),
         })
     }
@@ -994,6 +1004,8 @@ impl GameProfile {
         #[cfg(feature = "desktop")]
         {
             profile.templates = self.templates;
+            profile.starters = self.starters;
+            profile.mobile = self.mobile;
         }
         for module in catalog.modules() {
             let Some(&(version, create)) = profile.available.get(module.id.as_str()) else {
@@ -1034,6 +1046,10 @@ impl GameProfile {
         });
         xrack_game::scenes::SceneCatalog::default().set_modules(&self.modules)?;
         M::register(&mut self.registry).map_err(io::Error::other)?;
+        self.resources.register::<M>()?;
+        if self.resources.contains::<SessionStats>() || self.resources.contains::<Facts>() {
+            return Err(invalid("Built-in session resources are already persisted"));
+        }
         self.plugins.push(NativeModule {
             generate: M::generate,
             install: |app| {
@@ -1042,6 +1058,9 @@ impl GameProfile {
             },
         });
         Ok(self)
+    }
+    pub fn resource_schema(&self) -> &xrack_game::save::ResourceSchema {
+        &self.resources
     }
     pub fn modules(&self) -> &[xrack_game::scenes::ModuleRequirement] {
         &self.modules
@@ -1105,7 +1124,7 @@ impl GameProfile {
             data.world,
             data.layer,
             self,
-            Some(data.time),
+            Some((data.time, &data.resources)),
             plan,
             None,
         )?;
@@ -1179,6 +1198,7 @@ impl Session {
         )?;
         save.capture_resource::<SessionStats>(&self.runtime.app.world, "session")?;
         save.capture_resource::<Facts>(&self.runtime.app.world, "facts")?;
+        save.capture_registered(&self.runtime.app.world, &self.profile.resources)?;
         Ok(save)
     }
     pub fn fork(&self, source: &WorldMap) -> io::Result<Self> {
@@ -1204,12 +1224,13 @@ impl Session {
         if let Some(facts) = previous.resource::<Facts>() {
             world.insert_resource(facts.clone());
         }
+        let resources = self.profile.resources.capture(previous)?;
         Self::build(
             next,
             world,
             layer,
             &self.profile,
-            Some(self.runtime.app.time()),
+            Some((self.runtime.app.time(), &resources)),
             plan,
             Some((self, old)),
         )
@@ -1219,7 +1240,7 @@ impl Session {
         mut world: World,
         layer: ObjectLayer,
         reg: &GameProfile,
-        restore: Option<FixedTime>,
+        restore: Option<(FixedTime, &xrack_ecs::ComponentData)>,
         plan: Plan,
         migration: Option<(&Self, &WorldMap)>,
     ) -> io::Result<Self> {
@@ -1229,16 +1250,8 @@ impl Session {
             .iter()
             .map(|p| (p.id, pivot(map, p.id)))
             .collect();
-        let points: BTreeMap<_, _> = map
-            .objects
-            .iter()
-            .map(|p| {
-                let mut xyz = position(map, p);
-                xyz[1] += pivots[&p.id];
-                (p.id, xyz)
-            })
-            .collect();
-        for (&key, &at) in &points {
+        let poses = map.scene_matrices(|key| pivots[&key])?;
+        for &key in pivots.keys() {
             let e = layer
                 .entity(key)
                 .ok_or_else(|| invalid("Entity not found"))?;
@@ -1258,15 +1271,13 @@ impl Session {
                     .map_err(invalid)?;
             }
             let parent = map.scene.parent_id(key);
-            let [x, y, z] = parent
-                .and_then(|k| points.get(&k))
-                .map_or(at, |p| std::array::from_fn(|i| at[i] - p[i]));
+            let local = poses.local(key)?;
             configure_actor(
                 &mut world,
                 map,
                 e,
                 key,
-                [x, y, z],
+                local,
                 restore.is_some() && migration.is_none(),
             )?;
             if let Some((prior, source)) = migration {
@@ -1314,6 +1325,9 @@ impl Session {
                         .map_err(io::Error::other)?;
                     if source.scene.parent_id(key) == parent
                         && same("Motion")
+                        && same(xrack_game::scene::TRANSFORM)
+                        && parent
+                            .is_none_or(|id| source.world_pose(id).ok() == map.world_pose(id).ok())
                         && old_world.get::<Placement>(old) == world.get::<Placement>(e)
                         && source.scene.terrain == map.scene.terrain
                         && pivot(source, key) == pivot(map, key)
@@ -1352,7 +1366,7 @@ impl Session {
         let host =
             PhysicsBridge::new(Vector3D::new(0., -9.81, 0.), STEP).map_err(io::Error::other)?;
         let mut app = GameApp::resume_world(
-            restore.unwrap_or(FixedTime {
+            restore.map(|(time, _)| time).unwrap_or(FixedTime {
                 tick: 0,
                 delta: STEP,
             }),
@@ -1379,24 +1393,19 @@ impl Session {
         for module in &reg.plugins {
             (module.install)(&mut app)?;
         }
+        // Plugin defaults must not overwrite checkpoint state. Restore before
+        // any script observes the new world or a fixed-step system runs.
+        if let Some((_, records)) = restore {
+            reg.resources.restore(&mut app.world, records)?;
+        }
         app.propagate();
-        for &key in points.keys() {
+        for &key in pivots.keys() {
             let entity = layer
                 .entity(key)
                 .ok_or_else(|| invalid("Joint body not attached"))?;
             configure_joint(&mut app.world, &layer, entity)?;
         }
-        let mut scene = map.clone();
-        for obj in &map.objects {
-            let id = layer
-                .entity(obj.id)
-                .ok_or_else(|| invalid("Object not found"))?;
-            scene.set_components(
-                obj.id,
-                reg.capture_checked(&app.world, id)
-                    .map_err(io::Error::other)?,
-            )?;
-        }
+        let scene = map.capture_world_components(reg, &app.world, &layer)?;
         let mut actors = logic::host::Actors::load(&scene, reg)?;
         actors.monitor.configure(plan, &scene, reg)?;
         let frame = app.time().tick;
@@ -1470,14 +1479,17 @@ impl Session {
             .iter()
             .find(|p| p.id == key)
             .ok_or_else(|| invalid("Object not found"))?;
-        let [x, y, z] = position(&self.scene, point);
+        let basis = self
+            .scene
+            .transform3d(key)?
+            .map_or_else(|| self.scene.point_basis(point), |pose| pose.matrix());
         let pivot = pivot(&self.scene, key);
         if let Err(err) = configure_actor(
             &mut self.runtime.app.world,
             &self.scene,
             id,
             key,
-            [x, y + pivot, z],
+            LocalTransform(basis.then(LocalTransform::at(0., pivot, 0.).0)),
             false,
         )
         .and_then(|_| configure_joint(&mut self.runtime.app.world, &self.layer, id))
@@ -1744,6 +1756,14 @@ impl Session {
         } else {
             [(px - 360.) / 20., (py - 240.) / 20.]
         };
+        self.direct_ground(map, target, actor)
+    }
+    pub fn direct_ground(
+        &mut self,
+        map: &WorldMap,
+        target: [f64; 2],
+        actor: Option<u32>,
+    ) -> io::Result<()> {
         let (w, h, scale) = dimensions(map);
         if !target.iter().all(|v| v.is_finite())
             || target[0].abs() > w / (2. * scale)
@@ -2028,7 +2048,8 @@ impl Session {
             return false;
         };
         match name {
-            logic::NAME
+            xrack_game::scene::TRANSFORM
+            | logic::NAME
             | "Retarget"
             | "ClipEdits"
             | "RootMotion"
@@ -2058,15 +2079,19 @@ impl Session {
             _ => true,
         }
     }
-    pub fn position(&self, id: u32) -> Option<[f64; 3]> {
-        let p = self
+    pub fn world_pose(&self, id: u32) -> Option<xrack_runtime::scene3d::Transform3D> {
+        let pose = self
             .runtime
             .app
             .world
             .get::<GlobalTransform>(self.layer.entity(id)?)?
-            .current
-            .origin();
-        Some([p.x, p.y - self.pivots.get(&id)?, p.z])
+            .current;
+        Some(pose.then(LocalTransform::at(0., -*self.pivots.get(&id)?, 0.).0))
+    }
+
+    pub fn position(&self, id: u32) -> Option<[f64; 3]> {
+        let p = self.world_pose(id)?.origin();
+        Some([p.x, p.y, p.z])
     }
 }
 
@@ -2100,11 +2125,12 @@ fn joint_target(
 }
 pub fn validate_bodies(map: &WorldMap, reg: &Registry) -> io::Result<()> {
     let (mut world, layer) = map.instantiate_world(reg)?;
+    let poses = map.scene_matrices(|id| pivot(map, id))?;
     for obj in &map.objects {
         let e = layer
             .entity(obj.id)
             .ok_or_else(|| invalid("Collider not found"))?;
-        configure_actor(&mut world, map, e, obj.id, position(map, obj), false)?;
+        configure_actor(&mut world, map, e, obj.id, poses.local(obj.id)?, false)?;
     }
     for (e, _) in world.query::<JointLink>() {
         joint_target(&world, &layer, e)?;

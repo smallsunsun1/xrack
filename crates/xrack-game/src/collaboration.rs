@@ -30,7 +30,7 @@ const REJECTED: u8 = 36;
 const HISTORY: usize = 16;
 fn document(revision: u64, map: &WorldMap) -> io::Result<Vec<u8>> {
     let mut bytes = revision.to_le_bytes().to_vec();
-    bytes.extend(map.to_tiled()?);
+    bytes.extend(map.to_scene()?);
     Ok(bytes)
 }
 fn decode(bytes: &[u8]) -> io::Result<(u64, WorldMap)> {
@@ -38,7 +38,7 @@ fn decode(bytes: &[u8]) -> io::Result<(u64, WorldMap)> {
         .split_at_checked(8)
         .ok_or_else(|| invalid("truncated revision"))?;
     let revision = u64::from_le_bytes(prefix.try_into().map_err(|_| invalid("invalid revision"))?);
-    Ok((revision, WorldMap::from_tiled(data)?))
+    Ok((revision, WorldMap::from_scene(data)?))
 }
 type Cell = [u32; 2];
 fn cell(at: [u32; 2]) -> Cell {
@@ -562,7 +562,7 @@ mod tests {
             .build()?
             .block_on(async {
                 let path =
-                    std::env::temp_dir().join(format!("xrack-sync-{}.tmj", std::process::id()));
+                    std::env::temp_dir().join(format!("xrack-sync-{}.xrscene", std::process::id()));
                 let mut map = WorldMap::new([16, 16], [16, 16])?;
                 let first = map.place("a", [1, 1])?;
                 let second = map.place("b", [2, 2])?;

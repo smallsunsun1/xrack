@@ -2,8 +2,148 @@ mod projects;
 use xrack_game_editor as studio;
 use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
 #[test]
+fn distant_hierarchy_renders_children_in_world_space_with_coincident_map_pins()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::{
+        map::{MapFile, WorldMap},
+        scene::SceneTransform,
+    };
+    let root = std::env::temp_dir().join(format!("studio-distant-{}", std::process::id()));
+    projects::create(&root, "empty")?;
+    let path = root.join("scene.xrscene");
+    let mut file = MapFile::new(&path);
+    let _initial = file.load(|_| Ok(()))?;
+    let mut map = WorldMap::new_scene()?;
+    let base = map.place_3d(
+        "camp",
+        None,
+        SceneTransform {
+            yaw: 25.,
+            ..SceneTransform::at([2048.125, 0., -1536.375])
+        },
+    )?;
+    map.set_label(base, "Courtyard")?;
+    let unit = map.place_3d(
+        "spawn",
+        Some(base),
+        SceneTransform {
+            yaw: 90.,
+            ..SceneTransform::at([4., 0., -2.])
+        },
+    )?;
+    map.set_label(unit, "Lookout")?;
+    for (x, z, sx, sy, name) in [
+        (-5., -3., 0.8, 1.4, "West tree"),
+        (6., 3.5, 1.15, 1.85, "East tree"),
+    ] {
+        let tree = map.place_3d(
+            "oak",
+            Some(base),
+            SceneTransform {
+                scale_x: sx,
+                scale_y: sy,
+                scale_z: sx,
+                ..SceneTransform::at([x, 0., z])
+            },
+        )?;
+        map.set_label(tree, name)?;
+    }
+    let marker = map.place_3d("goal", Some(unit), SceneTransform::at([0., 2., -3.]))?;
+    map.set_label(marker, "Marker")?;
+    assert!(map.objects.iter().all(|p| p.at == map.objects[0].at));
+    file.save(&map)?;
+    let (app, _scope) = studio::open_project(&root, false)?;
+    let weak = app.as_weak();
+    let mut viewport = PreviewScene::new(Box::new(app));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let frame = viewport.render_scaled(&mut renderer, 2.)?.to_vec();
+    let mut ui = weak.upgrade().ok_or("missing editor")?;
+    assert_eq!(ui.get_points().len(), 5);
+    for row in ui.get_points() {
+        let expected = map.world_pose(row.actor_key as u32)?.origin();
+        assert!((row.x - expected.x).abs() < 1e-7 && (row.z - expected.z).abs() < 1e-7);
+    }
+    ui.invoke_send("tool".into(), 1., 0., 0., 0.);
+    assert!(ui.get_rotation_rings() && ui.get_axis_visible());
+    let rings = viewport.render_scaled(&mut renderer, 2.)?.to_vec();
+    assert_ne!(frame, rings);
+    if let Some(dir) = std::env::var_os("IRONWOOD_CAPTURE") {
+        std::fs::write(
+            std::path::PathBuf::from(dir).join("native-rings.png"),
+            &rings,
+        )?;
+    }
+    let raster = xrack_assets::decode_png(&rings)?;
+    let width = raster.size[0] as usize;
+    let mut counts = [0usize; 3];
+    for (index, pixel) in raster.rgba.chunks_exact(4).enumerate() {
+        let (x, y) = (index % width, index / width);
+        if x.abs_diff(1200) > 130 || y.abs_diff(740) > 130 {
+            continue;
+        }
+        for (slot, tint) in [[255u8, 137, 117], [124, 245, 172], [128, 188, 255]]
+            .into_iter()
+            .enumerate()
+        {
+            if pixel
+                .iter()
+                .zip(tint)
+                .all(|(channel, target)| channel.abs_diff(target) <= 4)
+            {
+                counts[slot] += 1;
+            }
+        }
+    }
+    assert!(
+        counts.iter().all(|n| *n > 80),
+        "Missing rotation axis: {counts:?}"
+    );
+    ui.invoke_send("tool".into(), 0., 0., 0., 0.);
+    ui.invoke_edit_transform(1, "yaw".into(), "100".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    let moved = viewport.render_scaled(&mut renderer, 2.)?.to_vec();
+    assert_ne!(frame, moved);
+    ui.invoke_action("tools-open".into());
+    ui.invoke_select_language("zh-CN".into());
+    ui.set_pivot_x("2048.125".into());
+    ui.set_pivot_z("-1536.375".into());
+    ui.invoke_action("gizmo-pin".into());
+    assert_eq!(ui.get_pivot_mode(), 3, "{}", ui.get_notice());
+    {
+        use xrack_runtime::Component;
+        let windows = ui.secondary_windows().ok_or("editor tools missing")?;
+        let mut tools = PreviewScene::new(windows[0].mount().ok_or("tools unavailable")?);
+        for (tab, name) in [
+            (1, "transform"),
+            (3, "prefab"),
+            (4, "sources"),
+            (5, "resources"),
+        ] {
+            ui.set_tools_tab(tab);
+            let rendered = tools.render_scaled(&mut renderer, 2.)?;
+            if let Some(dir) = std::env::var_os("IRONWOOD_CAPTURE") {
+                std::fs::write(
+                    std::path::PathBuf::from(dir).join(format!("native-{name}.png")),
+                    rendered,
+                )?;
+            }
+        }
+    }
+    if let Some(dir) = std::env::var_os("IRONWOOD_CAPTURE") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::write(dir.join("native-hierarchy.png"), frame)?;
+        std::fs::copy(&path, dir.join("native-hierarchy.xrscene"))?;
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn scene_editor_renders_both_views() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::temp_dir().join(format!("studio-{}.tmj", std::process::id()));
+    let path = std::env::temp_dir().join(format!("studio-{}.xrscene", std::process::id()));
     let (app, _scope) = studio::open(&path, &[])?;
     let weak = app.as_weak();
     let mut scene = PreviewScene::new(Box::new(app));
@@ -999,7 +1139,7 @@ fn authoring_panels_render_staged_changes_and_function_calls()
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
-    let (mut editor, _scope) = studio::open(&root.join("scene.tmj"), &[])?;
+    let (mut editor, _scope) = studio::open(&root.join("scene.xrscene"), &[])?;
     editor.invoke_action("model".into());
     editor.invoke_send("select".into(), 1., 0., 0., 0.);
     editor.emit_commit_transform(1, "yaw".into(), "15".into());
@@ -1076,8 +1216,8 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xr-workbench-render-{}", std::process::id()));
     projects::create(&dir, "arena")?;
-    let arena = dir.join("arena.tmj");
-    let mut terrain = xrack_game::map::WorldMap::from_tiled(&std::fs::read(&arena)?)?;
+    let arena = dir.join("arena.xrscene");
+    let mut terrain = xrack_game::map::WorldMap::from_scene(&std::fs::read(&arena)?)?;
     let mut fields = terrain.scene.components(1).cloned().unwrap_or_default();
     fields.insert(
         "SceneLight".into(),
@@ -1088,7 +1228,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         .into(),
     );
     terrain.set_components(1, fields)?;
-    std::fs::write(arena, terrain.to_tiled()?)?;
+    std::fs::write(arena, terrain.to_scene()?)?;
     let source = std::fs::read_to_string(dir.join("assets/prism.gltf"))?
         .replace("[-0.22,0.65,0]", "[-0.44,0.58,0]")
         .replace("[0.22,0.65,0]", "[0.44,0.58,0]");
@@ -1704,7 +1844,12 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
             PreviewScene::new(windows[0].mount().ok_or("failed to mount tools window")?);
         assert!(view.get_history_rows().len() > 3);
         let mut screenshots = Vec::new();
-        for (tab, title) in [(0, "transactions"), (1, "gizmo"), (2, "extension-panel")] {
+        for (tab, title) in [
+            (0, "transactions"),
+            (1, "gizmo"),
+            (2, "extension-panel"),
+            (3, "prefab-resources"),
+        ] {
             view.set_tools_tab(tab);
             view.invoke_action("ext-refresh".into());
             screenshots.push(tools.render(&mut renderer)?.to_vec());
@@ -1712,6 +1857,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         }
         assert_ne!(screenshots[0], screenshots[1]);
         assert_ne!(screenshots[1], screenshots[2]);
+        assert_ne!(screenshots[2], screenshots[3]);
         assert!(!view.get_extension_items().is_empty());
         windows[0].closed();
         view.set_tools_open(false);
@@ -2020,8 +2166,8 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         assert!(!p.get_failed(), "{}", p.get_notice());
         if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
             std::fs::copy(
-                sample.join("arena.tmj"),
-                std::path::Path::new(&path).join("pbr.tmj"),
+                sample.join("arena.xrscene"),
+                std::path::Path::new(&path).join("pbr.xrscene"),
             )?;
         }
     }
@@ -2068,7 +2214,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         let folder = dir.join("collaboration");
         projects::create(&folder, "empty")?;
         let mut host =
-            studio::Authority::open("127.0.0.1:0".parse()?, &folder.join("scene.tmj")).await?;
+            studio::Authority::open("127.0.0.1:0".parse()?, &folder.join("scene.xrscene")).await?;
         let addr = host.address()?;
         let server = tokio::task::spawn_local(async move {
             loop {
@@ -2076,8 +2222,8 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             }
         });
-        let (mut first, _first) = studio::join(addr, folder.join("first.tmj"), &[]).await?;
-        let (mut second, scope) = studio::join(addr, folder.join("second.tmj"), &[]).await?;
+        let (mut first, _first) = studio::join(addr, folder.join("first.xrscene"), &[]).await?;
+        let (mut second, scope) = studio::join(addr, folder.join("second.xrscene"), &[]).await?;
         first.invoke_send("move".into(), 1., 0., 0., 0.);
         second.invoke_send("move".into(), -1., 0., 0., 0.);
         for _ in 0..100 {
@@ -2116,7 +2262,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
             dir.join("assets/donor.gltf"),
             format!("{output}/donor.gltf"),
         )?;
-        std::fs::copy(dir.join("arena.tmj"), format!("{output}/arena.tmj"))?;
+        std::fs::copy(dir.join("arena.xrscene"), format!("{output}/arena.xrscene"))?;
         std::fs::copy(
             dir.join("blueprints.json"),
             format!("{output}/blueprints.json"),
@@ -2335,7 +2481,7 @@ fn create_stream_test(root: &std::path::Path) -> Result<(), Box<dyn std::error::
             },
         );
     }
-    fs::write(root.join("stream.tmj"), stream.to_tiled()?)?;
+    fs::write(root.join("stream.xrscene"), stream.to_scene()?)?;
 
     let mut motion = WorldMap::new([32, 20], [32, 32])?;
     let actor = motion.place("spawn", [210, 320])?;
@@ -2396,7 +2542,7 @@ fn create_stream_test(root: &std::path::Path) -> Result<(), Box<dyn std::error::
         |[x, _]| ((x + 10.) * 11.).clamp(-60., 90.).round() as i16,
         |_| Surface::Grass,
     )?);
-    fs::write(root.join("motion.tmj"), motion.to_tiled()?)?;
+    fs::write(root.join("motion.xrscene"), motion.to_scene()?)?;
     Ok(())
 }
 
@@ -2576,7 +2722,25 @@ fn studio_workspace_renders_named_layouts_and_mixed_edits_at_native_density()
     }
     assert!(!ui.get_layout_menu());
     assert!(!ui.get_dirty());
-    assert_ne!(layouts, capture("level")?);
+    let level = capture("level")?;
+    assert_ne!(layouts, level);
+    for (field, value) in [
+        ("enable-3d", ""),
+        ("x", "-3.125"),
+        ("y", "1.75"),
+        ("roll", "17.5"),
+        ("scale_x", "1.25"),
+        ("scale_z", "0.8"),
+    ] {
+        ui.invoke_edit_transform(1, field.into(), value.into());
+        assert!(!ui.get_failed(), "{}", ui.get_notice());
+    }
+    assert_eq!(ui.get_axes_input().len(), 9);
+    assert_ne!(level, capture("spatial")?);
+    for _ in 0..6 {
+        ui.invoke_action("undo".into());
+    }
+    assert!(!ui.get_dirty());
     ui.invoke_edit_transform(1, "yaw".into(), "72".into());
     ui.invoke_send("select".into(), 2., 0., 0., 0.);
     ui.invoke_edit_transform(2, "yaw".into(), "32".into());

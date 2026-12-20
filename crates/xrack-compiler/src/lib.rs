@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod aot;
 mod error;
 mod mobile_bindings;
 mod modules;
@@ -110,8 +111,46 @@ pub fn prepare_preview_with_ui_modules(
         .into_iter()
         .map(|(path, text)| (ir::modules::normalize_source_path(&path), text))
         .collect();
-    let (doc, mut inputs) =
+    let (doc, inputs) =
         modules::parse_document_with_overrides(source, filename, None, &buffers, ui_modules)?;
+    finish_preview(doc, filename, buffers, inputs)
+}
+
+/// Retain only source ASTs across builds of a single live component.
+/// No component state, MLIR contexts or resource handles cross generations.
+#[derive(Default)]
+pub struct PreviewCompiler {
+    cache: ir::modules::ParseCache,
+}
+impl PreviewCompiler {
+    pub fn prepare(
+        &mut self,
+        source: &str,
+        filename: &str,
+        buffers: BTreeMap<PathBuf, String>,
+    ) -> Result<PreviewModule, CompilerError> {
+        let buffers: BTreeMap<_, _> = buffers
+            .into_iter()
+            .map(|(k, v)| (ir::modules::normalize_source_path(&k), v))
+            .collect();
+        let borrowed = buffers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str()))
+            .collect();
+        let mut inputs = BTreeMap::new();
+        let doc = self
+            .cache
+            .resolve(source, Path::new(filename), &borrowed, &mut inputs)?;
+        finish_preview(doc, filename, buffers, inputs.into_keys().collect())
+    }
+}
+
+fn finish_preview(
+    doc: ast::Document,
+    filename: &str,
+    buffers: BTreeMap<PathBuf, String>,
+    mut inputs: BTreeSet<PathBuf>,
+) -> Result<PreviewModule, CompilerError> {
     let mut components: Vec<_> = doc
         .components
         .iter()

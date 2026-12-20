@@ -141,6 +141,20 @@ impl WorldMap {
     /// Return direct members, matching the slots in the template. Descendants
     /// are reachable via the normal parent links and their own instances.
     pub fn instantiate(&mut self, prefab: usize, origin: [u32; 2]) -> io::Result<Vec<u32>> {
+        self.instantiate_at(prefab, origin, None)
+    }
+
+    /// Position the first root at an exact world location. The other roots
+    /// inherit the same displacement without acquiring local overrides.
+    pub fn instantiate_3d(&mut self, prefab: usize, position: [f64; 3]) -> io::Result<Vec<u32>> {
+        self.instantiate_at(prefab, self.project_position(position), Some(position))
+    }
+    fn instantiate_at(
+        &mut self,
+        prefab: usize,
+        origin: [u32; 2],
+        target: Option<[f64; 3]>,
+    ) -> io::Result<Vec<u32>> {
         self.validate()?;
         let mut draft = self.clone();
         let mut pending = vec![(prefab, origin, None)];
@@ -151,10 +165,38 @@ impl WorldMap {
                 .prefabs
                 .get(index)
                 .ok_or_else(|| invalid("missing prefab"))?;
+            let translation = if parent.is_none()
+                && let Some([x, y, z]) = target
+            {
+                let pose = template
+                    .parts
+                    .first()
+                    .and_then(|p| p.components.get(crate::scene::TRANSFORM))
+                    .ok_or_else(|| invalid("Select a spatial prefab"))?;
+                let root = crate::scene::SceneTransform::read(pose)?;
+                Some(super::InstanceOffset::try_from([
+                    x - root.x,
+                    y - root.y,
+                    z - root.z,
+                ])?)
+            } else if let Some(base) = template.spatial_origin {
+                let k = self.scene_units().2;
+                Some(super::InstanceOffset::try_from([
+                    (f64::from(at[0]) - f64::from(base[0])) / k,
+                    0.,
+                    (f64::from(at[1]) - f64::from(base[1])) / k,
+                ])?)
+            } else {
+                None
+            };
             let mut members = Vec::with_capacity(template.len());
             let mut positions = Vec::with_capacity(template.len());
             for part in &template.parts {
-                let position = absolute(at, part.offset)?;
+                let position = if part.components.contains_key(crate::scene::TRANSFORM) {
+                    at
+                } else {
+                    absolute(at, part.offset)?
+                };
                 positions.push(position);
                 members.push(draft.place(&part.kind, position)?);
             }
@@ -172,16 +214,25 @@ impl WorldMap {
             for child in template.nested.iter().rev() {
                 pending.push((
                     child.prefab,
-                    absolute(positions[child.parent], child.offset)?,
+                    // A spatial child's local pose already carries its offset.
+                    // Adding it to a clamped map pin can leave the map and
+                    // would apply the same displacement a second time.
+                    if self.scene.prefabs[child.prefab].is_spatial() {
+                        positions[child.parent]
+                    } else {
+                        absolute(positions[child.parent], child.offset)?
+                    },
                     Some(members[child.parent]),
                 ));
             }
             draft.scene.instances.push(super::Instance {
+                translation,
                 prefab: index,
                 origin: at,
                 members,
             });
         }
+        draft.sync_anchors()?;
         draft.validate()?;
         *self = draft;
         Ok(direct)

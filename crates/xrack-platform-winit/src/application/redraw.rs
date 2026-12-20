@@ -203,6 +203,12 @@ impl<C: Component> Application<C> {
         };
         #[cfg(not(target_os = "macos"))]
         let resumed: Option<bool> = None;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.game_budget.is_some()
+            && let Some(profile) = &mut self.frame_profiler
+        {
+            profile.start_game_frame(Instant::now(), false);
+        }
         if let Some(pacer) = self.state.as_mut().and_then(|s| s.game_pacer.as_mut()) {
             let now = Instant::now();
             if let Some(profile) = &mut self.frame_profiler {
@@ -214,6 +220,19 @@ impl<C: Component> Application<C> {
         }
         #[cfg(target_os = "ios")]
         if !self.ios_application_active {
+            return Ok(());
+        }
+        // Let UIKit commit the storyboard before the first expensive PSO
+        // compilation. A missing display link must never block a first paint.
+        #[cfg(target_os = "ios")]
+        if let Some(state) = &self.state
+            && let Some(clock) = &state.ios_frame_clock
+            && state
+                ._ios_scene_binding
+                .as_ref()
+                .is_some_and(|b| b.showing_launch())
+        {
+            clock.request();
             return Ok(());
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -598,6 +617,30 @@ impl<C: Component> Application<C> {
         let feedback = profile.map(|inspector| inspector.presentation_feedback());
         if let Some(frame) = frame {
             state.renderer.queue.present(frame);
+            if let Some(budget) = self.game_budget {
+                self.game_budget_frames = self.game_budget_frames.wrapping_add(1);
+                if self.game_budget_frames.is_multiple_of(120) {
+                    let _ = state.renderer.maintain_game_gpu_budget(budget);
+                }
+            }
+            #[cfg(target_os = "ios")]
+            if let Some(binding) = &mut state._ios_scene_binding {
+                binding.finish_launch();
+            }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            if self.game_budget.is_some()
+                && self.frame_profiler.is_some()
+                && state.mobile_presented_frame.is_none()
+            {
+                eprintln!(
+                    "XRack first submission {:?}",
+                    state.renderer.game_gpu_usage()
+                );
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            if let Some(monitor) = &mut self.submission_monitor {
+                monitor.submitted(Instant::now(), [state.config.width, state.config.height]);
+            }
             // A successful launch is not enough for device automation. Acknowledge
             // the first actual surface submission, never an offscreen render or a
             // later reconfiguration of the same surface.

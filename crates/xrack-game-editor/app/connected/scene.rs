@@ -388,12 +388,18 @@ impl Outliner {
                 ui.set_rename_text(n.label.clone());
                 ui.set_linked(n.prefab && self.selected.len() == 1);
                 let coord = |axis: usize| {
+                    let value = |node: &xrack_game_editor::ipc::scene::Node| {
+                        node.position
+                            .map_or(f64::from(node.at[axis]), |p| p[axis * 2])
+                    };
                     if tree.nodes.iter().any(|r| {
-                        self.selected.contains(&u64::from(r.id)) && r.at[axis] != n.at[axis]
+                        self.selected.contains(&u64::from(r.id))
+                            && (r.position.is_some() != n.position.is_some()
+                                || value(r) != value(n))
                     }) {
                         "—".into()
                     } else {
-                        n.at[axis].to_string()
+                        value(n).to_string()
                     }
                 };
                 ui.set_position(format!(
@@ -548,7 +554,44 @@ impl Outliner {
                 .parse::<u32>()
                 .map_err(|_| invalid("Expected an unsigned coordinate"))
         };
+        let spatial = self
+            .tree
+            .as_ref()
+            .and_then(|t| t.nodes.iter().find(|node| Some(node.id) == self.selected()))
+            .and_then(|node| node.position);
+        let meters = |text: &str| {
+            text.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| invalid("Expected a finite world coordinate"))
+        };
         let action = match op {
+            0 | 1 if spatial.is_some() => {
+                let delta = [meters(x)?, 0., meters(z)?];
+                if op == 0 {
+                    Action::TranslateSpatial { delta }
+                } else {
+                    Action::DuplicateSpatial { delta }
+                }
+            }
+            2 if spatial.is_some() => Action::CreateSpatial {
+                kind: self
+                    .tree
+                    .as_ref()
+                    .and_then(|t| t.palette.get(kind as usize))
+                    .ok_or_else(|| invalid("Invalid object class"))?
+                    .clone(),
+                local: xrack_game::scene::SceneTransform::at([meters(x)?, 0., meters(z)?]),
+                parent: None,
+            },
+            11 | 12 if spatial.is_some() => {
+                let position = spatial.ok_or_else(|| invalid("Missing position"))?;
+                let mut delta = [0.; 3];
+                let axis = if op == 11 { 0 } else { 2 };
+                delta[axis] = meters(if op == 11 { x } else { z })? - position[axis];
+                Action::TranslateSpatial { delta }
+            }
             0 => Action::Translate {
                 delta: [number(x)?, number(z)?],
             },

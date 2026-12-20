@@ -1424,7 +1424,7 @@ pub(super) fn receiver_shader(
             | (u64::from(std::env::var_os("XRACK_LIGHT_PAIR").is_none_or(|v| v != "0")) << 12);
         xrack_painter::renderer::programs::ProgramCache::builtin_shader(
             device,
-            "xrack.single-projector.v5",
+            "xrack.single-projector.v6",
             key,
             || build_receiver(device, receiver),
         )

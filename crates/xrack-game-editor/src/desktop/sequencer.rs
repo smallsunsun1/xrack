@@ -189,6 +189,30 @@ impl Editor {
             let mut add = |key: u32, kind: i64, label: String, muted: bool| {
                 let mut dots = String::new();
                 let frames = keys(film, key, kind);
+                if kind == 2
+                    && let Some(track) = film.actors.get(&key)
+                {
+                    for (i, &f) in frames.iter().enumerate() {
+                        let start = f64::from(f);
+                        let stop = frames.get(i + 1).copied().unwrap_or(film.end);
+                        let span = track.clips[&f].span;
+                        let end = if span == 0 {
+                            stop
+                        } else {
+                            stop.min(f.saturating_add(span))
+                        };
+                        let x = 6. + start * 600. / f64::from(film.end);
+                        let width = f64::from(end - f) * 600. / f64::from(film.end);
+                        if width > 2. {
+                            let _ = write!(
+                                dots,
+                                "M{x:.1} 20 h{:.1} v3 h-{:.1} Z ",
+                                width - 1.,
+                                width - 1.
+                            );
+                        }
+                    }
+                }
                 for f in &frames {
                     let x = 6. + *f as f64 * 600. / film.end as f64;
                     let _ = write!(dots, "M{x:.1} 6 l6 6 l-6 6 l-6 -6 Z ");
@@ -265,6 +289,9 @@ impl Editor {
             ui.set_film_clip(clip.map_or("Idle", |k| k.name.as_str()).into());
             ui.set_film_fade(clip.map_or(6, |k| k.fade).to_string());
             ui.set_film_repeat(clip.is_none_or(|v| v.looping));
+            ui.set_film_speed(clip.map_or(100, |v| v.speed).to_string());
+            ui.set_film_span(clip.map_or(0, |v| v.span).to_string());
+            ui.set_film_offset((f64::from(clip.map_or(0, |v| v.offset)) / 100.).to_string());
             ui.set_film_code(
                 t.and_then(|v| v.cues.get(&at))
                     .copied()
@@ -394,7 +421,7 @@ impl Editor {
                     self.doc.transaction("Multi-track key edit", |map| {
                         map.scene.cinematic = Some(film);
                         validate(map, &self.assets)?;
-                        map.to_tiled()?;
+                        map.to_scene()?;
                         Ok::<_, io::Error>(())
                     })?;
                     state.selection = Some(after);
@@ -570,6 +597,14 @@ impl Editor {
                 }
                 changed = true;
             }
+            "film-split" if lane == 2 => {
+                film.actors
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("Choose an actor track"))?
+                    .split_clip(f)?;
+                changed = true;
+                seek = true;
+            }
             "film-curve" => {
                 let c = match lane {
                     0 => film.camera.get_mut(&f).map(|k| &mut k.curve),
@@ -639,10 +674,25 @@ impl Editor {
                             );
                         }
                         2 => {
+                            let offset = number(&ui.get_film_offset())?;
+                            if !(0.0..=f64::from(MAX_FRAME * 16)).contains(&offset) {
+                                return Err(invalid("Invalid source frame"));
+                            }
                             t.clips.insert(
                                 f,
                                 ClipKey {
                                     name: ui.get_film_clip().trim().into(),
+                                    offset: (offset * 100.).round() as u32,
+                                    span: ui
+                                        .get_film_span()
+                                        .trim()
+                                        .parse()
+                                        .map_err(|_| invalid("Enter the duration in frames"))?,
+                                    speed: ui
+                                        .get_film_speed()
+                                        .trim()
+                                        .parse()
+                                        .map_err(|_| invalid("Enter a nonzero speed in percent"))?,
                                     looping: ui.get_film_repeat(),
                                     fade: ui.get_film_fade().parse().map_err(|_| {
                                         invalid("Blend frames must be nonnegative integers")

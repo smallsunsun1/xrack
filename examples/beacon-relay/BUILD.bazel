@@ -1808,7 +1808,7 @@ rust_test(
 
 exports_files(
     ["passing-bay.xr", "passing-bay.xrtest"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 _PASSING_BAY_SOURCES = [
@@ -1855,7 +1855,7 @@ rust_test(
 
 exports_files(
     ["orbit-yard.xr", "orbit-yard.xrtest"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 xr_ui_library(
@@ -1896,7 +1896,7 @@ rust_test(
 
 exports_files(
     ["prism-link.xr", "prism-link.xrtest", "prism-pieces.xr"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 _PRISM_LINK_SOURCES = _ENTITY_HANGAR_SOURCES + [
@@ -1987,12 +1987,12 @@ rust_test(
 
 exports_files(
     ["courier.gltf"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__", "//examples/relay-outpost:__pkg__"],
+    visibility = ["//templates:__pkg__", "//examples/relay-outpost:__pkg__"],
 )
 
 exports_files(
     ["twin-run.xr", "twin-run.xrtest", "runner-rig.xr"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 _CHARACTER_ANIMATION_SOURCES = [
@@ -2082,7 +2082,7 @@ xr_ui_library(
 
 exports_files(
     ["step-deck.xr", "step-deck.xrtest"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 _STEP_DECK_SOURCES = _LEG_SOURCES + [
@@ -2151,7 +2151,7 @@ rust_test(
 
 exports_files(
     ["pose-echo.xr", "pose-echo.xrtest", "amber-fox.gltf"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 _POSE_ECHO_SOURCES = ["//crates/xrack:ui/animation_retarget3d.xr"]
@@ -2230,7 +2230,7 @@ _SKY_RINGS_ASSETS = ["courier.gltf"]
 
 exports_files(
     ["sky-rings.xr", "sky-rings.xrtest"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 xr_ui_library(
@@ -2292,7 +2292,7 @@ _PRISM_STAGE_ASSETS = ["courier.gltf", "amber-fox.gltf"]
 
 exports_files(
     ["prism-stage.xr", "prism-stage.xrtest", "dance-library.xr"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 xr_ui_library(
@@ -2352,7 +2352,7 @@ _POCKET_PORT_ASSETS = ["courier.gltf"]
 
 exports_files(
     ["pocket-port.xr", "pocket-port.xrtest", "port-kit.xr"],
-    visibility = ["//crates/xrack-lsp/vscode:__pkg__"],
+    visibility = ["//templates:__pkg__"],
 )
 
 xr_ui_library(

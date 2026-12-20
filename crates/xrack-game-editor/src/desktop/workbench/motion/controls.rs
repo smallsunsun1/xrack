@@ -5,7 +5,8 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use xrack_game::motion::{
-    ContactGoal, ControlRig, Effector, RotationDriver, RotationLimit, clamp_rotation, solve_body,
+    ContactGoal, ControlRig, Effector, RotationDriver, RotationLimit, clamp_rotation,
+    solve_body_with_poles,
 };
 use xrack_runtime::{
     Quaternion3D as Q,
@@ -320,9 +321,19 @@ fn solve(
             (i, (rest[i], f64::from(l.degrees)))
         })
         .collect();
-    let mut result = solve_body(&frames, &parents, &goals, &limits).ok_or_else(|| {
-        invalid("Cannot solve. Check chain length, bone lengths and duplicate targets.")
-    })?;
+    let mut poles = BTreeMap::new();
+    for goal in profile.contacts.iter().filter(|g| g.pole != 0) {
+        if goal.links != 2 || goal.pole.unsigned_abs() > 3 {
+            return Err(invalid("Select a two-link chain and a valid pole axis"));
+        }
+        let mut direction = [0.; 3];
+        direction[goal.pole.unsigned_abs() as usize - 1] = f64::from(goal.pole.signum());
+        poles.insert(slots[&goal.node], direction);
+    }
+    let mut result =
+        solve_body_with_poles(&frames, &parents, &goals, &limits, &poles).ok_or_else(|| {
+            invalid("Cannot solve. Check chain length, bone lengths and duplicate targets.")
+        })?;
     for d in profile
         .driver_order()
         .ok_or_else(|| invalid("Cycle or duplicate rotation target"))?
@@ -648,6 +659,7 @@ impl Editor {
                 profile.contacts.retain(|g| g.node != node);
                 let target = super::rig::frame(&mesh, &data.clip, time, node)?.origin;
                 profile.contacts.push(ContactGoal {
+                    pole: 0,
                     node,
                     target,
                     ground: verb == "wb-control-foot",
@@ -655,6 +667,23 @@ impl Editor {
                     weight: 100,
                     offset_cm: 0,
                 });
+            }
+            "wb-control-pole" => {
+                let node = key()?;
+                let contact = profile
+                    .contacts
+                    .iter_mut()
+                    .find(|c| c.node == node && c.links == 2)
+                    .ok_or_else(|| invalid("Pin a two-link limb before choosing its bend axis"))?;
+                contact.pole = match contact.pole {
+                    0 => 1,
+                    1 => -1,
+                    -1 => 2,
+                    2 => -2,
+                    -2 => 3,
+                    3 => -3,
+                    _ => 0,
+                };
             }
             "wb-control-remove" => {
                 let node = key()?;
@@ -775,6 +804,9 @@ impl Editor {
                 0,
                 ClipKey {
                     name: data.clip.clone(),
+                    speed: 100,
+                    offset: 0,
+                    span: 0,
                     looping: false,
                     fade: 0,
                 },
@@ -809,7 +841,7 @@ impl Editor {
                 m.set_components(id, components)?;
                 self.inspector.validate(m)?;
                 crate::desktop::sequencer::validate(m, &self.assets)?;
-                m.to_tiled().map(|_| ())
+                m.to_scene().map(|_| ())
             })?;
             return Ok(
                 "Root motion moved to a cinematic track. The clip plays in place. Undo restores both.",

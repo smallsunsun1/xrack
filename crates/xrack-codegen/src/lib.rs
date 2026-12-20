@@ -38,6 +38,7 @@ mod styled_text;
 mod table_editing;
 mod text_input;
 mod types;
+pub mod units;
 mod view_models;
 mod widgets;
 pub use widgets::widget_extensions;
@@ -464,6 +465,8 @@ impl<'a> VisualScope<'a> {
 }
 
 struct Generator<'a> {
+    bank: Option<units::Bank<'a>>,
+    link: TokenStream,
     initialize_once: bool,
     component_name: &'a str,
     root_key: &'a str,
@@ -660,6 +663,7 @@ pub fn generate_with_locale(
         true,
         "",
         &mut AssetWriter::default(),
+        None,
     )
 }
 
@@ -694,6 +698,7 @@ pub fn generate_with_resolved_assets_at(
         false,
         entry_file,
         &mut AssetWriter::default(),
+        None,
     )
 }
 
@@ -721,6 +726,7 @@ pub fn generate_with_asset_pack(
         false,
         entry_file,
         &mut buffers,
+        None,
     )?;
     Ok(buffers.finish(pack_name, rust))
 }
@@ -809,8 +815,10 @@ fn generate_with_resources(
     validate_asset_data: bool,
     entry_file: &str,
     buffers: &mut AssetWriter,
+    mut outputs: Option<&mut units::GeneratedUnits>,
 ) -> Result<TokenStream, String> {
     module.verify()?;
+    let shared = units::link_visibility(outputs.is_some());
     xrack_resources::require_scene_assets_with_meshes(module, scene_assets, |key| {
         buffers.external_meshes.contains(key)
     })?;
@@ -858,7 +866,7 @@ fn generate_with_resources(
         }).collect();
         out.extend(declarations);
         out.extend(quote! {
-            fn __xr_instance_table(key: &::core::primitive::str) -> ::xrack_runtime::InstanceTable3D {
+            #shared fn __xr_instance_table(key: &::core::primitive::str) -> ::xrack_runtime::InstanceTable3D {
                 match key { #(#tables)* _ => ::xrack_runtime::InstanceTable3D::default() }
             }
         });
@@ -891,7 +899,7 @@ fn generate_with_resources(
             .collect::<Vec<_>>();
         out.extend(items);
         out.extend(quote! {
-            fn __xr_material_shader(key: &::core::primitive::str)
+            #shared fn __xr_material_shader(key: &::core::primitive::str)
                 -> ::core::option::Option<::std::sync::Arc<::core::primitive::str>> {
                 match key { #(#shaders)* _ => ::core::option::Option::None }
             }
@@ -935,7 +943,7 @@ fn generate_with_resources(
             },)
         });
         out.extend(quote! {
-            fn __xr_sky_shader(url: &::core::primitive::str) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::SkyShader>> {
+            #shared fn __xr_sky_shader(url: &::core::primitive::str) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::SkyShader>> {
                 match url { #(#sources)* _ => ::core::option::Option::None }
             }
         });
@@ -946,7 +954,7 @@ fn generate_with_resources(
             quote!(#url => #source,)
         });
         out.extend(quote! {
-            fn __xr_scene_effect(url: &::core::primitive::str) -> &'static ::core::primitive::str {
+            #shared fn __xr_scene_effect(url: &::core::primitive::str) -> &'static ::core::primitive::str {
                 match url {
                     #(#shaders)*
                     _ => "",
@@ -977,7 +985,7 @@ fn generate_with_resources(
         for group in gradients {
             let name = format_ident!("__XR_GRADIENT_{group}");
             out.extend(quote! {
-                static #name: ::std::sync::OnceLock<::xrack_runtime::Brush> =
+                #shared static #name: ::std::sync::OnceLock<::xrack_runtime::Brush> =
                     ::std::sync::OnceLock::new();
             });
         }
@@ -985,7 +993,7 @@ fn generate_with_resources(
             let name = format_ident!("__XR_STATIC_SCENE_{group}");
             out.extend(quote! {
                 ::std::thread_local! {
-                    static #name: ::std::cell::OnceCell<::xrack_runtime::Node> =
+                    #shared static #name: ::std::cell::OnceCell<::xrack_runtime::Node> =
                         const { ::std::cell::OnceCell::new() };
                 }
             });
@@ -999,7 +1007,7 @@ fn generate_with_resources(
             .map(|(locale, text)| quote!((#locale, #text)));
         out.extend(quote! {
             ::std::thread_local! {
-                static __XR_TRANSLATIONS: ::xrack_runtime::TranslationCatalog =
+                #shared static __XR_TRANSLATIONS: ::xrack_runtime::TranslationCatalog =
                     ::xrack_runtime::TranslationCatalog::new(#default, &[#(#entries),*]);
             }
         });
@@ -1007,7 +1015,7 @@ fn generate_with_resources(
     let bytes = fonts.iter().map(|font| buffers.bytes(font));
     out.extend(quote! {
         #[allow(dead_code)]
-        static __XR_FONTS: ::xrack_runtime::EmbeddedFonts =
+        #shared static __XR_FONTS: ::xrack_runtime::EmbeddedFonts =
             ::xrack_runtime::EmbeddedFonts::new(&[#(#bytes),*]);
     });
     let mut markdown = BTreeMap::new();
@@ -1016,19 +1024,19 @@ fn generate_with_resources(
         .enumerate()
     {
         let name = format_ident!("__XR_MARKDOWN_{index}");
-        out.extend(styled_text::declaration(&name, &text));
+        out.extend(styled_text::declaration(&name, &text, &shared));
         markdown.insert(source, name);
     }
     let mut image_names = BTreeMap::new();
     for (index, (path, image)) in images.iter().enumerate() {
         let name = format_ident!("__XR_IMAGE_{index}");
-        out.extend(image::declaration(&name, image, buffers));
+        out.extend(image::declaration(&name, image, buffers, &shared));
         image_names.insert(path.as_str(), name);
     }
     let mut path_names = BTreeMap::new();
     for (index, (commands, path)) in paths.iter().chain(&missing_paths).enumerate() {
         let name = format_ident!("__XR_PATH_{index}");
-        out.extend(scene_plan::path_declaration(&name, commands, path));
+        out.extend(scene_plan::path_declaration(&name, commands, path, &shared));
         path_names.insert(commands.as_str(), name);
     }
     let mut typed = BTreeSet::new();
@@ -1047,6 +1055,9 @@ fn generate_with_resources(
             variants,
         } = RecordDeclRef::from_operation(op)?;
         emit_record_type(&mut out, name, &fields, &variants)?;
+        if let Some(units) = &mut outputs {
+            units.export_record(ident(name));
+        }
         if !variants.is_empty() {
             enum_types.insert(name, variants);
         }
@@ -1083,9 +1094,21 @@ fn generate_with_resources(
             .children_of(OperationKind::Element)
             .next()
             .ok_or("component has no root element")?;
+        let symbol = op.attr("sym_name")?;
+        let external = outputs
+            .as_ref()
+            .map(|u| u.external(symbol))
+            .transpose()?
+            .unwrap_or(false);
         let mut generator = Generator {
+            bank: outputs
+                .as_ref()
+                .map(|u| u.bank(symbol))
+                .transpose()?
+                .flatten(),
+            link: units::link_visibility(external),
             initialize_once,
-            component_name: op.attr("sym_name")?,
+            component_name: symbol,
             root_key: element_key(root)?,
             alias_graphs: &alias_graphs,
             alias_graph,
@@ -1198,7 +1221,12 @@ fn generate_with_resources(
             }
             generator.visuals = visuals;
         }
-        out.extend(generator.component(op)?);
+        let tokens = generator.component(op)?;
+        if let Some(units) = &mut outputs {
+            units.component(symbol, tokens)?;
+        } else {
+            out.extend(tokens);
+        }
     }
     Ok(out)
 }

@@ -201,6 +201,9 @@ impl Editor {
         if self.drag.is_some() || self.session.is_some() || self.pending_import.is_some() {
             return Ok(None);
         }
+        if let Some(status) = self.poll_prefabs(false)? {
+            return Ok(Some(status));
+        }
         let Some(watch) = &mut self.watch else {
             return Ok(None);
         };

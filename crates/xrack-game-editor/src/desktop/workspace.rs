@@ -110,6 +110,14 @@ impl DraftStamp {
 
 impl Editor {
     pub(super) fn draft_path(&self) -> PathBuf {
+        if let Some(session) = self.file.cell_session()
+            && let Some([x, z]) = session.cells().first()
+        {
+            return self
+                .file
+                .path()
+                .with_added_extension(format!("{x}-{z}.recovery"));
+        }
         self.levels.directory.as_ref().map_or_else(
             || self.file.path().with_added_extension("recovery"),
             |root| root.join(".xrack-recovery"),
@@ -185,7 +193,7 @@ impl Editor {
                 .map(|(file, map)| {
                     Ok((
                         file.baseline().map(utf8).transpose()?,
-                        utf8(&file.snapshot(map)?)?,
+                        utf8(&map.to_scene()?)?,
                     ))
                 })
                 .collect::<io::Result<_>>()?,
@@ -239,7 +247,7 @@ impl Editor {
         }
         let mut docs = Vec::new();
         for (i, (base, bytes)) in d.scenes.into_iter().enumerate() {
-            let map = WorldMap::from_tiled(bytes.as_bytes())?;
+            let map = WorldMap::from_scene(bytes.as_bytes())?;
             map.validate_components(self.inspector.registry())?;
             self.inspector.validate(&map)?;
             if i < current {
@@ -457,7 +465,7 @@ impl Editor {
                 Ok(if all {
                     "All scenes and project settings saved"
                 } else {
-                    "Saved Tiled Map"
+                    "Saved scene"
                 })
             }
             SetEntry => {

@@ -342,18 +342,14 @@ impl RegionSource for CompiledWorld {
                 return Err("foreign cell payload".into());
             }
             let [x, y, z] = row.position;
-            let s = row.scale;
-            let pose = Transform3D::from_trs(
-                Point3D::new(x, y, z),
-                Quaternion3D::from_axis_angle(Vector3D::new(0., 1., 0.), row.yaw),
-                unit,
-            );
+            let [sx, sy, sz] = row.dimensions();
+            let pose = Transform3D::from_trs(Point3D::new(x, y, z), row.orientation(), unit);
             let model = Model {
                 prefab: row.asset,
                 transform: Transform3D::from_trs(
                     Point3D::new(0., 0., 0.),
                     Quaternion3D::IDENTITY,
-                    Vector3D::new(s, s, s),
+                    Vector3D::new(sx, sy, sz),
                 ),
             };
             let style = RenderStyle {
@@ -366,7 +362,7 @@ impl RegionSource for CompiledWorld {
                     BodyMode::Fixed,
                     // Cooked boxes use half extents. The physics bridge
                     // accepts a full size and halves it for Rapier.
-                    Shape::Box(Vector3D::new(2. * a * s, 2. * b * s, 2. * c * s)),
+                    Shape::Box(Vector3D::new(2. * a * sx, 2. * b * sy, 2. * c * sz)),
                 )
             });
             content.objects.push(CellObject {

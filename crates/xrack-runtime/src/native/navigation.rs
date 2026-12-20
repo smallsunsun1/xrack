@@ -3,6 +3,27 @@
 use crate::{Point3D, Vector3D, world::*};
 use std::collections::{HashMap, HashSet};
 
+/// Use the same search order as authored links without rebuilding the graph
+/// or converting a path into a reactive model for each native agent.
+#[doc(hidden)]
+pub fn indexed_path<I: IntoIterator<Item = (usize, f64)>>(
+    count: usize,
+    start: usize,
+    goal: usize,
+    edges: impl Fn(usize) -> I,
+) -> Vec<usize> {
+    use crate::scene3d::navigation::{path_to, visit_routes};
+    if start >= count || goal >= count {
+        return Vec::new();
+    }
+    let (costs, parents) = visit_routes(count, start, Some(goal), |node| {
+        edges(node)
+            .into_iter()
+            .filter(move |&(dest, cost)| dest < count && cost.is_finite() && cost >= 0.)
+    });
+    path_to(&costs, &parents, start, goal)
+}
+
 /// Minimum-cost perfect matching. Rows are members, columns are slots.
 /// Negative entries are forbidden. Ties use the first column encountered.
 pub fn assign(input: Assignment) -> Vec<i64> {

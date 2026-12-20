@@ -19,6 +19,9 @@ pub struct ControlRig {
 }
 #[derive(Clone, Default, Debug, Reflect)]
 pub struct ContactGoal {
+    /// Signed axis in model space for two-link limbs. Zero uses unconstrained CCD.
+    #[inspect(min=-3,max=3)]
+    pub pole: i32,
     pub node: u32,
     #[inspect(min = 1, max = 16)]
     pub links: u32,
@@ -308,6 +311,18 @@ pub fn solve_body(
     goals: &[Effector],
     limits: &BTreeMap<usize, (Q, f64)>,
 ) -> Option<BodyPose> {
+    solve_body_with_poles(frames, parents, goals, limits, &BTreeMap::new())
+}
+
+/// Seed a two-link chain with its analytic bend before the coupled solver
+/// handles joint limits and corrections from other effectors.
+pub fn solve_body_with_poles(
+    frames: &[JointFrame],
+    parents: &[Option<usize>],
+    goals: &[Effector],
+    limits: &BTreeMap<usize, (Q, f64)>,
+    poles: &BTreeMap<usize, Position>,
+) -> Option<BodyPose> {
     let n = frames.len();
     if !(1..=512).contains(&n)
         || parents.len() != n
@@ -393,6 +408,37 @@ pub fn solve_body(
     for &i in limits.keys() {
         let q = local[i];
         turn(&mut joints, &mut local, i, q);
+    }
+    if poles.keys().any(|tip| !tips.contains(tip)) {
+        return None;
+    }
+    for (g, chain) in goals.iter().zip(&chains) {
+        let Some(&direction) = poles.get(&g.tip) else {
+            continue;
+        };
+        if g.depth != 2 || !valid(direction) || norm(direction) < 1e-8 {
+            return None;
+        }
+        if g.weight == 0. {
+            continue;
+        }
+        let (mid, base) = (chain[0], chain[1]);
+        let origin = joints[base].origin;
+        let lengths = [
+            norm(sub(joints[mid].origin, origin)),
+            norm(sub(joints[g.tip].origin, joints[mid].origin)),
+        ];
+        let [_, elbow, end] = super::two_bone(origin, g.target, add(origin, direction), lengths)?;
+        for (i, child, goal) in [(base, mid, elbow), (mid, g.tip, end)] {
+            let pivot = joints[i];
+            let delta = swing(
+                sub(joints[child].origin, pivot.origin),
+                sub(goal, pivot.origin),
+            )?;
+            let rotation = pivot.rotation.then(Q::IDENTITY.slerp(delta, g.weight));
+            let q = parents[i].map_or(rotation, |p| rotation.then(joints[p].rotation.inverse()));
+            turn(&mut joints, &mut local, i, q);
+        }
     }
     let error = |j: &[JointFrame]| {
         goals
@@ -489,4 +535,31 @@ fn branching_constraints_keep_a_pinned_root_and_respect_limits() {
         weight: 100,
     });
     assert!(rig.driver_order().is_none());
+}
+
+#[test]
+fn pole_selects_the_elbow_side_on_a_straight_chain() {
+    let frames = [0., 1., 2.].map(|x| JointFrame {
+        origin: [x, 0., 0.],
+        rotation: Q::IDENTITY,
+    });
+    let goals = [Effector {
+        tip: 2,
+        depth: 2,
+        target: [1., 0., 0.],
+        weight: 1.,
+    }];
+    for sign in [-1., 1.] {
+        let solution = solve_body_with_poles(
+            &frames,
+            &[None, Some(0), Some(1)],
+            &goals,
+            &BTreeMap::new(),
+            &BTreeMap::from([(2, [0., sign, 0.])]),
+        )
+        .unwrap();
+        let elbow = rotate(solution.local[0], [1., 0., 0.]);
+        assert!(elbow[1] * sign > 0.85);
+        assert!(solution.residual < 1e-6);
+    }
 }

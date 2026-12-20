@@ -22,6 +22,9 @@ pub struct DataLayer {
     /// an offset from this baseline, including in a nested source.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     origins: BTreeMap<u32, [u32; 2]>,
+    /// Local positions in the imported scene, independent of map pins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    spatial_origins: BTreeMap<u32, super::InstanceOffset>,
 }
 fn valid_name(name: &str) -> bool {
     !name.trim().is_empty()
@@ -30,10 +33,33 @@ fn valid_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 impl Scene {
+    /// Project per-object metadata into a partial document. The page
+    /// journal only writes rows and never replaces full-scene metadata.
+    pub(crate) fn retain_resident(&mut self, ids: &BTreeSet<u32>) {
+        self.generated
+            .retain(|_, item| ids.contains(&item.point.id));
+        self.material_calls.retain(|id, _| ids.contains(id));
+        self.instances
+            .retain(|i| i.members.iter().any(|id| ids.contains(id)));
+        for layer in self.layers.values_mut() {
+            layer.members.retain(|id| ids.contains(id));
+            layer.mapping.retain(|_, id| ids.contains(id));
+            layer.origins.retain(|id, _| ids.contains(id));
+            layer.spatial_origins.retain(|id, _| ids.contains(id));
+        }
+        if self
+            .cinematic
+            .as_ref()
+            .is_some_and(|c| c.validate(|id| ids.contains(&id)).is_err())
+        {
+            self.cinematic = None;
+        }
+    }
     pub(crate) fn forget_layer_member(&mut self, id: u32) {
         for layer in self.layers.values_mut() {
             if layer.members.remove(&id) {
                 layer.origins.remove(&id);
+                layer.spatial_origins.remove(&id);
                 layer.mapping.retain(|_, v| *v != id);
             }
         }
@@ -52,7 +78,11 @@ impl Scene {
                 return Err(invalid("Invalid data layer name or object"));
             }
             if !l.origins.keys().all(|i| l.members.contains(i))
-                || (l.source.is_empty() && !l.origins.is_empty())
+                || !l
+                    .spatial_origins
+                    .keys()
+                    .all(|i| l.members.contains(i) && !l.origins.contains_key(i))
+                || (l.source.is_empty() && (!l.origins.is_empty() || !l.spatial_origins.is_empty()))
             {
                 return Err(invalid("Invalid sublevel origin"));
             }
@@ -107,7 +137,12 @@ impl WorldMap {
         let mut targets = Vec::new();
         let mut originals = Vec::new();
         for p in &other.objects {
-            let at = absolute(p.at, offset)?;
+            let local = other.transform3d(p.id)?;
+            let at = if local.is_some() {
+                [0, 0]
+            } else {
+                absolute(p.at, offset)?
+            };
             let id = if let Some(&id) = old.mapping.get(&p.id) {
                 let existing = next
                     .get_mut(id)
@@ -129,7 +164,20 @@ impl WorldMap {
             originals.push(p.id);
             link.members.insert(id);
             link.mapping.insert(p.id, id);
-            link.origins.insert(id, at);
+            if let Some(mut pose) = local {
+                if other.scene.parent_id(p.id).is_none() {
+                    let world = other.world_pose(p.id)?.origin();
+                    pose.x = world.x + offset[0] as f64 / self.scene_units().2;
+                    pose.y = world.y;
+                    pose.z = world.z + offset[1] as f64 / self.scene_units().2;
+                }
+                link.spatial_origins.insert(
+                    id,
+                    super::InstanceOffset::try_from([pose.x, pose.y, pose.z])?,
+                );
+            } else {
+                link.origins.insert(id, at);
+            }
         }
         for &id in old.members.difference(&link.members) {
             next.remove(id);
@@ -138,7 +186,22 @@ impl WorldMap {
             let id = link.mapping[&p.id];
             let mut part = relative(&other.scene, p, [0, 0]);
             part.link(&originals, reg)?;
-            next.scene.assign(id, part.resolved(&targets));
+            let mut data = part.resolved(&targets);
+            if let Some(origin) = link.spatial_origins.get(&id) {
+                let mut pose = other
+                    .transform3d(p.id)?
+                    .ok_or_else(|| invalid("Missing source transform"))?;
+                [pose.x, pose.y, pose.z] = origin.0;
+                if let Some(base) = old.spatial_origins.get(&id)
+                    && let Some(current) = self.transform3d(id)?
+                {
+                    pose.x += current.x - base.0[0];
+                    pose.y += current.y - base.0[1];
+                    pose.z += current.z - base.0[2];
+                }
+                data.insert(crate::scene::TRANSFORM.into(), pose.fields()?);
+            }
+            next.scene.assign(id, data);
             // Material node IDs are local to their graph. Only the owning
             // actor changes on import, so the call mapping remains valid.
             if let Some(calls) = other.scene.material_calls.get(&p.id) {
@@ -157,9 +220,10 @@ impl WorldMap {
             }
         }
         next.scene.layers.insert(layer.into(), link);
+        next.sync_anchors()?;
         next.validate()?;
         next.validate_references(reg)?;
-        next.to_tiled()?;
+        next.to_scene()?;
         *self = next;
         Ok(())
     }
@@ -208,10 +272,27 @@ impl DataLayer {
     pub fn moved(&self, map: &WorldMap) -> usize {
         map.objects
             .iter()
-            .filter(|p| self.origins.get(&p.id).is_some_and(|pos| *pos != p.at))
+            .filter(|p| {
+                self.origins.get(&p.id).is_some_and(|pos| *pos != p.at)
+                    || self.spatial_origins.get(&p.id).is_some_and(|origin| {
+                        map.transform3d(p.id)
+                            .ok()
+                            .flatten()
+                            .is_none_or(|pose| [pose.x, pose.y, pose.z] != origin.0)
+                    })
+            })
             .count()
     }
     pub fn reset_positions(&self, map: &mut WorldMap) -> io::Result<()> {
+        let mut changes = Vec::new();
+        for (&id, origin) in &self.spatial_origins {
+            let mut pose = map
+                .transform3d(id)?
+                .ok_or_else(|| invalid("Missing sublevel transform"))?;
+            [pose.x, pose.y, pose.z] = origin.0;
+            changes.push((id, pose));
+        }
+        map.set_transforms3d(&changes)?;
         for (&id, &at) in &self.origins {
             map.get_mut(id)
                 .ok_or_else(|| invalid("Sublevel object deleted"))?

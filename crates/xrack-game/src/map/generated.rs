@@ -18,6 +18,20 @@ pub struct GeneratedObject {
     pub components: ComponentData,
 }
 impl GeneratedObject {
+    /// Declare a parent-local 3D default without manufacturing a map pin.
+    /// The generator key and per-axis fields participate in the same merge
+    /// as hand-authored records.
+    pub fn spatial(
+        key: impl Into<String>,
+        kind: impl Into<String>,
+        local: crate::scene::SceneTransform,
+    ) -> io::Result<Self> {
+        let mut object = Self::new(key, kind, [0, 0]);
+        object
+            .components
+            .insert(crate::scene::TRANSFORM.into(), local.fields()?);
+        Ok(object)
+    }
     pub fn new(key: impl Into<String>, kind: impl Into<String>, at: [u32; 2]) -> Self {
         Self {
             key: key.into(),
@@ -120,7 +134,11 @@ impl WorldMap {
         }
         self.set_label(id, &record.label)?;
         self.scene.stage_parent(id, record.parent);
-        self.set_components(id, record.components.clone())
+        // Parents may appear later in the declaration stream. Resolve poses
+        // only once the whole proposed forest is present and validated.
+        crate::authoring::check_data(&record.components)?;
+        self.scene.assign(id, record.components.clone());
+        Ok(())
     }
 
     /// Declare every object managed by the native generator. Editor-created
@@ -137,6 +155,7 @@ impl WorldMap {
         for record in self.scene.generated.values() {
             base.apply_record(record)?;
         }
+        base.sync_anchors()?;
         let mut code = base.clone();
         let mut definitions = BTreeMap::new();
         for input in objects {
@@ -188,6 +207,7 @@ impl WorldMap {
             }
         }
         code.objects.retain(|p| !removed.contains(&p.id));
+        code.sync_anchors()?;
         let mut conflicts = Vec::new();
         let mut after = base.merge_resolving(self, &code, registry, |row| {
             let choice = choose(&row)?;
@@ -232,6 +252,34 @@ mod tests {
         let mut r = Registry::default();
         r.register::<Health>("Health").unwrap();
         r
+    }
+
+    #[test]
+    fn spatial_defaults_support_forward_parent_links_and_independent_axis_overrides()
+    -> io::Result<()> {
+        use crate::scene::{SceneTransform, TRANSFORM};
+        let mut registry = xrack_ecs::Registry::default();
+        registry
+            .register::<SceneTransform>(TRANSFORM)
+            .map_err(io::Error::other)?;
+        let declarations = |height| -> io::Result<Vec<GeneratedObject>> {
+            let mut leaf =
+                GeneratedObject::spatial("leaf", "child", SceneTransform::at([1., height, 0.]))?;
+            leaf.parent = Some("root".into());
+            Ok(vec![
+                leaf,
+                GeneratedObject::spatial("root", "base", SceneTransform::at([391.125, 0., -45.]))?,
+            ])
+        };
+        let initial =
+            WorldMap::new_scene()?.regenerate(declarations(1.)?, &registry, |_| panic!())?;
+        let mut map = WorldMap::from_scene(&initial.preview().to_scene()?)?;
+        let id = map.generated_id("leaf").unwrap();
+        map.set_transform3d(id, SceneTransform::at([3.25, 1., 0.]))?;
+        let revised = map.regenerate(declarations(17.5)?, &registry, |_| panic!())?;
+        let at = revised.preview().world_pose(id)?.origin();
+        assert_eq!([at.x, at.y, at.z], [394.375, 17.5, -45.]);
+        Ok(())
     }
 
     #[test]

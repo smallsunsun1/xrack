@@ -1,12 +1,17 @@
 //! Exclusive interactions and resumable story tracks. Leases use live
 //! generation-checked handles and are reacquired after loading a checkpoint.
+mod input;
 use crate::{
     FixedTime, Plugin,
     partition::{PersistentId, SimStep},
 };
+pub use input::{ActionMap, ControlFrame, PlayerControls, RoutedFrame};
 use std::collections::BTreeMap;
 use xrack_ecs::{Component, Entity, Reflect, Resource, Schedule, World};
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum InputContext {
     Walk,
     Drive,

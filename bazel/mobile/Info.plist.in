@@ -6,7 +6,7 @@
     <key>CFBundleDevelopmentRegion</key><string>@XRACK_DEVELOPMENT_REGION@</string>
     <key>CFBundleShortVersionString</key><string>@XRACK_VERSION@</string>
     <key>CFBundleVersion</key><string>@XRACK_BUILD_NUMBER@</string>@XRACK_USAGE@
-    <key>UILaunchScreen</key><dict/>
+    @XRACK_LAUNCH_SCREEN@
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationPortrait</string>

@@ -3,7 +3,12 @@ use proc_macro2::{Ident, Literal, TokenStream};
 use quote::quote;
 use xrack_runtime::{GridCellSlot, VectorSegment};
 
-pub(crate) fn path_declaration(name: &Ident, commands: &str, path: &EmbeddedPath) -> TokenStream {
+pub(crate) fn path_declaration(
+    name: &Ident,
+    commands: &str,
+    path: &EmbeddedPath,
+    shared: &TokenStream,
+) -> TokenStream {
     let bounds = path.bounds.into_iter().map(Literal::f32_suffixed);
     let point = |[x, y]: [f32; 2]| {
         let x = Literal::f32_suffixed(x);
@@ -30,7 +35,7 @@ pub(crate) fn path_declaration(name: &Ident, commands: &str, path: &EmbeddedPath
         VectorSegment::Close => quote!(::xrack_runtime::VectorSegment::Close),
     });
     quote! {
-        static #name: ::xrack_runtime::StaticVectorPath = ::xrack_runtime::StaticVectorPath {
+        #shared static #name: ::xrack_runtime::StaticVectorPath = ::xrack_runtime::StaticVectorPath {
             commands: #commands,
             bounds: [#(#bounds),*],
             segments: &[#(#segments),*],

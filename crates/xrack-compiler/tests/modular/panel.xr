@@ -1,0 +1,9 @@
+import { Cell } from "left.xr";
+export component Panel inherits Rectangle {
+    in property <int> count;
+    signal selected(value: int);
+    cell := Cell {
+        width: 100%; height: 100%; count <- root.count;
+        changed(n) => { root.selected.emit(n); }
+    }
+}

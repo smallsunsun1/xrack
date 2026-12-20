@@ -1,6 +1,7 @@
 """Exercise the standalone project generator with the real template files."""
 
 import json
+import os
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -132,6 +133,68 @@ class MobileProjectTest(TestCase):
             build = (destination / "BUILD.bazel").read_text()
             self.assertEqual(build.count("compiler = _COMPILER"), 3)
             self.assertIn("@xrack//crates/xrack-compiler:xrackc", build)
+
+    def test_game_exports_only_used_dependencies_and_relocates(self) -> None:
+        compiler = Path(os.environ["XRACK_GAME_COMPILER"]).resolve()
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            out = root / "game project"
+            initialize(
+                out, template="game", compiler=compiler, app=App(name='Orbit "Play"')
+            )
+            manifest = json.loads((out / "game-inputs.json").read_text())
+            self.assertEqual(manifest["checks"]["backend"], "interpreter")
+            self.assertGreaterEqual(manifest["checks"]["completed_steps"], 89)
+            self.assertEqual(
+                manifest["assets"], ["game/ui/dock.xrstage", "game/ui/ridge.xrstage"]
+            )
+            self.assertIn("game/ui/xrack/ui/tile_stage.xr", manifest["sources"])
+            self.assertNotIn("Cargo.toml", manifest["files"])
+            self.assertIn("Switchyard as App", (out / "main.rs").read_text())
+            self.assertIn(r"Orbit \"Play\"", (out / manifest["entry"]).read_text())
+            self.assertIn(
+                json.dumps(manifest["entry"]), (out / "BUILD.bazel").read_text()
+            )
+            self.assertEqual(
+                json.loads((out / "main.xrtest").read_text())["source"],
+                manifest["entry"],
+            )
+            for name in manifest["files"]:
+                self.assertTrue((out / name).is_file())
+            again = root / "standalone"
+            initialize(again, game=out / "main.xrtest", compiler=compiler)
+            self.assertEqual(
+                json.loads((again / "game-inputs.json").read_text())["checks"],
+                manifest["checks"],
+            )
+
+    def test_game_errors_leave_no_published_project(self) -> None:
+        compiler = Path(os.environ["XRACK_GAME_COMPILER"]).resolve()
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            game = root / "input"
+            game.mkdir()
+            scenario = game / "control.xrtest"
+            doc = json.loads((SOURCE / "templates/mobile/main.xrtest.in").read_text())
+            (game / "main.xr").write_text(
+                "export component App inherits Window { width: 320px; height: 480px; }"
+            )
+            for key, value in [
+                ("source", "../main.xr"),
+                ("component", "App; break"),
+                ("component", "Missing"),
+                ("component", "App"),
+            ]:
+                scenario.write_text(json.dumps(dict(doc, **{key: value})))
+                with self.assertRaises((ValueError, OSError)):
+                    initialize(root / "result", game=scenario, compiler=compiler)
+                self.assertFalse((root / "result").exists())
+            existing = root / "existing"
+            existing.mkdir()
+            (existing / "keep").write_text("unchanged")
+            with self.assertRaises(FileExistsError):
+                initialize(existing, game=scenario, compiler=compiler)
+            self.assertEqual((existing / "keep").read_text(), "unchanged")
 
     def test_templates_include_an_executable_ui_scenario(self) -> None:
         with TemporaryDirectory() as root:

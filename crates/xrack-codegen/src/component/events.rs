@@ -65,7 +65,8 @@ impl<'a> Generator<'a> {
         )
         .then(|| quote!(input.record_root_visibility_override(&self.__state.__binding_lifetime);));
 
-        Ok(quote! {                fn __input_path_available(
+        let link = &self.link;
+        Ok(quote! {                #link fn __input_path_available(
                             &self,
                             scene: &::xrack_runtime::Node,
                             path: &[::core::primitive::usize],
@@ -91,7 +92,7 @@ impl<'a> Generator<'a> {
                             ::core::option::Option::Some(child_visibility_overridden)
                         }
 
-                        fn __route_input(
+                        #link fn __route_input(
                             &self, scene: &::xrack_runtime::Node, path: &[::core::primitive::usize],
                             input: ::xrack_runtime::InputRoute<'_>,
                         ) -> ::core::primitive::bool {
@@ -139,7 +140,7 @@ impl<'a> Generator<'a> {
                             self.__dispatch(element_id, event)
                         }
 
-                        fn __dispatch(
+                        #link fn __dispatch(
                             &self,
                             element_id: &::core::primitive::str,
                             event: &::core::primitive::str,
@@ -154,7 +155,7 @@ impl<'a> Generator<'a> {
                             }
                         }
 
-                        fn __dispatch_path(
+                        #link fn __dispatch_path(
                             &self,
                             path: &[::core::primitive::usize],
                             event: &::core::primitive::str,
@@ -166,7 +167,7 @@ impl<'a> Generator<'a> {
                             }
                         }
 
-                        fn __control_path(
+                        #link fn __control_path(
                             &self,
                             path: &[::core::primitive::usize],
                             node: &::xrack_runtime::Node,
@@ -179,41 +180,41 @@ impl<'a> Generator<'a> {
                             }
                         }
 
-                        fn __focus_path(&self, path: &[::core::primitive::usize], event: ::xrack_runtime::FocusEvent) -> ::core::primitive::bool {
+                        #link fn __focus_path(&self, path: &[::core::primitive::usize], event: ::xrack_runtime::FocusEvent) -> ::core::primitive::bool {
                             match path { #focus _ => false }
                         }
 
-                        fn __key_path(&self, path: &[::core::primitive::usize], phase: ::xrack_runtime::KeyPhase, event: &::xrack_runtime::KeyEvent) -> ::xrack_runtime::EventResult {
+                        #link fn __key_path(&self, path: &[::core::primitive::usize], phase: ::xrack_runtime::KeyPhase, event: &::xrack_runtime::KeyEvent) -> ::xrack_runtime::EventResult {
                             match path { #keys _ => ::xrack_runtime::EventResult::Reject }
                         }
 
-                        fn __wheel_path(&self, path: &[::core::primitive::usize], event: &::xrack_runtime::WheelEvent) -> ::xrack_runtime::EventResult {
+                        #link fn __wheel_path(&self, path: &[::core::primitive::usize], event: &::xrack_runtime::WheelEvent) -> ::xrack_runtime::EventResult {
                             match path { #wheels _ => ::xrack_runtime::EventResult::Reject }
                         }
 
-                        fn __pointer_path(&self, path: &[::core::primitive::usize], event: &::xrack_runtime::PointerEvent) -> ::core::primitive::bool {
+                        #link fn __pointer_path(&self, path: &[::core::primitive::usize], event: &::xrack_runtime::PointerEvent) -> ::core::primitive::bool {
                             match path { #pointers _ => false }
                         }
 
-                        fn __drag_path(&self, path: &[::core::primitive::usize], event: &::xrack_runtime::DragEvent) -> ::core::primitive::bool {
+                        #link fn __drag_path(&self, path: &[::core::primitive::usize], event: &::xrack_runtime::DragEvent) -> ::core::primitive::bool {
                             match path { #drag _ => false }
                         }
 
-                        fn __range_path(&self, path: &[::core::primitive::usize], node: &::xrack_runtime::Node, action: ::xrack_runtime::RangeAction, input: ::xrack_runtime::InputRoute<'_>) -> ::core::primitive::bool {
+                        #link fn __range_path(&self, path: &[::core::primitive::usize], node: &::xrack_runtime::Node, action: ::xrack_runtime::RangeAction, input: ::xrack_runtime::InputRoute<'_>) -> ::core::primitive::bool {
                             match path {
                                 #ranges
                                 _ => false,
                             }
                         }
 
-                        fn __edit_path(&self, path: &[::core::primitive::usize], node: &::xrack_runtime::Node, text: ::std::string::String, input: ::xrack_runtime::InputRoute<'_>) -> ::core::primitive::bool {
+                        #link fn __edit_path(&self, path: &[::core::primitive::usize], node: &::xrack_runtime::Node, text: ::std::string::String, input: ::xrack_runtime::InputRoute<'_>) -> ::core::primitive::bool {
                             match path {
                                 #edits
                                 _ => false,
                             }
                         }
 
-                        fn __dispatch_local(
+                        #link fn __dispatch_local(
                             &self,
                             element_id: &::core::primitive::str,
                             event: &::core::primitive::str,
@@ -224,7 +225,7 @@ impl<'a> Generator<'a> {
                             }
                         }
 
-                        fn __dispatch_handler(
+                        #link fn __dispatch_handler(
                             &self,
                             path: &[::core::primitive::usize],
                             event: &::core::primitive::str,

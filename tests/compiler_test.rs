@@ -10825,6 +10825,30 @@ fn stack_arguments_are_typed_and_checked_before_and_after_lowering() {
 }
 
 #[test]
+fn shared_public_records_have_stable_host_names_in_either_import_order() {
+    let directory = std::env::var_os("TEST_TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("xrack-shared-types-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("types.xr"),
+        "export struct Pose { x: float }",
+    )
+    .unwrap();
+    std::fs::write(directory.join("part.xr"),r#"import { Pose } from "types.xr"; export component Part inherits Rectangle { in property <Pose> point; }"#).unwrap();
+    let a = r#"import { Pose } from "types.xr";"#;
+    let b = r#"import { Part } from "part.xr";"#;
+    for imports in [format!("{a}{b}"), format!("{b}{a}")] {
+        let text = imports
+            + "export component WindowRoot inherits Window { in property <Pose> point; Part {point <- root.point;} }";
+        let compiled = compile(&text, &directory.join("main.xr").to_string_lossy()).unwrap();
+        assert!(compiled.rust.to_string().contains("pub struct Pose "));
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn exported_record_types_and_literals_resolve_through_import_aliases() {
     let directory = std::env::var_os("TEST_TMPDIR")
         .map(std::path::PathBuf::from)
@@ -16343,4 +16367,54 @@ fn wide_aot_components_construct_child_inputs_in_independent_calls() {
     assert!(!emit(1).contains("fn__xr_build_child"));
     let generated = emit(40);
     assert_eq!(generated.matches("Self::__xr_build_child(").count(), 40);
+}
+
+#[test]
+fn live_preview_reuses_only_unchanged_syntax_and_recovers_from_invalid_edits()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{collections::BTreeMap, path::Path};
+    use xrack_compiler::{PreviewCompiler, prepare_preview};
+
+    let entry = "preview-cache.xr";
+    let root = r#"import { RowView as Content } from "row-view.xr";
+        export component App inherits Window { Content {} }"#;
+    let row = r#"import { Badge } from "badge.xr";
+        export component RowView inherits Rectangle { Badge {} }"#;
+    let original = r#"export component Badge inherits Rectangle { width: 23px; }"#;
+    let mut compiler = PreviewCompiler::default();
+    let buffers = |badge: &str| {
+        BTreeMap::from([
+            (Path::new("row-view.xr").to_owned(), row.to_owned()),
+            (Path::new("badge.xr").to_owned(), badge.to_owned()),
+        ])
+    };
+    let old = compiler.prepare(root, entry, buffers(original))?;
+    let invalid = compiler.prepare(root, entry, buffers("export component Badge inherits {"));
+    assert!(
+        invalid
+            .err()
+            .ok_or("Invalid import was accepted")?
+            .to_string()
+            .contains("badge.xr")
+    );
+    let edited = original.replace("23px", "31px");
+    let repaired = compiler.prepare(root, entry, buffers(&edited))?;
+    let cold = prepare_preview(root, entry, buffers(&edited))?;
+    assert_ne!(old.module.to_mlir(), repaired.module.to_mlir());
+    assert_eq!(repaired.inputs, cold.inputs);
+    assert_eq!(repaired.module.to_mlir(), cold.module.to_mlir());
+    let transfer = repaired.module.prepare_transfer()?;
+    let reopened = std::thread::spawn(move || transfer.open().map(|module| module.to_mlir()))
+        .join()
+        .map_err(|_| "Live transfer thread stopped")??;
+    assert_eq!(reopened, cold.module.to_mlir());
+    let empty = compiler.prepare(
+        "export component App inherits Window {}",
+        entry,
+        Default::default(),
+    )?;
+    assert_eq!(empty.inputs.len(), 1);
+    let restored = compiler.prepare(root, entry, buffers(original))?;
+    assert_eq!(old.module.to_mlir(), restored.module.to_mlir());
+    Ok(())
 }

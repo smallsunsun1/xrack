@@ -156,6 +156,9 @@ impl<C: Component> Application<C> {
             }
             #[cfg(target_os = "ios")]
             UserEvent::IosSceneActive(active) => {
+                if !active && let Some(monitor) = &mut self.submission_monitor {
+                    monitor.reset();
+                }
                 self.set_ios_application_active(active);
                 if active
                     && self.screen_orientation != ScreenOrientation::System
@@ -166,7 +169,15 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::ObserveSubmissions(monitor) => {
+                self.submission_monitor = monitor;
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             UserEvent::SetAnimationFrameRate(rate) => {
+                if let Some(monitor) = &mut self.submission_monitor {
+                    monitor.reset();
+                }
                 self.animation_frame_rate = rate;
                 if let Some(state) = &mut self.state
                     && state.animation_rate.set(rate)
@@ -176,16 +187,39 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(target_os = "ios")]
+            UserEvent::RenderOnDisplayLink(enabled) => {
+                self.render_on_display_link = enabled;
+                false
+            }
+            #[cfg(target_os = "ios")]
             UserEvent::IosDisplayFrame => {
+                if self.ios_application_active
+                    && let Some(state) = &mut self.state
+                    && let Some(clock) = &state.ios_frame_clock
+                    && state
+                        ._ios_scene_binding
+                        .as_mut()
+                        .is_some_and(|b| b.display_tick())
+                {
+                    clock.request();
+                    return;
+                }
                 if self.ios_application_active {
                     self.advance_ios_keyboard_geometry();
                 }
                 if self.ios_application_active && self.ios_frame_callbacks.is_none() {
                     self.ios_frame_callbacks = self.mobile_display_frame();
-                    if self.ios_frame_callbacks.is_some()
-                        && let Some(state) = &self.state
-                    {
-                        state.window.request_redraw();
+                    if self.ios_frame_callbacks.is_some() && self.state.is_some() {
+                        // The display link already delivered this frame to the
+                        // event loop. Requesting a UIKit paint can wait another
+                        // refresh. Consume the same prepared callbacks once.
+                        if self.render_on_display_link {
+                            if let Err(error) = self.redraw(false) {
+                                self.fail(error);
+                            }
+                        } else if let Some(state) = &self.state {
+                            state.window.request_redraw();
+                        }
                     }
                 }
                 false

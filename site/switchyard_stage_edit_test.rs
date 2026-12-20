@@ -4,10 +4,9 @@ use xrack_interpreter::Program;
 use xrack_runtime::Value;
 use xrack_testing::{Size, UiDriver};
 
-const RIDGE: &str =
-    include_str!("../crates/xrack-lsp/vscode/templates/switchyard/ui/ridge.xrstage");
-const GAME: &str = include_str!("../crates/xrack-lsp/vscode/templates/switchyard/ui/switchyard.xr");
-const ENTRY: &str = "crates/xrack-lsp/vscode/templates/switchyard/ui/switchyard.xr";
+const RIDGE: &str = include_str!("../templates/switchyard/ui/ridge.xrstage");
+const GAME: &str = include_str!("../templates/switchyard/ui/switchyard.xr");
+const ENTRY: &str = "templates/switchyard/ui/switchyard.xr";
 
 #[test]
 fn editing_preserves_the_run_and_rejects_pickups_that_require_the_locked_exit()

@@ -76,14 +76,29 @@ pub(crate) fn materialize(root: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
     let Ok(mut map) = WorldMap::from_tiled(&bytes) else {
         return Ok(bytes);
     };
-    let groups = groups(&map)?;
-    if groups.is_empty() {
-        return Ok(bytes);
-    }
-    if serde_json::from_slice::<serde_json::Value>(&bytes)?
-        != serde_json::from_slice::<serde_json::Value>(&map.to_tiled()?)?
+    if !groups(&map)?.is_empty()
+        && serde_json::from_slice::<serde_json::Value>(&bytes)?
+            != serde_json::from_slice::<serde_json::Value>(&map.to_tiled()?)?
     {
         return Err(invalid("Cannot link scripts to a newer scene schema"));
+    }
+    update_sources(root, bytes, &mut map, WorldMap::to_tiled)
+}
+
+pub(crate) fn materialize_scene(root: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+    let mut map = WorldMap::from_scene(&bytes)?;
+    update_sources(root, bytes, &mut map, WorldMap::to_scene)
+}
+
+fn update_sources(
+    root: &Path,
+    bytes: Vec<u8>,
+    map: &mut WorldMap,
+    encode: fn(&WorldMap) -> io::Result<Vec<u8>>,
+) -> io::Result<Vec<u8>> {
+    let groups = groups(map)?;
+    if groups.is_empty() {
+        return Ok(bytes);
     }
     for (name, local) in groups {
         let source_error =
@@ -95,7 +110,7 @@ pub(crate) fn materialize(root: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
             continue;
         }
         Projection::parse(&text).map_err(source_error)?;
-        for id in members(&map, &name) {
+        for id in members(map, &name) {
             let mut data = map
                 .scene
                 .components(id)
@@ -107,7 +122,7 @@ pub(crate) fn materialize(root: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
             map.set_components(id, data)?;
         }
     }
-    map.to_tiled()
+    encode(map)
 }
 
 pub(crate) fn members(map: &WorldMap, name: &str) -> Vec<u32> {

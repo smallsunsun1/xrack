@@ -17,6 +17,8 @@ use xrack_runtime::{
 pub const NAME: &str = "Retarget";
 #[derive(Clone, Default, Reflect, PartialEq)]
 pub struct Pair {
+    #[inspect(min = 0, max = 100)]
+    pub influence: u32,
     pub from: u32,
     pub to: u32,
 }
@@ -93,7 +95,11 @@ impl Mapping {
         let b = joints(dst);
         self.pairs = xrack_game::motion::match_joint_names(&a, &b)
             .into_iter()
-            .map(|(from, to)| Pair { from, to })
+            .map(|(from, to)| Pair {
+                from,
+                to,
+                influence: 100,
+            })
             .take(xrack_ecs::MAX_LIST_ITEMS)
             .collect();
     }
@@ -185,8 +191,15 @@ impl Mapping {
             if !seen.insert(pair.to) {
                 return Err(invalid("Map a target bone only once"));
             }
+            if pair.influence > 100 {
+                return Err(invalid("Joint influence must be between 0 and 100"));
+            }
+            let weight = f64::from(self.weight) * f64::from(pair.influence) / 10000.;
             let i = joint(a, pair.from)?;
             let j = joint(b, pair.to)?;
+            if weight == 0. {
+                continue;
+            }
             let Some(t) = input
                 .tracks
                 .iter()
@@ -207,7 +220,7 @@ impl Mapping {
                 .iter()
                 .find(|t| t.node == j && t.property == Property::Rotation);
             let steps = (duration.max(end) * 60.).ceil().clamp(1., 3600.) as usize;
-            let mut times = if t.interpolation == MeshInterpolation::Step && self.weight == 100 {
+            let mut times = if t.interpolation == MeshInterpolation::Step && weight == 1. {
                 t.times.iter().map(|v| (*v / duration) * end).collect()
             } else {
                 (0..=steps)
@@ -217,12 +230,11 @@ impl Mapping {
             times.dedup();
             let mut values = Vec::with_capacity(times.len());
             for (k, &at) in times.iter().enumerate() {
-                let source_time =
-                    if t.interpolation == MeshInterpolation::Step && self.weight == 100 {
-                        t.times[k]
-                    } else {
-                        at / end * duration
-                    };
+                let source_time = if t.interpolation == MeshInterpolation::Step && weight == 1. {
+                    t.times[k]
+                } else {
+                    at / end * duration
+                };
                 let pose = rotation(
                     t.sample_at(source_time)
                         .ok_or_else(|| invalid("Cannot sample source bone"))?,
@@ -233,7 +245,7 @@ impl Mapping {
                     .unwrap_or(destination_rest);
                 values.push(
                     original
-                        .slerp(map.rotation(pose), self.weight as f64 * 0.01)
+                        .slerp(map.rotation(pose), weight)
                         .components()
                         .map(|x| x as f32),
                 );
@@ -245,7 +257,7 @@ impl Mapping {
                 property: Property::Rotation,
                 times,
                 values,
-                interpolation: if t.interpolation == MeshInterpolation::Step && self.weight == 100 {
+                interpolation: if t.interpolation == MeshInterpolation::Step && weight == 1. {
                     MeshInterpolation::Step
                 } else {
                     MeshInterpolation::Linear

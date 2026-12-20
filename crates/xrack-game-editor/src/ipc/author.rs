@@ -14,6 +14,7 @@ pub fn tree(map: &WorldMap, server: &Server, palette: &[&str]) -> io::Result<Tre
     let docs: BTreeMap<_, _> = server.documents().collect();
     let points: BTreeMap<_, _> = map.objects.iter().map(|p| (p.id, p)).collect();
     let mut nodes = Vec::new();
+    let frame = map.scene_frame()?;
     for (id, _) in map.hierarchy() {
         let p = points
             .get(&id)
@@ -22,6 +23,11 @@ pub fn tree(map: &WorldMap, server: &Server, palette: &[&str]) -> io::Result<Tre
             id,
             parent: map.scene.parent_id(id),
             at: p.at,
+            local: frame.objects.get(&id).map(|v| v.local),
+            position: frame.objects.get(&id).map(|v| {
+                let p = v.world.origin();
+                [p.x, p.y, p.z]
+            }),
             label: map.label(id).unwrap_or_default().into(),
             kind: p.kind.clone(),
             object: docs.get(&id).copied().cloned(),
@@ -82,6 +88,18 @@ pub fn edit(
     }
     let mut next = map.clone();
     let mut selection = ids.to_vec();
+    if let Action::CreateSpatial {
+        kind,
+        local,
+        parent,
+    } = op
+    {
+        if !palette.contains(&kind.as_str()) {
+            return Err(invalid("Unknown palette entry"));
+        }
+        let id = next.place_3d(kind, *parent, *local)?;
+        return Ok((next, vec![id]));
+    }
     if let Action::Create { kind, at, parent } = op {
         if !palette.contains(&kind.as_str()) {
             return Err(invalid("Unknown palette entry"));
@@ -107,14 +125,21 @@ pub fn edit(
                 next.reparent(id, *parent)?;
             }
         }
-        Delete | Duplicate { .. } => {
+        SetLocal { local } if ids.len() == 1 => next.set_transform3d(active, *local)?,
+        TranslateSpatial { delta } => next.translate_3d(ids, *delta)?,
+        Delete | Duplicate { .. } | DuplicateSpatial { .. } => {
             let all = subtree(map, ids);
             if all.iter().any(|id| map.scene.parent(*id).is_some()) {
                 return Err(invalid(
                     "Detach prefab instances before changing their membership",
                 ));
             }
-            if let Duplicate { delta } = op {
+            if matches!(op, Duplicate { .. } | DuplicateSpatial { .. }) {
+                let delta = match op {
+                    Duplicate { delta } => *delta,
+                    _ => [0, 0],
+                };
+                let mut spatial = Vec::new();
                 let mut copies = BTreeMap::new();
                 for id in all {
                     let point = map
@@ -122,7 +147,23 @@ pub fn edit(
                         .iter()
                         .find(|p| p.id == id)
                         .ok_or_else(|| invalid("Removed placement"))?;
-                    let copy = next.place(&point.kind, shifted(point.at, *delta)?)?;
+                    let pose = map.transform3d(id)?;
+                    let at = if pose.is_some() {
+                        point.at
+                    } else if matches!(op, DuplicateSpatial { .. }) {
+                        return Err(invalid("Spatial duplication requires a 3D subtree"));
+                    } else {
+                        shifted(point.at, delta)?
+                    };
+                    let copy = next.place(&point.kind, at)?;
+                    if pose.is_some()
+                        && !map
+                            .scene
+                            .parent_id(id)
+                            .is_some_and(|p| copies.contains_key(&p))
+                    {
+                        spatial.push(copy);
+                    }
                     copies.insert(id, copy);
                     if let Some(name) = map.label(id) {
                         next.set_label(copy, name)?;
@@ -141,6 +182,14 @@ pub fn edit(
                             layer.members.insert(copy);
                         }
                     }
+                }
+                if !spatial.is_empty() {
+                    let k = map.scene_units().2;
+                    let shift = match op {
+                        DuplicateSpatial { delta } => *delta,
+                        _ => [f64::from(delta[0]) / k, 0., f64::from(delta[1]) / k],
+                    };
+                    next.translate_3d(&spatial, shift)?;
                 }
                 selection = ids
                     .iter()
@@ -171,7 +220,7 @@ pub fn edit(
         ResetPrefab if ids.len() == 1 => next.reset_instance(active)?,
         ApplyPrefab if ids.len() == 1 => next.apply_prefab(active)?,
         DetachPrefab if ids.len() == 1 => {
-            if !next.scene.detach(active) {
+            if !next.detach_prefab(active)? {
                 return Err(invalid("Missing prefab instance"));
             }
         }
@@ -251,6 +300,58 @@ pub fn restore_private(base: &WorldMap, next: &mut WorldMap, private: &[&str]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_spatial_actions_preserve_local_poses_and_selection_identity() -> io::Result<()> {
+        use xrack_game::scene::SceneTransform;
+        let create = Action::CreateSpatial {
+            kind: "unit".into(),
+            parent: None,
+            local: SceneTransform::at([-1024.5, 0., 511.25]),
+        };
+        let payload = serde_json::to_vec(&create)?;
+        let (mut map, roots) = edit(
+            &WorldMap::new_scene()?,
+            &[],
+            &serde_json::from_slice(&payload)?,
+            &["unit"],
+        )?;
+        let child = map.place_3d("unit", Some(roots[0]), SceneTransform::at([2., 3., 0.]))?;
+        let (copy, ids) = edit(
+            &map,
+            &[roots[0], child],
+            &Action::DuplicateSpatial {
+                delta: [0.125, 4., -1.],
+            },
+            &[],
+        )?;
+        assert_eq!(copy.scene.parent_id(ids[1]), Some(ids[0]));
+        let (moved, _) = edit(
+            &copy,
+            &ids,
+            &Action::TranslateSpatial {
+                delta: [0., 2., 0.5],
+            },
+            &[],
+        )?;
+        let server = Server::new(Default::default(), true);
+        let scene = tree(&moved, &server, &[])?;
+        let wire = Tree::decode(&scene.encode()?, scene.world)?;
+        let leaf = wire.nodes.iter().find(|p| p.id == ids[1]).unwrap();
+        assert_eq!(leaf.position, Some([-1022.375, 9., 510.75]));
+        assert_eq!(leaf.local, map.transform3d(child)?);
+        assert!(
+            edit(
+                &moved,
+                &ids,
+                &Action::TranslateSpatial {
+                    delta: [0., f64::NAN, 0.]
+                },
+                &[]
+            )
+            .is_err()
+        );
+        Ok(())
+    }
     #[test]
     fn checkout_retains_private_ownership_and_rejects_replacement() -> io::Result<()> {
         let mut map = WorldMap::new([8, 8], [32, 32])?;

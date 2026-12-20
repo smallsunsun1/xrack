@@ -107,7 +107,7 @@ fn patches(map: &WorldMap) -> io::Result<BTreeMap<Cell, [usize; 4]>> {
     Ok(tiles)
 }
 
-fn pinned(map: &WorldMap, reg: &Registry) -> io::Result<BTreeSet<u32>> {
+pub(crate) fn pinned(map: &WorldMap, reg: &Registry) -> io::Result<BTreeSet<u32>> {
     let mut keep = BTreeSet::new();
     for p in &map.objects {
         if let Some(parent) = map.scene.parent_id(p.id) {

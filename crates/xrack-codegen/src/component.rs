@@ -62,10 +62,11 @@ impl<'a> Generator<'a> {
         let name = ident(component_name);
         let state = format_ident!("__State_{}", rust_name(component_name));
         let inputs = format_ident!("__Inputs_{}", rust_name(component_name));
+        let link = &self.link;
         let visibility = if component.attr("exported")? == "true" {
             quote!(pub)
         } else {
-            TokenStream::new()
+            link.clone()
         };
         let root = component
             .children_of(OperationKind::Element)
@@ -86,7 +87,7 @@ impl<'a> Generator<'a> {
             quote!(#visuals)
         };
         let fields = quote! {
-            __binding_lifetime: ::xrack_runtime::ComponentLifetime,
+            #link __binding_lifetime: ::xrack_runtime::ComponentLifetime,
             __scene: ::xrack_runtime::Property<::std::rc::Rc<::xrack_runtime::Node>>,
             __visuals: #visuals,
         };
@@ -158,13 +159,13 @@ impl<'a> Generator<'a> {
         } = parts;
 
         let finalize_construction = self.initialize_once.then(|| quote! {
-            fn __new(__inputs: #inputs) -> Self {
+            #link fn __new(__inputs: #inputs) -> Self {
                 let component = Self::__allocate(__inputs);
                 component.__finish_construction();
                 component
             }
 
-            fn __finish_construction(&self) {
+            #link fn __finish_construction(&self) {
                 if let ::core::option::Option::Some(build) = ::xrack_runtime::LoaderBuild::current() {
                     let weak = self.as_weak();
                     build.complete(move || {
@@ -178,7 +179,7 @@ impl<'a> Generator<'a> {
                 }
             }
 
-            fn __initialize_once(&self) {
+            #link fn __initialize_once(&self) {
                 if self.__state.__once_initialized.replace(true) {
                     return;
                 }
@@ -217,16 +218,16 @@ impl<'a> Generator<'a> {
 
             #[allow(non_camel_case_types, dead_code)]
             #visibility struct #name {
-                __state: ::std::rc::Rc<#state>,
+                #link __state: ::std::rc::Rc<#state>,
                 #global_handle
             }
 
             #[allow(non_camel_case_types, non_snake_case)]
-            struct #state { #fields }
+            #link struct #state { #fields }
 
             #[allow(non_camel_case_types)]
             #[derive(::core::default::Default)]
-            struct #inputs { #input_fields }
+            #link struct #inputs { #input_fields }
 
             #default
 
@@ -245,7 +246,7 @@ impl<'a> Generator<'a> {
 
                 #finalize_construction
 
-                fn #allocate(mut __inputs: #inputs) -> Self {
+                #link fn #allocate(mut __inputs: #inputs) -> Self {
                     let __component = Self {
                         #init_handle
                         __state: ::std::rc::Rc::new_cyclic(

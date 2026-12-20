@@ -10,6 +10,11 @@ pub use frame::encoding::cpu_time as thread_cpu_time_ns;
 pub use frame::encoding::{EncodingSample, measure_encoding};
 pub use frame::viewport_gpu_timing::GpuPassCapture;
 pub use quality::RenderQuality;
+#[cfg(not(target_arch = "wasm32"))]
+mod game_budget;
+#[cfg(not(target_arch = "wasm32"))]
+pub use game_budget::{GameGpuBudget, GameGpuUsage};
+pub use scene3d::capabilities::{SceneCapabilities, SceneRequirements};
 pub use xrack_painter::renderer::programs::PipelineActivity;
 mod image;
 mod items;
@@ -614,6 +619,14 @@ impl RenderDevice {
             })
             .await
             .map_err(|e| format!("GPU device creation failed: {e}"))?;
+        if std::env::var_os("XRACK_GPU_CAPABILITIES").is_some_and(|value| value == "1") {
+            eprintln!(
+                "XRack GPU {} {:?} {:?}",
+                info.name,
+                info.backend,
+                SceneCapabilities::read(&device)
+            );
+        }
         #[cfg(target_os = "macos")]
         if info.backend == wgpu::Backend::Metal {
             // Queue initialization is pending. Start it while the first frame is recorded.

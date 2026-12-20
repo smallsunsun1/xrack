@@ -100,19 +100,49 @@ pub struct Object {
     pub asset: u32,
     pub position: [f64; 3],
     pub yaw: f64,
+    #[serde(default)]
+    pub pitch: f64,
+    #[serde(default)]
+    pub roll: f64,
+    #[serde(default = "unit_axes")]
+    pub axis_scale: [f64; 3],
     pub scale: f64,
     pub layers: u64,
     pub tint: [u8; 3],
     /// Box half extents in mesh space.
     pub collision: Option<[f64; 3]>,
 }
+fn unit_axes() -> [f64; 3] {
+    [1.; 3]
+}
 impl Object {
+    pub fn orientation(&self) -> xrack_runtime::Quaternion3D {
+        xrack_runtime::Quaternion3D::from_euler(xrack_runtime::scene3d::Vector3D::new(
+            self.pitch, self.yaw, self.roll,
+        ))
+    }
+    pub fn dimensions(&self) -> [f64; 3] {
+        self.axis_scale.map(|v| v * self.scale)
+    }
+    pub fn transform(&self) -> xrack_runtime::scene3d::Transform3D {
+        use xrack_runtime::scene3d::{Point3D, Transform3D, Vector3D};
+        let [x, y, z] = self.position;
+        let [sx, sy, sz] = self.dimensions();
+        Transform3D::from_trs(
+            Point3D::new(x, y, z),
+            self.orientation(),
+            Vector3D::new(sx, sy, sz),
+        )
+    }
     pub fn new(id: PersistentId, asset: u32, position: [f64; 3]) -> Self {
         Self {
             id,
             asset,
             position,
             yaw: 0.,
+            pitch: 0.,
+            roll: 0.,
+            axis_scale: unit_axes(),
             scale: 1.,
             layers: 1,
             tint: [255; 3],
@@ -124,6 +154,9 @@ impl Object {
             || self.asset == 0
             || self.layers == 0
             || !self.yaw.is_finite()
+            || !self.pitch.is_finite()
+            || !self.roll.is_finite()
+            || !self.dimensions().iter().all(|v| (1e-6..=1e6).contains(v))
             || !(1e-6..=1e6).contains(&self.scale)
             || self.position[1].abs() > 1e9
             || self
@@ -356,16 +389,31 @@ impl Edit {
             return Err(bad("invalid map scale"));
         }
         let mut changes = BTreeMap::<Cell, Vec<Object>>::new();
+        let frame = source.scene_frame()?;
         for p in &source.objects {
-            let pos = WorldPosition::new(
-                origin,
+            let pose = frame
+                .objects
+                .get(&p.id)
+                .map(|node| crate::scene::SceneTransform::from_matrix(node.world))
+                .transpose()?;
+            // Native scene coordinates are already in meters and may be
+            // negative. Only point-map coordinates require a pixel scale.
+            let xyz = pose.map_or(
                 [
                     f64::from(p.at[0]) * meters_per_pixel,
                     0.,
                     f64::from(p.at[1]) * meters_per_pixel,
                 ],
-            )?;
+                |v| [v.x, v.y, v.z],
+            );
+            let pos = WorldPosition::new(origin, xyz)?;
             let mut row = resolve(p, pos)?;
+            if let Some(pose) = pose {
+                row.pitch = pose.pitch;
+                row.yaw = pose.yaw;
+                row.roll = pose.roll;
+                row.axis_scale = [pose.scale_x, pose.scale_y, pose.scale_z];
+            }
             row.id = PersistentId::authored(namespace, p.id);
             row.check(pos.cell)?;
             changes.entry(pos.cell).or_default().push(row);

@@ -161,7 +161,7 @@ if store.compare_exchange_async(key, base, Some(next.clone())).await? {
 
 `None` as the expected value requires a missing key. `None` as the replacement requests deletion. An empty byte vector is present. Matching bytes return `true`, including a no-op. Different bytes return `false` and leave storage intact. I/O failures return an error. Comparing bytes cannot detect a change followed by a return to the same value. Include a revision in the payload if that distinction matters.
 
-All participating editors must check the value they loaded. A plain `save`, `remove` or `writer` still commits unconditionally and can replace a later edit. The store coordinates commits through a stable lock file in its private directory. Direct filesystem writes bypass this coordination. See the [profile template](../tools/mobile/templates/profile.rs.in) for a complete conflict flow.
+All participating editors must check the value they loaded. A plain `save`, `remove` or `writer` still commits unconditionally and can replace a later edit. The store coordinates commits through a stable lock file in its private directory. Direct filesystem writes bypass this coordination. See the [profile template](../templates/mobile/profile.rs.in) for a complete conflict flow.
 
 #### Autosave with more than one editor
 

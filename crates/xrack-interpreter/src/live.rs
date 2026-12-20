@@ -14,7 +14,7 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, Condvar, Mutex, Weak, mpsc},
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use xrack_runtime::WeakComponent;
 
@@ -27,6 +27,12 @@ pub struct PreparedUi {
     pub mlir: String,
     pub inputs: BTreeSet<PathBuf>,
 }
+
+enum LiveIr {
+    Text(String),
+    Verified(xrack_mlir::PreparedModule),
+}
+type Generation = (LiveIr, BTreeSet<PathBuf>);
 
 #[doc(hidden)]
 pub type SavedSources = BTreeMap<PathBuf, Result<String, io::ErrorKind>>;
@@ -122,6 +128,39 @@ impl<T: LiveUi> LiveComponent<T> {
         project: Option<&Path>,
         compile: impl Fn(&Path, &SavedSources) -> Result<PreparedUi, String> + Send + 'static,
     ) -> Result<Self, String> {
+        Self::open_inner(filename, name, project, move |source, saved| {
+            let prepared = compile(source, saved)?;
+            Ok((LiveIr::Text(prepared.mlir), prepared.inputs))
+        })
+    }
+
+    /// The in-process compiler can transfer verified IR without printing,
+    /// reparsing and optimizing the entire document again on the UI thread.
+    #[doc(hidden)]
+    pub fn open_prepared(
+        filename: &str,
+        name: &str,
+        project: Option<&Path>,
+        mut compile: impl FnMut(
+            &Path,
+            &SavedSources,
+        )
+            -> Result<(xrack_mlir::PreparedModule, BTreeSet<PathBuf>), String>
+        + Send
+        + 'static,
+    ) -> Result<Self, String> {
+        Self::open_inner(filename, name, project, move |source, saved| {
+            let (module, inputs) = compile(source, saved)?;
+            Ok((LiveIr::Verified(module), inputs))
+        })
+    }
+
+    fn open_inner(
+        filename: &str,
+        name: &str,
+        project: Option<&Path>,
+        mut compile: impl FnMut(&Path, &SavedSources) -> Result<Generation, String> + Send + 'static,
+    ) -> Result<Self, String> {
         let source = env::var_os("XRACK_LIVE_FILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -134,9 +173,9 @@ impl<T: LiveUi> LiveComponent<T> {
             .canonicalize()
             .map_err(|error| format!("{}: {error}", source.display()))?;
         let initial = BTreeMap::from([(source.clone(), read(&source))]);
-        let prepared = compile(&source, &initial)?;
+        let (module, inputs) = compile(&source, &initial)?;
         let mut imports = xrack_resources::ImportCache::default();
-        let (program, files) = load(&source, &prepared, &mut imports)?;
+        let (program, files) = load(&source, module, &mut imports)?;
         let instance = program.create(name).map_err(|error| error.to_string())?;
         let component = ReloadableInstance::for_live::<T>(instance)?;
         *component.imports() = imports;
@@ -144,7 +183,7 @@ impl<T: LiveUi> LiveComponent<T> {
         let watch_lifetime = Arc::new(());
         let alive = Arc::downgrade(&watch_lifetime);
         let editor = EditorSources::default();
-        let saved = watched(&source, prepared.inputs, initial);
+        let saved = watched(&source, inputs, initial);
         #[cfg(unix)]
         editor.set_source_versions(crate::live_inspect::source_versions(&saved));
         #[cfg(unix)]
@@ -238,12 +277,15 @@ fn compile_with_command(
 
 fn load(
     source: &Path,
-    prepared: &PreparedUi,
+    ir: LiveIr,
     cache: &mut xrack_resources::ImportCache,
 ) -> Result<(Program, BTreeSet<PathBuf>), String> {
     // Textual MLIR is not trusted to supply layout/cache hints. Recompute them
     // before loading so the interpreter and the runtime report use the same plan.
-    let module = xrack_mlir::Module::parse(&prepared.mlir)?.optimize()?;
+    let module = match ir {
+        LiveIr::Text(mlir) => xrack_mlir::Module::parse(&mlir)?.optimize()?,
+        LiveIr::Verified(module) => module.open()?,
+    };
     let translations =
         xrack_resources::resolve_translations(&module, source, None, &BTreeMap::new())?;
     let resources = Program::resolve_inputs(&module, translations.catalog.as_ref(), || {
@@ -291,25 +333,39 @@ fn watch(
     ui: WeakComponent<ReloadableInstance>,
     alive: Weak<()>,
     editor: EditorSources,
-    compile: impl Fn(&Path, &SavedSources) -> Result<PreparedUi, String>,
+    mut compile: impl FnMut(&Path, &SavedSources) -> Result<Generation, String>,
 ) {
     let interval = Duration::from_millis(60);
     let mut attempted = saved.clone();
     let mut watched_files = file_state(files);
+    let mut source_state = FileState::new();
+    let mut next_scan = Instant::now();
     let mut seen = editor.snapshot();
     while alive.strong_count() != 0 {
         let buffers = editor.wait(&seen, interval);
+        let updated_files = file_state(watched_files.keys().cloned());
+        let stamps = file_state(saved.keys().cloned());
+        // Most polls see no change. Keep a periodic byte comparison for
+        // tools that preserve both file length and modification time.
+        if Arc::ptr_eq(&buffers, &seen)
+            && stamps == source_state
+            && updated_files == watched_files
+            && Instant::now() < next_scan
+        {
+            continue;
+        }
+        next_scan = Instant::now() + Duration::from_secs(1);
         seen = buffers.clone();
+        source_state = stamps;
         let disk: SavedSources = saved
             .keys()
             .map(|path| (path.clone(), read(path)))
             .collect();
         let effective = overlay(&disk, &buffers);
-        let updated_files = file_state(watched_files.keys().cloned());
         if effective == attempted && watched_files == updated_files {
             continue;
         }
-        let prepared = match compile(&source, &effective) {
+        let (module, inputs) = match compile(&source, &effective) {
             Ok(prepared) => prepared,
             Err(error) => {
                 if Arc::ptr_eq(&buffers, &editor.snapshot()) {
@@ -324,11 +380,15 @@ fn watch(
         if alive.strong_count() == 0 {
             return;
         }
-        if !Arc::ptr_eq(&buffers, &editor.snapshot()) {
+        // A second save can overtake the compiler. Discard the obsolete
+        // generation before handing it to the UI, just like an editor overlay.
+        if !Arc::ptr_eq(&buffers, &editor.snapshot())
+            || source_state != file_state(saved.keys().cloned())
+        {
             continue;
         }
         let filename = source.clone();
-        let next_saved = watched(&source, prepared.inputs.clone(), disk.clone());
+        let next_saved = watched(&source, inputs, disk);
         #[cfg(unix)]
         let versions = crate::live_inspect::source_versions(&effective);
         let editor_for_ui = editor.clone();
@@ -339,7 +399,7 @@ fn watch(
                     let _ = done.send((false, None));
                     return;
                 }
-                let program = load(&filename, &prepared, &mut ui.imports());
+                let program = load(&filename, module, &mut ui.imports());
                 let result = program.and_then(|(program, files)| {
                     ui.reload_if_current(&program, || {
                         Arc::ptr_eq(&buffers, &editor_for_ui.snapshot())
@@ -369,6 +429,7 @@ fn watch(
             .is_err()
         {
             // The application may still be starting its event loop.
+            next_scan = Instant::now();
             continue;
         }
         loop {

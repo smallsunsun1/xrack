@@ -191,6 +191,24 @@ def main() -> None:
         directory = Path(temp).absolute()
         stage = directory / "extension"
         for name, source in inventory["sources"]:
+            if name == "templates/packed.json":
+                catalog = json.loads(Path(source).read_text(encoding="utf-8"))
+                payload = catalog.pop("payload")
+                for template in catalog["templates"]:
+                    for relative, index in template["files"].items():
+                        target = stage / "templates" / template["id"] / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        content = payload[index]
+                        target.write_bytes(
+                            content.encode("utf-8")
+                            if isinstance(content, str)
+                            else bytes(content)
+                        )
+                (stage / "templates/catalog.json").write_text(
+                    json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                continue
             destination = stage / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)

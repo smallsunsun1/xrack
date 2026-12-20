@@ -40,34 +40,7 @@ pub(super) struct Levels {
     pub pending: std::collections::BTreeSet<usize>,
     pub original: Option<Vec<u8>>,
 }
-fn scene_path(root: &Path, catalog: &SceneCatalog, i: usize) -> io::Result<PathBuf> {
-    let file = root.join(catalog.file(i)?);
-    if file.canonicalize()? != file || !file.is_file() {
-        return Err(invalid("Scene files must be inside project"));
-    }
-    Ok(file)
-}
-// Read only the small catalog for preflight. The full load uses the same checks.
-pub(super) fn read_catalog(root: &Path) -> io::Result<(SceneCatalog, Option<Vec<u8>>)> {
-    let manifest = root.join("scenes.json");
-    let original = if manifest.try_exists()? {
-        if manifest.canonicalize()? != manifest
-            || !manifest.is_file()
-            || manifest.metadata()?.len() > 16384
-        {
-            return Err(invalid("Invalid scene directory"));
-        }
-        Some(fs::read(&manifest)?)
-    } else {
-        None
-    };
-    let catalog = original
-        .as_deref()
-        .map(SceneCatalog::decode)
-        .transpose()?
-        .unwrap_or_default();
-    Ok((catalog, original))
-}
+pub(super) use crate::player::{read_catalog, scene_path};
 
 impl Editor {
     pub(super) fn project_levels(
@@ -211,6 +184,16 @@ impl Editor {
         self.work.isolate = false;
         self.camera_drag = None;
         self.drag = None;
+        if restored.is_none()
+            && self.file.is_scene()
+            && self.doc.current().scene.has_spatial_objects()
+        {
+            self.preview = true;
+            if let Some(id) = self.selected {
+                let at = self.doc.current().world_pose(id)?.origin();
+                self.camera.focus([at.x, at.y, at.z]);
+            }
+        }
         if let Some(view) = restored {
             self.camera = view.camera;
             self.deck = view.deck;
@@ -241,14 +224,14 @@ impl Editor {
         let map = if duplicate {
             self.doc.current().clone()
         } else {
-            let mut map = WorldMap::new([32, 20], [32, 32])?;
-            map.place("spawn", [512, 320])?;
+            let mut map = WorldMap::new_scene()?;
+            map.place_3d("spawn", None, xrack_game::scene::SceneTransform::default())?;
             map
         };
         let (stem, path) = (1..=1024)
             .find_map(|n| {
                 let stem = format!("level-{n:02}");
-                let path = self.file.path().with_file_name(format!("{stem}.tmj"));
+                let path = self.file.path().with_file_name(format!("{stem}.xrscene"));
                 (!path.exists()
                     && !self
                         .levels

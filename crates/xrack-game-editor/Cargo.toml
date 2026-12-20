@@ -38,4 +38,4 @@ objc2 = "=0.6.5"
 xrack-build = { path = "../xrack-build", default-features = false, optional = true }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("bazel_ui", "bazel_headless"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("bazel_ui", "bazel_headless", "studio_live"))'] }

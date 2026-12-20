@@ -1264,6 +1264,57 @@ impl Workspace {
     }
 }
 
+/// The portable IPC path also works in CI without a Studio window. Validate
+/// the returned PNG dimensions and sequence for every bounded step batch.
+pub(super) fn check_release(doc: &Document, exe: &Path, steps: u32) -> io::Result<()> {
+    if steps == 0 {
+        return validate_game(doc, exe);
+    }
+    let (mut client, reply) = Client::connect(doc, exe, Transport::Png)?;
+    let Reply::Opened { view } = reply else {
+        return Err(invalid("Missing open response"));
+    };
+    if !view.can_export {
+        return Err(invalid("Game host refused scene export"));
+    }
+    let mut tick = view.tick;
+    let raster = wire::FrameSize::default();
+    let mut remaining = steps;
+    let mut seq = 0;
+    while remaining > 0 {
+        let batch = remaining.min(wire::MAX_STEPS);
+        seq += 1;
+        client.submit(Request::Step {
+            raster,
+            seq,
+            slot: 0,
+            steps: batch,
+            events: Vec::new(),
+            phase_micros: None,
+        })?;
+        let Some((reply, body)) = client.poll(true)? else {
+            return Err(invalid("Missing frame response"));
+        };
+        let Reply::Rendered {
+            seq: id,
+            slot: 0,
+            view,
+        } = reply
+        else {
+            return Err(invalid("Unexpected frame response"));
+        };
+        tick = tick
+            .checked_add(u64::from(batch))
+            .ok_or_else(|| invalid("Tick overflow"))?;
+        if id != seq || view.tick != tick || !view.can_export {
+            return Err(invalid("Invalid frame sequence, tick or export permission"));
+        }
+        validate_frame(false, raster, &body)?;
+        remaining -= batch;
+    }
+    client.close()
+}
+
 pub fn validate_game(doc: &Document, exe: &Path) -> io::Result<()> {
     let (mut client, reply) = Client::connect(doc, exe, Transport::Png)?;
     if !matches!(reply,Reply::Opened{view} if view.can_export) {

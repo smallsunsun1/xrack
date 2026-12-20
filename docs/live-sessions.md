@@ -147,14 +147,14 @@ Create a project in a new writable directory. If you already have a map, use its
 
 ```sh
 bazel run --config=fast-ui //examples/game-editor:editor -- --new /tmp/my-studio --template empty
-bazel run --config=fast-ui //examples/game-editor:editor -- --serve-map 127.0.0.1:47031 --map /tmp/my-studio/scene.tmj
+bazel run --config=fast-ui //examples/game-editor:editor -- --serve-map 127.0.0.1:47031 --map /tmp/my-studio/scene.xrscene
 ```
 
 Start two editor processes in separate terminals. If using Bazel, first run `bazel build --config=fast-ui //examples/game-editor:editor`. Run the compiled executable from the repository directory.
 
 ```sh
-bazel-bin/examples/game-editor/editor --join 127.0.0.1:47031 --map /tmp/client-a.tmj
-bazel-bin/examples/game-editor/editor --join 127.0.0.1:47031 --map /tmp/client-b.tmj
+bazel-bin/examples/game-editor/editor --join 127.0.0.1:47031 --map /tmp/client-a.xrscene
+bazel-bin/examples/game-editor/editor --join 127.0.0.1:47031 --map /tmp/client-b.xrscene
 ```
 
 Client `--map` specifies an optional **new local backup path**. Omit it for a generated path in your home directory. The server owns the shared map. Use the same model files on each client via `--asset`. A standalone map session transfers only the map. For automatic model distribution use project mode below.
@@ -163,7 +163,7 @@ Client `--map` specifies an optional **new local backup path**. Omit it for a ge
 - The [server](../crates/xrack-game/src/collaboration.rs) retains the last sixteen revisions. Edits to independent positions or distinct components on a common layout can merge. Concurrent changes to the same position or component, incompatible topology, expired history, and external server-file edits can be rejected.
 - A conflict freezes automatic publication and preserves the local draft. **接收远端** first saves the local revision to a fresh conflict file and then takes the server document. Remote replacements reset local undo history. This prevents a local undo from silently undoing another author's work.
 - Play uses a private world. Synchronization resumes when the editor returns to the map. A disconnected editor can still save a local copy. Rejoin explicitly for a new session.
-- Each client has one edit in flight. The first implementation exchanges bounded full Tiled documents. Use it for small teams and point scenes. The editor samples cursor positions at 15 Hz and projects remote cursors into the local view. Each room maintains its own participants, revisions and conflicts. There is no document-wide lock or CRDT.
+- Each client has one edit in flight. The protocol exchanges bounded native scene snapshots with local transforms and point placements. Use it for small teams. The editor samples cursor positions at 15 Hz and projects remote cursors into the local view. Each room maintains its own participants, revisions and conflicts. There is no document-wide lock or CRDT.
 
 The [engine tests](../crates/xrack-game/src/network/room.rs) exercise loopback TCP, input validation, reconnects and ordered state. The [editor tests](../examples/game-editor/studio_test.rs) mount two editor components, move an object, wait for acknowledgement and reopen the persisted document.
 
@@ -178,7 +178,7 @@ bazel-bin/examples/game-editor/editor --join 127.0.0.1:47031 --scene arena
 bazel-bin/examples/game-editor/editor --join 127.0.0.1:47031 --scene scene
 ```
 
-Omit `--scene` to choose the project's entry scene. Join the same scene twice to see cursor markers and collaborative edits. Scene selection is fixed for a connection. Rejoin to switch scenes. Each scene writes to its own Tiled map.
+Omit `--scene` to choose the project's entry scene. Join the same scene twice to see cursor markers and collaborative edits. Scene selection is fixed for a connection. Rejoin to switch scenes. Each level writes to its own .xrscene file.
 
 At startup, [the editor host](../crates/xrack-game-editor/src/desktop/online.rs) validates all scenes and snapshots declared, actually used asset inputs under `assets/`. Every connected project client receives the project assets across all scenes. The total cap is 128 MiB with at most 4,096 files including the manifest. A standalone map server still uses client-provided models.
 

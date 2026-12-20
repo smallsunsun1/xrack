@@ -175,6 +175,24 @@ impl<C: Component> HostedWindow for Application<C> {
         )?;
         #[cfg(any(target_os = "android", target_os = "ios"))]
         state.animation_rate.set(self.animation_frame_rate);
+        if let Some(budget) = self.game_budget {
+            use xrack_renderer_wgpu::compilation::{GameProgram, Priority};
+            state.renderer.set_game_gpu_budget(budget)?;
+            // Preparation is speculative. A disabled cache or full worker queue
+            // must still allow normal pipeline creation at draw time.
+            let _ = state.renderer.prepare_game_programs(
+                &[
+                    GameProgram::Mesh,
+                    GameProgram::SunShadowPcf16,
+                    GameProgram::Display,
+                ],
+                Priority::Soon,
+            );
+            #[cfg(target_os = "ios")]
+            {
+                self.render_on_display_link = true;
+            }
+        }
         #[cfg(target_os = "android")]
         {
             match android::text::TextInput::new(state.android_app.clone(), events.clone()) {
@@ -185,7 +203,11 @@ impl<C: Component> HostedWindow for Application<C> {
         #[cfg(target_os = "ios")]
         {
             state.ios_frame_clock = ios::frame_clock::FrameClock::new(events.clone());
-            state._ios_scene_binding = ios::scene::SceneBinding::new(&state.window, events.clone());
+            state._ios_scene_binding = ios::scene::SceneBinding::new(
+                &state.window,
+                events.clone(),
+                self.game_budget.is_some(),
+            );
             state.ios_content_geometry_observer =
                 ios::ContentGeometryObserver::new(&state.window, events.clone());
             state._ios_accessibility_observer =
@@ -235,6 +257,10 @@ impl<C: Component> HostedWindow for Application<C> {
         Ok(id)
     }
     fn suspend(&mut self) {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(monitor) = &mut self.submission_monitor {
+            monitor.reset();
+        }
         self.web_views.suspend();
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.file_drags.suspend();

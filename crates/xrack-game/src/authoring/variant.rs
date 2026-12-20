@@ -41,6 +41,7 @@ impl WorldMap {
         variant.name = name.to_owned();
         for (part, member) in variant.parts.iter_mut().zip(&group.members) {
             let mut next = relative(&self.scene, points[member], group.origin);
+            next.source_id = part.source_id;
             next.link(&group.members, reg)?;
             *part = next;
         }

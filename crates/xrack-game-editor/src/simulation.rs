@@ -16,6 +16,8 @@ use xrack_game::{
 };
 use xrack_runtime::{Color, MeshMaterial3D};
 
+pub mod player;
+
 enum Build<'a> {
     Initial,
     Migrate(&'a Simulation),
@@ -247,7 +249,9 @@ impl Simulation {
     /// host frame when a conditional breakpoint fires between fixed steps.
     pub fn advance_to(&mut self, time: Duration) -> io::Result<()> {
         let delta = self.session.runtime.app.time().delta;
-        let target = time.as_nanos() / delta.as_nanos();
+        self.advance_to_tick(time.as_nanos() / delta.as_nanos())
+    }
+    fn advance_to_tick(&mut self, target: u128) -> io::Result<()> {
         if target > u128::from(self.tick()) + 6000 {
             return Err(invalid("Excessive simulation catch-up"));
         }

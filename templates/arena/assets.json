@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "assets": {
+    "beacon.obj": {
+      "file": "assets/beacon.obj",
+      "inputs": [
+        "assets/beacon.mtl",
+        "assets/beacon.obj"
+      ],
+      "revision": 1
+    },
+    "prism.gltf": {
+      "file": "assets/prism.gltf",
+      "inputs": [
+        "assets/prism.gltf"
+      ],
+      "revision": 1
+    }
+  }
+}

@@ -8,6 +8,8 @@ Build native applications in Rust or write a declarative `.xr` interface for Rus
 
 ## Choose a starting point
 
+Use the [shared project templates](templates/) from the CLI, VS Code or Studio. Run `bazel run //:xrack -- templates` to list the available starters.
+
 | Goal | Start here |
 | --- | --- |
 | Build a window entirely in Rust | [Pure Rust starter](https://smallsunsun1.github.io/xrack/starters/xrack-native-starter.zip) and [reactive bindings](docs/cargo.md#bind-a-property) |

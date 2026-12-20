@@ -2,16 +2,17 @@ use super::view;
 use crate::{UserEvent, desktop::WindowEvents};
 use block2::RcBlock;
 use objc2::{
-    ClassType, msg_send,
+    ClassType, class, msg_send, msg_send_id,
     rc::{Retained, Weak},
     runtime::{AnyObject, Bool, NSObject},
 };
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
+    MainThreadMarker, NSBundle, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
 };
 use objc2_ui_kit::{
     UIApplication, UICoordinateSpace, UISceneDidActivateNotification,
-    UISceneWillConnectNotification, UISceneWillDeactivateNotification, UIWindow, UIWindowScene,
+    UISceneWillConnectNotification, UISceneWillDeactivateNotification, UIView, UIViewAutoresizing,
+    UIViewController, UIWindow, UIWindowScene,
 };
 use std::ptr::NonNull;
 use winit::window::Window;
@@ -20,12 +21,15 @@ use winit::window::Window;
 pub(crate) struct SceneBinding {
     center: objc2::rc::Retained<NSNotificationCenter>,
     observers: [objc2::rc::Retained<NSObject>; 3],
+    launch: Option<Retained<UIView>>,
+    launch_ticks: u8,
 }
 
 impl SceneBinding {
-    pub(crate) fn new(window: &Window, events: WindowEvents) -> Option<Self> {
+    pub(crate) fn new(window: &Window, events: WindowEvents, game: bool) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let window = view(window)?.window()?;
+        let content = view(window)?;
+        let window = content.window()?;
         let weak = Weak::new(&*window);
         let connection_events = events.clone();
         let connected = RcBlock::new(move |notification: NonNull<NSNotification>| {
@@ -91,12 +95,66 @@ impl SceneBinding {
                 break;
             }
         }
-        Some(Self { center, observers })
+        let launch = if game {
+            Self::launch_cover(&window)
+        } else {
+            None
+        };
+        Some(Self {
+            center,
+            observers,
+            launch_ticks: if launch.is_some() { 2 } else { 0 },
+            launch,
+        })
+    }
+    // UIKit normally retires its launch snapshot before the first Metal
+    // pipelines finish. Keep the same view above the drawable until present.
+    fn launch_cover(content: &UIView) -> Option<Retained<UIView>> {
+        // SAFETY: Called on the window main thread. Check the bundle's
+        // storyboard name and class before passing it to UIKit.
+        unsafe {
+            let bundle = NSBundle::mainBundle();
+            let name =
+                bundle.objectForInfoDictionaryKey(&NSString::from_str("UILaunchStoryboardName"))?;
+            let valid: Bool = msg_send![&*name,isKindOfClass:class!(NSString)];
+            if !valid.as_bool() {
+                return None;
+            }
+            let board: Retained<AnyObject> =
+                msg_send_id![class!(UIStoryboard),storyboardWithName:&*name bundle:&*bundle];
+            let controller: Option<Retained<UIViewController>> =
+                msg_send_id![&*board, instantiateInitialViewController];
+            let cover = controller?.view()?;
+            cover.setFrame(content.bounds());
+            cover.setAutoresizingMask(
+                UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+            );
+            cover.setUserInteractionEnabled(false);
+            content.addSubview(&cover);
+            cover.layoutIfNeeded();
+            Some(cover)
+        }
+    }
+    pub(crate) fn showing_launch(&self) -> bool {
+        self.launch_ticks != 0
+    }
+    pub(crate) fn display_tick(&mut self) -> bool {
+        self.launch_ticks = self.launch_ticks.saturating_sub(1);
+        self.showing_launch()
+    }
+    pub(crate) fn finish_launch(&mut self) {
+        if let Some(cover) = self.launch.take() {
+            // SAFETY: The presentation and window teardown paths run on the UIKit thread.
+            unsafe {
+                cover.removeFromSuperview();
+            }
+        }
     }
 }
 
 impl Drop for SceneBinding {
     fn drop(&mut self) {
+        self.finish_launch();
         for observer in &self.observers {
             // SAFETY: WindowState is owned and dropped on the UIKit thread.
             unsafe { self.center.removeObserver(observer) };

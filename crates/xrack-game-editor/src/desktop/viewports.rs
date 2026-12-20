@@ -171,6 +171,7 @@ impl Editor {
     ) -> io::Result<&'static str> {
         self.drag = None;
         let id = play::pick(
+            &self.pick_meshes,
             self.doc.current(),
             self.region(),
             &self.work.hidden,
@@ -183,6 +184,17 @@ impl Editor {
             let [x, y, z] = camera.screen_delta(delta);
             let map = self.doc.current();
             let scale = dimensions(map).2;
+            let spatial = map.transform3d(id)?.is_some();
+            let d3 = [x, y, z].map(|v| v * self.gizmo().gain());
+            let origin = map.world_pose(id)?.origin();
+            let d3 = std::array::from_fn(|axis| {
+                if !self.work.snap || d3[axis].abs() < 1e-10 {
+                    return d3[axis];
+                }
+                let step = f64::from(self.gizmo().step(map.tile_size[axis / 2])) / scale;
+                let p = [origin.x, origin.y, origin.z][axis];
+                ((p + d3[axis]) / step).round() * step - p
+            });
             let pos = map
                 .objects
                 .iter()
@@ -200,6 +212,9 @@ impl Editor {
             });
             let lift = (y * self.gizmo().gain()).round() as i32;
             let move_all = |m: &mut WorldMap| {
+                if spatial {
+                    return super::spatial::translate(m, &group, d3);
+                }
                 if shift != [0; 2] {
                     m.move_subtrees(&group, shift)?;
                 }
@@ -211,7 +226,7 @@ impl Editor {
                 self.drag = Some((id, draft));
                 return Ok("Release to apply plane transform");
             }
-            if lift == 0 {
+            if !spatial && lift == 0 {
                 self.doc.translate(&group, shift)?;
             } else {
                 self.doc.edit(move_all)?;

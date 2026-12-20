@@ -426,6 +426,12 @@ pub(super) struct LightBuffers {
     pub dispatches: u64,
 }
 
+pub(super) fn supports_gpu_grid(limits: &wgpu::Limits) -> bool {
+    limits.max_storage_buffers_per_shader_stage >= 1
+        && limits.max_compute_invocations_per_workgroup >= 64
+        && limits.max_compute_workgroup_size_x >= 64
+        && limits.max_storage_buffer_binding_size >= (CELLS * 16) as u64
+}
 impl LightBuffers {
     pub(super) fn reset_live(&mut self, discard: bool) {
         if discard {
@@ -445,10 +451,7 @@ impl LightBuffers {
         let count = state.lights().len();
         let gpu = Policy::selected() == Policy::Gpu
             && count > 16
-            && device.limits().max_storage_buffers_per_shader_stage >= 1
-            && device.limits().max_compute_invocations_per_workgroup >= 64
-            && device.limits().max_compute_workgroup_size_x >= 64
-            && device.limits().max_storage_buffer_binding_size >= (CELLS * 16) as u64
+            && supports_gpu_grid(&device.limits())
             && std::env::var_os("XRACK_TIGHT_LIGHTS").is_none_or(|v| v != "0");
         let current = self
             .encoded

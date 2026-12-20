@@ -478,11 +478,18 @@ Open [Switchline's test](../examples/relay-outpost/switchline.xrtest) and run **
 
 Inside the `name` string of an `expect_checkpoint` or `restore_checkpoint` step, use **Trigger Suggest** to see earlier saves and **Go to Definition** to jump to the original `checkpoint`. The editor marks duplicate names and references to missing or later steps. For a test written in `.xr`, inherit `UiTestCase` from `xrack/ui/test_case.xr` for callback completion and signature help. See [replay steps and save semantics](testing.md#replay-a-game-from-a-checkpoint).
 
+### Create a project
+
+Run **XRack: Create Project…** to use the [same templates](../templates/) as
+`xrack new` and Studio. Select a starter, a parent directory and a new folder
+name. VS Code opens the entry file and starts Live Preview for `.xr` entries.
+For Empty, Patrol and Arena, open the generated directory in Studio.
+
 ### Start a 2D/3D game project
 
 Run **XRack: Create 2D/3D Game Project…**. Choose **Lane Shift** for a standalone preview and UI test with no Cargo setup. For the Cargo starter choose **Switchyard**, select a parent folder and name the project. VS Code creates a Switchyard project and opens its playable preview. Collect the energy cells, reach the exit and continue to the next level. Use WASD, the arrow keys, or the on-screen buttons.
 
-Open `ui/dock.xrstage` or `ui/ridge.xrstage` with **XRack: Open Stage Grid** to edit the levels. Open `switchyard.xrtest` and choose **XRack: Run UI Test** to replay the full two-level scenario. The editor shows JSON completions for test steps, including `key_event`, `pointer_event`, `gamepad` and `advance_frames`. Run `cargo run` in the new project to build the same `.xr` game as a native app and play with a keyboard, gamepad or the on-screen buttons. [Switchyard template](../crates/xrack-lsp/vscode/templates/switchyard) · [Declarative UI tests](testing.md#declarative-ui-tests)
+Open `ui/dock.xrstage` or `ui/ridge.xrstage` with **XRack: Open Stage Grid** to edit the levels. Open `switchyard.xrtest` and choose **XRack: Run UI Test** to replay the full two-level scenario. The editor shows JSON completions for test steps, including `key_event`, `pointer_event`, `gamepad` and `advance_frames`. Run `cargo run` in the new project to build the same `.xr` game as a native app and play with a keyboard, gamepad or the on-screen buttons. [Switchyard template](../templates/switchyard) · [Declarative UI tests](testing.md#declarative-ui-tests)
 
 The two Switchyard stages link to the actual game. A valid edit keeps the rover's location, move count and collected pickups. A wall on the rover or a pickup reachable only through the locked exit rejects the draft. Undo the edit in the `.xrstage` editor to resume testing with the previous terrain.
 

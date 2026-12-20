@@ -1,0 +1,58 @@
+export struct AssetRow { index:int, label:string, key:string, value:string, editable:bool }
+export component AssetButton inherits Button {
+    in property <string> caption;
+    in property <bool> accent;
+    in property <bool> available:true;
+    enabled <- root.available;
+    signal press();
+    height:34px; width:82px; border-radius:6px; padding:0px;
+    ButtonContent {
+        Text {width:100%;height:100%;horizontal-alignment:center;vertical-alignment:center;
+            text <- root.caption;font-size:13px;color <- !root.available?#697c90:root.accent ? #bdf7e7 : #e0e8f1;max-lines:1;overflow <- elide;}
+    }
+    background <- root.accent ? #286f61 : #233345;
+    color <- root.accent ? #bdf7e7 : #e0e8f1;
+    text <- root.caption; accessible-name <- root.caption;
+    clicked => {root.press.emit();}
+}
+export component FieldLine inherits Rectangle {
+    in property <AssetRow> datum;
+    signal apply(value:string);
+    private property <string> buffer:root.datum.value;
+    width:378px; height:58px; background:#192534; border-radius:5px;
+    Text {x:11px;y:6px;width:355px;height:17px;font-size:11px;color:#94a8bb;overflow <- elide;text <- root.datum.label;}
+    input := LineEdit {x:9px;y:24px;width:360px;height:28px;background:#101924; color:#d7e6f4; border-width:0px;
+        font-size:13px;accessible-name <- root.datum.key;enabled <- root.datum.editable;text <-> root.buffer;
+        editing-finished(text,valid)=>{if valid && text!=root.datum.value {root.buffer=root.datum.value;root.apply.emit(text);}}
+    }
+}
+export component ResourcePanel inherits Rectangle {
+    in property <length> extra-width;
+    in property <length> extra-height;
+    in property <length> reserved;
+    in property <string> heading;
+    in property <string> file;
+    in property <string> failure;
+    in property <bool> dirty;
+    in property <[AssetRow]> rows;
+    signal command(op:string);
+    signal edit(key:string,value:string);
+    width:100%;height:100%;background:#0f1722;
+    Rectangle {width:100%;height:72px;background:#182332;}
+    Rectangle {x:22px;y:20px;width:4px;height:32px;border-radius:2px;background:#79dec7;}
+    Text {x:38px;y:16px;font-size:17px;font-weight:700;color:#b5eee1;text <- root.heading;}
+    Text {x:38px;y:40px;width:426px;height:20px;font-size:12px;color:#acbfd3;overflow <- elide;text <- root.file;}
+    resource-undo := AssetButton {x <- 490px+root.extra-width;y:19px;caption <- @tr("undo");press=>{root.command.emit("undo");}}
+    resource-redo := AssetButton {x <- 580px+root.extra-width;y:19px;caption <- @tr("redo");press=>{root.command.emit("redo");}}
+    resource-reload := AssetButton {x <- 670px+root.extra-width;y:19px;caption <- @tr("reload");press=>{root.command.emit("reload");}}
+    resource-reset := AssetButton {x <- 760px+root.extra-width;y:19px;caption <- @tr("reset");press=>{root.command.emit("reset");}}
+    resource-save := AssetButton {x <- 850px+root.extra-width;y:19px;width:128px;caption <- @tr("save");accent:true;press=>{root.command.emit("save");}}
+    Text {x:20px;y:94px;font-size:14px;font-weight:650;color:#e1ecf8;text <- @tr("preview");}
+    Text {x <- 585px+root.extra-width;y:94px;font-size:14px;font-weight:650;color:#e1ecf8;text <- @tr("properties");}
+    Text {x <- 825px+root.extra-width;y:95px;width:150px;height:22px;horizontal-alignment:right;color <- root.dirty?#ffcb85:#7edbcc;text <- root.dirty?@tr("dirty"):@tr("saved");}
+    ScrollView {x <- 584px+root.extra-width;y:126px;width:397px;height <- 474px+root.extra-height - root.reserved;content-width:378px;content-height <- Model.count(root.rows)*63px;
+        for field in root.rows: FieldLine {y <- field.index*63px;datum <- field;apply(value)=>{root.edit.emit(field.key,value);}}
+    }
+    Rectangle {x:20px;y <- 618px+root.extra-height;width <- 958px+root.extra-width;height:1px;background:#304357;}
+    Text {x:20px;y <- 632px+root.extra-height;width <- 954px+root.extra-width;height:36px;font-size:13px;color <- root.failure!=""?#ffa892:#90a9bf;wrap:word-wrap;text <- root.failure==""?@tr("hint"):root.failure;}
+}

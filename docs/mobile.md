@@ -28,11 +28,40 @@ The generator accepts just a directory for the default counter. Choose a startin
 | Template | Included behavior | What the generated test checks |
 | --- | --- | --- |
 | `counter` | Tap counter, reset and system colors | Rotate without losing state and keep both buttons accessible |
+| `game` | Switchyard with editable stages, a 2D map, a 3D view and keyboard, touch or gamepad input | Mobile safe areas, rotation, movement, blocked tiles, pickups, level progression and restart |
 | `profile` | Edit a local display name, save and retry, confirm discarding changes | Keyboard and safe areas, rotation, foreground return, navigation guards and unsaved text |
 | `permissions` | Check camera and microphone access, request access on tap and open Settings | Initial labels, touch targets, status checks and foreground return |
 | `media` | [Mobile video player](../examples/video/MOBILE.md) with a local MP4 | Enter a URL, simulate the keyboard and switch sources |
 
 The older `--media` option selects `--template media`. Use `--config=android-x86_64` for an x86_64 emulator. Bazel supplies the Android SDK, NDK, JDK and LLVM toolchain.
+
+### Export a game to a standalone mobile project
+
+Use a trusted, self-contained XRack game with an exported Window and a version 1 `.xrtest` scenario. The generator uses the compiler to discover dependencies, validates the staged copy with restricted inputs and runs the scenario with the interpreter. It publishes the new directory only after all steps pass. The project uses the existing Android and iOS hosts and Rust AOT build rules.
+
+```sh
+# Start from the two-level Switchyard game in this checkout.
+bazel run //tools:new_mobile_app -- ../PocketGame --template game \
+  --name Switchyard --app-id dev.example.switchyard
+
+# Alternatively, package your own entry point and test.
+bazel run //tools:new_mobile_app -- ../MyGame --game /path/to/game.xrtest \
+  --name "My Game" --app-id dev.example.mygame
+```
+
+The scenario directory is the project boundary. Set `source` to a relative `.xr` path and `component` to the exported entry name. Place your imported modules, stage files and other referenced resources inside that directory. Use portable file and directory names. XRack standard modules come from the current checkout. The export includes the compiler's input set under `game/`, a relocated `main.xrtest`, a standard mobile launcher, and a `game-inputs.json` snapshot with file digests and the interpreter result. It does not copy unrelated source trees, saved games or native executables. After adding files update the source or asset lists in BUILD.bazel, or regenerate into a new directory. The workspace uses a local checkout as described below.
+
+```sh
+cd ../PocketGame
+bazel test //:app_test
+bazel build --config=ios-sim //:ios_app
+bazel build --config=android //:android_app
+bazel build --config=android-universal //:android_app_universal_check
+```
+
+For an in-tree test use [the mobile game example](../examples/mobile-game/README.md). The interactive controls keep their state on rotation. A small phone prioritizes the 2D board and controls. A tall phone stacks the two views and a wide screen lays them out side by side. Both views share one game clock, route state and collection logic.
+
+For saved Studio projects, use [Studio mobile player export](game-readiness.md#studio-mobile-player). It embeds the verified content and links trusted Rust modules from the selected distribution. Connected games with an external host still need a mobile entry point from that host. Simulator IPAs run only on a simulator. Follow the device signing instructions below for iPhone or iPad builds.
 
 ### Declare mobile capabilities
 
@@ -214,7 +243,7 @@ Live updates retain Rust callbacks, explicitly assigned writable public root pro
 
 #### Share state across pages
 
-The [profile template](../tools/mobile/templates/profile.xr.in) defines an exported `ProfileTheme` global. The summary and editor use the same palette. The window follows the system theme by default. A Rust host can override the scheme through the same accessor in AOT and Live builds.
+The [profile template](../templates/mobile/profile.xr.in) defines an exported `ProfileTheme` global. The summary and editor use the same palette. The window follows the system theme by default. A Rust host can override the scheme through the same accessor in AOT and Live builds.
 
 ```rust
 let mut theme = page.global_ProfileTheme();
@@ -255,7 +284,7 @@ bazel run //bazel:run_android -- //tools:android_profile_live --live --device "$
 bazel run //bazel:run_ios -- //tools:ios_profile_live --live --device "$udid" --headless
 ```
 
-The fixture watches `tools/mobile/templates/profile.xr.in`. For an existing project, see the [generated BUILD file](../tools/mobile/templates/BUILD.bazel.in) and the [Rust entry point](../tools/mobile/templates/profile.rs.in) for the development-only initialization and shared Rust callbacks.
+The fixture watches `templates/mobile/profile.xr.in`. For an existing project, see the [generated BUILD file](../templates/mobile/BUILD.bazel.in) and the [Rust entry point](../templates/mobile/profile.rs.in) for the development-only initialization and shared Rust callbacks.
 
 For regression testing, use a dedicated emulator or simulator. These checks install the development package, reject an incompatible interface, change the active form twice, continue typing and check the original callback with the same process ID. They also change and delete the test profile from outside the editor, check both conflict actions and read back the final file. Finally they reject a breaking change, restart the app from its accepted bundle, verify a new process ID and remove the extra property without another restart. Use the [Simulator input driver](../examples/ios/guide.zh-CN.md) for the iOS test.
 
@@ -308,7 +337,7 @@ bazel test --nocache_test_results //tools:ios_profile_test \
   --test_arg=--idb-python="$idb_python" --test_arg=--idb-companion="$idb_companion"
 ```
 
-The generated [MODULE.bazel](../tools/mobile/templates/MODULE.bazel.in) refers to the XRack checkout with `local_path_override`. Update that path if you move the checkout. Declare app-specific Rust dependencies in the generated module using a distinct crate repository name, such as `app_crates`, and add the labels to `xr_mobile_application`'s `deps`.
+The generated [MODULE.bazel](../templates/mobile/MODULE.bazel.in) refers to the XRack checkout with `local_path_override`. Update that path if you move the checkout. Declare app-specific Rust dependencies in the generated module using a distinct crate repository name, such as `app_crates`, and add the labels to `xr_mobile_application`'s `deps`.
 
 ### Check a standalone app before distribution
 

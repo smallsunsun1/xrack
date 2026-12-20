@@ -55,7 +55,9 @@ impl WorldMap {
                 .into_iter()
                 .enumerate()
             {
-                if local.offset[i] != part.offset[i] {
+                if !local.components.contains_key(crate::scene::TRANSFORM)
+                    && local.offset[i] != part.offset[i]
+                {
                     add(key, part.offset[i].to_string(), local.offset[i].to_string());
                 }
             }
@@ -175,10 +177,13 @@ impl WorldMap {
             draft.replace_defaults(index, parts)?;
         } else {
             let p = draft.get_mut(id).ok_or_else(|| invalid("missing member"))?;
-            p.at = absolute(group.origin, local.offset)?;
+            if !local.components.contains_key(crate::scene::TRANSFORM) {
+                p.at = absolute(group.origin, local.offset)?;
+            }
             p.kind = local.kind;
             draft.scene.assign(id, local.components);
         }
+        draft.sync_anchors()?;
         draft.validate()?;
         draft.validate_references(registry)?;
         // Check dependencies on every affected copy, including those with

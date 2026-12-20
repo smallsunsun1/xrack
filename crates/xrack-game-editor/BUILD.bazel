@@ -1,23 +1,104 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:xrack.bzl", "xr_ui_library")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load(":studio.bzl", "studio_link_flags")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["src/logic/actor.xr"] + glob(["ui/*.xr"]))
+exports_files(["src/logic/actor.xr", "player/LaunchScreen.storyboard"] + glob(["ui/*.xr"]))
+
+bool_flag(
+    name = "compact_links",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "compact_macos",
+    flag_values = {":compact_links": "true"},
+    constraint_values = ["@platforms//os:macos"],
+)
 
 _TRANSLATIONS = glob(["ui/i18n/*"])
+_STUDIO_SOURCES = glob(["ui/studio/*.xr"])
+
+# Each standalone editor has its own compilation boundary. Domain-specific
+# edits leave the other editors and the level editor's AOT output reusable.
+[
+    xr_ui_library(
+        name = domain + "_ui",
+        src = "ui/assets/" + domain + ".xr",
+        component = component,
+        sources = ["ui/assets/common.xr"],
+        assets = glob(["ui/assets/i18n/*"]),
+    )
+    for domain, component in [
+        ("material", "MaterialDesk"),
+        ("animation", "AnimationDesk"),
+        ("particles", "ParticleDesk"),
+    ]
+]
+
+filegroup(
+    name = "studio_sources",
+    srcs = _STUDIO_SOURCES,
+)
 
 filegroup(
     name = "translations",
     srcs = _TRANSLATIONS,
 )
 
+# The optimized launcher is the only consumer that needs to supply a
+# separate value table. Embedders keep their self-contained Rust APIs.
+bool_flag(
+    name = "launcher_values",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "use_launcher_values",
+    flag_values = {":launcher_values": "true"},
+)
+
+_STUDIO_UNITS = {
+    "controls": ("ui/studio/controls.xr", []),
+    "inspector": ("ui/studio/inspector.xr", ["controls"]),
+    "graph": ("ui/studio/graph.xr", ["controls"]),
+    "panels": ("ui/studio/panels.xr", ["controls"]),
+    "workbench": ("ui/studio/workbench.xr", ["controls", "panels"]),
+    "windows": ("ui/studio/windows.xr", ["controls", "inspector", "workbench"]),
+    "viewport": ("ui/studio/viewport.xr", ["controls"]),
+    "terrain": ("ui/studio/terrain.xr", ["controls", "panels"]),
+    "workspace": ("ui/studio/workspace.xr", ["controls"]),
+    "project": ("ui/studio/project.xr", ["controls", "inspector"]),
+}
+
+[
+    xr_ui_library(
+        name = "studio_ui" + suffix,
+        crate_name = "studio_ui",
+        src = "ui/studio.xr",
+        sources = _STUDIO_SOURCES,
+        assets = _TRANSLATIONS,
+        component = "Studio",
+        aot_units = _STUDIO_UNITS,
+        aot_values = suffix == "_local",
+    )
+    for suffix in ["", "_local"]
+]
+
+# Development compiles only the generated host API. The preview runtime
+# watches Studio's root, imported .xr modules and translation catalogs.
 xr_ui_library(
-    name = "studio_ui",
+    name = "studio_ui_live",
+    crate_name = "studio_ui",
     src = "ui/studio.xr",
+    sources = _STUDIO_SOURCES,
     assets = _TRANSLATIONS,
-    component = "Studio",
+    live_reload = True,
 )
 
 xr_ui_library(
@@ -31,6 +112,14 @@ xr_ui_library(
     name = "actor_ui",
     src = "src/logic/actor.xr",
     component = "ActorLogic",
+)
+
+rust_library(
+    name = "plugin_sdk",
+    srcs = ["src/plugin_api.rs"],
+    crate_root = "src/plugin_api.rs",
+    edition = "2024",
+    deps = ["@crates//:serde", "@crates//:serde_json"],
 )
 
 # The game process uses the same library without desktop UI generation.
@@ -68,19 +157,75 @@ rust_library(
     deps = _DEPS + _GRAPHICS,
 )
 
-rust_library(
-    name = "desktop",
-    srcs = glob(["src/**/*.rs"]),
-    compile_data = ["src/logic/actor.xr"],
-    crate_features = ["desktop", "bazel_ui"],
-    crate_name = "xrack_game_editor",
-    crate_root = "src/lib.rs",
+[
+    rust_library(
+        name = "desktop" + suffix,
+        srcs = glob(["src/**/*.rs"]),
+        compile_data = ["src/logic/actor.xr", "//templates:studio_mobile_scaffold"],
+        crate_features = ["desktop", "bazel_ui"] + (["studio_live"] if suffix == "_live" else []),
+        crate_name = "xrack_game_editor",
+        crate_root = "src/lib.rs",
+        edition = "2024",
+        version = "0.14.0",
+        deps = _DEPS + _GRAPHICS + [
+            ":studio_ui" + suffix,
+            "//crates/xrack-painter:xrack_painter",
+            "@crates//:tokio",
+        ],
+    )
+    for suffix in ["", "_live", "_local"]
+]
+
+[
+    rust_test(
+        name = "project_starters" + suffix + "_test",
+        rustc_flags = studio_link_flags(),
+        srcs = ["tests/project_starters.rs"],
+        crate_root = "tests/project_starters.rs",
+        edition = "2024",
+        size = "medium",
+        data = [":studio_sources", ":translations", "ui/studio.xr"] if suffix else [],
+        deps = [
+            ":desktop" + suffix,
+            "//templates:xrack_templates",
+            "//crates/xrack-runtime:xrack_runtime",
+            "@crates//:tempfile",
+        ],
+    )
+    for suffix in ["", "_live"]
+]
+
+rust_test(
+    name = "studio_live_test",
+    rustc_flags = studio_link_flags(),
+    srcs = ["tests/studio_live.rs"],
+    crate_root = "tests/studio_live.rs",
     edition = "2024",
-    version = "0.14.0",
-    deps = _DEPS + _GRAPHICS + [
-        ":studio_ui",
-        "//crates/xrack-painter:xrack_painter",
-        "@crates//:tokio",
+    size = "medium",
+    data = [":studio_sources", ":translations", "ui/studio.xr"],
+    deps = [
+        ":desktop_live",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "resource_parity_test",
+    srcs = ["tests/resource_parity.rs"],
+    crate_root = "tests/resource_parity.rs",
+    edition = "2024",
+    size = "medium",
+    data = glob(["ui/assets/*.xr", "ui/assets/i18n/*"]),
+    deps = [
+        ":material_ui",
+        ":animation_ui",
+        ":particles_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
     ],
 )
 
@@ -103,36 +248,129 @@ rust_library(
     deps = _DEPS,
 )
 
-# Shared desktop launcher and independent game client. Embedded hosts need
-# only :desktop, so they do not link the command line or connection shell.
+ios_xctestrun_runner(
+    name = "player_simulator_runner",
+    reuse_simulator = False,
+    tags = ["manual"],
+)
+
+objc_library(
+    name = "player_ios_smoke",
+    testonly = True,
+    srcs = ["player/ios_smoke.m"],
+    sdk_frameworks = ["XCTest", "UIKit"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+xr_ui_library(
+    name = "player_ui",
+    src = "player/viewport.xr",
+    component = "StudioPlayer",
+)
+
 rust_library(
-    name = "studio_app",
-    version = "0.14.0",
-    srcs = ["app/lib.rs", "app/connected.rs"] + glob(["app/connected/*.rs"]),
-    crate_root = "app/lib.rs",
+    name = "studio_player",
+    srcs = ["player/host.rs"],
+    crate_root = "player/host.rs",
     edition = "2024",
     deps = [
-        ":connected_ui",
-        ":desktop",
+        ":headless",
+        ":player_ui",
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-game:xrack_game",
-        "//crates/xrack-platform-winit:xrack_platform_winit",
-        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
-        "@crates//:clap",
-        "@crates//:pollster",
-        "@crates//:tempfile",
-        "@crates//:tokio",
-        "@crates//:wgpu",
     ],
 )
 
-rust_binary(
-    name = "xrack-studio",
-    srcs = ["app/main.rs"],
-    crate_root = "app/main.rs",
+rust_test(
+    name = "player_parity_test",
+    srcs = ["player/parity.rs"],
+    crate_root = "player/parity.rs",
     edition = "2024",
-    deps = [":desktop", ":studio_app"],
+    size = "small",
+    data = ["player/viewport.xr"],
+    deps = [
+        ":player_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+# Shared desktop launcher and independent game client. Embedded hosts need
+# only :desktop, so they do not link the command line or connection shell.
+[
+    rust_library(
+        name = "studio_app" + suffix,
+        crate_name = "studio_app",
+        crate_features = ["studio_live"] if suffix == "_live" else [],
+        version = "0.14.0",
+        srcs = ["app/lib.rs", "app/connected.rs", "app/resources.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs"]),
+        crate_root = "app/lib.rs",
+        edition = "2024",
+        deps = [
+            ":connected_ui",
+            ":material_ui",
+            ":animation_ui",
+            ":particles_ui",
+            "//crates/xrack-ecs:xrack_ecs",
+            ":desktop" + suffix,
+            "//templates:xrack_templates",
+            "//crates/xrack-assets:xrack_assets",
+            "//crates/xrack-game:xrack_game",
+            "//crates/xrack-platform-winit:xrack_platform_winit",
+            "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+            "//crates/xrack-runtime:xrack_runtime",
+            "@crates//:clap",
+            "@crates//:pollster",
+            "@crates//:serde_json",
+            "@crates//:tempfile",
+            "@crates//:tokio",
+            "@crates//:wgpu",
+        ],
+    )
+    for suffix in ["", "_live", "_local"]
+]
+
+[
+    rust_binary(
+        name = "xrack-studio-dev" if suffix else "xrack-studio",
+        rustc_flags = studio_link_flags(),
+        srcs = ["app/main.rs"],
+        crate_root = "app/main.rs",
+        edition = "2024",
+        crate_features = [] if suffix else select({
+            ":use_launcher_values": ["aot_values"],
+            "//conditions:default": [],
+        }),
+        deps = [":desktop_live", ":studio_app_live"] if suffix else select({
+            ":use_launcher_values": [":desktop_local", ":studio_app_local", ":studio_ui_local_values"],
+            "//conditions:default": [":desktop", ":studio_app"],
+        }),
+    )
+    for suffix in ["", "_live"]
+]
+
+# Incremental AOT development only. This launcher reads the generated
+# data through Bazel runfiles. The distributable binary embeds its values.
+rust_binary(
+    name = "xrack-studio-quick",
+    rustc_flags = studio_link_flags(),
+    srcs = ["app/main.rs", "app/quick.rs"],
+    crate_root = "app/main.rs",
+    crate_features = ["aot_runfiles"],
+    edition = "2024",
+    data = [":studio_ui_local.rs.values.json"],
+    rustc_env = {
+        "STUDIO_AOT_TABLE": "$(rlocationpath :studio_ui_local.rs.values.json)",
+    },
+    deps = [
+        ":desktop_local",
+        ":studio_app_local",
+        "@crates//:serde_json",
+        "@rules_rust//rust/runfiles",
+    ],
 )
 
 # Package the very same executable used by the project checker and player.

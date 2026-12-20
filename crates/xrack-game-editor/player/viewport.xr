@@ -1,0 +1,141 @@
+export struct FxBurst { time:float, count:int }
+
+export struct FxLayer {
+    position:point3d,color:color,velocity:vector3d,velocity-spread:vector3d,gravity:vector3d,
+    rate:float,bursts:[FxBurst],start-time:float,lifetime:float,size:float,end-size:float,
+    fade-out:float,intensity:float,trail-segments:int,trail-duration:float,trail-end-scale:float,
+    max-particles:int,seed:int,layers:int,enabled:bool
+}
+
+export struct TerrainBatch { model: meshasset3d, table: instancetable3d }
+export struct PointLamp { x: float, y: float, z: float, rgb: color, power: float, radius: float }
+export struct Piece {
+    x: float, y: float, z: float, sx: float, sy: float, sz: float, pitch: float, yaw: float, roll: float,
+    hero: bool, tint: color, imported: bool, asset: meshasset3d, surface: meshmaterial3d,
+    clip: string, seconds: float, looping: bool, target: string, target-time: float, target-loop: bool, blend: float
+}
+
+export component StudioPlayer inherits Window {
+    title: "XRack Player";
+    width: 830px; height: 540px; background: #10202a;
+    in property <[Piece]> pieces;
+    in property <[Piece]> scenery;
+    in property <meshasset3d> terrain;
+    in property <bool> has-terrain;
+    in property <float> terrain-x: 1;
+    in property <float> terrain-z: 1;
+    in property <[TerrainBatch]> forest;
+    in property <[PointLamp]> lamps;
+    in property <[FxLayer]> effects;
+    in property <float> effect-time;
+    in property <int> hp;
+    in property <int> max-hp;
+    in property <int> mana;
+    in property <int> max-mana;
+    in property <string> level;
+    in property <bool> multiple;
+    in property <bool> has-skill;
+    in property <bool> active: true;
+    in property <string> notice;
+    in property <float> center-x;
+    in property <float> center-z;
+    in property <float> ground-width: 36;
+    in property <float> ground-depth: 24;
+    out property <bool> paused;
+    signal command(verb:string, x:float, z:float);
+    private property <length> view-height <- Math.max(1px,root.content-height - 146px);
+    private property <float> aspect <- Math.max(1px,root.content-width) / root.view-height;
+    // Both cameras are 50 units from the origin with a 48-unit rise.
+    // Use the orientation that fits the full map at the larger scale.
+    private property <float> forward-span <- Math.max(root.ground-depth * 0.96, root.ground-width / root.aspect);
+    private property <float> side-span <- Math.max(root.ground-width * 0.96, root.ground-depth / root.aspect);
+    out property <bool> side-view <- root.side-span < root.forward-span;
+    private property <float> span <- 1.1 * Math.min(root.forward-span, root.side-span);
+
+    public function move-on-map(u: float, v: float) {
+        let right = (u - 0.5) * root.span * root.aspect;
+        let down = (v - 0.5) * root.span / 0.96;
+        if root.active && !root.paused {
+            root.command.emit("move", root.center-x + (root.side-view ? down : right), root.center-z + (root.side-view ? -right : down));
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.active && !root.paused;
+        step(delta,elapsed,tick) => { root.command.emit("frame", 0, 0); }
+    }
+    Rectangle {
+        width: 100%; height: 100%; background: #10202a;
+        Text { x: 16px; y: 8px; width <- Math.max(1px, root.content-width - (root.max-hp > 0 ? 178px : 32px));
+            height: 28px; text <- root.level; color: #e0f7fb; font-size: 18px;
+            accessible-name <- "Level " + root.level; }
+        Rectangle {
+            x <- root.content-width - 154px; y: 6px; width: 138px; height: 32px;
+            visible <- root.max-hp > 0 && root.content-width >= 300px;
+            Text { width: 66px; height: 18px; text <- "HP " + root.hp; font-size: 12px; color: #b5f2cc; }
+            Text { x: 72px; width: 66px; height: 18px; text <- "MP " + root.mana; font-size: 12px; color: #a5d8ff; }
+            Rectangle { y: 22px; width: 66px; height: 5px; background: #2b444a;
+                Rectangle { width <- 66px * Math.clamp(root.hp,0,root.max-hp) / Math.max(1,root.max-hp); height: 100%; background: #69d39d; } }
+            Rectangle { x: 72px; y: 22px; width: 66px; height: 5px; background: #2b444a;
+                Rectangle { width <- 66px * Math.clamp(root.mana,0,root.max-mana) / Math.max(1,root.max-mana); height: 100%; background: #639fea; } }
+        }
+        SceneView3D {
+            y: 44px; width: 100%; height <- root.view-height;
+            particle-emitters <- root.effects; particle-time <- root.effect-time;
+            scene-background: #162f39; camera: "eye"; ambient-intensity: 0.78; shadows: true;
+            eye := Camera3D { position <- root.side-view ? Point3D.new(root.center-x + 14,48,root.center-z) : Point3D.new(root.center-x,48,root.center-z + 14); look-at-point <- Point3D.new(root.center-x,0,root.center-z);
+                orthographic-height <- root.span; }
+            Light3D { kind: "directional"; intensity: 1.8; casts-shadow: true;
+                orientation: Quaternion3D.look-rotation(Vector3D.new(0.4,-1,0.6)); }
+            for lamp in root.lamps: Light3D {
+                kind: "point"; range <- lamp.radius; intensity <- lamp.power; color <- lamp.rgb;
+                position <- Point3D.new(lamp.x,lamp.y,lamp.z);
+            }
+            Model3D { visible <- root.has-terrain; mesh: ""; mesh-asset <- root.terrain;
+                scale <- Vector3D.new(root.terrain-x, 1, root.terrain-z); }
+            for grove in root.forest: Model3D {
+                mesh: ""; mesh-asset <- grove.model; instance-table <- grove.table;
+                pickable: false; color: #ffffff;
+            }
+            Model3D { visible <- !root.has-terrain; mesh: "primitive:box"; position: Point3D.new(0,-0.1,0); color: #436454;
+                scale <- Vector3D.new(root.ground-width,0.2,root.ground-depth); }
+            for prop in root.scenery: Model3D {
+                mesh <- prop.imported ? "" : "primitive:box"; mesh-asset <- prop.asset; color <- prop.tint;
+                position <- Point3D.new(prop.x,prop.y,prop.z);
+                orientation <- Quaternion3D.from-euler(Vector3D.new(prop.pitch,prop.yaw,prop.roll));
+                scale <- Vector3D.new(prop.sx,prop.sy,prop.sz);
+            }
+            for p in root.pieces: Model3D {
+                mesh <- p.imported ? "" : p.hero ? "primitive:sphere" : "primitive:box";
+                mesh-asset <- p.asset; material <- p.surface;
+                animation <- p.clip; animation-time <- p.seconds; animation-loop <- p.looping;
+                animation-to <- p.target; animation-to-time <- p.target-time; animation-to-loop <- p.target-loop; animation-blend <- p.blend;
+                color <- p.surface.valid ? #ffffff : p.tint;
+                position <- Point3D.new(p.x,p.y,p.z);
+                orientation <- Quaternion3D.from-euler(Vector3D.new(p.pitch,p.yaw,p.roll));
+                scale <- Vector3D.new(p.sx,p.sy,p.sz);
+            }
+        }
+        field := TouchArea {
+            y: 44px; width: 100%; height <- root.view-height;
+            enabled <- root.active && !root.paused;
+            clicked => {
+                root.move-on-map(field.mouse-x / Math.max(1px,root.content-width), field.mouse-y / root.view-height);
+            }
+        }
+        Text { x: 16px; y <- root.content-height - 98px; width <- root.content-width - 32px; height: 32px;
+            text <- root.notice != "" ? root.notice : root.paused ? "Paused" : "Tap the ground to move";
+            color: #c9e5db; font-size: 14px; }
+        HorizontalLayout {
+            x: 12px; y <- root.content-height - 60px; width <- root.content-width - 24px; height: 46px; spacing: 8px;
+            pause-button := Button { text <- root.paused ? "Resume" : "Pause"; enabled <- root.active;
+                clicked => { root.paused = !root.paused; root.command.emit(root.paused ? "pause" : "resume",0,0); } }
+            cast-button := Button { text: "Cast"; enabled <- root.active && root.has-skill && !root.paused;
+                clicked => { root.command.emit("cast",0,0); } }
+            save-button := Button { text: "Save"; enabled <- root.active; clicked => { root.command.emit("save",0,0); } }
+            next-button := Button { text: "Next"; enabled <- root.multiple && root.active && !root.paused;
+                clicked => { root.command.emit("next",0,0); } }
+        }
+    }
+}

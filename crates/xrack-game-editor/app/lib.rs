@@ -1,13 +1,104 @@
 use xrack_game_editor as studio;
 mod connected;
+mod resources;
 use clap::Parser;
 use std::path::PathBuf;
 
+#[derive(clap::Subcommand)]
+enum Task {
+    /// List embedded project templates.
+    Templates {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a project from a template and exit.
+    New {
+        destination: PathBuf,
+        #[arg(short, long)]
+        template: Option<String>,
+    },
+    /// Create, inspect or edit a standalone material, animation or particle resource.
+    Asset {
+        path: PathBuf,
+        #[arg(long)]
+        new: bool,
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Apply reflected field edits atomically and save before opening.
+        #[arg(long = "set", value_name = "FIELD=VALUE")]
+        edits: Vec<String>,
+        /// Print the verified component fields without starting a window.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Check the enabled GPU limits on this machine without opening a window.
+    GpuCheck {
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        #[arg(long, default_value_t = 0)]
+        shader_textures: usize,
+        #[arg(long)]
+        clearcoat: bool,
+        #[arg(long)]
+        gpu_lights: bool,
+    },
+    /// Open selected cells in Studio and append only changed pages on Save.
+    EditCell {
+        scene: PathBuf,
+        #[arg(long, allow_hyphen_values = true)]
+        x: i64,
+        #[arg(long, allow_hyphen_values = true)]
+        z: i64,
+        #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=16))]
+        radius: u8,
+    },
+    /// Read the directory or one signed 128-meter cell from an indexed scene.
+    Cells {
+        scene: PathBuf,
+        #[arg(long, requires = "z", allow_hyphen_values = true)]
+        x: Option<i64>,
+        #[arg(long, requires = "x", allow_hyphen_values = true)]
+        z: Option<i64>,
+    },
+    /// Stage a release, verify every installed level, and optionally publish it.
+    Preflight {
+        /// Saved Studio workspace or game.json directory.
+        #[arg(long)]
+        project: PathBuf,
+        /// Choose content, mobile-project, mobile-bundle or a local desktop player.
+        #[arg(long, default_value = "desktop")]
+        target: String,
+        /// Simulation steps per level. Connected games also return a rendered frame.
+        #[arg(long,default_value_t=60,value_parser=clap::value_parser!(u32).range(1..=7200))]
+        ticks: u32,
+        /// Explicitly trusted executable, required only for game.json.
+        #[arg(long)]
+        game_host: Option<PathBuf>,
+        /// Publish the verified build to a new directory. Omit for a dry run.
+        #[arg(long)]
+        export: Option<PathBuf>,
+        /// Previous Cook output. Requires the matching installed content directory.
+        #[arg(long, requires = "base")]
+        previous: Option<PathBuf>,
+        /// Installed content used to reconstruct unchanged files for the patch.
+        #[arg(long, requires = "previous")]
+        base: Option<PathBuf>,
+    },
+}
+
 #[derive(Parser)]
+#[command(args_conflicts_with_subcommands = true)]
 struct Options {
+    #[command(subcommand)]
+    task: Option<Task>,
     /// Inspect scene files, module requirements and recovery status without launching a host.
     #[arg(long, exclusive = true)]
     inspect_project: Option<PathBuf>,
+    /// Validate Studio maps and report world-space object bounds and cell counts as JSON.
+    #[arg(long, exclusive = true)]
+    audit_scenes: Option<PathBuf>,
     /// Explicitly trusted, independently built game executable for a game.json project.
     #[arg(long, conflicts_with_all=["record_replay","verify_replay","extension_sdk","check_extension","serve_play","join_play","serve_project","serve_map","join","merge","create","play","repair_model"])]
     game_host: Option<PathBuf>,
@@ -78,7 +169,7 @@ struct Options {
     /// Join an editor session. --map may specify a new path for local backups.
     #[arg(long,conflicts_with_all=["serve_map","export","project","check","create","merge"])]
     join: Option<std::net::SocketAddr>,
-    /// Merge independently moved points or components into a new Tiled file.
+    /// Merge independently edited objects and components into a new scene.
     #[arg(long,requires_all=["ancestor","map","export"],conflicts_with_all=["project","assets","bundle","install"])]
     merge: Option<PathBuf>,
     /// Common authored scene before both revisions.
@@ -108,6 +199,9 @@ struct Options {
     /// Open an exported project with its own declared assets.
     #[arg(long, conflicts_with_all = ["map", "assets"])]
     project: Option<PathBuf>,
+    /// Explicitly trusted, separately built editor extension. Runs with your user permissions.
+    #[arg(long="editor-plugin",requires="project",conflicts_with_all=["play","check","game_host","export","cook"])]
+    editor_plugins: Vec<PathBuf>,
     /// Start the project in a disposable simulation world.
     #[arg(long, requires = "project", conflicts_with = "export")]
     play: bool,
@@ -126,7 +220,7 @@ struct Options {
     /// New source for --repair-model. Dependencies are copied into a fresh folder.
     #[arg(long, requires = "repair_model")]
     replacement: Option<PathBuf>,
-    /// A Tiled point map. A new file is created only on Save.
+    /// An XRack scene (.xrscene) or Tiled point map (.tmj). Save creates new files.
     #[arg(long)]
     map: Option<PathBuf>,
     /// Local model to import under its filename. Repeat for multiple models.
@@ -136,6 +230,48 @@ struct Options {
 fn configure_hub(ui: &mut studio::Studio, scope: &mut xrack_runtime::SceneScope) {
     studio::configure_project_history(ui);
     ui.set_can_connect_host(true);
+    scope.keep(ui.launch_document().connect_component(ui.as_weak(),|ui,(action,path)|{
+        let spawn=||->std::io::Result<std::process::Child>{
+            let file=PathBuf::from(path);
+            if !file.is_absolute(){return Err(std::io::Error::other("Choose an absolute file path"));}
+            let mut cmd=std::process::Command::new(std::env::current_exe()?);
+            match action.as_str(){
+                "cells"=>{
+                    let cell=|s:String|s.trim().parse::<i64>().map_err(|_|std::io::Error::other("Expected signed cell coordinates"));
+                    let x=cell(ui.get_cell_x())?;
+                    let z=cell(ui.get_cell_z())?;
+                    cmd.arg("edit-cell").arg(file).arg("--x").arg(x.to_string()).arg("--z").arg(z.to_string());
+                }
+                "open"|"create"=>{
+                    let kind=studio::resources::Kind::from_path(&file)?;
+                    cmd.arg("asset").arg(&file);
+                    if action=="create" {cmd.arg("--new");}
+                    let model=ui.get_preview_model();
+                    if kind==studio::resources::Kind::Animation && !model.is_empty(){
+                        cmd.arg("--model").arg(model);
+                    }
+                }
+                _=>return Err(std::io::Error::other("Unknown document type")),
+            }
+            cmd.spawn()
+        };
+        match spawn(){
+            Ok(mut child)=>{
+                ui.set_failed(false);
+                ui.set_notice(String::new());
+                let weak=ui.as_weak();
+                std::thread::spawn(move||{
+                    if !child.wait().is_ok_and(|s|s.success()){
+                        let _=weak.upgrade_in_event_loop(|mut ui|{
+                            ui.set_failed(true);
+                            ui.set_notice("The document could not be opened. Check the file and cell coordinates.".into());
+                        });
+                    }
+                });
+            }
+            Err(e)=>{ui.set_failed(true);ui.set_notice(e.to_string());}
+        }
+    }));
     scope.keep(ui.connect_host().connect_component(ui.as_weak(), move |ui, (folder,host)| {
         match launch_host(folder,host) {
             Ok(mut child) => {
@@ -177,7 +313,144 @@ fn launch_host(folder: &str, host: &str) -> std::io::Result<std::process::Child>
 
 /// Run Studio with only the profiles and starters explicitly trusted by the launcher.
 pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), String> {
-    let options = Options::parse();
+    let mut options = Options::parse();
+    let catalog = xrack_templates::catalog().map_err(|e| e.to_string())?;
+    let profile = profile
+        .with_project_starters(catalog.iter().map(|item| studio::ProjectStarter {
+            id: &item.id,
+            entry: &item.entry,
+            scene: item.kind == "studio",
+            populate: xrack_templates::populate,
+        }))
+        .map_err(|e| e.to_string())?;
+    match &options.task {
+        Some(Task::Templates { json }) => {
+            println!(
+                "{}",
+                xrack_templates::describe(*json).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::New {
+            destination,
+            template,
+        }) => {
+            options.create = Some(destination.clone());
+            options.template = Some(template.clone().unwrap_or_else(|| "basic".into()));
+        }
+        _ => {}
+    }
+    if let Some(Task::Asset {
+        path,
+        new,
+        model,
+        edits,
+        check,
+    }) = &options.task
+    {
+        return resources::open(path, *new, model.as_deref(), edits, *check, profile);
+    }
+    #[cfg(feature = "studio_live")]
+    if options.bundle {
+        return Err("Build standalone players with the AOT studio target".into());
+    }
+    if let Some(Task::GpuCheck {
+        width,
+        height,
+        shader_textures,
+        clearcoat,
+        gpu_lights,
+    }) = &options.task
+    {
+        use xrack_renderer_wgpu::{RenderDevice, SceneRequirements};
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let gpu = pollster::block_on(RenderDevice::request(instance, None))?;
+        let adapter = gpu.adapter_info();
+        let caps = gpu.scene_capabilities();
+        let errors = caps.check(SceneRequirements {
+            extent: [*width, *height],
+            clearcoat: *clearcoat,
+            shader_textures: *shader_textures,
+            require_gpu_light_grid: *gpu_lights,
+        });
+        let report = serde_json::json!({
+            "schema":1, "adapter":adapter.name,"backend":adapter.backend.to_str(),
+            "platform":std::env::consts::OS, "max_side":caps.max_side,
+            "vertex_attributes":caps.vertex_attributes, "varying_slots":caps.varying_slots,
+            "sampled_textures":caps.sampled_textures, "shader_textures":caps.shader_textures,
+            "coated_shader_textures":caps.coated_shader_textures, "gpu_light_grid":caps.gpu_light_grid,
+            "timestamps":caps.timestamps,"compatible":errors.is_empty(),"errors":errors,
+            "request":{"width":width,"height":height,"shader_textures":shader_textures,"clearcoat":clearcoat,"gpu_lights":gpu_lights}
+        });
+        println!("{report}");
+        return if errors.is_empty() {
+            Ok(())
+        } else {
+            Err("GPU compatibility check failed".into())
+        };
+    }
+    if let Some(Task::EditCell {
+        scene,
+        x,
+        z,
+        radius,
+    }) = &options.task
+    {
+        let mut cells = Vec::new();
+        let r = i64::from(*radius);
+        for dx in -r..=r {
+            for dz in -r..=r {
+                cells.push([
+                    x.checked_add(dx).ok_or("Invalid cell X")?,
+                    z.checked_add(dz).ok_or("Invalid cell Z")?,
+                ]);
+            }
+        }
+        let (mut ui, mut scope) =
+            studio::open_cells(scene, &cells, profile).map_err(|e| e.to_string())?;
+        studio::configure_desktop_language(&mut ui);
+        configure_hub(&mut ui, &mut scope);
+        return xrack_platform_winit::run(ui);
+    }
+    if let Some(Task::Cells { scene, x, z }) = &options.task {
+        let cell = x.zip(*z).map(|(x, z)| [x, z]);
+        println!(
+            "{}",
+            studio::inspect_cells(scene, cell).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if let Some(Task::Preflight {
+        project,
+        target,
+        ticks,
+        game_host,
+        export,
+        previous,
+        base,
+    }) = options.task
+    {
+        let request = studio::Preflight {
+            target: &target,
+            ticks,
+            host: game_host.as_deref(),
+            output: export.as_deref(),
+            patch: previous.as_deref().zip(base.as_deref()),
+        };
+        let report =
+            studio::preflight_project(&project, profile, request, connected::check_release);
+        println!("{}", report.json().map_err(|e| e.to_string())?);
+        return if report.ready() {
+            Ok(())
+        } else {
+            Err("Project preflight failed. See the JSON report.".into())
+        };
+    }
+    if let Some(root) = options.audit_scenes.as_deref() {
+        println!("{}", studio::audit_scenes(root).map_err(|e| e.to_string())?);
+        return Ok(());
+    }
     if let Some(root) = options.inspect_project.as_deref() {
         println!(
             "{}",
@@ -428,7 +701,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir)
-                .join(format!("xrack-local-{}.tmj", std::process::id()))
+                .join(format!("xrack-local-{}.xrscene", std::process::id()))
         });
         let (mut ui, _scope) = runtime
             .block_on(studio::join_scene(
@@ -455,12 +728,12 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         .map_err(|e| e.to_string());
     }
     if let Some(dir) = options.create {
-        return profile
-            .create_project(
-                &dir,
-                options.template.as_deref().unwrap_or(default_template),
-            )
-            .map_err(|e| e.to_string());
+        let id = options.template.as_deref().unwrap_or(default_template);
+        let resolved = xrack_templates::find(id).map_or(id, |t| t.id.as_str());
+        profile
+            .create_project(&xrack_templates::destination(dir), resolved)
+            .map_err(|e| e.to_string())?;
+        return Ok(());
     }
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let player = executable.file_stem().is_some_and(|s| s == "xrack-player");
@@ -501,9 +774,21 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             return studio::build_project_with_profile(&dir, output, options.bundle, profile)
                 .map_err(|e| e.to_string());
         }
-        let (mut ui, mut scope) =
-            studio::open_project_with_profile(&dir, player || options.play, profile)
+        let (mut ui, mut scope) = if !options.editor_plugins.is_empty() && !player {
+            let plugins = options
+                .editor_plugins
+                .iter()
+                .map(|path| {
+                    studio::ProcessPlugin::new(path)
+                        .map(|p| Box::new(p) as Box<dyn studio::EditorPlugin>)
+                })
+                .collect::<std::io::Result<Vec<_>>>()
                 .map_err(|e| e.to_string())?;
+            studio::open_project_with_extensions(&dir, profile, plugins)
+        } else {
+            studio::open_project_with_profile(&dir, player || options.play, profile)
+        }
+        .map_err(|e| e.to_string())?;
         ui.set_player(player);
         if !player {
             studio::configure_desktop_language(&mut ui);
@@ -526,7 +811,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or_default()
-            .join("xrack-level.tmj")
+            .join("xrack-level.xrscene")
     });
     if let Some(dir) = options.export {
         if !options.bundle {

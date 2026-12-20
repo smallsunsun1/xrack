@@ -839,7 +839,7 @@ fn linked_studio_publishes_real_xr_and_preserves_private_history() -> io::Result
             .workspace
             .as_ref()
             .unwrap()
-            .join("scene.tmj")
+            .join("scene.xrscene")
             .is_file()
     );
     assert_eq!(
@@ -1043,7 +1043,7 @@ fn workspace_assets_materials_animation_joint_and_nested_prefabs_round_trip() ->
     let project = reopened.workspace.unwrap();
     assert!(fs::read_to_string(project.join("assets.json"))?.contains("prop.obj"));
     assert_eq!(
-        WorldMap::from_tiled(&fs::read(project.join("scene.tmj"))?)?.label(2),
+        WorldMap::from_scene(&fs::read(project.join("scene.xrscene"))?)?.label(2),
         Some("Watchtower")
     );
     assert_eq!(studio::check_project(&project, 4)?, 4);
@@ -1674,10 +1674,24 @@ fn file_backed_actor_reaches_an_isolated_trial_and_undo_stays_pinned() -> io::Re
     editor.invoke_action("xr-file-link".into());
     editor.invoke_action("save".into());
     assert!(!editor.get_failed(), "{}", editor.get_notice());
-    let sample = WorldMap::from_tiled(&fs::read(project.join("scene.tmj"))?)?;
+    let sample = WorldMap::from_scene(&fs::read(project.join("scene.xrscene"))?)?;
     let original = Document::load(temp.path(), None)?;
     let mut map = WorldMap::from_tiled(&original.bytes)?;
-    map.set_components(3, sample.scene.components(1).unwrap().clone())?;
+    // Transfer the actor and its dependencies, retaining the host's map
+    // position. The sample's spatial spawn has a different origin.
+    let before = map.objects.clone();
+    let mut components = map.scene.components(3).cloned().unwrap_or_default();
+    components.extend(
+        sample
+            .scene
+            .components(1)
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name.as_str() != xrack_game::scene::TRANSFORM)
+            .map(|(name, data)| (name.clone(), data.clone())),
+    );
+    map.set_components(3, components)?;
+    assert_eq!(map.objects, before);
     let disk = map.to_tiled()?;
     fs::write(&original.path, &disk)?;
     let manifest = temp.path().join("game.json");
@@ -1814,4 +1828,37 @@ fn host_rebuild_waits_for_idle_and_keeps_the_previous_player_on_failure() -> io:
     s.poll_host(&mut ui)?;
     assert!(s.watch.as_ref().unwrap().pending.is_none());
     s.client.as_mut().unwrap().close()
+}
+
+#[test]
+fn preflight_checks_real_relocated_game_host_frames() -> io::Result<()> {
+    let tmp = fixture();
+    let dest = tempfile::tempdir()?;
+    let out = dest.path().join("verified");
+    let root = tmp.path();
+    let host = exe();
+    let request = |host| studio::Preflight {
+        target: "desktop",
+        ticks: 2,
+        host,
+        output: Some(&out),
+        patch: None,
+    };
+    let refused = studio::preflight_project(
+        root,
+        studio::GameProfile::new()?,
+        request(None),
+        |_, _, _| panic!("must not run a host from project data"),
+    );
+    assert!(!refused.ready());
+    assert!(!out.exists());
+    let report = studio::preflight_project(
+        root,
+        studio::GameProfile::new()?,
+        request(Some(&host)),
+        check_release,
+    );
+    assert!(report.ready(), "{}", report.json()?);
+    assert!(out.join("content.xrgame/Duskridge.tmj").is_file());
+    Ok(())
 }

@@ -116,3 +116,41 @@ fn reimport_removes_stale_entries_without_clobbering_other_namespaces() -> io::R
     assert_eq!(next.read([0, 0])?[0].id, PersistentId::authored(11, 1));
     Ok(())
 }
+
+#[test]
+fn spatial_import_uses_signed_world_cells_and_preserves_the_basis() -> io::Result<()> {
+    use crate::scene::SceneTransform;
+    let dir = Scratch::new();
+    let base = Snapshot::open(&dir.0)?;
+    let mut changes = base.edit();
+    let mut map = crate::map::WorldMap::new([16, 16], [32, 32])?;
+    let id = map.place("beam", [2, 3])?;
+    let transform = SceneTransform {
+        x: -130.5,
+        y: 28.25,
+        z: 129.5,
+        pitch: -15.,
+        yaw: 34.,
+        roll: 16.,
+        scale_x: 2.,
+        scale_y: 0.75,
+        scale_z: 1.5,
+    };
+    map.set_transform3d(id, transform)?;
+    changes.import(&map, 42, [0, 0], 1., |_, pos| {
+        Ok(Object::new(PersistentId(1), 7, pos.local))
+    })?;
+    let installed = changes.commit()?;
+    let expected = WorldPosition::new([0, 0], [transform.x, transform.y, transform.z])?;
+    let rows = installed.read(expected.cell)?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, PersistentId::authored(42, id));
+    assert_eq!(rows[0].position, expected.local);
+    for (a, b) in transform.matrix().coefficients()[..9]
+        .iter()
+        .zip(rows[0].transform().coefficients())
+    {
+        assert!((a - b).abs() < 1e-8);
+    }
+    Ok(())
+}

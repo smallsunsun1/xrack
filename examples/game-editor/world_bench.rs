@@ -26,6 +26,12 @@ struct Options {
     /// Compare one and 32 cells per worker in both orders on the same data.
     #[arg(long)]
     compare: bool,
+    /// Benchmark native authoring pages instead of baked render content.
+    #[arg(long,value_parser=clap::value_parser!(u32).range(4097..=262144))]
+    scene_objects: Option<u32>,
+    /// Save the tested indexed scene at a new path for inspection.
+    #[arg(long, requires = "scene_objects")]
+    scene_out: Option<std::path::PathBuf>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -33,7 +39,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         side,
         radius,
         compare,
+        scene_objects,
+        scene_out,
     } = Options::parse();
+    if let Some(count) = scene_objects {
+        let dir = tempfile::tempdir()?;
+        let path = scene_out.unwrap_or_else(|| dir.path().join("benchmark.xrscene"));
+        return native_scene(count, &path);
+    }
     if u16::from(radius) * 4 + 2 > side {
         return Err("need room for two disjoint neighborhoods".into());
     }
@@ -151,5 +164,81 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime.shutdown()?;
         assert_eq!(runtime.render.batches().count(), 0);
     }
+    Ok(())
+}
+
+fn native_scene(count: u32, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use xrack::game::{
+        map::{MapFile, SceneArchive, WorldMap},
+        scene::SceneTransform,
+    };
+    if path.extension().is_none_or(|e| e != "xrscene") {
+        return Err("Use an .xrscene output path".into());
+    }
+    let mut scene = WorldMap::new_scene()?;
+    let start = Instant::now();
+    scene.place_many_3d((0..count).map(|i| {
+        let cell = i / 64;
+        let x = (f64::from(cell % 64) - 32.) * CELL_METERS + f64::from(i % 8) * 8. + 0.125;
+        let z = (f64::from(cell / 64) - 16.) * CELL_METERS + f64::from(i % 64 / 8) * 8. + 0.375;
+        (
+            "building",
+            None,
+            SceneTransform {
+                yaw: f64::from(i % 360),
+                ..SceneTransform::at([x, 0., z])
+            },
+        )
+    }))?;
+    let create = start.elapsed();
+    let save = Instant::now();
+    MapFile::new(path).save(&scene)?;
+    let save = save.elapsed();
+    let bytes = std::fs::metadata(path)?.len();
+    let start = Instant::now();
+    let mut archive = SceneArchive::open(path)?;
+    let open = start.elapsed();
+    assert_eq!(archive.object_count(), count as usize);
+    let pages = archive.pages().len();
+    let first = archive.pages()[0].cell;
+    let page_bytes = archive.pages()[0].bytes();
+    let start = Instant::now();
+    let rows = archive.read_cell(first)?;
+    let fetch = start.elapsed();
+    assert_eq!(rows[0].id, 1);
+    assert_eq!(rows.len(), 64);
+    let start = Instant::now();
+    let reopened = archive.load()?;
+    let load = start.elapsed();
+    assert_eq!(reopened, scene);
+    let temp = tempfile::tempdir()?;
+    let staged = temp.path().join("edit.xrscene");
+    std::fs::copy(path, &staged)?;
+    let start = Instant::now();
+    let (mut session, mut patch) = MapFile::open_cells(&staged, &[first])?;
+    let checkout = start.elapsed();
+    assert_eq!(patch.objects.len(), rows.len());
+    let change = Instant::now();
+    patch.translate_3d(&[1], [0.25, 0.5, 0.125])?;
+    session.save(&patch)?;
+    let commit = change.elapsed();
+    let appended = session.cell_session().unwrap().last_write_bytes();
+    assert_eq!(std::fs::metadata(&staged)?.len(), bytes + appended as u64);
+    scene.translate_3d(&[1], [0.25, 0.5, 0.125])?;
+    assert_eq!(SceneArchive::open(&staged)?.load()?, scene);
+    println!(
+        "objects,pages,file_bytes,create_ms,save_ms,index_us,cell_rows,cell_bytes,cell_us,load_ms,checkout_us,move_and_save_us,appended_bytes"
+    );
+    println!(
+        "{count},{pages},{bytes},{},{},{},{},{page_bytes},{},{},{},{},{appended}",
+        create.as_millis(),
+        save.as_millis(),
+        open.as_micros(),
+        rows.len(),
+        fetch.as_micros(),
+        load.as_millis(),
+        checkout.as_micros(),
+        commit.as_micros()
+    );
     Ok(())
 }

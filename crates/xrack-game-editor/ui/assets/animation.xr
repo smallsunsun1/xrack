@@ -1,0 +1,131 @@
+translations "i18n/catalog.toml";
+import { AssetRow, AssetButton, ResourcePanel } from "common.xr";
+export struct TimelineKey { slot:int, at:float, level:float, active:bool }
+component CurvePoint inherits Rectangle {
+    in property <TimelineKey> item;
+    signal change(dx:float,dy:float);
+    private property <length> sx;
+    private property <length> sy;
+    x <- root.item.at*1px - 6px;y <- root.item.level*1px - 6px;width:12px;height:12px;
+    background <- root.item.active?#ffce7d:#a3f1dc;
+    border-radius:6px;border-color:#102133;border-width:1.5px;
+    key-handle := TouchArea {x: -3px;y: -3px;width:18px;height:18px;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down{root.sx=e.x;root.sy=e.y;}
+            if e.kind==PointerEventKind.up{root.change.emit((e.x - root.sx)/1px,(e.y - root.sy)/1px);}
+        }
+    }
+}
+export component AnimationDesk inherits Window {
+    title <- @tr("animation");
+    in property <meshasset3d> model;
+    in property <string> clip;
+    in property <float> factor:1;
+    in property <point3d> origin;
+    in property <bool> has-model;
+    width:1440px;height:820px;
+    in property <[TimelineKey]> keys;
+    in property <string> curve;
+    in property <string> track-label;
+    in property <string> range-label;
+    in property <string> mode-label;
+    in property <string> fade-to;
+    in property <float> duration:1;
+    in property <float> cue;
+    in property <int> channel;
+    in property <bool> quaternion;
+    in property <bool> tangents;
+    in-out property <string> incoming;
+    in-out property <string> outgoing;
+    in-out property <string> value-x;
+    in-out property <string> value-y;
+    in-out property <string> value-z;
+    in-out property <string> value-w;
+    in-out property <string> key-time;
+    in-out property <float> blend;
+    in-out property <float> rate:1;
+    in-out property <bool> loop:true;
+    signal timeline(op:string,index:int,dx:float,dy:float);background:#0f1722;
+    in property <string> file;
+    in property <string> failure;
+    in property <bool> dirty;
+    private property <bool> closing;
+    callback confirm-discard() -> bool;
+    confirm-discard => {discard-prompt.open();false}
+    close-requested()=>{root.closing || !root.dirty ? true : root.confirm-discard()}
+    discard-prompt := MessageDialog {
+        title <- @tr("discard-title");text <- @tr("discard-text");level:warning;buttons:ok-cancel;
+        accepted => {root.closing=true;root.close();}
+    }
+    in property <[AssetRow]> rows;
+    in-out property <bool> playing:true;
+    in-out property <float> seconds;
+    in property <string> summary;
+    signal command(op:string);
+    signal edit(key:string,value:string);
+    ResourcePanel {reserved <- root.tangents?137px:0px;extra-width:440px;extra-height:140px;heading <- @tr("animation"); file <- root.file; failure <- root.failure;dirty <- root.dirty;rows <- root.rows;
+        command(op)=>{root.command.emit(op);}
+        edit(key,value)=>{root.edit.emit(key,value);}
+    }
+    Shortcut {sequence:"Primary+S";activated=>{root.command.emit("save");}}
+    Shortcut {sequence:"Primary+Z";activated=>{root.command.emit("undo");}}
+    playback := GameClock {steps-per-second:30;running <- root.playing;step(delta,elapsed,tick)=>{if root.seconds>=root.duration {if root.loop {root.seconds=0;} else {root.playing=false;}}else{root.seconds=Math.min(root.duration,root.seconds+0.033333333*root.rate);}}}
+    asset-play := AssetButton {x:20px;y:444px;width:92px;caption <- root.playing?@tr("pause"):@tr("play");press=>{root.playing=!root.playing;}}
+    Slider {x:127px;y:445px;width:430px;height:32px;minimum:0;maximum <- Math.max(root.duration,0.001); value <-> root.seconds; accessible-name <- @tr("scrub");}
+    Text {x:586px;y:128px;width:393px;height:30px;overflow <- elide;font-size:13px;color:#b5cde4;text <- root.summary;}
+    SceneView3D {x:20px;y:126px;width:540px;height:304px;camera:"lens";ambient-intensity:0.48;scene-background:#192637;multisampling:true;
+        lens := Camera3D {position:Point3D.new(0,1.1,6);look-at-point:Point3D.new(0,0,0);orthographic-height:3.8;}
+        Light3D {kind:"directional";intensity:1.9;orientation:Quaternion3D.look-rotation(Vector3D.new(0.55,-1,0.4));}
+        Model3D {visible <- root.has-model;mesh:"";mesh-asset <- root.model;animation <- root.clip;animation-time <- root.seconds;animation-loop <- root.loop;animation-to <- root.fade-to;animation-to-time <- root.seconds;animation-to-loop <- root.loop;animation-blend <- root.blend;position <- root.origin;scale <- Vector3D.new(root.factor,root.factor,root.factor);}
+    }
+    Text {visible <- !root.has-model;x:31px;y:254px;width:516px;height:32px;color:#adc5df;horizontal-alignment:center;text <- @tr("choose-model");}
+    Rectangle {visible <- root.tangents;x:1024px;y:612px;width:382px;height:128px;background:#192534;border-radius:6px;
+        Text {x:12px;y:8px;color:#c2ddef;font-size:12px;text <- @tr("slopes",axis:root.channel==0?"X":root.channel==1?"Y":"Z");}
+        tangent-in := LineEdit {x:12px;y:34px;width:174px;height:32px;accessible-name <- @tr("incoming");text <-> root.incoming;}
+        tangent-out := LineEdit {x:196px;y:34px;width:174px;height:32px;accessible-name <- @tr("outgoing");text <-> root.outgoing;}
+        tangent-apply := AssetButton {x:12px;y:80px;width:174px;caption <- @tr("set-slopes");accent:true;press=>{root.timeline.emit("tangent",0,0,0);}}
+        tangent-auto := AssetButton {x:196px;y:80px;width:174px;caption <- @tr("auto-slopes");press=>{root.timeline.emit("auto-tangent",0,0,0);}}
+    }
+    cycle-clip := AssetButton {x:590px;y:168px;width:126px;caption <- @tr("next-clip");press=>{root.command.emit("clip");}}
+    Text {x:587px;y:94px;color:#e1ecf8;font-size:14px;font-weight:650;text <- @tr("track-editor");}
+    Rectangle {x:578px;y:118px;width:421px;height:360px;background:#ffffff06;border-radius:7px;}
+    next-track := AssetButton {x:723px;y:168px;width:125px;caption <- @tr("next-track");press=>{root.timeline.emit("track",1,0,0);}}
+    prev-track := AssetButton {x:855px;y:168px;width:128px;caption <- @tr("prev-track");press=>{root.timeline.emit("track",-1,0,0);}}
+    Text {x:591px;y:218px;width:387px;height:23px;font-size:12px;color:#a8cae1;overflow <- elide;text <- root.track-label;}
+    Text {x:592px;y:253px;color:#8eb3cf;text:"X";font-size:12px;}
+    Text {x:692px;y:253px;color:#8eb3cf;text:"Y";font-size:12px;}
+    Text {x:792px;y:253px;color:#8eb3cf;text:"Z";font-size:12px;}
+    Text {x:892px;y:253px;color:#8eb3cf;text:"W";font-size:12px;visible <- root.quaternion;}
+    key-x := LineEdit {x:590px;y:271px;width:92px;height:32px;text <-> root.value-x;accessible-name:"X";visible <- true;}
+    key-y := LineEdit {x:690px;y:271px;width:92px;height:32px;text <-> root.value-y;accessible-name:"Y";visible <- true;}
+    key-z := LineEdit {x:790px;y:271px;width:92px;height:32px;text <-> root.value-z;accessible-name:"Z";visible <- true;}
+    key-w := LineEdit {x:890px;y:271px;width:92px;height:32px;text <-> root.value-w;accessible-name:"W";visible <- root.quaternion;}
+    key-seconds := LineEdit {x:590px;y:314px;width:91px;height:32px;accessible-name <- @tr("key-time");text <-> root.key-time;}
+    key-apply := AssetButton {x:691px;y:313px;width:91px;caption <- @tr("apply");accent:true;press=>{root.timeline.emit("apply",0,0,0);}}
+    key-capture := AssetButton {x:791px;y:313px;width:91px;caption <- @tr("capture");press=>{root.timeline.emit("insert",0,0,0);}}
+    key-delete := AssetButton {x:891px;y:313px;width:91px;caption <- @tr("delete");press=>{root.timeline.emit("remove",0,0,0);}}
+    Text {x:590px;y:371px;width:162px;height:22px;font-size:12px;color:#93adc4;text <- @tr("crossfade",clip:root.fade-to);}
+    fade := Slider {x:753px;y:361px;width:227px;height:30px;minimum:0;maximum:1;step:0.01;value <-> root.blend;accessible-name <- @tr("blend");}
+    loop-preview := AssetButton {x:590px;y:416px;width:92px;caption <- @tr("loop");accent <- root.loop;press=>{root.loop=!root.loop;}}
+    play-slower := AssetButton {x:690px;y:416px;width:82px;caption:"0.25×";accent <- root.rate==0.25;press=>{root.rate=0.25;}}
+    play-normal := AssetButton {x:778px;y:416px;width:82px;caption:"1×";accent <- root.rate==1;press=>{root.rate=1;}}
+    play-fast := AssetButton {x:866px;y:416px;width:82px;caption:"2×";accent <- root.rate==2;press=>{root.rate=2;}}
+    curve-canvas := Rectangle {x:20px;y:498px;width:978px;height:184px;background:#121f2e;border-width:1px;border-color:#334558;border-radius:7px;clip:true;
+        Path {x:0px;y:0px;width:978px;height:184px;viewbox-width:978;viewbox-height:184;commands:"M25 42H952 M25 91H952 M25 140H952 M257 16V154 M489 16V154 M721 16V154";stroke:#2a3d51;stroke-width:1px;fill:#00000000;}
+        Path {x:0px;y:0px;width:978px;height:184px;viewbox-width:978;viewbox-height:184;commands <- root.curve;stroke:#71d8c2;stroke-width:2px;fill:#00000000;}
+        Rectangle {visible <- root.cue>=0 && root.cue<=root.duration;x <- (25+927*root.cue/Math.max(root.duration,0.001))*1px;y:10px;width:1px;height:145px;background:#e5ab54;}
+        Rectangle {x <- (25+927*root.seconds/Math.max(root.duration,0.001))*1px;y:8px;width:2px;height:144px;background:#a9caff;}
+        Text {x:25px;y:158px;color:#9ab3c8;font-size:11px;text <- root.range-label;}
+        seek := TouchArea {x:25px;y:0px;width:927px;height:154px;pointer-event(e)=>{if e.kind==PointerEventKind.down {root.playing=false;root.seconds=Math.max(0,Math.min(1,e.x/927px))*root.duration;}}}
+        for knot in root.keys: CurvePoint {item <- knot;change(dx,dy)=>{root.playing=false;root.timeline.emit("key",knot.slot,dx,dy);}}
+    }
+    select-x := AssetButton {x:20px;y:700px;width:49px;caption:"X";accent <- root.channel==0;visible <- true;press=>{root.timeline.emit("axis",0,0,0);}}
+    select-y := AssetButton {x:75px;y:700px;width:49px;caption:"Y";accent <- root.channel==1;visible <- true;press=>{root.timeline.emit("axis",1,0,0);}}
+    select-z := AssetButton {x:130px;y:700px;width:49px;caption:"Z";accent <- root.channel==2;visible <- true;press=>{root.timeline.emit("axis",2,0,0);}}
+    select-w := AssetButton {x:185px;y:700px;width:49px;caption:"W";accent <- root.channel==3;visible <- root.quaternion;press=>{root.timeline.emit("axis",3,0,0);}}
+    step-mode := AssetButton {x:262px;y:700px;width:108px;caption <- @tr("step");accent <- root.mode-label=="step";press=>{root.timeline.emit("step",0,0,0);}}
+    linear-mode := AssetButton {x:378px;y:700px;width:108px;caption <- @tr("linear");accent <- root.mode-label=="linear";press=>{root.timeline.emit("linear",0,0,0);}}
+    smooth-mode := AssetButton {x:494px;y:700px;width:108px;caption <- @tr("smooth");accent <- root.mode-label=="smooth";press=>{root.timeline.emit("smooth",0,0,0);}}
+    restore-channel := AssetButton {x:715px;y:700px;width:126px;caption <- @tr("clear-track");press=>{root.timeline.emit("clear",0,0,0);}}
+    set-cue := AssetButton {x:852px;y:700px;width:146px;caption <- @tr("set-cue");press=>{root.timeline.emit("cue",0,0,0);}}
+}

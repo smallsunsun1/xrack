@@ -89,6 +89,8 @@ struct Args {
     /// XR source, widget library directory, UI test scenario or offline lightmap samples.
     #[arg(value_name = "INPUT")]
     input: String,
+    #[command(flatten)]
+    units: rust_emit::UnitOptions,
 
     /// Output format.
     #[arg(long, value_enum, default_value_t)]
@@ -163,6 +165,13 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if args.units.enabled()
+        && (!matches!(args.emit, Emit::Rust) || args.check || args.cargo || args.live_reload)
+    {
+        return Err(CompilerError::Resources(
+            "AOT units require --emit rust and file output".into(),
+        ));
+    }
     if matches!(args.emit, Emit::RustWidgets | Emit::WidgetCatalog) {
         if args.cargo
             || args.rust_asset_pack
@@ -219,6 +228,7 @@ fn run(args: Args) -> Result<(), CompilerError> {
             input: &args.input,
             output: args.output,
             components: &args.rust_component,
+            units: args.units,
             pack: args.rust_asset_pack,
             split: args.split_meshes,
             assets: (args.restrict_assets || !args.assets.is_empty())

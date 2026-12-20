@@ -42,7 +42,7 @@ fn create(root: &Path, profile: &GameProfile) -> io::Result<()> {
     let plan = scene.regenerate(profile.declarations("scene")?, profile, |_| {
         Err(io::Error::other("Unexpected new scene conflict"))
     })?;
-    fs::write(dir.join("scene.tmj"), plan.preview().to_tiled()?)?;
+    fs::write(dir.join("scene.xrscene"), plan.preview().to_scene()?)?;
     studio::check_project_with_profile(&dir, 1, profile.clone())?;
     fs::rename(dir, root)
 }

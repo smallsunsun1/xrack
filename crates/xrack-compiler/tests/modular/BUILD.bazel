@@ -1,0 +1,68 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+_IMPORTS = ["left.xr", "right.xr", "panel.xr"]
+
+xr_ui_library(
+    name = "plain",
+    src = "main.xr",
+    component = "Example",
+    sources = _IMPORTS,
+)
+
+xr_ui_library(
+    name = "modular",
+    src = "main.xr",
+    component = "Example",
+    sources = _IMPORTS,
+    aot_units = {
+        "left": ("left.xr", []),
+        "right": ("right.xr", []),
+        "panel": ("panel.xr", ["left"]),
+    },
+)
+
+xr_ui_library(
+    name = "late",
+    src = "main.xr",
+    component = "Example",
+    sources = _IMPORTS,
+    aot_values = True,
+    aot_units = {
+        "left": ("left.xr", []),
+        "right": ("right.xr", []),
+        "panel": ("panel.xr", ["left"]),
+    },
+)
+
+rust_test(
+    name = "modular_test",
+    srcs = ["parity.rs"],
+    data = ["main.xr"] + _IMPORTS,
+    edition = "2024",
+    deps = [
+        ":late",
+        ":late_values",
+        ":modular",
+        ":plain",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)
+
+# A separate process ensures there is no global state shared with modular_test.
+rust_test(
+    name = "aot_values_test",
+    srcs = ["values.rs"],
+    data = ["main.xr", ":late.rs.values.json"] + _IMPORTS,
+    edition = "2024",
+    deps = [
+        ":late",
+        ":late_values",
+        "//crates/xrack-compiler:xrack_compiler",
+        "@crates//:serde_json",
+    ],
+)

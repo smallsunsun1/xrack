@@ -660,7 +660,7 @@ impl Editor {
                 }
                 self.inspector.validate(&merged)?;
                 super::workbench::motion::validate(&merged, &self.assets)?;
-                merged.to_tiled()?;
+                merged.to_scene()?;
                 let copy = backup(self.file.path(), state.revision, self.doc.current())?;
                 let saved = merged == *peer.document();
                 peer.accept_remote()?;
@@ -915,7 +915,7 @@ pub(super) struct Review {
 }
 fn backup(path: &std::path::Path, revision: u64, map: &WorldMap) -> io::Result<std::path::PathBuf> {
     let copy = path.with_extension(format!(
-        "r{revision}-{}.tmj",
+        "r{revision}-{}.xrscene",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(io::Error::other)?

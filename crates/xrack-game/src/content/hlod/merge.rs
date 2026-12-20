@@ -174,14 +174,7 @@ impl<'a> Baker<'a> {
         }
         for row in rows {
             let index = slots[&(row.asset, row.tint)];
-            let (s, c) = row.yaw.to_radians().sin_cos();
-            let rotate = |[x, y, z]: [f32; 3]| {
-                [
-                    f64::from(x) * c + f64::from(z) * s,
-                    f64::from(y),
-                    -f64::from(x) * s + f64::from(z) * c,
-                ]
-            };
+            let transform = row.transform();
             let source = match loaded.entry(row.asset) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
@@ -200,10 +193,15 @@ impl<'a> Baker<'a> {
                 return Err(bad("split oversized merged geometry"));
             }
             for v in source.iter() {
-                let p = rotate(v.position);
-                let position =
-                    std::array::from_fn(|i| (p[i] * row.scale + row.position[i] - pivot[i]) as f32);
-                let normal = rotate(v.normal).map(|n| n as f32);
+                use xrack_runtime::scene3d::{Point3D, Vector3D};
+                let [x, y, z] = v.position.map(f64::from);
+                let p = transform.map_point(Point3D::new(x, y, z));
+                let position = std::array::from_fn(|i| ([p.x, p.y, p.z][i] - pivot[i]) as f32);
+                let [x, y, z] = v.normal.map(f64::from);
+                let n = transform
+                    .map_normal(Vector3D::new(x, y, z))
+                    .unwrap_or_default();
+                let normal = [n.x, n.y, n.z].map(|v| v as f32);
                 let tile = [index % side, index / side];
                 if self.settings.materials[&row.asset].texture.is_some()
                     && v.uv.iter().any(|x| !(0.0..=1.0).contains(x))

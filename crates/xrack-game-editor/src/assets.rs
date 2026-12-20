@@ -66,6 +66,14 @@ impl Assets {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Default::default(),
             _ => return Err(invalid("Invalid breakpoint metadata")),
         };
+        Self::from_database(root, &db, marks)
+    }
+
+    pub(crate) fn from_database(
+        root: &Path,
+        db: &AssetDatabase,
+        marks: crate::logic::SceneMarks,
+    ) -> io::Result<Self> {
         // A map without a companion and a project with no declared assets
         // have the same inputs, including when replayed in another process.
         if db.iter().next().is_none() {
@@ -109,8 +117,8 @@ impl Assets {
         }
         Ok(Self {
             identity: stamp.finish(),
-            meshes: models(&db)?,
-            images: images(&db)?,
+            meshes: models(db)?,
+            images: images(db)?,
             marks,
         })
     }

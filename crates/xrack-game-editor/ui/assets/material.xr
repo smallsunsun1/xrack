@@ -1,0 +1,135 @@
+translations "i18n/catalog.toml";
+import { AssetRow, AssetButton, ResourcePanel } from "common.xr";
+export struct MatCard { key:int, x:float, y:float, name:string, detail:string, shade:color, selected:bool, source:bool, target:bool, height:float }
+export struct MatSocket { key:int, port:int, x:float, y:float, label:string, connected:bool }
+component NodeTile inherits Rectangle {
+    in property <MatCard> card;
+    signal action(op:string,id:int,port:int,x:float,y:float);
+    private property <length> sx;
+    private property <length> sy;
+    x <- root.card.x*1px;y <- root.card.y*1px;width:156px;height <- root.card.height*1px;
+    border-radius:8px;border-width:1.5px;border-color <- root.card.source?#ffcd77:root.card.selected?#80dacf:#384f65;
+    background <- root.card.selected?#21374a:#1a293b;
+    Rectangle {x:10px;y:12px;width:9px;height:9px;border-radius:4px;background <- root.card.shade;}
+    Text {x:26px;y:7px;width:114px;height:22px;font-size:13px;font-weight:700;color:#e9eff8;text <- root.card.name;}
+    Text {x:12px;y:32px;width:119px;height:20px;font-size:11px;overflow <- elide;color:#97afc7;text <- root.card.detail;}
+    grip := TouchArea {x:0px;y:0px;width:134px;height:52px;accessible-name <- root.card.name;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down {root.sx=e.x;root.sy=e.y;}
+            if e.kind==PointerEventKind.up {root.action.emit("move",root.card.key,0,(e.x - root.sx)/1px,(e.y - root.sy)/1px);}
+        }
+    }
+    wire-drag := DragArea { visible <- !root.card.target;x:135px;y:18px;width:24px;height:30px;
+        drag-key:"material-dag";data <- ""+root.card.key;allow-copy:false;allow-move:true;
+        outlet := AssetButton {width:21px;height:27px;caption:"›";accent <- root.card.source;
+            press=>{root.action.emit("source",root.card.key,0,0,0);}}
+    }
+}
+component Inlet inherits Rectangle {
+    in property <MatSocket> socket;
+    signal wire(source:int);
+    private property <bool> over;
+    x <- root.socket.x*1px;y <- root.socket.y*1px;width:132px;height:20px;border-radius:4px;
+    background <- root.over?#345572:#152131;
+    Rectangle {x:3px;y:5px;width:10px;height:10px;border-radius:5px;border-width:1px;border-color:#83ccea;
+        background <- root.socket.connected?#83ccea:#152131;}
+    Text {x:21px;y:2px;width:100px;height:18px;color:#c7daee;font-size:11px;text <- root.socket.label;}
+    inlet := DropArea {width:100%;height:100%;keys:["material-dag"];
+        entered(data,action)=>{root.over=true;}exited=>{root.over=false;}
+        dropped(data,action)=>{root.over=false;root.wire.emit(Strings.to-int(data,0));}
+        select-pin := TouchArea {width:100%;height:100%;accessible-name <- root.socket.label;clicked=>{root.wire.emit(0);}}
+    }
+}
+
+export component MaterialDesk inherits Window {
+    title <- @tr("material");
+    in property <meshmaterial3d> surface;
+    private property <bool> cube;
+    in property <[MatCard]> cards;
+    in property <[MatSocket]> sockets;
+    in property <string> wires;
+    in property <bool> solo;
+    private property <bool> normal-map;
+    signal pick-image(path:string,normal:bool);
+    signal function-file(op:string,path:string);
+    private property <bool> wrapping;
+    save-function := FileDialog {
+        mode:save-file;title <- @tr("extract");name-filters:[@tr("function-filter")];file-name:"Function.xrmaterial";
+        accepted(paths)=>{root.function-file.emit("export",self.selected-file);}
+    }
+    load-function := FileDialog {
+        mode:open-file;title <- @tr("insert-fn");name-filters:[@tr("function-filter")];
+        accepted(paths)=>{root.function-file.emit(root.wrapping?"wrap":"insert",self.selected-file);}
+    }
+    texture-picker := FileDialog {
+        mode:open-file;title <- @tr("sibling-image");name-filters:[@tr("png-filter")];
+        accepted(paths)=>{root.pick-image.emit(self.selected-file,root.normal-map);}
+    }
+    in property <int> cable;
+    signal canvas(op:string,id:int,port:int,x:float,y:float);
+    width:1440px;height:820px;background:#0f1722;
+    in property <string> file;
+    in property <string> failure;
+    in property <bool> dirty;
+    private property <bool> closing;
+    callback confirm-discard() -> bool;
+    confirm-discard => {discard-prompt.open();false}
+    close-requested()=>{root.closing || !root.dirty ? true : root.confirm-discard()}
+    discard-prompt := MessageDialog {
+        title <- @tr("discard-title");text <- @tr("discard-text");level:warning;buttons:ok-cancel;
+        accepted => {root.closing=true;root.close();}
+    }
+    in property <[AssetRow]> rows;
+    in-out property <bool> playing:true;
+    in-out property <float> seconds;
+    in property <string> summary;
+    signal command(op:string);
+    signal edit(key:string,value:string);
+    ResourcePanel {extra-width:440px;extra-height:140px;heading <- @tr("material"); file <- root.file; failure <- root.failure;dirty <- root.dirty;rows <- root.rows;
+        command(op)=>{root.command.emit(op);}
+        edit(key,value)=>{root.edit.emit(key,value);}
+    }
+    Shortcut {sequence:"Primary+S";activated=>{root.command.emit("save");}}
+    Shortcut {sequence:"Primary+Z";activated=>{root.command.emit("undo");}}
+    playback := GameClock {steps-per-second:30;running <- root.playing;step(delta,elapsed,tick)=>{root.seconds=root.seconds>=10?0:root.seconds+0.033333333;}}
+    asset-play := AssetButton {x:20px;y:456px;width:90px;caption <- root.playing?@tr("pause"):@tr("play");press=>{root.playing=!root.playing;}}
+    Slider {x:121px;y:458px;width:120px;height:32px;minimum:0;maximum:10; value <-> root.seconds; accessible-name <- @tr("scrub");}
+    Text {x:20px;y:416px;width:322px;height:30px;overflow <- elide;font-size:13px;color:#b5cde4;text <- root.summary;}
+    SceneView3D {x:20px;y:126px;width:325px;height:280px;camera:"lens";ambient-intensity:0.48;scene-background:#192637;multisampling:true;
+        lens := Camera3D {position:Point3D.new(0,1.1,6);look-at-point:Point3D.new(0,0,0);orthographic-height:3.8;}
+        Light3D {kind:"directional";intensity:1.9;orientation:Quaternion3D.look-rotation(Vector3D.new(0.55,-1,0.4));}
+        Model3D {mesh <- root.cube ? "primitive:box" : "primitive:sphere";material <- root.surface;scale <- root.cube?Vector3D.new(1.6,1.6,1.6):Vector3D.new(1.45,1.45,1.45);orientation <- Quaternion3D.from-euler(Vector3D.new(0,root.seconds*36,0));}
+    }
+    change-primitive := AssetButton {x:252px;y:456px;width:93px;caption <- root.cube ? @tr("show-sphere") : @tr("show-box");press=>{root.cube=!root.cube;}}
+    mat-extract := AssetButton {x:20px;y:496px;width:108px;height:29px;caption <- @tr("extract");press=>{save-function.open();}}
+    mat-insert := AssetButton {x:134px;y:496px;width:106px;height:29px;caption <- @tr("insert-fn");press=>{root.wrapping=false;load-function.open();}}
+    mat-wrap := AssetButton {x:246px;y:496px;width:99px;height:29px;caption <- @tr("wrap-fn");press=>{root.wrapping=true;load-function.open();}}
+    Text {x:365px;y:94px;font-size:14px;color:#c9d8ee;font-weight:650;text <- @tr("mat-graph");}
+    mat-solo := AssetButton {x:750px;y:85px;width:114px;accent <- root.solo;caption <- @tr("node-preview");press=>{root.canvas.emit("solo",0,0,0,0);}}
+    mat-layout := AssetButton {x:874px;y:85px;width:123px;caption <- @tr("arrange");press=>{root.canvas.emit("arrange",0,0,0,0);}}
+    Rectangle {x:364px;y:126px;width:635px;height:523px;background:#121e2c;border-color:#2d4154;border-width:1px;border-radius:8px;clip:true;
+        canvas-scroll := ScrollView {x:2px;y:2px;width:631px;height:519px;content-width:4160px;content-height:4150px;
+            Path {x:0px;y:0px;width:4160px;height:4150px;viewbox-width:4160;viewbox-height:4150;commands <- root.wires;stroke:#75c0d8;stroke-width:2px;fill:#00000000;}
+            for item in root.cards: NodeTile {card <- item;action(op,key,p,dx,dy)=>{root.canvas.emit(op,key,p,dx,dy);}}
+            for pin in root.sockets: Inlet {socket <- pin;wire(source)=>{root.canvas.emit("wire",pin.key,pin.port,source,0);}}
+        }
+    }
+    Text {x:366px;y:661px;width:631px;height:34px;font-size:12px;wrap:word-wrap;color:#9db3c8;text <- root.cable==0 ? @tr("wire-guide") : @tr("wire-active",id:root.cable);}
+    add-color := AssetButton {x:20px;y:544px;width:158px;height:30px;caption <- @tr("add-color");press=>{root.canvas.emit("add",0,0,0,0);}}
+    add-mix := AssetButton {x:187px;y:544px;width:158px;height:30px;caption <- @tr("add-mix");press=>{root.canvas.emit("add",1,0,0,0);}}
+    add-multiply := AssetButton {x:20px;y:579px;width:158px;height:30px;caption <- @tr("add-multiply");press=>{root.canvas.emit("add",2,0,0,0);}}
+    add-add := AssetButton {x:187px;y:579px;width:158px;height:30px;caption <- @tr("add-add");press=>{root.canvas.emit("add",3,0,0,0);}}
+    add-invert := AssetButton {x:20px;y:614px;width:158px;height:30px;caption <- @tr("add-invert");press=>{root.canvas.emit("add",4,0,0,0);}}
+    add-fresnel := AssetButton {x:187px;y:614px;width:158px;height:30px;caption <- @tr("add-fresnel");press=>{root.canvas.emit("add",5,0,0,0);}}
+    add-checker := AssetButton {x:20px;y:649px;width:158px;height:30px;caption <- @tr("add-checker");press=>{root.canvas.emit("add",6,0,0,0);}}
+    add-stripes := AssetButton {x:187px;y:649px;width:158px;height:30px;caption <- @tr("add-stripes");press=>{root.canvas.emit("add",7,0,0,0);}}
+    add-emission := AssetButton {x:20px;y:684px;width:158px;height:30px;caption <- @tr("add-emission");press=>{root.canvas.emit("add",8,0,0,0);}}
+    add-orm := AssetButton {x:187px;y:684px;width:158px;height:30px;caption <- @tr("add-orm");press=>{root.canvas.emit("add",9,0,0,0);}}
+    add-finish := AssetButton {x:20px;y:719px;width:158px;height:30px;caption <- @tr("add-finish");press=>{root.canvas.emit("add",10,0,0,0);}}
+    add-texture := AssetButton {x:187px;y:719px;width:76px;height:30px;caption <- @tr("texture");press=>{root.normal-map=false;texture-picker.open();}}
+    add-normal := AssetButton {x:269px;y:719px;width:76px;height:30px;caption <- @tr("normal");press=>{root.normal-map=true;texture-picker.open();}}
+    mat-duplicate := AssetButton {x:365px;y:705px;width:151px;caption <- @tr("duplicate");press=>{root.canvas.emit("duplicate",0,0,0,0);}}
+    mat-output := AssetButton {x:526px;y:705px;width:151px;caption <- @tr("output");press=>{root.canvas.emit("output",0,0,0,0);}}
+    mat-disconnect := AssetButton {x:687px;y:705px;width:151px;caption <- @tr("unlink");press=>{root.canvas.emit("disconnect",0,0,0,0);}}
+    mat-delete := AssetButton {x:848px;y:705px;width:151px;caption <- @tr("delete");press=>{root.canvas.emit("delete",0,0,0,0);}}
+}

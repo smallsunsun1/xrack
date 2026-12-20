@@ -12,6 +12,10 @@ pub(super) struct Gizmo {
     turn: u8,
     scale: u8,
     pub fine: bool,
+    pub pivot: u8,
+    pub pinned: [f64; 3],
+    pub surface: bool,
+    pub vertices: bool,
     #[serde(skip)]
     pub snap: bool,
 }
@@ -23,6 +27,10 @@ impl Default for Gizmo {
             turn: 2,
             scale: 1,
             fine: false,
+            pivot: 0,
+            pinned: [0.; 3],
+            surface: false,
+            vertices: false,
             snap: false,
         }
     }
@@ -48,6 +56,20 @@ impl Gizmo {
         if self.fine { 0.2 } else { 1. }
     }
     pub fn direction(self, map: &WorldMap, id: u32, axis: usize) -> [f64; 3] {
+        if self.local
+            && map.transform3d(id).ok().flatten().is_some()
+            && let Ok(matrix) = map.world_pose(id)
+        {
+            let v = match axis {
+                0 => matrix.basis_x(),
+                1 => matrix.basis_y(),
+                _ => matrix.basis_z(),
+            };
+            let length = v.x.hypot(v.y).hypot(v.z);
+            if length > 0. {
+                return [v.x / length, v.y / length, v.z / length];
+            }
+        }
         let yaw = if self.local {
             f64::from(play::appearance(map, id).yaw).to_radians()
         } else {
@@ -81,8 +103,18 @@ impl Editor {
         let prefs = self.gizmo();
         ui.set_local_axes(prefs.local);
         ui.set_fine_drag(prefs.fine);
+        ui.set_pivot_mode(i64::from(prefs.pivot));
+        ui.set_follow_surface(prefs.surface);
+        ui.set_vertex_snap(prefs.vertices);
+        ui.set_prefab_summary(
+            self.selected
+                .and_then(|id| self.doc.current().scene.parent(id))
+                .and_then(|g| self.doc.current().scene.prefabs().get(g.prefab()))
+                .map_or_else(String::new, |p| p.name.clone()),
+        );
+
         ui.set_grid_unit(if prefs.grid == 0 {
-            "Map tile".into()
+            String::new()
         } else {
             format!("{} px", prefs.step(1))
         });
@@ -95,6 +127,15 @@ impl Editor {
                 .map_or_else(
                     || "Select an object in the main view".into(),
                     |p| {
+                        if let Ok(Some(_)) = map.transform3d(p.id)
+                            && let Ok(world) = map.world_pose(p.id)
+                        {
+                            let at = world.origin();
+                            return format!(
+                                "#{}    X {:.3}    Y {:.3}    Z {:.3}",
+                                p.id, at.x, at.y, at.z
+                            );
+                        }
                         let v = play::appearance(map, p.id);
                         format!(
                             "#{}    X {}   Y {}   Z {}     ·     Yaw {}°    Scale {}%",
@@ -168,11 +209,18 @@ impl Editor {
             return Err(invalid("Use tools in local edit mode"));
         }
         if action == "tools-open" {
+            let [x, y, z] = self.gizmo().pinned;
+            ui.set_pivot_x(x.to_string());
+            ui.set_pivot_y(y.to_string());
+            ui.set_pivot_z(z.to_string());
             ui.set_tools_open(true);
             return Ok("Editor tools");
         }
         if !ui.get_tools_open() {
             return Err(invalid("Tool window closed"));
+        }
+        if action.starts_with("gizmo-prefab-") || action == "gizmo-variant" {
+            return self.prefab_resource(ui, action);
         }
         if action == "history-jump" || action == "history-group" {
             if ui.get_history_cursor() != self.doc.cursor() as i64
@@ -205,6 +253,28 @@ impl Editor {
             }
             return Ok("Transaction located, Further edits create a new branch");
         }
+        if action == "gizmo-ground" || action == "gizmo-quarter" {
+            let id = self
+                .selected
+                .ok_or_else(|| invalid("Select a spatial object"))?;
+            let group = self.targets(id);
+            let gizmo = self.gizmo();
+            self.doc.transaction("Adjust spatial selection", |map| {
+                if action == "gizmo-ground" {
+                    return super::spatial::ground(map, &group);
+                }
+                let change = xrack_game::scene::SceneTransform {
+                    yaw: 90.,
+                    ..Default::default()
+                };
+                if gizmo.pivot == 0 {
+                    return super::spatial::turn_individually(map, &group);
+                }
+                let center = super::spatial::pivot(map, id, &group, gizmo)?;
+                map.transform_about_3d(&group, center, change)
+            })?;
+            return Ok("");
+        }
         if action == "gizmo-nudge" {
             let id = self
                 .selected
@@ -215,7 +285,20 @@ impl Editor {
                 return Err(invalid("Invalid axis"));
             }
             let axis = key.unsigned_abs() as usize - 1;
-            if axis == 1 {
+            if self.doc.current().transform3d(id)?.is_some() {
+                let map = self.doc.current();
+                let step = if g.snap {
+                    f64::from(g.step(map.tile_size[axis / 2])) / map.scene_units().2
+                } else {
+                    0.1
+                };
+                let delta = g
+                    .direction(map, id, axis)
+                    .map(|v| v * step * key.signum() as f64);
+                self.doc.transaction("Move 3D selection", |m| {
+                    super::spatial::translate(m, &group, delta)
+                })?;
+            } else if axis == 1 {
                 self.doc.transaction("Adjust height", |m| {
                     lift_subtrees(&self.inspector, m, &group, key.signum() as i32)
                 })?;
@@ -237,6 +320,25 @@ impl Editor {
         let mut next = self.prefs.clone();
         let g = &mut next.gizmo;
         match action {
+            "gizmo-pivot" => g.pivot = (g.pivot % 4 + 1) % 4,
+            "gizmo-surface" => g.surface = !g.surface,
+            "gizmo-vertices" => g.vertices = !g.vertices,
+            "gizmo-pin" => {
+                let mut at = [0.; 3];
+                for (n, text) in
+                    at.iter_mut()
+                        .zip([ui.get_pivot_x(), ui.get_pivot_y(), ui.get_pivot_z()])
+                {
+                    *n = text
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or_else(|| invalid("Enter a finite pivot on every axis"))?;
+                }
+                g.pinned = at;
+                g.pivot = 3;
+            }
             "gizmo-local" => g.local = !g.local,
             "gizmo-fine" => g.fine = !g.fine,
             "gizmo-grid" => g.grid = g.grid.wrapping_add(1) % Gizmo::GRID.len() as u8,

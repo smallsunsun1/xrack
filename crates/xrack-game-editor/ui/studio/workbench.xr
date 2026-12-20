@@ -1,0 +1,664 @@
+import { Entry, SpaceLayer, ContentItem, ReviewRow, ColliderPreview, BenchData, BoneMarker } from "records.xr";
+import { Tool, ModelStudy, ReviewItem, ReviewOption, BenchRow } from "controls.xr";
+import { BlendGraphCard, BoneOverlay, AssetDocument, FxNode } from "panels.xr";
+
+export component Workbench inherits Rectangle {
+    in property <int> dock-mode;
+    in property <bool> narrow;
+    private property <length> panel-w <- root.narrow ? 780px : 1050px;
+    private property <length> panel-h <- root.narrow ? 836px : 659px;
+    function move-work(target:int){
+        root.playing=false;root.orbiting=false;
+        root.command.emit("wb-dock",target);
+    }
+    in property <int> mode;
+    in property <BenchData> data;
+    in property <[Entry]> documents;
+    in property <[BoneMarker]> bones;
+    private property <bool> show-bones:true;
+    private property <meshasset3d> no-mesh;
+    in property <[Entry]> rows;
+    in property <[Entry]> links;
+    in property <string> status;
+    in property <bool> failed;
+    in-out property <string> query;
+    in-out property <string> edit-text;
+    preset-import := FileDialog {
+        mode:open-file;title <- @tr("load-mi");name-filters:[@tr("mi-files")];
+        accepted(paths)=>{root.edit-text=self.selected-file;root.command.emit("wb-mi-import",0);}
+    }
+    preset-export := FileDialog {
+        mode:save-file;title <- @tr("save-mi");file-name:"Parameters.xrmi";name-filters:[@tr("mi-files")];
+        accepted(paths)=>{root.edit-text=self.selected-file;root.command.emit("wb-mi-export",0);}
+    }
+    in-out property <float> seconds;
+    in property <length> w;
+    in property <length> h;
+    in property <bool> isolated;
+    out property <bool> editing <- search-work.has-focus || work-path.has-focus || variant-name.has-focus || key-value.has-focus;
+    signal command(verb:string,slot:float);
+    signal gesture(verb:string,dx:float,dy:float);
+    private property <length> first-y;
+    private property <[SpaceLayer]> no-layers: [];
+    private property <bool> posing <- root.mode==5 && root.data.rig-mode!=0;
+    in-out property <float> yaw:0.45;
+    in-out property <bool> doc-menu;
+    in-out property <bool> tree-open;
+    private property <bool> bind-side;
+    in-out property <bool> fx-graph;
+    private property <int> fx-op;
+    private property <string> fx-kind <- root.fx-op==0?@tr("emission-delta"):root.fx-op==1?@tr("emission-scale"):root.fx-op==2?@tr("initial-burst"):root.fx-op==3?@tr("lift"):root.fx-op==4?@tr("spread"):root.fx-op==5?@tr("size"):root.fx-op==6?@tr("brightness"):root.fx-op==7?@tr("gravity"):root.fx-op==8?@tr("trail"):@tr("delay");
+    private property <bool> swapping;
+    private property <float> tree-zoom:1;
+    private property <[SpaceLayer]> tree-layers:[];
+    function sample-tree(){
+        if root.data.tree {
+            let mut layers:[SpaceLayer]=[];
+            for layer in root.data.mix.layers {
+                Model.append(layers,SpaceLayer {clip:layer.clip,time:layer.time*root.phase,weight:layer.weight,looping:true,mode:layer.mode,root-node:layer.root-node});
+            }
+            root.tree-layers=layers;
+        }
+    }
+    changed phase(old,current)=>{root.sample-tree();}
+    changed data(old,current)=>{root.sample-tree();}
+    private property <float> phase <- root.seconds/Math.max(0.001,root.data.duration);
+    private property <float> light:2.2;
+    private property <float> instance-value <- root.data.value;
+    private property <float> instance-draft:root.instance-value;
+    changed instance-value(old,current)=>{root.instance-draft=current;}
+    private property <length> first-x;
+    private property <bool> playing;
+    private property <bool> code;
+    private property <int> geometry;
+    private property <int> gait-speed:300;
+    in-out property <bool> show-rig;
+    private property <bool> orbiting;
+    private property <bool> show-shape:true;
+    private property <float> speed:1;
+    private property <bool> looping:true;
+    private property <bool> show-mesh <- root.data.has-mesh && ((root.mode!=4 && root.mode!=10) || root.geometry==2);
+    private property <float> collider-scale <- root.data.radius * 0.02 * 2.2 / Math.max(0.01,root.data.visual-size);
+    function tab(index:int){root.tree-open=false;root.swapping=false;
+        root.playing=false;root.code=false;root.geometry=0;root.orbiting=false;root.show-rig=false;
+        root.command.emit("wb-tab",index);
+        work-list.scroll-to(0px,0px);
+    }
+    public function reset-view(){root.tree-open=false;root.swapping=false;root.doc-menu=false;root.playing=false;root.code=false;root.orbiting=false;root.geometry=0;root.show-rig=false;}
+    public function search(){search-work.focus();}
+    function scrub(x:length){root.playing=false;root.edit-text="";root.seconds=Math.max(0,Math.min(1,(x - 4px)/432px))*root.data.duration;}
+    function tick(){
+        if root.orbiting {root.yaw=root.yaw+0.017;}
+        if root.playing && (root.mode==5 || root.mode==7 || root.mode==8 || root.mode==9){
+            root.seconds=root.seconds+0.033*root.speed;
+            if root.seconds>=root.data.duration {
+                if root.looping {root.seconds=0;}else{root.seconds=root.data.duration;root.playing=false;}
+            }
+        }
+    }
+    width <- root.w;height <- root.h;background:#060910bf;
+    study-clock := Timer {running <- root.mode==3 && root.data.study-pending;interval:75;repeat:true;triggered=>{root.command.emit("wb-geometry-poll",0);}}
+    work-clock := Timer {running <- root.mode>0 && (root.orbiting || root.playing);interval:33;repeat:true;triggered=>{root.tick();}}
+    work-dismiss := TouchArea {width:100%;height:100%;clicked=>{root.command.emit("wb-close",0);}}
+    Rectangle {x <- (root.w - root.panel-w)/2;y <- (root.h - root.panel-h)/2;width <- root.panel-w;height <- root.panel-h;background:#181e28;border-radius:12px;border-width:1px;border-color:#44536a;
+        work-shield := TouchArea {width:100%;height:100%;}
+        Rectangle {visible <- !root.narrow;x:21px;y:18px;width:4px;height:26px;border-radius:2px;background:#6aa8ff;}
+        document-menu := Tool {visible <- !root.narrow;x:31px;y:14px;width:114px;title <- @tr("documents");active <- root.doc-menu;run=>{root.doc-menu=!root.doc-menu;}}
+        work-home := Tool {quiet:true;x <- root.narrow ? 16px : 154px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("quick-find");active <- root.mode==1;run=>{root.tab(1);}}
+        work-prefabs := Tool {quiet:true;x <- root.narrow ? 117px : 277px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("prefab");active <- root.mode==2;run=>{root.tab(2);}}
+        work-assets := Tool {quiet:true;x <- root.narrow ? 218px : 400px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("dependencies");active <- root.mode==3;run=>{root.tab(3);}}
+        work-materials := Tool {quiet:true;x <- root.narrow ? 319px : 523px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("material");active <- root.mode==4 || root.mode==10;run=>{root.tab(4);}}
+        work-clips := Tool {quiet:true;x <- root.narrow ? 420px : 646px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("animation");active <- root.mode==5;run=>{root.tab(5);}}
+        work-bodies := Tool {quiet:true;x <- root.narrow ? 521px : 769px;y:14px;width <- root.narrow ? 97px : 113px;title <- @tr("physics");active <- root.mode==6;run=>{root.tab(6);}}
+        clip-undo := Tool {visible <- root.mode==5;x <- root.narrow ? 620px : 890px;y:14px;width:46px;quiet:true;title <- @tr("undo");run=>{root.playing=false;root.command.emit("wb-undo",0);}}
+        clip-redo := Tool {visible <- root.mode==5;x <- root.narrow ? 669px : 939px;y:14px;width:46px;quiet:true;title <- @tr("redo");run=>{root.playing=false;root.command.emit("wb-redo",0);}}
+        work-effects := Tool {visible <- root.mode!=5;x <- root.narrow ? 620px:890px;y:14px;width:94px;active <- root.mode==9;title <- @tr("particles");run=>{root.tab(9);}}
+        work-close := Tool {x <- root.narrow ? 722px : 992px;y:14px;width:39px;quiet:true;title:"×";run=>{root.command.emit("wb-close",0);}}
+        Rectangle {x:17px;y:60px;width <- root.panel-w - 35px;height:43px;background:#0f141d;border-radius:6px;
+            Text {visible <- Model.count(root.documents)==0;x:14px;y:13px;color:#8297b6;font-size:12px;text <- @tr("tab-switch-help");}
+            asset-top := Tool {x <- root.narrow ? 432px : 702px;y:6px;width:36px;height:31px;title <- @tr("top");active <- root.dock-mode==4;run=>{root.move-work(4);}}
+            asset-bottom := Tool {x <- root.narrow ? 472px : 742px;y:6px;width:57px;height:31px;title <- @tr("bottom");active <- root.dock-mode==5;run=>{root.move-work(5);}}
+            asset-center := Tool {x <- root.narrow ? 533px : 803px;y:6px;width:47px;height:31px;title <- @tr("center");active <- root.dock-mode==0;run=>{root.move-work(0);}}
+            asset-left := Tool {x <- root.narrow ? 584px : 854px;y:6px;width:47px;height:31px;title <- @tr("left");active <- root.dock-mode==1;run=>{root.move-work(1);}}
+            asset-right := Tool {x <- root.narrow ? 635px : 905px;y:6px;width:47px;height:31px;title <- @tr("right");active <- root.dock-mode==2;run=>{root.move-work(2);}}
+            asset-float := Tool {x <- root.narrow ? 686px : 956px;y:6px;width:51px;height:31px;title <- root.dock-mode==3 ? @tr("dock"):@tr("float");active <- root.dock-mode==3;run=>{root.move-work(root.dock-mode==3 ? 2 : 3);}}
+            compact-docs := Tool {visible <- root.narrow;x:4px;y:5px;width:68px;height:31px;title <- @tr("documents-2");active <- root.doc-menu;run=>{root.doc-menu=!root.doc-menu;}}
+            asset-strip := ScrollView {x <- root.narrow ? 77px:6px;y:4px;width <- root.panel-w - (root.narrow?430px:359px);height:39px;content-width <- Model.count(root.documents)*198px;content-height:33px;
+                for doc in root.documents : AssetDocument {doc <- doc;
+                    choose=>{root.reset-view();root.command.emit("wb-focus",doc.key);}
+                    dismiss=>{if doc.chosen {root.reset-view();}root.command.emit("wb-drop",doc.key);}
+                }
+            }
+        }
+        Rectangle {x <- root.narrow ? -269px : 0px;width:1050px;height <- root.panel-h - 44px;y:43px;background:#00000000;
+        Rectangle {x <- root.narrow ? 286px : 17px;y <- root.narrow ? 572px : 78px;width <- root.narrow ? 744px : 249px;height <- root.narrow ? 159px : 478px;background:#121720;border-radius:6px;
+            Text {x:13px;y:13px;font-size:13px;font-weight:660;color:#b3c6df;text <- root.data.tree?@tr("blend-tree-clip"):root.mode==1 ? @tr("tools-and-objects") : root.mode==2 ? @tr("instance-tree") : root.mode==3 ? @tr("project-meshes") : root.mode==4 ? @tr("material-objects") : root.mode==5 || root.mode==7 ? @tr("animation-clip") : root.mode==8 ? @tr("source-rig") : root.mode==9 ? @tr("emitters") : root.mode==10 ? @tr("parent-material-object") : @tr("joint-target");}
+            Text {x:180px;y:14px;width:54px;horizontal-alignment:right;font-size:12px;color:#80a6d3;text <- ""+Model.count(root.rows)+(" " + @tr("items"));}
+            search-work := LineEdit {x <- root.narrow ? 457px : 12px;y <- root.narrow ? 7px : 40px;width <- root.narrow ? 272px : 225px;height:31px;accessible-name <- @tr("search-tools");placeholder-text <- @tr("name-or-id");text <-> root.query;
+                edited=>{root.command.emit("wb-search",0);work-list.scroll-to(0px,0px);}}
+            Text {visible <- Model.count(root.rows)==0;x:17px;y:113px;width:216px;wrap:word-wrap;color:#94a8c1;font-size:13px;text <- @tr("no-matches");}
+            work-list := GridView {background:#121720;x:12px;y <- root.narrow ? 49px : 84px;width <- root.narrow ? 727px : 235px;height <- root.narrow ? 103px : root.data.tree?139px:385px;cell-width <- root.narrow ? 235px : 222px;cell-height:42px;
+                for row in root.rows : BenchRow {item <- row;choose=>{
+                    root.playing=false;root.code=false;root.command.emit("wb-pick",row.slot);
+                }}
+            }
+            Text {visible <- root.data.tree && !root.narrow;x:13px;y:238px;color:#85dbcd;font-size:13px;font-weight:630;text <- @tr("node-tree-live-weights");}
+            GridView {visible <- root.data.tree && !root.narrow;x:12px;y:264px;width:234px;height:201px;cell-width:222px;cell-height:40px;background:#121720;
+                for n in root.links : BenchRow {item <- n;choose=>{root.command.emit("wb-space-slot",n.key);}}
+            }
+        }
+        Text {x:286px;y:83px;width:279px;color:#eef5ff;font-size:17px;font-weight:690;text <- root.data.title;}
+        Text {x:559px;y:86px;width:469px;horizontal-alignment:right;color:#99bce4;font-size:12px;text <- root.data.stats;}
+        Rectangle {visible <- root.mode!=3;x:286px;y:124px;width:450px;height:300px;background:#121821;border-radius:6px;
+            stage := SceneView3D {particle-emitters <- root.data.emitters;particle-time <- root.seconds;x:2px;y:2px;width:446px;height:296px;visible <- root.mode!=3 && root.mode>0 && !root.code; camera:"stage-eye";scene-background:#0e151f;multisampling:true;ambient-intensity:0.53;
+                stage-eye := Camera3D {position <- Point3D.new(Math.sin(root.yaw)*5,1.9,Math.cos(root.yaw)*5);look-at-point:Point3D.new(0,0,0);
+                    orthographic-height <- root.mode==6 ? Math.max(3.6,root.collider-scale*1.6) : 3.5;}
+                Light3D {kind:"directional";orientation:Quaternion3D.from-euler(Vector3D.new(-38,-35,0));intensity <- root.light;}
+                Light3D {kind:"directional";orientation:Quaternion3D.from-euler(Vector3D.new(22,143,0));intensity:1.1;}
+                Model3D {visible <- root.mode!=9;mesh <- root.show-mesh ? "" : (root.mode==4 || root.mode==10) && root.geometry==0 ? "primitive:sphere" : "primitive:box";
+                    mesh-asset <- root.show-mesh ? root.data.model : root.no-mesh;
+                    orientation:Quaternion3D.from-euler(Vector3D.new(0,0,0));
+                    position <- root.show-mesh ? Point3D.new(root.data.ox,root.data.oy,root.data.oz) : Point3D.new(0,0,0);
+                    scale <- root.show-mesh ? Vector3D.new(root.data.k,root.data.k,root.data.k) : (root.mode==4 || root.mode==10) && root.geometry==0 ? Vector3D.new(1.26,1.26,1.26) : Vector3D.new(1.72,1.72,1.72);
+                    color <- root.data.finish.valid || root.show-mesh ? #ffffff : #799ccc;material <- root.data.finish;
+                    animation <- root.data.clip;animation-time <- root.mode==7 ? root.phase*root.data.mix.base-length : root.seconds;animation-loop <- root.mode==7;
+                    animation-to <- root.data.mix.side;animation-to-time <- root.phase*root.data.mix.side-length;
+                    animation-to-loop:true;animation-blend <- root.data.mix.side-weight;
+                    animation-layers <- root.mode==7 && root.data.tree ? root.tree-layers : root.mode==7 && root.data.mix.vertical-weight>0 ? [SpaceLayer {
+                        clip:root.data.mix.vertical,time:root.phase*root.data.mix.vertical-length,looping:true,
+                        weight:root.data.mix.vertical-weight,mode:"blend",root-node:""
+                    }] : root.no-layers;}
+                Model3D {visible <- root.mode==6 && root.show-shape;mesh <- root.data.sphere ? "primitive:sphere":"primitive:box";
+                    material:ColliderPreview {base-color:#57e1c456,alpha-mode:"blend",unlit:true,depth-draw-mode:"opaque-only"};
+                    scale <- Vector3D.new(root.collider-scale,root.collider-scale,root.collider-scale);}
+            }
+            work-orbit := TouchArea {width:100%;height:100%;accessible-name <- @tr("rotate-preview");pointer-event(e)=>{
+                if e.kind==PointerEventKind.down {
+                    root.first-x=e.x;root.first-y=e.y;
+                    if root.posing {root.playing=false;root.orbiting=false;}
+                }
+                if root.posing {
+                    if e.kind==PointerEventKind.move && self.contains-press {root.gesture.emit("wb-rig-preview",(e.x - root.first-x)/1px,(e.y - root.first-y)/1px);}
+                    if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel {
+                        root.gesture.emit(e.inside && e.kind==PointerEventKind.up ? "wb-rig-bake" : "wb-rig-cancel",(e.x - root.first-x)/1px,(e.y - root.first-y)/1px);
+                    }
+                } else if e.kind==PointerEventKind.move && self.contains-press {root.yaw=root.yaw+(e.x - root.first-x)/125px;root.first-x=e.x;}
+            }}
+            Rectangle {x:2px;y:2px;width:446px;height:296px;background:#00000000;clip:true;
+                for item in root.bones : BoneOverlay {x:0px;y:0px;bone <- item;data <- root.data;time <- root.seconds;yaw <- root.yaw;
+                    active <- root.mode==5 && (root.show-bones || root.show-rig);
+                    select(index)=>{root.playing=false;root.orbiting=false;root.show-bones=true;root.command.emit("wb-bone",index);}
+                    grab(index)=>{root.playing=false;root.orbiting=false;root.command.emit("wb-rig-start",index);}
+                    pose-edit(verb,dx,dy)=>{root.gesture.emit(verb,dx,dy);}
+                }
+            }
+            Rectangle {visible <- root.mode==5 && Model.count(root.bones)>0;x:10px;y:44px;width:430px;height:30px;background:#00000000;
+                rig-orbit := Tool {width:55px;height:28px;title <- @tr("orbit");active <- !root.posing;run=>{root.command.emit("wb-rig-mode",0);}}
+                rig-fk := Tool {x:60px;width:49px;height:28px;title:"FK";active <- root.data.rig-mode==1;run=>{root.playing=false;root.orbiting=false;root.show-bones=true;root.command.emit("wb-rig-mode",1);}}
+                rig-ik := Tool {x:114px;width:49px;height:28px;title:"IK";active <- root.data.rig-mode==2;run=>{root.playing=false;root.orbiting=false;root.show-bones=true;root.command.emit("wb-rig-mode",2);}}
+                for i in 3 : Tool {visible <- root.data.rig-mode==1;x <- 185px+i*49px;width:44px;height:28px;active <- root.data.rig-axis==i;title <- i==0 ? "X": i==1 ? "Y":"Z";run=>{root.command.emit("wb-rig-axis",i);}}
+                chain-down := Tool {visible <- root.data.rig-mode==2;x:178px;width:36px;height:28px;title:"−";run=>{root.command.emit("wb-rig-length",root.data.rig-links - 1);}}
+                Text {visible <- root.data.rig-mode==2;x:222px;y:7px;width:67px;color:#cfdef2;font-size:12px;text <- (@tr("chain") + " ")+root.data.rig-links;}
+                chain-up := Tool {visible <- root.data.rig-mode==2;x:278px;width:36px;height:28px;title:"+";run=>{root.command.emit("wb-rig-length",root.data.rig-links+1);}}
+                flip-pole := Tool {visible <- root.data.rig-mode==2 && root.data.rig-links==2;x:320px;width:106px;height:28px;title <- @tr("flip-bend");active <- root.data.rig-flip;run=>{root.command.emit("wb-rig-pole",0);}}
+            }
+            map-open := Tool {visible <- root.mode==5;x:146px;y:256px;width:86px;height:30px;title <- @tr("retarget");run=>{root.tab(8);}}
+            open-space := Tool {visible <- root.mode==5;x:238px;y:256px;width:102px;height:30px;title <- @tr("blend-space");run=>{root.tab(7);}}
+            return-clips := Tool {visible <- root.mode==7 || root.mode==8;x:329px;y:256px;width:110px;height:30px;title <- @tr("edit-tracks");run=>{root.tab(5);}}
+            bone-toggle := Tool {visible <- root.mode==5 && Model.count(root.bones)>0;x:350px;y:256px;width:88px;height:30px;
+                active <- root.show-bones;title <- @tr("skeleton");run=>{root.show-rig=false;root.show-bones=!root.show-bones;}}
+            Text {x:13px;y:12px;width:224px;color:#a7c5ed;font-size:12px;text <- root.mode==9 ? @tr("particle-system-gpu-preview") : root.mode==10 ? (root.data.comparing ? @tr("parent-material-gpu-preview") : @tr("material-instance-gpu-preview")) : root.data.asset-name;}
+            pin-asset := Tool {visible <- root.mode>=4 && root.mode<=7 && root.data.has-mesh;x:246px;y:10px;width:94px;height:29px;title <- @tr("new-window");run=>{root.command.emit("wb-pin",0);}}
+            bench-turntable := Tool {x:348px;y:10px;width:90px;height:29px;active <- root.orbiting;title <- @tr("auto-orbit");run=>{root.orbiting=!root.orbiting;}}
+            Text {visible <- root.mode!=7 || (!root.data.tree && !root.data.has-states);x:13px;y:270px;color:#7797bd;font-size:12px;width <- root.mode==5 ? 128px : 320px;text <- !root.posing ? @tr("drag-to-rotate-gpu-preview") : root.data.joint=="" ? @tr("select-a-joint-then-drag-in-the-preview") : root.data.joint+(root.data.rig-mode==1 ? "   /   FK" : "   /   IK");}
+            toggle-shape := Tool {visible <- root.mode==6;x:335px;y:256px;width:103px;height:30px;title <- @tr("collider");active <- root.show-shape;run=>{root.show-shape=!root.show-shape;}}
+            wgsl-source := TextArea {visible <- root.code;x:2px;y:2px;width:446px;height:296px;read-only:true;font-family:"monospace";font-size:12px;wrap:char-wrap;color:#c9e2ff;background:#0e151f;text <- root.data.code;}
+        }
+        Rectangle {visible <- root.mode!=3;x:750px;y:124px;width:281px;height:300px;background:#202735;border-radius:6px;
+            Text {x:15px;y:14px;font-weight:650;font-size:14px;color:#e5edfa;text <- root.mode==1 ? @tr("object-tools") : root.mode==2 ? @tr("prefab-inheritance") : root.mode==4 ? @tr("validate") : root.mode==5 ? @tr("animation-tracks") : root.mode==7 ? @tr("blend-space-2") : root.mode==8 ? @tr("source-joint-target-joint") : root.mode==9 ? (root.fx-graph?@tr("module-stack"):@tr("emitter-settings")) : root.mode==10 ? @tr("instance-settings-overridden") : @tr("collider-settings");}
+            Text {visible <- root.mode!=5 && root.mode!=6 && root.mode!=7 && root.mode!=8 && root.mode!=9 && root.mode!=10;x:15px;y:53px;width:250px;height:106px;wrap:word-wrap;color <- root.data.warning ? #ffb189 : #a7c1df;font-size:13px;text <- root.data.info;}
+            Rectangle {visible <- root.mode==1;x:12px;y:163px;width:255px;height:123px;background:#00000000;
+                work-logic := Tool {width:255px;title <- @tr("open-graph");accent:true;run=>{root.command.emit("wb-blueprint",0);}}
+                work-arrange := Tool {y:42px;width:255px;title <- @tr("arrange-and-parent");run=>{root.command.emit("wb-arrange",0);}}
+                work-review := Tool {y:84px;width:255px;title <- @tr("overrides");run=>{root.command.emit("wb-diff",0);}}
+            }
+            Rectangle {visible <- root.mode==2;x:12px;y:159px;width:255px;height:130px;background:#00000000;
+                work-solo := Tool {width:255px;title <- root.isolated ? @tr("exit-isolation"):@tr("edit-in-isolation");active:true;run=>{root.command.emit(root.isolated ? "wb-exit":"wb-isolate",0);}}
+                work-diff := Tool {y:45px;width:255px;title <- @tr("view-overrides");run=>{root.command.emit("wb-diff",0);}}
+                work-base := Tool {visible <- root.data.variant;y:90px;width:255px;title <- @tr("restore-the-base-defaults-for-this-variant");danger:true;run=>{root.command.emit("wb-reset",0);}}
+            }
+            Rectangle {visible <- root.mode==4;x:12px;y:166px;width:256px;height:119px;background:#00000000;
+                bench-sphere := Tool {width:80px;title <- @tr("sphere");active <- root.geometry==0;run=>{root.geometry=0;}}
+                bench-box := Tool {x:86px;width:80px;title <- @tr("cube");active <- root.geometry==1;run=>{root.geometry=1;}}
+                bench-object := Tool {visible <- root.data.has-mesh;x:172px;width:80px;title <- @tr("model");active <- root.geometry==2;run=>{root.geometry=2;}}
+                Text {y:54px;font-size:12px;color:#b5cde6;text <- @tr("key-light");}
+                bench-light := Slider {x:68px;y:45px;width:178px;height:30px;minimum:0.1;maximum:5;step:0.1;value <-> root.light;}
+                bench-code := Tool {visible <- root.data.code!="";y:88px;width:255px;height:31px;active <- root.code;title <- root.code ? @tr("back-to-model"):@tr("view-wgsl");run=>{root.code=!root.code;}}
+            }
+            Rectangle {visible <- root.mode==7;x:10px;y:44px;width:259px;height:250px;background:#101622;border-radius:5px;
+                Path {visible <- !root.data.free-space;x:22px;y:6px;width:216px;height:216px;viewbox-width:216;viewbox-height:216;
+                    commands:"M108 7 L209 108 L108 209 L7 108 Z M108 7 V209 M7 108 H209";fill:#244465;stroke:#6295c6;stroke-width:1.4px;}
+                Path {visible <- !root.data.free-space;x:22px;y:6px;width:216px;height:216px;viewbox-width:216;viewbox-height:216;
+                    commands:"M108 57 L159 108 L108 159 L57 108 Z";fill:#4384ce28;stroke:#5484ad;stroke-width:1px;}
+                Rectangle {visible <- root.data.free-space;x:29px;y:13px;width:202px;height:202px;background:#18293f;border-width:1px;border-color:#304963;}
+                Path {visible <- root.data.free-space && root.data.curve!="";width:259px;height:221px;viewbox-width:259;viewbox-height:221;stroke:#5787b3;stroke-width:1.4px;fill:#00000000;commands <- root.data.curve;}
+                Path {visible <- root.data.free-space && root.data.dots!="";width:259px;height:221px;viewbox-width:259;viewbox-height:221;stroke:#b2d4ff;stroke-width:8px;fill:#00000000;commands <- root.data.dots;}
+                Path {visible <- root.data.free-space && root.data.code!="";width:259px;height:221px;viewbox-width:259;viewbox-height:221;stroke:#ffbb6e;stroke-width:10px;fill:#00000000;commands <- root.data.code;}
+                Text {visible <- !root.data.free-space;x:32px;y:20px;color:#7a9cc6;font-size:11px;text <- @tr("forward");}
+                Text {visible <- !root.data.free-space;x:190px;y:186px;color:#7a9cc6;font-size:11px;text <- @tr("back");}
+                Rectangle {x <- 123px+root.data.mix.x*101px;y <- 107px - root.data.mix.y*101px;width:14px;height:14px;border-radius:7px;background:#66edc6;border-width:2px;border-color:#e0fff4;}
+                Text {x:11px;y:226px;width:234px;horizontal-alignment:center;text <- "X   "+Math.round(root.data.mix.x*100)+"%       Y   "+Math.round(root.data.mix.y*100)+"%";color:#a7dfd3;font-size:12px;}
+                space-pad := TouchArea {width:259px;height:221px;accessible-name <- @tr("drag-to-preview-weights");pointer-event(e)=>{
+                    if e.kind==PointerEventKind.down || (e.kind==PointerEventKind.move && self.contains-press) || e.kind==PointerEventKind.up {
+                        root.gesture.emit("wb-space-pad",(e.x - 130px)/101px,(114px - e.y)/101px);
+                    }
+                }}
+            }
+            Rectangle {visible <- root.mode==10;x:12px;y:44px;width:258px;height:249px;background:#00000000;
+                mi-list := GridView {width:256px;height:165px;cell-width:232px;cell-height:41px;background:#18212d;
+                    for item in root.links : BenchRow {item <- item;choose=>{root.command.emit("wb-mi-field",item.key);}}
+                }
+                mi-load := Tool {y:172px;width:127px;height:32px;title <- @tr("load-mi");run=>{preset-import.open();}}
+                mi-save := Tool {x:134px;y:172px;width:118px;height:32px;title <- @tr("save-mi");run=>{preset-export.open();}}
+                mi-compare := Tool {y:211px;width:127px;title <- root.data.comparing ? @tr("view-instance"):@tr("view-parent");active <- root.data.comparing;run=>{root.command.emit("wb-mi-compare",0);}}
+                mi-shape := Tool {x:134px;y:211px;width:118px;title <- root.geometry==0 ? @tr("sphere-2") : root.geometry==1 ? @tr("cube-2"):@tr("model-2");run=>{root.geometry=(root.geometry+1)%3;}}
+            }
+            fx-graph-toggle := Tool {visible <- root.mode==9;x:151px;y:6px;width:116px;height:30px;title <- root.fx-graph?@tr("base-settings"):@tr("modules");active <- root.fx-graph;run=>{root.fx-graph=!root.fx-graph;}}
+            Rectangle {visible <- root.mode==9 && root.fx-graph;x:12px;y:44px;width:258px;height:249px;background:#111c2a;border-radius:6px;
+                Text {x:9px;y:8px;color:#8fdaca;font-size:12px;text <- @tr("emitter-inputs");}
+                ScrollView {x:6px;y:31px;width:244px;height:169px;content-width:218px;content-height <- Model.count(root.data.fx-nodes)*42px;
+                    for node in root.data.fx-nodes : FxNode {item <- node;pick=>{root.command.emit("wb-fx-node-pick",node.key);}}
+                }
+                Text {visible <- Model.count(root.data.fx-nodes)==0;x:22px;y:63px;width:214px;height:83px;wrap:word-wrap;color:#97b4ce;font-size:13px;text <- @tr("use-the-tools-below-to-add-modules-each-layer-accepts-up-to-12");}
+                Text {x:8px;y:211px;width:241px;height:36px;wrap:word-wrap;font-size:12px;color:#81dacc;text <- root.data.fx-output;}
+            }
+            Rectangle {visible <- root.mode==9 && !root.fx-graph;x:12px;y:44px;width:258px;height:249px;background:#00000000;
+                fx-list := GridView {width:256px;height:156px;cell-width:232px;cell-height:41px;background:#18212d;
+                    for item in root.links : BenchRow {item <- item;choose=>{root.command.emit("wb-fx-field",item.key);}}
+                }
+                Rectangle {y:165px;width:22px;height:22px;border-radius:5px;background <- root.data.swatch;}
+                Text {x:30px;y:168px;width:208px;color:#a5ddee;font-size:13px;text <- root.data.info;}
+                fx-decrease := Tool {x:0px;y:202px;width:70px;title <- "− "+root.data.step;run=>{root.command.emit("wb-fx-adjust",-1);}}
+                fx-increase := Tool {x:76px;y:202px;width:70px;title <- "+ "+root.data.step;run=>{root.command.emit("wb-fx-adjust",1);}}
+                fx-toggle := Tool {x:152px;y:202px;width:101px;title <- root.data.layer-enabled ? @tr("enabled"):@tr("disabled");active <- root.data.layer-enabled;run=>{root.command.emit("wb-fx-toggle",0);}}
+            }
+            Rectangle {visible <- root.mode==8;x:12px;y:44px;width:258px;height:250px;background:#00000000;
+                mapping-list := GridView {width:256px;height:196px;cell-width:232px;cell-height:41px;background:#18212d;
+                    for link in root.links : BenchRow {item <- link;choose=>{root.command.emit("wb-map-select",link.key);}}
+                }
+                map-prev := Tool {y:208px;width:65px;title <- @tr("source-2");run=>{root.command.emit("wb-map-change",-1);}}
+                map-next := Tool {x:71px;y:208px;width:65px;title <- @tr("source-3");run=>{root.command.emit("wb-map-change",1);}}
+                map-auto := Tool {x:143px;y:208px;width:110px;title <- @tr("match-joints");run=>{root.command.emit("wb-map-auto",0);}}
+            }
+            rig-toggle := Tool {visible <- root.mode==5 && root.data.rig!="";x:149px;y:7px;width:116px;height:29px;title <- root.show-rig ? @tr("tracks") : @tr("rig-controls");active <- root.show-rig;run=>{root.show-rig=!root.show-rig;}}
+            rig-sequence := Tool {visible <- root.mode==5 && root.show-rig;x:11px;y:90px;width:123px;height:29px;title <- @tr("bake-clip");run=>{root.playing=false;root.command.emit("wb-control-sequence",0);}}
+            rig-root := Tool {visible <- root.mode==5 && root.show-rig;x:140px;y:90px;width:129px;height:29px;title <- @tr("extract-root");run=>{root.playing=false;root.command.emit("wb-control-root",0);}}
+            rig-tree := TextArea {visible <- root.mode==5 && root.show-rig;x:10px;y:39px;width:261px;height:47px;read-only:true;font-size:12px;wrap:char-wrap;color:#d6e6fd;background:#17202c;text <- root.data.rig;}
+            Rectangle {visible <- root.mode==5 && root.show-rig;x:12px;y:125px;width:256px;height:168px;background:#00000000;
+                rig-pin := Tool {width:56px;height:28px;title <- @tr("pin");run=>{root.command.emit("wb-control-pin",0);}}
+                rig-foot := Tool {x:60px;width:59px;height:28px;title <- @tr("ground");run=>{root.command.emit("wb-control-foot",0);}}
+                rig-unpin := Tool {x:123px;width:60px;height:28px;title <- @tr("unpin");run=>{root.command.emit("wb-control-remove",0);}}
+                rig-pole := Tool {x:187px;width:66px;height:28px;active <- root.data.pole-axis!=0;description <- @tr("pole-guide");
+                    title <- root.data.pole-axis==0?@tr("pole"):root.data.pole-axis==1?"+X":root.data.pole-axis== -1?"−X":root.data.pole-axis==2?"+Y":root.data.pole-axis== -2?"−Y":root.data.pole-axis==3?"+Z":"−Z";
+                    run=>{root.command.emit("wb-control-pole",0);}}
+                rig-source := Tool {y:33px;width:122px;height:28px;title <- @tr("set-driver");run=>{root.command.emit("wb-control-source",0);}}
+                rig-connect := Tool {x:128px;y:33px;width:125px;height:28px;title <- @tr("link-rotation");run=>{root.command.emit("wb-control-link",0);}}
+                limit-down := Tool {y:66px;width:50px;height:28px;title:"−15°";run=>{root.command.emit("wb-control-limit",root.data.limit - 15);}}
+                Text {x:56px;y:72px;width:139px;font-size:12px;color:#bcd6ed;horizontal-alignment:center;text <- (@tr("limit") + "  ")+root.data.limit+"°";}
+                limit-up := Tool {x:202px;y:66px;width:51px;height:28px;title:"+15°";run=>{root.command.emit("wb-control-limit",root.data.limit+15);}}
+                rig-preview := Tool {y:99px;width:122px;height:28px;title <- @tr("preview-ik");run=>{root.playing=false;root.command.emit("wb-control-preview",0);}}
+                rig-bake := Tool {x:128px;y:99px;width:125px;height:28px;title <- @tr("bake-frame");accent:true;run=>{root.playing=false;root.command.emit("wb-control-bake",0);}}
+                rig-live := Tool {y:132px;width:77px;height:28px;title <- @tr("live-ik");active <- root.data.live-rig;run=>{root.command.emit("wb-control-live",0);}}
+                rig-balance := Tool {x:82px;y:132px;width:96px;height:28px;title <- root.data.balance-cm==0?@tr("balance"):(@tr("balance-2") + " ")+root.data.balance-cm+"cm";active <- root.data.balance-cm>0;run=>{root.command.emit("wb-control-balance",0);}}
+                rig-clear := Tool {x:183px;y:132px;width:70px;height:28px;title <- @tr("clear-2");danger:true;run=>{root.command.emit("wb-control-clear",0);}}
+            }
+            work-tracks := GridView {visible <- root.mode==5 && !root.show-rig;x:13px;y:46px;width:258px;height:120px;cell-width:235px;cell-height:41px;background:#202735;
+                for track in root.links : BenchRow {item <- track;choose=>{root.command.emit("wb-channel",track.key);}}
+            }
+            Rectangle {visible <- root.mode==5 && root.data.axes>0 && !root.show-rig;x:14px;y:171px;width:252px;height:32px;background:#00000000;
+                for axis in 4 : Tool {x <- axis*62px;visible <- axis<root.data.axes;width:57px;height:30px;
+                    title <- axis==0?"X":axis==1?"Y":axis==2?"Z":"W";active <- root.data.axis==axis;run=>{root.command.emit("wb-axis",axis);}}
+            }
+            fallback-reset := Tool {visible <- root.mode==5 && root.data.axes==0 && !root.show-rig;x:14px;y:248px;width:250px;title <- @tr("clear-animation-overrides-on-this-actor");run=>{root.command.emit("wb-key-reset",0);}}
+            Rectangle {visible <- root.mode==5 && !root.show-rig && root.data.axes>0;x:14px;y:209px;width:251px;height:85px;background:#00000000;
+                prev-key := Tool {width:40px;height:32px;title:"‹";run=>{root.playing=false;root.command.emit("wb-key-step",-1);}}
+                key-value := LineEdit {x:45px;width:159px;height:32px;placeholder-text <- @tr("value-blank-to-sample");accessible-name <- @tr("keyframe-value");text <-> root.edit-text;}
+                next-key := Tool {x:209px;width:40px;height:32px;title:"›";run=>{root.playing=false;root.command.emit("wb-key-step",1);}}
+                insert-key := Tool {y:40px;width:86px;height:34px;title <- @tr("set-key-2");accent:true;run=>{root.playing=false;root.command.emit("wb-key-set",0);}}
+                remove-pose-key := Tool {x:92px;y:40px;width:68px;height:34px;title <- @tr("delete-2");run=>{root.playing=false;root.command.emit("wb-key-delete",0);}}
+                reset-keys := Tool {x:166px;y:40px;width:83px;height:34px;title <- @tr("reset-all-2");danger:true;run=>{root.playing=false;root.command.emit("wb-key-reset",0);}}
+            }
+            Rectangle {visible <- root.mode==6;x:12px;y:47px;width:254px;height:248px;background:#00000000;
+                body-box := Tool {width:121px;title <- @tr("cube");active <- !root.data.sphere;run=>{root.command.emit("wb-sphere",0);}}
+                body-round := Tool {x:130px;width:121px;title <- @tr("sphere-3");active <- root.data.sphere;run=>{root.command.emit("wb-sphere",1);}}
+                Text {y:54px;font-size:12px;color:#c2d6ee;text <- (@tr("radius") + "    ")+root.data.radius+" cm";}
+                body-radius-down := Tool {x:144px;y:44px;width:50px;title:"−";run=>{root.command.emit("wb-radius",root.data.radius - 10);}}
+                body-radius-up := Tool {x:201px;y:44px;width:50px;title:"+";run=>{root.command.emit("wb-radius",root.data.radius+10);}}
+                Text {y:99px;font-size:12px;color:#c2d6ee;text <- (@tr("bounce") + "    ")+root.data.bounce+"%";}
+                bounce-down := Tool {x:144px;y:90px;width:50px;title:"−";run=>{root.command.emit("wb-bounce",root.data.bounce - 5);}}
+                bounce-up := Tool {x:201px;y:90px;width:50px;title:"+";run=>{root.command.emit("wb-bounce",root.data.bounce+5);}}
+                use-gravity := Tool {y:139px;width:251px;active <- root.data.gravity;title <- root.data.gravity ? @tr("gravity-on-dynamic-body"):@tr("gravity-2");run=>{root.command.emit("wb-gravity",0);}}
+                Text {y:192px;font-size:12px;color:#a5bfdb;text <- @tr("joint-type");}
+                fixed-link := Tool {y:213px;width:120px;height:30px;active <- !root.data.spherical;title <- @tr("pin");run=>{root.command.emit("wb-spherical",0);}}
+                ball-link := Tool {x:130px;y:213px;width:120px;height:30px;active <- root.data.spherical;title <- @tr("sphere-3");run=>{root.command.emit("wb-spherical",1);}}
+            }
+        }
+        Rectangle {visible <- root.mode==1;x:286px;y:440px;width:744px;height:115px;background:#202735;border-radius:6px;
+            Text {x:14px;y:13px;color:#80e6c3;font-size:14px;font-weight:660;text <- @tr("shift-shortcut");}
+            Text {x:137px;y:14px;font-size:12px;color:#abc0d9;text <- @tr("select-a-tool-or-dock-position-below");}
+            bind-mode := Tool {x:491px;y:6px;height:29px;width:135px;active <- root.bind-side;title <- root.bind-side?@tr("set-dock"):@tr("set-tool");run=>{root.bind-side=!root.bind-side;}}
+            bind-reset := Tool {x:633px;y:6px;height:29px;width:97px;title <- @tr("defaults");run=>{root.command.emit("wb-bind-reset",0);}}
+            for key in root.data.shortcuts : Tool {x <- 12px+key.slot*120px;y:40px;width:115px;height:33px;active <- key.chosen;title <- "F"+(key.slot+1)+"  "+key.label;run=>{root.command.emit(root.bind-side?"wb-bind-side":"wb-bind-tool",key.slot);}}
+            Text {x:14px;y:86px;color:#9eb0ce;font-size:12px;text <- @tr("search-help");}
+        }
+        Rectangle {visible <- root.mode==2;x:286px;y:440px;width:744px;height:115px;background:#202735;border-radius:6px;
+            Text {x:16px;y:17px;color:#bfcee6;font-size:13px;text <- @tr("variant-help");}
+            variant-name := LineEdit {x:15px;y:54px;width:501px;height:36px;placeholder-text <- @tr("enter-a-new-variant-name");accessible-name <- @tr("variant-name");text <-> root.edit-text;}
+            create-variant := Tool {x:528px;y:54px;width:199px;height:36px;title <- @tr("create-and-switch");accent:true;run=>{root.command.emit("wb-variant",0);}}
+        }
+        Rectangle {visible <- root.mode==3;x:286px;y:124px;width:744px;height:432px;background:#151b24;border-radius:6px;
+            Text {x:15px;y:15px;color:#b4c8e4;font-size:13px;text <- root.data.study-open?@tr("gpu-geometry-budget"):@tr("source-and-dependencies");}
+            geometry-test := Tool {x:623px;y:6px;width:102px;height:30px;active <- root.data.study-open;title <- root.data.study-open?@tr("back-2"):@tr("paging");run=>{root.command.emit(root.data.study-open?"wb-geometry-close":"wb-geometry",0);}}
+            Text {x:303px;y:15px;color:#b4c8e4;font-size:13px;text <- @tr("mesh");}
+            Text {visible <- !root.data.study-open;x:519px;y:15px;color:#b4c8e4;font-size:13px;text <- @tr("scene-references");}
+            Rectangle {visible <- root.data.study-open;x:10px;y:43px;width:724px;height:229px;background:#111926;border-radius:6px;
+                SceneView3D {x:5px;y:5px;width:215px;height:216px;camera:"geo-eye";ambient-intensity:0.78;scene-background:#111926;debug-wireframe:true;
+                    geo-eye := Camera3D {position:Point3D.new(1.5,1.2,4);look-at-point:Point3D.new(0,0,0);orthographic-height:3.1;}
+                    Light3D {kind:"directional";intensity:1.4;}
+                    Model3D {mesh:"";mesh-asset <- root.data.model;scale <- Vector3D.new(root.data.k,root.data.k,root.data.k);position <- Point3D.new(root.data.ox,root.data.oy,root.data.oz);}
+                }
+                Text {x:235px;y:10px;width:470px;font-size:13px;color:#a8c9ec;text <- root.data.study-pending?@tr("building-mesh-hierarchy-in-background"):@tr("vertex-budget-per-mesh-import-result");}
+                for item in root.data.study-rows : Rectangle {x:229px;y <- 35px+item.slot*39px;width:485px;height:35px;border-radius:4px;background:#213043;
+                    Text {x:8px;y:3px;width:472px;height:30px;wrap:word-wrap;font-size:12px;color <- item.chosen?#86e5c3:#edb476;text <- item.label;}}
+                Text {x:234px;y:197px;width:480px;height:27px;font-size:11px;color:#9fb7cf;text <- @tr("mesh-budget-help");}
+            }
+            dependency-graph := ScrollView {visible <- !root.data.study-open;x:9px;y:43px;width:729px;height:227px;content-width:708px;content-height <- Math.max(200,Model.count(root.links)*51)*1px;
+                for line in root.links : Rectangle {
+                    x <- line.slot<root.data.inputs ? 4px : 509px;
+                    y <- (line.slot<root.data.inputs ? line.slot : line.slot - root.data.inputs)*51px;
+                    width <- line.slot<root.data.inputs ? 218px : 193px;height:42px;border-radius:5px;
+                    background <- line.slot<root.data.inputs ? (line.chosen ? #69383a : #29394e) : #21433f;
+                    Text {x:10px;y:12px;width:175px;font-size:12px;color:#d8e7f9;text <- line.label;}
+                }
+                Path {width:708px;height <- Math.max(200,Model.count(root.links)*51)*1px;viewbox-width:708;viewbox-height <- Math.max(200,Model.count(root.links)*51);
+                    stroke:#5e96db;fill:#00000000;stroke-width:1.6px;visible <- root.data.curve!="";commands <- root.data.curve;}
+                Rectangle {x:280px;y:51px;width:172px;height:76px;border-radius:6px;border-width:1px;border-color:#6291d3;background:#243b60;
+                    Text {x:8px;y:15px;width:156px;horizontal-alignment:center;color:#b8d6ff;font-size:12px;text:"MODEL";}
+                    Text {x:8px;y:39px;width:156px;horizontal-alignment:center;color:#e7f1ff;font-size:14px;text <- root.data.asset-name;}
+                }
+            }
+            Text {x:17px;y:282px;width:708px;height:48px;wrap:char-wrap;color <- root.data.warning ? #ffb19c : #92aac7;font-size:12px;text <- root.data.info;}
+            Rectangle {visible <- root.data.study-open;x:15px;y:324px;width:715px;height:99px;background:#1c2838;border-radius:5px;
+                Text {x:10px;y:13px;font-size:12px;color:#aeccdd;text <- @tr("apply-to-scene");}
+                for n in 4 : Tool {x <- 138px+88px*n;y:5px;width:83px;height:32px;title <- n==0?"16 KiB":n==1?"128 KiB":n==2?"1 MiB":"8 MiB";active <- root.data.gpu-kib==(n==0?16:n==1?128:n==2?1024:8192);run=>{root.command.emit("wb-geometry-apply",n);}}
+                voxel-light := Tool {x:491px;y:5px;width:115px;height:32px;title <- @tr("voxel-gi");active <- root.data.voxel;run=>{root.command.emit("wb-geometry-light",0);}}
+                geometry-reset := Tool {x:611px;y:5px;width:94px;height:32px;title <- @tr("reset");run=>{root.command.emit("wb-geometry-remove",0);}}
+                Text {x:10px;y:52px;width:694px;height:39px;wrap:word-wrap;font-size:12px;color:#9db9d9;text <- @tr("geometry-help");}
+            }
+            work-path := LineEdit {visible <- !root.data.study-open;x:16px;y:333px;width:557px;height:35px;placeholder-text <- @tr("enter-a-new-obj-gltf-or-glb-source-path");accessible-name <- @tr("replace-source");text <-> root.edit-text;}
+            work-relink := Tool {visible <- !root.data.study-open;x:583px;y:333px;width:143px;title <- @tr("relink");accent:true;run=>{root.command.emit("wb-relink",0);}}
+            impact-view := Tool {visible <- !root.data.study-open;x:16px;y:382px;width:131px;title <- @tr("analyze-shared-inputs");run=>{root.command.emit("wb-impact",0);}}
+            impact-apply := Tool {visible <- root.data.review-import && !root.data.study-open;x:155px;y:382px;width:138px;title <- @tr("reimport");accent:true;run=>{root.command.emit("wb-reimport",0);}}
+            Text {visible <- !root.data.study-open;x:310px;y:393px;width:260px;color:#91acc9;font-size:12px;text <- @tr("relink-help");}
+            work-references := Tool {visible <- !root.data.study-open;x:583px;y:382px;width:143px;title <- @tr("all-references");run=>{root.command.emit("wb-references",0);}}
+        }
+        Rectangle {visible <- root.mode==4;x:286px;y:440px;width:744px;height:115px;background:#202735;border-radius:6px;
+            Text {x:15px;y:18px;color:#bccee8;font-size:14px;text <- @tr("surface-shader-xrack-materialgraph");}
+            Text {x:15px;y:55px;width:535px;height:50px;wrap:word-wrap;color:#99b3d5;font-size:13px;text <- @tr("material-program-help");}
+            edit-instance := Tool {x:568px;y:15px;width:158px;title <- @tr("instance-editor");accent:true;run=>{root.tab(10);}}
+            bench-edit-material := Tool {x:568px;y:60px;width:158px;title <- @tr("material-graph");accent:true;run=>{root.command.emit("wb-material",0);}}
+        }
+        Rectangle {visible <- root.mode==5;x:286px;y:439px;width:744px;height:118px;background:#202735;border-radius:6px;
+            Rectangle {x:6px;y:5px;width:440px;height:64px;background:#111926;border-radius:4px;
+                Path {width:440px;height:62px;viewbox-width:440;viewbox-height:62;stroke:#57d5b3;stroke-width:2px;fill:#00000000;commands <- root.data.curve;visible <- root.data.curve!="";}
+                Path {width:440px;height:62px;viewbox-width:440;viewbox-height:62;stroke:#d2fff2;stroke-width:4px;fill:#00000000;commands <- root.data.dots;visible <- root.data.dots!="";}
+                Rectangle {x <- 4px + root.seconds / Math.max(0.001,root.data.duration)*432px;width:2px;height:64px;background:#ffbf6c;}
+                seek-clip := TouchArea {width:100%;height:100%;accessible-name <- @tr("scrub-timeline");
+                    pointer-event(e)=>{if e.kind==PointerEventKind.down || (e.kind==PointerEventKind.move && self.contains-press){root.scrub(e.x);}}}
+            }
+            clip-play := Tool {x:8px;y:78px;width:74px;height:32px;title <- root.playing ? @tr("pause"):@tr("play");play-action:true;run=>{if root.data.duration>0 {root.edit-text="";if root.seconds>=root.data.duration {root.seconds=0;}root.playing=!root.playing;}}}
+            clip-step := Tool {x:88px;y:78px;width:64px;height:32px;title <- @tr("label-1-frame");run=>{root.playing=false;root.edit-text="";root.seconds=Math.min(root.data.duration,root.seconds + 1.0/30);}}
+            clip-rate := Tool {x:158px;y:78px;width:61px;height:32px;title <- ""+root.speed+"×";run=>{root.speed=root.speed==1 ? 2 : root.speed==2 ? 0.5 : 1;}}
+            clip-loop := Tool {x:225px;y:78px;width:62px;height:32px;title <- @tr("loop");active <- root.looping;run=>{root.looping=!root.looping;}}
+            Text {x:297px;y:85px;width:149px;font-size:12px;color:#ffcf91;text <- Math.round(root.seconds*1000)+" / "+Math.round(root.data.duration*1000)+" ms";}
+            Rectangle {visible <- root.show-rig;x:459px;y:6px;width:277px;height:108px;background:#202735;
+                drive-root := Tool {width:271px;height:30px;active <- root.data.driving;title <- root.data.driving?@tr("release-root-motion"):@tr("drive-capsule-with-root-motion");run=>{root.playing=false;root.command.emit("wb-control-drive",0);}}
+                gait-less := Tool {y:36px;width:40px;height:29px;title:"−";run=>{root.gait-speed=Math.max(0,root.gait-speed - 50);}}
+                Text {x:51px;y:44px;width:171px;font-size:12px;color:#a4bfd6;text <- (@tr("in-place-speed") + "    ")+root.gait-speed+" cm/s";}
+                gait-more := Tool {x:231px;y:36px;width:40px;height:29px;title:"+";run=>{root.gait-speed=Math.min(2000,root.gait-speed+50);}}
+                foot-scan := Tool {x:153px;y:71px;width:118px;height:30px;title <- (@tr("analyze-feet") + "  ")+root.data.foot-count+"/2";active <- root.data.foot-count>0;run=>{root.command.emit("wb-control-contacts",0);}}
+                gait-match := Tool {y:71px;width:147px;height:30px;active <- root.data.gait-member;title <- (root.data.gait-member?@tr("remove-clip"):@tr("add-clip"))+"   ·   "+root.data.gait-count+" / 12";run=>{root.command.emit("wb-control-match",root.gait-speed);}}
+            }
+            Text {visible <- !root.show-rig;x:461px;y:9px;width:267px;height:39px;wrap:word-wrap;color:#abcced;font-size:12px;text <- root.data.info;}
+            for role in 5 : Tool {visible <- !root.show-rig && root.data.clip!="";x <- 460px+role*55px;y:52px;width:51px;height:28px;
+                title <- role==0?@tr("idle"):role==1?@tr("move"):role==2?@tr("cast-2"):role==3?@tr("hit"):@tr("downed");
+                run=>{root.command.emit("wb-bind",role);}}
+            Text {visible <- !root.show-rig;x:461px;y:87px;width:266px;font-size:11px;color:#8adcca;text <- root.data.binding;}
+        }
+        Rectangle {visible <- root.mode==10;x:286px;y:439px;width:744px;height:118px;background:#202735;border-radius:6px;
+            Text {x:14px;y:14px;width:707px;height:29px;color <- root.data.warning ? #ffad90 : #bbd6ed;font-size:13px;text <- root.data.info;}
+            mi-slider := Slider {visible <- !root.data.image-field && !root.data.warning;x:14px;y:55px;width:331px;height:40px;minimum <- root.data.low;maximum <- Math.max(1,root.data.high);step:1;
+                value <-> root.instance-draft; released(value)=>{root.command.emit("wb-mi-set",Math.round(value));}}
+            mi-image := Tool {visible <- root.data.image-field;x:14px;y:54px;width:328px;title <- @tr("cycle-texture");run=>{root.command.emit("wb-mi-image",0);}}
+            mi-inherit := Tool {x:355px;y:54px;width:107px;title <- @tr("reset-2");active <- root.data.changed;run=>{root.command.emit("wb-mi-inherit",0);}}
+            mi-clear := Tool {x:471px;y:54px;width:108px;title <- @tr("inherit-all");run=>{root.command.emit("wb-mi-clear",0);}}
+            mi-apply := Tool {x:589px;y:54px;width:138px;accent:true;title <- @tr("apply-instance");run=>{root.command.emit("wb-mi-apply",0);}}
+        }
+        Rectangle {visible <- root.mode==9;x:286px;y:439px;width:744px;height:118px;background:#202735;border-radius:6px;
+            for i in 4 : Tool {visible <- !root.fx-graph;x <- 13px+118px*i;y:14px;width:110px;title <- i==0?@tr("sparks"):i==1?@tr("mist"):i==2?@tr("trail-2"):@tr("burst");run=>{root.command.emit("wb-fx-add",i);}}
+            Rectangle {visible <- root.fx-graph;x:9px;y:14px;width:582px;height:36px;background:#00000000;
+                fx-cycle := Tool {width:111px;title <- root.fx-kind+" ›";run=>{root.fx-op=(root.fx-op+1)%10;}}
+                fx-node-add := Tool {x:117px;width:70px;title <- @tr("add-2");run=>{root.command.emit("wb-fx-node-add",root.fx-op);}}
+                fx-node-up := Tool {x:194px;width:40px;title:"↑";run=>{root.command.emit("wb-fx-node-shift",-1);}}
+                fx-node-down := Tool {x:239px;width:40px;title:"↓";run=>{root.command.emit("wb-fx-node-shift",1);}}
+                fx-node-less := Tool {x:285px;width:69px;title <- "− "+root.data.module-step;run=>{root.command.emit("wb-fx-node-adjust",-1);}}
+                fx-node-more := Tool {x:360px;width:69px;title <- "+ "+root.data.module-step;run=>{root.command.emit("wb-fx-node-adjust",1);}}
+                fx-node-toggle := Tool {x:436px;width:72px;title <- root.data.module-on?@tr("bypass"):@tr("enable");active <- root.data.module-on;run=>{root.command.emit("wb-fx-node-toggle",0);}}
+                fx-node-delete := Tool {x:514px;width:69px;danger:true;title <- @tr("remove");run=>{root.command.emit("wb-fx-node-remove",0);}}
+            }
+            fx-delete := Tool {visible <- !root.fx-graph;x:489px;y:14px;width:107px;danger:true;title <- @tr("remove-layer");run=>{root.command.emit("wb-fx-delete",0);}}
+            fx-apply := Tool {x:603px;y:14px;width:127px;title <- @tr("apply-to-object");accent:true;run=>{root.command.emit("wb-fx-apply",0);}}
+            fx-rewind := Tool {x:13px;y:65px;width:73px;title <- @tr("reset-3");run=>{root.seconds=0;root.playing=false;}}
+            fx-play := Tool {x:92px;y:65px;width:84px;play-action:true;title <- root.playing ? @tr("pause"):@tr("play");run=>{root.playing=!root.playing;}}
+            Slider {x:194px;y:65px;width:430px;height:34px;minimum:0;maximum <- Math.max(0.01,root.data.duration);value <-> root.seconds;}
+            Text {x:643px;y:74px;color:#a6d4f6;font-size:12px;text <- ""+Math.round(root.seconds*1000)+" ms";}
+        }
+        Rectangle {visible <- root.mode==8;x:286px;y:439px;width:744px;height:118px;background:#202735;border-radius:6px;
+            Text {x:14px;y:15px;width:541px;color <- root.data.warning ? #efaf87 : #a8c9ed;font-size:13px;text <- root.data.info;}
+            map-root := Tool {x:572px;y:6px;width:151px;height:29px;active <- root.data.transfer-root;title <- root.data.transfer-root?@tr("root-translation"):@tr("root-translation-2");run=>{root.command.emit("wb-map-root",0);}}
+            map-input := Tool {x:12px;y:43px;width:210px;title <- (@tr("source-4") + "   ")+root.data.input-clip+"    ›";run=>{root.command.emit("wb-map-input",1);}}
+            map-output := Tool {x:229px;y:43px;width:210px;title <- (@tr("target") + "   ")+root.data.clip+"    ›";run=>{root.command.emit("wb-map-output",1);}}
+            map-weight-down := Tool {x:446px;y:43px;width:55px;title:"−";run=>{root.command.emit("wb-map-weight",root.data.mapping-weight - 10);}}
+            map-weight-up := Tool {x:509px;y:43px;width:55px;title:"+";run=>{root.command.emit("wb-map-weight",root.data.mapping-weight+10);}}
+            map-play := Tool {x:572px;y:43px;width:151px;play-action:true;title <- root.playing?@tr("pause-2"):@tr("play-target");run=>{root.playing=!root.playing;}}
+            map-influence := Tool {x:293px;y:81px;width:132px;height:30px;title <- @tr("joint-influence");description <- @tr("joint-guide");run=>{root.command.emit("wb-map-influence",0);}}
+            map-scrub := Slider {x:12px;y:80px;width:272px;minimum:0;maximum <- Math.max(0.001,root.data.duration);value <-> root.seconds;}
+            map-reset := Tool {x:432px;y:81px;width:130px;height:30px;title <- @tr("remove-mapping");danger:true;run=>{root.command.emit("wb-map-reset",0);}}
+            map-apply := Tool {x:572px;y:81px;width:151px;height:30px;title <- @tr("apply-mapping");accent:true;run=>{root.command.emit("wb-map-apply",0);}}
+        }
+        Rectangle {visible <- root.mode==7 && root.data.tree && root.tree-open;x:286px;y:124px;width:744px;height:302px;background:#0f1824;border-radius:6px;clip:true;
+            TouchArea {width:100%;height:100%;}
+            ScrollView {tree-board := Rectangle {width:2400px;height:2400px;transform <- Transform2D.scale(root.tree-zoom,root.tree-zoom);
+                    for i in 50:Rectangle{x <- i*48px;width:1px;height:2400px;background:#24354766;}
+                    for i in 50:Rectangle{y <- i*48px;width:2400px;height:1px;background:#24354766;}
+                    Path {visible <- root.data.tree-path!="";width:2400px;height:2400px;viewbox-width:2400;viewbox-height:2400;fill:#00000000;stroke:#6996cb;stroke-width:2px;commands <- root.data.tree-path;}
+                    for n in root.data.tree-nodes:BlendGraphCard{data <- n;choose(dx,dy)=>{
+                        if root.swapping{root.command.emit("wb-space-exchange",n.slot);root.swapping=false;}
+                        else{root.command.emit("wb-space-slot",n.slot);if Math.abs(dx)+Math.abs(dy)>3{root.gesture.emit("wb-space-position",dx/root.tree-zoom,dy/root.tree-zoom);}}
+                    }}
+                }
+                x:4px;y:46px;width:734px;height:250px;content-width <- 2400px*root.tree-zoom;content-height <- 2400px*root.tree-zoom;
+            }
+            tree-zoom-out := Tool{x:8px;y:6px;width:40px;title:"−";run=>{root.tree-zoom=Math.max(0.5,root.tree-zoom - 0.1);}}
+            tree-zoom-in := Tool{x:53px;y:6px;width:40px;title:"+";run=>{root.tree-zoom=Math.min(1.5,root.tree-zoom+0.1);}}
+            tree-back := Tool {x:100px;y:6px;width:52px;title <- @tr("undo");run=>{root.command.emit("wb-tree-undo",0);}}
+            tree-forward := Tool {x:158px;y:6px;width:52px;title <- @tr("redo");run=>{root.command.emit("wb-tree-redo",0);}}
+            tree-arrange := Tool{x:216px;y:6px;width:77px;title <- @tr("arrange");run=>{root.command.emit("wb-space-arrange",0);}}
+            tree-swap := Tool{x:299px;y:6px;width:110px;title <- root.swapping?@tr("select-branch"):@tr("swap-branches");active <- root.swapping;run=>{root.swapping=!root.swapping;}}
+            tree-mask := Tool{x:415px;y:6px;width:197px;title <- (@tr("mask") + "  ")+root.data.mask+"  ›";run=>{root.command.emit("wb-space-mask",0);}}
+            tree-return := Tool{x:618px;y:6px;width:116px;title <- @tr("preview");run=>{root.tree-open=false;root.swapping=false;}}
+        }
+        state-target := Tool {visible <- root.mode==7 && root.data.has-states && !root.tree-open;x:400px;y:380px;width:137px;height:30px;active <- root.data.state-bound;title <- root.data.state-label+"  ›";run=>{root.command.emit("wb-space-state",0);}}
+        state-load := Tool {visible <- root.mode==7 && root.data.has-states && !root.tree-open;x:544px;y:380px;width:63px;height:30px;title <- @tr("load");run=>{root.command.emit("wb-space-load",0);}}
+        tree-canvas := Tool {visible <- root.mode==7 && root.data.tree && !root.tree-open;x:297px;y:380px;width:96px;height:30px;title <- @tr("node-canvas");run=>{root.tree-open=true;root.playing=false;}}
+        Rectangle {visible <- root.mode==7;x:286px;y:439px;width:744px;height:118px;background:#202735;border-radius:6px;
+            ScrollView {x:10px;y:4px;width:726px;height:40px;content-width <- Model.count(root.links)*(root.data.free-space ? 184px : 144px);content-height:31px;
+            for point in root.links : Tool {x <- point.slot*(root.data.free-space ? 184px:144px);y:0px;width <- root.data.free-space ? 179px:140px;height:31px;title <- point.label;
+                active <- point.chosen;run=>{root.command.emit("wb-space-slot",point.slot);}}
+            }
+            tree-toggle := Tool {x:322px;y:42px;width:97px;height:26px;title <- root.data.tree?@tr("back-to-space"):@tr("blend-tree");active <- root.data.tree;run=>{root.playing=false;root.command.emit("wb-space-tree",0);}}
+            tree-split := Tool {visible <- root.data.tree;x:426px;y:42px;width:98px;height:26px;title <- root.data.tree-leaf?@tr("split-leaf"):@tr("collapse");run=>{root.command.emit(root.data.tree-leaf?"wb-space-split":"wb-space-collapse",0);}}
+            tree-axis := Tool {visible <- root.data.tree && !root.data.tree-leaf;x:531px;y:42px;width:93px;height:26px;title <- @tr("change-driver");run=>{root.command.emit("wb-space-branch",0);}}
+            Rectangle {visible <- root.data.tree && !root.data.tree-leaf;x:630px;y:42px;width:106px;height:26px;background:#00000000;
+                tree-less := Tool {width:49px;height:26px;title:"−";run=>{root.command.emit(root.data.tree-fixed?"wb-space-weight":"wb-space-low",-1);}}
+                tree-more := Tool {x:55px;width:49px;height:26px;title:"+";run=>{root.command.emit(root.data.tree-fixed?"wb-space-weight":"wb-space-low",1);}}
+            }
+            Rectangle {visible <- root.data.tree && !root.data.tree-leaf && !root.data.tree-fixed;x:189px;y:42px;width:125px;height:27px;background:#00000000;
+                tree-max-less := Tool {width:58px;height:26px;title <- @tr("high");run=>{root.command.emit("wb-space-high",-1);}}
+                tree-max-more := Tool {x:63px;width:58px;height:26px;title <- @tr("high-2");run=>{root.command.emit("wb-space-high",1);}}
+            }
+            space-free := Tool {visible <- !root.data.tree;x:426px;y:42px;width:93px;height:26px;title <- root.data.free-space ? @tr("reset-five"):@tr("free-samples");active <- root.data.free-space;run=>{root.command.emit("wb-space-free",0);}}
+            point-add := Tool {visible <- root.data.free-space;x:525px;y:42px;width:65px;height:26px;title <- @tr("add-3");run=>{root.command.emit("wb-space-add",0);}}
+            point-move := Tool {visible <- root.data.free-space;x:595px;y:42px;width:65px;height:26px;title <- @tr("move");run=>{root.command.emit("wb-space-move",0);}}
+            point-delete := Tool {visible <- root.data.free-space;x:665px;y:42px;width:66px;height:26px;title <- @tr("remove-2");run=>{root.command.emit("wb-space-delete",0);}}
+            Text {x:13px;y:48px;width <- root.data.tree && !root.data.tree-leaf ? 170px:301px;font-size:12px;color <- root.data.warning ? #ffab8a : #a5bbd9;text <- root.data.info;}
+            space-play := Tool {x:10px;y:74px;width:77px;play-action:true;title <- root.playing?@tr("pause"):@tr("play");run=>{if root.data.duration>0 {root.playing=!root.playing;}}}
+            space-drive := Tool {x:94px;y:74px;width:124px;title <- root.data.auto-speed ? @tr("world-speed"):@tr("fixed-input");active <- root.data.auto-speed;run=>{root.command.emit("wb-space-auto",0);}}
+            speed-less := Tool {x:225px;y:74px;width:39px;title:"−";run=>{root.command.emit("wb-space-speed",root.data.full-speed - 25);}}
+            Text {x:271px;y:84px;width:118px;horizontal-alignment:center;font-size:12px;color:#adcaee;text <- (@tr("full-speed") + " ")+root.data.full-speed+" cm/s";}
+            speed-more := Tool {x:395px;y:74px;width:39px;title:"+";run=>{root.command.emit("wb-space-speed",root.data.full-speed+25);}}
+            remove-space := Tool {x:451px;y:74px;width:124px;danger:true;title <- root.data.state-bound?@tr("unbind"):@tr("remove-blend");run=>{root.command.emit("wb-space-remove",0);}}
+            apply-space := Tool {x:583px;y:74px;width:147px;accent:true;title <- root.data.state-bound?@tr("bind-state"):root.data.tree?@tr("apply-tree"):@tr("apply-space");run=>{root.command.emit("wb-space-apply",0);}}
+        }
+        Rectangle {visible <- root.mode==6;x:286px;y:440px;width:744px;height:115px;background:#202735;border-radius:6px;
+            Text {x:16px;y:17px;width:517px;color:#bfe1ff;font-size:14px;text <- root.data.info;}
+            Text {x:16px;y:54px;width:499px;height:52px;wrap:word-wrap;color:#99b0ce;font-size:12px;text <- @tr("physics-help");}
+            reset-anchor := Tool {x:546px;y:9px;width:180px;height:31px;title <- @tr("reset-anchor");run=>{root.command.emit("wb-anchor-reset",0);}}
+            apply-body := Tool {x:546px;y:54px;width:180px;height:36px;accent:true;title <- @tr("apply-physics");run=>{root.command.emit("wb-apply",0);}}
+        }
+        Rectangle {x <- root.narrow ? 286px : 18px;y <- root.narrow ? 747px : 570px;width <- root.panel-w - 36px;height:1px;background:#343e4d;}
+        Text {x <- root.narrow ? 292px : 23px;y <- root.narrow ? 754px : 577px;width <- root.panel-w - 55px;height:33px;vertical-alignment:center;wrap:word-wrap;font-size:12px;color <- root.failed ? #ff9b90 : #a5bad3;text <- root.status;}
+        }
+        Rectangle {visible <- root.doc-menu;x:16px;y <- root.narrow?102px:54px;width:274px;height:346px;border-radius:7px;border-width:1px;border-color:#485c76;background:#1a2534;
+            TouchArea {width:100%;height:100%;}
+            Text {x:14px;y:17px;font-size:14px;font-weight:640;color:#bde5ff;text:(@tr("asset-tabs") + "    ")+Model.count(root.documents);}
+            docs-done := Tool {x:221px;y:7px;width:41px;quiet:true;title:"×";run=>{root.doc-menu=false;}}
+            doc-prev := Tool {x:12px;y:50px;width:121px;title <- @tr("previous");run=>{root.reset-view();root.command.emit("wb-doc-prev",0);}}
+            doc-next := Tool {x:140px;y:50px;width:121px;title <- @tr("next");run=>{root.reset-view();root.command.emit("wb-doc-next",0);}}
+            doc-pin := Tool {x:12px;y:92px;width:249px;title <- @tr("pin-unpin-current");run=>{root.doc-menu=false;root.command.emit("wb-doc-pin",0);}}
+            doc-only := Tool {x:12px;y:134px;width:249px;title <- @tr("close-other-clean-tabs");run=>{root.doc-menu=false;root.command.emit("wb-doc-only",0);}}
+            doc-reopen := Tool {x:12px;y:176px;width:249px;title <- @tr("reopen-last-closed-tab");run=>{root.reset-view();root.command.emit("wb-doc-reopen",0);}}
+            doc-discard := Tool {x:12px;y:218px;width:249px;danger:true;title <- @tr("discard-pending-changes-in-this-tab");run=>{root.reset-view();root.command.emit("wb-doc-discard",0);}}
+            Text {x:16px;y:269px;width:240px;height:60px;wrap:word-wrap;font-size:12px;color:#99b1c8;text <- @tr("document-help");}
+        }
+    }
+}
+
+export component ReviewPanel inherits Rectangle {
+    background:#070a10c4;
+    in property <int> review-mode;
+    in property <length> workspace-width;
+    in property <length> workspace-height;
+    in-out property <int> arrange-tool;
+    in property <bool> failed;
+    in property <string> notice;
+    in property <ContentItem> swap-target;
+    in property <string> content-title;
+    in property <meshasset3d> content-model;
+    in property <float> content-scale;
+    in property <float> content-x;
+    in property <float> content-y;
+    in property <float> content-z;
+    out property <bool> editing <- review-number.has-focus;
+    in-out property <bool> review-detail;
+    in property <string> review-before;
+    in property <string> review-after;
+    in property <string> review-caption;
+    in-out property <bool> review-ready;
+    in-out property <bool> review-all;
+    in-out property <string> review-param:"32";
+    in property <[ReviewRow]> review-rows;
+    in property <[Entry]> review-options;
+    in property <string> review-summary;
+    signal command(verb:string,slot:float);
+    function send(verb:string,slot:float,b:float,c:float,d:float){root.command.emit(verb,slot);}
+    function action(verb:string){root.command.emit(verb,0);}
+    function arrange(index:int){root.arrange-tool=index;root.reset-scroll();root.command.emit("review-placement",index);}
+    public function reset-scroll(){review-table.scroll-to(0px,0px);review-option-list.scroll-to(0px,0px);}
+    review-dismiss := TouchArea {width:100%;height:100%;clicked=>{root.action("review-close");}}
+    Rectangle {x <- (root.workspace-width - 984px)/2;y <- (root.workspace-height - 586px)/2;
+        width:984px;height:586px;background:#1a202a;border-radius:10px;border-width:1px;border-color:#47556b;
+        review-shield := TouchArea {width:100%;height:100%;}
+        Rectangle {x:22px;y:20px;width:4px;height:24px;border-radius:2px;background:#79baff;}
+        Text {x:37px;y:19px;font-size:19px;font-weight:720;color:#e8f1ff;
+            text <- root.review-mode==4 ? @tr("native-review") : root.review-mode==1 ? @tr("prefab-overrides") : root.review-mode==2 ? @tr("arrange-and-parent") : @tr("replace-model-references");}
+        Text {x:196px;y:23px;width:707px;font-size:14px;color:#a9c8ef;text <- root.review-mode==4 ? @tr("native-summary", rows:Model.count(root.review-rows), conflicts:Model.count(root.review-options)) : root.review-summary;}
+        review-close := Tool {x:925px;y:15px;width:39px;title:"×";quiet:true;run=>{root.action("review-close");}}
+        Rectangle {x:21px;y:63px;width:942px;height:1px;background:#374150;}
+        Rectangle {x:20px;y:80px;width:242px;height:425px;border-radius:7px;background:#151a22;
+            Text {x:14px;y:13px;font-weight:650;font-size:13px;color:#acbbd3;
+                text <- root.review-mode==4 ? @tr("native-overrides") : root.review-mode==1 ? @tr("members-click-to-locate") : root.review-mode==2 ? @tr("align-and-distribute") : @tr("target-model");}
+            review-option-list := ScrollView {visible <- root.review-mode!=2;x:11px;y:42px;width:228px;height:320px;content-width:218px;content-height <- Model.count(root.review-options)*43px;
+                for option in root.review-options : ReviewOption {item <- option;prefab <- root.review-mode==1;
+                    pick=>{root.send(root.review-mode==4 ? "review-native-toggle" : root.review-mode==1 ? "review-member" : "review-target",option.slot,0,0,0);}}
+            }
+            Text {visible <- root.review-mode==1;x:14px;y:388px;color:#88bbf1;font-size:12px;text <- @tr("this-member-has-local-changes");}
+            Text {visible <- root.review-mode==4;x:14px;y:367px;width:214px;height:50px;wrap:word-wrap;font-size:12px;color:#a9c8ef;text <- @tr("native-choice-help");}
+            review-scope := Tool {visible <- root.review-mode==3;x:12px;y:378px;width:218px;active <- root.review-all;
+                title <- root.review-all ? @tr("range-project") : @tr("range-scene");
+                run=>{root.review-all=!root.review-all;root.action("review-model");}}
+            Rectangle {visible <- root.review-mode==2;x:12px;y:41px;width:220px;height:372px;
+                align-x := Tool {width:106px;title <- @tr("align-x");active <- root.arrange-tool==0;run=>{root.arrange(0);}}
+                align-z := Tool {x:112px;width:106px;title <- @tr("align-z");active <- root.arrange-tool==1;run=>{root.arrange(1);}}
+                spread-x := Tool {y:41px;width:106px;title <- @tr("distribute-x");active <- root.arrange-tool==2;run=>{root.arrange(2);}}
+                spread-z := Tool {x:112px;y:41px;width:106px;title <- @tr("distribute-z");active <- root.arrange-tool==3;run=>{root.arrange(3);}}
+                Text {y:92px;color:#acbbd3;font-size:13px;text <- @tr("arrange-around-primary");}
+                turn-left := Tool {y:117px;width:106px;title:"↶   90°";active <- root.arrange-tool==4;run=>{root.arrange(4);}}
+                turn-right := Tool {x:112px;y:117px;width:106px;title:"↷   90°";active <- root.arrange-tool==5;run=>{root.arrange(5);}}
+                Text {y:175px;font-size:12px;color:#9cb6d2;text <- @tr("distance-spacing-ratio");}
+                review-number := LineEdit {x:127px;y:163px;width:90px;height:35px;accessible-name <- @tr("grid-distance-or-spacing-percent");text <-> root.review-param;
+                    edited=>{root.review-ready=false;root.arrange-tool=-1;}}
+                grid-step := Tool {y:209px;width:106px;title <- @tr("grid-snap");active <- root.arrange-tool==6;run=>{root.arrange(6);}}
+                spread-scale := Tool {x:112px;y:209px;width:106px;title <- @tr("spacing");active <- root.arrange-tool==7;run=>{root.arrange(7);}}
+                local-x := Tool {y:250px;width:106px;title <- @tr("local-x");active <- root.arrange-tool==8;run=>{root.arrange(8);}}
+                local-z := Tool {x:112px;y:250px;width:106px;title <- @tr("local-z");active <- root.arrange-tool==9;run=>{root.arrange(9);}}
+                Text {y:301px;color:#acbbd3;font-size:13px;text <- @tr("hierarchy-keep-world-position");}
+                parent-all := Tool {y:328px;width:106px;title <- @tr("parent-to-active");active <- root.arrange-tool==10;run=>{root.arrange(10);}}
+                unparent-all := Tool {x:112px;y:328px;width:106px;title <- @tr("make-root");active <- root.arrange-tool==11;run=>{root.arrange(11);}}
+            }
+        }
+        Text {x:288px;y:93px;color:#9aadc7;font-size:13px;text <- root.review-mode==3 ? @tr("scene-scope") : @tr("object-property");}
+        Text {x:466px;y:93px;color:#9aadc7;font-size:13px;text <- root.review-mode==1 ? @tr("template-value") : @tr("current-value");}
+        Text {x <- root.review-mode==1 ? 631px : 730px;y:93px;color:#9aadc7;font-size:13px;text <- root.review-mode==4 ? @tr("native-proposed") : root.review-mode==1 ? @tr("instance-value") : @tr("preview-2");}
+        Text {visible <- Model.count(root.review-rows)==0;x:318px;y:250px;width:590px;horizontal-alignment:center;color:#879ebf;font-size:16px;
+            text <- root.review-mode==4 ? @tr("native-current") : root.review-mode==1 ? @tr("all-members-match-the-template") : root.review-mode==2 ? @tr("select-an-action-to-preview-changes") : @tr("select-a-target-model-or-change-the-scope");}
+        Rectangle {visible <- root.review-mode==3 && root.swap-target.name!="";x:277px;y:352px;width:681px;height:152px;background:#00000000;
+            old-study := ModelStudy {title <- (@tr("current") + "    ")+root.content-title;asset <- root.content-model;k <- root.content-scale;ox <- root.content-x;oy <- root.content-y;oz <- root.content-z;}
+            Text {x:331px;y:57px;font-size:26px;color:#78ade9;text:"→";}
+            new-study := ModelStudy {x:374px;title <- (@tr("replace-with") + "    ")+root.swap-target.name;asset <- root.swap-target.mesh;k <- root.swap-target.scale;
+                ox <- root.swap-target.ox;oy <- root.swap-target.oy;oz <- root.swap-target.oz;}
+        }
+        review-table := GridView {background:#1a202a;cell-width:681px;cell-height:66px;x:276px;y:122px;width:699px;height <- root.review-mode==3 && root.swap-target.name!="" ? 212px:386px;
+            for row in root.review-rows : ReviewItem {item <- row;prefab <- root.review-mode==1;
+                change(command)=>{root.send(command,row.slot,0,0,0);}}
+        }
+        Rectangle {visible <- root.review-mode==1 && root.review-detail;x:18px;y:70px;width:948px;height:448px;background:#1a202a;
+            detail-cover := TouchArea {width:100%;height:100%;}
+            Text {x:12px;y:14px;width:765px;color:#c9e2ff;font-size:15px;font-weight:620;text <- root.review-caption;}
+            back-to-diffs := Tool {x:785px;y:5px;width:151px;title <- @tr("back-to-changes");active:true;run=>{root.review-detail=false;}}
+            Text {x:10px;y:59px;font-size:13px;color:#9eb5d5;text <- @tr("template-value");}
+            Text {x:487px;y:59px;font-size:13px;color:#7ae6c3;text <- @tr("instance-value");}
+            inherited-data := TextArea {x:8px;y:84px;width:455px;height:350px;read-only:true;font-family:"monospace";font-size:13px;
+                wrap:char-wrap;padding:13px;background:#141a23;color:#bbd2ee;text <- root.review-before;accessible-name <- @tr("template-value");}
+            instance-data := TextArea {x:485px;y:84px;width:455px;height:350px;read-only:true;font-family:"monospace";font-size:13px;
+                wrap:char-wrap;padding:13px;background:#141a23;color:#90e2c3;text <- root.review-after;accessible-name <- @tr("instance-value");}
+        }
+        Rectangle {x:21px;y:522px;width:942px;height:1px;background:#374150;}
+        Text {x:24px;y:529px;width:616px;height:49px;wrap:word-wrap;vertical-alignment:center;font-size:12px;color <- root.failed ? #ffa28c : #adbed5;text <- root.notice;}
+        review-cancel := Tool {x:657px;y:536px;width:117px;title <- root.review-detail ? @tr("back-3") : root.review-mode==1 ? @tr("reset-all-3") : @tr("cancel");
+            run=>{if root.review-detail {root.review-detail=false;} else {root.action(root.review-mode==1 ? "review-revert-all":"review-close");}}}
+        review-publish := Tool {visible <- root.review-mode==1 && !root.review-detail;x:784px;y:536px;width:176px;title <- @tr("apply-all-to-template");accent:true;run=>{root.action("review-apply-all");}}
+        review-commit := Tool {visible <- root.review-mode!=1;x:784px;y:536px;width:176px;title <- root.review-ready ? @tr("confirm") : @tr("preview-first");
+            accent <- root.review-ready;run=>{if root.review-ready {root.action("review-commit");}}}
+    }
+}

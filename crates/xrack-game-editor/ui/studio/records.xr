@@ -1,0 +1,126 @@
+
+export struct FrameBar { index:int, frame:int, fraction:float, active:bool }
+
+export struct SceneLamp {x:float,y:float,z:float,rgb:color,radius:float,power:float}
+
+export struct DistantBatch {kind:int, table:instancetable3d,model:meshasset3d,cooked:bool}
+
+export struct GroundTile {model:meshasset3d}
+
+export struct Grove {model:meshasset3d,table:instancetable3d}
+
+export struct RegionTile {x:float,y:float,side:float,heading:string,caption:string,active:bool,selected:bool,origin:bool,populated:bool,green:bool}
+
+export struct CellBadge { x:float, y:float, object:int, count:int }
+
+export struct Branch { flavor:int, key: int, parent: int, label: string, chosen: bool, hidden: bool }
+
+export struct PeerCursor { x: float, y: float, label: string }
+
+export struct Usage { slot:int, level:int, scene:string, current:bool, object:int, label:string }
+
+export struct LogicEntry { slot:int, object:int, name:string, count:int, chosen:bool }
+
+export struct MaterialField { slot:int, key:int, label:string, minimum:int, maximum:int }
+
+export struct GameAsset { slot:int, key:int, title:string, art:image, sx:int, sy:int, span:int }
+
+export struct Entry { slot: int, key: int, label: string, chosen: bool }
+
+export struct Knot { x: float, y: float, label: string, active: bool }
+
+export struct PickValue { key:int, parent:int, object:int, name:string, path:string, value:string, label:string }
+
+export struct InspectorField { inherited: string, prefab: string, modified: bool, mixed: bool, choice: string, slot: int, index: int, object: int, component-name: string, key: string, label: string, value: string, number: bool, toggle: bool, locked: bool }
+
+export struct GraphCard { swatch:color, key: int, x: int, y: int, title: string, tag: string, chosen: bool, running: bool, output: bool }
+
+export struct GraphEdge { index: int, path: string, chosen: bool, lit: bool, label: string, x: int, y: int }
+
+export struct RuleCard { slot: int, index: int, condition: string, task: string, enabled: bool, chosen: bool, running: bool }
+
+export struct AxisArrow { dx: float, dy: float, letter: string, tint: color, line: string }
+
+export struct SpaceLayer { clip:string, time:float, looping:bool, weight:float, root-node:string, mode:string }
+
+export struct SpaceMix {layers:[SpaceLayer], base-length:float,base-time:float,center:string,side:string,vertical:string,side-weight:float,vertical-weight:float,
+    side-length:float,vertical-length:float,side-time:float,vertical-time:float,x:float,y:float }
+
+export struct JointEdit { node:string, rotation:quaternion3d, weight:float }
+
+export struct Marker { axis-scale:vector3d, actor-key:int,gpu-asset:string,gpu-active:bool,overrides:[JointEdit], mix:SpaceMix, surface:meshmaterial3d, screen-x: float, screen-y: float, hx: float, hy: float, bx: float, by: float, bw: float, bh: float, pitch:float, roll:float, health: float, guard: int, clip: string, clip-time: float, looping: bool, target-clip: string, target-time: float, target-loop: bool, blend: float, custom-tint: bool, base-y: float, yaw: float, size-factor: float, collider-size: float, collider-y: float, round-body: bool, class-id: int, label: string, x: float, z: float, tint: color, chosen: bool, model: meshasset3d, file: bool, scale: float, ox: float, oz: float, oy: float }
+
+export struct RecentPlace {
+    key:int, label:string, location:string, project:bool, pinned:bool, recovery:bool, available:bool,
+}
+
+export struct ContentItem { key:int, kind:int, name:string, animated:bool, show-usage:bool, refs:int, levels:int, favorite:bool, marked:bool, mesh:meshasset3d, ox:float, oy:float, oz:float, scale:float }
+
+export struct AxisInput { object:int, slot:int, key:string, value:string }
+
+export struct Dependent { slot:int, key:int, name:string, count:int, current:bool }
+
+export struct ReviewRow { slot:int, title:string, detail:string, before:string, after:string }
+
+export struct ColliderPreview { base-color:color, alpha-mode:string, unlit:bool, depth-draw-mode:string }
+
+export struct FxBurst { time:float, count:int }
+
+export struct FxLayer {
+    position:point3d,color:color,velocity:vector3d,velocity-spread:vector3d,gravity:vector3d,
+    rate:float,bursts:[FxBurst],start-time:float,lifetime:float,size:float,end-size:float,
+    fade-out:float,intensity:float,trail-segments:int,trail-duration:float,trail-end-scale:float,
+    max-particles:int,seed:int,layers:int,enabled:bool
+}
+
+export struct BlendCard { slot:int,x:float,y:float,weight:float,label:string,selected:bool,leaf:bool }
+
+export struct BenchData {
+    tree-nodes:[BlendCard],tree-path:string,mask:string,
+    value:int,low:int,high:int,changed:bool,comparing:bool,image-field:bool,
+    has-states:bool,state-bound:bool,state-label:string,
+    fx-output:string,fx-nodes:[Entry],module-on:bool,module-step:int,emitters:[FxLayer],swatch:color,layer-enabled:bool,step:int,
+    gpu-kib:int,voxel:bool,study-rows:[Entry],study-open:bool,study-pending:bool,shortcuts:[Entry],transfer-root:bool,input-clip:string,mapping-weight:int,
+    object:int,scene:int,object-yaw:int,object-scale:int,
+    review-import:bool,mix:SpaceMix, tree:bool,tree-leaf:bool,tree-fixed:bool,free-space:bool,auto-speed:bool, full-speed:int,
+    driving:bool,foot-count:int,gait-count:int,gait-member:bool,live-rig:bool,balance-cm:int,pole-axis:int, limit:int, axis:int, axes:int, rig:string, rig-mode:int, rig-axis:int, rig-links:int, rig-flip:bool, joint:string,
+    title:string, stats:string, info:string, warning:bool, variant:bool, binding:string,
+    asset-name:string, model:meshasset3d, has-mesh:bool, k:float, ox:float, oy:float, oz:float,
+    finish:meshmaterial3d, code:string, inputs:int, visual-size:float,
+    clip:string, duration:float, curve:string, dots:string,
+    radius:int, bounce:int, sphere:bool, spherical:bool, gravity:bool
+}
+
+export struct ExtensionItem {kind:int,label:string,value:string,ratio:float,action:int}
+
+export struct NetworkBar {age:int,lost:bool}
+
+export struct LabDot {x:float,y:float,selected:bool,key:int}
+
+export struct BoneMarker { node:int, selector:string, parent-node:string, label:string, selected:bool, track:int }
+
+export struct FilmLane {slot:int,actor:int,kind:int,label:string,dots:string,muted:bool,chosen:bool,count:int}
+
+export struct XrSample {index:int, frame:int, name:string, event:bool, hit:bool, active:bool}
+
+export struct XrField { slot:int, owner:string, path:string, kind:string, caption:string, value:string, writable:bool, watching:bool }
+
+export struct XrCard {
+    key:int, x:int, y:int, line:int, title:string, tone:color, entry:bool, marked:bool,
+    branch:bool, chosen:bool, visited:bool, current:bool, pin:int,
+    first:string, second:string, output:string, other:string
+}
+
+export struct DockCell {x:float,y:float,w:float,h:float,shown:bool}
+
+export struct SampleBar {slot:int,frame:int,sim:float,extract:float,late:bool,selected:bool}
+
+export struct Projection {
+    slot:int, tag:string, ex:float, ey:float, ez:float, cx:float, cy:float, cz:float,
+    height:float, x:float, y:float, step:float, scale:string,
+    grid-x:float,grid-y:float,zero-x:float,zero-y:float,
+}
+
+export struct WorkspaceProfile {
+    key:int, label:string, chosen:bool, quad:bool, docked:bool, floating:bool, wide:bool, shelf:bool,
+}

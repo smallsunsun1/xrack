@@ -1,0 +1,186 @@
+import { MaterialField, Entry, GraphCard, XrSample, XrField, XrCard } from "records.xr";
+import { Tool } from "controls.xr";
+
+export component XrSampleBar inherits Rectangle {
+    in property <XrSample> sample;
+    signal select();
+    x <- 15px+root.sample.index*7px; y:38px; width:7px; height:49px; background:#00000000;
+    private property <length> bar <- root.sample.hit ? 39px : root.sample.event ? 31px : 16px;
+    Rectangle {x:1px;y <- 43px - root.bar;width:5px;height <- root.bar;border-radius:2px;
+        background <- root.sample.hit ? #f86775 : root.sample.event ? #58c9b2 : root.sample.active ? #a3cfff : #5178a2;}
+    Rectangle {visible <- root.sample.active; y:45px;width:7px;height:3px;background:#ffcb66;}
+    xr-bar-hit := TouchArea {width:100%;height:100%;accessible-name <- @tr("history-frame", number: root.sample.frame, name: root.sample.name);clicked=>{root.select.emit();}}
+}
+
+export component XrWatch inherits Rectangle {
+    in property <Entry> item;
+    signal back();
+    x <- 75px+root.item.slot*173px;y:4px;width:167px;height:31px;background <- root.item.chosen?#543f25:#253141;border-radius:4px;
+    Text {x:8px;y:7px;width:151px;font-size:12px;color <- root.item.chosen?#ffd16e:#90e2cb;text <- root.item.label;}
+    back-touch := TouchArea {width:100%;height:100%;accessible-name <- (@tr("previous-change") + " ")+root.item.label;clicked=>{root.back.emit();}}
+}
+
+export component XrStop inherits Rectangle {
+    in property <Entry> event;
+    signal select();
+    x:2px;y <- root.event.slot*31px;width:249px;height:28px;border-radius:4px;
+    background <- root.event.chosen ? #2a4866 : #232c39;
+    Text {x:8px;y:5px;width:233px;font-size:12px;color <- root.event.chosen ? #ffdb8e : #c6d4e6;text <- root.event.label;}
+    xr-stop-hit := TouchArea {width:100%;height:100%;accessible-name <- root.event.label;clicked=>{root.select.emit();}}
+}
+
+export component XrFieldRow inherits Rectangle {
+    in property <XrField> item;
+    in property <bool> playing;
+    signal pick(command:string);
+    in property <int> mode;
+    y <- root.item.slot * 87px;width:257px;height:80px;background:#262e3b;border-radius:6px;
+    Rectangle { x:1px;y:7px;width:3px;height:66px;border-radius:1px;background <- root.mode==1 ? #a993ec : root.mode==2 ? #ee897c : root.item.writable ? #58cbb9 : #657692;}
+    Text {x:13px;y:8px;width:192px;font-size:13px;font-weight:640;color:#e0e9fb;text <- root.mode==1 || root.mode==2 ? root.item.owner : root.item.owner+"."+root.item.path;}
+    Text {x:203px;y:8px;width:43px;horizontal-alignment:right;font-size:12px;color:#8fd0ff;text <- root.item.kind;}
+    Text {x:13px;y:30px;width:227px;font-size:11px;color:#9eafc7;text <- root.item.caption;}
+    Text {x:13px;y:53px;width <- root.mode==0 ? 60px : 103px;font-size:13px;font-weight:650;color:#84e0c8;text <- root.item.value;}
+    Text {visible <- root.mode==0;x:73px;y:48px;width:38px;horizontal-alignment:center;font-size:17px;
+        color <- root.item.watching ? #ffca70 : #adbbce;text <- root.item.watching ? "★" : "☆";}
+    xr-watch := TouchArea {visible <- root.mode==0;x:73px;y:46px;width:38px;height:27px;
+        accessible-name <- (root.item.watching ? (@tr("unwatch") + " ") : (@tr("watch") + " "))+root.item.owner+"."+root.item.path;
+        clicked=>{root.pick.emit("xr-watch");}}
+    xr-read-field := Tool {visible <- (root.mode==0 || root.mode==5) && !root.playing;x:115px;y:46px;width:61px;height:27px;title <- @tr("load");active:true;
+        run=>{root.pick.emit("xr-read");}}
+    xr-write-field := Tool {visible <- root.mode==0 && root.item.writable && !root.playing;x:181px;y:46px;width:64px;height:27px;title <- @tr("write");accent:true;
+        run=>{root.pick.emit("xr-write");}}
+    xr-find-node := Tool {visible <- root.mode==4;x:169px;y:46px;width:76px;height:27px;title <- @tr("locate");active:true;run=>{root.pick.emit("xr-find");}}
+    xr-use-function := Tool {visible <- root.mode==3 && !root.playing;x:94px;y:46px;width:57px;height:27px;title <- @tr("call");accent:true;run=>{root.pick.emit("xr-use-function");}}
+    xr-edit-function := Tool {visible <- root.mode==3 && !root.playing;x:155px;y:46px;width:56px;height:27px;title <- @tr("edit");active:true;run=>{root.pick.emit("xr-edit-function");}}
+    xr-remove-function := Tool {visible <- root.mode==3 && !root.playing && root.item.writable;x:215px;y:46px;width:33px;height:27px;title:"×";danger:true;run=>{root.pick.emit("xr-remove-function");}}
+    xr-add-call := Tool {visible <- root.mode==1 && !root.playing;x:157px;y:46px;width:87px;height:27px;title <- @tr("call-2");accent:true;run=>{root.pick.emit("xr-call");}}
+    xr-add-event := Tool {visible <- root.mode==2 && !root.playing;x <- root.item.writable ? 91px:157px;y:46px;width <- root.item.writable ? 57px:87px;height:27px;title <- root.item.writable ? @tr("locate"):@tr("subscribe");accent:true;run=>{root.pick.emit("xr-subscribe");}}
+    xr-remove-event := Tool {visible <- root.mode==2 && root.item.writable && !root.playing;x:154px;y:46px;width:90px;height:27px;title <- @tr("unsubscribe");danger:true;run=>{root.pick.emit("xr-unsubscribe");}}
+    Text {visible <- root.mode==5 || (root.mode==0 && !root.item.writable) || (root.playing && root.mode!=4);x:185px;y:53px;font-size:12px;color:#a8b7ce;text <- root.playing ? @tr("live-value") : @tr("read-only");}
+}
+
+export component XrOutlet inherits Rectangle {
+    in property <int> token;
+    in property <bool> data-pin;
+    in property <bool> selected;
+    in property <string> caption;
+    signal pick();
+    width:26px; height:25px; border-radius:5px;
+    background <- root.selected ? #ad7336 : #00000000;
+    Path { x:7px;y:6px;width:13px;height:13px; viewbox-width:14;viewbox-height:14;
+        commands <- root.data-pin ? "M7 1 A6 6 0 1 0 7 13 A6 6 0 1 0 7 1" : "M2 1 H7 L13 7 L7 13 H2 Z";
+        fill <- root.data-pin ? #62dcca : #ecf1fa; }
+    cable := DragArea { width:100%;height:100%;drag-key <- root.data-pin ? "xr-value" : "xr-order";
+        data <- ""+root.token; allow-copy:true;
+        grip := TouchArea {width:100%;height:100%; accessible-name <- root.caption;clicked=>{root.pick.emit();}}
+    }
+}
+
+export component XrInlet inherits Rectangle {
+    in property <bool> data-pin;
+    in property <string> caption;
+    signal receive(token:int);
+    private property <bool> near;
+    width:26px;height:25px;border-radius:5px;
+    background <- root.near ? #447b97 : #00000000;
+    Path { x:6px;y:6px;width:13px;height:13px;viewbox-width:14;viewbox-height:14;
+        commands <- root.data-pin ? "M7 1 A6 6 0 1 0 7 13 A6 6 0 1 0 7 1" : "M2 1 H7 L13 7 L7 13 H2 Z";
+        stroke <- root.data-pin ? #62dcca : #ecf1fa; stroke-width:1.7px; fill:#1b232d; }
+    port := DropArea { width:100%;height:100%;keys <- root.data-pin ? ["xr-value"] : ["xr-order"];
+        entered(data,action)=>{root.near=true;}
+        exited=>{root.near=false;}
+        dropped(data,action)=>{root.near=false;root.receive.emit(Strings.to-int(data,-2));}
+        hit := TouchArea { width:100%;height:100%;accessible-name <- root.caption; clicked=>{root.receive.emit(-1);} }
+    }
+}
+
+export component XrBox inherits Rectangle {
+    in property <XrCard> card;
+    signal choose(key:int,dx:float,dy:float);
+    signal wire(action:string,key:int,pin:int,token:int);
+    private property <length> sx;
+    private property <length> sy;
+    private property <int> key <- root.card.key;
+    x <- root.card.x * 1px; y <- root.card.y * 1px; width:176px; height:126px;
+    border-radius:8px; border-width:2px; background:#1c222c;
+    border-color <- root.card.current ? #ffcc73 : root.card.chosen ? #8abaff : root.card.visited ? #64ddbb : #414955;
+    Rectangle { x:2px;y:2px;width:172px;height:29px;border-radius:6px;background <- root.card.tone; }
+    Rectangle { x:2px;y:23px;width:172px;height:8px;background <- root.card.tone; }
+    Text { x:11px;y:7px;width:108px;color:#ffffff;font-size:13px;font-weight:680;text <- root.card.title; }
+    Text { x:135px;y:8px;width:33px;color:#d9e3ef;horizontal-alignment:right;font-size:11px;text <- "L"+root.card.line; }
+    Text { x:29px;y:41px;color:#b3bfd0;font-size:11px;text <- root.card.entry ? @tr("event-entry") : @tr("execute"); }
+    Text { x:95px;y:41px;color:#b3bfd0;font-size:11px;text <- root.card.branch ? @tr("after") : @tr("next-2"); }
+    Text { x:29px;y:70px;width <- root.card.branch ? 87px : 136px;color:#bbeadd;font-size:12px;text <- root.card.first; }
+    Text { x:29px;y:98px;width <- root.card.output!="" ? 66px : 134px;color:#bbeadd;font-size:12px;text <- root.card.second; }
+    Text { x:28px;y <- root.card.entry || root.card.branch ? 70px : 98px;width:119px; horizontal-alignment:right; color <- root.card.branch ? #c3f2bb : #8adec9;font-size:12px;text <- root.card.branch ? @tr("true") : root.card.output; }
+    Text { x:28px;y:98px;width:119px; horizontal-alignment:right;color <- root.card.branch ? #ffb3a6 : #8adec9;font-size:12px;text <- root.card.branch ? @tr("false") : root.card.other; }
+    select-node := TouchArea { width:100%;height:100%; accessible-name <- root.card.title;
+        pointer-event(e)=>{
+            if e.kind == PointerEventKind.down {root.sx=e.x;root.sy=e.y;}
+            if e.kind == PointerEventKind.up {root.choose.emit(root.key,(e.x - root.sx)/1px,(e.y - root.sy)/1px);}
+        }
+    }
+    Rectangle {x:122px;y:11px;width:9px;height:9px;border-radius:5px;
+        border-width:1px;border-color <- root.card.marked ? #ffb7ba : #ffffff6a;
+        background <- root.card.marked ? #ff384d : #00000000;}
+    xr-line := TouchArea {x:117px;y:1px;width:58px;height:29px;accessible-name <- @tr("toggle-breakpoint-l")+root.card.line;
+        clicked=>{root.wire.emit("xr-line",root.key,0,0);}}
+    order-in := XrInlet { visible <- !root.card.entry;x:1px;y:35px;caption <- @tr("execution-input");receive(token)=>{root.wire.emit("xr-connect",root.key,0,token);} }
+    next-out := XrOutlet {x:149px;y:35px;token <- root.key*4;caption <- @tr("then");selected <- root.card.pin==0;pick=>{root.wire.emit("xr-pin",root.key,0,0);} }
+    yes-out := XrOutlet {visible <- root.card.branch;x:149px;y:64px;token <- root.key*4+1;caption <- @tr("if-true");selected <- root.card.pin==1;pick=>{root.wire.emit("xr-pin",root.key,1,0);} }
+    no-out := XrOutlet {visible <- root.card.branch;x:149px;y:92px;token <- root.key*4+2;caption <- @tr("if-false");selected <- root.card.pin==2;pick=>{root.wire.emit("xr-pin",root.key,2,0);} }
+    a-in := XrInlet {visible <- root.card.first!="";x:1px;y:64px;caption <- @tr("first-data-input");data-pin:true;receive(token)=>{root.wire.emit("xr-bind",root.key,0,token);} }
+    b-in := XrInlet {visible <- root.card.second!="";x:1px;y:92px;caption <- @tr("second-data-input");data-pin:true;receive(token)=>{root.wire.emit("xr-bind",root.key,1,token);} }
+    a-out := XrOutlet {visible <- root.card.output!="";x:149px;y <- root.card.entry ? 64px : 92px;caption <- root.card.output;data-pin:true;token <- root.key*4;selected <- root.card.pin==3;pick=>{root.wire.emit("xr-data",root.key,0,0);} }
+    b-out := XrOutlet {visible <- root.card.other!="";x:149px;y:92px;caption <- root.card.other;data-pin:true;token <- root.key*4+1;selected <- root.card.pin==4;pick=>{root.wire.emit("xr-data",root.key,1,0);} }
+}
+
+export component GraphBox inherits Rectangle {
+    in property <GraphCard> card;
+    in property <bool> edit;
+    in property <bool> linking;
+    signal change(action: string, dx: float, dy: float);
+    private property <length> sx;
+    private property <length> sy;
+    x <- root.card.x * 1px; y <- root.card.y * 1px; width: 112px; height: 50px;
+    background <- root.card.running ? #12483d : root.card.chosen ? #283d53 : #1d2d39;
+    border-width: 1px; border-radius: 6px; border-color <- root.linking ? #ffcb75 : root.card.running ? #78e0bb : root.card.chosen ? #7eafdc : #405363;
+    Rectangle { x: -4px; y: 21px; width: 8px; height: 8px; border-radius: 4px; background: #92b6cb; }
+    Text { x: 9px; y: 6px; font-size: 10px; color: #89b4cb; text <- root.card.tag; }
+    Text { x: 9px; y: 23px; width: 84px; font-size: 12px; font-weight: 650; color: #e2eff8; text <- root.card.title; }
+    Rectangle {x:5px;y:4px;width:3px;height:42px;background <- root.card.swatch;border-radius:1px;}
+    private property <bool> receiving;
+    signal connect-wire(source:int);
+    receiver := DropArea {
+        width:100%;height:100%;keys:["studio-wire"];
+        entered(data,action)=>{root.receiving=root.edit && Strings.to-int(data,0)!=root.card.key;}
+        exited=>{root.receiving=false;}
+        dropped(data,action)=>{root.receiving=false;if root.edit {root.connect-wire.emit(Strings.to-int(data,0));}}
+        grip := TouchArea { width: 91px; height: 50px; accessible-name <- root.card.title;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {root.sx=e.x;root.sy=e.y;}
+                if e.kind == PointerEventKind.up {root.change.emit("graph-node",(e.x - root.sx)/1px,(e.y - root.sy)/1px);}
+            }
+        }
+        pin-drag := DragArea {visible <- root.edit && root.card.output;x:89px;y:10px;width:23px;height:30px;
+            drag-key:"studio-wire";data <- ""+root.card.key;allow-move:true;allow-copy:false;
+            output-pin := Tool {width:23px;height:30px;title:"›";active <- root.linking;run => {root.change.emit("graph-output",0,0);}}
+        }
+    }
+    Rectangle {visible <- root.receiving; width:100%;height:100%;border-radius:6px;border-width:2px;border-color:#70c6ff;background:#53adff26;}
+}
+
+export component MaterialParameter inherits Rectangle {
+    in property <MaterialField> control;
+    in property <bool> readonly;
+    private property <float> draft:root.control.key;
+    signal commit(value:float);
+    width:199px;height:52px; background:#00000000;
+    Text {x:3px;y:1px;color:#b3c5e3;font-size:13px;text <- root.control.label;}
+    Text {x:108px;y:1px;width:85px;horizontal-alignment:right;color:#e3eeff;font-size:13px;text <- ""+root.control.key;}
+    adjust-parameter := Slider {x:0px;y:19px;width:195px;height:28px;minimum <- root.control.minimum;
+        maximum <- root.control.maximum; step:1;
+        enabled <- !root.readonly;value <-> root.draft;
+        released(value)=>{root.commit.emit(value);}
+    }
+}

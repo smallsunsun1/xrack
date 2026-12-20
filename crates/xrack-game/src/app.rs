@@ -55,6 +55,11 @@ pub trait GameModule: Plugin + Default {
     const ID: &'static str;
     const VERSION: u32 = 1;
     fn register(registry: &mut xrack_ecs::Registry) -> Result<(), xrack_ecs::EditError>;
+    /// Opt in to persistent world resources. The module ID scopes stable
+    /// on-disk names. Keep transient caches and device handles out of saves.
+    fn save_resources(_resources: &mut crate::save::ModuleResources<'_>) -> std::io::Result<()> {
+        Ok(())
+    }
     /// Return the complete declaration for this scene, or None if unmanaged.
     fn generate(
         _scene: &str,
