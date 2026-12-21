@@ -186,7 +186,10 @@ fn rejects_invalid_import_without_replacing_open_project() -> io::Result<()> {
     let mut ui = immediate(Project::sample(100));
     ui.click("open-project");
     choose_file(&mut ui, FileDialogMode::OpenFile, &path);
-    assert!(ui.component().get_message().contains("Duplicate ID"));
+    assert_eq!(
+        ui.component().get_message(),
+        "Project action failed: Duplicate record ID 1"
+    );
     assert_eq!(ui.component().get_total(), 100);
     assert!(!ui.component().get_busy());
     assert!(!ui.component().get_unsaved());
@@ -196,8 +199,13 @@ fn rejects_invalid_import_without_replacing_open_project() -> io::Result<()> {
     fs::write(&path, serde_json::to_vec(&project)?)?;
     ui.click("open-project");
     choose_file(&mut ui, FileDialogMode::OpenFile, &path);
-    assert!(ui.component().get_message().contains("Follow-up notes"));
+    assert_eq!(
+        ui.component().get_message(),
+        "Project action failed: Add review notes before finishing"
+    );
     assert_eq!(ui.component().get_total(), 100);
+    assert!(!ui.component().get_busy());
+    assert!(!ui.component().get_unsaved());
     Ok(())
 }
 
