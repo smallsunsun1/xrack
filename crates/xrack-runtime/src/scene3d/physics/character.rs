@@ -1003,12 +1003,19 @@ impl Character {
                 let tangent = Vector::new(desired.x, 0.0, desired.z);
                 let horizontal = Vector::new(moved.translation.x, 0.0, moved.translation.z);
                 let floor = self.controller.max_slope_climb_angle.cos();
+                // The first cast can advance by a fraction of the skin before
+                // repeated floor hits stall the rest of the requested stride.
+                let contacts = &self.hits[start..];
+                let stalled = horizontal.length_squared() <= 1.0e-10
+                    || (contacts.len() > 1
+                        && horizontal.length_squared() <= self.skin * self.skin
+                        && horizontal.length_squared() < tangent.length_squared() * 0.25);
                 let moved = if was_grounded
                     && desired.y <= 0.0
                     && tangent.length_squared() > 1.0e-10
-                    && horizontal.length_squared() <= 1.0e-10
-                    && self.hits.len() > start
-                    && self.hits[start..]
+                    && stalled
+                    && !contacts.is_empty()
+                    && contacts
                         .iter()
                         .all(|contact| contact.hit.normal1.y >= floor)
                 {

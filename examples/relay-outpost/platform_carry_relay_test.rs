@@ -76,7 +76,10 @@ fn riding_preserves_stance_and_wall_contact_clips_the_reported_carry() -> TestRe
 fn walking_on_the_deck_advances_gait_from_motion_relative_to_the_support() -> TestResult {
     let (mut aot, live) = components()?;
     for index in 1..=12 {
+        let before = aot.get_depth_x();
         tick(&mut aot, &live, 1.35 + f64::from(index) * 0.02, 0.64, 1.0)?;
+        let step = aot.get_depth_x() - before - aot.get_depth_carry().x;
+        assert!((step - 1.0 / 60.0).abs() < 0.002, "tick {index}: {step}");
     }
     let cadence = 12.0 / (60.0 * 0.8);
     assert!((aot.get_flat_phase() - cadence).abs() < 0.00001);
