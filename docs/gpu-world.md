@@ -4,6 +4,11 @@ For a game using ECS, start with [GameRuntime and RenderAsset](open-world.md#uni
 
 [GpuWorld](../crates/xrack-renderer-wgpu/src/scene3d/world/mod.rs) draws opaque and weighted translucent GPU batches in the existing XRack renderer. The AOT and interpreter paths use the same extension registry. Install one registration per independent camera and batch. Keep the returned object alive on the UI thread.
 
+Headless pixel tests can also use a software Vulkan adapter such as Mesa's
+llvmpipe. The same workgroup, storage and texture limits apply. For performance
+measurements, set `XRACK_GPU_REQUIRE=hardware` in the [GPU benchmark tool](gpu-benchmarks.md)
+to require a physical GPU.
+
 ```xr
 view := SceneView3D {
     width: 100%;

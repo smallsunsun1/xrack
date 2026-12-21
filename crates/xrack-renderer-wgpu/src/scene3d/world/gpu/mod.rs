@@ -277,6 +277,30 @@ fn upload(q: &Queue, atlas: &wgpu::Texture, layer: u32, size: u32, data: &[u8]) 
         },
     );
 }
+// Software Vulkan executes the same compute and indirect passes in headless
+// tests. Hardware-only benchmarks enforce their adapter policy at selection.
+fn supports_world_adapter(kind: wgpu::DeviceType, backend: wgpu::Backend) -> bool {
+    use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, VirtualGpu};
+    matches!(kind, IntegratedGpu | DiscreteGpu | VirtualGpu)
+        || (kind == Cpu && backend == wgpu::Backend::Vulkan)
+}
+
+#[test]
+fn software_world_rendering_requires_vulkan() {
+    use wgpu::{Backend, DeviceType};
+    assert!(supports_world_adapter(DeviceType::Cpu, Backend::Vulkan));
+    assert!(!supports_world_adapter(DeviceType::Cpu, Backend::Dx12));
+    assert!(!supports_world_adapter(DeviceType::Other, Backend::Vulkan));
+    assert!(supports_world_adapter(
+        DeviceType::DiscreteGpu,
+        Backend::Dx12
+    ));
+    assert!(supports_world_adapter(
+        DeviceType::IntegratedGpu,
+        Backend::Metal
+    ));
+}
+
 impl Resources {
     pub fn new(
         d: &Device,
@@ -287,12 +311,8 @@ impl Resources {
     ) -> Result<Self> {
         let limits = d.limits();
         let adapter = d.adapter_info();
-        if !matches!(
-            adapter.device_type,
-            wgpu::DeviceType::IntegratedGpu
-                | wgpu::DeviceType::DiscreteGpu
-                | wgpu::DeviceType::VirtualGpu
-        ) || limits.max_compute_invocations_per_workgroup < 64
+        if !supports_world_adapter(adapter.device_type, adapter.backend)
+            || limits.max_compute_invocations_per_workgroup < 64
             || limits.max_compute_workgroup_size_x < 64
             || limits.max_compute_workgroup_size_y < 4
             || limits.max_compute_workgroup_size_z < 4
@@ -302,7 +322,7 @@ impl Resources {
             || limits.max_texture_dimension_2d < b.texture.edge
         {
             return Err(format!(
-                "world rendering requires hardware compute, indirect draws and storage buffers on {}",
+                "world rendering requires a supported compute adapter, indirect draws and storage buffers on {}",
                 adapter.name
             ));
         }
