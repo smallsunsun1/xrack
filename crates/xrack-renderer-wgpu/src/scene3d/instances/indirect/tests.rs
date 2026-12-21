@@ -363,7 +363,28 @@ fn camera_depth_and_shadow_preserve_off_camera_casters() -> Result<()> {
         return Ok(());
     }
     let mut direct = setup()?;
+    // WARP can lose the device rasterizing the full atlas. Keep the same
+    // instances, culling threshold and passes, with fewer pixels to shade.
+    compare_depth_and_shadows(&mut gpu, &mut direct, 160, 90, 128)?;
+    let info = gpu.device.adapter_info();
+    if info.backend != wgpu::Backend::Dx12 || info.device_type != wgpu::DeviceType::Cpu {
+        compare_depth_and_shadows(&mut gpu, &mut direct, 640, 360, 1024)?;
+    }
+    Ok(())
+}
+
+fn compare_depth_and_shadows(
+    gpu: &mut Renderer,
+    direct: &mut Renderer,
+    width: u32,
+    height: u32,
+    atlas: i64,
+) -> Result<()> {
     let mut window = scene(4096, false);
+    let properties = &mut window.children[0].properties;
+    properties.insert("width", Length(f64::from(width)).into());
+    properties.insert("height", Length(f64::from(height)).into());
+    properties.insert("shadow-map-size", Value::Int(atlas));
     let input = Interaction::default();
     for (yaw, shadows) in [(3., false), (3., true), (12., true), (-9., false)] {
         camera(&mut window, yaw, true);
@@ -372,11 +393,24 @@ fn camera_depth_and_shadow_preserve_off_camera_casters() -> Result<()> {
         values.insert("ambient-occlusion", Value::Bool(true));
         values.insert("shadows", Value::Bool(shadows));
         let before = gpu.scene_draw_stats();
-        let actual = gpu.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let context = |path, error| {
+            format!("{path} {width}x{height} yaw={yaw} shadows={shadows} atlas={atlas}: {error}")
+        };
+        let actual = gpu
+            .snapshot(&window, width, height, 1., &input)
+            .map_err(|err| context("culled", err))?
+            .rgba;
         let after = gpu.scene_draw_stats();
         assert!(after.shared_depth_draws > before.shared_depth_draws);
+        if shadows {
+            assert!(gpu.scene_shadow_passes() > 0);
+        }
         camera(&mut window, yaw, false);
-        let expected = direct.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let expected = direct
+            .snapshot(&window, width, height, 1., &input)
+            .map_err(|err| context("direct", err))?
+            .rgba;
+        assert!(actual.chunks_exact(4).any(|p| p != &actual[..4]));
         assert!(
             actual == expected,
             "caster or depth changed for {yaw} {shadows}"
