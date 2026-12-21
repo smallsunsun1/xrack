@@ -117,9 +117,16 @@ pub(crate) fn bounds(node: &Node, viewport: Rect, text: &mut impl TextMeasurer) 
     let height = node
         .relative_length("height", viewport.height)
         .unwrap_or_else(|| {
-            let preferred = linear::measure(node, Size::new(width, viewport.height), text)
-                .y
-                .preferred;
+            // Measure wrapping content at the clamped width used for placement.
+            // Resolving the requested width again can hide entire button rows.
+            let preferred = linear::measure_with_width(
+                node,
+                Size::new(viewport.width, viewport.height),
+                Some(width),
+                text,
+            )
+            .y
+            .preferred;
             let extra = picker_parts(node).map_or(0.0, |(_, footer)| {
                 let inner = linear::Padding::read(node).inner_rect(Rect::new(
                     0.0,

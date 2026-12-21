@@ -20192,6 +20192,23 @@ fn dialog_button_commands_and_drawer_opening_match_compiled_mode() {
     assert!(actual.dispatch_at(&actual.render(), &[2], "clicked"));
     assert!(expected.dispatch_at(&expected.render(), &[2], "clicked"));
     assert_same_scene(&actual.render(), &expected.render());
+    for width in [620., 350., 300.] {
+        let size = xrack_layout::Size::new(width, 380.);
+        let live = xrack_layout::layout(&actual.render(), size, &mut FixedText);
+        let aot = xrack_layout::layout(&expected.render(), size, &mut FixedText);
+        let actions = live.at_path(&[3, 2]).unwrap();
+        let compiled = aot.at_path(&[3, 2]).unwrap();
+        assert_eq!(actions.bounds, compiled.bounds);
+        assert_eq!(actions.children.len(), 6);
+        for (index, button) in actions.children.iter().enumerate() {
+            assert_eq!(button.bounds, compiled.children[index].bounds);
+            assert!(
+                button.bounds.y + button.bounds.height
+                    <= actions.bounds.y + actions.bounds.height + 0.01,
+                "button {index} overflows its row at {width}px"
+            );
+        }
+    }
     actual.set("draft", Value::String("新名称".into())).unwrap();
     expected.set_draft("新名称".into());
     for command in [

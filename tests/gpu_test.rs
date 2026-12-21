@@ -4316,7 +4316,8 @@ fn page_paints_bands_and_clips_the_body_across_resize_and_visibility() {
     body.properties
         .insert("height", xrack_runtime::Length(400.0).into());
     let frame = renderer.snapshot(&scene, 360, 240, 1.0, &input).unwrap();
-    assert_eq!(frame.pixel(300, 20), Some([0x25, 0x32, 0x49, 255]));
+    // Sample the header padding above the glyphs, independent of font metrics.
+    assert_eq!(frame.pixel(300, 4), Some([0x25, 0x32, 0x49, 255]));
     assert_eq!(frame.pixel(300, 110), Some([0x38, 0x60, 0x55, 255]));
     assert_eq!(frame.pixel(4, 110), Some([0x14, 0x1d, 0x2a, 255]));
     assert_eq!(frame.pixel(300, 230), Some([0x25, 0x3f, 0x51, 255]));
@@ -8312,7 +8313,8 @@ fn standard_dialog_button_box_wraps_and_distinguishes_danger_on_gpu() {
     let scene = ui.render_shared();
     let input = Interaction::default();
     let wide = renderer.snapshot(&scene, 620, 380, 1.0, &input).unwrap();
-    let narrow = renderer.snapshot(&scene, 350, 380, 1.0, &input).unwrap();
+    // At 350px some fonts fit the same number of rows as the wide dialog.
+    let narrow = renderer.snapshot(&scene, 300, 380, 1.0, &input).unwrap();
     let box_path = [3, 2];
     let wide_box = wide.layout.at_path(&box_path).unwrap();
     let narrow_box = narrow.layout.at_path(&box_path).unwrap();
@@ -8331,6 +8333,8 @@ fn standard_dialog_button_box_wraps_and_distinguishes_danger_on_gpu() {
     );
     assert!(positions.last().unwrap().y > positions[0].y);
     assert!(narrow_box.bounds.height > wide_box.bounds.height);
+    let bottom = narrow_box.bounds.y + narrow_box.bounds.height;
+    assert!(positions.iter().all(|b| b.y + b.height <= bottom + 0.01));
     let pixel = |index: usize| {
         let bounds = wide_box.children[index].bounds;
         wide.pixel(bounds.x as u32 + 8, bounds.y as u32 + 8)
