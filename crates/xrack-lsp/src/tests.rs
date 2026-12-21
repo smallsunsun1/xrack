@@ -70,7 +70,7 @@ fn fixture_uri(name: &str) -> String {
     format!("file:///{drive}xrack-completion-fixture/{name}")
 }
 
-fn workspace_file_uri(path: &std::path::Path) -> String {
+pub(crate) fn workspace_file_uri(path: &std::path::Path) -> String {
     completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
         .unwrap()
         .uri(path)

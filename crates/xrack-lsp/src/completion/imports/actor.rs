@@ -151,10 +151,15 @@ mod tests {
     use crate::completion::{Workspace, complete_with_imports, game_literal_trigger, query};
     #[test]
     fn reflected_actor_literals_use_the_matching_channel_and_instance_index() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("actor #")
+            .tempdir()
+            .unwrap();
         let dir = tmp.path().join("scripts");
         fs::create_dir(&dir).unwrap();
-        let uri = format!("file://{}", dir.join("Hero.xr").display());
+        let entry = dir.join("Hero.xr");
+        let uri = crate::tests::workspace_file_uri(&entry);
+        assert_eq!(crate::completion::file_path(&uri).as_ref(), Some(&entry));
         let workspace = Workspace::new(&uri, std::iter::empty()).unwrap();
         let file = dir.join("Hero.xr.fields.json");
         fs::write(&file,serde_json::to_vec(&json!({"format":"xrack.actor-fields.v1","fields":[
