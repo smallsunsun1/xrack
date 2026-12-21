@@ -4962,10 +4962,25 @@ impl PixelReadback {
     }
 
     fn wait(&self, device: &wgpu::Device) -> Result<Vec<u8>, String> {
+        // WARP renders the full shadow and depth comparison on the runner's
+        // CPUs. Keep the same scene and pixel assertions as hardware tests.
+        let timeout = if cfg!(all(test, windows))
+            && matches!(
+                device.adapter_info(),
+                wgpu::AdapterInfo {
+                    device_type: wgpu::DeviceType::Cpu,
+                    backend: wgpu::Backend::Dx12,
+                    ..
+                }
+            ) {
+            Duration::from_secs(120)
+        } else {
+            Duration::from_secs(15)
+        };
         device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
-                timeout: Some(Duration::from_secs(15)),
+                timeout: Some(timeout),
             })
             .map_err(|error| error.to_string())?;
         self.ready
