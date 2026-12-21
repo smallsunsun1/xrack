@@ -319,15 +319,17 @@ impl WorldMap {
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
+    read_file(&File::open(path)?, path)
+}
+
+fn read_file(file: &File, path: &Path) -> io::Result<Vec<u8>> {
     let limit = if path.extension().is_some_and(|v| v == "xrscene") {
         MAX_SCENE_BYTES
     } else {
         MAX_MAP_BYTES
     };
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
         return Err(invalid("Scene or map exceeds size limit"));
     }
@@ -457,14 +459,6 @@ impl MapFile {
             self.original = Some(bytes);
             return Ok(());
         }
-        // Serialize whole-document replacements with incremental writers.
-        let _guard = if self.is_scene() && self.original.is_some() {
-            let f = File::options().read(true).write(true).open(&self.path)?;
-            f.try_lock().map_err(io::Error::other)?;
-            Some(f)
-        } else {
-            None
-        };
         let name = self
             .path
             .file_name()
@@ -479,7 +473,18 @@ impl MapFile {
             file.sync_all()?;
             drop(file);
             if let Some(original) = &self.original {
-                if &read(&self.path)? != original {
+                // Serialize replacements with incremental writers until rename.
+                // Windows rejects reads through a second handle under this lock.
+                let current = File::options()
+                    .read(true)
+                    .write(self.is_scene())
+                    .open(&self.path)?;
+                if self.is_scene() {
+                    current.try_lock().map_err(io::Error::other)?;
+                }
+                if &read_file(&current, &self.path)? != original
+                    || !still_at_path(&current, &self.path)?
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
                         "map was edited externally",
@@ -495,6 +500,23 @@ impl MapFile {
         result?;
         self.original = Some(bytes);
         Ok(())
+    }
+}
+
+// A concurrent rename can leave the handle pointing at the old revision.
+fn still_at_path(file: &File, path: &Path) -> io::Result<bool> {
+    let opened = file.metadata()?;
+    let live = fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((opened.dev(), opened.ino()) == (live.dev(), live.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(opened.len() == live.len()
+            && opened.modified()? == live.modified()?
+            && opened.created().ok() == live.created().ok())
     }
 }
 

@@ -251,6 +251,33 @@ fn contested_objective_resets_progress_and_rewards_only_the_first_capture() {
 }
 
 #[test]
+fn scene_save_respects_writer_lock_and_stale_revisions() -> std::io::Result<()> {
+    use crate::map::{MapFile, WorldMap};
+    use std::fs::{self, File};
+    let path = std::env::temp_dir().join(format!("xrack-replace-{}.xrscene", std::process::id()));
+    let mut map = WorldMap::new([4, 4], [16, 16])?;
+    let mut writer = MapFile::new(&path);
+    writer.save(&map)?;
+    let mut other = MapFile::new(&path);
+    let stale = other.load(|_| Ok(()))?;
+    map.place("entry", [2, 3])?;
+
+    let lock = File::options().read(true).write(true).open(&path)?;
+    lock.try_lock().map_err(std::io::Error::other)?;
+    assert!(writer.save(&map).is_err());
+    drop(lock);
+    assert_eq!(fs::read(&path)?, stale.to_scene()?);
+
+    writer.save(&map)?;
+    assert_eq!(
+        other.save(&stale).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(other.load(|_| Ok(()))?, map);
+    fs::remove_file(path)
+}
+
+#[test]
 fn file_sessions_preserve_tiled_metadata_and_external_edits() -> std::io::Result<()> {
     use crate::map::*;
     let path = std::env::temp_dir().join(format!("xrack-game-{}-scene.tmj", std::process::id()));

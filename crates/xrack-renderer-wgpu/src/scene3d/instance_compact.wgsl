@@ -61,18 +61,23 @@ fn outside(a:vec4f,b:vec4f,center:vec3f,radius:vec3f)->bool{
     let uncertainty=dot(abs(a)+abs(b),vec4f(abs(center)+radius,1.))*0.000008;
     return dot(plane,vec4f(center,1.))+reach < -uncertainty;
 }
+// Dynamic vector writes force FXC to unroll the enclosing variable-length
+// batch loop. Compute the three axis bounds independently instead.
+fn axis_bounds(i:u32,mid:vec3f,extent:vec3f)->vec2f{
+    let row=bitcast<vec4f>(vec4u(original[i],original[i+1u],original[i+2u],original[i+3u]));
+    // Include transform rounding even for a far-away local origin.
+    let radius=dot(abs(row.xyz),extent)+dot(abs(row),vec4f(abs(mid)+extent,1.))*0.000004;
+    return vec2f(dot(row,vec4f(mid,1.)),radius);
+}
 fn in_view(index:u32,query:Run)->bool{
     let mid=0.5*query.low.xyz+0.5*query.high.xyz;
     let extent=0.5*query.high.xyz-0.5*query.low.xyz;
-    var center:vec3f;
-    var radius:vec3f;
-    for(var axis=0u;axis<3u;axis++){
-        let i=18u*index+4u*axis;
-        let row=bitcast<vec4f>(vec4u(original[i],original[i+1u],original[i+2u],original[i+3u]));
-        center[axis]=dot(row,vec4f(mid,1.));
-        // Include transform rounding even for a far-away local origin.
-        radius[axis]=dot(abs(row.xyz),extent)+dot(abs(row),vec4f(abs(mid)+extent,1.))*0.000004;
-    }
+    let base=18u*index;
+    let x=axis_bounds(base,mid,extent);
+    let y=axis_bounds(base+4u,mid,extent);
+    let z_bounds=axis_bounds(base+8u,mid,extent);
+    let center=vec3f(x.x,y.x,z_bounds.x);
+    let radius=vec3f(x.y,y.y,z_bounds.y);
     let w=view_query.clip[3];
     let z=view_query.clip[2];
     return !(outside(w,view_query.clip[0],center,radius)||outside(w,-view_query.clip[0],center,radius)

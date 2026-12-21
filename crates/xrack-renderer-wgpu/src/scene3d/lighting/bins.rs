@@ -171,7 +171,9 @@ fn classify(@builtin(global_invocation_id) invocation: vec3u){
             let delta=max(abs(cell+0.5-center)-0.5001,vec3f(0.))/radius;
             if dot(delta,delta)>1.0002{continue;}
         }
-        mask[light>>5u] |= 1u << (light&31u);
+        // FXC forces a loop unroll for a dynamically indexed vector write.
+        let word=vec4u(light>>5u)==vec4u(0u,1u,2u,3u);
+        mask |= select(vec4u(0u),vec4u(1u << (light&31u)),word);
     }
     if bits!=0u {
         atomicStore(&bins[index],mask.x);
