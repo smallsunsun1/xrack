@@ -67,8 +67,45 @@ def environment(args: argparse.Namespace, mode: str) -> dict[str, str]:
         XRACK_RT_STRIDE=str(args.stride),
         XRACK_RT_WAVEFRONT="1" if mode == "wave" else "0",
         XRACK_GPU_REPORT="1",
+        XRACK_ASYNC_PROGRAMS="1" if args.async_programs else "0",
     )
     return env
+
+
+def compiler_count() -> int | None:
+    """Best-effort context for noisy timings. Never record process arguments."""
+    try:
+        names = {
+            "rustc",
+            "clippy-driver",
+            "clang",
+            "clang++",
+            "ld.lld",
+            "rust-lld",
+            "xrack_codegen_driver",
+            "cl",
+            "link",
+        }
+        if os.name == "nt":
+            lines = subprocess.check_output(
+                ["tasklist", "/fo", "csv", "/nh"],
+                text=True,
+                errors="replace",
+                timeout=8,
+            )
+            processes = [
+                r[0].lower().removesuffix(".exe")
+                for r in csv.reader(lines.splitlines())
+                if r
+            ]
+        else:
+            lines = subprocess.check_output(
+                ["ps", "-A", "-o", "comm="], text=True, errors="replace", timeout=8
+            )
+            processes = [Path(p.strip()).name for p in lines.splitlines()]
+        return sum(p in names for p in processes)
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def invoke(
@@ -370,11 +407,12 @@ def compare(
         or reference["cases"].keys() != current["cases"].keys()
     ):
         raise ValueError("Mismatched workloads or case sets")
-    if not args.quality_only and fingerprint(current["adapter"]) != fingerprint(
-        reference["adapter"]
+    if not args.quality_only and (
+        fingerprint(current["adapter"]) != fingerprint(reference["adapter"])
+        or current.get("os") != reference.get("os")
     ):
         raise ValueError(
-            "Different GPU or driver. Use --quality-only for an image comparison."
+            "Different GPU, driver or OS. Use --quality-only for an image comparison."
         )
     errors = []
     for key, case in current["cases"].items():
@@ -427,6 +465,10 @@ img{width:100%;height:auto;max-height:460px;object-fit:contain;background:#111c2
     content.append(
         f'<small>XRACK / OFFSCREEN GPU LAB</small><h1 class="{"pass" if status == "passed" else "fail"}">{status.upper()}</h1>'
     )
+    if any(v for v in result["compiler_counts"].values()):
+        content.append(
+            '<p class="fail">Compiler processes were active at a case boundary. Repeat under controlled load before attributing a timing change to the renderer.</p>'
+        )
     a = result.get("adapter")
     if a:
         content.append(
@@ -517,6 +559,16 @@ def arguments() -> argparse.Namespace:
         action="store_true",
         help="Compare pixels across GPUs or driver versions",
     )
+    p.add_argument(
+        "--async-programs",
+        action="store_true",
+        help="Exercise async compilation instead of deterministic synchronous pipeline creation",
+    )
+    p.add_argument(
+        "--require-idle",
+        action="store_true",
+        help="Reject runs where compiler processes are observed at case boundaries",
+    )
     p.add_argument("--time-pct", type=float, default=20.0)
     p.add_argument("--memory-pct", type=float, default=10.0)
     p.add_argument("--pixel-pct", type=float, default=0.1)
@@ -547,6 +599,7 @@ def main() -> int:
         "status": "failed",
         "os": platform.platform(),
         "cases": {},
+        "compiler_counts": {},
         "errors": [],
         "require": args.require,
         "quality_only": args.quality_only,
@@ -555,7 +608,15 @@ def main() -> int:
         },
         "workload": {
             k: vars(args)[k]
-            for k in ("scale", "stride", "units", "warmup", "frames", "rounds")
+            for k in (
+                "scale",
+                "stride",
+                "units",
+                "warmup",
+                "frames",
+                "rounds",
+                "async_programs",
+            )
         },
     }
     try:
@@ -571,6 +632,12 @@ def main() -> int:
         for scene in args.scenes:
             for mode in args.modes:
                 key = f"{scene}-{mode}"
+                count = compiler_count()
+                result["compiler_counts"][key] = count
+                if args.require_idle and count != 0:
+                    raise RuntimeError(
+                        f"Cannot establish idle conditions for {key}. Observed compiler count {count}"
+                    )
                 case = run_scene(
                     args,
                     args.bin_dir.absolute(),

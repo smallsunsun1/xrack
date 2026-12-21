@@ -32,6 +32,7 @@ class GpuLab(unittest.TestCase):
             quality_only=False,
             require="query",
             stride=2,
+            async_programs=False,
             adapter="Apple",
             power="high",
             backend="metal",
@@ -138,6 +139,7 @@ class GpuLab(unittest.TestCase):
             env = lab.environment(self.options, "wave")
             self.assertEqual(env["XRACK_RAY_TRACING"], "query")
             self.assertEqual(env["XRACK_RT_WAVEFRONT"], "1")
+            self.assertEqual(env["XRACK_ASYNC_PROGRAMS"], "0")
             self.assertEqual(env["WGPU_BACKEND"], "metal")
             self.assertEqual(env["XRACK_GPU_REQUIRE"], "query")
             for k in ("XRACK_XRG", "XRACK_RT_LOD_BIAS", "XRACK_RENDER_SCALE"):

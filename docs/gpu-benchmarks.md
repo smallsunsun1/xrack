@@ -35,8 +35,9 @@ low-power adapter preference. The benchmark prefers high performance.
 | `XRACK_GPU_REQUIRE` | `any` accepts software devices. `hardware` requires an integrated or discrete GPU. `query` additionally requires enabled Ray Query and GPU hit/miss verification. `dedicated` adds a conservative model check. |
 | `XRACK_GPU_REPORT` | Set to 1 for machine-readable Ironwood resource and device data on stderr after a replay. |
 
-The model check recognizes selected Apple M-series and NVIDIA GeForce RTX
-families. It rejects unknown devices. It uses adapter metadata and cannot
+The model check recognizes Apple M1 and M2 as lacking dedicated RT units.
+It accepts known M3 through M5 family labels or GeForce RTX 20 through
+50 series labels with the NVIDIA vendor ID. It rejects unknown devices. It uses adapter metadata and cannot
 prove which execution units a driver selected for a dispatch. Use `query`
 on a supported GPU family outside the table. Record a vendor profiler trace
 before claiming dedicated hardware utilization. The adapter and driver
@@ -46,9 +47,9 @@ identity in the report should always match the intended machine.
 
 ```sh
 python3 -B tools/profiling/gpu_bench.py --bin-dir "$bin" --backend metal \
-  --require query --modes off,query,wave --output /tmp/xrack-baseline
+  --require query --modes off,compute,query,wave --warmup 12 --frames 32 --output /tmp/xrack-baseline
 python3 -B tools/profiling/gpu_bench.py --bin-dir "$bin" --backend metal \
-  --require query --modes off,query,wave --output /tmp/xrack-candidate \
+  --require query --modes off,compute,query,wave --warmup 12 --frames 32 --output /tmp/xrack-candidate \
   --baseline /tmp/xrack-baseline
 ```
 
@@ -97,6 +98,15 @@ and Linux systems. A software driver checks integration and fallback only.
 
 ## Regression gates
 
+For repeatable image comparisons the runner uses synchronous pipeline creation.
+Use `--async-programs` for a separate async-compiler baseline. This switch
+only affects benchmark subprocesses. Do not compare these two profiles as
+if they were the same workload. Small fixtures explicitly publish a new
+property value and verify that fresh color draws and active ray passes ran.
+Case boundaries record the number of observed compiler processes. Use
+`--require-idle` to reject a sample when a compiler is observed or the
+check is unavailable. This check cannot rule out other background activity.
+
 The default limits are starting points. Set them per workload after
 collecting repeated measurements on stable hardware.
 
@@ -105,7 +115,7 @@ collecting repeated measurements on stable hardware.
 - Mean absolute RGBA8 error above `--mae` (0.5) or more than `--pixel-pct`
   (0.1%) of pixels changing by at least eight levels in any channel.
 
-Use `--quality-only` for a cross-driver or cross-GPU image comparison.
+Use `--quality-only` for an image comparison across OS, driver or GPU changes.
 It disables timing and memory gates. A mismatched raster, active backend
 mode or workload still fails. Resource figures are sampled engine budgets
 and optional allocator totals, with overlapping categories. Do not sum them
