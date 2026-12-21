@@ -363,13 +363,15 @@ fn camera_depth_and_shadow_preserve_off_camera_casters() -> Result<()> {
         return Ok(());
     }
     let mut direct = setup()?;
-    // WARP can lose the device rasterizing the full atlas. Keep the same
-    // instances, culling threshold and passes, with fewer pixels to shade.
-    compare_depth_and_shadows(&mut gpu, &mut direct, 160, 90, 128)?;
     let info = gpu.device.adapter_info();
-    if info.backend != wgpu::Backend::Dx12 || info.device_type != wgpu::DeviceType::Cpu {
+    let warp = info.backend == wgpu::Backend::Dx12 && info.device_type == wgpu::DeviceType::Cpu;
+    assert_eq!(gpu.scene3d.indirect_depth, !warp);
+    if !warp {
         compare_depth_and_shadows(&mut gpu, &mut direct, 640, 360, 1024)?;
     }
+    // Exercise the software adapter path on hardware as well.
+    gpu.scene3d.indirect_depth = false;
+    compare_depth_and_shadows(&mut gpu, &mut direct, 160, 90, 128)?;
     Ok(())
 }
 
@@ -391,22 +393,34 @@ fn compare_depth_and_shadows(
     properties.insert("height", Length(f64::from(height)).into());
     properties.insert("shadow-map-size", Value::Int(atlas));
     let input = Interaction::default();
-    for (yaw, shadows) in [(3., false), (3., true), (12., true), (-9., false)] {
+    for (yaw, shadows, ao) in [
+        (3., false, false),
+        (3., false, true),
+        (3., true, true),
+        (12., true, true),
+        (-9., false, true),
+    ] {
         camera(&mut window, yaw, true);
         let values = &mut window.children[0].properties;
         values.insert("depth-prepass", Value::Bool(true));
-        values.insert("ambient-occlusion", Value::Bool(true));
+        values.insert("ambient-occlusion", Value::Bool(ao));
         values.insert("shadows", Value::Bool(shadows));
         let before = gpu.scene_draw_stats();
-        eprintln!("Culled frame yaw={yaw} shadows={shadows}");
+        eprintln!("Culled frame yaw={yaw} shadows={shadows} ao={ao}");
         let actual = gpu.snapshot(&window, width, height, 1., &input)?.rgba;
         let after = gpu.scene_draw_stats();
-        assert!(after.shared_depth_draws > before.shared_depth_draws);
+        if gpu.scene3d.indirect_depth {
+            assert!(after.shared_depth_draws > before.shared_depth_draws);
+        } else {
+            assert_eq!(after.shared_depth_draws, before.shared_depth_draws);
+            assert!(after.culled_instances > before.culled_instances);
+            assert!(after.material_depth_prepass_draws > before.material_depth_prepass_draws);
+        }
         if shadows {
             assert!(gpu.scene_shadow_passes() > 0);
         }
         camera(&mut window, yaw, false);
-        eprintln!("Direct frame yaw={yaw} shadows={shadows}");
+        eprintln!("Direct frame yaw={yaw} shadows={shadows} ao={ao}");
         let expected = direct.snapshot(&window, width, height, 1., &input)?.rgba;
         assert!(actual.chunks_exact(4).any(|p| p != &actual[..4]));
         assert!(

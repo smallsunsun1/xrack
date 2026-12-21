@@ -3938,9 +3938,11 @@ Run `bazel run //examples/puzzle3d:play_material_depth -- --depth-sort` to compa
 
 #### Opaque depth prepass
 
-`SceneView3D.depth-prepass: bool` Default closes. Set to `true` the lightweight colorer will be used first to write the depth of the visible opacity and Alpha tailoring grid, allowing subsequent material colours to skip through the blocked pieces. Pre-channels are reused for visibility, case batches, animation vertes and tailoring texture. The depth is written at a very small deviation behind the actual surface, the colour channel is then written into the actual value, and the same depth surface remains in the original drawing order.
+`SceneView3D.depth-prepass: bool` defaults to `false`. When enabled, a lightweight shader first writes depth for visible opaque and alpha-tested meshes. The material pass can then skip pixels hidden by nearer surfaces. Both passes use the same visibility, instance transforms, animated vertices and alpha masks. A small depth bias lets the color pass write the final depth while preserving draw order for coplanar surfaces.
 
-Transparent blends, penetrators and model particles follow their own channels. Individual materials can also be used `depth-draw-mode: "opaque-prepass"` to control their coverage, and both settings can be used at the same angle. Line box mode is covered by a segment, and the view header skips this path when it is enabled. When overlapping objects are large and material components are expensive, post-enabled gains can be tested. Additional depth mapping is also costed. [Interactive examples](../examples/puzzle3d/material_depth.xr)
+Blended surfaces, transmission and model particles use separate passes. You can combine this setting with a material's `depth-draw-mode: "opaque-prepass"`. Wireframe mode skips the scene prepass. Measure the extra depth pass against the shading work it saves, especially in scenes with heavy overlap or expensive materials. [Try the interactive example](../examples/puzzle3d/material_depth.xr).
+
+On the Windows DX12 software adapter (WARP), XRack computes instance visibility on the CPU when a view requests a depth prepass or ambient occlusion. The renderer still draws the depth and color passes and retains off-camera shadow casters.
 
 #### Material debug view
 
