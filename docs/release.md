@@ -137,4 +137,6 @@ and uploads them to the existing GitHub Release. See the [C++ bindings guide](..
 
 [CI](../.github/workflows/ci.yml) tests Cargo desktop dependencies and the Bazel compiler on macOS arm64, Linux x64 and arm64, and Windows x64 and arm64. Each platform runs AOT and interpreter examples outside the checkout with staged release artifacts and uploads archives and checksums. The Linux x64 job also uploads Cargo-verified runtime packages. Use `//tests:gpu_test` for local hardware GPU tests.
 
+Windows Cargo jobs verify a pinned [DirectX Shader Compiler archive](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611) and select the runner's native DLLs for wgpu. The test harness runs one case at a time to avoid contention between WARP devices. The depth and shadow comparison logs each camera angle and rendering path before readback. These settings apply only to the CI job.
+
 Compiler jobs use `setup-bazel` to cache Bazelisk, downloaded dependencies, and build outputs. Caches are isolated by OS and architecture. Download cache keys track Bazel, `MODULE.bazel`, and `Cargo.lock`. Build cache keys also track Bazel build rules. Windows jobs use the repository's Actions variables for the two Microsoft license acknowledgments.

@@ -380,6 +380,11 @@ fn compare_depth_and_shadows(
     height: u32,
     atlas: i64,
 ) -> Result<()> {
+    let adapter = gpu.device.adapter_info();
+    eprintln!(
+        "Depth and shadow comparison on {:?} {} ({}) at {width}x{height}, atlas {atlas}",
+        adapter.backend, adapter.name, adapter.driver
+    );
     let mut window = scene(4096, false);
     let properties = &mut window.children[0].properties;
     properties.insert("width", Length(f64::from(width)).into());
@@ -393,23 +398,16 @@ fn compare_depth_and_shadows(
         values.insert("ambient-occlusion", Value::Bool(true));
         values.insert("shadows", Value::Bool(shadows));
         let before = gpu.scene_draw_stats();
-        let context = |path, error| {
-            format!("{path} {width}x{height} yaw={yaw} shadows={shadows} atlas={atlas}: {error}")
-        };
-        let actual = gpu
-            .snapshot(&window, width, height, 1., &input)
-            .map_err(|err| context("culled", err))?
-            .rgba;
+        eprintln!("Culled frame yaw={yaw} shadows={shadows}");
+        let actual = gpu.snapshot(&window, width, height, 1., &input)?.rgba;
         let after = gpu.scene_draw_stats();
         assert!(after.shared_depth_draws > before.shared_depth_draws);
         if shadows {
             assert!(gpu.scene_shadow_passes() > 0);
         }
         camera(&mut window, yaw, false);
-        let expected = direct
-            .snapshot(&window, width, height, 1., &input)
-            .map_err(|err| context("direct", err))?
-            .rgba;
+        eprintln!("Direct frame yaw={yaw} shadows={shadows}");
+        let expected = direct.snapshot(&window, width, height, 1., &input)?.rgba;
         assert!(actual.chunks_exact(4).any(|p| p != &actual[..4]));
         assert!(
             actual == expected,

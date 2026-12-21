@@ -69,6 +69,25 @@ jobs:
         if: hashFiles('tools/release/version.py') != ''
         shell: bash
         run: python tools/release/version.py check
+      - name: Use native DirectX Shader Compiler for Windows software rendering
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          $url = 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip'
+          Invoke-WebRequest -Uri $url -OutFile $archive -MaximumRetryCount 3
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113') {
+            throw 'Unexpected DirectX Shader Compiler archive checksum'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'dxc'
+          Expand-Archive -Path $archive -DestinationPath $root
+          $bin = Join-Path $root 'bin' ($env:RUNNER_ARCH.ToLowerInvariant())
+          if (!(Test-Path (Join-Path $bin 'dxcompiler.dll'))) { throw "Missing DXC in $bin" }
+          $bin >> $env:GITHUB_PATH
+          'WGPU_DX12_COMPILER=dxc' >> $env:GITHUB_ENV
+          # Avoid competing WARP devices during readback and retain the current frame on crashes.
+          'RUST_TEST_THREADS=1' >> $env:GITHUB_ENV
+          'RUST_TEST_NOCAPTURE=1' >> $env:GITHUB_ENV
       - name: Test Cargo runtime and desktop host
         shell: bash
         run: |
