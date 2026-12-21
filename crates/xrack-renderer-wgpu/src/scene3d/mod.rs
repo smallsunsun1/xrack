@@ -703,7 +703,6 @@ pub(super) struct SceneRenderer {
     native_anisotropy: bool,
     compute_instances: bool,
     indirect_instances: bool,
-    indirect_depth: bool,
     storage_geometry: bool,
     linked_transparency_supported: bool,
     per_sample_shading: bool,
@@ -2302,9 +2301,6 @@ impl SceneRenderer {
         );
         scene.indirect_instances = scene.compute_instances
             && capabilities.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        let info = adapter.get_info();
-        scene.indirect_depth =
-            info.backend != wgpu::Backend::Dx12 || info.device_type != wgpu::DeviceType::Cpu;
         scene.native_anisotropy =
             capabilities.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
         scene.linked_transparency_supported = capabilities.contains(
@@ -4628,14 +4624,7 @@ impl SceneRenderer {
         // passes. Each material run keeps its own stable output slice.
         let keep_casters = node.boolean("shadows", false);
         scene.instances.retain_shadow_rows(keep_casters);
-        // WARP can lose the device when the same indirect commands feed
-        // auxiliary depth and color. Use the existing CPU visibility mask
-        // for these views, including the mixed-material planning path.
-        let requested_depth = node.boolean("depth-prepass", false);
-        let ambient_occlusion = node.boolean("ambient-occlusion", false);
-        let indirect = self.indirect_instances
-            && (self.indirect_depth || !(requested_depth || ambient_occlusion));
-        let gpu_plan = if indirect
+        let gpu_plan = if self.indirect_instances
             && !offscreen
             && !depthless
             && raster == RasterMode::Fill
@@ -4674,7 +4663,7 @@ impl SceneRenderer {
         // on the device. Mixed streams use their full visibility mask below.
         let gpu_plan = if gpu_plan.is_none()
             && instances::batch_materials()
-            && indirect
+            && self.indirect_instances
             && !offscreen
             && !depthless
             && raster == RasterMode::Fill
@@ -4684,8 +4673,8 @@ impl SceneRenderer {
             && culling_filter.is_none()
             && culling_camera.sections().is_empty()
             && culling_camera.frustum_culling(node)
-            && !ambient_occlusion
-            && !keep_casters
+            && !node.boolean("ambient-occlusion", false)
+            && !node.boolean("shadows", false)
             && let Some((set, rows)) = instances.as_ref().zip(objects)
             && set.rigid_stream()
         {
@@ -4800,6 +4789,7 @@ impl SceneRenderer {
         // also request the prepass for large imported triangle streams.
         static MODE: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
         let depth_policy = MODE.get_or_init(|| std::env::var_os("XRACK_SCENE_HIZ"));
+        let requested_depth = node.boolean("depth-prepass", false);
         let scene_hiz = depth_policy.as_deref() != Some(std::ffi::OsStr::new("0"))
             && self.storage_geometry
             && self.triangle_path != world::TrianglePath::Hardware
@@ -5230,7 +5220,7 @@ impl SceneRenderer {
         // Retain camera visibility for picking, animation, shadows and
         // auxiliary depth. Only the primary color stream is partitioned.
         let gpu_plan = if gpu_plan.is_none()
-            && indirect
+            && self.indirect_instances
             && !offscreen
             && !depthless
             && raster == RasterMode::Fill

@@ -3942,8 +3942,6 @@ Run `bazel run //examples/puzzle3d:play_material_depth -- --depth-sort` to compa
 
 Blended surfaces, transmission and model particles use separate passes. You can combine this setting with a material's `depth-draw-mode: "opaque-prepass"`. Wireframe mode skips the scene prepass. Measure the extra depth pass against the shading work it saves, especially in scenes with heavy overlap or expensive materials. [Try the interactive example](../examples/puzzle3d/material_depth.xr).
 
-On the Windows DX12 software adapter (WARP), XRack computes instance visibility on the CPU when a view requests a depth prepass or ambient occlusion. The renderer still draws the depth and color passes and retains off-camera shadow casters.
-
 #### Material debug view
 
 In `SceneView3D` settings `material-debug: string` you can see a data of the current material or light, the default value is `"none"`. Debug view contains material paste, vertex mask and `scene_material` modified results and adheres to transparent mix, Alpha tailor and configured MSAA or SSAA.

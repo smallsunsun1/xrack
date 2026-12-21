@@ -88,6 +88,20 @@ jobs:
           # Avoid competing WARP devices during readback and retain the current frame on crashes.
           'RUST_TEST_THREADS=1' >> $env:GITHUB_ENV
           'RUST_TEST_NOCAPTURE=1' >> $env:GITHUB_ENV
+      - name: Stage Microsoft WARP for the ARM64 depth and occlusion comparison
+        if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'warp.zip'
+          $url = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg'
+          Invoke-WebRequest -Uri $url -OutFile $archive -MaximumRetryCount 3
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5') {
+            throw 'Unexpected Direct3D WARP archive checksum'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'warp'
+          Expand-Archive -Path $archive -DestinationPath $root
+          $dll = Get-Item (Join-Path $root 'build/native/bin/arm64/d3d10warp.dll')
+          "XRACK_TEST_WARP_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
       - name: Test Cargo runtime and desktop host
         shell: bash
         run: |
