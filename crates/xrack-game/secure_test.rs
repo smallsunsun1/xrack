@@ -425,12 +425,13 @@ async fn verify_asset_edits(
     let base = vec![7; 262144 + 20];
     let mut next = base.clone();
     next[262145] = 9;
-    MapFile::new(dir.join("scene.tmj")).save(scene)?;
+    let catalog = xrack_game::scenes::SceneCatalog::default();
+    MapFile::new(dir.join(catalog.file(catalog.entry())?)).save(scene)?;
     let service = DocumentServer::project(
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         4,
         dir,
-        &Default::default(),
+        &catalog,
         std::collections::BTreeMap::from([(name.to_owned(), base.clone())]),
         &reg,
     )
