@@ -17,6 +17,11 @@ A native host can call `xrack_renderer_wgpu::configure_ray_tracing("auto", "off"
 once before creating its first renderer. Configuration is process-wide.
 Changing a shell variable after startup has no effect.
 
+On Mesa 25.2.8, the llvmpipe software Vulkan driver reports Ray Query
+support but can crash when building the first triangle acceleration
+structure. XRack uses the compute BVH in `auto` mode on this driver.
+Explicit `query` mode returns an unsupported-adapter error.
+
 | Setting | Values |
 | --- | --- |
 | `XRACK_RAY_TRACING` | `off` (default), `auto` (request inline queries and fall back to compute if unavailable), `query` (require the experimental device feature), `compute` (portable shader traversal) |

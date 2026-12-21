@@ -1,6 +1,15 @@
 //! Inline Ray Query backend. Only opt-in adapters request experimental features.
 use wgpu::{self as w, util::DeviceExt};
 
+// This software driver advertises ray queries but faults in the first BLAS
+// submission, before wgpu can report an error or retry with a compute BVH.
+fn broken_blas(backend: w::Backend, kind: w::DeviceType, driver: &str, version: &str) -> bool {
+    backend == w::Backend::Vulkan
+        && kind == w::DeviceType::Cpu
+        && driver == "llvmpipe"
+        && version.split([' ', '-']).take(2).eq(["Mesa", "25.2.8"])
+}
+
 pub(crate) fn request(descriptor: &mut w::DeviceDescriptor<'_>, adapter: &w::Adapter) -> bool {
     let feature = w::Features::EXPERIMENTAL_RAY_QUERY;
     let limits = adapter.limits();
@@ -10,6 +19,15 @@ pub(crate) fn request(descriptor: &mut w::DeviceDescriptor<'_>, adapter: &w::Ada
         || limits.max_blas_geometry_count == 0
         || limits.max_blas_primitive_count == 0
     {
+        return false;
+    }
+    let info = adapter.get_info();
+    if broken_blas(
+        info.backend,
+        info.device_type,
+        &info.driver,
+        &info.driver_info,
+    ) {
         return false;
     }
     descriptor.required_features |= feature;
@@ -152,6 +170,18 @@ pub(crate) fn shaders(multi: bool, query: bool, wave: bool, gi: bool) -> [String
 #[cfg(test)]
 pub(crate) mod tests {
     #[test]
+    fn reject_only_the_affected_software_driver() {
+        use w::Backend::{Metal, Vulkan};
+        use w::DeviceType::{Cpu, DiscreteGpu};
+
+        let version = "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)";
+        assert!(broken_blas(Vulkan, Cpu, "llvmpipe", version));
+        assert!(!broken_blas(Vulkan, DiscreteGpu, "radv", version));
+        assert!(!broken_blas(Metal, Cpu, "llvmpipe", version));
+        assert!(!broken_blas(Vulkan, Cpu, "llvmpipe", "Mesa 25.2.9"));
+    }
+
+    #[test]
     fn shader_variants() {
         use wgpu::naga::{front::wgsl, valid};
         for multi in [false, true] {
@@ -185,7 +215,14 @@ pub(crate) mod tests {
             a.features().contains(w::Features::EXPERIMENTAL_RAY_QUERY)
         );
         if !request(&mut desc, &a) {
-            eprintln!("No ray query adapter, skipping native checks");
+            eprintln!("Checking the standard device without experimental Ray Query");
+            assert!(
+                !desc
+                    .required_features
+                    .contains(w::Features::EXPERIMENTAL_RAY_QUERY)
+            );
+            let (d, _) = pollster::block_on(a.request_device(&desc))?;
+            assert!(!d.features().contains(w::Features::EXPERIMENTAL_RAY_QUERY));
             return Ok(());
         }
         let (d, q) = pollster::block_on(a.request_device(&desc))?;
