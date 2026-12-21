@@ -88,8 +88,8 @@ jobs:
           # Avoid competing WARP devices during readback and retain the current frame on crashes.
           'RUST_TEST_THREADS=1' >> $env:GITHUB_ENV
           'RUST_TEST_NOCAPTURE=1' >> $env:GITHUB_ENV
-      - name: Stage Microsoft WARP for the ARM64 depth and occlusion comparison
-        if: matrix.os == 'windows-11-arm'
+      - name: Stage native Microsoft WARP for the depth and occlusion comparison
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'warp.zip'
@@ -100,7 +100,8 @@ jobs:
           }
           $root = Join-Path $env:RUNNER_TEMP 'warp'
           Expand-Archive -Path $archive -DestinationPath $root
-          $dll = Get-Item (Join-Path $root 'build/native/bin/arm64/d3d10warp.dll')
+          $arch = $env:RUNNER_ARCH.ToLowerInvariant()
+          $dll = Get-Item (Join-Path $root "build/native/bin/$arch/d3d10warp.dll")
           "XRACK_TEST_WARP_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
       - name: Test Cargo runtime and desktop host
         shell: bash

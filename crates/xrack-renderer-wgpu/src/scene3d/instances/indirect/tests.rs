@@ -356,8 +356,8 @@ fn native_indirect_reuses_commands_across_camera_changes() -> Result<()> {
     Ok(())
 }
 
-// The Windows runner's inbox ARM64 WARP loses the device when the AO
-// shader is first used. Load the verified SDK driver before creating D3D
+// The Windows runners' inbox WARP can time out or lose the device during
+// the first AO frame. Load the verified SDK driver before creating D3D
 // resources, in a fresh test process with no previous DXGI adapters.
 #[cfg(windows)]
 fn warp_worker(path: &str) -> Result<bool> {
