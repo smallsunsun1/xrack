@@ -489,6 +489,7 @@ pub struct Canvas<T: Renderer> {
 /// Painter font state saved while drawing with another font registry.
 #[doc(hidden)]
 #[must_use]
+#[derive(Debug)]
 pub struct CanvasTextContextState {
     text_context: Rc<RefCell<TextContextImpl>>,
     glyph_atlas: Rc<GlyphAtlas>,
@@ -1033,10 +1034,10 @@ where
 
     /// Sets a new render target. All drawing operations after this call will happen on the provided render target
     pub fn set_render_target(&mut self, target: RenderTarget) {
-        if let RenderTarget::Image(id) = target {
-            if self.pending_image_deletions.contains(&id) || self.images.info(id).is_none() {
-                return;
-            }
+        if let RenderTarget::Image(id) = target
+            && (self.pending_image_deletions.contains(&id) || self.images.info(id).is_none())
+        {
+            return;
         }
         if self.current_render_target != target {
             self.append_cmd(Command::new(CommandType::SetRenderTarget(target)));

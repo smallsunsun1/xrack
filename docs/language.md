@@ -2,6 +2,8 @@
 
 [Back to the project README](../README.md)
 
+Start with the counter below. Use [bindings](#property-bindings-and-callbacks) for derived values, [signals](#typed-signals-and-rust-slots) to notify a host and [repeated rows](models.md#animating-repeated-rows) for dynamic collections. [AnimationSequence](controls.md#animationsequence-and-springcurve) and [RangeGestureHandler](models.md#rangegesturehandler) use ordinary component imports, typed fields and callbacks.
+
 ```xr
 export component Counter inherits Window {
     in-out property <int> count: 0;
@@ -51,7 +53,7 @@ rename(new-name) => {
 
 The value given here follows the whole attribute writing rule. `user` shall be declared as written storage. Direct value to `root.user.name` is still not supported.
 
-The normal computation binding, written directly on elements, also uses caches, for example, `Text { text <- "计数：" + root.count; }`. When the pure call is re-registered by Rust, the binding that depends on it will expire. Generates components to reuse clean `Node` snapshots by `Component::render_shared()`.
+The normal computation binding, written directly on elements, also uses caches, for example, `Text { text <- "Count: " + root.count; }`. When the pure call is re-registered by Rust, the binding that depends on it will expire. Generates components to reuse clean `Node` snapshots by `Component::render_shared()`.
 
 The `for` built-in element saves the scene and bind cache of each line by location. Custom components can be used as an anonymous duplicate item in an ordinary layout with sub-components or named slots. The example of the component is saved by a model line and the local status of the line is maintained when moving the record. Replaces the list of strings by comparing the used rows, with the same value as the original binding. Embedded `for` tracks dependency, `if` hidden list will wait until it is shown again. In the horizontal, vertical, grid, flow and Flexbox layouts, the duplicate results of the unspecified position are shared with the adjacent sub-items in layout spacing and orbits. A repeat result is arranged vertically when no layout rules exist for general packagings. When repeating the item designation `x` or `y`, the group is placed by coordinates. Normal duplicate items generate up to 4096 rows.
 
@@ -194,7 +196,7 @@ component StatusLine inherits VerticalLayout {
 }
 ```
 
-There are named entries that can be imported as attributes, callback parameters or recorded fields. The default is the first, and the payload field uses the respective default values. Construct values with `RequestState::Idle`, `RequestState::Ready("结果")` or `RequestState::Failed { message: "失败", retryable: true }`. AOT produces the original Rust `enum` for the host, the attribute and the callback directly using the type of generation.
+There are named entries that can be imported as attributes, callback parameters or recorded fields. The default is the first, and the payload field uses the respective default values. Construct values with `RequestState::Idle`, `RequestState::Ready("Result")` or `RequestState::Failed { message: "Failed", retryable: true }`. AOT produces the original Rust `enum` for the host, the attribute and the callback directly using the type of generation.
 
 Both `match` require a list of all variants and only once each. Disables each load field by the shape of the declaration, with the use of `_` ignores the field or gives a local aliases to the life name. The binding is only visible in that branch and read-only. The expression is only for the selected result, and the tree form shows the elements of the selected branch.
 
@@ -655,7 +657,7 @@ export component Counter inherits Window {
 }
 ```
 
-The list `default` specifies the default language, `[locales]` maps the language identifier to the `.ftl` path of the relative list. For example `en-US = "en-US.ftl"` and `zh-CN = "zh-CN.ftl"`. The Chinese language package can be written `counter-count = 计数：{ $count }`. Compilers check the words in the default language and the parameters cited in the translation. When other languages are missing a note, the article returns to the default language.
+The list `default` specifies the default language, `[locales]` maps the language identifier to the `.ftl` path of the relative list. For example `en-US = "en-US.ftl"` and `zh-CN = "zh-CN.ftl"`. The Chinese language package can be written `counter-count = Count: { $count }`. Compilers check the words in the default language and the parameters cited in the translation. When other languages are missing a note, the article returns to the default language.
 
 Bazel `xr_ui_library` uses `assets` to declare a list and all language files. Cargo uses `xrackc --cargo` to track these inputs, and the language package is embedded with the generation code. Desktop host `Desktop::set_locale("zh-CN")` updates open windows and trays. Android and iOS apply the default system language preference, or you can use the same interface to specify the applicable language. [Move End Usage](mobile.md#app-language) No window rendering can also be shared by `new_with_locale(context)` generating the component `LocaleContext` and then called `context.set_locale("zh-CN")`.
 

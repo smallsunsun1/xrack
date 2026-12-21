@@ -3930,6 +3930,19 @@ impl SceneModel {
         self.render_geometry_with_references(camera, SceneLodFade::default(), None, false)
     }
 
+    /// Pick one authored level per ray receiver without changing raster or picking LOD.
+    /// No blended coverage or projected decals belong in an acceleration structure.
+    #[doc(hidden)]
+    pub fn ray_geometry(&self, camera: &SceneCamera, bias: f64) -> Arc<SceneGeometry> {
+        let mut view = *camera;
+        if bias.is_finite() && bias > 0.0 {
+            let factor = bias.clamp(0.125, 16.0);
+            view.lod_bias *= factor;
+            view.subtree_lod_bias *= factor;
+        }
+        self.base_geometry(&view)
+    }
+
     /// Choose the camera's draw geometry and the optional LOD coverage.
     #[doc(hidden)]
     pub fn render_geometry(

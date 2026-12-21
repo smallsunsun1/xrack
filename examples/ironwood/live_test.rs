@@ -36,7 +36,7 @@ fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
     let generation = ui.component().source_generation();
     let original = fs::read_to_string(&path)?;
     let original_x = ui.bounds("key-base").x;
-    let edit = live_fixture::shift_keep_key(&original, 3);
+    let edit = live_fixture::shift_keep_key(&original, 3)?;
     assert_ne!(original, edit);
     let start = Instant::now();
     fs::write(&path, edit)?;

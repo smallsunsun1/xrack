@@ -1,0 +1,80 @@
+import { Tool, IconTool, LanguageChoice } from "controls.xr";
+
+export component EditorToolbar inherits Rectangle {
+    in property <bool> alone;
+    in property <bool> player;
+    in property <bool> playing;
+    in property <bool> paused;
+    in property <bool> online;
+    in property <bool> hub;
+    in property <bool> landscape;
+    in property <bool> live;
+    in property <bool> tools-open;
+    in property <bool> layout-menu;
+    in property <bool> conflict;
+    in property <bool> disconnected;
+    in property <int> unsaved;
+    in property <int> panel;
+    in property <int> follow-id;
+    in property <string> scene-label;
+    in property <string> room;
+    in property <string> ui-language;
+    in property <length> workspace-width;
+    signal open-files();
+    signal open-logic();
+    signal open-landscape();
+    signal open-layouts();
+    signal command(name:string);
+    signal panel-picked(tab:int);
+    signal locale-picked(language:string);
+    width: 100%;
+    height: 66px;
+    background: #00000000;
+
+    // Scene navigation, play controls and editor-wide actions are separate groups.
+    Rectangle { width:100%;height:66px;background:#141d29;
+        Rectangle {y:65px;width:100%;height:1px;background:#2c394a;}
+        Path {x:16px;y:20px;width:26px;height:26px;viewbox-width:32;viewbox-height:32;stroke:#00000000;fill:#6ce1cc;
+            commands:"M1 4 H10 L17 13 L13 18 Z M20 4 H30 L20 16 L30 28 H20 L14 20 L18 15 Z M8 20 L12 25 L10 28 H1 Z";}
+        Rectangle {x:260px;y:22px;width:1px;height:22px;background:#364357;}
+        Rectangle {x <- root.workspace-width - 152px;y:22px;width:1px;height:22px;background:#364357;}
+    }
+    files := Tool {quiet:true;visible <- !root.player && !root.playing && !root.online;x:49px;y:16px;width:60px;title <- @tr("file");active <- root.hub;
+        run=>{root.open-files.emit();}}
+    Text {visible <- root.playing || root.online;x:49px;y:22px;text:"XRack";font-size:16px;font-weight:680;color:#d3e5ec;}
+    project-tab := Tool {x:116px;y:16px;width:132px;title <- (root.unsaved>0?"● ":"")+root.scene-label+"  ▾";active <- root.panel==1;run=>{root.panel-picked.emit(1);}}
+    logic-tab := Tool {quiet:true;x:274px;y:16px;width:45px;title <- @tr("behavior");active <- root.panel==2 || root.panel==4 || root.panel==5 || root.panel==6;
+        run=>{root.panel-picked.emit(root.panel==4?4:2);}}
+    xr-tab := Tool {quiet:true;x:322px;y:16px;width:88px;title <- @tr("blueprint");active <- root.panel==10;
+        run=>{root.open-logic.emit();}}
+    debug-tab := Tool {quiet:true;x:413px;y:16px;width:62px;title <- @tr("diagnostics");active <- root.panel==3 || root.panel==7;run=>{root.panel-picked.emit(3);}}
+    terrain-mode := Tool {quiet:true;visible <- !root.playing && !root.online;x:478px;y:16px;width:66px;title <- @tr("world-2");active <- root.landscape;run=>{root.open-landscape.emit();}}
+    play := Tool {play-action:true;glyph <- root.playing && !root.paused ? "M4 3 H7 V17 H4 Z M12 3 H15 V17 H12 Z" : "M5 3 L16 10 L5 17 Z";
+        x <- root.workspace-width/2 - (root.playing ? 100px : 40px);y:15px;width <- root.playing ? 92px : 84px;height:36px;active:true;
+        title <- root.playing ? (root.paused ? @tr("resume-2") : @tr("pause")) : @tr("play-2");run=>{root.command.emit(root.playing ? "pause" : "play");}}
+    step-one := Tool {x <- root.workspace-width/2 - 2px;y:16px;width:64px;title <- @tr("step");visible <- root.playing;run=>{root.command.emit("step");}}
+    stop := Tool {x <- root.workspace-width/2 + 68px;y:16px;width:64px;title <- @tr("stop");visible <- root.playing;run=>{root.command.emit("stop");}}
+    live-edit := Tool {visible <- root.playing;x <- root.workspace-width - 446px;y:16px;width:63px;title <- @tr("debug");active <- root.live;run=>{root.command.emit("live");}}
+    restart-game := Tool {visible <- root.playing;x <- root.workspace-width - 378px;y:16px;width:67px;title <- @tr("restart");run=>{root.command.emit("restart");}}
+    restore-game := Tool {visible <- root.playing;x <- root.workspace-width - 306px;y:16px;width:53px;title <- @tr("load-2");run=>{root.command.emit("restore-game");}}
+    save-game := Tool {visible <- root.playing;x <- root.workspace-width - 248px;y:16px;width:86px;title <- @tr("save-game");active:true;run=>{root.command.emit("save-game");}}
+
+    undo := IconTool {visible <- !root.playing;x <- root.workspace-width - 530px;y:16px;title <- @tr("undo");glyph:"M7 3 L2 8 L7 13 M3 8 H11 C15 8 17 10 17 14 V17";run=>{root.command.emit("undo");}}
+    redo := IconTool {visible <- !root.playing;x <- root.workspace-width - 492px;y:16px;title <- @tr("redo");glyph:"M13 3 L18 8 L13 13 M17 8 H9 C5 8 3 10 3 14 V17";run=>{root.command.emit("redo");}}
+    Rectangle {visible <- !root.playing;x <- root.workspace-width - 449px;y:22px;width:1px;height:22px;background:#364357;}
+    edit-tools := Tool {quiet:true;visible <- !root.playing && !root.online;x <- root.workspace-width - 442px;y:16px;width:61px;title <- @tr("tools");active <- root.tools-open;run=>{root.command.emit("tools-open");}}
+    layouts := Tool {quiet:true;visible <- !root.player && !root.playing && !root.online;
+        x <- root.workspace-width - 379px;y:16px;width:78px;title <- @tr("layout");active <- root.layout-menu;
+        run=>{root.open-layouts.emit();}}
+    save := Tool {accent:true;visible <- !root.playing;x <- root.workspace-width - (root.online ? 273px : 297px);y:16px;width <- root.online ? 111px : 57px;title <- root.online ? @tr("save-copy") : @tr("save");description <- root.online ? @tr("save-local-copy") : "";run=>{root.command.emit("save");}}
+    all-save := Tool {quiet:true;visible <- !root.playing && !root.online;x <- root.workspace-width - 236px;y:16px;width:81px;title <- root.unsaved>0 ? @tr("save-all")+" "+root.unsaved : @tr("save-all");run=>{root.command.emit("save-all");}}
+
+    resolve-review := Tool {visible <- root.online && root.conflict && !root.disconnected && !root.playing;x <- root.workspace-width - 443px;y:16px;width:92px;danger:true;title <- @tr("merge"); description <- @tr("merge-changes");run=>{root.command.emit("resolve-open");}}
+    peer-follow := Tool {visible <- root.online && !root.playing && !root.conflict;x <- root.workspace-width - 443px;y:16px;width:164px;active <- root.follow-id>0;danger <- root.disconnected;title <- root.follow-id>0?@tr("follow-p")+root.follow-id+"  ›":root.room+"  ›";run=>{root.command.emit("peer-follow");}}
+    shared-layers := Tool {visible <- root.online && !root.playing;x:478px;y:16px;width:77px;title <- @tr("shared-areas"); description <- @tr("collaboration-area");run=>{root.command.emit("layer-open");}}
+    accept-remote := Tool {visible <- root.online && root.conflict && !root.disconnected && !root.playing;x <- root.workspace-width - 347px;y:16px;width:70px;title <- @tr("use-remote"); description <- @tr("accept-remote");run=>{root.command.emit("accept-remote");}}
+    Rectangle {visible <- !root.alone; x <- root.workspace-width - 140px;y:15px;width:126px;height:36px;border-radius:7px;background:#0d1520;border-width:1px;border-color:#304052;
+        language-en := LanguageChoice {x:3px;y:3px;width:68px;label <- @tr("language-english");selected <- root.ui-language=="en-US";choose=>{root.locale-picked.emit("en-US");}}
+        language-zh := LanguageChoice {x:73px;y:3px;width:50px;label <- @tr("language-chinese");selected <- root.ui-language=="zh-CN";choose=>{root.locale-picked.emit("zh-CN");}}
+    }
+}

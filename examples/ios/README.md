@@ -16,4 +16,4 @@ Tap a task to toggle its state, or swipe to reveal an explicit **Complete** or *
 
 ## Tests
 
-`bazel test //examples/ios:touch_parity_test` runs the shared screen through Rust AOT and the interpreter. The [detailed guide in Chinese](guide.zh-CN.md) covers simulator UI tests, hardware keyboard input, VoiceOver, clipboard access, file drag and drop, and device builds. For embedding an XRack view in a UIKit or SwiftUI project, see the [mobile SDK guide](../../docs/mobile-sdk.md#ios).
+`bazel test //examples/ios:touch_parity_test` runs the shared screen through Rust AOT and the interpreter. The [detailed guide](guide.md) covers simulator UI tests, hardware keyboard input, VoiceOver, clipboard access, file drag and drop, and device builds. For embedding an XRack view in a UIKit or SwiftUI project, see the [mobile SDK guide](../../docs/mobile-sdk.md#ios).

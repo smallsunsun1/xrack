@@ -6,7 +6,7 @@ use std::{
 };
 use xrack_ir::{
     self as ir,
-    semantic::{LoweredElementKind, LoweredMember, for_each_component},
+    semantic::{AnalysisCache, LoweredElementKind, LoweredMember, for_each_component_cached},
 };
 use xrack_syntax::ast::{Component, Diagnostic, Document, Span, Type};
 
@@ -691,7 +691,7 @@ impl Builder<'_> {
     fn component(
         &mut self,
         component: &Component,
-        members: Vec<LoweredMember<'_>>,
+        members: Vec<LoweredMember>,
         filename: &str,
     ) -> BuildResult<()> {
         self.filename = component.filename.as_deref().unwrap_or(filename).into();
@@ -767,11 +767,12 @@ impl Builder<'_> {
                     key,
                     span,
                 } => {
-                    let mut attrs = self.strings(&[("id", id.unwrap_or_default()), ("key", &key)]);
+                    let mut attrs =
+                        self.strings(&[("id", id.as_deref().unwrap_or_default()), ("key", &key)]);
                     let op = match kind {
                         LoweredElementKind::Component(symbol) => {
                             let target = unsafe {
-                                ffi::mlirFlatSymbolRefAttrGet(self.context, string_ref(symbol))
+                                ffi::mlirFlatSymbolRefAttrGet(self.context, string_ref(&symbol))
                             };
                             attrs.push(self.attr("component", target));
                             if nonvisual {
@@ -791,7 +792,7 @@ impl Builder<'_> {
                                 attrs.extend(self.strings(&[("toggle_storage", "true")]));
                             }
                             if let Some(delegate) = delegate {
-                                attrs.extend(self.strings(&[("delegate", delegate)]));
+                                attrs.extend(self.strings(&[("delegate", &delegate)]));
                             }
                             "element"
                         }
@@ -961,11 +962,64 @@ impl Builder<'_> {
     }
 }
 
+/// The semantic snapshot and its raw operations advance together.
+/// A failed generation leaves no mismatched pair. Context rotation bounds
+/// MLIR string and attribute interning across long editing sessions.
+#[derive(Default)]
+pub struct LoweringCache {
+    filename: String,
+    analysis: AnalysisCache,
+    previous: Option<Module>,
+    generations: usize,
+}
+
+impl LoweringCache {
+    pub fn reused(&self) -> &BTreeSet<String> {
+        self.analysis.reused()
+    }
+
+    pub fn lower(&mut self, doc: &Document, filename: &str) -> Result<Module, Vec<Diagnostic>> {
+        let mut next = if self.filename == filename && self.generations < 32 {
+            std::mem::take(self)
+        } else {
+            Self {
+                filename: filename.into(),
+                ..Default::default()
+            }
+        };
+        let raw = build_module(
+            doc,
+            filename,
+            Some(&mut next.analysis),
+            next.previous.as_ref(),
+        )?;
+        next.previous = Some(raw.copy_raw());
+        next.generations += 1;
+        *self = next;
+        Ok(raw)
+    }
+}
+
 /// Build an in-memory XR module before native verification or optimization.
 pub fn lower_module(doc: &Document, filename: &str) -> Result<Module, Vec<Diagnostic>> {
+    build_module(doc, filename, None, None)
+}
+
+fn build_module(
+    doc: &Document,
+    filename: &str,
+    analysis: Option<&mut AnalysisCache>,
+    previous: Option<&Module>,
+) -> Result<Module, Vec<Diagnostic>> {
     let doc = xrack_ir::declare_handles(doc);
     let doc = doc.as_ref();
-    let mut module = Module::empty();
+    let mut module = previous.map_or_else(Module::empty, Module::empty_sibling);
+    let snapshots = previous
+        .into_iter()
+        .flat_map(Module::operations)
+        .filter(|op| op.kind() == crate::OperationKind::Component)
+        .filter_map(|op| op.attribute("sym_name").map(|name| (name, op)))
+        .collect::<BTreeMap<_, _>>();
     let (context, body) = module.builder_handles();
     let mut builder = Builder {
         context,
@@ -1051,8 +1105,13 @@ pub fn lower_module(doc: &Document, filename: &str) -> Result<Module, Vec<Diagno
             .map_err(|error| vec![error])?;
     }
     let mut built = Ok(());
-    for_each_component(doc, |component, members| {
-        if built.is_ok() {
+    for_each_component_cached(doc, analysis, |component, members, reused| {
+        if built.is_err() {
+            return;
+        }
+        if reused && let Some(op) = snapshots.get(component.name.as_str()) {
+            module.append_component(*op);
+        } else {
             built = builder.component(component, members, filename);
         }
     })?;

@@ -4,7 +4,20 @@
 
 Build native applications in Rust or write a declarative `.xr` interface for Rust, Python, C++, Kotlin or Swift. Both UI paths use the same reactive runtime, layout and wgpu renderer. The `.xr` compiler lowers to MLIR for live interpretation and ahead-of-time Rust generation.
 
-[Upgrading from 0.13](docs/migration/0.13-to-0.14.md) · [Release checklist](docs/release.md) · [Architecture](docs/architecture.md)
+[0.15.0 release notes](docs/release.md#0150-release-candidate) · [Upgrade from 0.14](docs/migration/0.14-to-0.15.md) · [Release checklist](docs/release.md#check-a-candidate-before-tagging) · [Architecture](docs/architecture.md)
+
+## Try the 0.15.0 release candidate
+
+This checkout targets **0.15.0**. Use the Bazel commands below to try it before publication. The pinned Cargo and SDK examples require the matching packages in their registries.
+
+| Try it from the repository root | What to look for |
+| --- | --- |
+| `bazel run //examples/layout:layout -- --hand` | Lift a card and move it. Its state follows the row as the other cards close the gap. |
+| `bazel run //examples/layout:layout -- --deal` | [Sequence, stagger and reverse animations](docs/controls.md#animationsequence-and-springcurve) using a shared clock. |
+| `bazel run //examples/layout:layout -- --gestures` | [Sweep to select](docs/models.md#rangegesturehandler), reverse to shrink the range, then drag up to play the cards. |
+| `bazel run //:studio` | Create a scene, inspect live entities and test a project in [XRack Studio](crates/xrack-game-editor/README.md). |
+
+For larger interfaces, see [modular AOT and incremental builds](docs/development.md#modular-aot-for-a-single-root). For 3D work, see [GPU world streaming](docs/gpu-world.md), the [render graph and shader dialects](mlir/README.md) and [experimental ray tracing](docs/ray-tracing.md).
 
 ## Choose a starting point
 
@@ -60,10 +73,10 @@ Add matching versions of the runtime and build helper to `Cargo.toml`.
 
 ```toml
 [dependencies]
-xrack = "=0.14.0"
+xrack = "=0.15.0"
 
 [build-dependencies]
-xrack-build = "=0.14.0"
+xrack-build = "=0.15.0"
 ```
 
 Put your interface in `ui/counter.xr` and compile it from `build.rs`.

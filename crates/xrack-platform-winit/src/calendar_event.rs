@@ -78,6 +78,7 @@ impl CalendarEvent {
     }
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalendarEventOutcome {
     /// Android accepted the request to open a calendar app.
@@ -103,6 +104,7 @@ mod tests {
     #[test]
     fn calendar_event_timing_preserves_instants_and_civil_days() {
         let timed = CalendarEvent::timed("Visit", -3_600_000, 0).expect("valid timed draft");
+        assert!(timed.location.is_empty() && timed.notes.is_empty());
         assert_eq!(timed.native_timing(), (-3_600_000, 0, false));
         assert!(CalendarEvent::timed("Visit", 1, 1).is_err());
         assert!(CalendarEvent::timed("  ", 0, 1).is_err());

@@ -1,0 +1,103 @@
+// Horizontal strips, including overlapping items. The caller owns the
+// committed selection. A drag only changes the preview until release.
+export component RangeGestureHandler inherits Rectangle {
+    in property <int> item-count;
+    in property <length> stride;
+    in property <length> item-width: 0px;
+    in property <length> activation-distance: 0px;
+    in property <int> priority;
+    in property <int> revision: 0;
+    in property <bool> interactive: true;
+    pure callback accepts-press(index: int, x: length, y: length) -> bool => { true }
+    pure callback is-selected(index: int) -> bool => { false }
+    signal applied(indices: [int]);
+    signal activated(indices: [int]);
+    signal cancelled();
+
+    private property <length> extent <- root.item-width == 0px ? root.stride : root.item-width;
+    private property <bool> valid <- root.interactive && root.item-count > 0
+        && root.stride > 0px && root.extent > 0px;
+    private property <int> anchor: -1;
+    private property <int> tip: -1;
+    private property <int> captured-count;
+    private property <int> captured-revision;
+    private property <bool> adding;
+    private property <bool> vertical;
+    out property <bool> active <- root.anchor >= 0 && root.valid
+        && root.captured-count == root.item-count && root.captured-revision == root.revision;
+    out property <int> first <- root.active ? Math.min(root.anchor, root.tip) : -1;
+    out property <int> last <- root.active ? Math.max(root.anchor, root.tip) : -1;
+    out property <length> lift <- root.active ? Math.max(0px, swipe.pressed-y - swipe.current-y) : 0px;
+    out property <bool> armed <- root.active && root.activation-distance > 0px
+        && root.lift >= root.activation-distance;
+
+    // The rightmost overlapping item is painted on top. A gap cannot
+    // initiate a range, but the pointer may cross gaps during a sweep.
+    private pure function index-at(x: length) -> int {
+        Math.clamp(Math.floor(x / root.stride), 0, root.item-count - 1)
+    }
+    public pure function preview(index: int) -> bool {
+        if index < 0 || index >= root.item-count { return false; }
+        if !root.active { return root.is-selected(index); }
+        if root.vertical {
+            return root.adding ? index == root.anchor : root.is-selected(index);
+        }
+        index >= root.first && index <= root.last ? root.adding : root.is-selected(index)
+    }
+
+    private function update() {
+        if !root.valid { swipe.cancel(); return; }
+        if root.anchor < 0 {
+            let start = root.index-at(swipe.pressed-x);
+            if swipe.pressed-x >= start * root.stride + root.extent
+                || !root.accepts-press(start, swipe.pressed-x, swipe.pressed-y) {
+                swipe.cancel();
+                return;
+            }
+            root.captured-count = root.item-count;
+            root.captured-revision = root.revision;
+            root.adding = !root.is-selected(start);
+            root.vertical = swipe.pressed-y - swipe.current-y > Math.abs(swipe.current-x - swipe.pressed-x);
+            root.anchor = start;
+        }
+        if !root.active { swipe.cancel(); return; }
+        root.tip = root.vertical ? root.anchor : root.index-at(swipe.current-x);
+    }
+    private function discard() {
+        if root.anchor >= 0 {
+            root.anchor = -1;
+            root.cancelled.emit();
+        }
+    }
+    private function release() {
+        if !root.active || (root.vertical && !root.armed) {
+            root.discard();
+            return;
+        }
+        let activate = root.armed;
+        let mut indices: [int] = [];
+        for i in root.item-count {
+            if root.preview(i) { Model.append(indices, i); }
+        }
+        root.anchor = -1;
+        if activate { root.activated.emit(indices); }
+        else { root.applied.emit(indices); }
+    }
+    public function cancel() {
+        swipe.cancel();
+        root.discard();
+    }
+    swipe := SwipeGestureHandler {
+        anchor-fill: parent;
+        enabled <- root.interactive;
+        gesture-revision <- root.revision;
+        swipe-priority <- root.priority;
+        handle-swipe-left <- root.valid;
+        handle-swipe-right <- root.valid;
+        handle-swipe-up <- root.valid && root.activation-distance > 0px;
+        moved => { root.update(); }
+        swiped => { root.release(); }
+        cancelled => { root.discard(); }
+        @children
+    }
+}

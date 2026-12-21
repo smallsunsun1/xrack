@@ -26,4 +26,4 @@ bazel run --config=ios-sim //examples/mobile-network:ios_app \
 
 The SwiftPM consumer opens the same screen with `--network`. Its Xcode project includes `testEmbeddedNetworkMonitorStopsOnRequest`.
 
-[Rust API](../../docs/desktop.md#移动端网络状态) · [Kotlin and Swift API](../../docs/mobile-sdk.md#网络状态)
+[Rust API](../../docs/desktop.md#mobile-network-state) · [Kotlin and Swift API](../../docs/mobile-sdk.md#network-status)

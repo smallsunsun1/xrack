@@ -21,7 +21,7 @@ For the Swift SDK example, create a consumer using a locally built SDK.
 
 ```sh
 python3 tests/mobile/ios/make_ios_consumer.py \
-  --barcode-reader --local-package /path/to/XRackMobile --version 0.14.0 \
+  --barcode-reader --local-package /path/to/XRackMobile --version 0.15.0 \
   --out /tmp/xrack-barcode-reader
 ```
 

@@ -37,7 +37,7 @@ Generate and test an independent SwiftPM consumer against a locally staged SDK.
 
 ```sh
 python3.11 tests/mobile/ios/make_ios_consumer.py \
-  --browser-authorization --local-package /path/to/XRackMobile --version 0.14.0 \
+  --browser-authorization --local-package /path/to/XRackMobile --version 0.15.0 \
   --out /tmp/xrack-browser-auth
 xcodebuild -project /tmp/xrack-browser-auth/XRackConsumer.xcodeproj -scheme XRackConsumer \
   -destination "id=$simulator_id" -parallel-testing-enabled NO \

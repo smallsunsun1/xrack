@@ -8,6 +8,7 @@ pub(super) fn register_placed_scopes<'a>(
 ) -> std::result::Result<BTreeMap<&'a str, Scope<'a>>, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut scopes = BTreeMap::new();
+    let records = Rc::new(records.clone());
     for placed in placed {
         let c = &placed.component;
         let mut scope = Scope {

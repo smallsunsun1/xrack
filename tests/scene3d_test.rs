@@ -14233,6 +14233,15 @@ fn world_distance_lod_switches_orthographic_geometry_and_fades_in_captures() -> 
         .ok_or("missing LOD profile")?;
         assert_eq!(sample.scene_lod_groups_evaluated, 1);
         assert_eq!(sample.scene_lod_view_cache_hits, 1);
+        // A secondary ray selection must neither duplicate fade levels nor
+        // change the original camera's raster selection.
+        let raster = model.render_geometry(&eye, SceneLodFade::default());
+        let close = model.ray_geometry(&eye, 0.25);
+        let distant = model.ray_geometry(&eye, 2.0);
+        assert!(!close.lod_fade && !distant.lod_fade);
+        assert!(close.objects() != distant.objects());
+        let again = model.render_geometry(&eye, SceneLodFade::default());
+        assert!(raster.objects() == again.objects());
     }
     Ok(())
 }

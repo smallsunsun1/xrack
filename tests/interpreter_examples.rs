@@ -395,6 +395,7 @@ fn all_example_exports_match_generated_scenes_layout_and_input_routes() {
             LabelsDemo,
             FontsDemo,
             AnimationsDemo,
+            HandDemo,
             StatesDemo,
             ComponentStatesDemo,
             FramelessDemo,

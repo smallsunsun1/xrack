@@ -1302,6 +1302,92 @@ export component Game inherits Window {
 }
 
 #[test]
+fn animation_sequence_completes_imports_steps_handlers_and_sampling() {
+    let root = workspace_fixture("animation-sequence");
+    for (file, source) in [
+        (
+            "animation_sequence.xr",
+            include_str!("../../../xrack/ui/animation_sequence.xr"),
+        ),
+        (
+            "property_animation.xr",
+            include_str!("../../../xrack/ui/property_animation.xr"),
+        ),
+        (
+            "animation_timeline.xr",
+            include_str!("../../../xrack/ui/animation_timeline.xr"),
+        ),
+    ] {
+        std::fs::write(root.join(file), source).unwrap();
+    }
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let header = r#"import { AnimationSequence as Sequence, AnimationStep as Step, SpringCurve } from "animation_sequence.xr";
+        export component Demo inherits Window {"#;
+    for (body, label) in [
+        ("motion := Sequence { steps: [Step::Sta|]; }", "Stagger"),
+        ("motion := Sequence { cue-re| }", "cue-reached"),
+        ("motion := Sequence { auto-cl| }", "auto-clock"),
+        ("spring := SpringCurve { stiff| }", "stiffness"),
+        (
+            "motion := Sequence {} Button { clicked => { motion.rev| } }",
+            "reverse",
+        ),
+        (
+            "motion := Sequence {} property <float> t <- motion.item-pr|;",
+            "item-progress",
+        ),
+    ] {
+        let items = complete_in(&format!("{header} {body} }}"), Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{body}: {items:?}"
+        );
+    }
+    let source = format!(
+        r#"{header} motion := Sequence {{}} property <float> p <- motion.item-progress("deal", "#
+    );
+    let help = completion::signature_help(
+        &source,
+        (1, source.lines().last().unwrap().len()),
+        Some(&workspace),
+    );
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "item-progress(name: string, index: int) -> float"
+    );
+    assert_eq!(help["activeParameter"], 1);
+    let marked = format!(
+        r#"{header}
+        motion := Sequence {{ steps: [Step::Stagger {{ name: "deal", count: 3, duration: 0.5, interval: 0.1 }}]; }}
+        out property <float> p <- motion.item-pro|gress("deal", 1);
+    }}"#
+    );
+    let text = marked.replace('|', "");
+    let result = analysis::analyze(&uri, &text, Some(&workspace));
+    assert!(
+        result.diagnostics.values().flatten().next().is_none(),
+        "{:?}",
+        result.diagnostics
+    );
+    let definition = request_at("textDocument/definition", &uri, &marked, Some(&workspace));
+    assert_eq!(
+        definition["uri"],
+        workspace_file_uri(&root.join("animation_sequence.xr"))
+    );
+    let invalid = text.replace(r#""deal", 1"#, r#""deal", false"#);
+    let errors = analysis::analyze(&uri, &invalid, Some(&workspace)).diagnostics;
+    assert!(
+        errors
+            .values()
+            .flatten()
+            .any(|error| error["message"].as_str().is_some_and(|s| s.contains("int"))),
+        "{errors:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn property_curve_editor_tracks_clocks_aliases_guards_and_versions() {
     let root = workspace_fixture("property-editor");
     for (file, source) in [

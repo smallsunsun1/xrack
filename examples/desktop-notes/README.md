@@ -35,7 +35,7 @@ Run the following from the repository root. The script creates an ad hoc signed 
 ```sh
 sh tools/release/bundle-macos-app.sh \
   .tools/cargo-build/release/xrack-desktop-notes \
-  ".tools/desktop-notes/XRack Notes.app" dev.xrack.notes 0.14.0
+  ".tools/desktop-notes/XRack Notes.app" dev.xrack.notes 0.15.0
 open ".tools/desktop-notes/XRack Notes.app"
 ```
 

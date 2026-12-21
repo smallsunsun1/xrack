@@ -28,7 +28,26 @@ impl<'a> Generator<'a> {
                     .children_of(OperationKind::Instance)
                     .next()
                     .ok_or("missing secondary window component")?;
+                let via_panel = self
+                    .panel_plan
+                    .map(|plan| plan.crosses(self.component_name, child.attr("component")?))
+                    .transpose()?
+                    .unwrap_or(false);
                 let child = instance_field(element_key(child)?);
+                let (close, mount) = if via_panel {
+                    (
+                        quote!(self.__state.#child.__request_close()),
+                        quote!(self.__state.#child.__weak_window()),
+                    )
+                } else {
+                    (
+                        quote!(self.__state.#child.__state.__window.request_close()),
+                        quote!({
+                            let child=self.__state.#child.as_weak();
+                            move || child.upgrade().map(|child| ::std::boxed::Box::new(child) as ::std::boxed::Box<dyn ::xrack_runtime::Component>)
+                        }),
+                    )
+                };
                 let slot = secondary_window_member(key, "slot");
                 let register = secondary_window_member(key, "register");
                 let visibility = secondary_window_member(key, "visible");
@@ -44,16 +63,16 @@ impl<'a> Generator<'a> {
                         command.apply(
                             || #visible,
                             |visible| self.#visibility(visible),
-                            || self.__state.#child.__state.__window.request_close(),
+                            || #close,
                         );
                     }
 
                     fn #register(&self) -> ::core::option::Option<::xrack_runtime::SecondaryWindowRegistration> {
                         if !(#visible) { return None; }
-                        let child = self.__state.#child.as_weak();
+                        let mount = #mount;
                         let owner = self.as_weak();
                         Some(self.__state.#slot.register(
-                            move || child.upgrade().map(|child| ::std::boxed::Box::new(child) as ::std::boxed::Box<dyn ::xrack_runtime::Component>),
+                            mount,
                             move || { if let Some(owner) = owner.upgrade() { owner.#visibility(false); } },
                         ))
                     }

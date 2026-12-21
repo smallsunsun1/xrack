@@ -3,6 +3,7 @@ use std::time::SystemTime;
 use tokio::sync::{oneshot, watch};
 
 /// The current foreground location grant and its precision.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocationAuthorization {
     Undetermined,

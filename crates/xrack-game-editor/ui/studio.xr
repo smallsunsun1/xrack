@@ -1,15 +1,19 @@
 translations "i18n/catalog.toml";
 
 import { FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane, XrSample, XrField, XrCard, DockCell, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
-import { TickBar, Tool, IconTool, LanguageChoice, LogicRow, DependencyFile, DependentModel, BenchRow } from "studio/controls.xr";
-import { PaletteTile, RecentRow, TemplateCard, ContentCard, ShelfCard, AxisEditor, TreeItem, RowItem, FieldRow } from "studio/inspector.xr";
+import { Tool, IconTool } from "studio/controls.xr";
+import { TickBar, LogicRow, DependencyFile, DependentModel, BenchRow } from "studio/rows.xr";
+import { PaletteTile, ContentCard, ShelfCard, AxisEditor, TreeItem, RowItem, FieldRow } from "studio/inspector.xr";
 import { PlayLabWindow, ObjectDetailsWindow, LayersWindow, EditorToolWindow, ProjectBlueprints, LogicLibrary, Sequencer } from "studio/panels.xr";
 import { Workbench, ReviewPanel } from "studio/workbench.xr";
 import { XrSampleBar, XrWatch, XrStop, XrFieldRow, XrBox, GraphBox, MaterialParameter } from "studio/graph.xr";
 import { SurfaceView, PinnedAsset, AssetWindow, SurfaceWindow, DockStrip, StackHandle, LibraryWindow, PerformanceWindow, DiagnosticsWindow } from "studio/windows.xr";
 import { LevelSurface, OrthoPanel, UsageCard } from "studio/viewport.xr";
 import { RegionPicker, LandscapeTools } from "studio/terrain.xr";
-import { PlayInspector, LayoutMenu } from "studio/workspace.xr";
+import { PlayInspector } from "studio/play_inspector.xr";
+import { LayoutMenu } from "studio/layout_menu.xr";
+import { ProjectHub } from "studio/hub.xr";
+import { EditorToolbar } from "studio/toolbar.xr";
 import { ProjectBrowser, ExtensionManager } from "studio/project.xr";
 
 export component Studio inherits Window {
@@ -555,7 +559,6 @@ export component Studio inherits Window {
     in-out property <string> game-folder;
     private property <string> history-query;
     private property <bool> hub-result;
-    private property <length> history-top <- Model.count(root.project-examples)>0 ? 293px : 165px;
     signal connect-host(directory:string,executable:string);
     host-dialog := FileDialog {mode:open-file;title <- @tr("hub-host-select");
         accepted(paths)=>{root.connect-host.emit(root.game-folder,self.selected-file);}
@@ -1459,51 +1462,21 @@ export component Studio inherits Window {
             transform <- Transform2D.compose(Transform2D.scale(root.fit,root.fit),Transform2D.translation(
                 (root.work-side==1 ? root.asset-width : 0px)+(root.scene-width - (root.alone ? 720px : root.workspace-width) * root.fit)/2,(root.work-side==4 ? root.asset-height : 0px)+(root.scene-height - (root.alone ? 480px : root.workspace-height) * root.fit)/2));
             Rectangle { x <- root.alone ? -240px : 0px; y <- root.alone ? -130px : 0px; width <- root.workspace-width; height <- root.workspace-height;
-            // Scene navigation, play controls and editor-wide actions are separate groups.
-            Rectangle { width:100%;height:66px;background:#141d29;
-                Rectangle {y:65px;width:100%;height:1px;background:#2c394a;}
-                Path {x:16px;y:20px;width:26px;height:26px;viewbox-width:32;viewbox-height:32;stroke:#00000000;fill:#6ce1cc;
-                    commands:"M1 4 H10 L17 13 L13 18 Z M20 4 H30 L20 16 L30 28 H20 L14 20 L18 15 Z M8 20 L12 25 L10 28 H1 Z";}
-                Rectangle {x:260px;y:22px;width:1px;height:22px;background:#364357;}
-                Rectangle {x <- root.workspace-width - 152px;y:22px;width:1px;height:22px;background:#364357;}
-            }
-            files := Tool {quiet:true;visible <- !root.player && !root.playing && !root.online;x:49px;y:16px;width:60px;title <- @tr("file");active <- root.hub;
-                run=>{root.leave-track();root.end-motion();root.open-hub();}}
-            Text {visible <- root.playing || root.online;x:49px;y:22px;text:"XRack";font-size:16px;font-weight:680;color:#d3e5ec;}
-            project-tab := Tool {x:116px;y:16px;width:132px;title <- (root.unsaved>0?"● ":"")+root.scene-label+"  ▾";active <- root.panel==1;run=>{root.send("panel",1,0,0,0);}}
-            logic-tab := Tool {quiet:true;x:274px;y:16px;width:45px;title <- @tr("behavior");active <- root.panel==2 || root.panel==4 || root.panel==5 || root.panel==6;
-                run=>{root.send("panel",root.panel==4?4:2,0,0,0);}}
-            xr-tab := Tool {quiet:true;x:322px;y:16px;width:88px;title <- @tr("blueprint");active <- root.panel==10;
-                run=>{root.reset-xr-view();root.xr-code=false;root.xr-palette=false;root.xr-query="";root.xr-mode=0;root.xr-last-caret=0;root.action("xr-open");}}
-            debug-tab := Tool {quiet:true;x:413px;y:16px;width:62px;title <- @tr("diagnostics");active <- root.panel==3 || root.panel==7;run=>{root.send("panel",3,0,0,0);}}
-            terrain-mode := Tool {quiet:true;visible <- !root.playing && !root.online;x:478px;y:16px;width:66px;title <- @tr("world-2");active <- root.landscape;run=>{root.toggle-landscape();}}
-            play := Tool {play-action:true;glyph <- root.playing && !root.paused ? "M4 3 H7 V17 H4 Z M12 3 H15 V17 H12 Z" : "M5 3 L16 10 L5 17 Z";
-                x <- root.workspace-width/2 - (root.playing ? 100px : 40px);y:15px;width <- root.playing ? 92px : 84px;height:36px;active:true;
-                title <- root.playing ? (root.paused ? @tr("resume-2") : @tr("pause")) : @tr("play-2");run=>{root.action(root.playing ? "pause" : "play");}}
-            step-one := Tool {x <- root.workspace-width/2 - 2px;y:16px;width:64px;title <- @tr("step");visible <- root.playing;run=>{root.action("step");}}
-            stop := Tool {x <- root.workspace-width/2 + 68px;y:16px;width:64px;title <- @tr("stop");visible <- root.playing;run=>{root.action("stop");}}
-            live-edit := Tool {visible <- root.playing;x <- root.workspace-width - 446px;y:16px;width:63px;title <- @tr("debug");active <- root.live;run=>{root.action("live");}}
-            restart-game := Tool {visible <- root.playing;x <- root.workspace-width - 378px;y:16px;width:67px;title <- @tr("restart");run=>{root.action("restart");}}
-            restore-game := Tool {visible <- root.playing;x <- root.workspace-width - 306px;y:16px;width:53px;title <- @tr("load-2");run=>{root.action("restore-game");}}
-            save-game := Tool {visible <- root.playing;x <- root.workspace-width - 248px;y:16px;width:86px;title <- @tr("save-game");active:true;run=>{root.action("save-game");}}
-
-            undo := IconTool {visible <- !root.playing;x <- root.workspace-width - 530px;y:16px;title <- @tr("undo");glyph:"M7 3 L2 8 L7 13 M3 8 H11 C15 8 17 10 17 14 V17";run=>{root.action("undo");}}
-            redo := IconTool {visible <- !root.playing;x <- root.workspace-width - 492px;y:16px;title <- @tr("redo");glyph:"M13 3 L18 8 L13 13 M17 8 H9 C5 8 3 10 3 14 V17";run=>{root.action("redo");}}
-            Rectangle {visible <- !root.playing;x <- root.workspace-width - 449px;y:22px;width:1px;height:22px;background:#364357;}
-            edit-tools := Tool {quiet:true;visible <- !root.playing && !root.online;x <- root.workspace-width - 442px;y:16px;width:61px;title <- @tr("tools");active <- root.tools-open;run=>{root.action("tools-open");}}
-            layouts := Tool {quiet:true;visible <- !root.player && !root.playing && !root.online;
-                x <- root.workspace-width - 379px;y:16px;width:78px;title <- @tr("layout");active <- root.layout-menu;
-                run=>{root.leave-track();root.end-motion();root.layout-menu=true;root.drawer=false;}}
-            save := Tool {accent:true;visible <- !root.playing;x <- root.workspace-width - (root.online ? 273px : 297px);y:16px;width <- root.online ? 111px : 57px;title <- root.online ? @tr("save-copy") : @tr("save");description <- root.online ? @tr("save-local-copy") : "";run=>{root.action("save");}}
-            all-save := Tool {quiet:true;visible <- !root.playing && !root.online;x <- root.workspace-width - 236px;y:16px;width:81px;title <- root.unsaved>0 ? @tr("save-all")+" "+root.unsaved : @tr("save-all");run=>{root.action("save-all");}}
-
-            resolve-review := Tool {visible <- root.online && root.conflict && !root.disconnected && !root.playing;x <- root.workspace-width - 443px;y:16px;width:92px;danger:true;title <- @tr("merge"); description <- @tr("merge-changes");run=>{root.action("resolve-open");}}
-            peer-follow := Tool {visible <- root.online && !root.playing && !root.conflict;x <- root.workspace-width - 443px;y:16px;width:164px;active <- root.follow-id>0;danger <- root.disconnected;title <- root.follow-id>0?@tr("follow-p")+root.follow-id+"  ›":root.room+"  ›";run=>{root.action("peer-follow");}}
-            shared-layers := Tool {visible <- root.online && !root.playing;x:478px;y:16px;width:77px;title <- @tr("shared-areas"); description <- @tr("collaboration-area");run=>{root.action("layer-open");}}
-            accept-remote := Tool {visible <- root.online && root.conflict && !root.disconnected && !root.playing;x <- root.workspace-width - 347px;y:16px;width:70px;title <- @tr("use-remote"); description <- @tr("accept-remote");run=>{root.action("accept-remote");}}
-            Rectangle {visible <- !root.alone; x <- root.workspace-width - 140px;y:15px;width:126px;height:36px;border-radius:7px;background:#0d1520;border-width:1px;border-color:#304052;
-                language-en := LanguageChoice {x:3px;y:3px;width:68px;label <- @tr("language-english");selected <- root.ui-language=="en-US";choose=>{root.select-language("en-US");}}
-                language-zh := LanguageChoice {x:73px;y:3px;width:50px;label <- @tr("language-chinese");selected <- root.ui-language=="zh-CN";choose=>{root.select-language("zh-CN");}}
+            EditorToolbar {
+                alone <- root.alone; player <- root.player; playing <- root.playing;
+                paused <- root.paused; online <- root.online; hub <- root.hub;
+                landscape <- root.landscape; live <- root.live; tools-open <- root.tools-open;
+                layout-menu <- root.layout-menu; conflict <- root.conflict; disconnected <- root.disconnected;
+                unsaved <- root.unsaved; panel <- root.panel; follow-id <- root.follow-id;
+                scene-label <- root.scene-label; room <- root.room; ui-language <- root.ui-language;
+                workspace-width <- root.workspace-width;
+                open-files => {root.leave-track();root.end-motion();root.open-hub();}
+                open-logic => {root.reset-xr-view();root.xr-code=false;root.xr-palette=false;root.xr-query="";root.xr-mode=0;root.xr-last-caret=0;root.action("xr-open");}
+                open-landscape => {root.toggle-landscape();}
+                open-layouts => {root.leave-track();root.end-motion();root.layout-menu=true;root.drawer=false;}
+                command(name) => {root.action(name);}
+                panel-picked(tab) => {root.send("panel",tab,0,0,0);}
+                locale-picked(language) => {root.select-language(language);}
             }
             docks := SplitView {
                 x: 0px; y: 78px; width: 100%; height <- 597px + root.spare;
@@ -2947,83 +2920,37 @@ export component Studio inherits Window {
                 save-named-layout => { root.save-named-layout(); }
                 preset(id) => { root.preset(id); }
             }
-            Rectangle {visible <- root.hub && !root.player; width:100%; height:100%; background:#060b13cc;
-                dismiss-hub := TouchArea {width:100%;height:100%;clicked=>{root.game-folder="";root.hub=false;}}
-                Rectangle {x <- (root.workspace-width - 956px)/2; y <- (root.workspace-height - 592px)/2;
-                    width:956px;height:592px;background:#182331;border-radius:12px;border-width:1px;border-color:#40536a;
-                    hub-body := TouchArea { width:100%;height:100%; }
-                    Rectangle {x:1px;y:1px;width:252px;height:590px;background:#101a26;border-radius:11px;}
-                    Path { x:25px;y:28px;width:28px;height:26px;viewbox-width:32;viewbox-height:32;fill:#67dfc4;
-                        commands:"M1 4 H10 L17 13 L13 18 Z M20 4 H30 L20 16 L30 28 H20 L14 20 L18 15 Z M8 20 L12 25 L10 28 H1 Z"; }
-                    Text {x:64px;y:25px;text:"XRack Studio";font-size:22px;font-weight:730;color:#f0f6ff;}
-                    Text {x:26px;y:65px;width:206px;max-lines:1;overflow <- elide;text <- root.file-name;color:#9eb4cd;font-size:14px;}
-                    open-project := Tool {x:22px;y:109px;width:208px;height:40px;play-action:true;label-size:15px;title <- @tr("open-project");run=>{open-folder.open();}}
-                    new-empty := Tool {x:22px;y:159px;width:208px;height:40px;label-size:14px;title <- @tr("hub-create-empty");
-                        run=>{root.source-template=false;root.template-name="empty";create-folder.open();}}
-                    open-standalone := Tool {x:22px;y:209px;width:208px;quiet:true;label-size:14px;title <- @tr("open-map-2");run=>{open-map.open();}}
-                    export-as := Tool {x:22px;y:249px;width:208px;quiet:true;label-size:14px;title <- @tr("export-copy");run=>{root.source-template=false;root.template-name="export-as";create-folder.open();}}
-                    Rectangle {x:24px;y:298px;width:204px;height:1px;background:#304256;}
-                    watch := Tool {x:22px;y:318px;width:114px;title <- root.watching ? @tr("watching") : @tr("hot-reload");active <- root.watching;
-                        run=>{root.hub=false;root.action("watch");}}
-                    reload := Tool {x:144px;y:318px;width:86px;title <- @tr("reload");run=>{root.hub=false;root.action("load");}}
-                    plugins := Tool {visible <- root.plugin-count>0;x:22px;y:362px;width:208px;quiet:true;title <- @tr("extensions-2");run=>{root.hub=false;root.action("plugin");}}
-                    sync-native := Tool {visible <- root.native-project && !root.online;x:22px;y:402px;width:208px;title <- @tr("sync-native");run=>{root.hub=false;root.show-review("review-native");}}
-                    hub-tools := Tool {visible <- !root.online && !root.import-busy;x:22px;y:440px;width:208px;quiet:true;
-                        title <- @tr("hub-find-tools");run=>{root.find-tools();}}
-                    Rectangle {x:24px;y:476px;width:204px;height:1px;background:#304256;}
-                    Text {x:26px;y:493px;text <- @tr("interface-language");color:#a5bbd1;font-size:14px;}
-                    Rectangle {x:22px;y:524px;width:208px;height:39px;border-radius:8px;background:#0a121b;border-width:1px;border-color:#304052;
-                        hub-en := LanguageChoice {x:4px;y:4px;width:98px;label <- @tr("language-english");selected <- root.ui-language=="en-US";choose=>{root.select-language("en-US");}}
-                        hub-zh := LanguageChoice {x:106px;y:4px;width:98px;label <- @tr("language-chinese");selected <- root.ui-language=="zh-CN";choose=>{root.select-language("zh-CN");}}
-                    }
-                    Text {x:283px;y:23px;text <- @tr("hub-title");font-size:23px;color:#edf5ff;font-weight:690;}
-                    hub-close := Tool {x:891px;y:23px;width:38px;title:"×";description <- @tr("close");run=>{root.game-folder="";root.hub=false;}}
-                    Rectangle {x:283px;y:78px;width:645px;height:63px;border-radius:7px;background <- root.recoverable ? #453726 : #203347;
-                        Text {x:15px;y:9px;width:380px;max-lines:1;overflow <- elide;font-size:15px;font-weight:640;color:#eff6fc;
-                            text <- root.recoverable ? @tr("hub-draft") : root.unsaved>0 ? @tr("hub-dirty",count:root.unsaved) : @tr("hub-ready");}
-                        Text {x:15px;y:33px;width:370px;max-lines:1;overflow <- elide;font-size:13px;color:#b5c8dc;
-                            text <- root.recoverable ? @tr("hub-review") : root.unsaved>0 ? @tr("hub-protect") : @tr("hub-start");}
-                        hub-restore := Tool {visible <- root.recoverable;x:475px;y:14px;width:155px;play-action:true;title <- @tr("restore-draft");
-                            run=>{root.action("recover");if !root.failed {root.hub=false;}}}
-                        hub-continue := Tool {visible <- !root.recoverable && root.unsaved==0;x:475px;y:14px;width:155px;title <- @tr("hub-continue");run=>{root.hub=false;}}
-                        hub-checkpoint := Tool {visible <- !root.recoverable && root.unsaved>0;x:392px;y:14px;width:127px;title <- @tr("hub-checkpoint");
-                            run=>{root.action("checkpoint");root.hub-result=true;}}
-                        hub-save := Tool {visible <- !root.recoverable && root.unsaved>0;x:526px;y:14px;width:104px;play-action:true;title <- @tr("save-all");
-                            run=>{root.action("save-all");root.hub-result=true;}}
-                    }
-                    Rectangle {visible <- Model.count(root.project-examples)>0;x:283px;y:156px;width:645px;height:121px;background:#00000000;
-                        Text {x:1px;y:16px;width:180px;font-size:16px;font-weight:650;color:#deebf7;text <- @tr("new-project");}
-                        Text {x:1px;y:45px;width:176px;height:68px;wrap:word-wrap;color:#a3b9ce;font-size:14px;text <- @tr("create-project-help");}
-                        ScrollView {x:195px;width:450px;height:120px;content-height:114px;content-width <- Model.count(root.project-examples)*150px;
-                            for example in root.project-examples : TemplateCard {
-                                x <- example.slot*150px;style-index <- 1+example.slot;
-                                caption <- example.label=="patrol" ? @tr("patrol-route") : example.label=="arena" ? @tr("skill-demo") : example.label;
-                                create=>{root.source-template=example.chosen;root.template-name="example-"+example.label;create-folder.open();}
-                            }
-                        }
-                    }
-                    Rectangle {x:283px;y <- root.history-top;width:645px;height <- 537px - root.history-top;background:#00000000;
-                        Text {y:7px;text <- @tr("recent-projects");color:#e4eef8;font-weight:670;font-size:16px;}
-                        hub-search := LineEdit {x:276px;width:264px;height:35px;font-size:14px;placeholder-text <- @tr("hub-search");accessible-name <- @tr("hub-search");
-                            text <-> root.history-query;edited=>{root.request-file("history-search",root.history-query);history-list.scroll-to(0px,0px);}}
-                        hub-refresh := Tool {x:548px;width:97px;title <- @tr("refresh");run=>{root.request-file("history-refresh","");}}
-                        Rectangle {visible <- Model.count(root.recent-files)==0;y:52px;width:644px;height <- 475px - root.history-top;border-radius:8px;
-                            border-color:#304459;border-width:1px;background:#121d2a;
-                            Text {x:28px;y:27px;width:588px;font-size:17px;font-weight:620;color:#d3e4f5;
-                                text <- root.history-query!="" ? @tr("hub-no-match") : @tr("recent-project-help");}
-                            Text {x:28px;y:64px;width:577px;height:67px;wrap:word-wrap;font-size:14px;color:#a4bdd7;
-                                text <- root.history-query!="" ? @tr("hub-search-tip") : @tr("hub-folder-tip");}
-                        }
-                        history-list := ListView {visible <- Model.count(root.recent-files)>0;y:49px;width:645px;height <- 481px - root.history-top;row-height:65px;
-                            background:#182331;accessible-name <- @tr("recent-projects");
-                            for file in root.recent-files : RecentRow {place <- file;
-                                choose(verb)=>{root.request-file(verb,""+file.key);}}
-                        }
-                    }
-                    Text {x:285px;y:539px;width:644px;height:45px;wrap:word-wrap;
-                        color <- root.failed || root.history-warning ? #ffc392 : #9eb7ce;font-size:14px;
-                        text <- root.failed ? root.notice : root.starter-entry != "" ? @tr("hub-source-created",entry:root.starter-entry) : root.history-warning ? @tr("hub-history-error") : root.hub-result ? root.notice : @tr("ctrl-o-open-project-ctrl-n-new-project");}
-                }
+            ProjectHub {
+                visible <- root.hub && !root.player;
+                watching <- root.watching;
+                native-project <- root.native-project;
+                online <- root.online;
+                import-busy <- root.import-busy;
+                failed <- root.failed;
+                history-warning <- root.history-warning;
+                recoverable <- root.recoverable;
+                plugin-count <- root.plugin-count;
+                unsaved <- root.unsaved;
+                file-name <- root.file-name;
+                ui-language <- root.ui-language;
+                starter-entry <- root.starter-entry;
+                notice <- root.notice;
+                workspace-width <- root.workspace-width;
+                workspace-height <- root.workspace-height;
+                recent-files <- root.recent-files;
+                project-examples <- root.project-examples;
+                hub <-> root.hub;
+                hub-result <-> root.hub-result;
+                game-folder <-> root.game-folder;
+                history-query <-> root.history-query;
+                open-project => {open-folder.open();}
+                open-scene => {open-map.open();}
+                create(template,source) => {root.source-template=source;root.template-name=template;create-folder.open();}
+                command(verb) => {root.action(verb);}
+                request(verb,value) => {root.request-file(verb,value);}
+                review(verb) => {root.show-review(verb);}
+                locale-picked(language) => {root.select-language(language);}
+                find-tools => {root.find-tools();}
             }
             Rectangle {visible <- root.hub && root.game-folder!="";width:100%;height:100%;background:#070d16da;
                 host-block := TouchArea {width:100%;height:100%;}

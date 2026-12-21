@@ -80,7 +80,7 @@ rust_binary(
 rust_binary(
     name = "editor",
     rustc_flags = studio_link_flags(),
-    version = "0.14.0",
+    version = "0.15.0",
     compile_data = _PROJECT_FILES,
     srcs = ["main.rs", "projects.rs"],
     crate_root = "main.rs",

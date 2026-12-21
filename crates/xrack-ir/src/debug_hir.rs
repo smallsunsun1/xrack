@@ -45,8 +45,8 @@ pub fn analyze(doc: &Document) -> Result<ir::Module, Vec<Diagnostic>> {
                     span,
                     ..
                 } => elements.push(ir::Element {
-                    kind: delegate.unwrap_or(kind.name()).into(),
-                    id: id.map(str::to_owned),
+                    kind: delegate.unwrap_or_else(|| kind.name().to_owned()),
+                    id,
                     action: None,
                     action_group: None,
                     button_group: None,

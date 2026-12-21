@@ -26,7 +26,7 @@ impl std::fmt::Display for Diagnostic {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     #[serde(skip)]
     pub source_files: Vec<String>,
@@ -41,7 +41,7 @@ pub struct Document {
     pub components: Vec<Component>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecordDef {
     pub name: String,
     pub exported: bool,
@@ -51,7 +51,7 @@ pub struct RecordDef {
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnumVariant {
     pub name: String,
     pub span: Span,
@@ -66,7 +66,7 @@ pub enum EnumShape {
     Named,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnumVariantDef {
     pub name: String,
     pub span: Span,
@@ -75,21 +75,21 @@ pub struct EnumVariantDef {
     pub shape: EnumShape,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnumVariantSchema {
     pub name: String,
     pub shape: EnumShape,
     pub fields: Vec<Parameter>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnumPattern {
     pub variant: EnumVariant,
     pub shape: EnumShape,
     pub fields: Vec<EnumPatternField>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnumPatternField {
     pub name: String,
     pub span: Span,
@@ -103,7 +103,7 @@ pub fn tuple_field(index: usize) -> String {
 
 pub const ENUM_TAG_FIELD: &str = "discriminant";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecordField {
     pub name: String,
     pub ty: Type,
@@ -112,14 +112,14 @@ pub struct RecordField {
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Import {
     pub path: String,
     pub names: Vec<ImportName>,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FontImport {
     pub path: String,
     pub span: Span,
@@ -127,19 +127,19 @@ pub struct FontImport {
     pub filename: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TranslationImport {
     pub path: String,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImportName {
     pub name: String,
     pub alias: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Component {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub global: bool,
@@ -156,7 +156,7 @@ pub struct Component {
     pub filename: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Member {
     Property(Property),
     Callback(Callback),
@@ -196,34 +196,34 @@ impl Member {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Animation {
     pub property: String,
     pub options: Vec<AnimationOption>,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnimationOption {
     pub name: String,
     pub value: AnimationValue,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AnimationValue {
     Milliseconds(String),
     Expression(Expr),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StateBlock {
     pub states: Vec<State>,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub name: String,
     pub when: Option<Expr>,
@@ -232,7 +232,7 @@ pub struct State {
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StateTransition {
     pub direction: String,
     pub animations: Vec<Animation>,
@@ -950,7 +950,7 @@ impl PropertyMode {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Property {
     #[serde(default, skip_serializing_if = "PropertyMode::is_stored")]
     pub mode: PropertyMode,
@@ -965,7 +965,7 @@ pub struct Property {
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Callback {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signal: bool,
@@ -992,13 +992,13 @@ pub struct Callback {
     pub alias_span: Option<Span>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Parameter {
     pub name: String,
     pub ty: Type,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     pub name: String,
     pub value: Expr,
@@ -1009,7 +1009,7 @@ pub struct Binding {
     pub initial: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Handler {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal_source: Option<String>,
@@ -1031,7 +1031,7 @@ pub enum Jump {
     Return,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Statement {
     Match {
@@ -1073,7 +1073,7 @@ pub enum Statement {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Assignment {
     pub target: String,
     pub op: String,
@@ -1081,7 +1081,7 @@ pub struct Assignment {
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Call {
     pub callee: String,
     pub arguments: Vec<Expr>,
@@ -1090,7 +1090,7 @@ pub struct Call {
 
 /// Source scope retained when the compiler places a component's supplied children.
 #[doc(hidden)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlacementScope {
     pub key: String,
     pub lexical_scope: usize,
@@ -1103,14 +1103,14 @@ pub struct PlacementScope {
 
 /// Lexical origin of a member supplied at a composed component's call site.
 #[doc(hidden)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlacementCaller {
     pub scope: usize,
     pub owner: String,
     pub parent: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Element {
     #[serde(skip)]
     pub placement_scope: Option<PlacementScope>,
@@ -1128,7 +1128,7 @@ pub struct Element {
     pub repeat: Option<Repeat>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewMatch {
     pub selector: Box<Expr>,
     pub pattern: EnumPattern,
@@ -1136,7 +1136,7 @@ pub struct ViewMatch {
     pub guard: Option<Expr>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Repeat {
     pub item: String,
     pub index: Option<String>,
@@ -1147,13 +1147,13 @@ pub struct Repeat {
     pub index_span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ExprKind {
     Lambda {
         parameter: String,
@@ -1232,13 +1232,13 @@ pub enum ExprKind {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MatchArm {
     pub pattern: EnumPattern,
     pub result: Expr,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecordValue {
     pub name: String,
     #[serde(skip)]
@@ -1246,7 +1246,7 @@ pub struct RecordValue {
     pub value: Expr,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GradientStop {
     pub color: Expr,
     pub position: Option<String>,

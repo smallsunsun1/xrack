@@ -1,7 +1,7 @@
 import { WorkspaceProfile } from "records.xr";
-import { Tool, IconTool, LayoutCard } from "controls.xr";
+import { Tool, IconTool } from "controls.xr";
 
-component WorkspaceRow inherits Rectangle {
+export component WorkspaceRow inherits Rectangle {
     in property <WorkspaceProfile> item;
     in property <string> prompt;
     in property <bool> selected;
@@ -33,144 +33,25 @@ component WorkspaceRow inherits Rectangle {
         title <- root.prompt=="delete-layout" ? @tr("delete") : @tr("overwrite");run=>{root.choose.emit("confirm");}}
 }
 
-export component PlayInspector inherits Rectangle {
-    in property <int> game-cooldown;
-    in property <string> game-goal;
-    in property <int> game-gold;
-    in property <int> game-health;
-    in property <int> game-limit;
-    in property <bool> game-live;
-    in property <int> game-mana;
-    in property <string> game-order;
-    in property <bool> game-origin;
-    in property <bool> game-paused;
-    in property <int> game-reward;
-    in property <string> game-skill;
-    in property <int> game-target;
-    in property <int> game-tool;
-    in property <string> game-unit;
-    in property <int> game-wood;
-    signal issue(verb: string, a: float, b: float, c: float, d: float);
-    signal game-command(verb:string);
-    background:#182433;
-    block-live := TouchArea {width:100%;height:100%;}
-    Rectangle {width:100%;height:42px;background:#203248;
-        Text {x:14px;y:12px;font-size:16px;font-weight:650;color:#c5e4ff;
-            text <- root.game-live ? @tr("pie-inspector") : root.game-tool==2 ? @tr("pie-skills") : @tr("pie-quests");}}
-    Rectangle {visible <- root.game-live;x:13px;y:58px;width:204px;height:484px;background:#00000000;
-        Text {width:202px;height:39px;wrap:word-wrap;text <- root.game-unit;font-weight:650;font-size:17px;color:#edf6ff;}
-        Text {y:48px;width:202px;height:37px;wrap:word-wrap;text <- root.game-order;font-size:14px;color:#b4c9df;}
-        Text {y:93px;text <- @tr("pie-hp",current:root.game-health,total:root.game-limit);font-size:14px;color:#c4e8d8;}
-        Rectangle {y:118px;width:200px;height:7px;background:#304457;Rectangle {width <- 200px*root.game-health/Math.max(1,root.game-limit);height:7px;background:#66dbb1;}}
-        pie-hurt := Tool {y:137px;width:94px;title:"− 10";run=>{root.issue.emit("pie-hp",-10,0,0,0);}}
-        pie-heal := Tool {x:102px;y:137px;width:94px;title:"+ 10";run=>{root.issue.emit("pie-hp",10,0,0,0);}}
-        Text {y:193px;font-size:14px;color:#d5dce7;text <- @tr("pie-wallet",gold:root.game-gold,wood:root.game-wood);}
-        pie-resource := Tool {y:220px;width:95px;title <- @tr("pie-gold");run=>{root.game-command.emit("pie-gold");}}
-        pie-timber := Tool {x:102px;y:220px;width:95px;title <- @tr("pie-wood");run=>{root.game-command.emit("pie-wood");}}
-        Rectangle {y:279px;width:200px;height:1px;background:#38485a;}
-        Text {y:298px;width:202px;height:76px;wrap:word-wrap;color:#a4bbd1;font-size:13px;text <- @tr("pie-apply-help");}
-        pie-apply := Tool {y:382px;width:199px;visible <- root.game-paused && root.game-origin;accent:true;
-            title <- @tr("pie-apply");run=>{root.game-command.emit("pie-apply");}}
-        pie-apply-wallet := Tool {y:424px;width:199px;visible <- root.game-paused;title <- @tr("pie-wallet-apply");run=>{root.game-command.emit("pie-bank");}}
+export component LayoutCard inherits Rectangle {
+    in property <bool> active;
+    in property <int> layout-id;
+    in property <string> caption;
+    signal select();
+    width: 190px; height: 104px; border-radius: 7px; border-width:1px;
+    border-color <- root.active ? #48bdab : hover.hovered ? #75aeff : #34485e;
+    background <- root.active ? #173c40 : hover.hovered ? #2a3d59 : #1e2d40;
+    Rectangle {x:42px;y:10px;width:106px;height:58px;background:#101721;border-radius:3px;
+        Rectangle {x:3px;y:3px;width:100px;height:6px;background:#465365;}
+        Rectangle {x:3px;y:12px;width:18px;height:43px; background <- root.layout-id==2 ? #6195e0 : #364358; visible <- root.layout-id!=3;}
+        Rectangle {x:85px;y:12px;width:18px;height:43px;background:#364358;}
+        Rectangle {x <- root.layout-id==3 ? 3px : 24px; y:12px; width <- root.layout-id==3 ? 79px : 58px; height:43px; background:#31578c;}
+        Rectangle {visible <- root.layout-id==1; x:52px;y:12px; width:2px; height:43px; background:#131a25;}
+        Rectangle {visible <- root.layout-id==1; x:24px;y:33px; width:58px; height:2px; background:#131a25;}
+        for i in 3 : Rectangle { visible <- root.layout-id==2; x:6px; y <- 15px+i*13px; width:12px; height:10px; background:#243c5f; }
     }
-    Rectangle {visible <- !root.game-live && root.game-tool==2;x:13px;y:57px;width:204px;height:440px;background:#00000000;
-        pie-skill := Tool {width:202px;title <- root.game-skill+" ›";active:true;run=>{root.game-command.emit("pie-skill");}}
-        Text {y:63px;text <- @tr("pie-mana",mana:root.game-mana);font-size:14px;color:#baddff;}
-        pie-mana-dec := Tool {y:90px;width:95px;title:"− 5";run=>{root.issue.emit("pie-mana",-5,0,0,0);}}
-        pie-mana-inc := Tool {x:103px;y:90px;width:95px;title:"+ 5";run=>{root.issue.emit("pie-mana",5,0,0,0);}}
-        Text {y:151px;text <- @tr("pie-cool",secs:root.game-cooldown/20.0);font-size:14px;color:#baddff;}
-        pie-cd-dec := Tool {y:178px;width:95px;title:"− 1 s";run=>{root.issue.emit("pie-cd",-20,0,0,0);}}
-        pie-cd-inc := Tool {x:103px;y:178px;width:95px;title:"+ 1 s";run=>{root.issue.emit("pie-cd",20,0,0,0);}}
-        pie-defaults := Tool {y:249px;width:198px;title <- @tr("reset");run=>{root.game-command.emit("pie-defaults");}}
-        Text {y:305px;width:200px;height:110px;wrap:word-wrap;font-size:13px;color:#9fb9ce;text <- @tr("pie-skill-help");}
-    }
-    Rectangle {visible <- !root.game-live && root.game-tool==3;x:13px;y:57px;width:204px;height:440px;background:#00000000;
-        pie-goal := Tool {width:200px;active:true;title <- root.game-goal+" ›";run=>{root.game-command.emit("pie-goal");}}
-        pie-goal-type := Tool {y:45px;width:200px;title <- @tr("pie-type");run=>{root.game-command.emit("pie-type");}}
-        Text {y:100px;text <- @tr("pie-target",count:root.game-target);font-size:14px;color:#baddff;}
-        pie-target-less := Tool {y:128px;width:94px;title:"− 1";run=>{root.issue.emit("pie-target",-1,0,0,0);}}
-        pie-target-more := Tool {x:102px;y:128px;width:94px;title:"+ 1";run=>{root.issue.emit("pie-target",1,0,0,0);}}
-        Text {y:189px;text <- @tr("pie-pay",gold:root.game-reward);font-size:14px;color:#baddff;}
-        pie-pay-less := Tool {y:217px;width:94px;title:"− 10";run=>{root.issue.emit("pie-pay",-10,0,0,0);}}
-        pie-pay-more := Tool {x:102px;y:217px;width:94px;title:"+ 10";run=>{root.issue.emit("pie-pay",10,0,0,0);}}
-        pie-add-goal := Tool {y:280px;width:200px;accent:true;title <- @tr("pie-add");run=>{root.game-command.emit("pie-add");}}
-        pie-remove-goal := Tool {y:324px;width:200px;danger:true;title <- @tr("delete");run=>{root.game-command.emit("pie-delete");}}
-    }
-}
-
-export component LayoutMenu inherits Rectangle {
-    in property <bool> can-return-layout;
-    in-out property <bool> detached;
-    in property <bool> failed;
-    in-out property <bool> hide-details;
-    in-out property <bool> hide-outline;
-    in-out property <int> layout-edit;
-    in-out property <bool> layout-menu;
-    in-out property <string> layout-name;
-    in-out property <string> layout-prompt;
-    in property <string> notice;
-    in property <[WorkspaceProfile]> profiles;
-    in property <bool> quad;
-    in property <bool> shelf;
-    in-out property <float> stage-ratio;
-    in property <bool> tabbed;
-    in property <length> workspace-height;
-    in property <length> workspace-width;
-    signal clear-layout-form();
-    signal preferences(request:string,index:int);
-    signal remember-layout();
-    signal save-named-layout();
-    signal preset(id:int);
-    background:#060d15d4;
-    cancel-layout := TouchArea {width:100%;height:100%;clicked => {root.layout-menu=false;}}
-    Rectangle {x <- (root.workspace-width - 856px)/2; y <- (root.workspace-height - 584px)/2;
-        width:856px;height:584px;background:#152130;border-radius:12px;border-width:1px;border-color:#3c536c;
-        layout-body := TouchArea {width:100%;height:100%;}
-        Text {x:28px;y:19px;font-size:22px;font-weight:680;color:#edf5ff;text <- @tr("workspace-layout");}
-        Text {x:29px;y:52px;width:572px;font-size:13px;color:#abc2d9;text <- @tr("workspace-switch-help");}
-        previous-layout := Tool {visible <- root.can-return-layout;x:616px;y:22px;width:155px;
-            title <- @tr("workspace-previous");run=>{root.preferences.emit("previous-layout",0);}}
-        close-layout := IconTool {x:790px;y:22px;title <- @tr("close");glyph:"M4 4L16 16M16 4L4 16";run=>{root.layout-menu=false;}}
-        for id in 4 : LayoutCard {x <- 28px+id*203px; y:85px; layout-id <- id;
-            active <- id==1 ? root.quad : !root.quad && (id==2 ? root.shelf : id==3 ? root.hide-outline : !root.shelf && !root.hide-outline);
-            caption <- id==0 ? @tr("level-editing") : id==1 ? @tr("quad-view") : id==2 ? @tr("content-creation") : @tr("wide-viewport");
-            select=>{root.preset.emit(id);} }
-        panel-outline := Tool {x:28px;y:205px;width:150px;active <- !root.hide-outline;
-            title <- root.tabbed ? @tr("left-panel") : root.shelf ? @tr("content-panel") : @tr("outliner"); run=>{root.hide-outline=!root.hide-outline;root.stage-ratio=0;root.remember-layout.emit();}}
-        panel-details := Tool {x:185px;y:205px;width:143px;active <- !root.hide-details;title <- root.tabbed ? @tr("right-panel"):@tr("details-panel");
-            run=>{root.hide-details=!root.hide-details;root.stage-ratio=0;root.remember-layout.emit();}}
-        panel-floating := Tool {x:335px;y:205px;width:145px;active <- root.detached;title <- @tr("float-monitor");run=>{root.detached=!root.detached;}}
-        dock-toggle := Tool {x:487px;y:205px;width:181px;active <- root.tabbed;title <- root.tabbed ? @tr("disable-docking"):@tr("enable-docking");run=>{root.preferences.emit("tabs",0);}}
-        layout-reset := Tool {x:683px;y:205px;width:144px;quiet:true;title <- @tr("defaults-3");run=>{root.preferences.emit("reset",0);}}
-        Rectangle {x:28px;y:257px;width:800px;height:1px;background:#344961;}
-        Text {x:28px;y:277px;font-size:16px;color:#e0edfb;font-weight:650;text <- @tr("project-layouts");}
-        layout-name-input := LineEdit {x:245px;y:269px;width:318px;height:35px;font-size:14px;text <-> root.layout-name;
-            accessible-name <- @tr("workspace-name");placeholder-text <- @tr("workspace-name");
-            accepted=>{root.save-named-layout.emit();}}
-        layout-save := Tool {x:574px;y:269px;width:151px;play-action:true;
-            title <- root.layout-edit>=0 && root.layout-prompt=="" ? @tr("ipc-rename") : @tr("save-current");run=>{root.save-named-layout.emit();}}
-        cancel-layout-name := Tool {x:731px;y:269px;visible <- root.layout-edit>=0;width:95px;quiet:true;title <- @tr("cancel");run=>{root.clear-layout-form.emit();}}
-        Rectangle {visible <- Model.count(root.profiles)==0;x:28px;y:321px;width:800px;height:204px;
-            border-width:1px;border-color:#304358;border-radius:7px;background:#101a27;
-            Text {x:24px;y:53px;width:750px;color:#e0eafe;font-size:17px;font-weight:660;text <- @tr("workspace-first");}
-            Text {x:24px;y:86px;width:740px;height:92px;wrap:word-wrap;color:#a9bfd5;font-size:14px;text <- @tr("workspace-first-tip");}}
-        profile-list := ListView {visible <- Model.count(root.profiles)>0;x:28px;y:320px;width:800px;height:207px;row-height:66px;
-            row-key-field:"key";preserve-scroll-anchor:true;accessible-name <- @tr("project-layouts");background:#152130;
-            for profile in root.profiles : WorkspaceRow {item <- profile;selected <- profile.key==root.layout-edit;prompt <- root.layout-prompt;
-                choose(verb)=>{
-                    if verb=="confirm" {root.preferences.emit(root.layout-prompt,profile.key);}
-                    else if verb=="restore" {root.preferences.emit("restore",profile.key);}
-                    else if verb=="cancel" {root.clear-layout-form.emit();}
-                    else {
-                        root.layout-edit=profile.key;
-                        root.layout-name=verb=="name" ? profile.label : "";
-                        root.layout-prompt=verb=="name" ? "" : verb;
-                        if verb=="name" {layout-name-input.focus();layout-name-input.select-all();}
-                    }
-                }
-            }
-        }
-        Text {x:29px;y:540px;width:792px;height:36px;wrap:word-wrap;font-size:13px;color <- root.failed ? #ffb296 : #9fb9d2;
-            text <- root.failed ? root.notice : @tr("workspace-note",count:Model.count(root.profiles));}
+    Text {width:100%;y:76px;font-size:13px; horizontal-alignment:center; text <- root.caption;color:#e0e9f7;}
+    hover := HoverHandler {width:100%;height:100%;
+        activate := TouchArea {width:100%;height:100%;accessible-name <- root.caption;clicked => {root.select.emit();}}
     }
 }

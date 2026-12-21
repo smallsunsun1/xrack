@@ -2,16 +2,19 @@
 use std::{fs, path::PathBuf, process::Command};
 
 // Exercise a real geometry change without pinning the HUD's design coordinates.
-pub fn shift_keep_key(source: &str, shift: u32) -> String {
+pub fn shift_keep_key(source: &str, shift: u32) -> Result<String, Box<dyn std::error::Error>> {
     let start = "key-base := CouncilKey { x: ";
-    let (_, tail) = source.split_once(start).unwrap();
-    let (value, _) = tail.split_once("px;").unwrap();
-    let x = value.parse::<u32>().unwrap();
-    source.replacen(
-        &format!("{start}{x}px;"),
-        &format!("{start}{}px;", x - shift),
-        1,
-    )
+    let (prefix, tail) = source
+        .split_once(start)
+        .ok_or("missing key-base position")?;
+    let (value, suffix) = tail
+        .split_once("px;")
+        .ok_or("expected a pixel position for key-base")?;
+    let x = value
+        .parse::<u32>()?
+        .checked_sub(shift)
+        .ok_or("key-base shift exceeds its x position")?;
+    Ok(format!("{prefix}{start}{x}px;{suffix}"))
 }
 
 pub fn start() -> Result<bool, Box<dyn std::error::Error>> {

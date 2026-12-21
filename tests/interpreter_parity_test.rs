@@ -2924,6 +2924,76 @@ fn animation_targets_and_timing_match_generated_scene() {
 }
 
 #[test]
+fn animated_hand_follows_cards_across_moves_inserts_removals_and_retargeting() {
+    use std::time::Duration;
+    use xrack_runtime::{SceneTransition, VecModel};
+
+    fn exercise(ui: &mut impl Component, cards: VecModel<String>) {
+        let time = Duration::from_millis;
+        let check = |scene: &Node, expected: &[(&str, f32)]| {
+            let rows = &scene.children[0].children;
+            assert_eq!(rows.len(), expected.len());
+            for (row, &(text, x)) in rows.iter().zip(expected) {
+                assert_eq!(row.text("text"), Some(text));
+                assert_eq!(row.length("x"), Some(x), "card {text}");
+            }
+        };
+        let initial = ui.render_shared();
+        assert!(cards.move_row(2, 0));
+        let moved = ui.render_shared();
+        let mut motion = SceneTransition::between(&initial, &moved);
+        check(
+            &motion.frame(&moved, time(50)),
+            &[("C", 40.), ("A", 20.), ("B", 60.)],
+        );
+
+        // B disappears and A changes direction before its first move completes.
+        assert_eq!(cards.remove(2).as_deref(), Some("B"));
+        assert!(cards.move_row(1, 0));
+        let reversed = ui.render_shared();
+        motion.retarget(&moved, &reversed, time(50));
+        check(
+            &motion.frame(&reversed, time(50)),
+            &[("A", 20.), ("C", 40.)],
+        );
+        check(
+            &motion.frame(&reversed, time(100)),
+            &[("A", 10.), ("C", 40.)],
+        );
+
+        // Reusing a label does not give the inserted card the deleted row's track.
+        assert!(cards.insert(0, "B".into()));
+        let inserted = ui.render_shared();
+        motion.retarget(&reversed, &inserted, time(100));
+        let half = motion.frame(&inserted, time(150));
+        check(&half, &[("B", 0.), ("A", 25.), ("C", 60.)]);
+        assert!(ui.dispatch_at(&half, &[0, 2], "clicked"));
+        assert!(!motion.running(time(200)));
+    }
+
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("expressions.xr"),
+        "expressions.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let mut interpreted = Program::from_module(&preview.module)
+        .unwrap()
+        .create("AnimatedHand")
+        .unwrap();
+    let mut generated = expressions_ui::AnimatedHand::new();
+    let a = interpreted.string_model("cards").unwrap();
+    let b = generated.model_cards();
+    exercise(&mut interpreted, a);
+    exercise(&mut generated, b);
+    assert_eq!(
+        interpreted.get("chosen").unwrap(),
+        Value::String("C".into())
+    );
+    assert_eq!(generated.get_chosen(), "C");
+}
+
+#[test]
 fn animation_metadata_and_enabled_reads_match_across_optimization() {
     use std::{cell::RefCell, rc::Rc};
     use xrack_runtime::{Animation, Easing};

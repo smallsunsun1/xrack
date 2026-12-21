@@ -33,4 +33,4 @@ bazel run //bazel:adb -- pull /sdcard/Android/data/dev.xrack.mobile_frame_pacing
 
 On iOS, reports are under `Documents/xrack-frame-profile` inside the app container. Find the container with `xcrun simctl get_app_container <device-uuid> dev.xrack.mobile-frame-pacing data`.
 
-Window reports record submitted frames. The animation counter also includes callbacks that advance the clock without changing the frame. See [frame profiling](../../docs/testing.md#帧性能分析) for how to inspect layout, texture acquisition, and drawing times.
+Window reports record submitted frames. The animation counter also includes callbacks that advance the clock without changing the frame. See [frame profiling](../../docs/testing.md#headless-planner-benchmark) for how to inspect layout, texture acquisition, and drawing times.

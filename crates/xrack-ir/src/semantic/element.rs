@@ -52,7 +52,7 @@ pub(super) fn element<'a>(
     owner: &str,
     condition: Option<&ast::Expr>,
     repeat: Option<&ast::Repeat>,
-    lowered: &mut Vec<LoweredMember<'a>>,
+    lowered: &mut Vec<LoweredMember>,
 ) -> Result<()> {
     let slot_scope;
     let scope = if let Some(placement) = scope.owners[owner].placement
@@ -153,7 +153,7 @@ pub(super) fn element<'a>(
         }
     }
     let element_kind = if instance {
-        LoweredElementKind::Component(kind)
+        LoweredElementKind::Component(kind.to_owned())
     } else {
         let Some(kind) = ItemKind::from_builtin_name(kind) else {
             return fail(span, format!("unknown built-in item `{kind}`"));
@@ -191,8 +191,8 @@ pub(super) fn element<'a>(
     lowered.push(LoweredMember::BeginElement {
         kind: element_kind,
         nonvisual,
-        delegate,
-        id,
+        delegate: delegate.map(str::to_owned),
+        id: id.map(str::to_owned),
         key: owner.into(),
         span,
     });
@@ -312,7 +312,9 @@ pub(super) fn element<'a>(
         lowered.push(LoweredMember::StateSelection(selection));
         let mut nested = scope.clone();
         for (owner, state) in targets {
-            let target = nested.state_targets.entry(owner).or_default();
+            let target = std::rc::Rc::make_mut(&mut nested.state_targets)
+                .entry(owner)
+                .or_default();
             target.bindings.extend(state.bindings);
             target.timings.extend(state.timings);
         }

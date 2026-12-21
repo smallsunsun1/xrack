@@ -577,9 +577,13 @@ impl Interaction {
         if matches!(swipe, Some(SwipeRoute::Pending(_)))
             && let Some(SwipeRoute::Pending(targets)) = swipe.take()
         {
+            // Candidates are collected deepest first. max_by_key keeps the last
+            // equal candidate, so visit ancestors first to preserve inner ties.
             *swipe = targets
                 .into_iter()
-                .find(|target| target.accepts(scene, layout, self, point))
+                .rev()
+                .filter(|target| target.accepts(scene, layout, self, point))
+                .max_by_key(SwipeTarget::priority)
                 .map(SwipeRoute::Captured);
         }
         match swipe {

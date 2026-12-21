@@ -1,8 +1,8 @@
-# 移动端 SoundEffect
+# SoundEffect on mobile
 
-独立 Rust 应用和嵌入 SDK 共用 [SoundDemo](sound_effect.xr)。点击「播放确认音」播放预加载的 WAV，也可开启循环、静音或停止。Android 和 iOS 的 Bazel 构建使用 miniaudio 完成解码和输出，预加载阶段只读取和转换采样，首次播放才打开输出设备。音效播放使用本地 WAV，文件大小上限 16 MiB，时长上限 10 秒。
+The standalone Rust app and embedded SDK share [SoundDemo](sound_effect.xr). Play the preloaded confirmation sound, then try looping, muting and stopping playback. Bazel links miniaudio for decoding and output on Android and iOS. Preloading converts samples in memory. The first play opens the output device. Use a local WAV up to 16 MiB and ten seconds long.
 
-独立应用用 `include_bytes!` 把示例 WAV 随二进制打包，并在应用缓存目录中准备可读取的路径。嵌入 SDK 在构建 `.xr` 时将 WAV 纳入运行时资源包，保持 `ui.mlir` 与 `XRackResources.bundle` 相邻。iOS 仍由宿主应用设置音频会话类别和路由。
+The standalone app embeds the WAV with `include_bytes!` and prepares a readable copy in the application cache. The SDK includes it in the runtime resource bundle when compiling the UI. Keep `XRackResources.bundle` beside `ui.mlir`. On iOS the host chooses the audio session category and route.
 
 ## Android
 
@@ -16,7 +16,7 @@ bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   --test_arg="--apk=$apk" --test_arg="--embedded-apk=$sdk_apk"
 ```
 
-安装后可直接启动 `dev.xrack.mobile_sound/dev.xrack.platform.XRackActivity`，或给 SDK 示例的 `.EmbeddedActivity` 加上 `--ez xrack-sound-effect true`。设备测试验证循环、主动停止和离开前台后停止播放。
+After installation, start `dev.xrack.mobile_sound/dev.xrack.platform.XRackActivity` or pass `--ez xrack-sound-effect true` to the SDK sample’s `.EmbeddedActivity`. The device test covers looping, explicit stop and stopping on backgrounding.
 
 ## iOS
 
@@ -26,13 +26,13 @@ bazel run --config=ios-sim //examples/sound_effect:ios_mobile \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-使用同版本的本地 SDK 生成 Xcode 消费项目，并把独立应用装到同一台模拟器。
+Generate an Xcode consumer project with the matching local SDK and install the standalone app on the same simulator.
 
 ```sh
 python3 tests/mobile/ios/make_ios_consumer.py --sound-effect \
   --out /tmp/xrack-sound-consumer --local-package /path/to/XRackMobile --version X.Y.Z
 ```
 
-`XRackConsumer` scheme 中的 `SoundEffectUITests` 会分别验证独立应用和嵌入 SDK。手动启动消费应用时用 `--sound-effect`。
+Run `SoundEffectUITests` in the `XRackConsumer` scheme to exercise both hosts. Use `--sound-effect` when launching the consumer manually.
 
-`SoundEffectUITests/testAudioInterruptionStopsLoopingEffect` 在模拟器中向 iOS 音频会话发出中断和结束通知，验证中断会停止循环音效，用户重新触发后才播放。
+`SoundEffectUITests/testAudioInterruptionStopsLoopingEffect` simulates an iOS audio interruption and its end. Verify the loop stops and resumes only after a new user action.

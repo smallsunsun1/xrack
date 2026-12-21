@@ -154,7 +154,11 @@ impl<'a> Generator<'a> {
             };
             let rust_type = ty(&value_type);
             let host_type = host_ty(&value_type);
-            let expression = self.expr(init)?;
+            let expression = if let Some(call) = self.root_call(property, &quote!(self)) {
+                call
+            } else {
+                self.expr(init)?
+            };
             let protected = matches!(property.attribute("mode"), Some("formula" | "bound-input"));
             let once = property.attribute("mode") == Some("once");
             let writable = owner == "root" && property.host_writable();

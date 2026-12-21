@@ -3,8 +3,8 @@ mod native_item;
 use bundled_ui::BundledFontsDemo;
 use layout_ui::{
     AnchorsDemo, AnimationsDemo, ClippingDemo, ComponentStatesDemo, CompositingDemo, FlexDemo,
-    FlickableDemo, FlowDemo, FocusScopesDemo, FontsDemo, FramelessDemo, GeometryDemo, HoverDemo,
-    LabelsDemo, LayoutDemo, LayoutDirectionDemo, NativeControlDemo, PointerDemo,
+    FlickableDemo, FlowDemo, FocusScopesDemo, FontsDemo, FramelessDemo, GeometryDemo, HandDemo,
+    HoverDemo, LabelsDemo, LayoutDemo, LayoutDirectionDemo, NativeControlDemo, PointerDemo,
     PointerPassThroughDemo, RectangleShadowDemo, ScaleRotateDemo, ScopedKeysDemo, StatesDemo,
     StyledTextDemo, SwipeGestureDemo, TransformDemo, WheelDemo,
 };
@@ -53,6 +53,9 @@ fn main() -> std::process::ExitCode {
         Some("--key-routing") => xrack_platform_winit::run(ScopedKeysDemo::new()),
         Some("--focus-scopes") => xrack_platform_winit::run(FocusScopesDemo::new()),
         Some("--animations") => xrack_platform_winit::run(AnimationsDemo::new()),
+        Some("--hand") => xrack_platform_winit::run(HandDemo::new()),
+        Some("--deal") => xrack_platform_winit::run(deal_ui::DealDemo::new()),
+        Some("--gestures") => xrack_platform_winit::run(gestures_ui::HandGesturesDemo::new()),
         Some("--bundled-fonts") => xrack_platform_winit::run(BundledFontsDemo::new()),
         _ => xrack_platform_winit::run(LayoutDemo::new()),
     };

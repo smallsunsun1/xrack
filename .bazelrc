@@ -8,9 +8,12 @@ build:fast-ui --//bazel:fast_ui=true
 build:studio-local --config=fast-ui
 build:studio-local --//crates/xrack-game-editor:launcher_values=true
 build:studio-local --//crates/xrack-game-editor:compact_links=true
-# Optional Studio-only iteration profile. Avoid optimizing the host and
-# launcher when rebuilding their public UI contract. Keep the engine optimized.
+# Keep engine optimization. On Apple silicon, the quick launcher reuses
+# one prelinked Rust host for edits to the native panel implementations.
 build:studio-iterate --config=studio-local
+build:studio-iterate --strategy=XrackCodegen=worker,sandboxed
+build:studio-iterate --worker_max_instances=XrackCodegen=1
+build:studio-iterate --//crates/xrack-game-editor:prelink_host=true
 build:studio-iterate --@rules_rust//rust/settings:per_crate_rustc_flag=//crates/xrack-game-editor:desktop_live@-Copt-level=0
 build:studio-iterate --@rules_rust//rust/settings:per_crate_rustc_flag=//crates/xrack-game-editor:studio_app_live@-Copt-level=0
 build:studio-iterate --@rules_rust//rust/settings:per_crate_rustc_flag=//crates/xrack-game-editor:desktop_local@-Copt-level=0

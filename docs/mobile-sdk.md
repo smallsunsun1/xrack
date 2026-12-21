@@ -527,7 +527,7 @@ Android uses `--ez xrack-credentials true` to start embedding examples and can a
 
 ### Device authentication
 
-After a user click to unlock or confirm sensitive operations, the Kotlin co-ordinate can be called `XRackDeviceAuthentication.authenticate(activity, "解锁私密笔记")`, the Swift main thread `Task` can be called `try await XRackDeviceAuthentication.authenticate(reason: "解锁私密笔记")`. Both ends return pass, cancel or are not available. It is only through the implementation of operations requiring secondary validation. Cancels the host's task and closes the corresponding system request.
+After a user click to unlock or confirm sensitive operations, the Kotlin co-ordinate can be called `XRackDeviceAuthentication.authenticate(activity, "Unlock private notes")`, the Swift main thread `Task` can be called `try await XRackDeviceAuthentication.authenticate(reason: "Unlock private notes")`. Both ends return pass, cancel or are not available. It is only through the implementation of operations requiring secondary validation. Cancels the host's task and closes the corresponding system request.
 
 Android applies the declaration `android.permission.USE_BIOMETRIC`. Supported systems use strong biometrics or system lock screens, and API 26 to 29 use system lock screens. Enable iOS application of Face ID to write in Info.plist `NSFaceIDUsageDescription`. The authentication returns only the result of the operation, and the application determines when to re-lock the page within your own life cycle. To protect the information in storage, the corresponding encryption and certificate storage mechanisms continue to be used. [Example of Device Authentication](../examples/mobile-authentication/README.md) · [Android BiometricPrompt](https://developer.android.com/reference/android/hardware/biometrics/BiometricPrompt.Builder) · [Apple LocalAuthentication](https://developer.apple.com/documentation/localauthentication/lacontext)
 
@@ -661,9 +661,9 @@ The AAPK test `embedded_android_ui_test --test_arg=--web-view` starts local web 
 
 <a name="移动端系统栏"></a>
 
-### Move End System Bar
+### Mobile system bars
 
-Android 's host can be called on the main line `XRackSystemBars(...).applyTo(window)`. In UIKit, use `XRackViewController(component:systemBars:)` as the root control for windows, and modify the control `systemBars`. If it is to be placed in the existing container controller, the parent controls will determine the appearance of the system column via the UIKit subcontroler. [Examples of system columns](../examples/mobile-system-bars/README.md)
+On Android, call `XRackSystemBars(...).applyTo(window)` on the main thread. In UIKit, use `XRackViewController(component:systemBars:)` as the window’s root controller and update its `systemBars` property. In an existing container controller, the parent determines which child controls the appearance of the bars. [System bars example](../examples/mobile-system-bars/README.md)
 
 <a name="接收外部文档"></a>
 
@@ -862,7 +862,7 @@ Use Kotlin `XRackPhotoPicker.pickImages(activity, limit = 2)` in user callback, 
 
 The default value `maxTotalBytes` for optional 1 to 32 cards at a time is 64 MiB. SDK is copied in the order in which the system returns to the application private directory, and the system that supports orderly selection retains the user-point order. Returns `null` or `nil` when user cancels. _Other Organiser Please retain the selected object during the reading, Android releases a copy `close()` and Swift clears it when the selected object is released.
 
-The SDK validation project of both ends loads the same `.xr`. Android is available `EmbeddedActivity` It's... `--ez xrack-photo-picker true` Start, or run on a dedicated simulator `//tests/mobile:embedded_android_ui_test`, in addition to the normal APK and simulator parameters `--test_arg=--photo-picker`. iOS generates project using `make_ios_consumer.py` `--photo-picker` options. Before running `PhotoPickerUITests`, import images of 48x48 and 64x48 pixels in order with `xcrun simctl addmedia` to test simulators to ensure that they are the two recently added. [Examples of shared images](../tests/mobile/fixtures/photo_picker.xr)
+The SDK validation project of both ends loads the same `.xr`. Android is available `EmbeddedActivity` `--ez xrack-photo-picker true` Start, or run on a dedicated simulator `//tests/mobile:embedded_android_ui_test`, in addition to the normal APK and simulator parameters `--test_arg=--photo-picker`. iOS generates project using `make_ios_consumer.py` `--photo-picker` options. Before running `PhotoPickerUITests`, import images of 48x48 and 64x48 pixels in order with `xcrun simctl addmedia` to test simulators to ensure that they are the two recently added. [Examples of shared images](../tests/mobile/fixtures/photo_picker.xr)
 
 ### Select and play a video
 
@@ -886,7 +886,7 @@ Save the source file before saving it. Both ends of SDK can save a picture taken
 
 ### System Sharing
 
-After a user click, Kotlin can call `XRackShareSheet.shareText(activity, text)` or `shareFiles(activity, files)`. Swift corresponds to `try await XRackShareSheet.shareText(text, from: controller)` and `shareFiles(urls, from: controller)`. iPad will use the `anchor` view location bomb layer in the current window, leaving the host view at its center as the anchor. [Android Sharesheet](https://developer.android.com/training/sharing/send) · [UIKit sharing layers](https://developer.apple.com/documentation/uikit/uiactivityviewcontroller)
+After a user click, Kotlin can call `XRackShareSheet.shareText(activity, text)` or `shareFiles(activity, files)`. Swift corresponds to `try await XRackShareSheet.shareText(text, from: controller)` and `shareFiles(urls, from: controller)`. iPad will use the `anchor` view location popup in the current window, leaving the host view at its center as the anchor. [Android Sharesheet](https://developer.android.com/training/sharing/send) · [UIKit sharing layers](https://developer.apple.com/documentation/uikit/uiactivityviewcontroller)
 
 Android returns `true` when the system report user selects the target or performs the sharing panel action, iOS returns `true` when the selected operation is completed. Close shared panel returns `false`. File sharing receives 1 to 32 files once, `maxTotalBytes` defaults 64 MiB. The system received private copies, and the Android target obtained a copy via the temporary read-only URI, which can be read by the recipient after the panel is closed. Android's temporary cache is valid for one day, iOS releases a copy after the system's operation.
 
@@ -1141,7 +1141,7 @@ Android's `XRackSurfaceView` saves clipbacks in the receiving system during the 
 
 Each Android Activity or iPadOS `UIWindowScene` can hold its own XRack component. Gives the document or workspace identifier to the host and saves the status by window. XRack continues to layout and draw by the size of its respective window. Android's input connection lapses with the focus of the window, and the first touch gesture of the split screen window will be delivered after the focus is returned. iOS' keyboard and edit menus are switched with the key window of the scene. Android defaults to open the keyboard when the editor focuses; The host can also set `showSoftInputOnFocus = false` to control the keyboard display, while keeping the input connection.
 
-- **Android** Example open working area A with `--es xrack-window A`. Point **Open window B** opens another Activity with a document task, and the system displays both when supporting the partition. Run `accessibility_probe` It's... `embedded-windows` Add input parameters to A when using examples `--ez xrack-window-probe true`, the test is submitted by a genuine input connection and the host controls the display of the disk keyboard. [Android multi-window](https://developer.android.com/develop/ui/views/layout/support-multi-window-mode)
+- **Android** Example open working area A with `--es xrack-window A`. Point **Open window B** opens another Activity with a document task, and the system displays both when supporting the partition. Run `accessibility_probe` `embedded-windows` Add input parameters to A when using examples `--ez xrack-window-probe true`, the test is submitted by a genuine input connection and the host controls the display of the disk keyboard. [Android multi-window](https://developer.android.com/develop/ui/views/layout/support-multi-window-mode)
 - **iPadOS** Example started with `--windows`. Point **Show window B** Creates a second original scene, which is then replaced by a button between the two open scenes. Example `UISceneSession.userInfo` to find the existing scene and to save the respective drafts and count with the scene activity. [UIKit Multiple Window](https://developer.apple.com/documentation/uikit/supporting-multiple-windows-on-ipad)
 
 Use `AdaptiveListDetail` for a list and editor that need to share one view. Bind its `viewport-width` to the space available within the current window. The same `.xr` file can switch between one pane and two panes as the embedded view resizes, keeping the selected route and editor state. [Field Reports example](../examples/mobile-adaptive/README.md)
@@ -1251,7 +1251,7 @@ if !xrackView.handleBack() {
 }
 ```
 
-Android consumption example supports `--ez xrack-back true`, iOS `XRackConsumer` uses `--back` test navigation buttons and `--edge-back` tests edge gestures. Both use the same `BackConsumer` to verify the priority of the bomb layer, the off-site guard and the return of the root page to the host.
+Android consumption example supports `--ez xrack-back true`, iOS `XRackConsumer` uses `--back` test navigation buttons and `--edge-back` tests edge gestures. Both use the same `BackConsumer` to verify the priority of the popup, the off-site guard and the return of the root page to the host.
 
 ## System appearance and accessibility preferences
 
@@ -1307,7 +1307,7 @@ The Android device returns `embedded_android_ui_test --test_arg=--screen-awake`,
 
 Android host can call `XRackScreenPrivacy.protect(window)` in front of the display sensitive page. It sets the `FLAG_SECURE` of Android for the specified window. The previous security tag of the window is restored when the last XRack request is closed. Embeds the `Window` that will be introduced in the dialogue. The system handles the contents of protected windows in screens, videos, screens and task previews. [Android Window Security Tag](https://developer.android.com/security/fraud-prevention/activities)
 
-iOS host can be called `try view.setScreenPrivacyEnabled(true)`. XRack covers this `XRackView` with opacity and temporarily conceals the barrier-free content when the view's scene is dead or the UIKit report screen is recorded, mirrored. The scene resumes and removes the mask after the capture. The ordinary screenshot and systematic capture of images prior to the arrival of the notice went beyond the protection of the mechanism. [Apple Task Switcher Snapshot](https://developer.apple.com/library/archive/qa/qa1838/_index.html) [UIKit capture status](https://developer.apple.com/documentation/uikit/uitraitcollection/scenecapturestate)
+iOS host can be called `try view.setScreenPrivacyEnabled(true)`. XRack covers this `XRackView` with opacity and temporarily conceals the accessibility content when the view's scene is dead or the UIKit report screen is recorded, mirrored. The scene resumes and removes the mask after the capture. The ordinary screenshot and systematic capture of images prior to the arrival of the notice went beyond the protection of the mechanism. [Apple Task Switcher Snapshot](https://developer.apple.com/library/archive/qa/qa1838/_index.html) [UIKit capture status](https://developer.apple.com/documentation/uikit/uitraitcollection/scenecapturestate)
 
 Rust uses `DesktopWindow::set_screen_privacy_enabled` the same system mechanism independently. [Example of moving screen privacy](../examples/mobile-screen-privacy/)
 
@@ -1326,7 +1326,7 @@ bazel build --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
 framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --output=files \
   //bindings/sdk:XRackMobileCore | grep '\.zip$')"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/sdk:package_sdk -- release \
-  --version 0.14.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
+  --version 0.15.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
   --android-sources "$PWD/platforms/android" \
   --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)" \
   --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" --out "$PWD/.tools/mobile-sdk-release"
@@ -1345,7 +1345,7 @@ Use separate projects outside the repository. Both projects compile [the same UI
 Copy [the Gradle consumer](../tests/mobile/android/gradle) to an empty directory and copy the contents of [the shared fixture](../tests/mobile/fixtures/sdk_ui) into its `src/main/xr/`. Run the following commands there with Gradle 8.14.9 and JDK 21. Set `version` to the SDK version under test.
 
 ```sh
-version=0.14.0
+version=0.15.0
 gradle -PxrackVersion="$version" assembleDebug assembleRelease bundleRelease
 ```
 
@@ -1371,7 +1371,7 @@ Extract the Swift package, set `sdk` to its directory and `device` to an availab
 ```sh
 work="$(mktemp -d)"
 python3 tests/mobile/ios/make_ios_consumer.py \
-  --version 0.14.0 --packaged-sdk --local-package "$sdk" --out "$work/app"
+  --version 0.15.0 --packaged-sdk --local-package "$sdk" --out "$work/app"
 cd "$work/app"
 xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \
   -configuration Release -destination "id=$device" -skipPackagePluginValidation \

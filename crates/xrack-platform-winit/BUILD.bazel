@@ -43,7 +43,7 @@ rust_library(
         ],
         "//conditions:default": [],
     }),
-    version = "0.14.0",
+    version = "0.15.0",
     visibility = ["//visibility:public"],
     deps = [
         "//crates/xrack-runtime:xrack_runtime",

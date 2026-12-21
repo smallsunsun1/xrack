@@ -332,12 +332,14 @@ builtin_item!(
         "current-x": Length => Output,
         "current-y": Length => Output,
         "enabled": Bool => Binding,
+        "gesture-revision": Int => Binding,
         "handle-swipe-down": Bool => Binding,
         "handle-swipe-left": Bool => Binding,
         "handle-swipe-right": Bool => Binding,
         "handle-swipe-up": Bool => Binding,
         "pressed-x": Length => Output,
         "pressed-y": Length => Output,
+        "swipe-priority": Int => Binding,
         "swiping": Bool => Output,
     }
     events {

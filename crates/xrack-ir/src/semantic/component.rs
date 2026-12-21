@@ -21,10 +21,7 @@ pub(super) fn has_canvas_resource_directory(component: &ast::Component) -> bool 
         })
 }
 
-pub(super) fn component<'a>(
-    c: &'a ast::Component,
-    scope: Scope<'a>,
-) -> Result<Vec<LoweredMember<'a>>> {
+pub(super) fn component<'a>(c: &'a ast::Component, scope: Scope<'a>) -> Result<Vec<LoweredMember>> {
     check_name(&c.name, c.span)?;
     if c.nonvisual {
         for member in &c.members {
@@ -201,7 +198,7 @@ pub(super) fn component<'a>(
 
 // Capture visual initializer values in the existing construction-time
 // property storage. Repeated visual bindings have a separate row cache.
-fn capture_static_initializers(members: &mut Vec<LoweredMember<'_>>) {
+fn capture_static_initializers(members: &mut Vec<LoweredMember>) {
     let mut names: BTreeSet<_> = members
         .iter()
         .filter_map(|member| match member {

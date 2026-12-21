@@ -16,7 +16,7 @@ bazel run --config=ios-sim --config=mobile-media --repo_env=CARGO_BAZEL_ISOLATED
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-`VoiceCapture` uses the current system input route and returns mono 48 kHz `f32` PCM. Each `recv().await` returns 10 ms of audio. Check `VoiceFrame::sequence` for dropped frames. [Voice API](../../docs/desktop.md#移动端语音输入)
+`VoiceCapture` uses the current system input route and returns mono 48 kHz `f32` PCM. Each `recv().await` returns 10 ms of audio. Check `VoiceFrame::sequence` for dropped frames. [Voice API](../../docs/desktop.md#mobile-voice-input)
 
 `//examples/mobile-voice:parity_test` compares buttons, state, and levels in AOT and the interpreter. Audio tests with a virtual device do not open the microphone. Use `//crates/xrack-media:mobile_voice_test` on the host, `//crates/xrack-media:voice_input_ios_test` on an iOS simulator, or `//crates/xrack-media:voice_input_android_probe` built with `--config=android` on Android.
 

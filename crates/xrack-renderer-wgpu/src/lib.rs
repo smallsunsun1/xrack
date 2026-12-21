@@ -60,6 +60,7 @@ pub use scene3d::item_textures::{
     SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
     SceneTextureRegistration, register_scene_texture,
 };
+pub use scene3d::ray::configure_ray_tracing;
 pub use scene3d::world as gpu_world;
 mod theme;
 #[cfg(target_os = "android")]
@@ -609,16 +610,14 @@ impl RenderDevice {
         if std::env::var_os("XRACK_FORCE_SHADER_WIREFRAME").is_none_or(|value| value != "1") {
             required_features |= features & wgpu::Features::POLYGON_MODE_LINE;
         }
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                trace,
-                label: Some("XRack"),
-                required_features,
-                required_limits,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("GPU device creation failed: {e}"))?;
+        let standard = wgpu::DeviceDescriptor {
+            trace,
+            label: Some("XRack"),
+            required_features,
+            required_limits,
+            ..Default::default()
+        };
+        let (device, queue) = scene3d::ray::device(&adapter, standard).await?;
         if std::env::var_os("XRACK_GPU_CAPABILITIES").is_some_and(|value| value == "1") {
             eprintln!(
                 "XRack GPU {} {:?} {:?}",

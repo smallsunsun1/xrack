@@ -1,6 +1,6 @@
 # Inspection Workbench
 
-This standalone Cargo app demonstrates a data-heavy interface with business rules and a file lifecycle. It generates 10,000 inspection records on first launch. Search for `INSP-00003`, select the row, and open the editor with **Edit selected** (编辑选中项). Click a column header to sort or drag the divider to resize the table and details pane.
+This standalone Cargo app demonstrates a data-heavy interface with business rules and a file lifecycle. It generates 10,000 inspection records on first launch. Search for `INSP-00003`, select the row, and open the editor with **Edit selected**. Click a column header to sort or drag the divider to resize the table and details pane.
 
 - Filter by status and search by ID, equipment, site, or assignee. The table instantiates rows near the viewport. The detail editor follows the record ID, so sorting or filtering keeps you on the same record.
 - Edit the assignee, status, and notes. Completing an inspection requires a follow-up note. Applying an edit updates one model row, four summary counts, the recent changes view, and the audit log.
@@ -25,6 +25,6 @@ Use these commands to package on macOS. Choose an output directory that does not
 ```sh
 sh tools/release/bundle-macos-app.sh \
   .tools/cargo-build/release/xrack-inspection-workbench \
-  ".tools/inspection-workbench/Inspection Workbench.app" dev.xrack.inspections 0.14.0
+  ".tools/inspection-workbench/Inspection Workbench.app" dev.xrack.inspections 0.15.0
 open ".tools/inspection-workbench/Inspection Workbench.app"
 ```

@@ -98,6 +98,21 @@ export component AnimationTimingParity inherits Window {
     }
 }
 
+export component AnimatedHand inherits Window {
+    in-out property <[string]> cards: ["A", "B", "C"];
+    out property <string> chosen;
+
+    for card[index] in root.cards : Button {
+        checkable: true;
+        text <- card;
+        x <- index * 40px;
+        width: 36px;
+        height: 48px;
+        animate x { duration: 100ms; }
+        clicked => { root.chosen = card; }
+    }
+}
+
 export component StaticStatePlans inherits Window {
     in-out property <string> message: "Ready";
     pure callback fallback-width() -> length;

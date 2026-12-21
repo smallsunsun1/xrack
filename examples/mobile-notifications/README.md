@@ -40,4 +40,4 @@ Notification permissions, Focus, and banner settings determine how reminders app
 
 The `ios_notification_settings_test` target also taps a scheduled reminder after terminating the app, then taps a second delivery with the same notification ID while the process is alive. Each tap advances the route count once.
 
-`bazel test //examples/mobile-notifications:parity_test` compares AOT and interpreter behavior for delay selection, callback arguments, disabled state during operations, and the message after opening a reminder. [Rust API](../../docs/desktop.md#移动端本地通知)
+`bazel test //examples/mobile-notifications:parity_test` compares AOT and interpreter behavior for delay selection, callback arguments, disabled state during operations, and the message after opening a reminder. [Rust API](../../docs/desktop.md#mobile-local-notifications)

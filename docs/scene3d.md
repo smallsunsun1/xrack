@@ -259,4 +259,4 @@ Select a brick in **Loader3D** or **Attach** mode and click **Reverse parts**. R
 
 [Attached branch LOD and capture](../examples/puzzle3d/attachment_lod_capture.xr) Toggle the close view and viewport of the attached on the left side by the main camera distance, and the fixed camera on the right side is captured from the same scene `detail`. Switch **Recursive** or **Exclude detail** to view the capture range, while the scene tree marks the current branch by the camera of each view.
 
-[Full visual properties and material reference](controls.md#sceneview3d) · [Use of visual search methods](controls.md#direct-query-sceneview3d) · [All 3D Example](../examples/puzzle3d/)
+[Full visual properties and material reference](controls.md#sceneview3d) · [Use of visual search methods](controls.md#query-sceneview3d-directly) · [All 3D Example](../examples/puzzle3d/)

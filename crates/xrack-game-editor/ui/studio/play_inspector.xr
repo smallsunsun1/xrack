@@ -1,0 +1,66 @@
+import { Tool } from "controls.xr";
+
+export component PlayInspector inherits Rectangle {
+    in property <int> game-cooldown;
+    in property <string> game-goal;
+    in property <int> game-gold;
+    in property <int> game-health;
+    in property <int> game-limit;
+    in property <bool> game-live;
+    in property <int> game-mana;
+    in property <string> game-order;
+    in property <bool> game-origin;
+    in property <bool> game-paused;
+    in property <int> game-reward;
+    in property <string> game-skill;
+    in property <int> game-target;
+    in property <int> game-tool;
+    in property <string> game-unit;
+    in property <int> game-wood;
+    signal issue(verb: string, a: float, b: float, c: float, d: float);
+    signal game-command(verb:string);
+    background:#182433;
+    block-live := TouchArea {width:100%;height:100%;}
+    Rectangle {width:100%;height:42px;background:#203248;
+        Text {x:14px;y:12px;font-size:16px;font-weight:650;color:#c5e4ff;
+            text <- root.game-live ? @tr("pie-inspector") : root.game-tool==2 ? @tr("pie-skills") : @tr("pie-quests");}}
+    Rectangle {visible <- root.game-live;x:13px;y:58px;width:204px;height:484px;background:#00000000;
+        Text {width:202px;height:39px;wrap:word-wrap;text <- root.game-unit;font-weight:650;font-size:17px;color:#edf6ff;}
+        Text {y:48px;width:202px;height:37px;wrap:word-wrap;text <- root.game-order;font-size:14px;color:#b4c9df;}
+        Text {y:93px;text <- @tr("pie-hp",current:root.game-health,total:root.game-limit);font-size:14px;color:#c4e8d8;}
+        Rectangle {y:118px;width:200px;height:7px;background:#304457;Rectangle {width <- 200px*root.game-health/Math.max(1,root.game-limit);height:7px;background:#66dbb1;}}
+        pie-hurt := Tool {y:137px;width:94px;title:"− 10";run=>{root.issue.emit("pie-hp",-10,0,0,0);}}
+        pie-heal := Tool {x:102px;y:137px;width:94px;title:"+ 10";run=>{root.issue.emit("pie-hp",10,0,0,0);}}
+        Text {y:193px;font-size:14px;color:#d5dce7;text <- @tr("pie-wallet",gold:root.game-gold,wood:root.game-wood);}
+        pie-resource := Tool {y:220px;width:95px;title <- @tr("pie-gold");run=>{root.game-command.emit("pie-gold");}}
+        pie-timber := Tool {x:102px;y:220px;width:95px;title <- @tr("pie-wood");run=>{root.game-command.emit("pie-wood");}}
+        Rectangle {y:279px;width:200px;height:1px;background:#38485a;}
+        Text {y:298px;width:202px;height:76px;wrap:word-wrap;color:#a4bbd1;font-size:13px;text <- @tr("pie-apply-help");}
+        pie-apply := Tool {y:382px;width:199px;visible <- root.game-paused && root.game-origin;accent:true;
+            title <- @tr("pie-apply");run=>{root.game-command.emit("pie-apply");}}
+        pie-apply-wallet := Tool {y:424px;width:199px;visible <- root.game-paused;title <- @tr("pie-wallet-apply");run=>{root.game-command.emit("pie-bank");}}
+    }
+    Rectangle {visible <- !root.game-live && root.game-tool==2;x:13px;y:57px;width:204px;height:440px;background:#00000000;
+        pie-skill := Tool {width:202px;title <- root.game-skill+" ›";active:true;run=>{root.game-command.emit("pie-skill");}}
+        Text {y:63px;text <- @tr("pie-mana",mana:root.game-mana);font-size:14px;color:#baddff;}
+        pie-mana-dec := Tool {y:90px;width:95px;title:"− 5";run=>{root.issue.emit("pie-mana",-5,0,0,0);}}
+        pie-mana-inc := Tool {x:103px;y:90px;width:95px;title:"+ 5";run=>{root.issue.emit("pie-mana",5,0,0,0);}}
+        Text {y:151px;text <- @tr("pie-cool",secs:root.game-cooldown/20.0);font-size:14px;color:#baddff;}
+        pie-cd-dec := Tool {y:178px;width:95px;title:"− 1 s";run=>{root.issue.emit("pie-cd",-20,0,0,0);}}
+        pie-cd-inc := Tool {x:103px;y:178px;width:95px;title:"+ 1 s";run=>{root.issue.emit("pie-cd",20,0,0,0);}}
+        pie-defaults := Tool {y:249px;width:198px;title <- @tr("reset");run=>{root.game-command.emit("pie-defaults");}}
+        Text {y:305px;width:200px;height:110px;wrap:word-wrap;font-size:13px;color:#9fb9ce;text <- @tr("pie-skill-help");}
+    }
+    Rectangle {visible <- !root.game-live && root.game-tool==3;x:13px;y:57px;width:204px;height:440px;background:#00000000;
+        pie-goal := Tool {width:200px;active:true;title <- root.game-goal+" ›";run=>{root.game-command.emit("pie-goal");}}
+        pie-goal-type := Tool {y:45px;width:200px;title <- @tr("pie-type");run=>{root.game-command.emit("pie-type");}}
+        Text {y:100px;text <- @tr("pie-target",count:root.game-target);font-size:14px;color:#baddff;}
+        pie-target-less := Tool {y:128px;width:94px;title:"− 1";run=>{root.issue.emit("pie-target",-1,0,0,0);}}
+        pie-target-more := Tool {x:102px;y:128px;width:94px;title:"+ 1";run=>{root.issue.emit("pie-target",1,0,0,0);}}
+        Text {y:189px;text <- @tr("pie-pay",gold:root.game-reward);font-size:14px;color:#baddff;}
+        pie-pay-less := Tool {y:217px;width:94px;title:"− 10";run=>{root.issue.emit("pie-pay",-10,0,0,0);}}
+        pie-pay-more := Tool {x:102px;y:217px;width:94px;title:"+ 10";run=>{root.issue.emit("pie-pay",10,0,0,0);}}
+        pie-add-goal := Tool {y:280px;width:200px;accent:true;title <- @tr("pie-add");run=>{root.game-command.emit("pie-add");}}
+        pie-remove-goal := Tool {y:324px;width:200px;danger:true;title <- @tr("delete");run=>{root.game-command.emit("pie-delete");}}
+    }
+}

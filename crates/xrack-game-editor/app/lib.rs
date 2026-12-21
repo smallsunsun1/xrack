@@ -91,6 +91,12 @@ enum Task {
 #[derive(Parser)]
 #[command(args_conflicts_with_subcommands = true)]
 struct Options {
+    /// Opt in to scene ray tracing. The default follows XRACK_RAY_TRACING.
+    #[arg(long, value_parser = ["off", "auto", "query", "compute"])]
+    ray_tracing: Option<String>,
+    /// Inspect an individual ray lighting channel or acceleration structure.
+    #[arg(long, requires = "ray_tracing", value_parser = ["off","ao","shadow","gi","reflection","instances","lights"])]
+    ray_debug: Option<String>,
     #[command(subcommand)]
     task: Option<Task>,
     /// Inspect scene files, module requirements and recovery status without launching a host.
@@ -314,6 +320,12 @@ fn launch_host(folder: &str, host: &str) -> std::io::Result<std::process::Child>
 /// Run Studio with only the profiles and starters explicitly trusted by the launcher.
 pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), String> {
     let mut options = Options::parse();
+    if let Some(mode) = options.ray_tracing.as_deref() {
+        xrack_renderer_wgpu::configure_ray_tracing(
+            mode,
+            options.ray_debug.as_deref().unwrap_or("off"),
+        )?;
+    }
     let catalog = xrack_templates::catalog().map_err(|e| e.to_string())?;
     let profile = profile
         .with_project_starters(catalog.iter().map(|item| studio::ProjectStarter {

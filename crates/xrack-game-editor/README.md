@@ -10,6 +10,9 @@ demonstrates custom project factories and game-specific modules.
 
 ## Run Studio
 
+For [ray diagnostics](../../docs/ray-tracing.md) launch with `--ray-tracing auto --ray-debug instances`.
+The default renderer keeps ray tracing disabled. This choice applies to the current launcher process.
+
 ```sh
 bazel run //:studio
 bazel build //:studio
@@ -134,8 +137,11 @@ that edits and undo survive a reload, run
 
 The [entry component](ui/studio.xr) composes the modules in [ui/studio](ui/studio/).
 The [terrain tools](ui/studio/terrain.xr) own the region picker and the terrain
-and foliage controls. The [workspace panels](ui/studio/workspace.xr) contain
-the layout menu and Play inspector. The [project panels](ui/studio/project.xr)
+and foliage controls. The [layout menu](ui/studio/layout_menu.xr),
+[layout cards](ui/studio/workspace.xr) and [Play inspector](ui/studio/play_inspector.xr)
+compile independently. [Common buttons](ui/studio/controls.xr) and
+[list rows](ui/studio/rows.xr) also have separate build targets.
+The [project panels](ui/studio/project.xr)
 contain asset browsing and extension management. They forward edits to the
 same Studio session so undo, saving and selection use one history.
 [bindings.rs](src/desktop/bindings.rs) owns UI connections,
@@ -388,17 +394,21 @@ remove emitters to build a composite effect.
 
 The [Studio build](BUILD.bazel) uses the compiler's
 [modular AOT backend](../../docs/development.md#modular-aot-for-a-single-root).
-The root consumes one shared library of records and resources, plus ten
-private units for controls, inspector, graph, panels, workbench, windows,
-viewport, terrain, workspace and project tools. The generator emits Rust directly into these units. The root keeps
+The standalone build has fifteen private UI units, plus the root and
+shared declarations. The local launcher uses 61 automatically assigned
+panel crates. Components in one file can be compiled independently,
+and a new component needs no manual local dependency list.
+The [toolbar](ui/studio/toolbar.xr) and [project hub](ui/studio/hub.xr)
+own their controls, bindings and event handlers. The main window retains
+session state, dialog ownership and project commands. The root keeps
 the original `studio_ui` crate name and re-exports the shared record types.
-See `studio_ui.rs.units.json` beside the generated files for module ownership
-and build order.
+See `studio_ui.rs.units.json` or `studio_ui_local.rs.units.json` beside
+the generated files for component ownership and build order.
 
 For short iterations, keep the same target and configuration between edits.
 
 ```sh
-bazel run --config=studio-local //:studio-quick -- --project "$project"
+bazel run --config=studio-iterate //:studio-quick -- --project "$project"
 ```
 
 This launcher uses compiled Rust for the entire main window. The compiler
@@ -407,15 +417,68 @@ matching table through runfiles. Rebuilding a literal-only edit can skip
 both Rust compilation and linking. Restart the app to load the new values.
 Keep the runfiles beside this development binary.
 
+On Apple silicon Macs, `studio-iterate` prelinks the stable Rust host into
+one dynamic library for `//:studio-quick`. The launcher links the changed
+panel implementations against that host. The host owns the compiler, engine
+and JSON decoder. This can increase first-build time and disk use. Bazel
+builds the host, Rust standard library and panels with one toolchain and
+supplies them together as runfiles. Rebuild together after a toolchain
+update. Keep using `//:studio` when packaging a standalone application.
+
+Other platforms keep the static host. To compare the two paths on an
+Apple silicon Mac, append `--//crates/xrack-game-editor:prelink_host=false`
+to the Bazel build options. A host or shared interface edit still rebuilds
+the dynamic library.
+
+In local AOT builds the executable registers a native factory for each
+panel component used across units. For `studio-quick`, the launcher compiles
+the generated registration source directly. A private change such as an
+extra button or a different click handler typically rebuilds just the
+affected panel and the launcher. The regular local build retains its
+separate registration library. The host and parent window can be reused
+when their generated inputs remain identical.
+The launcher also installs typed functions for eligible scalar root bindings,
+including the window size and title. An edit to their expressions can reuse
+the desktop host. Changing the root layout tree, a panel contract, a shared
+resource or a cross-unit dependency can still invalidate more crates.
+
+Run `python3 tools/profiling/studio_incremental.py --output /tmp/studio-builds.json`
+from the checkout to measure this locally. The probe edits a temporary
+copy of the editor package and restores the normal build afterward. It
+reports server wait separately from build time. Its `worker` field gives
+the number of reused semantic and MLIR bodies, Rust fragments, formatted
+units and phase timings in microseconds. A null field means that no worker statistics were
+reported, for example when Bazel reused all outputs. Use `--fresh` to vary the
+key of each measured panel once at setup so the disk cache cannot satisfy
+a repeated edit from a previous measurement. This preserves the engine
+cache. Add `--static-host` to compare the two linking paths or
+`--cold-compiler` to launch a fresh compiler for each code generation action.
+Use `--include-root` to measure a main window width condition separately from
+panel edits. Inspect the warm samples separately from the baseline, which
+includes configuration changes and setup.
+
+To check correctness after changing the compiler or the unit layout, run
+the same edits through both the persistent worker and a fresh compiler.
+
+```sh
+python3 tools/profiling/studio_incremental.py --verify-generated --include-root --output /tmp/studio-parity.json
+```
+
+This uses the actual Bazel action arguments and a new output directory per
+request. It compares every source, value table, manifest and asset pack
+byte for byte, and records which files changed since the previous edit.
+Time builds separately, since verification runs both compilers.
+
 For a self-contained binary use `bazel build --config=studio-local //:studio`.
 It links a small values crate into the launcher. The default optimized build
 and embedded editor API keep literals in generated code. The live host
 continues to interpret .xr sources and supports watching files in place.
 
-The first build populates the cache. Each edit still runs frontend validation,
-optimization and Rust generation. Changes to component structure, dependencies,
-folded branches, resources or event logic can recompile several crates.
-Use the Bazel profile to check exactly which actions ran.
+The first worker request populates the [compiler session](../../docs/development.md#incremental-aot-sessions).
+Subsequent edits can reuse checked component bodies, raw MLIR operations
+and Rust fragments. Cross-component checks and resource resolution still
+run. The optimizer runs on the entire module whenever its input changes.
+Use the Bazel profile to see which Rust crates were rebuilt.
 
 ## Separately built editor plugins
 

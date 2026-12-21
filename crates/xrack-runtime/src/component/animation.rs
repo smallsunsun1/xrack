@@ -1,10 +1,10 @@
 use crate::{
-    Brush, GradientStop, ItemKind, Length, Node, Percent, Point3D, Value, Vector3D,
+    Brush, GradientStop, ItemKind, Length, Node, Percent, Point3D, RowKey, Value, Vector3D,
     scene3d::SceneModel,
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -199,6 +199,32 @@ pub struct SceneTransition {
     mounted: MountedTracks,
 }
 
+// Only match siblings. A nested repeater can display the same model in several
+// parents, and separate views can display different copies of the same row.
+fn previous_row_indices(previous: &Node, next: &Node) -> HashMap<RowKey, usize> {
+    let mut indices = HashMap::new();
+    let mut seen = HashSet::new();
+    for (index, child) in previous.materialized_children() {
+        if let Some(key) = child.routing_row_key() {
+            if seen.insert(key) {
+                indices.insert(key, index);
+            } else {
+                indices.remove(&key);
+            }
+        }
+    }
+    // Ambiguous identities must never move a track between slots.
+    seen.clear();
+    for (_, child) in next.materialized_children() {
+        if let Some(key) = child.routing_row_key()
+            && !seen.insert(key)
+        {
+            indices.remove(&key);
+        }
+    }
+    indices
+}
+
 impl SceneTransition {
     /// Resolve the visual scene at an explicit frame time for any frame driver.
     pub fn sample_shared(&self, target: &Rc<Node>, elapsed: Duration) -> Rc<Node> {
@@ -220,19 +246,21 @@ impl SceneTransition {
         fn collect(
             previous: &Node,
             next: &Node,
+            old_path: &mut Vec<usize>,
             path: &mut Vec<usize>,
-            old: &mut Tracks,
-            new: &mut Tracks,
-            mounted: (&mut MountedTracks, &mut MountedTracks),
+            old: &mut SceneTransition,
+            new: &mut SceneTransition,
             now: Duration,
         ) {
             if previous.kind != next.kind
                 || previous.element_id() != next.element_id()
                 || previous.row_key != next.row_key
+                || previous.row_scope != next.row_scope
+                || previous.loader_mount != next.loader_mount
             {
                 return;
             }
-            let mut old_at_path = old.remove(path.as_slice()).unwrap_or_default();
+            let mut old_at_path = old.tracks.remove(old_path.as_slice()).unwrap_or_default();
             let mut tracks = BTreeMap::new();
             let mut track = |property, timing: Option<Animation>| {
                 let (Some(previous_target), Some(next_target)) = (
@@ -263,9 +291,8 @@ impl SceneTransition {
                 }
             }
             if !tracks.is_empty() {
-                new.insert(path.clone(), tracks);
+                new.tracks.insert(path.clone(), tracks);
             }
-            let (old_mounted, new_mounted) = mounted;
             if next.kind == ItemKind::SceneView3D
                 && let (Some(Value::SceneObjects(before)), Some(Value::SceneObjects(after))) = (
                     previous.properties.get("model"),
@@ -275,39 +302,51 @@ impl SceneTransition {
                 let tracks = retarget_mounted(
                     before,
                     after,
-                    old_mounted.remove(path.as_slice()).unwrap_or_default(),
+                    old.mounted.remove(old_path.as_slice()).unwrap_or_default(),
                     now,
                 );
                 if !tracks.is_empty() {
-                    new_mounted.insert(path.clone(), tracks);
+                    new.mounted.insert(path.clone(), tracks);
                 }
             }
+            // Keep the positional fast path for unchanged siblings. Build a
+            // lookup once per reordered parent, using only materialized rows.
+            let mut rows = None;
             for (index, child) in next.materialized_children() {
-                let Some(previous) = previous.child_at(index) else {
-                    continue;
+                let (old_index, prior) = match previous.child_at(index) {
+                    Some(prior) if prior.routing_row_key() == child.routing_row_key() => {
+                        (index, prior)
+                    }
+                    _ => {
+                        let Some(key) = child.routing_row_key() else {
+                            continue;
+                        };
+                        let indices =
+                            rows.get_or_insert_with(|| previous_row_indices(previous, next));
+                        let Some(&source) = indices.get(&key) else {
+                            continue;
+                        };
+                        let Some(prior) = previous.child_at(source) else {
+                            continue;
+                        };
+                        (source, prior)
+                    }
                 };
+                old_path.push(old_index);
                 path.push(index);
-                collect(
-                    previous,
-                    child,
-                    path,
-                    old,
-                    new,
-                    (old_mounted, new_mounted),
-                    now,
-                );
+                collect(prior, child, old_path, path, old, new, now);
                 path.pop();
+                old_path.pop();
             }
         }
-        let mut old = std::mem::take(&mut self.tracks);
-        let mut old_mounted = std::mem::take(&mut self.mounted);
+        let mut old = std::mem::take(self);
         collect(
             previous,
             next,
             &mut Vec::new(),
+            &mut Vec::new(),
             &mut old,
-            &mut self.tracks,
-            (&mut old_mounted, &mut self.mounted),
+            self,
             now,
         );
     }
@@ -501,6 +540,73 @@ mod tests {
         node.properties.insert("width", Length(width).into());
         node.animations.insert("width", timing);
         node
+    }
+
+    #[test]
+    fn moving_nested_rows_keeps_independent_tracks_and_deadlines() {
+        let scene = |rows: &[(u64, &[(u64, f64)])]| {
+            let mut group = Node::new("Rectangle", None);
+            for &(id, items) in rows {
+                let mut row = Node::new("Rectangle", None);
+                row.set_row_key(Some(crate::RowKey::from_parts([1, id, 0])));
+                for &(key, width) in items {
+                    let mut child = rectangle(width, Animation::new(100, 0, Easing::LINEAR));
+                    child.set_row_key(Some(crate::RowKey::from_parts([2, key, 0])));
+                    row.children.push(child);
+                }
+                group.children.push(row);
+            }
+            group
+        };
+        let start = scene(&[(1, &[(1, 10.), (2, 20.)]), (2, &[(1, 200.)])]);
+        let first = scene(&[(1, &[(1, 110.), (2, 120.)]), (2, &[(1, 400.)])]);
+        let mut transition = SceneTransition::between(&start, &first);
+        let moved = scene(&[(2, &[(1, 400.)]), (1, &[(2, 120.), (1, 160.)])]);
+        transition.retarget(&first, &moved, time(50));
+        let sample = |ms| {
+            let frame = transition.frame(&moved, time(ms));
+            frame
+                .children
+                .iter()
+                .flat_map(|row| row.children.iter())
+                .map(|node| node.length("width").unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sample(50), [300., 70., 60.]);
+        assert_eq!(sample(100), [400., 120., 110.]);
+        assert!(!transition.running(time(150)));
+    }
+
+    #[test]
+    fn moved_rows_respect_view_scope_and_replaced_mounts() {
+        let row = |scope, width| {
+            let mut node = rectangle(width, Animation::new(100, 0, Easing::LINEAR));
+            node.set_row_key(Some(RowKey::from_parts([9, 1, 0])));
+            node.row_scope = scope;
+            node
+        };
+        let mut start = Node::new("Rectangle", None);
+        start.children = vec![row(1, 10.), row(2, 100.)];
+        let mut moved = start.clone();
+        moved.children = vec![row(2, 200.), row(1, 30.)];
+        let transition = SceneTransition::between(&start, &moved);
+        let frame = transition.frame(&moved, time(50));
+        assert_eq!(frame.children[0].length("width"), Some(150.));
+        assert_eq!(frame.children[1].length("width"), Some(20.));
+
+        let mut replaced = row(1, 70.);
+        replaced.set_loader_mount(Default::default());
+        let mut original = row(1, 30.);
+        original.set_loader_mount(Default::default());
+        assert!(!SceneTransition::between(&original, &replaced).running(time(0)));
+
+        // Neither side may lend a track to an ambiguous sibling.
+        let mut duplicate = start.clone();
+        duplicate.children = vec![row(1, 90.), row(1, 70.)];
+        let mut single = start.clone();
+        single.children = vec![row(2, 10.), row(3, 20.), row(1, 60.)];
+        assert!(!SceneTransition::between(&duplicate, &single).running(time(0)));
+        assert!(!SceneTransition::between(&single, &duplicate).running(time(0)));
     }
 
     #[test]

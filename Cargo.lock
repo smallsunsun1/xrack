@@ -6144,7 +6144,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xrack"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "xrack-assets",
  "xrack-ecs",
@@ -6160,7 +6160,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-assets"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "naga",
  "png",
@@ -6175,7 +6175,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-build"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "flate2",
  "lzma-rust2",
@@ -6188,7 +6188,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-codegen"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6202,7 +6202,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-compiler"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "clap",
  "proc-macro2",
@@ -6222,11 +6222,11 @@ dependencies = [
 
 [[package]]
 name = "xrack-core"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrack-ecs"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "tokio",
  "xrack-macros",
@@ -6234,7 +6234,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-game"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6247,7 +6247,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-game-editor"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -6273,7 +6273,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-interpreter"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6288,7 +6288,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-ir"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "regex-automata",
  "serde",
@@ -6299,7 +6299,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-layout"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "nalgebra",
  "unicode-bidi",
@@ -6310,7 +6310,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-lsp"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6323,7 +6323,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-macros"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -6331,7 +6331,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-media"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "libloading",
  "lzma-rust2",
@@ -6348,27 +6348,27 @@ dependencies = [
 
 [[package]]
 name = "xrack-media-bin-aarch64-apple-darwin"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrack-media-bin-aarch64-pc-windows-msvc"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrack-media-bin-aarch64-unknown-linux-gnu"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrack-media-bin-x86_64-pc-windows-msvc"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrack-media-bin-x86_64-unknown-linux-gnu"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrack-mlir"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde_json",
  "xrack-ir",
@@ -6382,14 +6382,14 @@ dependencies = [
 
 [[package]]
 name = "xrack-mlir-bin-aarch64-apple-darwin"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "lzma-rust2",
 ]
 
 [[package]]
 name = "xrack-mlir-bin-aarch64-pc-windows-msvc"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "lzma-rust2",
  "xrackc-bin-aarch64-pc-windows-msvc",
@@ -6397,14 +6397,14 @@ dependencies = [
 
 [[package]]
 name = "xrack-mlir-bin-aarch64-unknown-linux-gnu"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "lzma-rust2",
 ]
 
 [[package]]
 name = "xrack-mlir-bin-x86_64-pc-windows-msvc"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "lzma-rust2",
  "xrackc-bin-x86_64-pc-windows-msvc",
@@ -6412,14 +6412,14 @@ dependencies = [
 
 [[package]]
 name = "xrack-mlir-bin-x86_64-unknown-linux-gnu"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "lzma-rust2",
 ]
 
 [[package]]
 name = "xrack-painter"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -6442,7 +6442,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-parser"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "antlr4rust",
  "serde_json",
@@ -6451,7 +6451,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-pdf"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "hayro",
  "thiserror 2.0.21",
@@ -6461,7 +6461,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-platform-winit"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "accesskit",
  "accesskit_ios",
@@ -6508,7 +6508,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-preview"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6523,7 +6523,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-python"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "pyo3",
  "pyo3-async-runtimes",
@@ -6539,7 +6539,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-renderer-wgpu"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "base64",
  "flate2",
@@ -6587,7 +6587,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-resources"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "flate2",
  "fluent-syntax",
@@ -6615,7 +6615,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-runtime"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "astc-decode",
  "basisu",
@@ -6651,7 +6651,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-scene-import"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "base64",
  "bevy_mikktspace",
@@ -6672,7 +6672,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-syntax"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "xrack-core",
@@ -6680,7 +6680,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-testing"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6691,58 +6691,58 @@ dependencies = [
 
 [[package]]
 name = "xrackc-bin-aarch64-apple-darwin"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "xrackc-bin-aarch64-apple-darwin-tail",
 ]
 
 [[package]]
 name = "xrackc-bin-aarch64-apple-darwin-tail"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrackc-bin-aarch64-pc-windows-msvc"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "xrackc-bin-aarch64-pc-windows-msvc-tail",
 ]
 
 [[package]]
 name = "xrackc-bin-aarch64-pc-windows-msvc-tail"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrackc-bin-aarch64-unknown-linux-gnu"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "xrackc-bin-aarch64-unknown-linux-gnu-tail",
 ]
 
 [[package]]
 name = "xrackc-bin-aarch64-unknown-linux-gnu-tail"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrackc-bin-x86_64-pc-windows-msvc"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "xrackc-bin-x86_64-pc-windows-msvc-tail",
 ]
 
 [[package]]
 name = "xrackc-bin-x86_64-pc-windows-msvc-tail"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "xrackc-bin-x86_64-unknown-linux-gnu"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "xrackc-bin-x86_64-unknown-linux-gnu-tail",
 ]
 
 [[package]]
 name = "xrackc-bin-x86_64-unknown-linux-gnu-tail"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "yazi"

@@ -26,12 +26,13 @@ impl<'a> Generator<'a> {
         if element.kind() == OperationKind::Instance {
             let field = instance_field(element_key(element)?);
             let component = ident(element.attr("component")?);
+            let ui_arg = self.delegate_borrow(element.attr("component")?, quote!(ui))?;
             delegates.extend(quote! {
                 [#(#path,)* rest @ ..] => Some(scene.at_path(&[#(#path),*]).map_or_else(
                     ::core::default::Default::default,
                     |child| {
                         let mut ui = #component { __state: self.__state.#field.__state.clone() };
-                        visit(&mut ui, child, rest, input)
+                        visit(#ui_arg, child, rest, input)
                     },
                 )),
             });
@@ -139,6 +140,7 @@ impl<'a> Generator<'a> {
                 let row_state = row_local(repeat.index());
                 let delegate_slot = Literal::usize_unsuffixed(delegate_slot);
                 let component = ident(delegate.attr("component")?);
+                let ui_arg = self.delegate_borrow(delegate.attr("component")?, quote!(__xr_ui))?;
                 let parameters = RepeatRef::from_operation(model)?;
                 let item = parameter_ident(parameters.item);
                 let bind_index = parameters.index.map(|index| {
@@ -171,7 +173,7 @@ impl<'a> Generator<'a> {
                                     return ::core::default::Default::default();
                                 }
                                 let mut __xr_ui = #component { __state: __xr_delegates.#delegate_slot.__state.clone() };
-                                __xr_visit(&mut __xr_ui, __xr_child, __xr_rest, __xr_route.map(|input| {
+                                __xr_visit(#ui_arg, __xr_child, __xr_rest, __xr_route.map(|input| {
                                     input.with_root_visibility_override(__xr_visibility_overridden)
                                 }))
                             },
@@ -641,6 +643,7 @@ impl<'a> Generator<'a> {
         for (delegate_slot, (delegate_path, delegate)) in repeat.delegates.iter().enumerate() {
             let delegate_slot = Literal::usize_unsuffixed(delegate_slot);
             let component = ident(delegate.attr("component")?);
+            let ui_arg = self.delegate_borrow(delegate.attr("component")?, quote!(ui))?;
             let available = self.row_target_available(
                 template,
                 delegate_path,
@@ -664,7 +667,7 @@ impl<'a> Generator<'a> {
                                 return ::core::default::Default::default();
                             }
                             let mut ui = #component { __state: __xr_delegates.#delegate_slot.__state.clone() };
-                            visit(&mut ui, __xr_child, rest, input.map(|input| {
+                            visit(#ui_arg, __xr_child, rest, input.map(|input| {
                                 input.with_root_visibility_override(__xr_visibility_overridden)
                             }))
                         },
@@ -693,6 +696,7 @@ impl<'a> Generator<'a> {
         let row_state = row_local(repeat.index());
         let model = self.expr(self.operand(model, 0)?)?;
         let component = ident(candidate.attr("component")?);
+        let ui_arg = self.delegate_borrow(candidate.attr("component")?, quote!(ui))?;
         let available =
             self.row_target_available(candidate, &[], &repeat.row, &quote!(rest.is_empty()), None)?;
         delegates.extend(quote! {
@@ -712,7 +716,7 @@ impl<'a> Generator<'a> {
                     if __xr_row_node.loader_mount().as_ref() != Some(ui.__state.__binding_lifetime.loader_mount()) {
                         return ::core::default::Default::default();
                     }
-                    visit(&mut ui, __xr_row_node, rest, input.map(|input| {
+                    visit(#ui_arg, __xr_row_node, rest, input.map(|input| {
                         input.with_root_visibility_override(__xr_visibility_overridden)
                     }))
                 })

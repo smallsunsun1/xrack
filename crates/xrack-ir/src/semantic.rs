@@ -1,7 +1,10 @@
 //! Resolve names, check types and bindings, and lower validated components to HIR.
 
 use crate::model as ir;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 use xrack_syntax::builtins::ItemKind;
 use xrack_syntax::{
     ast::{self as ast, Diagnostic, ExprKind, Member, Span, Type},
@@ -15,6 +18,8 @@ mod coercion;
 mod component;
 mod controls;
 mod dependencies;
+mod incremental;
+pub use incremental::AnalysisCache;
 mod dynamic;
 mod effects;
 mod element;
@@ -182,39 +187,40 @@ pub(crate) fn check_name(name: &str, span: Span) -> Result<()> {
 }
 
 /// The resolved target of a visual element declaration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoweredElementKind<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoweredElementKind {
     Builtin(ItemKind),
-    Component(&'a str),
+    Component(String),
 }
 
-impl<'a> LoweredElementKind<'a> {
-    pub fn name(self) -> &'a str {
+impl LoweredElementKind {
+    pub fn name(&self) -> &str {
         match self {
             Self::Builtin(kind) => kind.name(),
             Self::Component(symbol) => symbol,
         }
     }
 
-    fn builtin(self) -> Option<ItemKind> {
+    fn builtin(&self) -> Option<ItemKind> {
         match self {
-            Self::Builtin(kind) => Some(kind),
+            Self::Builtin(kind) => Some(*kind),
             Self::Component(_) => None,
         }
     }
 }
 
 /// Validated members of one source component, in lowering order.
-pub enum LoweredMember<'a> {
+#[derive(Clone)]
+pub enum LoweredMember {
     Property(ir::Property),
     Callback(ir::Callback),
     InstanceHandler(ir::Callback),
     ClipboardPaste(ir::ClipboardPaste),
     BeginElement {
-        kind: LoweredElementKind<'a>,
+        kind: LoweredElementKind,
         nonvisual: bool,
-        delegate: Option<&'a str>,
-        id: Option<&'a str>,
+        delegate: Option<String>,
+        id: Option<String>,
         key: String,
         span: Span,
     },
@@ -284,22 +290,32 @@ pub fn resolve_symbols(
 ) -> std::result::Result<Vec<SymbolReference>, Vec<Diagnostic>> {
     let references = SymbolReferences::default();
     let doc = crate::declare_handles(doc);
-    analyze_components(&doc, Some(references.clone()), |_, _| {})?;
+    analyze_components(&doc, Some(references.clone()), None, |_, _, _| {})?;
     Ok(std::rc::Rc::unwrap_or_clone(references).into_inner())
 }
 
 /// Hand off each component only after its names, types and bindings are valid.
 pub fn for_each_component(
     doc: &ast::Document,
-    emit: impl FnMut(&ast::Component, Vec<LoweredMember<'_>>),
+    mut emit: impl FnMut(&ast::Component, Vec<LoweredMember>),
 ) -> std::result::Result<(), Vec<Diagnostic>> {
-    analyze_components(doc, None, emit)
+    analyze_components(doc, None, None, |c, m, _| emit(c, m))
+}
+
+/// Preserve global validation even when a previously checked body is reused.
+pub fn for_each_component_cached(
+    doc: &ast::Document,
+    cache: Option<&mut AnalysisCache>,
+    emit: impl FnMut(&ast::Component, Vec<LoweredMember>, bool),
+) -> std::result::Result<(), Vec<Diagnostic>> {
+    analyze_components(doc, None, cache, emit)
 }
 
 fn analyze_components(
     doc: &ast::Document,
     references: Option<SymbolReferences>,
-    mut emit: impl FnMut(&ast::Component, Vec<LoweredMember<'_>>),
+    cache: Option<&mut AnalysisCache>,
+    mut emit: impl FnMut(&ast::Component, Vec<LoweredMember>, bool),
 ) -> std::result::Result<(), Vec<Diagnostic>> {
     if !doc.imports.is_empty() {
         return Err(vec![Diagnostic {
@@ -394,6 +410,10 @@ fn analyze_components(
         .collect();
     let mut scopes = register_placed_scopes(&placed, &definitions, &records, references)?;
     let callbacks = std::rc::Rc::new(resolve_callbacks(&scopes).map_err(|error| vec![error])?);
+    let reusable = cache
+        .as_ref()
+        .map(|memo| memo.candidates(doc, &placed, &scopes))
+        .unwrap_or_default();
     let mut validated = Vec::new();
     for placed in &placed {
         let c = &placed.component;
@@ -404,6 +424,12 @@ fn analyze_components(
             });
             continue;
         };
+        if let Some(memo) = &cache
+            && reusable.contains(&c.name)
+        {
+            validated.push((c, memo.get(&c.name)));
+            continue;
+        }
         scope.callback_catalog = Some(callbacks.clone());
         match ActionGroups::resolve(&scope.owners) {
             Ok(groups) => scope.action_groups = std::rc::Rc::new(groups),
@@ -421,8 +447,11 @@ fn analyze_components(
         return Err(errors);
     }
     check_composition(&validated, &doc.source_files).map_err(|error| vec![error])?;
+    if let Some(memo) = cache {
+        memo.publish(doc, &placed, &validated, reusable.clone());
+    }
     for (c, members) in validated {
-        emit(c, members);
+        emit(c, members, reusable.contains(&c.name));
     }
     Ok(())
 }
@@ -456,7 +485,10 @@ enum RowTemplate {
 
 #[derive(Clone, Default)]
 struct Scope<'a> {
-    owners: BTreeMap<String, Owner<'a>>,
+    // Each nested expression or handler forks a scope. The component-wide
+    // indices are read-only after registration except for local filters.
+    // Keep lexical bindings independent and copy the indices only on write.
+    owners: Rc<BTreeMap<String, Owner<'a>>>,
     parameters: BTreeMap<String, Type>,
     parameter_sites: BTreeMap<String, Span>,
     loop_locals: BTreeSet<String>,
@@ -470,9 +502,9 @@ struct Scope<'a> {
     writable_row: Option<String>,
     row_template: Option<RowTemplate>,
     repeat_source: Option<RepeatSource>,
-    records: BTreeMap<&'a str, &'a ast::RecordDef>,
+    records: Rc<BTreeMap<&'a str, &'a ast::RecordDef>>,
     definitions: Option<&'a BTreeMap<&'a str, &'a ast::Component>>,
-    state_targets: BTreeMap<String, StateTarget>,
+    state_targets: Rc<BTreeMap<String, StateTarget>>,
     component_name: &'a str,
     global: bool,
     placement_names: &'a [crate::slots::Names],
@@ -620,4 +652,41 @@ struct ResolvedCallback {
 struct RecordCombo {
     model: ir::Expr,
     value_type: Type,
+}
+
+#[test]
+fn nested_scope_registration_preserves_sibling_owners() {
+    let mut parent = Scope::default();
+    let definitions = BTreeMap::new();
+    parent
+        .register(
+            &definitions,
+            &[],
+            "Rectangle",
+            "root",
+            None,
+            Span::default(),
+            None,
+        )
+        .unwrap();
+    let mut nested = parent.clone();
+    let sibling = parent.clone();
+    assert!(Rc::ptr_eq(&nested.owners, &sibling.owners));
+    assert!(Rc::ptr_eq(&nested.records, &sibling.records));
+    nested
+        .register(
+            &definitions,
+            &[],
+            "Text",
+            "label",
+            Some("root"),
+            Span::default(),
+            None,
+        )
+        .unwrap();
+    assert!(nested.owners.contains_key("label"));
+    assert!(!sibling.owners.contains_key("label"));
+    assert!(Rc::ptr_eq(&sibling.owners, &parent.owners));
+    assert!(Rc::ptr_eq(&nested.records, &parent.records));
+    assert!(!Rc::ptr_eq(&nested.owners, &parent.owners));
 }

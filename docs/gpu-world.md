@@ -52,7 +52,7 @@ The GPU reads resident transforms, expands local bounds by the vertex displaceme
 
 Each run receives a disjoint range of visibility blocks and destination rows. A segmented scan fills its indirect arguments for all material parts, including a zero count for an empty run. The GPU gathers the unmodified instance records in order. Binding the vertex slice at the run's offset keeps firstInstance zero. Separated runs of the same material remain separated so equal-depth ties preserve scene order.
 
-Inspect `Renderer::scene_draw_stats()` for `gpu_frustum_dispatches`, `gpu_frustum_batches`, `gpu_frustum_candidates` and `gpu_indirect_draws`. Native GPU counts remain on the device. Host counters for known color instances, vertices and CPU culling exclude those indirect counts. The editor's **ECS 诊断 → 渲染提交图** shows the shared submission graph and per-thread cumulative counts, including stages with zero submissions.
+Inspect `Renderer::scene_draw_stats()` for `gpu_frustum_dispatches`, `gpu_frustum_batches`, `gpu_frustum_candidates` and `gpu_indirect_draws`. Native GPU counts remain on the device. Host counters for known color instances, vertices and CPU culling exclude those indirect counts. The editor's **ECS Diagnostics → Render submission graph** shows the shared submission graph and per-thread cumulative counts, including stages with zero submissions.
 
 ## World material palettes
 

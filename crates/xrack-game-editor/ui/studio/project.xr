@@ -1,5 +1,6 @@
 import { Entry } from "records.xr";
-import { Tool, BenchRow } from "controls.xr";
+import { Tool } from "controls.xr";
+import { BenchRow } from "rows.xr";
 import { RowItem } from "inspector.xr";
 
 export component ProjectBrowser inherits Rectangle {

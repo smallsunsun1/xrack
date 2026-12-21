@@ -1,0 +1,32 @@
+import { RangeGestureHandler } from "../../crates/xrack/ui/range_gesture.xr";
+
+export component GestureProbe inherits Window {
+    width: 320px; height: 200px;
+    in-out property <int> outer-priority;
+    in-out property <int> revision;
+    in-out property <bool> interactive: true;
+    out property <int> outer;
+    out property <int> inner;
+    out property <int> cancellations;
+    out property <bool> active <- selection.active;
+    out property <length> scrolled <- view.content-y;
+    view := ScrollView {
+        width: 320px; height: 200px; content-height: 550px;
+        mouse-drag-pan-enabled: true;
+        parent-swipe := SwipeGestureHandler {
+            width: 300px; height: 180px;
+            handle-swipe-right: true;
+            swipe-priority <- root.outer-priority;
+            swiped => { root.outer += 1; }
+            selection := RangeGestureHandler {
+                width: 300px; height: 180px;
+                stride: 60px; item-count: 5; item-width: 48px;
+                revision <- root.revision;
+                interactive <- root.interactive;
+                applied(indices) => { root.inner += 1; }
+                cancelled => { root.cancellations += 1; }
+                Rectangle { width: 300px; height: 180px; background: #135247; }
+            }
+        }
+    }
+}

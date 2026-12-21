@@ -25,8 +25,15 @@
 | `xrack-macros` | Optional ECS component and resource derives |
 | `xrack-ecs` | Entities, typed storage, queries, scheduling and application-defined snapshots |
 | `xrack-game` | Authoring, simulation helpers and presentation adapters for ECS data |
+| `xrack-game-editor` | The source-only Studio desktop host, authoring tools, player integration and [connected session protocol](../crates/xrack-game-editor/IPC.md) |
 
 The [native MLIR implementation](../mlir/README.md) separates dialect definitions, transformations, pass pipelines and code generation. `xrack-mlir` owns the module and context. References to operations and SSA values remain valid for the lifetime of the module.
+
+## Motion and gesture ownership
+
+The list model owns row identities. When a row moves, the shared [transition engine](../crates/xrack-runtime/src/component/animation.rs) resolves the old and new paths within the same parent. It samples an interrupted animation at its current visual value. Both the desktop host and live preview use this path. [Animation sequences](controls.md#animationsequence-and-springcurve) build on the frame clock and timeline.
+
+The [swipe router](../crates/xrack-layout/src/input/swipe_routing.rs) collects eligible handlers at press time. Direction, priority and scope determine the owner once a drag crosses the threshold. A changed revision invalidates a stale gesture. [RangeGestureHandler](../crates/xrack/ui/range_gesture.xr) supplies preview and commit behavior above that shared input layer.
 
 ## Internal module boundaries
 

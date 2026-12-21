@@ -1,22 +1,22 @@
-# XRack 游戏引擎能力与验收边界
+# XRack engine features and validation
 
-从[场景制作面板](../examples/game-editor/README.md)开始，可以使用同一份工程查看材质、粒子、关键帧、程序化布局和从磁盘挂载的分区。平台宿主继续使用原有的 `GameRuntime`，XRG 的 MLIR 编译仍然可选。
+Use [XRack Studio](../crates/xrack-game-editor/README.md) and the [custom game host](../examples/game-editor/README.md) to inspect materials, particles, keyframes, procedural layouts and partitions loaded from disk. The platform host still uses `GameRuntime`. XRG compilation through MLIR is optional.
 
-[项目交付与运行时接入](game-readiness.md)说明了如何在临时目录中验证打包、安装、关卡运行和存档恢复，以及独立游戏宿主的验证范围。
+Follow the [delivery and runtime guide](game-readiness.md) to test packaging, installation, level playback and saved games in a temporary directory. Measurements below describe specific builds and devices. They do not certify frame rates on other systems.
 
-## P0 公共能力
+## Core services
 
-| 方向 | 执行入口 | 目前的边界 |
+| Area | Entry point | Scope and limitations |
 | --- | --- | --- |
-| 1. 世界和 ECS | [CompiledWorld](../crates/xrack/src/engine/content.rs) 将 `PersistentId` 映射到分区与本地序号。`Regions` 挂载 `Authored`、姿态、模型和可选固定碰撞体。`resolve_placement` 返回当前实体和可见时的绘制槽位。 | 静态对象和可移动的持久化实体分开管理，避免分区切换时混淆身份。调用方仍需接入游戏自己的动态状态。 |
-| 2. 资产编译与缓存 | [Cache](../crates/xrack-game/src/content/cache.rs) 对带长度的有序输入、配方版本和目标计算 SHA-256。对象内容单独散列。可生成线性 RGBA8/BGRA8 Mip 链以及刚性几何页。`RenderAsset::cooked_texture` 读取正方形二次幂纹理并按需转换 sRGB 页。 | 这里的页面缓存使用本地文件，调用方提供配方依赖。独立的 [glTF 纹理导入](../crates/xrack-scene-import/src/mesh_materials.rs)与[材质上传](../crates/xrack-renderer-wgpu/src/scene3d/material.rs)已支持按设备转换 Basis KTX2。仍需跨机器共享配方缓存与更多 DCC 导入验证。 |
-| 3. 大世界 | [Snapshot 和 Edit](../crates/xrack-game/src/content.rs) 按需打开对象块，按命名空间导入 Tiled 区域，跨区移动保留身份。一个提交可以同时发布多个分区。`set_load_group_size` 控制单个 Tokio 工作任务读取的分区数。 | 整份目录索引驻内存。每分区最多 65,536 个对象，单块与目录各有 64 MiB 上限。原关卡编辑器的单地图模式仍有自己的规模限制。 |
-| 4. 反射逻辑 | [rules::Graph](../crates/xrack-game/src/rules.rs) 检查数值、布尔和文本类型，按需求值并通过反射接口写入组件字段。 | 数据流图按拓扑序声明，最多 256 个节点和一个写入端。[可视化逻辑编辑器](../examples/game-editor/README.md#xrack-visual-logic) 直接编辑独立的 XRack Object 源码，支持每帧函数、局部变量、条件分支与发给 Rust 宿主的姿态和移动信号。[组件字段](../examples/game-editor/README.md#reflected-component-fields) 由 ECS 注册表生成，支持当前对象的整数、浮点数和布尔值，通过一层 EntityRef 可读取关联对象的标量，写入仅限本对象并按帧批量校验。[方法和事件](../examples/game-editor/README.md#reflected-rust-methods-and-events) 由 Rust 主动注册，支持最多两个标量参数，事件按实体代次投递。 |
-| 5. 技能 | `AbilityPolicy::cast` 在原有技能与效果链上增加分段层级标签、要求、阻止、免疫、驱散和按 tick 到期的叠层。 | 游戏系统需选择策略并传入权威 tick。阻止激活不会消耗法力，也不会启动冷却。 |
-| 6. GPU 驻留 | [设备池](../crates/xrack-renderer-wgpu/src/scene3d/world/budget.rs) 在同设备视口和分片间复用完全相同的打包顶点流，哈希命中后再比较原始字节。最后一个租约释放显存。 | 比对副本每设备上限 16 MiB。超限和哈希冲突使用独立缓冲。实际设备统计去重，游戏层预留仍按逻辑资产保守计费。 |
-| 7. 诊断 | [FrameHistory](../crates/xrack/src/engine/diagnostics.rs) 的 `audit`、`export_asset_frames` 与 `GameRuntime::write_residency` 按帧、资产、分片、实例、分区和持久 ID 关联。 | GPU 查询异步返回，按实际 GPU 帧号去重。截断、空缺的查询不计入百分位。多视口 GPU 时间之和不能直接视为显示延迟。 |
+| 1. World and ECS | [CompiledWorld](../crates/xrack/src/engine/content.rs) maps `PersistentId` to a partition and a local index. `Regions` attaches `Authored`, a pose, a model and an optional fixed collider. `resolve_placement` returns the current entity and its draw slot when visible. | Static placements and moving persistent entities keep separate identities across partition changes. The application supplies dynamic game state. |
+| 2. Asset compilation and caching | [Cache](../crates/xrack-game/src/content/cache.rs) hashes length-prefixed, ordered inputs, the recipe version and the target with SHA-256. It hashes object content separately. It generates linear RGBA8/BGRA8 mip chains and rigid geometry pages. `RenderAsset::cooked_texture` reads square power-of-two textures and converts sRGB pages on demand. | The local file cache requires callers to supply recipe dependencies. [glTF texture import](../crates/xrack-scene-import/src/mesh_materials.rs) and [material upload](../crates/xrack-renderer-wgpu/src/scene3d/material.rs) support device-specific Basis KTX2 conversion. Shared caches and more DCC import coverage remain open. |
+| 3. Large worlds | [Snapshot and Edit](../crates/xrack-game/src/content.rs) load blocks on demand, import Tiled regions in namespaces and preserve identity on cross-partition moves. One commit can publish several partitions. `set_load_group_size` sets the number of partitions read by one Tokio task. | The index stays in memory. Each partition supports up to 65,536 objects. The directory and individual blocks each have a 64 MiB limit. The single-map editor has separate size limits. |
+| 4. Reflected logic | [rules::Graph](../crates/xrack-game/src/rules.rs) checks numerical, boolean, and text types, and writes the results to component fields through the reflection interface as required. | Declare dataflow graphs in topological order with at most 256 nodes and one sink. [Visual logic editor](../examples/game-editor/README.md#xrack-visual-logic) edits standalone XRack Object source with per-frame functions, locals, branches and pose and movement signals to Rust. [Component field](../examples/game-editor/README.md#reflected-component-fields) comes from the ECS registry and supports integer, float and Boolean fields on the current object. A single EntityRef hop permits scalar reads on a linked object. Writes target only the current object and are validated together each frame. Rust registers [Methods and events](../examples/game-editor/README.md#reflected-rust-methods-and-events) explicitly. Methods accept up to two scalar arguments and events follow entity generations. |
+| 5. Abilities | `AbilityPolicy::cast` adds hierarchical tags, requirements, blocking, immunity, dispelling and stacks that expire by tick. | The host selects a policy and supplies the authoritative tick. A blocked cast costs no mana and starts no cooldown. |
+| 6. GPU residency | The [device pool](../crates/xrack-renderer-wgpu/src/scene3d/world/budget.rs) reuses identical packed vertex streams across viewports and shards on one device. It compares raw bytes after a hash hit. The final lease releases device memory. | Comparison copies have a 16 MiB budget per device. Overflows and collisions use independent buffers. Device statistics deduplicate allocations while game reservations count logical assets conservatively. |
+| 7. Diagnostics | [FrameHistory](../crates/xrack/src/engine/diagnostics.rs) provides `audit` and `export_asset_frames`. Join these with `GameRuntime::write_residency` by frame, asset, shard, instance, partition or persistent ID. | Deduplicate asynchronous results by GPU frame number and exclude truncated or missing queries from percentiles. Summing viewport GPU times cannot establish display latency. |
 
-### 运行已编译的世界
+### Run a compiled world
 
 ```rust
 use std::time::Duration;
@@ -35,49 +35,49 @@ game.set_profiling(true);
 let sample = game.step()?;
 ```
 
-持续更新 `game.stage.sources`，调用 `step` 或 `render_frame`，检查 `game.stage.report()` 的等待和失败详情。首步允许异步请求尚未完成。`register_geometry` 同步加载指定的共享几何预算，适合在关卡准备阶段调用。内容块由后台任务读取。逻辑对象重新进入时应再次查找当前实体，不能长期持有上一次的 ECS 或 GPU 槽位。
+Continuously update `game.stage.sources`, call `step` or `render_frame`, and check the waiting and failure details of `game.stage.report()`. The first step allows asynchronous requests that have not yet completed. `register_geometry` synchronously loads the specified shared geometric budget, suitable for calling during the level preparation phase. Content blocks are read by background tasks. When logical objects re-enter, the current entities should be re-found, and the previous ECS or GPU slots cannot be held for a long time.
 
-## P1 高级能力
+## Advanced features
 
-| 方向 | 当前实现 | 后续工作 |
+| Area | Current implementation | Follow-up work |
 | --- | --- | --- |
-| 1. 虚拟几何 | [Geometry](../crates/xrack-game/src/content/geometry.rs) 对刚性三角网格做空间排序、逐级顶点聚类和最多 64 个三角形的分页。按位置误差估算及预算选择完整层级，缺页时用更粗的完整层级。GPU 依据视锥和投影尺寸生成需求。按需路径可选择整级替换或独立簇细化，静态批次可共享物理页。 | 支持二叉森林、双父分组、双页联合切换和视口内共享 Hi-Z。主颜色通道已支持有条件的微三角形覆盖。任意多父重分组和全材质计算光栅化仍有限制。 |
-| 2. 虚拟阴影 | [GPU 页表](../crates/xrack-renderer-wgpu/src/scene3d/world/resolve.wgsl) 从实际接收点提出请求，复用驻留页，失效范围包括代理物的新旧位置，超额请求回退到直接查询。 | 该路径支持沿 +Y 的平行光、盒体和可选的静态三角网格。原生图集另有方向光细节页，可使用 GPU 接收点请求。 |
-| 3. GI、反射和距离场 | 同一套 WGSL 对发光盒体计算解析有符号距离，使用有界步进查询一次漫反射和镜面反射，复用 GPU 上的几何缓冲。 | 最多 128 个盒体。辅助路径可另建有界的网格无符号距离场和发光缓存，尚无硬件光追加速结构。 |
-| 4. 时域重建 | [resolve::View](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve.rs) 处理跨分辨率深度引导重建、抖动、运动重投影、反遮挡拒绝、响应掩码和邻域限幅。`LodBudget::adjust_resolution` 可用独立控制器调节源尺寸。 | 原生专项 GPU 通道，需要宿主提供表面数据和运动向量，没有替换普通 SceneView3D 的默认时域处理。 |
-| 5. 动画 | [PoseDatabase、IK 与重定向](../crates/xrack-game/src/motion/solver.rs) 提供加权精确近邻、接触约束、两骨 IK、FABRIK 和局部旋转基变换。 | Studio 已支持[动作库与混合空间](../examples/game-editor/README.md#locomotion-blend-space)、多目标 IK 和[角色重定向](../examples/game-editor/README.md#character-retargeting)。仍需准备动作特征和骨骼映射，受角色层级、通道与数量限制。 |
-| 6. AI 与导航 | [NavMesh](../crates/xrack-game/src/navigation/mesh.rs) 从三角形排除陡坡，按毫米精度及高度匹配边，支持动态阻断、单向跨层链接、视锥与遮挡回调、地面群体预测转向。 | 三角形拓扑在分区、障碍或链接变化后重建。原 `route` 保留门户中点，`route_smoothed` 复用 XRack 的漏斗算法，保留高度与单向跨区通道。门户半径过滤不能替代完整碰撞检测。仍需体素烘焙和大群体调度。 |
-| 7. 物理 | [Tires](../crates/xrack-game/src/physics/motors.rs) 可选用内外轮转角、随速转向和前后制动力。`damage_bond` 用累积冲量解除预制碎片关节。`Fabric::collide_sphere` 处理布料球碰撞。 | 需要宿主上报冲量。尚无运行时几何切割、布料自碰撞和完整形变车身。 |
-| 8. GPU 特效 | [ParticleProgram](../crates/xrack-renderer-wgpu/src/scene3d/world/forces.rs) 可组合 16 个有序风场、吸引、旋涡、空气阻力及限速操作，更新现有粒子模拟无需重建位置。 | 有界操作序列，尚无通用事件图、任意发射器间通信和带断点的节点调试。 |
-| 9. 实时网络 | [Outbox、Inbox](../crates/xrack-game/src/network/snapshots.rs) 补充有界 UDP 运动快照。支持优先级、等待加权、过期包丢弃、可见对象过滤、插值和有限预测。 | 需通过可靠通道同步实体和时间线，过滤新基线之前的 tick。裸 UDP 适用于本地测试或可信链路，公网需要受保护的数据报传输、拥塞控制和广域压测。 |
+| 1. Virtual geometry | [Geometry](../crates/xrack-game/src/content/geometry.rs) performs spatial sorting on the rigid triangular mesh, grouping vertices level by level, and paginating with a maximum of 64 triangles. The complete hierarchy is selected based on position error estimation and budget constraints. When pages are missing, a coarser complete hierarchy is used. The GPU generates the required data based on the view cone and projection size. The path can choose to replace the entire level or refine individual clusters as needed. Static batches can share physical pages. | Supports binary forests, two-parent grouping, dual-page joint switching, and Hi-Z sharing within the viewport. The main color channel supports conditional micro-triangle rendering. There are still limitations regarding multi-parent grouping and rasterization with full material calculation. |
+| 2. Virtual shadows | [GPU page table](../crates/xrack-renderer-wgpu/src/scene3d/world/resolve.wgsl) sends requests from the actual receiving point, using a shared residency page. The invalidation range includes the old and new locations of the proxy objects. For excessive requests, the request is redirected to the direct query. | This path supports parallel light along the +Y direction, box bodies, and optional static triangular meshes. The native atlas also has a page for directional light details, and GPU-based point requests can be used. |
+| 3. GI, reflection, and distance field | The same set of WGSL calculates the signed distance for the illuminated box body. It uses bounded step queries to calculate diffuse reflection and specular reflection, and reuses the geometric buffer on the GPU. | Up to 128 boxes. Auxiliary paths can have a separately bounded mesh, unsigned distance field, and lighting cache. The regular 3D viewport can also enable [Scene-based optical rendering](ray-tracing.md), using a separate triangle acceleration structure. |
+| 4. Temporal reconstruction | [resolve::View](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve.rs) handles cross-resolution depth guidance reconstruction, jitter, motion reconstruction, anti-occlusion rejection, response masks, and neighborhood clipping. `LodBudget::adjust_resolution` allows for adjustment of the source size using a separate controller. | The native dedicated GPU channel requires the host to provide surface data and motion vectors. There is no default temporal processing that can replace the ordinary SceneView3D. |
+| 5. Animation | [PoseDatabase, IK and retargeting](../crates/xrack-game/src/motion/solver.rs) provides weighted exact nearest neighbor, contact constraints, two-bone IK, FABRIK, and local rotation-based transformation. | The Studio supports [Action library and mixed space](../examples/game-editor/README.md#locomotion-blend-space), multi-objective IK, and [Role redirection](../examples/game-editor/README.md#character-retargeting). However, it is still necessary to prepare action characteristics and skeleton mappings. These are subject to limitations regarding the character's hierarchy, channels, and quantity. |
+| 6. AI and Navigation | [NavMesh](../crates/xrack-game/src/navigation/mesh.rs) excludes steep slopes from triangles. It matches edges with millimeter-precision and height, and supports dynamic blocking, one-way cross-layer linking, visual cone and occlusion callback, as well as prediction of ground group orientation. | The triangular topology is reconstructed after changes in partitions, obstacles, or links. The original `route` retains the portal midpoint, while `route_smoothed` reuses the funnel algorithm from XRack, preserving the height and one-way cross-partition channels. Portal radius filtering cannot replace full collision detection. Voxel baking and large-group dispatch are still required. |
+| 7. Physics | [Tires](../crates/xrack-game/src/physics/motors.rs) supports separate inner and outer steering angles, speed-sensitive steering and front and rear brake forces. `damage_bond` breaks joints between prefabricated fragments based on accumulated impulse. `Fabric::collide_sphere` handles cloth collisions with spheres. | The host supplies impulse data. Runtime geometry cutting, cloth self-collision and full vehicle body deformation remain unsupported. |
+| 8. GPU effects | [ParticleProgram](../crates/xrack-renderer-wgpu/src/scene3d/world/forces.rs) can combine 16 ordered wind fields, attractions, vortices, air resistance, and speed limits. It updates the existing particle simulation without the need to reconstruct the positions. | Bounded operation sequence, no universal event graph, arbitrary communication between emitters, and debugging with nodes with breakpoints. |
+| 9. Real-time network | [Outbox, Inbox](../crates/xrack-game/src/network/snapshots.rs) supports supplementary bounded UDP motion snapshots. It supports priority ordering, weighted waiting time, expiration-based packet discard, visible object filtering, interpolation, and limited prediction capabilities. | It is necessary to synchronize entities and timelines through reliable channels, and filter out ticks before the new baseline. Raw UDP is suitable for local testing or trusted links. For public networks, protected datagram transmission, congestion control, and wide-area stress testing are required. |
 
-### GPU 接入约定
+### GPU integration
 
-`xrack::renderer::gpu_world::resolve::View` 按相机创建，源和目标独立分配。生产者写入 `input()`，每个像素 64 字节，含世界位置、线性深度、法线、粗糙度、线性反照率、响应掩码、运动 UV 和视线斜率。通过 `set_scale` 改变源尺寸后按新尺寸紧密排列。`encode` 记录需求、页映射、更新阴影页、着色和重建命令，输出 RGB 与线性深度的四通道浮点缓冲。在两帧内消费该缓冲。切镜头用 `cut`，放弃录好的命令时调用 `reset`。宿主负责纹理转换和最终合成。运行时不依靠像素回读作决策。
+`xrack::renderer::gpu_world::resolve::View` is created based on the camera, with the source and target being allocated independently. The producer writes to `input()`, with each pixel being 64 bytes in size, containing world position, linear depth, normal, roughness, linear albedo, response mask, motion UV, and sight angle. After changing the source size using `set_scale`, the elements are arranged closely according to the new size. `encode` records requirements, page mapping, updated shadow pages, shading, and reconstruction commands, with an output RGB and linear depth four-channel floating-point buffer. This buffer is consumed within two frames. The `cut` is used for switching scenes, and `reset` is called when the recorded commands are abandoned. The host is responsible for texture conversion and final synthesis. During operation, decisions are not made based on pixel readback.
 
-## P2 制作与交付
+## Authoring and delivery
 
-| 方向 | 已验证的能力 | 边界 |
+| Area | Verified behavior | Limits |
 | --- | --- | --- |
-| 1. 材质与粒子 | [面板](../crates/xrack-game-editor/ui/studio.xr) 调用共享材质图和粒子程序，GPU 可截图比较。 | 参数面板与图案模板，未提供完整特效节点编辑器。 |
-| 2. 时间线 | [Sequence](../crates/xrack-game/src/content/studio.rs) 有多轨采样、插入、删除、平滑插值、循环提示和跳转。面板展示四条轨道。 | 尚无多镜头剪辑、嵌套序列和影视输出。 |
-| 3. PCG | 固定种子、跨分区道路留白、独立对象 ID、密度与街区参数，面板可预览并生成分区。 | 规则化示例布局，尚无通用程序化图和复杂道路生成。 |
-| 4. 音频 | [Mixer](../crates/xrack-game/src/content/mix.rs) 有双声道声像、衰减、遮挡低通、延迟发送、总线、虚拟声部时钟和 WAV 输出。 | 已接离线混音，设备实时混音线程、HRTF 和房间声学仍需接入。 |
-| 5. 协作和审核 | 在现有[共享会话](live-sessions.md)之外，`Edit::rebase` 合并独立对象改动，冲突保留本地草稿。`Review` 检查发布清单。 | 本地文件锁和乐观合并，不提供远端资产审批服务。 |
-| 6. 补丁和内容包 | [release](../crates/xrack-game/src/content/release.rs) 按目标和基线发布增量数据，安装验证对象依赖及哈希。 | 内容包与程序分离。平台 SDK 签名、商店分发和 DLC 权益管理需另接。 |
-| 7. 插件 | `Session::register` 接受受信任的 Rust 工具，统一校验并记录撤销。配色工具使用该入口。 | 静态插件，未建立动态 ABI、依赖分发及插件市场。 |
+| 1. Material and particle | [Panel](../crates/xrack-game-editor/ui/studio.xr) calls the shared material image and particle program, allowing for comparison through GPU screenshotting. | A parameter panel and pattern templates are available. There is no full effects graph editor. |
+| 2. Time line | [Sequence](../crates/xrack-game/src/content/studio.rs) supports multi-track sampling, insertion, deletion, smooth interpolation, loop markers, and jump functions. The panel displays four tracks. | There are no features such as multi-camera editing, nested sequences, or video output yet. |
+| 3. PCG | Fixed seeds, blank space for cross-partition roads, independent object IDs, density and block parameters. The panel can be previewed, and partitions can be generated accordingly. | The example layout is regularized, and there is no universal procedural diagram or complex road generation yet. |
+| 4. Audio | [Mixer](../crates/xrack-game/src/content/mix.rs) features dual-channel audio, attenuation, occlusion low-pass, delayed transmission, bus configuration, virtual voice part clock, and WAV output. | Offline mixing has been initiated. The real-time mixing thread of the device, HRTF, and room acoustics still need to be connected. |
+| 5. Collaboration and review | In addition to the existing [Shared sessions](live-sessions.md), `Edit::rebase` incorporates changes to independent objects. Any conflicts will be retained in the local draft. `Review` is responsible for reviewing the release list. | Local file locking and optimistic merging are not available. No remote asset approval services are provided. |
+| 6. Patches and content packages | [release](../crates/xrack-game/src/content/release.rs) publishes incremental data based on targets and baselines. It also verifies dependencies and hashes of installation objects. | The content package is separated from the program. Platform SDK signatures, store distribution, and DLC rights management require separate handling. |
+| 7. Plugins | `Session::register` accepts trusted Rust tools and uses shared validation and undo history. The color tool uses this entry point. | Plugins are statically linked. There is no dynamic ABI, dependency distribution or plugin marketplace. |
 
-## 验证负载
+## Validation workloads
 
-`world_bench --compare` 在临时目录生成 16 × 16 公里的静态布局。一个目录含 15,625 个分区、1,000,000 个对象。对于两个互不重叠的区域，各加载 1,681 个分区、107,584 个静态实体和同样数量的渲染槽。相同数据和 4 个工作任务下，单任务 1 个分区的两次首次加载耗时为 11,423 和 11,509 ms，切换为 11,774 和 11,890 ms。32 个分区一组时分别为 481 和 452 ms，切换为 505 和 503 ms。最慢单步仍有 52.59 ms。稳定步检查未变化的实例数为 0。一次完整目录构建耗时 104.63 秒，重新打开索引约 134 ms。此测试只测存储、挂载及提取，没有提交 GPU 帧，也没有启动十万个动态刚体。
+`world_bench --compare` generates a static 16 × 16 km layout in a temporary directory with 15,625 partitions and 1,000,000 objects. Each of two disjoint regions loads 1,681 partitions, 107,584 static entities and the same number of render slots. With 4 workers and 1 partition per task, two initial loads took 11,423 and 11,509 ms. Switching took 11,774 and 11,890 ms. With 32 partitions per task, loading took 481 and 452 ms, switching 505 and 503 ms. The slowest step still took 52.59 ms. A steady step inspected 0 unchanged instances. Building the entire directory took 104.63 seconds. Reopening the index took about 134 ms. This measured storage, mounting and extraction without submitting GPU frames.
 
-独立的 `//tests:city_gpu_bench` 在 Apple M1 Max 上以 `--in-flight 2 --warmup 16 --frames 64` 运行三轮。3840 × 2160、100,000 个实例、128 盏灯、三层阴影，离屏完成吞吐中位数为 64.40 FPS。该场景没有玩法和联网，也没有调用新增的盒体代理重建通道。不能从两个独立结果推导百万对象同屏性能或窗口实际呈现帧率。
+The independent `//tests:city_gpu_bench` runs in triple mode on the Apple M1 Max with an `--in-flight 2 --warmup 16 --frames 64` configuration. It has a resolution of 3840 × 2160, 100,000 instances, 128 lights, three layers of shadows, and an average frame rate of 64.40 FPS when the scene is rendered offscreen. This scenario does not include any gameplay or networking features, and no additional box proxy agents are used for channel reconstruction. It is not possible to infer the performance of millions of objects on a single screen or the actual frame rate of the window from these two independent results.
 
-### 百万对象城市的原生窗口测试
+### A million-object city in a native window
 
-[city_window](../tests/city_window.rs) 用同一份磁盘目录测试加载、ECS、固定步模拟、渲染和窗口提交。十个离散城区共 260 个分区，城区中心相隔 14 个分区。每次从磁盘读取 26 个分区，用持久 ID 和分区坐标创建 100,000 个渲染实体，另有一个固定地面碰撞体。每区有 1,024 名骨骼行人、500 辆车、768 栋楼、2,048 棵树和 95,660 株植被。渲染使用 128 盏移动点光源和三层级联阴影。行人以 20 Hz 做避让，8 辆车运行刚体与悬挂模拟，其余按车道运动。可见数量以异步 GPU 反馈为准。
+[city_window](../tests/city_window.rs) uses the same disk directory for testing loading, ECS, fixed-step simulation, rendering, and window submission. There are 260 partitions in ten discrete urban areas, with the center of each area being separated by 14 partitions. Each time, 26 partitions are read from the disk. 100,000 rendering entities are created using persistent IDs and partition coordinates. There is also a fixed ground collider. Each area contains 1,024 pedestrians with skeletons, 500 vehicles, 768 buildings, 2,048 trees, and 95,660 pieces of vegetation. The rendering uses 128 moving point light sources and a three-level hierarchy of shadows. Pedestrians move at 20 Hz, while 8 vehicles use rigid body and suspension simulation. The rest move along the lanes. The visible quantities are based on asynchronous GPU feedback.
 
-[RenderWorld::schema](../crates/xrack/src/engine/render.rs) 只复制可发送的投影规则。Tokio 工作线程校验分区、构建新区并调用 `prepare`，完成坐标转换、排序、实例数组和默认槽位索引。窗口线程调用 `publish`，核对世界版本、规则、分片容量和内存预算，再复用现有 GPU 批次。过期结果在修改批次前拒绝。同一区域内的普通更新继续增量提取。`GameApp::attach_host` 让物理宿主留在窗口线程。`World::recycle` 丢弃旧组件值、事件、资源和层级，保留空列和槽位容量，并分配全新世界身份。
+[RenderWorld::schema](../crates/xrack/src/engine/render.rs) only copies the projection rules that can be sent. The Tokio worker thread verifies the partition, creates a new region, and calls `prepare` to complete coordinate conversion, sorting, instance array, and default slot index. The window thread calls `publish` to check the world version, rules, shard capacity, and memory budget, and then reuse the existing GPU batch. Results that have expired will be rejected before the batch is modified. Regular updates within the same region continue with incremental extraction. `GameApp::attach_host` ensures that the physical host remains in the window thread. `World::recycle` discards old component values, events, resources, and hierarchy, retains empty columns and slot capacity, and assigns a new world identity.
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -94,33 +94,33 @@ python3 tools/profiling/city_window.py "$dir/sync" "$dir/ahead" "$dir/all" "$dir
 bazel test //tests:city_window_test //tests:engine_test //crates/xrack:streaming_test
 ```
 
-每轮使用空的报告目录。`--4k` 设定三维视口内部尺寸，窗口表面尺寸单独记录。默认在切换前一秒预取一个城区，未准备好时继续显示旧区。`--synchronous` 在切换时用相同流程同步加载。每次切换都会重置本地模拟，测试覆盖整区跳转，不覆盖连续边界穿越或跨区保存角色状态。原生窗口保留首帧管线创建记录，从第二次帧回调开始计时。
+In each iteration, an empty report directory is used. `--4k` sets the internal dimensions of the 3D viewport, while the window surface size is recorded separately. By default, a preview of the current area is preloaded before switching, and the display continues as if the area is still available. `--synchronous` synchronizes the loading process during switching. Each switch operation resets the local simulation. Testing covers the entire area, but does not cover continuous boundary crossings or saving character states across regions. The native window retains the first frame's pipeline creation records, and the timing starts from the second frame callback.
 
-[分析脚本](../tools/profiling/city_window.py) 默认去掉首尾各一秒，拒绝帧号错位、截断和裁掉切区的测量区间。`switch_ms` 是切换占用窗口线程的时间，`submit_gap_ms` 取切区帧和其后两帧中的最大相邻提交间隔。`gpu_completion` 只统计有完整 Metal 标记的完成节奏。`display` 需要所有入选帧都有实际呈现时间，缺失时返回 `null`。默认构建不依赖可选的 XRG 实时 MLIR 优化。
+[Analyze script](../tools/profiling/city_window.py): By default, the first and last seconds of each frame are removed. Measures such as frame number mismatch, truncation, and cutting off the measurement intervals are avoided. `switch_ms`: It determines the time used by the window thread during the switching. `submit_gap_ms`: It selects the frame with the maximum adjacent submission interval between the cut-off frame and the two frames after it. `gpu_completion`: Only those frames with a complete Metal mark are counted as completed. `display`: All selected frames must have actual rendering time. If not, `null` is returned. The default construction does not rely on the optional XRG real-time MLIR optimization.
 
-#### Apple M1 Max 窗口样本
+#### Window samples on Apple M1 Max
 
-同一份目录按同步、预取、预取、同步顺序运行，每轮 12 秒，在第 3、6、9 秒切区。每种方案有 6 次切换。后台编译重叠的整轮丢弃重跑。窗口表面 2560 × 1440，三维视口 3840 × 2160，单采样，128 盏灯。图形驱动已预热。首次进入城区的准备时间为 182–187 ms，首帧绘制为 157–165 ms，均单独统计。
+The same directory is executed in the order of warm-up, prefetching, prefetching, and warm-up again. Each cycle lasts for 12 seconds, with transitions occurring at 3, 6, and 9 seconds. There are 6 switches for each scenario. The entire cycle with overlapping background compilation is discarded and rerun. The window has a resolution of 2560 × 1440, while the 3D viewport has a resolution of 3840 × 2160. It uses a single sampling rate, and there are 128 lights. The graphics driver has been warm-uped. The preparation time for entering the city for the first time is 182–187 ms, and the rendering time for the first frame is 157–165 ms. These times are counted separately.
 
-| 指标 | 同步 | 提前一秒预取 |
+| Indicators | Synchronous | Pre-fetching by one second in advance |
 | --- | ---: | ---: |
-| 窗口线程切区耗时中位数 | 85.90 ms | 2.38 ms |
-| 切区附近最大提交间隔的中位数 | 101.82 ms | 19.60 ms |
-| 两轮最慢提交间隔 | 111.51 ms | 19.92 ms |
-| 提交间隔超过 33.33 ms 的次数 | 6 | 0 |
-| 每秒提交帧数 | 71.73、71.76 | 73.61、73.40 |
+| Median time taken for window thread switching | 85.90 ms | 2.38 ms |
+| Median of the maximum submission interval near the cut-off region | 101.82 ms | 19.60 ms |
+| The slowest submission interval for two rounds | 111.51 ms | 19.92 ms |
+| Number of submissions with an interval exceeding 33.33 ms | 6 | 0 |
+| Frames per second | 71.73, 71.76 | 73.61, 73.40 |
 
-收益集中在消除同步读取、构建和排序造成的停顿。预取轮中，单步模拟 P95 约 1.76 ms，增量提取 P95 约 1.15 ms，每帧最多重新检查 1,524 个移动实体。切区时仍要一次提交整区的实例数据，第一轮预取第 221 帧的绘制提交阶段耗时 8.78 ms，前一帧为 3.29 ms。单独开启 Metal 完成标记的测试测得 73.26 Hz。测试时系统锁屏，没有有效的 Metal 显示回执，不能据此确认屏幕上的 4K 60 FPS。
+The benefits are achieved by eliminating the pauses caused by synchronous reading, construction, and sorting. During the prefetching cycle, the single-step simulation of P95 takes approximately 1.76 ms, while incremental extraction of P95 takes about 1.15 ms. Each frame can re-check a maximum of 1,524 moving entities. When switching regions, the instance data of the entire region still needs to be committed at once. The drawing commit stage in the 221nd frame of the first prefetching cycle takes 8.78 ms, compared to 3.29 ms for the previous frame. When Metal is enabled separately for marker testing, the frequency reaches 73.26 Hz. During the test, the system locks the screen, and there is no valid Metal display, so this cannot be used to confirm the 4K 60 FPS on the screen.
 
-额外的 20 秒测试遍历十个区，保留 9 次切换，最慢提交间隔 19.97 ms。各次切换复用 7 个批次，退出时剩余批次和物理体计数都为零。每 200 ms 采样一次进程 RSS，复用 ECS 容量前后两次运行的峰值分别为 1,090.6 和 896.2 MiB。RSS 仍随切区增加，20 秒记录无法确认长时间内存上限。
+The additional 20 seconds of testing covered ten regions, with 9 switches retained. The slowest submission interval was 19.97 ms. Each switch used 7 batches, and when exiting, the remaining batches and physical body count were both zero. The process RSS was sampled every 200 ms. The peak usage of ECS capacity before and after the operation was 1,090.6 MiB and 896.2 MiB, respectively. RSS continued to increase with each region switch. The 20-second recording did not confirm the long-term memory limit.
 
-### 连续世界、静态实例换页与长时间测量
+### Continuous worlds, static instance paging and long runs
 
-[连续行驶基准](../tests/district/route.rs) 生成一条长 5,888 米的道路。46 段道路各覆盖 6 个磁盘分区，每段包含 21,706 个静态对象，另有 1,524 个可移动对象，共 1,000,000 个持久 ID。游戏保留同一个 ECS、固定时钟、物理宿主和 GPU 注册。车辆所在段、后方一段、前方三段常驻，总计 110,054 个渲染实例和一个地面碰撞体。镜头随运动学车辆移动，返回时仍朝原来的方向。行人和车流在镜头附近循环，8 辆独立动力学车辆往返行驶。演示采用明确的行驶轨迹，未实现任意方向的城市路网。
+[Continuous driving benchmark](../tests/district/route.rs) generates a road that is 5,888 meters long. There are 46 segments of the road, each covering 6 disk partitions. Each segment contains 21,706 static objects, along with 1,524 movable objects, for a total of 1,000,000 persistent IDs. The game retains the same ECS, fixed clock, physical host, and GPU registration. The segments where vehicles are located, as well as the subsequent and preceding segments, have a total of 110,054 rendering instances and one ground collider. The camera moves with the kinematic vehicle, and returns in the same direction as before. Pedestrians and traffic flow cycle around the camera, and 8 independent dynamic vehicles travel back and forth. The demonstration uses a clear driving path, without implementing a city network in any direction.
 
-[静态页接口](../crates/xrack/src/engine/render/pages.rs) 适用于同一组预制体且每类数量相同的两页。后台用 `RenderSchema::prepare_page` 构建新页。首次进入场景用 `StaticPage::spawn` 放置实体并执行普通提取。后续在两次提取之间调用 `RenderWorld::exchange_page`，旧实体身份失效，新的静态物件使用原有 GPU 槽位。带有额外组件、父子关系、未提取修改或不同布局的页会被拒绝。一次提交的校验边界是单页。布局不同的区域仍应走正常 ECS 增删和提取。跨页 ID 唯一性由内容目录和加载方保证。模拟角色应持有独立实体。
+[Static page interface](../crates/xrack/src/engine/render/pages.rs) is suitable for two pages with the same set of prefabricated entities, where each type has an equal number of instances. The backend uses `RenderSchema::prepare_page` to create new pages. When entering the scene for the first time, use `StaticPage::spawn` to place entities and perform standard extraction. Subsequently, `RenderWorld::exchange_page` is called between two extracts. The identity of old entities becomes invalid, and the new static objects use the same GPU slots as before. Pages with additional components, parent-child relationships, unextracted modifications, or different layouts will be rejected. The validation boundary for a single submission is per page. Areas with different layouts should still follow the normal ECS operations for addition, deletion, and extraction. The uniqueness of cross-page IDs is ensured by the content directory and the loader. Simulated entities should have their own distinct identities.
 
-每段分成八页。加载器提前约 650 ms 预测下一段，最多同时准备一段。实际越界后逐帧发布，更新远离镜头的一端。读取延迟时仍保留原段，记录等待帧数。每个回调检查主车、行人和动力学车辆的实体、持久 ID 和 GPU 槽位，检查每个批次的绘制进度。返回终点后复核全部静态身份。普通场景节点现在允许每轴 ±16,384 的局部位置，实例表偏移和枢轴仍为 ±200。更大世界仍需要移动坐标原点。
+Each segment is divided into eight pages. The loader predicts the next segment approximately 650 ms in advance, and can prepare up to one segment at a time. When the boundary is actually crossed, the data is released frame by frame, with updates being made to the end of the scene. The original segment is still retained during the read delay, and the number of frames waiting to be processed is recorded. Each callback checks the entities, persistent IDs, and GPU slots of the main vehicle, pedestrians, and dynamic vehicles. The rendering progress of each batch is also checked. After returning to the starting point, all static identities are reviewed. In normal scenarios, local positions can now range from -16,384 to 16,384 for each axis. The offset of the instance table and the pivot point remain at ±200. In a larger world, it is still necessary to shift the coordinate origin.
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -136,30 +136,30 @@ dir="$(mktemp -d)"
 python3 tools/profiling/city_window.py "$dir/full" "$dir/burst" "$dir/patch" "$dir/stress" "$dir/long"
 ```
 
-`--rebuild` 对每段执行普通 ECS 删除、创建和全量投影，`--pages 8` 复用 GPU 槽位并一次换完整段，默认每帧发布一页。`--stress` 额外生成 3,072 名运行时行人，并把 128 辆车交给悬挂和刚体模拟，其余沿车道移动。macOS 上可另加 `--activity` 对比进程调度，只有基准进程在本次运行中使用该标记，允许系统闲置休眠。`--gpu` 采样额外的 Metal 完成标记，需要将标准输出和错误重定向到报告目录的 `run.log`。
+`--rebuild` removes and creates ECS entities and projects each entire segment. `--pages 8` reuses GPU slots and replaces the full segment in one operation. The default publishes one page per frame. `--stress` adds 3,072 pedestrians and simulates suspension and rigid bodies for 128 vehicles. The others follow lanes. On macOS compare process scheduling with `--activity`. The flag applies to the benchmark process only and allows idle sleep. `--gpu` collects additional Metal completion markers. Redirect stdout and stderr to `run.log` in the report directory.
 
-[分析工具](../tools/profiling/city_window.py) 以本帧回调里读到的累计 GPU 写入差值归属上一帧。`static_bytes` 统计换页相关的静态实例上传，排除初始安装和移动实体。逐帧记录通过有界通道写盘。长测的 `callbacks` 覆盖去掉首尾预热后的整段回调，`submit` 和 `display` 只覆盖窗口记录器保留的帧。`first_profile_frame` 给出统计的首帧。脚本会拒绝帧号错位、丢失车辆、漏画或增量路径上传额外静态槽位的记录。
+For [Analysis tools](../tools/profiling/city_window.py), the cumulative GPU write difference read in the frame-by-frame callback belongs to the previous frame. For `static_bytes`, it counts the static instance upload related to page switching, excluding initial installation and moving entities. Frame-by-frame records are written to disk through bounded channels. The long-test `callbacks` covers the entire callback after the warm-up at the beginning. `submit` and `display` only cover the frames retained by the window recorder. `first_profile_frame` provides the first frame for statistics. The script will reject records with misaligned frame numbers, missing vehicles, missing drawings, or additional static slots in the incremental path upload.
 
-#### 连续道路实测
+#### Continuous road measurements
 
-Apple M1 Max 的短程对照采用相同的百万对象目录、3840 × 2160 内部渲染、2560 × 1440 窗口表面和单采样，按全量、分帧、分帧、全量的顺序测试。速度 96 m/s，每轮含 8 次跨区，去掉首尾各一秒。表中上传量使用十进制 MB。
+The Apple M1 Max uses the same million-object directory, 3840 × 2160 internal rendering, 2560 × 1440 window resolution, and single-sample format. The tests were conducted in the order of full size, frame by frame, frame by frame, and full size again. The speed was 96 m/s, with each round consisting of 8 cross-regional tests. The first and last seconds were excluded from the calculation. The upload volume in the table is expressed in decimal MB.
 
-| 模式 | 窗口提交频率 | 最慢提交间隔 | 每轮静态上传 | 单帧最大静态上传 |
+| Mode | Window submission frequency | Slowest submission interval | Each round of static upload processing | Maximum static upload per frame |
 | --- | ---: | ---: | ---: | ---: |
-| 全量重建 | 81.10、81.44 Hz | 58.49 ms | 52.09 MB | 8.68 MB |
-| 复用槽位，整段换入 | 82.98 Hz | 28.77 ms | 13.89 MB | 1.74 MB |
-| 复用槽位，分八帧换入 | 83.37、83.47 Hz | 17.53 ms | 13.89 MB | 0.22 MB |
-| 分帧，4,096 名行人、128 辆动力学车辆 | 71.08 Hz | 21.33 ms | 13.89 MB | 0.22 MB |
+| Full reconstruction | 81.10, 81.44 Hz | 58.49 ms | 52.09 MB | 8.68 MB |
+| Reused slot, entire segment transferred in | 82.98 Hz | 28.77 ms | 13.89 MB | 1.74 MB |
+| Reuse slots and replace them over eight frames | 83.37, 83.47 Hz | 17.53 ms | 13.89 MB | 0.22 MB |
+| Frame division, 4,096 pedestrians, 128 dynamic vehicles | 71.08 Hz | 21.33 ms | 13.89 MB | 0.22 MB |
 
-首轮全量第 411 帧提取耗时 36.20 ms，前一帧为 0.98 ms。全量重排使后续未移动实例也发生写入。增量版本保留重叠区域的实体和槽位，每段仅上传 21,706 × 80 字节。分帧安排进一步限制了峰值，未减少本段总量。独立标记组测得 GPU 完成频率 82.88 Hz。锁屏下缺少呈现时间戳，不能把这些数值当作实际显示帧率。
+The time taken to extract the 411th frame of the first round was 36.20 ms, compared to 0.98 ms for the previous frame. The reordering of all instances resulted in writes to instances that had not moved. The incremental version retains entities and slots in the overlapping areas, with each segment only containing 21,706 × 80 bytes. The frame arrangement further reduced the peak value, but did not reduce the total amount of frames. The independent marker group measured the GPU's frequency at 82.88 Hz. The timestamp for the screen lock is missing, so these values cannot be used as the actual frame rate.
 
-长程用 128 m/s 完成两轮往返，经过 164 次边界、3,340 个模拟步。两组都通过了身份、物理和资源退出校验。普通锁屏运行耗时 194.98 秒，累计丢弃模拟时间 27.95 秒。单独标记活动的运行耗时 170.70 秒，累计丢弃 3.70 秒，峰值 RSS 为 805 MiB。两轮都未隔离系统后台负载，活动标记组后半程存在其他编译任务。当前数据说明状态连续性和增量上传有效，不能保证长时间帧率、后台调度效果或进程内存上限。
+The long-distance operation was completed with a frame rate of 128 m/s, consisting of two round-trip trips. It went through 164 boundary checks and 3,340 simulation steps. Both groups passed the identity, physical, and resource exit verifications. The normal lock screen operation took 194.98 seconds, with a total of 27.95 seconds of simulation time discarded. The operation for marking activities alone took 170.70 seconds, with a total of 3.70 seconds of simulation time discarded. The peak RSS was 805 MiB. There was no isolation of the system's background load during both rounds of operations. There were other compilation tasks in the latter half of the activity marking group. The current data indicates that the continuity and incremental upload are valid, but it cannot guarantee a stable frame rate, background dispatch performance, or the maximum memory limit for processes.
 
-为单独观察一轮往返，使用 `--travel --4k --activity --span 41 --speed 128 --laps 1` 复测。编译监测只在启动后的 0.1 和 0.4 秒命中。测试运行 85.01 秒，7,020 个窗口回调，1,700 个固定步，跨区 82 次，等待帧和丢弃模拟时间都为零。去掉首尾各一秒后，回调频率 82.46 Hz。原生窗口记录从第 2,925 帧开始，保留区间的提交频率 81.10 Hz，最长提交间隔 22.56 ms，不能外推到之前未保留的提交。峰值 RSS 为 772.63 MiB。
+For a single round of observation, use `--travel --4k --activity --span 41 --speed 128 --laps 1` for re-measurement. The compilation monitoring only hit at 0.1 and 0.4 seconds after startup. The test run lasted 85.01 seconds, with 7,020 window callbacks, 1,700 fixed steps, 82 cross-regional operations, and zero simulation time for both waiting frames and discarding. After removing the first and last seconds, the callback frequency was 82.46 Hz. The native window records started from frame 2,925, with a submission frequency of 81.10 Hz for the retained interval, and the longest submission interval was 22.56 ms. This cannot be extrapolated to submissions that were not retained before. The peak RSS was 772.63 MiB.
 
-### 二维世界、可变容量和分级驻留
+### Two-dimensional worlds, variable capacity and tiered residency
 
-[WorldGrid](../crates/xrack/src/engine/grid.rs) 管理静态场景，移动角色和物理体归同一个 `GameRuntime` 管理。每帧先推进模拟和提取，再调用 `WorldGrid::update`，最后更新视口的扩展列表和外部相机。加载源列表可以改变，距离按二维网格上的切比雪夫距离计算。重叠区域选择所有加载源要求的最高细节，保留半径允许保留较远分区。第一个加载源决定浮动原点。这里的多个加载源是同一进程里的观察者，网络复制仍由游戏宿主负责。
+[WorldGrid](../crates/xrack/src/engine/grid.rs) manages static scenes, while moving characters and physical objects are under the same management as `GameRuntime`. In each frame, the simulation and extraction processes are carried out first, followed by the invocation of `WorldGrid::update`. Finally, the extended list of viewports and external cameras are updated. The load list can be changed, and the distance is calculated based on the Chebyshev distance on a two-dimensional mesh. Overlapping areas select the highest detail requirement of all loaded sources, and the retention radius allows for the preservation of more distant partitions. The first loaded source determines the floating origin. Here, multiple loaded sources are observers within the same process, and network replication is still the responsibility of the game host.
 
 ```rust
 use std::sync::Arc;
@@ -178,7 +178,7 @@ let mut grid = WorldGrid::new(
     }),
 )?;
 let mut game = GameRuntime::new(GameApp::new(Duration::from_millis(20))?);
-// 此最小示例使用只包含网格 1 的目录。正式项目需注册所有近景和代理资源。
+// This minimum example uses a directory that only contains mesh 1. Formal projects need to register all close-range and proxy resources.
 game.render.add_mesh(1, Mesh3D::Box)?;
 let elapsed = Duration::from_millis(16);
 game.advance(elapsed)?;
@@ -187,13 +187,13 @@ let report = grid.update(&mut game, &sources, Some(elapsed))?;
 let extensions = game.render.extensions();
 ```
 
-- [离线代理](../crates/xrack-game/src/content/hlod.rs) 通过 `Hlod::bake` 写入两级不可变内容块及 `hlod.json`。按同类资源、图层和空间网格聚合。选取接近质心的实际物件，用平均颜色和有上限的面积缩放近似原有分布。每级可指定独立的代理网格。未配置的建筑保留独立实例。代理不参与拾取和物理。目录绑定源快照版本，版本变化后重新构建。这条实例路径不合并三角形。需要合并建筑并烘焙基础颜色时使用下文的 `Hlod::bake_merged`，通过 `publish_with_hlod` 一并分发。
-- [可变容量换页](../crates/xrack/src/engine/render/pages/resize.rs) 在提交前检查版本、所有权、资源、容量和内存。保留原有的等容量接口，另提供 `replace_page` 从空页装载、改换资源组合或退出。删除时仅移动末尾必要实例填补空位，其他实体可以保留身份但槽位可能变化。持久 ID 的全局唯一性由内容目录负责，业务代码应重新查询槽位。支持按需增加、释放分片。每页独立提交，整帧没有跨页回滚。
-- [稀疏上传](../crates/xrack-renderer-wgpu/src/scene3d/world/scatter.wgsl) 使用不超过 64 个连续区间的直接写入。碎片化后改用位图去重，GPU 按目标行号写回，每条记录由 80 字节实例和 4 字节索引组成。`actor_bytes` 和 `actor_index_bytes` 分开统计。首帧仍上传完整驻留表。
-- 原点移动时，ECS 的局部根、全局变换的两个插值端点和独立模型同步平移。整数分区和绝对 `WorldPosition` 不动。外部相机、游戏路径和宿主状态按 `report.shift` 调整，或根据 `grid.origin()` 重算。GPU 对渲染、剔除、阴影、体素和拾取使用同一个位移。累计偏移达到 8,192 米时刷新存储锚点并重传实例。一次平移每轴最多 1,048,576 米，有活动粒子模拟的批次拒绝重定位。宿主应在首次载入时选择靠近玩家的初始原点。
-- CPU 解码与投影使用 Tokio 后台任务和有界的 `AssetPool`。`predict` 提供可撤回的预取提示，只准备 CPU 数据，不提前激活。`GridBudget` 限制缓存、工作任务、加载源并集的分区数、启动数、提交数和处理行数。上帧耗时超过目标约 8% 时减半行预算，恢复后逐步增加。`None` 使用固定行预算。单个分区可以超过自适应软目标，不得超过硬行数上限。CPU 时间是软截止时间，重定位和不可分割的单页提交可能超时。通过空的预测和加载源逐帧排空后再卸载资源或切换投影规则。
+- [Offline proxy](../crates/xrack-game/src/content/hlod.rs) writes two-level immutable content blocks and `hlod.json` through `Hlod::bake`. It aggregates by similar resources, layers, and spatial mesh. Actual objects close to the centroid are selected, and the original distribution is approximated using average color and capped area scaling. Each level can have its own independent proxy mesh. Unconfigured buildings retain their independent instances. Proxies do not participate in picking and physics. The directory binds the source snapshot version, and recompilation is required when the version changes. This instance path does not merge triangles. When it is necessary to merge buildings and bake basic colors, use the following `Hlod::bake_merged`, and distribute them together through `publish_with_hlod`.
+- Before submission, [Variable capacity paging](../crates/xrack/src/engine/render/pages/resize.rs) checks the version, ownership, resources, capacity, and memory. The original equal-capacity interfaces are retained, and `replace_page` can be loaded from an empty page, with the resource combination changed or the instance exited. When deleting, only the necessary instances at the end are moved to fill the empty slots. Other entities can retain their identities, but the slots may change. The global uniqueness of persistent IDs is managed by the content directory, and the business code should re-question the slots. Support for adding and releasing shards on demand is provided. Each page is submitted independently, and there is no cross-page rollback for the entire frame.
+- [Sparse upload](../crates/xrack-renderer-wgpu/src/scene3d/world/scatter.wgsl) uses direct writing without exceeding 64 consecutive intervals. After fragmentation, bitmap de-duplication is used. The GPU writes back according to the target line number, with each record consisting of an 80-byte instance and a 4-byte index. `actor_bytes` and `actor_index_bytes` are counted separately. The first frame still uploads the complete residency table.
+- When the origin is moved, the two interpolation endpoints of the local root and global transformation of the ECS are synchronized with the translation of the independent model. The integer partitions and absolute `WorldPosition` remain unchanged. The positions of the external camera, game path, and host status are adjusted according to `report.shift`, or recalculated based on `grid.origin()`. The GPU uses the same displacement for rendering, culling, shadows, vertices, and picking. When the cumulative offset reaches 8,192 meters, the stored anchor points are refreshed and the instances are re-rendered. The maximum translation per axis is 1,048,576 meters. Batches with active particle simulations cannot be relocated. The host should select an initial origin close to the player during the first load.
+- The CPU decoding and projection use Tokio background tasks and bounded `AssetPool`. `predict` provides a retractable prefetch hint, only preparing CPU data without activating it in advance. `GridBudget` limits the number of partitions, start-ups, submissions, and processing lines. When the time taken for the previous frame exceeds the target by about 8%, the line budget is halved, and it gradually increases after recovery. `None` uses a fixed line budget. A single partition can exceed the adaptive soft target, but cannot exceed the hard limit on the number of lines. CPU time is a soft deadline, and relocating and indivisible single-page submissions may time out. Resources are emptied frame by frame through empty predictions and loading sources, followed by the unloading of resources or switching projection rules.
 
-#### 复现二维窗口测试
+#### Reproduce the 2D window tests
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -208,41 +208,41 @@ dir="$(mktemp -d)"
 python3 tools/profiling/city_window.py "$dir/full" "$dir/grid" "$dir/predict" "$dir/fixed"
 ```
 
-[测试程序](../tests/district/grid.rs) 生成 32 × 32 个密度不同的分区，共 100 万个静态对象。两辆运动学车从接近同一个位置出发，在二维平面沿八字路线分开后汇合。基准使用距整数格零点十亿格的坐标，按首个加载源的位置自动换原点 7 次。每帧上限 5,200 行、8 次提交、6 个读取请求，CPU 软预算 2.4 ms。每轮 16 秒，去掉首尾各一秒，窗口使用 3840 × 2160 内部渲染与 2560 × 1440 表面。macOS 采样使用 `--activity`，筛除监测到与编译任务重叠的轮次。`--predict` 使用已知轨迹中 200 毫秒后的位置。以下是 Apple M1 Max 上两轮均值，上传统计包含移动实例和稀疏索引，排除初始载入。
+[Test program](../tests/district/grid.rs) generates 32 × 32 partitions with different densities, totaling 1 million static objects. Two kinematic vehicles start from nearly the same position and separate along an octagonal path in a two-dimensional plane before converging. The reference coordinate system uses integers starting from one billion units. The origin is automatically changed 7 times according to the position of the first loaded source. Each frame has a maximum of 5,200 rows, 8 submissions, and 6 read requests. The CPU soft budget is 2.4 ms. Each round takes 16 seconds, with one second excluded at the beginning and end. The window uses 3840 × 2160 internal rendering and 2560 × 1440 surface resolution. macOS sampling uses `--activity`, and rounds that overlap with compilation tasks are excluded. `--predict` uses the position 200 milliseconds after the known trajectory. The following are the average values for two rounds on Apple M1 Max. The traditional calculation includes moving instances and sparse indexing, excluding the initial loading phase.
 
-| 配置 | 峰值静态实例 | 编码读取请求 | 实例上传 | 每秒提交 | 有待办的累计时间 |
+| Configuration | Peak static instance | Encoding and reading request | Instance upload | Submitted per second | The cumulative time remaining to be processed |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 全精度 | 158,911 | 94.75 MB | 116.80 MB | 118.36 | 3.18 s |
-| 两级代理 | 72,548 | 59.98 MB | 86.59 MB | 119.40 | 4.40 s |
-| 两级代理和预测 | 73,564 | 60.61 MB | 86.37 MB | 119.47 | 4.36 s |
+| Full precision | 158,911 | 94.75 MB | 116.80 MB | 118.36 | 3.18 s |
+| Two-tier proxy | 72,548 | 59.98 MB | 86.59 MB | 119.40 | 4.40 s |
+| Two-tier proxy and prediction mechanism | 73,564 | 60.61 MB | 86.37 MB | 119.47 | 4.36 s |
 
-代理减少了驻留和上传，层级切换带来更多待处理任务。有待办并不表示窗口阻塞。预取和固定行预算对这一负载的平均提交频率影响很小。相同代理配置使用旧的连续区间合并策略时每轮平均上传 214.88 MB，按索引写入后减少 59.70%。代理组第 189 帧提交间隔为 24.73 ms，其中获取窗口表面耗时 22.66 ms，分区处理为 0.043 ms。相邻的第 188 帧提交间隔为 7.95 ms，获取表面耗时 6.34 ms。独立 Metal 标记测到 GPU 完成频率 119.48 Hz。锁屏期间没有完整的实际显示回执。
+The proxy reduces residency and upload operations, and the hierarchy switch brings more pending tasks. The presence of pending tasks does not mean window congestion. Prefetching and fixed-row budgets have little impact on the average submission frequency of this load. When using the old continuous interval merging strategy with the same proxy configuration, the average upload size per round was 214.88 MB, which was reduced by 59.70% after index-based writing. The submission interval in frame 189 of the proxy group is 24.73 ms, with the time taken to obtain the window surface being 22.66 ms, and the partition processing time being 0.043 ms. The submission interval in frame 188 is 7.95 ms, with the time taken to obtain the surface being 6.34 ms. The independent Metal markers detected a GPU completion rate of 119.48 Hz. There was no complete actual display response during the screen lock period.
 
-### GPU 请求几何页与合并建筑代理
+### GPU geometry page requests and merged building proxies
 
-[GeometryStream](../crates/xrack-renderer-wgpu/src/scene3d/world/paging.rs) 为不透明刚性网格提供可选的按需路径。原有 `RenderAsset::geometry` 与 `CompiledWorld::register_geometry` 保持预加载行为。流送使用相同的 SceneView3D、GPU 相机、可见性、间接绘制和拾取。只在选择该路径后创建几何请求缓冲和独立的可写顶点池。
+[GeometryStream](../crates/xrack-renderer-wgpu/src/scene3d/world/paging.rs) provides an optional path for the transparent rigid mesh. The existing `RenderAsset::geometry` and `CompiledWorld::register_geometry` maintain their preloading behavior. Streaming uses the same SceneView3D, GPU camera, visibility, indirect rendering, and picking. Geometric request buffering and independent writable vertex pools are only created after this path is selected.
 
-1. 把每个网格最粗的完整 LOD 放入常驻区。各个可变细节层级以 64 个三角形为一页，最后一页可以更短。顶点在源文件中占 32 字节，上传到场景顶点缓冲时为 112 字节。
-2. [分类着色器](../crates/xrack-renderer-wgpu/src/scene3d/world/pose.wgsl) 在同一次计算中剔除不可见实例、选出目标 LOD 并累计需求。缺页时沿同一网格的层级链使用可用的更粗网格。拾取和颜色使用同一份已解析的可见范围。阴影和体素光照使用常驻粗模，轮廓精度有别于近景颜色。
-3. [驻留管理](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/paging.rs) 异步读取需求计数。按可见实例数分配连续页区间，优先复用现有位置。闲置空间可以容纳一个较小的中间层，碎片阻塞分配时才重新紧凑排布。后台任务分组读取内容哈希对应的页。渲染端按预算上传，完成后才发布层级。读取失败保留粗模，可在文件修复后调用 `GpuWorld::reset_stream`。释放 GPU 资源会同时丢弃暂存状态。
-4. 页池和单帧上传限额按渲染批次计算。多个实例可以共用一个批次。多个批次的总量仍受设备内存准入限制。统计中的 `geometry_upload_bytes` 是额外几何页的累计传输，`geometry_pool_bytes` 是可变页池容量。两者均未包含常驻根。只读几何共享、骨骼动画和按三角形分配材质的路径仍使用原有资源方式。
+1. Place the most detailed LOD for each mesh in the persistent area. The variable detail levels are organized in pages of 64 triangles, with shorter last pages. Vertices occupy 32 bytes in the source file, and 112 bytes when uploaded to the scene vertex buffer.
+2. In the same calculation, [Category Shader](../crates/xrack-renderer-wgpu/src/scene3d/world/pose.wgsl) culls invisible instances, selects the target LOD, and accumulates requirements. When there is a page shortage, it uses the coarser mesh within the same hierarchy of the mesh. The picking and color are based on the same parsed visible range. Shadows and volumetric lighting use a persistent coarse model, with different contour precision compared to the close-range colors.
+3. [Residency management](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/paging.rs): Asynchronous reading of demand count. Continual page ranges are allocated based on the number of visible instances, with priority given to reusing existing positions. Idle space can accommodate a smaller intermediate layer, and fragmented blocks are re-arranged only when allocation is necessary. Background task groups read content hash corresponding pages. The rendering side uploads content according to the budget, and the hierarchy is released only after completion. If reading fails, the rough model is retained, and `GpuWorld::reset_stream` can be called after file repair. Discarding temporary storage resources also occurs simultaneously.
+4. The page pool and single-frame upload limits are calculated based on the rendering batch. Multiple instances can share the same batch. The total amount of multiple batches is still subject to the device's memory limit. In the statistics, `geometry_upload_bytes` represents the cumulative transmission of additional geometry pages, and `geometry_pool_bytes` represents the variable page pool capacity. Neither of these includes persistent roots. The sharing of read-only geometry, skeletal animations, and the path for material distribution based on triangles still use the original resource allocation method.
 
 ```rust
 use xrack::engine::{GeometryBudget, RenderWorld};
 
 let mut render = RenderWorld::default();
 let budget = GeometryBudget { pages: 160, uploads_per_frame: 16 };
-// world 是已安装的 CompiledWorld。每个源网格最多 128 个实例一批。
+// "World" refers to the installed CompiledWorld. Each source mesh can have up to 128 instances at a time.
 world.register_paged_geometry(&mut render, budget, 2.0, 128)?;
 let proxy = xrack::game::content::hlod::Hlod::open(world.snapshot())?;
 world.register_hlod(&mut render, &proxy, Some(budget), 2.0)?;
 ```
 
-[MergeSettings](../crates/xrack-game/src/content/hlod/merge.rs) 指定中景、远景的空间分组数和源几何层级，以及每个资源的线性基础色与可选 XRT1 纹理。`Hlod::bake_merged` 将每组建筑变换到共同的局部枢轴，烘焙实例色与基础色，按资源和颜色复用图块，添加一像素边框并重映射 UV。不同图层掩码不会混合。只支持不透明纹理和归一化 UV，不包含法线、粗糙度、金属度、透明和自定义材质图的烘焙。图集上限为 1024 × 1024，过大时应增加分组数量。未指定合并材质的对象继续采用实例层级规则。源对象的身份、交互和碰撞仍由近景场景管理。
+[MergeSettings](../crates/xrack-game/src/content/hlod/merge.rs) specifies spatial group counts and source geometry levels for midrange and distant views, plus a linear base color and optional XRT1 texture for each asset. `Hlod::bake_merged` transforms each building group around a shared local pivot, bakes instance and base colors, reuses tiles by asset and color, adds a one-pixel border and remaps UVs. Groups keep separate layer masks. Baking supports opaque textures with normalized UVs. It excludes normals, roughness, metallic, transparency and custom material graphs. Increase the group count if an atlas exceeds 1024 × 1024. Objects without a merged material retain instance LOD rules. The near scene owns source identity, interactions and collisions.
 
-`Snapshot::publish_with_hlod` 把代理索引、各级放置记录、网格索引、所有几何页与图集写入同一个发布包。`Snapshot::install` 按已审核的摘要复制并验证全部依赖，缺失或损坏时不切换世界目录。已安装的代理索引按世界版本命名。原始 `publish` 仍可用于没有代理的项目。
+In `Snapshot::publish_with_hlod`, the proxy index, various placement records, mesh index, all geometry pages, and the atlas are written to the same release package. In `Snapshot::install`, all dependencies are copied and verified based on the approved summary. If there are missing or corrupted files, the world directory is not switched. The installed proxy index is named according to the world version. The original `publish` can still be used in projects without a proxy.
 
-#### 在原生窗口复现
+#### Reproduce in a native window
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -257,34 +257,34 @@ dir="$(mktemp -d)"
 python3 tools/profiling/city_window.py "$dir/eager" "$dir/pages" "$dir/small" "$dir/faster"
 ```
 
-[测试程序](../tests/district/buildings.rs) 从城市基准的高细节楼体烘焙 96 栋建筑，生成 12 个中景和 12 个远景代理。窗口对照只绘制中景代理，同一相机沿 620 米的街道往返，比较全驻留与按需加载。另有回归测试验证 `WorldGrid` 在原始物件、中景、远景和退出之间的切换。macOS 可加 `--activity`，并用 `--gpu` 加独立的完成标记。测量提交间隔时去掉首尾各一秒，首帧和准备时间单列，累计传输则包含启动时按需载入的页。回退比例按异步反馈所观察到的可见实例计数，不能视为逐像素误差。
+[Test program](../tests/district/buildings.rs) generates 96 buildings with high detail from the city's reference point, producing 12 medium-distance and 12 long-distance proxies. The window comparison only shows medium-distance proxies. The same camera moves back and forth along a street of 620 meters, comparing full residency with on-demand loading. Additional regression tests verify the switching between `WorldGrid` in original objects, medium-distance, long-distance, and exit scenarios. macOS can be added with `--activity`, and `--gpu` adds independent completion markers. When measuring the submission interval, the first and last seconds are removed. The first frame and preparation time are listed separately, and the cumulative transmission includes pages loaded on demand at startup. The rollback ratio is based on the visible instance count observed through asynchronous feedback, and should not be considered as per-pixel errors.
 
-#### 几何流送对照结果
+#### Geometry streaming results
 
-Apple M1 Max 上使用 3840 × 2160 内部渲染、2560 × 1440 窗口表面和单采样。两种模式都使用常驻的粗级阴影和体素轮廓。以下是静态场景中的测量，每轮只移动镜头和动态点光源。内存列是引擎的批次缓冲预留，未计入窗口附件及纹理。准备时间从打开内容目录起，包含代理注册和首次 ECS 投影，排除首帧管线创建和之后补入细节页的时间。
+The Apple M1 Max uses 3840 × 2160 internal rendering, 2560 × 1440 window resolution, and single sampling. Both modes utilize persistent coarse-level shadows and voxel-based outlines. The measurements in a static scene show that only the camera and dynamic point lights are moved per frame. The memory columns represent the batch buffer reservations of the engine, excluding those in window margins and textures. The preparation time includes opening the content directory, proxy registration, and the first ECS projection. This does not include the time required for creating the first frame pipeline and adding subsequent detail pages.
 
-| 模式 | 每批页数 | 每批每帧最多上传 | 缓冲预留 | 稳态回退采样比例 | 每帧平均颜色三角形 |
+| Mode | Number of pages per batch | Maximum upload per batch and per frame | Buffer reservation | Steady-state regression sampling ratio | Average color triangles per frame |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 全驻留 | 完整几何 | 启动时载入 | 181.98 MB | 无需回退 | 约 31,500 |
-| 默认分页 | 160 | 16 | 48.42 MB | 3.21% | 约 30,500 |
-| 低预算 | 32 | 16 | 15.39 MB | 100% | 约 5,600 |
-| 提高上传上限 | 160 | 32 | 48.42 MB | 2.12% | 约 30,900 |
+| Full residency | Complete geometry | Load upon startup | 181.98 MB | No need to roll back | Approximately 31,500 |
+| Default pagination | 160 | 16 | 48.42 MB | 3.21% | Approximately 30,500 |
+| Low budget | 32 | 16 | 15.39 MB | 100% | Approximately 5,600 |
+| Increase the upload limit | 160 | 32 | 48.42 MB | 2.12% | Approximately 30,900 |
 
-从全驻留切到默认页池，预留量下降 73.39%。默认分页的两轮资源准备时间为 8.61 和 7.92 ms。全驻留准备在这台设备上超过 400 ms。默认组首次观察到完整目标细节是在计时开始后的约 139–154 ms。默认组每轮额外上传约 139 MB 的细节数据。默认组和全驻留组的窗口提交均约为 116 Hz。默认分页第一轮最慢提交帧为第 413 帧，间隔 11.45 ms，获取表面和绘制阶段分别约为 2.57 和 7.96 ms。前一帧对应值为 10.19、0.04 和 5.98 ms，两帧均没有新增几何上传。锁屏期间没有完整的 Metal 实际显示回执。
+When switching from full residency to the default page pool, the reserved resources decreased by 73.39%. The resource preparation times for the two rounds of default pagination were 8.61 and 7.92 ms. The preparation time for full residency on this device exceeded 400 ms. The default group first observed complete target details approximately 139–154 ms after the timer started. The default group additionally uploaded about 139 MB of detailed data per round. The window submission rates for both the default group and the full residency group were approximately 116 Hz. The slowest submission frame in the first round of default pagination was the 413th frame, with an interval of 11.45 ms. The acquisition phase and rendering phase took approximately 2.57 and 7.96 ms, respectively. The values corresponding to the previous frames were 10.19, 0.04, and 5.98 ms, and there was no additional geometry upload in either of the two frames. There was no complete Metal actual display receipt during the screen lock period.
 
-32 页测试中可见的目标层级始终放不下，渲染持续使用更粗层级。即使提交频率相近，像素和三角形数量也并不相同。对需要即时最高细节的小型场景可以继续用全驻留。对预算受限的静态场景，应同时评估细节回退、首帧、上传带宽和准备成本，再决定每批的页池和传输上限。
+In the 32-page test, it can be seen that the target hierarchy cannot be fully managed. The rendering continues to use a higher hierarchy. Even if the submission frequency is similar, the number of pixels and triangles does not remain constant. For small scenes that require immediate high detail, full residency can still be used. For static scenes with limited budget, it is necessary to consider details, first frame, upload bandwidth, and preparation costs, and then decide on the page pool and transmission limit per batch.
 
-### 独立簇与跨批次物理页池
+### Independent clusters and a physical page pool shared across batches
 
-[离线构建](../crates/xrack-game/src/content/geometry/clusters.rs) 的入口是 `Geometry::with_clusters`。合并建筑可用 `Hlod::bake_clustered`。二叉森林的几何索引使用版本 2，保留原来的所有 LOD 和页引用。版本 1 和不启用簇的加载路径继续可用。通过 `Geometry::pages` 枚举的依赖也包含所有常驻根和细化页，纳入发布包的哈希校验。
+The entry point for [Offline construction](../crates/xrack-game/src/content/geometry/clusters.rs) is `Geometry::with_clusters`. Merged buildings can be used with `Hlod::bake_clustered`. The geometric index of the binary forest uses version 2, retaining all original LODs and page references. Version 1 and load paths that do not enable clusters are still available. Dependencies enumerated through `Geometry::pages` also include all resident roots and refined pages, which are included in the release package's hash verification.
 
-- 三角形按空间顺序组织，尽量让独立连通分量位于同一片区。每个节点最多 32 个三角形。两个子簇合占一页，GPU 只在整页就绪时执行替换。相邻区域可使用不同深度。无法满足约束时保留多个常驻根。
-- 简化时保留跨片区共享的顶点、开放边、非流形边和属性缝，检查边折叠的邻接与面朝向。独立的小装饰可以整组消失。具有长边的结构会保留，代价是常驻网格可能变大。共享位置按精确浮点坐标匹配，原始模型中的缝隙和 T 形接缝需要单独处理。
-- [着色器](../crates/xrack-renderer-wgpu/src/scene3d/world/clusters.wgsl) 根据每个节点的保守包围球、投影误差和祖先状态，分别选取可用的几何。即使祖先暂缺，GPU 也可根据已有元数据预先请求后代页。显存紧张时优先保证高误差区域和根到子节点的路径。颜色和射线拾取共用同一份可见簇描述符，拾取的三角形编号为 `节点索引 × 32 + 簇内编号`。基础阴影与体素使用常驻根。方向光细节页可使用已驻留子簇。
-- [页池](../crates/xrack-renderer-wgpu/src/scene3d/world/paging/arena.rs) 的容量是成员原有的页数之和。各批次拥有独立根区间，细节页按上一帧的全组需求分配。帧内固定所有权，复用物理槽位时用分配代数拒绝旧映射。空闲槽位尽量保留最近使用的页。总上传上限与各成员的局部上限同时生效。每个设备独立记账，最后一个使用者退出后释放共享缓冲。
-- 原生宿主可以通过 `RenderAsset::clustered_geometry` 注册单个网格，或用 `CompiledWorld::register_clustered_hlod` 注册已烘焙的代理。对已挂载、尚未绘制的固定批次组调用 `GpuWorld::share_cluster_pool`。该组不能在运行时直接增加成员。单个簇批次限一个网格。默认使用刚性几何，手动提供权重时可使用骨骼变形。不支持每三角形独立材质表。簇级深度遮挡可在分配 GPU 资源前单独开启。
+- Triangles are organized in a spatial order, with the aim of placing independently connected components in the same area. Each node can contain up to 32 triangles. Two sub-clusters occupy one page, and GPU performs replacement only when the entire page is ready. Adjacent areas can use different depths. If the constraints cannot be met, multiple resident roots are retained.
+- During simplification, vertices shared across regions, open edges, non-manifold edges, and attribute seams are retained. The adjacency of edges during folding and the orientation of faces are also checked. Independent small decorations can be removed as a whole group. Structures with long sides will be preserved, but at the cost of making the persistent mesh larger. Shared positions are matched using precise floating-point coordinates. Seamless transitions and T-joints in the original model need to be handled separately.
+- [shader](../crates/xrack-renderer-wgpu/src/scene3d/world/clusters.wgsl) selects available geometries based on the conservative bounding spheres of each node, projection errors, and ancestor states. Even if ancestors are missing, the GPU can pre-request descendant pages based on existing metadata. When memory is limited, priority is given to ensuring high-error areas and the path from the root to the child nodes. Color and ray picking share the same visible cluster descriptor, and the picked triangles are numbered `node index × 32 + local cluster index`. Basic shadows and volumetric use persistent roots. Direction light detail pages can use existing child clusters.
+- The capacity of [Page pool](../crates/xrack-renderer-wgpu/src/scene3d/world/paging/arena.rs) is equal to the sum of the original number of pages of each member. Each batch has its own root interval, and the detailed pages are allocated according to the overall requirements of the previous frame. The ownership of the frame is fixed, and when reusing physical slots, the allocation number rejects the old mapping. Free slots try to retain the most recently used pages. The total upload limit and the local limits of each member take effect simultaneously. Each device is accounted for independently, and the shared buffer is released after the last user exits.
+- The native host can register a single mesh using `RenderAsset::clustered_geometry`, or use `CompiledWorld::register_clustered_hlod` to register baked proxies. For fixed batch groups that have been mounted but not yet rendered, use `GpuWorld::share_cluster_pool`. This group cannot directly add members during runtime. A single cluster can only have one mesh. By default, rigid geometry is used. If weights need to be manually provided, skeletal deformation can be used. Independent material tables per triangle are not supported. Cluster-level occlusion can be enabled separately before allocating GPU resources.
 
-以下命令用于 macOS。其他桌面平台需要去掉 `--activity`，并跳过仅用于 Metal 的 `--gpu` 对照与汇总中的 `"$dir/markers"`。
+These commands target macOS. On other desktop platforms omit `--activity`, skip the Metal-only `--gpu` comparison and omit `"$dir/markers"` from the summary.
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -301,63 +301,63 @@ dir="$(mktemp -d)"
 python3 tools/profiling/city_window.py "$dir/whole" "$dir/private" "$dir/shared" "$dir/capped" "$dir/equal" "$dir/markers"
 ```
 
-原生窗口分别记录可见簇总量、混合深度的实例数、缺少子页而暂用父簇的数量、单个批次的实际驻留峰值和每帧细节上传量。`unresolved_selected_pct` 统计还需要继续细化的已选父簇占比。`fallback_sample_pct` 则以整个可见实例为单位，一个实例内任意一个缺页都计为回退。两项均来自异步反馈，无法直接代表显示时刻的像素误差。
+The native window records the total number of visible clusters, the number of instances for mixed depths, the number of parent clusters temporarily used due to missing sub-pages, the actual peak occupancy per instance, and the upload volume of details per frame. `unresolved_selected_pct` statistics also require detailed breakdown of the proportion of selected parent clusters. `fallback_sample_pct` uses the entire visible instance as a unit, and any missing pages within an instance are counted as backtracking. Both metrics come from asynchronous feedback and cannot directly represent pixel errors at the moment of display.
 
-#### 共享页池实测
+#### Shared page pool measurements
 
-Apple M1 Max 的城市窗口共 12 个街区、96 栋楼，烘焙 24 个代理耗时 75.14 秒。单次往返 16 秒，三维视口 3840 × 2160，窗口表面 2560 × 1440，单采样。下表各取一轮未检测到并行编译的记录。提交和可见性统计去掉首尾各一秒，累计上传包含全程的细节页，排除初始常驻根和材质。缓冲预留为批次缓冲总量，每 MB 按十进制计算。
+The city window of the Apple M1 Max has 12 blocks and 96 buildings. The baking time for 24 agents is 75.14 seconds. The round-trip time is 16 seconds. The 3D viewport size is 3840 × 2160, and the window resolution is 2560 × 1440. The sampling rate is single. The following table shows the records where parallel compilation was not detected during one round. The statistics for submission and visibility exclude the first and last seconds each. The cumulative upload includes all detailed pages, excluding the initial resident root and material files. The buffer reservation represents the total batch buffer capacity, calculated in decimal format per MB.
 
-| 方式 | 缓冲预留 MB | 累计上传 MB | 换出页数 | 平均颜色三角形 | 待细化簇占比 | 提交 Hz | 提交间隔 P99 ms |
+| Method | Buffered Reserved MB | Total uploaded MB | Page count for replacement | Average Color Triangle | Proportion of Clusters to Be Refined | Submit Hz | Submission interval: P99 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 整级加载 | 48.42 | 139.07 | 4,795 | 30,487 | 不适用 | 115.52 | 10.52 |
-| 各自 160 页 | 54.12 | 91.86 | 2,520 | 23,218 | 19.67% | 117.74 | 10.48 |
-| 共享 1,920 页 | 54.12 | 78.12 | 1,872 | 27,255 | 0.60% | 118.15 | 10.53 |
-| 共享 1,656 页 | 48.44 | 83.41 | 2,395 | 27,237 | 0.65% | 117.91 | 10.49 |
-| 共享 1,920 页，每帧最多上传 32 页 | 54.12 | 78.16 | 1,874 | 27,240 | 0.60% | 117.34 | 10.46 |
+| Full-level loading | 48.42 | 139.07 | 4,795 | 30,487 | Not applicable | 115.52 | 10.52 |
+| Each with 160 pages | 54.12 | 91.86 | 2,520 | 23,218 | 19.67% | 117.74 | 10.48 |
+| Shared by 1,920 pages | 54.12 | 78.12 | 1,872 | 27,255 | 0.60% | 118.15 | 10.53 |
+| Shared by 1,656 pages | 48.44 | 83.41 | 2,395 | 27,237 | 0.65% | 117.91 | 10.49 |
+| Share 1,920 pages, with a maximum of 32 pages uploaded per frame | 54.12 | 78.16 | 1,874 | 27,240 | 0.60% | 117.34 | 10.46 |
 
-同一套簇数据使用相同总容量时，近处街区峰值从 160 页增至 260 页。共享后上传量下降 14.97%，平均绘制三角形增加 17.39%。可见实例中 74.39% 同时使用多个深度，19.30% 仍有至少一处缺页。增加每帧 32 页的组上限后，实测单帧上传峰值从 110 页降至 32 页。整级加载与簇树的常驻根和细化规则有差异，比较时需要另做画面误差评估。
+When the same set of cluster data uses the same total capacity, the peak value in the nearby area increases from 160 pages to 260 pages. After sharing, the upload volume decreases by 14.97%, and the average number of triangles drawn increases by 17.39%. It can be seen that 74.39% of instances use multiple depths at the same time, and 19.30% still have at least one missing page. After increasing the maximum group size by 32 pages per frame, the measured peak upload value per frame drops from 110 pages to 32 pages. There are differences between the overall loading and the regular roots of the cluster tree, as well as the refinement rules. Therefore, additional evaluation of image errors is required during comparison.
 
-共享组第 573 帧提交间隔 11.28 ms，获取表面和绘制分别耗时 0.03 和 6.75 ms，新增上传 602,784 字节。第 572 帧对应为 8.37、0.03 和 5.44 ms，未上传。另开 Metal 完成标记的共享组记录到 GPU 完成频率 117.76 Hz。锁屏期间没有完整的实际显示回执，这些结果只能说明提交和完成节奏。单轮 P99 差距不足以证明稳定提速。
+The submission interval for frame 573 is 11.28 ms. The time taken for acquiring the surface and rendering is 0.03 ms and 6.75 ms, respectively. A new upload of 602,784 bytes has been added. Frame 572 corresponds to 8.37, 0.03, and 5.44 ms, with no uploads during this time. The frequency of completing the sharing group's records on the GPU is 117.76 Hz. There are no complete display responses during the lock screen period, so these results only reflect the rate of submission and completion. The difference in P99 across rounds is not sufficient to prove a stable improvement in performance.
 
-### 共享子簇、同帧遮挡与方向光细节页
+### Shared subclusters, same-frame occlusion and directional shadow detail
 
-这三项都可独立选择，不要求链接实时 MLIR。原有整级加载、二叉簇树和基础阴影图继续可用。
+These three options can be selected independently, without the requirement to link with real-time MLIR. The original level-of-detail loading, binary cluster tree, and basic shadow graph are still available.
 
-#### 双父簇 DAG
+#### A cluster DAG with two parents
 
-用 `Geometry::with_cluster_dag` 或 `Hlod::bake_cluster_dag` 烘焙。保留外边、属性缝等约束后，如果一对子簇确实能减少三角形、但仍然超过 32 个三角形，烘焙器把剩下的几何分给两个常驻父簇。它们共用包围球、误差和子页。第一个父簇是页所有者，第二个只引用同一对子簇。两个父簇同时消失，两个子簇同时出现。共享页仅入包一次。
+Bake with `Geometry::with_cluster_dag` or `Hlod::bake_cluster_dag`. After retaining constraints such as outer boundaries and attribute seams, if a pair of child clusters can indeed reduce the number of triangles, but still exceed 32 triangles, the baker will distribute the remaining geometry among two permanent parent clusters. They share the bounding sphere, errors, and child pages. The first parent cluster is the page owner, and the second only references the same pair of child clusters. Both parent clusters disappear at the same time, and both child clusters appear at the same time. The shared pages are only loaded once.
 
-包含单页双父组的索引使用版本 3，带双页联动的索引使用版本 4，普通二叉树仍写版本 2。解码会拒绝不同来源、不同包围球、不一致的误差、不相邻的重复父节点，以及替换后没有增加几何细节的索引。手动构建时使用 `GeometryStream::cluster_dag`。原来的 `GeometryStream::clustered` 保持单父约束。当前烘焙器仅生成位于根层的双父分组，运行时还接受同一来源页内的配对。暂不支持跨多个父页的任意拓扑重分组。
+The index for a single-page dual-parent group uses version 3. For indexes with dual-page linkage, version 4 is used. The ordinary binary tree still uses version 2. Decoding will reject indexes from different sources, with inconsistent bounding spheres, inconsistent errors, non-adjacent duplicate parent nodes, and indexes that have no additional geometric details after replacement. `GeometryStream::cluster_dag` is used for manual construction. The original `GeometryStream::clustered` retains the single-parent constraint. The current baker only generates dual-parent groups located in the root layer. At runtime, pairing within the same source page is also accepted. Cross-parent page topology regrouping is not currently supported.
 
-启用 DAG 烘焙后，如果一对兄弟节点共享一条几何边，并且各自都有一页子簇，烘焙器把两个细化动作关联起来。运行时取两者较高的投影误差，按两页一起申请物理槽位。每帧上传量仍可只有一页。两页都可用之前，颜色、拾取和细节阴影都保留父簇。同一对子簇只有一个物理所有者，双页联动保留原来的两个数据页。手动构建时用 `GeometryStream::with_refinement_pairs` 传入每对相邻节点中的第一个索引。重复分组、无子页或来自不同源页的兄弟关系会在安装前被拒绝。
+After enabling DAG baking, if a pair of sibling nodes share the same geometric edge and each has a cluster of pages, the baker will associate the two refinement actions. During runtime, the one with a higher projection error is selected, and physical slots are requested for both pages together. The upload volume per frame can still be limited to just one page. Before both pages are available, colors, picking, and detailed shadows are retained in the parent cluster. The same pair of sibling clusters has only one physical owner, and the dual-page linkage retains the original two data pages. When manually constructing, use `GeometryStream::with_refinement_pairs` to pass the first index in each pair of adjacent nodes. Repeating grouping, no sub-pages, or sibling relationships from different source pages will be rejected before installation.
 
-`GeometryStream::with_skinning()` 使用宿主提供的根和细节顶点权重、骨骼索引以及原有姿势调色板。网格烘焙器仍生成刚性资产。使用变形时调用者提供的 `Actor::radius` 必须覆盖整个动画，簇级粗筛暂时使用这个保守球。深度、颜色、射线和细节阴影使用 GPU 计算的骨骼姿势。
+`GeometryStream::with_skinning()` uses the root and detailed vertex weights provided by the host, skeletal indices, and the original pose palette. The mesh baker still generates rigid assets. When using deformation, the `Actor::radius` provided by the caller must cover the entire animation. The cluster-level coarse filtering temporarily uses this conservative sphere. Depth, color, rays, and detailed shadows are based on the skeletal poses calculated by the GPU.
 
-#### 何时构建深度金字塔
+#### When to build the depth pyramid
 
-在配置簇流之后、分配设备资源之前调用 `GpuWorld::set_cluster_occlusion`。此路径要求不透明双面几何。多重采样视口跳过簇级 Hi-Z。
+Call `GpuWorld::set_cluster_occlusion` after configuring the cluster stream and before allocating device resources. This path requires an opaque double-sided geometry. Multiple sampling viewports skip the cluster-level Hi-Z.
 
-| 模式 | 行为 |
+| Mode | Behavior |
 | --- | --- |
-| `ClusterOcclusion::Disabled` | 默认值。执行常规视锥测试、投影误差细化和间接绘制。 |
-| `ClusterOcclusion::Always` | 可见性改变时，在批次内以已选三角形预绘制深度，归约后剔除完全被遮挡的簇。适合检查剔除效果和测量代价。 |
-| `ClusterOcclusion::Adaptive` | 每台设备每帧最多允许一个尚未持续启用的批次试测。低收益批次至少间隔 96 次绘制再试。已启用批次独立运行。 |
-| `ClusterOcclusion::Viewport` | 所有主动加入的批次在视口内共用一次深度预绘制和金字塔归约。每个批次各自压紧剩余的绘制命令。 |
+| `ClusterOcclusion::Disabled` | Default values. Perform conventional cone test, projection error refinement, and indirect rendering. |
+| `ClusterOcclusion::Always` | When the visibility changes, the depth of pre-rendering for the selected triangles is used within the batch. After the reduction, clusters that are completely occluded are culled. This method is suitable for checking the culling effect and the cost of measurement. |
+| `ClusterOcclusion::Adaptive` | Each device allows a maximum of one batch to be tested per frame, provided that the batch has not been continuously used. Batches with low performance are allowed at least 96 attempts before being re-tested. Enabled batches can run independently. |
+| `ClusterOcclusion::Viewport` | All batches that are actively added share a single depth pre-rendering and pyramid reduction process in the viewport. Each batch has its own compressed remaining rendering commands. |
 
-自适应策略只读取实际做过预绘制的反馈。候选数等于保留簇和 Hi-Z 剔除簇之和。至少 32 个候选且剔除率达到 25% 时持续启用，候选不足或剔除率低于 12.5% 时退出。阈值是初始经验值，未按设备标定。历史数据只影响是否执行额外工作。每次剔除都使用当前帧真实可见几何的深度，近裁剪面不确定时保留。重新压紧后的描述符同时供颜色绘制和拾取使用。几何加载需求在遮挡测试之前计算，遮挡剔除不直接节省页传输。
+The adaptive strategy only reads the feedback that has been pre-painted. The number of candidates equals the sum of the clusters that are retained and those that are culled from the Hi-Z cluster. It will continue to operate when there are at least 32 candidates and the culling rate reaches 25%. It will stop when there are insufficient candidates or the culling rate is less than 12.5%. The threshold is an initial empirical value and has not been calibrated according to the device. Historical data only affects whether additional work needs to be performed. Each culling operation uses the depth of the actual visible geometry in the current frame. Clusters that are not certain in the near clipping plane are retained. The recompressed descriptor can be used for both color renderinging and picking. The need for geometric loading is calculated before the occlusion test. Culling due to occlusion does not directly save page transmission.
 
-各批次依次使用同一设备上同等容量的深度区间缓冲，按实际分配量计入 `DeviceUsage::cluster_depth_bytes`。批次模式每次使用前重建。视口模式在所有批次准备成功后才写深度，颜色和拾取都在最终剔除后读取描述符。静态批次也会恢复未遮挡的几何选择，防止移走前方物体后仍被旧深度挡住。`depth_builds` 只记一次物理构建，`viewport_depth_tests` 分批次累计。最后一个批次释放或切到多重采样后释放这块缓冲。固定路线的 `selected` 是剔除前的簇反馈，`hidden_clusters` 来自绘制反馈，两类回读异步完成。
+Each batch uses the same occlusion buffer on the same device, and the amount allocated is recorded in `DeviceUsage::cluster_depth_bytes`. The batch mode requires a rebuild before each use. In the viewport mode, the depth, color, and pickups are read after the final culling. Static batches also restore unoccluded geometric selections to prevent being blocked by the old depth after removing objects ahead. `depth_builds` records the physical build once, while `viewport_depth_tests` accumulates over batches. The buffer is released when the last batch is finished or when multipampling is used. For `selected` with a fixed route, it is the cluster feedback before culling. For `hidden_clusters`, it comes from rendering feedback. Both types of readbacks are completed asynchronously.
 
-#### 方向光阴影
+#### Directional shadows
 
-开启原生投影后，在设备分配前调用 `GpuWorld::set_virtual_shadows(true)`。同一视口用第一个启用该功能的投影批次的 `focus_lighting` 作为关注点，未指定时使用该批次的包围盒中心。多个批次应设定相同关注点。
+After enabling native projection, call `GpuWorld::set_virtual_shadows(true)` before device allocation. The `focus_lighting` of the first projection batch with this feature enabled is used as the focus point for the same viewport. If not specified, the center of the bounding box of that batch will be used. All batches should have the same focus point.
 
-- [图集规划](../crates/xrack-renderer-wgpu/src/scene3d/shadow.rs) 保留完整基础层。每个符合条件的方向光投影视图最多在 4 × 4 个逻辑区域中选取一块。物理页边长为基础层的一半，边缘留一个纹素用于过滤。逻辑页映射复用原有投影参数的两个空闲分量。采样器为每个滤波采样点单独寻址，跨页时回到基础层。
-- [光源空间剔除](../crates/xrack-renderer-wgpu/src/scene3d/world/caster.wgsl) 沿同一簇页表选择可用的最细几何，检查祖先可用性，保留视口外仍能投影的实例。缺页使用可用祖先。几何细节变化会使细节阴影失效，基础层仍可复用。体素沿用原来的常驻几何。
-- 使用原生深度图集的 64 MiB 预算。没有空闲逻辑面、混合深度精度、尺寸不合适、关注点在投影外或预算不足时继续使用基础阴影。现有点光源和聚光灯不分配细节页。有视口共享深度时优先使用接收点反馈。其余情况按关注点选页。它与 `resolve` 模块的独立阴影查询是不同的路径。
-- [GPU 请求](../crates/xrack-renderer-wgpu/src/scene3d/shadow/receivers.wgsl) 在视口裁剪范围内每 4 × 4 个像素取一个深度样本，从裁剪空间还原世界坐标，投影到各方向光视图的 4 × 4 逻辑页。工作组局部直方图汇总后在设备上选出覆盖最多的页。每个视图只返回一个 32 位结果，整次读回固定 96 字节。CPU 异步消费结果，首帧、空白页、方向变化或位置差异过大时使用关注点回退。历史反馈只决定新页位置，阴影深度仍来自当前几何。每个投影视图最多细化一页。统计中的 `receiver_shadow_pages` 按投影批次累计选择次数，不能直接当成物理页数。
+- [Catalogue planning](../crates/xrack-renderer-wgpu/src/scene3d/shadow.rs) retains the complete base layer. For each eligible directional light projection view, the selection can be made within 4 × 4 logical regions. The physical page size is half that of the base layer, with a margin at the edge for filtering purposes. The logical page mapping reuses two spare components of the original projection parameters. The sampler addresses each filtered sampling point individually, and when crossing pages, it reverts to the base layer.
+- For [Culling of light source space](../crates/xrack-renderer-wgpu/src/scene3d/world/caster.wgsl), select the thinnest geometry available along the same cluster page table. Check the availability of ancestors. Retain instances that can still be projected outside the viewport. Use available ancestors for missing pages. Changes in geometric details will cause the detailed shadows to become invalid, but the base layer can still be reused. The volumets continue to use the original resident geometry.
+- Use a budget of 64 MiB for the native depth map set. If there are no idle logical surfaces, mixed depth precision, inappropriate size, or the focus is outside the projection, continue using basic shadows. Existing point lights and spot lights do not have detailed pages allocated for them. When there is a viewport shared depth, prioritize using point-of-reception feedback. In other cases, follow the focus point selection page. This is a different path from the independent shadow query in the `resolve` module.
+- For [GPU request](../crates/xrack-renderer-wgpu/src/scene3d/shadow/receivers.wgsl), a depth sample is taken every 4 × 4 pixels within the viewport's clipping range. The world coordinates are restored from the clipping space and projected onto the 4 × 4 logical pages of each view with directional lights. After summarizing the local histograms of the workgroup, the page with the highest coverage is selected on the device. Each view only returns a 32-bit result, and the entire read-back process occupies 96 bytes. The CPU consumes the results asynchronously. If there is a change in direction or significant position differences, focus back is used. Historical feedback only determines the position of new pages, while the shadows' depth still comes from the current geometry. Each projection view can be refined up to one page. In statistics, the number of selections for `receiver_shadow_pages` is accumulated based on the projection batch, and it cannot be directly converted to the number of physical pages.
 
-以下脚本在 macOS 使用同一窗口对照。其他桌面平台去掉 `--activity`。按需加 `--gpu` 单独采集 Metal 完成标记。
+The following script uses the same window on macOS. For other desktop platforms, `--activity` is omitted. If necessary, `--gpu` can be used for separate Metal-related tasks.
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -383,65 +383,65 @@ city_capture dag combined --virtual-shadows --adaptive-hiz
 python3 tools/profiling/city_window.py "$out/forest" "$out/baseline" "$out/forced" "$out/adaptive" "$out/shadow" "$out/combined" "$out/viewport" "$out/receivers"
 ```
 
-#### 城市路线的整帧取舍
+#### Full-frame trade-offs on the city route
 
-同一台 Apple M1 Max，Bazel 默认优化配置。96 栋楼、12 个街区，沿同一条 620 米的街道往返。单采样，内部 3840 × 2160，原生窗口表面 2560 × 1440。每轮 16 秒，首尾各去掉一秒统计帧间隔和可见性。动态页上传量和深度构建次数覆盖全程。共记录 29 轮，13 轮检测到后台编译、测试或高负载索引，单独的 Metal 完成标记也不计入主表。下表汇总其余 15 轮，取各轮算术平均。前 11 轮使用增加自适应调度前的构建，两次构建的强制开启与关闭对照使用同样的深度算法。
+For the same Apple M1 Max, Bazel's default configuration is used. There are 96 buildings and 12 blocks, located along a 620-meter street. The resolution is single-sample, with an internal frame size of 3840 × 2160, and a native window size of 2560 × 1440. Each round takes 16 seconds, with one second removed from the start and end for frame interval and visibility statistics. The upload volume of dynamic pages and the number of depth constructions cover the entire process. A total of 29 rounds were recorded, with 13 rounds showing background compilation, testing, or high-load indexing. The results from separate Metal processes are not included in the main table. The following table summarizes the remaining 15 rounds, with the arithmetic average taken for each round. The first 11 rounds used the construction method before adaptive scheduling. The forced activation and deactivation of the two constructions were compared using the same depth algorithm.
 
-| 配置 | 有效轮次 | 提交 Hz | 提交间隔 P99 ms | 每帧深度构建 | 每帧剔除簇 | 每帧颜色三角形 | 累计上传 MB |
+| Configuration | Effective Rounds | Submit Hz | Submission interval: P99 ms | Depth construction per frame | Cull clusters for each frame | Color triangles per frame | Total uploaded MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 二叉树 | 2 | 117.88 | 10.51 | 0.00 | 0.00 | 27,248 | 78.18 |
-| 双父簇 DAG | 3 | 117.38 | 10.52 | 0.00 | 0.00 | 27,218 | 84.66 |
-| DAG + 强制 Hi-Z | 2 | 34.58 | 35.03 | 11.96 | 22.37 | 26,092 | 84.16 |
-| DAG + 自适应 Hi-Z | 2 | 115.94 | 11.12 | 0.13 | 0.20 | 27,221 | 84.66 |
-| DAG + 细节阴影 | 2 | 110.37 | 11.13 | 0.00 | 0.00 | 27,171 | 84.63 |
-| 强制 Hi-Z + 细节阴影 | 2 | 34.41 | 34.59 | 11.96 | 22.75 | 26,077 | 84.23 |
-| 自适应 Hi-Z + 细节阴影 | 2 | 108.74 | 11.92 | 0.13 | 0.21 | 27,178 | 84.76 |
+| Binary tree | 2 | 117.88 | 10.51 | 0.00 | 0.00 | 27,248 | 78.18 |
+| Dual-parent cluster DAG | 3 | 117.38 | 10.52 | 0.00 | 0.00 | 27,218 | 84.66 |
+| DAG + Forced Hi-Z | 2 | 34.58 | 35.03 | 11.96 | 22.37 | 26,092 | 84.16 |
+| DAG + Adaptive Hi-Z | 2 | 115.94 | 11.12 | 0.13 | 0.20 | 27,221 | 84.66 |
+| DAG + detailed shadows | 2 | 110.37 | 11.13 | 0.00 | 0.00 | 27,171 | 84.63 |
+| Forced Hi-Z + Detailed Shadows | 2 | 34.41 | 34.59 | 11.96 | 22.75 | 26,077 | 84.23 |
+| Adaptive Hi-Z + Detailed Shadows | 2 | 108.74 | 11.92 | 0.13 | 0.21 | 27,178 | 84.76 |
 
-- 24 个烘焙代理共生成 231 个双父组。路线使用的 12 个中景代理中有 159 组。常驻根从 15,858 降至 12,368 个三角形，减少 22.01%。中景几何页逻辑大小从 18.79 增至 19.41 MB，累计上传约增加 8.3%。批次缓冲预留从 54.12 降至 52.97 MB，此项不含深度纹理和临时缓冲。
-- 强制模式每个街区都要做一次全分辨率预绘制和深度归约。本场景每帧总计仅剔除约 22 个簇。按各层尺寸计算，复用的深度区间缓冲约 22.12 MB，独立存储 12 份需要 265.43 MB。自适应模式能减少低收益构建，仍存在抽测开销。该路线优先关闭遮挡，遮挡密集且随镜头变化的批次可以试用自适应模式。
-- 第 26 轮打开自适应和细节阴影。第 585 帧提交间隔 13.16 ms，准备、获取表面和绘制分别为 0.10、0.04 和 10.69 ms。第 584 帧对应为 12.73、0.10、0.04 和 8.33 ms。两帧的间隔变化与绘制时间变化不能逐项相加。第 24 轮另开 Metal 完成标记，GPU 完成频率 108.06 Hz。锁屏期间缺少完整的实际显示回执。三角形数量、阴影细节和每轮相机采样点不同，这里没有测量等画质的提速比例。
+- In total, 24 baking proxies generated 231 double-parent groups. Among the 12 medium-shot proxies used in the scene, 159 groups were utilized. The number of triangles for the root elements decreased from 15,858 to 12,368, a reduction of 22.01%. The logical size of the medium-shot geometry page increased from 18.79 MB to 19.41 MB, with a cumulative upload increase of approximately 8.3%. The batch buffer reservation decreased from 54.12 MB to 52.97 MB, excluding depth textures and temporary buffers.
+- In forced mode, full-resolution pre-rendering and depth reduction are performed for each cluster. In this scenario, only approximately 22 clusters are culled per frame. Calculated based on the size of each layer, the duplicated depth buffer occupies about 22.12 MB. Storing 12 copies of this data requires 265.43 MB. In adaptive mode, low-value builds can be reduced, but there is still a cost associated with sampling. This approach prioritizes eliminating occlusion. For batches where occlusion is dense and changes with the camera angle, adaptive mode can be used.
+- At the 26th round, adaptive and detailed shadows were enabled. The submission interval at frame 585 was 13.16 ms, with preparation, acquiring the surface, and rendering times being 0.10, 0.04, and 10.69 ms respectively. At frame 584, the corresponding times were 12.73, 0.10, 0.04, and 8.33 ms. The interval between two frames and the rendering time cannot be added individually. In the 24th round, additional Metal processing was performed, with a GPU completion frequency of 108.06 Hz. There was a lack of complete display feedback during the screen lock period. The number of triangles, shadow details, and the number of camera sampling points vary with each round, so there is no measurement or other metrics to determine the speed improvement.
 
-#### 视口共享深度的代价
+#### Cost of shared viewport depth
 
-同一台 Apple M1 Max，同一套 4K 单采样簇资产，比较强制开启的两种方式。批次独立测试平均每帧剔除约 22 个簇，单轮提交 35.15 Hz。视口模式只做一次物理预绘制和深度归约，跨批次剔除约 77 个簇，两轮平均提交 92.44 Hz。关闭 Hi-Z 时单轮 117.33 Hz。保留视口模式适合评估有强遮挡关系的场景。开启方向光细节页并使用接收点反馈后，视口模式在第 9 轮为 85.15 Hz。各模式实际绘制三角形不同。
+For the same Apple M1 Max device, with the same 4K single-sample cluster assets, we compared two methods of forced occlusion. The batch test showed that approximately 22 clusters were culled per frame on average, with a single submission rate of 35.15 Hz. In the viewport mode, only one physical pre-rendering and depth reduction were performed, resulting in the culling of approximately 77 clusters across batches. The average submission rate for two rounds was 92.44 Hz. When Hi-Z was disabled, the single submission rate was 117.33 Hz. Retaining the viewport mode is suitable for evaluating scenarios with strong occlusion relationships. When the directional light detail page was enabled and point-of-reception feedback was used, the viewport mode achieved a submission rate of 85.15 Hz in the 9th round. The actual number of triangles rendered in each mode was different.
 
-这条路线的建筑由独立几何部件组成，重新烘焙未产生需要双页联动的共边兄弟。双页行为由连通网格和限速加载回归覆盖。切换前同时检查两侧的拾取，避免用整帧像素相等掩盖半边替换。
+The architecture of this route consists of independent geometric components. Re-baking does not result in the need for double-page linkage for common edges. The double-page behavior is covered by connected meshes and rate-limiting loading. Before switching, check the picking on both sides to avoid masking half-edge replacements with the entire frame having equal pixels.
 
-#### 可选三角网格表面缓存
+#### Optional triangle surface cache
 
-[resolve::View](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve.rs) 接受独立的表面输入。使用 [set_surface_mesh](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve/surface.rs) 提供世界坐标三角形及线性发光颜色。XZ 范围沿用视图设置，Y 范围从传入的底面延伸一个场景跨度。网格更改使方向光页表和时域历史失效。相同数据不重复构建。传空切片可恢复只使用盒体代理的路径。如果录制的命令被放弃，需要调用 `reset()`。
+[resolve::View](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve.rs) accepts independent surface input. Using [set_surface_mesh](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve/surface.rs), a world coordinate triangle and linear lighting colors are provided. The XZ range follows the view settings, and the Y range extends from the incoming base surface for a scene span. Mesh changes render the directional light table and temporal history ineffective. The same data is not rebuilt repeatedly. Empty slices can be used to restore the path that only uses box proxies. If the recorded commands are abandoned, `reset()` needs to be called.
 
-[GPU 构建](../crates/xrack-renderer-wgpu/src/scene3d/world/surface.wgsl) 使用每个体素中心到最近三角形的无符号距离和该面的发光颜色。查询时减去采样点到体素中心的距离，以保守步长追踪一次漫反射和镜面反射。体素分辨率会影响薄表面和接触区域的近似结果。固定拓扑的更新可复用 GPU 缓冲和体素归属。
+[GPU construction](../crates/xrack-renderer-wgpu/src/scene3d/world/surface.wgsl) uses the unsigned distance from the center of each voxel to the nearest triangle and the light-emitting color of that surface. During the query, the distance from the sampling point to the voxel center is subtracted, allowing for a consistent step size for both diffuse reflection and specular reflection. The voxel resolution affects the approximation results for thin surfaces and contact areas. The updates for fixed topology can reuse GPU buffers and voxel ownership.
 
-沿 +Y 查询的方向光将投影包围盒不超过 8 × 8 纹素的三角形交给计算着色器，其他三角形走硬件深度光栅化。两路取较高的遮挡位置，再和盒体遮挡合并。这套辅助光照独立于下面的主颜色三角形筛选，需要显式提供三角形和表面输入。
+The directional light along the +Y direction will assign triangles whose projection bounding box does not exceed 8 × 8 pixels to the compute shader. Other triangles will undergo hardware depth rasterization. The higher occlusion position among the two results is used, and it is combined with the occlusion from the bounding box. This auxiliary lighting mechanism is independent of the main color triangle filtering below. It requires explicit input of triangles and surfaces.
 
-当前支持 4 至 128 的立方网格边长、最多 65,535 个三角形和最大 2,048 边长的投影，仍受设备存储和分派上限约束。上限表示输入范围，最大组合未做实时帧率验证。
+The current support covers projections with a cube mesh side length ranging from 4 to 128, up to 65,535 triangles, and a maximum side length of 2,048. However, this still remains subject to constraints on device storage and allocation limits. The upper limits represent the input range, and the maximum combinations have not been verified for real-time frame rate.
 
-- [空间索引](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve/tree.rs) 按三角形重心中位数构建包围盒树。CPU 更新拓扑和边界，GPU 按前序索引跳过不可能更近的子树。等距时保留原始面序。超过四分之一的面移动时重建树。
-- 位置或发光属性变化后，继续调用 `View::set_surface_mesh`。同一域、相同面数和分辨率下复用已有管线和缓冲。每个体素记录上次最近的面。一次最多 32 个面改变时，原归属未变的体素只比较原归属与更新集合，结果不变就跳过写入。原归属变化时重新查询空间索引。更多编辑走完整索引查询。计算调度仍覆盖整个体素域。输入面数、域或分辨率改变时重建缓存。
-- 几何变化会重画辅助方向光的网格深度，并用新旧范围标记受影响的物理阴影页。只修改自发光时保留深度和页表。表面变化会拒绝旧光照历史。`View::surface_counters()` 的前两个 32 位整数为本帧重写的体素数和完整树查询次数。测试比较移动、发光更新与全量重建的原始 GPU 缓冲，并覆盖 5,000 个三角形的输入。
+- [Spatial index](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve/tree.rs) constructs a bounding box tree by dividing the space into regions based on the centroid of the triangle. The CPU updates the topology and boundaries, while the GPU skips sub-trees that are not likely to be closer, following a pre-order index. When the areas are equal, the original face order is preserved. The tree is reconstructed when more than one-fourth of the areas change.
+- After the position or lighting properties change, continue to call `View::set_surface_mesh`. Reuse the existing pipelines and buffers under the same domain, same number of faces, and same resolution. Each voxel records the last closest face. When there are up to 32 changes in faces at a time, voxels whose ownership does not change only compare their original ownership with the updated set. If the result remains unchanged, the write operation is skipped. When the ownership changes, the spatial index is rechecked. More edits involve a full index query. The calculation and dispatch still cover the entire voxel domain. The cache is rebuilt when the number of faces, domain, or resolution changes.
+- The geometric changes will recalculate the mesh depth of auxiliary directional lights, and use new and old range markers for the affected physical shadow pages. Only the depth and page tables are modified when there is self-illumination. Surface changes will reject the old lighting history. The first two 32-bit integers of `View::surface_counters()` represent the number of voxels rewritten in this frame and the number of full tree queries. The test compares the updates for moving and glowing with the original GPU buffer from full reconstruction, covering an input of 5,000 triangles.
 
-### 普通模型与流送几何共用主颜色管线
+### Sharing the main color pipeline between ordinary models and streamed geometry
 
-[GPU 三角形筛选](../crates/xrack-renderer-wgpu/src/scene3d/render_world/triangles.wgsl) 接收普通模型的常驻顶点，或虚拟几何当前已经选好的叶簇。每组 32 个三角形，先投影并生成可见掩码，再计算稳定前缀，最后写出有序索引和间接绘制参数。它保留源三角形顺序和原有材质、拾取及光照，未要求普通应用注册额外的 `GpuWorld`。普通模型仍从常驻资源读取，后台按页读取继续使用带有层级元数据的 `GeometryStream`。
+[GPU triangle filtering](../crates/xrack-renderer-wgpu/src/scene3d/render_world/triangles.wgsl) receives the regular vertices of the model, or the leaf clusters that have been selected in the virtual geometry. Each group contains 32 triangles. First, the projection and generation of visible masks are performed, followed by the calculation of stable prefixes. Finally, the ordered indices and indirect rendering parameters are written out. It retains the order of the source triangles, as well as the original material, picking, and lighting. There is no requirement for additional `GpuWorld` registrations for regular applications. The regular model still reads from the persistent resources, while the backend reads page by page, using `GeometryStream` with hierarchical metadata.
 
-- `TrianglePath::Auto` 为默认策略。按 32 个三角形一组，达到 1,024 组时进入候选。普通模型按实际顶点数估计，流送几何按簇节点数乘批容量估计。每次提交至多 32,768 组。普通模型额外缓存上限为 64 MiB。每个设备还要满足存储、间接绘制和计算工作组限制。
-- 可以在创建场景后第一次绘制前调用 `Renderer::set_triangle_path` 比较普通模型的策略。流送网格用 `GeometryStream::with_triangle_path`。选择 `Hardware` 使用原有绘制。选择 `Hybrid` 跳过规模阈值，仍保留兼容性检查。
-- 普通导入网格当前仅处理单材质分区、单实例、刚性三角形，带有自定义着色器、蒙皮、变形、光照贴图或特殊捕获的对象使用原有路径。普通模型在计算阶段移除明确没有覆盖的微三角形，保留样本仍用原来的材质顶点入口。
-- 采用单采样、双面、不透明和常驻纹理的流送几何，可由计算着色器直接确定完全落在一个像素内的三角形覆盖，计算透视校正的重心权重和深度，再通过单像素图元复用原片元着色和硬件深度测试。跨像素边界、靠近裁剪面或覆盖判定不确定的图元保留硬件光栅化。MSAA 不使用单样本覆盖判断。
-- 同一渲染器里，普通模型可以使用 `ClusterOcclusion::Viewport` 的流送批次生成的共享深度。只在光栅尺寸和深度方向完全匹配、单采样且位于同一视口时参与测试。深度从流送批次流向普通模型，普通模型当前未反向写入这份深度。没有共享深度时，相同网格、实例槽、变换、投影、裁剪范围和采样设置可复用上一份 GPU 索引。录制失败会清空缓存。
-- 普通模型用 `SceneDrawStats::gpu_triangle_batches` 确认实际使用次数。`gpu_triangle_tests`、`gpu_triangle_reuses` 和 `gpu_triangle_depth_tests` 分别统计重新计算、复用和使用视口深度的批次。流送批次用 `Statistics::ordered_triangles` 和 `micro_samples` 分别检查新的索引数量对应的三角形数和计算光栅化的样本数。计数是异步反馈。
-- 普通模型直接读取已有的顶点缓冲及其 16 位、32 位或无索引映射。需要设备允许把这些缓冲同时用作只读存储。`gpu_triangle_source_bytes_saved` 按创建筛选缓存时省下的重复源数据累计，不能直接当成整帧的显存降幅。
-- 默认阈值固定。需要在线校准时，在第一次绘制前调用 `Renderer::set_triangle_calibration(true)` 并检查返回值。仅在 `Auto` 和支持 GPU 时间戳时生效。按视口、采样、运动、光照和几何规模分别保留最近 16 种负载的结果。先预热每种有效候选，再轮换六轮，至少胜出五轮且中位数降低 4% 才切换。240 次同类绘制后可重测。测量范围为单视口的 GPU 工作，无效时间戳、录制失败和多视口帧均不计入。策略只保留在该渲染器内。
-- [MLIR 校准](../mlir/docs/FrameProfile.md)独立选择前向通道顺序和阴影接收着色器。启用其 `tune` 模式时普通几何校准会返回 `false`，避免两组变量干扰。
+- `TrianglePath::Auto` is the default policy. Streaming is done in groups of 32 triangles. When 1,024 groups are reached, they enter the candidate list. The normal model is estimated based on the actual number of vertices. The streaming geometry is estimated by multiplying the number of cluster nodes by the batch capacity. Each submission can contain up to 32,768 groups. The normal model has an additional cache limit of 64 MiB. Each device also needs to meet the limits on storage, indirect rendering, and workgroup resources.
+- You can call `Renderer::set_triangle_path` before the first rendering after creating the scene, which is a common strategy for ordinary models. Use `GeometryStream::with_triangle_path` for streaming meshes. Choose `Hardware` to use the existing rendering method. Choose `Hybrid` to skip the scale threshold, while still retaining the compatibility check.
+- For ordinary import meshes, only single-material partitions, single instances, and rigid triangles are processed. Objects with custom shaders, skinning, deformation, lighting maps, or special captures use the original path. In the calculation phase, microtriangles that are not explicitly covered are removed from the model. The sample points still use the original material vertex entry.
+- With streaming geometry that uses single-sample, double-sided, opaque, and persistent textures, it is possible to directly determine the triangles that fall entirely within a single pixel. The compute shader calculates the barycentric weights and depth, and then uses single-pixel primitives to reuse the original primitive shading and hardware depth testing. Primitives that cross pixel boundaries, are close to the clipping plane, or have uncertain coverage are retained for hardware rasterization. MSAA does not use single-sample coverage for judgment.
+- In the same renderer, ordinary models can use the shared depth generated by the streaming batch of `ClusterOcclusion::Viewport`. The test is only conducted when the raster size and depth direction are completely matched, it is a single-sample format, and they are located in the same viewport. The depth is transferred from the streaming batch to the ordinary model, and the ordinary model does not currently write this depth back. When there is no shared depth, the same mesh, instance slot, transformation, projection, clipping range, and sampling settings can reuse the previous GPU index. If the recording fails, the cache will be cleared.
+- For the regular model, use `SceneDrawStats::gpu_triangle_batches` to determine the actual number of uses. `gpu_triangle_tests`, `gpu_triangle_reuses`, and `gpu_triangle_depth_tests` represent the batches of recalculations, reuse, and viewport usage. For the streaming batch, use `Statistics::ordered_triangles` and `micro_samples` to check the number of triangles corresponding to the new indices and the number of rasterized samples. The counting is an asynchronous feedback mechanism.
+- The regular model directly reads the existing vertex buffers and their 16-bit, 32-bit, or indexless mappings. The device must allow these buffers to be used as read-only memory at the same time. The `gpu_triangle_source_bytes_saved` saves the duplicate source data when filtering the cache, but this cannot be directly regarded as a reduction in the visible memory for the entire frame.
+- The default threshold is fixed. When online calibration is required, call `Renderer::set_triangle_calibration(true)` before the first rendering and check the return value. This applies only when `Auto` and supported GPU timestamps are available. Retain the results of the last 16 loads for each of viewport, sampling, motion, lighting, and geometry metrics. Warm-up each valid candidate first, then rotate through six rounds. The strategy switches only after winning at least five rounds and the median value has decreased by 4%. It can be rechecked after 240 similar renderings. The measurement scope includes GPU work per viewport, invalid timestamps, failed recordings, and multi-viewport frames are not included. The strategy is only retained within this renderer.
+- For [MLIR calibration](../mlir/docs/FrameProfile.md), independently select the order of forward passes and the shadow receiving shader. When the `tune` mode is enabled, the normal geometry calibration will revert to `false`, preventing interference between the two sets of variables.
 
-### 统一几何导入与预算
+### Unified geometry import and budgeting
 
-[GeometryPolicy](../crates/xrack/src/engine/native/automatic.rs) 的 `vertex_bytes` 限制每个 GPU 批次的展开顶点缓冲，包含常驻根和细节页，默认 8 MiB。每个顶点 112 字节，每个细节页可装 192 个顶点。独立批次分别计费，纹理、索引、临时缓冲与其他批次还需受设备总预算约束。
+In [GeometryPolicy](../crates/xrack/src/engine/native/automatic.rs), `vertex_bytes` limits the expanded vertex buffer for each GPU batch, including resident roots and detail pages. The default is 8 MiB. Each vertex takes 112 bytes and each detail page holds 192 vertices. Each batch has its own accounting. Textures, indices, temporary buffers and other batches also count against the device budget.
 
-1. 原始网格可以在工作线程调用 `PreparedMesh::import`。小网格直接保留。大网格通过 `Geometry::compile_streamable` 缓存整级 LOD 和簇层级。流送支持单一表面或已烘焙图集，不支持的多表面输入会返回错误。
-2. 已烘焙的数据可以先用 `GeometryPolicy::select` 只读元数据，再用 `PreparedMesh::load` 加载常驻部分。优先选择完整精度常驻，其次选择至少可细化一次的簇层级、可装下完整细节级的分页流，最后选择能容纳的最高精度常驻级。最粗级也放不下时返回错误。
-3. 在渲染器所属线程用 `RenderWorld::add_prepared_mesh` 注册。整包使用 `CompiledWorld::register_adaptive_geometry` 或 `register_adaptive_hlod`，返回按资源区分的实际选择和容量。批量注册失败时撤销这次已安装的资源。预算在注册时选择，后续由 GPU 反馈确定请求哪些页。
+1. The original mesh can be called via `PreparedMesh::import` in the worker thread. Small meshes are retained directly. Large meshes are cached at the LOD and cluster hierarchy level through `Geometry::compile_streamable`. Streaming supports single surfaces or already baked catalogs. Inputs that do not support multiple surfaces will result in an error.
+2. For already baked data, we can first use the `GeometryPolicy::select` read-only metadata, and then use the `PreparedMesh::load` to load the persistent parts. We prioritize using the full precision persistent mode. If that isn't possible, we will choose a cluster hierarchy that can be refined at least once, a paginated stream that can accommodate full detail-level information, and finally, the highest precision persistent mode that can accommodate all data. If even the highest level cannot be used, an error will be returned.
+3. Register with `RenderWorld::add_prepared_mesh` in the renderer's thread. Use `CompiledWorld::register_adaptive_geometry` or `register_adaptive_hlod` for the entire batch. The actual selection and capacity will be determined based on the resources. If the batch registration fails, the installed resources will be revoked. The budget is chosen during registration, and the GPU will determine which pages to request later.
 
 ```sh
 bazel build //tests:city_window
@@ -452,86 +452,86 @@ dir="$(mktemp -d)"
 "$tour" --world "$dir/map" --geometry --geometry-kib 4096 --4k --report "$dir/resident"
 ```
 
-对照 `automatic_kib`、`vertex_storage`、`reserved_buffers`、细节上传和实际绘制的三角形数。降低预算可能改变细节覆盖和阴影几何，跨预算的速度差不能直接作为同画质加速。
+Compare `automatic_kib`, `vertex_storage`, `reserved_buffers`, and the number of triangles uploaded for details with the actual number of triangles drawn. Reducing the budget may affect the detail coverage and shadow geometry. The speed difference across budgets cannot be directly used as an indicator of acceleration with the same quality level.
 
-### 几何工作集与运动预测
+### Geometry working sets and motion prediction
 
-`CompiledWorld::register_budgeted_hlod` 接收本轮需要的 HLOD 资源键。同一资源只计一次，按最粗完整层级预留回退空间，再把小网格用不完的份额分给其他网格。此入口的 `GeometryPolicy::vertex_bytes` 限制传入集合的顶点总量。调用者可以选择当前层级，或传入 `hlod.merged().keys().copied()` 覆盖全部层级。集合大小或层级发生变化时，需要重新评估预算。
+`CompiledWorld::register_budgeted_hlod` receives the HLOD resources required for this round. The same resource is only counted once. A buffer is reserved at the highest possible hierarchy level, and any remaining resources from the smaller meshes are allocated to other meshes. The `GeometryPolicy::vertex_bytes` at this entry limits the total number of vertices that can be passed in. The caller can choose the current hierarchy or pass in `hlod.merged().keys().copied()` to cover all hierarchies. When the size of the collection or hierarchy changes, the budget needs to be re-evaluated.
 
-在第一次提取后、首次绘制前调用 `RenderWorld::pool_geometry(&plans, uploads_per_frame)`。按簇流送的批次在同一设备上共享物理页和每帧上传上限，整级流送和常驻对象保留各自的配置。每个资源限一个分片。页面分配在整个渲染帧内保持不变，多个观察者在这一帧对同一页的请求取最大值。下一帧根据优先级和依赖关系分配，成对细化的两个页一起获批。当前单池受单个存储绑定和 150 万顶点的限制。
+Call `RenderWorld::pool_geometry(&plans, uploads_per_frame)` after the first extraction and before the first draw. Cluster-streamed batches on a device share physical pages and an upload cap per frame. Whole-level streaming and resident objects retain their own settings. Each asset is limited to one shard. Allocations remain fixed throughout a rendered frame. When several observers request the same page, the largest request wins. The next frame allocates by priority and dependencies, granting both pages of a refinement pair together. A single pool is currently limited to one storage binding and 1,500,000 vertices.
 
-`GeometryMotion::sample` 使用同一世界原点下的相机位置和单调时间，输出经过平滑、距离限制的预测位移。停止、跳变、超过 250 ms 的间隔和倒退的时间会清空运动趋势。切换世界原点时调用 `reset()`。可将结果传给 `GpuWorld::set_geometry_lookahead`，传入零向量关闭。预测仅考虑平移，不能预测角度变化和突然转向。GPU 将实际视锥的细化请求排在预测请求之前。预读会使用有界资源缓存和现有 Tokio 工作线程，不会提前绘制未来视野里的物体。
+`GeometryMotion::sample` uses the camera position and monotonic time under the same world origin, and outputs a predicted displacement that is smoothed and limited by distance. Movements that stop, change abruptly, or occur within 250 milliseconds will clear the motion trend. When switching world origins, `reset()` is called. The result can be passed to `GpuWorld::set_geometry_lookahead`, and zero vectors can be used to disable this feature. The prediction only considers translation. It cannot predict angular changes or sudden turns. The GPU prioritizes requests for refining the actual view cone over prediction requests. Prefetching uses bounded resource caches and existing Tokio worker threads, and objects in the future view will not be drawn in advance.
 
 ```sh
-# 复用上节生成的地图，比较同一批 12 个街区的 18 MiB 顶点预算
+# Reuse the map generated in the previous section. Compare the 18 MiB vertex budget for 12 blocks in the same batch
 "$tour" --world "$dir/map" --geometry --geometry-kib 1536 --4k --report "$dir/private"
 "$tour" --world "$dir/map" --geometry --geometry-total-kib 18432 --4k --report "$dir/shared"
 "$tour" --world "$dir/map" --geometry --geometry-total-kib 18432 --lookahead-ms 180 --4k --report "$dir/predict"
 python3 -B tools/profiling/city_window.py "$dir/private" "$dir/shared" "$dir/predict"
 ```
 
-`predicted_reads` 统计先读入 CPU 缓存的页，`predicted_read_hits` 统计这类页后来用于上传的次数。`predicted_uploads` 统计预先写入 GPU 的页，`predicted_hits` 统计在驻留期间转为实际请求的次数。两种命中可能对应同一页。判断收益还要对比 `fine_upload_bytes`、`evicted`、`unresolved_selected_pct` 和 `sampled_triangles_mean`。
+`predicted_reads` counts the pages that are first read into the CPU cache. `predicted_read_hits` counts the number of times such pages are used later for uploading. `predicted_uploads` counts the pages that are pre-written to the GPU. `predicted_hits` counts the number of times they become actual requests during their residency. The same page can correspond to both types of hits. The evaluation also takes into account `fine_upload_bytes`, `evicted`, `unresolved_selected_pct`, and `sampled_triangles_mean`.
 
-在 Apple M1 Max 上，用 Metal 跑同一条 16 秒路线，12 个中景街区共 96 座建筑。光栅为 3840 × 2160 单采样，窗口表面为 2560 × 1440。下表每个配置一轮，首尾各去掉 1 秒统计 GPU 异步可见几何，上传量覆盖完整路线。独立池与共享池使用相同数量的常驻根和物理页。
+On Apple M1 Max, Metal ran the same 16-second route past 96 buildings in 12 middle-distance blocks. Rasterization used single-sample 3840 × 2160, with a 2560 × 1440 window surface. The table gives one run per configuration. Asynchronous GPU visibility statistics exclude 1 second at the beginning and 1 second at the end. Upload totals span the full route. The independent and shared pools used equal numbers of resident roots and physical pages.
 
-| 顶点预算 | 细节页 | 策略 | 平均三角形 | 待细化簇占比 | 细节上传 MiB | 预读用于上传 / 发起 |
+| Vertex budget | Details page | Strategies | Average triangle | Proportion of Clusters to Be Refined | Upload the details. MiB | Pre-reading is used for uploading/initiating |
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
-| 9 MiB | 241 | 独立 | 6,293 | 91.52% | 28.82 | 关闭 |
-| 9 MiB | 241 | 共享 | 9,679 | 84.58% | 54.95 | 关闭 |
-| 9 MiB | 241 | 共享并预测 180 ms | 9,677 | 84.63% | 54.78 | 1,093 / 3,089 |
-| 18 MiB | 678 | 独立 | 11,150 | 79.57% | 62.86 | 关闭 |
-| 18 MiB | 678 | 共享 | 21,030 | 34.79% | 98.69 | 关闭 |
-| 18 MiB | 678 | 共享并预测 180 ms | 21,029 | 34.75% | 99.91 | 2,168 / 2,973 |
+| 9 MiB | 241 | Independent | 6,293 | 91.52% | 28.82 | Off |
+| 9 MiB | 241 | Sharing | 9,679 | 84.58% | 54.95 | Off |
+| 9 MiB | 241 | Shared and predicted: 180 ms | 9,677 | 84.63% | 54.78 | 1,093 / 3,089 |
+| 18 MiB | 678 | Independent | 11,150 | 79.57% | 62.86 | Off |
+| 18 MiB | 678 | Sharing | 21,030 | 34.79% | 98.69 | Off |
+| 18 MiB | 678 | Shared and predicted: 180 ms | 21,029 | 34.75% | 99.91 | 2,168 / 2,973 |
 
-18 MiB 档的实际展开顶点缓冲为 17.87 MiB。共享后零散空位可以给更近的街区，但全程的页换出次数也从 2,545 增至 4,344。开启预测后，只有 75 页提前装入 GPU，其中 30 页在驻留期间转为实际需求。9 MiB 档没有空余 GPU 槽用于预测。预读命中不能证明减少了总等待，当前默认关闭。
+The actual allocated memory for the 18 MiB file is 17.87 MiB. After sharing, the remaining space can be used for more adjacent blocks. However, the total number of page swaps increases from 2,545 to 4,344. With prediction enabled, only 75 pages are loaded into the GPU in advance, and 30 of these pages become actual memory usage during runtime. The 9 MiB file does not have any remaining GPU slots for prediction purposes. The hit rate of pre-reads does not necessarily reduce overall latency. This feature is currently disabled by default.
 
 
-### 固定模拟步和 UI 增量更新
+### Fixed simulation steps and incremental UI updates
 
-在固定步回调中，Rust 宿主可以通过 `xrack_runtime::current_step_interpolation()` 读取当前显示帧积累到下一步的比例。只有本批最后一个固定步返回 `Some(alpha)`，取值在 0 到 1 之间且小于 1。补帧中的前几个固定步、普通定时器和动画回调都返回 `None`。嵌套派发结束后恢复外层采样值。模拟仍使用原有步长，比例只用于计算显示姿态。不要把它当成一次额外的模拟更新。
+In the fixed-step callback, the Rust host can use `xrack_runtime::current_step_interpolation()` to read the proportion of the current frame accumulated to the next step. Only the last fixed-step return `Some(alpha)`, with the value ranging from 0 to 1 and less than 1. The first few fixed steps in the supplementary frame, as well as the ordinary timers and animation callbacks, return `None`. After the nested dispatch ends, the outer sampling value is restored. The simulation still uses the original step size, and the proportion is only used for calculating the display pose. Do not consider this as an additional simulation update.
 
-Ironwood 在最后一个固定步先插值一次。随后的 `FrameAnimation` 正常派发，发现采样比例相同时跳过重复发布。输入和选中状态变化即使发生在同一个模拟步里，也会更新显示数据。历史姿态仍然按实体身份匹配，瞬移、重生或更换模型会重置插值。
+Ironwood interpolates once during the final fixed step. Subsequent `FrameAnimation` events still run, but an unchanged sample fraction skips redundant publication. Input and selection changes still update presentation within a simulation step. Pose history follows entity identity. Teleporting, respawning or replacing a model resets interpolation.
 
-对于由记录组成的普通重复行，直接读取数字、长度、布尔、颜色或字符串会订阅该字段。读取整行时仍跟踪整条记录。已缓存的内联行组可以在无关数据更新时共享场景。布局复用会检查行键、子树测量输入、文字设置和尺寸，应用当前父级变换与裁剪。带局部变换、滚动视口或需要专门布局的内容仍按原路径处理。
+For ordinary duplicate rows composed of records, reading the number, length, boolean value, color, or string will subscribe to that field. When reading the entire row, the entire record is still tracked. Cached inline row groups can be shared during updates of unrelated data. Layout reuse will check the row key, subtree measurement input, text settings, and dimensions, applying the current parent transformation and clipping. Content with local transformations, scrolling viewports, or special layout requirements will still be processed according to the original path.
 
-列表发布时要区分内容和身份。Ironwood 在选择对象、当前英雄、聚焦兵种和编队页都保持一致时，才允许同值的交互列表沿用原模型。列表的通用赋值与事件路由规则保持不变。
+When publishing the list, it is necessary to distinguish between content and identity. Ironwood allows the use of the same interaction list model when selecting objects, current heroes, focused unit types, and formation pages are consistent. The general assignment rules for the list and event routing rules remain unchanged.
 
-### 逐帧复用模型与屏幕空间结果
+### Reusing models and screen-space results across frames
 
-在固定视角的战场中，单位持续移动，界面图标和场景里大部分物件保持不变。运行时和默认 GPU 渲染器分别检查以下几类输入。它们无需启用实验性的 XRG 编译器。
+In the fixed-angle battlefield, units continue to move, while interface icons and most objects in the scene remain unchanged. The runtime and the default GPU renderer each check the following types of inputs. There is no need to enable the experimental XRG compiler for these operations.
 
-| 数据 | 复用前提与失效方式 |
+| Data | Reuse prerequisites and failure modes |
 | --- | --- |
-| [Model3D 投影](../crates/xrack-runtime/src/scene3d/spatial.rs) | 对重复访问、已冻结的简单叶子节点保存构建好的场景节点。校验存储身份、父级路径和节点名，每次重新解析资源，热替换时回到常规收集。动画绑定、子节点、姿态观察和嵌套场景不走这条捷径。 |
-| [实例表](../crates/xrack-renderer-wgpu/src/scene3d/instances.rs) | 可映射的表从 128 行开始按 64 行对齐，最多预留 63 行。绘制只读有效前缀。缩短后重新增长的尾部重新写入。共享内存映射繁忙时，本次提交后续写入使用有序的暂存拷贝。 |
-| [界面图集](../crates/xrack-renderer-wgpu/src/image/mod.rs) | 小型内嵌图集的非平铺彩色裁片，两边均不超过 512 像素时最多留存 240 帧，与其他近期纹理合用 32 MiB 预算。透明界面仍按正常绘制顺序合成。 |
-| [不透明着色](../crates/xrack-renderer-wgpu/src/scene3d/pipeline.rs) | 管线键区分是否允许省略片元丢弃。无剖切、无渐变退出、无透明覆盖的普通不透明三角形可以使用独立入口，方便 GPU 提前排除被遮挡的片元。自定义着色、透明、蒙版、粒子等继续走原有入口。 |
-| [阴影图集](../crates/xrack-renderer-wgpu/src/scene3d/shadow.rs) | 整体几何不一致时，同一路径和着色常量下按各光源视图校验实际投影物体。投影矩阵、绘制范围、材质输入、裁切和相关粒子或世界版本都必须仍然匹配。 |
+| [Model3D projection](../crates/xrack-runtime/src/scene3d/spatial.rs) | For repeated accesses and frozen simple leaf nodes, the built scenarios are saved. Verification of storage identity, parent path, and node name is performed. Each time resources are re-parse, and when there is a hot replacement, it returns to the regular collection process. Animation binding, child nodes, pose observation, and nested scenarios do not use this shortcut. |
+| [Instance table](../crates/xrack-renderer-wgpu/src/scene3d/instances.rs) | Mapsable tables start with 128 rows, with 64 rows per group. A maximum of 63 rows can be reserved. Read-only valid prefixes are included in the mapping. The shortened portion that grows back after resizing is written back again. When shared memory mapping is busy, subsequent writes will use an ordered temporary copy. |
+| [Interface Atlas](../crates/xrack-renderer-wgpu/src/image/mod.rs) | For small embedded atlases, non-panelled color cutouts, when the width on both sides does not exceed 512 pixels, a maximum of 240 frames can be retained. This is combined with other recent textures within a budget of 32 MiB. Transparent interfaces are still synthesized according to the normal drawing order. |
+| [Transparent coloring](../crates/xrack-renderer-wgpu/src/scene3d/pipeline.rs) | The pipeline key determines whether it is allowed to omit the discard of particles. Ordinary opaque triangles without cutting, fade-out, or transparent overlay can use a separate entrance, which helps the GPU to exclude the occluded particles in advance. Custom shading, transparency, masks, particles, etc. continue to use the original entrance. |
+| [Shadow atlas](../crates/xrack-renderer-wgpu/src/scene3d/shadow.rs) | When the overall geometry is inconsistent, verify the actual projected objects based on each light source view under the same path and coloring constants. The projection matrix, rendering range, material input, clipping, and related particles or world version must all remain matching. |
 
-[增量环境光遮蔽](../crates/xrack-renderer-wgpu/src/scene3d/occlusion/incremental.rs)在 GPU 端保留一份半分辨率的上一帧深度。3840 × 2160 视口对应 1920 × 1080 深度，额外的历史深度约 7.91 MiB，另有一个小型变化位图。先比较每个深度样本的位表示，标记发生变化的 16 × 16 分块。由于采样半径上限为 64 像素，向四周各扩展四块。检测覆盖裁剪范围之外的深度，以处理物体离开视野后露出的区域。受影响的样本再次执行原有 AO 计算，没有跨帧混色或 GPU 到 CPU 的掩码回读。
+[Incremental ambient occlusion](../crates/xrack-renderer-wgpu/src/scene3d/occlusion/incremental.rs) retains a half-resolution version of the previous frame's depth at the GPU level. A viewport of 3840 × 2160 corresponds to a depth of 1920 × 1080. The additional historical depth amounts to approximately 7.91 MiB, along with a small variation bitmap. First, the bit representation of each depth sample is compared, and 16 × 16 blocks with changes in the mask are identified. Since the sampling radius limit is 64 pixels, four blocks are extended outward from each side. Deeps that fall outside the clipping range are detected to handle the areas where objects are visible after leaving the field of view. The affected samples undergo the original AO calculation again, without any cross-frame color mixing or mask readback from the GPU to the CPU.
 
-投影参数、采样设置、裁剪区域、输出缓冲或尺寸变化时，首次更新覆盖整个有效区域。启用柔化、深度图过小或过大、设备存储绑定能力不足时，仍使用原先的计算路径。若镜头快速移动导致大部分深度改变，额外的深度比较可能抵消复用收益。设置 `XRACK_INCREMENTAL_AO=0` 可保留同一画质并单独停用增量计算。评估时分开看 4K 离屏吞吐、窗口提交和 Metal 实际呈现，具体命令见 [Ironwood](../examples/ironwood/README.md)。
+When the projection parameters, sampling settings, clipping area, output buffer or size change, the first update will cover the entire valid area. When softening is enabled, the depth map is too small or too large, or the device's storage binding capacity is insufficient, the original calculation path will still be used. If the camera moves rapidly causing significant depth changes, additional depth comparisons may offset the benefits of reuse. Setting `XRACK_INCREMENTAL_AO=0` can maintain the same image quality while disabling incremental calculations separately. The evaluation should consider 4K offscreen throughput, window submission, and actual Metal rendering. For specific commands, refer to [Ironwood](../examples/ironwood/README.md).
 
-### 游戏窗口的并行取帧与混合剔除
+### Parallel frame acquisition and hybrid culling in game windows
 
-**Metal 调度**。双帧在途的 macOS 游戏窗口通过[原生绘制入口](../crates/xrack-platform-winit/src/application/redraw.rs)先检查队列余量。窗口尺寸有效且与表面配置一致时，可在 [Tokio 阻塞线程池](../crates/xrack-platform-winit/src/metal_presentation.rs)上取得本帧的 Metal drawable，让 UI 线程同时准备场景、处理动画和布局。每个正在绘制的窗口只请求一个 drawable。提交和呈现仍由 UI 线程完成，帧队列上限不变。窗口重建时检查表面身份，缩放时丢弃旧尺寸结果，再重新配置。单帧模式保持同步获取。
+**Metal dispatch**. For macOS games with two frames in progress, the [Native rendering entry point](../crates/xrack-platform-winit/src/application/redraw.rs) checks the remaining capacity in the frame queue first. When the window size is valid and consistent with the surface configuration, the Metal drawable for this frame can be obtained on [Tokio: Blocking Thread Pool](../crates/xrack-platform-winit/src/metal_presentation.rs), allowing the UI thread to prepare the scene, handle animations, and perform layout operations simultaneously. Each window being rendered only requests one drawable. Submission and rendering are still handled by the UI thread, and the upper limit of the frame queue remains unchanged. When the window is recreated, the surface identity is checked, and old size results are discarded before reconfiguring. The single-frame mode maintains synchronization in the acquisition process.
 
-开启预取时，分析器的 `acquire_us` 记录 UI 线程在准备完成后仍需等待的时间。Metal 标记里的 `event=acquire` 单独测量 `nextDrawable` 调用时间，二者可能重叠。实际呈现只使用 drawable 的呈现回执。默认同步取帧。启动前设置 `XRACK_METAL_PREFETCH=1` 可在同一程序内试用并行取帧。
+With prefetch enabled, `acquire_us` records how long the UI thread still waits after preparation. The Metal marker `event=acquire` measures the `nextDrawable` call separately. The intervals may overlap. Only drawable presentation feedback establishes presentation time. Synchronous acquisition is the default. Set `XRACK_METAL_PREFETCH=1` before launch to try parallel acquisition in the same binary.
 
-**部分更新间接绘制**。[混合可见性](../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect.rs)为每个 GPU 批次分配独立的顶点区间及间接绘制参数。主视图保留上次的相机矩阵、批次描述、间接命令模板和实例行。当矩阵位模式、实例总数、批次和命令布局都匹配时，只把包含改动行的批次交给计算着色器。颜色、变换、选择标志等都属于实例输入。全部未变时直接复用可见实例和间接绘制参数。其余由 CPU 处理的批次仍使用本帧的可见性。
+**Some updates involve indirect rendering**. [Mixed visibility](../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect.rs) assigns separate vertex regions and indirect rendering parameters to each GPU batch. The main view retains the previous camera matrix, batch description, indirect command template, and instance lines. When the matrix mode, total number of instances, batch, and command layout are all matched, only the batch that contains the changed lines is passed to the compute shader. Colors, transformations, selection flags, etc. are all instance inputs. If nothing changes, the visible instances and indirect rendering parameters are reused. The rest of the batches, which are processed by the CPU, still use the visibility of the current frame.
 
-每次记录的首个混合视图可保留历史，额外视图使用独立的临时输出。取消录制会清除复用资格。实例流超过 4 MiB 时不额外复制历史顶点。默认策略仍要求至少 3,072 个 GPU 候选实例。可用 `XRACK_XRG_CULL=hybrid` 强制在符合渲染条件的小场景上测试，用 `XRACK_XRG_CULL=off` 对照直接绘制。这两种设置均可在默认 Rust 渲染器上使用。
+The first mixed view in a recording may retain history. Additional views use separate temporary outputs. Cancelling a recording invalidates reuse. Instance streams above 4 MiB skip the extra copy of historical vertices. The default policy still requires at least 3,072 GPU candidates. Use `XRACK_XRG_CULL=hybrid` to force an eligible smaller scene through this path and `XRACK_XRG_CULL=off` to compare direct drawing. Both settings work with the default Rust renderer.
 
-### 原生渲染器的管线缓存与后台编译
+### Native renderer pipeline caching and background compilation
 
-同一 `RenderDevice` 上的画布、2D 图层、`ShaderEffect`、Scene3D、GpuWorld 和可选 XRG 都通过 [DevicePrograms](../crates/xrack-painter/src/renderer/programs.rs) 创建 GPU 程序。已经选好的管线由各绘制模块直接使用。新的创建请求才经过[设备缓存](../crates/xrack-painter/src/renderer/programs/native.rs)。扩展通过原始 wgpu API 自行创建的对象不受管理。
+The canvas on the same `RenderDevice`, 2D layers, `ShaderEffect`, Scene3D, GpuWorld, and optional XRG are all created through GPU programs using [DevicePrograms](../crates/xrack-painter/src/renderer/programs.rs). The already selected pipelines are used directly by each rendering module. Only new creation requests go through [Device cache](../crates/xrack-painter/src/renderer/programs/native.rs). Objects created through the original wgpu API are not managed.
 
-- 以真实设备隔离缓存。两个独立的 wgpu Instance 可以分配相同的数字 ID。原生 Metal、Vulkan、DX12 后端额外检查设备身份。无法确认身份或运行在浏览器中时沿用直接创建。
-- WGSL 按完整源码匹配，固定的 Naga 阴影变体按版本和生成参数匹配。其他动态 IR 仍交给 wgpu 创建。图形和计算管线按模块句柄、布局、入口、常量位模式、顶点输入、渲染目标、采样等完整状态匹配。调试名称不影响命中。并发请求共享一次创建，验证失败允许重试。
-- 每设备最多保留 192 份 WGSL（源码共 32 MiB）、64 个内建生成变体、两类布局各 256 个、512 条图形管线和 256 条计算管线。LRU 上限只约束共享缓存的引用。驱动对象的实际显存由后端管理。应用可以用 `program_cache_stats()` 读取累计命中、创建耗时和占用，用 `trim_program_cache()` 释放缓存持有的引用。已在使用的管线继续有效。
-- 缓存留在进程内。`program_requests()` 的快照持有原设备的模块和布局句柄，只适合在同一设备上重放。更换设备后应重新提交源码或内建程序族。描述符中的驱动缓存继续透传。
+- Isolate the cache using physical devices. Two separate wgpu Instance can be assigned the same digital ID. For native Metal, Vulkan, and DX12 backends, additional checks are performed to verify the device identity. When the identity cannot be confirmed or when running in a browser, the direct creation method is used.
+- WGSL matches based on the complete source code. The fixed Naga shadows are matched according to version and generation parameters. Other dynamic IRs are still handled by wgpu for creation. The graphics and computing pipelines are matched based on module handles, layout, entry points, constant bit patterns, vertex input, rendering targets, sampling, and other complete states. The debugging name does not affect the matching process. Concurrent requests share the same creation process, and failed verifications allow for retries.
+- Each device can retain a maximum of 192 WGSLs (with a total source code size of 32 MiB), 64 built-in variant instances, 256 instances of each of the two types of layouts, 512 graphics pipelines, and 256 computing pipelines. The LRU limit only restricts the references of shared cache. The actual memory allocated to the driver objects is managed by the backend. Applications can use `program_cache_stats()` to read information about cumulative hits, creation time, and usage, and use `trim_program_cache()` to release the references held by the cache. The pipelines that are already in use remain valid.
+- The cache remains within the process. The snapshot of `program_requests()` holds the module and layout handle of the original device, making it suitable for replaying on the same device. After changing the device, the source code should be resubmitted or the built-in program family should be updated. The driver cache in the descriptor continues to be transmitted.
 
-加载关卡时可以调用[原生调度器](../crates/xrack-renderer-wgpu/src/compilation.rs)。以下函数在 UI 线程发起工作，绘制会自动收取结果。
+You can call [Native scheduler](../crates/xrack-renderer-wgpu/src/compilation.rs) when loading a level. The following functions are initiated by the UI thread, and the rendering will automatically capture the results.
 
 ```rust
 use xrack_renderer_wgpu::{Renderer, compilation::{GameProgram, PipelineRequest, Priority}};
@@ -555,20 +555,20 @@ fn prepare_level(renderer: &mut Renderer) -> Result<(), String> {
 }
 ```
 
-`PipelineRequest::shader` 可单独准备 WGSL。`render` 和 `compute` 接受已具备模块句柄的完整 wgpu 描述符。后续使用相同描述符调用 `DevicePrograms` 才能命中。2D 效果使用同一份 `shade` 和纹理数量，渲染线程仍负责输入纹理和采样器。Scene3D 根据场景属性提前准备 AO、显示转换、Bloom、景深和网格的常用变体。其他变体可在切场景前显式提交。首次使用时若仍在编译，绘制可能等待该任务，遗漏的管线仍按需创建。
+`PipelineRequest::shader` can be prepared independently for WGSL. `render` and `compute` accept a complete wgpu descriptor with already existing module handles. Subsequent calls to `DevicePrograms` will only succeed if the same descriptor is used. 2D effects use the same `shade` and texture quantities, and the rendering threads are still responsible for input textures and samplers. Scene3D prepares common variants of AO, display transformation, Bloom, depth of field, and mesh in advance based on scene attributes. Other variants can be explicitly submitted before switching scenes. If the rendering is still compiling during the first use, the task may wait, and the pipeline that was missed will still be created as needed.
 
-每个渲染器的队列最多容纳 128 个任务和 16 MiB 待处理源码，最多派发两个 Tokio 阻塞任务。`Soon` 可以提升相同的待处理请求。`poll_programs()` 非阻塞地收取结果并推进队列，`compilation_stats()` 读取快照，`take_compilation_error()` 取走最近一次错误。离开交互渲染后，加载循环可定期调用 `drain_preparation()`，直到 `running + queued == 0`，再检查 `failed`。释放渲染器时取消未启动的工作，已经进入驱动的创建调用可能继续完成。
+Each renderer can accommodate up to 128 tasks and 16 MiB of pending source code. Up to two Tokio blocking tasks can be allocated. `Soon` can handle the same amount of pending requests. `poll_programs()` collects results asynchronously and advances the queue. `compilation_stats()` reads snapshots, and `take_compilation_error()` handles the most recent errors. After exiting interactive rendering, the loading cycle periodically calls `drain_preparation()` until `running + queued == 0`, then checks `failed`. When the renderer is released, unstarted work is canceled, and the creation calls in the driver may continue to be completed.
 
-GPU 时间戳覆盖首个到末个受测 3D 视口。几何校准和可选 XRG 实验优先占用查询。有效样本按最新值 25% 做平滑。连续两次达到预算时暂停派发新的后台任务，连续三次低于 80% 时允许两个任务，中间区间允许一个。`Soon` 至少保留一个执行位置。16 帧没有有效反馈时恢复单任务。显式指定预算后，GpuWorld 的纹理上传额度随压力调整为硬上限的四分之一、一半或全部，允许首个符合硬上限的页面继续推进。调度不修改分辨率、着色质量或物理帧率。整帧表现仍需单独检查 UI、窗口等待和实际显示回执。
+The GPU timestamp covers all 3D viewports from the first to the last one. Geometric calibration and optional XRG experiments take priority in terms of usage. Valid samples are smoothed based on the latest value, with a 25% margin. If a new background task is requested twice in a row, it will be paused. If the usage drops below 80% for three consecutive times, only two tasks are allowed. One task is allowed in the middle range. `Soon` must have at least one execution location. If there is no valid feedback after 16 frames, single-task mode is resumed. After explicitly specifying the budget, the texture upload quota of GpuWorld can be adjusted to one-fourth, half, or all of the hard limit, allowing the first page that meets the hard limit to continue. The dispatch does not modify resolution, shading quality, or physical frame rate. The performance of the entire frame still needs to be checked individually, along with UI, window waiting times, and actual display results.
 
-| 进程开关 | 作用 |
+| Process switch | Function/Effect |
 | --- | --- |
-| `XRACK_PROGRAM_CACHE=0` | 绕过设备缓存并关闭依赖它的预热，保留各模块原有的局部缓存 |
-| `XRACK_ASYNC_PROGRAMS=0` | 关闭新后台队列，继续复用同步创建的对象 |
-| `XRACK_GPU_BUDGET_US=11111` | 启用持续采样和纹理上传调节。默认仅在有编译工作时采样，参考预算 11,111 微秒 |
-| `XRACK_OVERLAY_PREWARM=0` | 独立关闭画布原有的图集和蒙版预热 |
+| `XRACK_PROGRAM_CACHE=0` | Bypass the device cache and disable the warm-up that depends on it. Keep the local caches of each module intact |
+| `XRACK_ASYNC_PROGRAMS=0` | Close the new backend queue, and continue using the synchronously created objects |
+| `XRACK_GPU_BUDGET_US=11111` | Enable continuous sampling and texture upload settings. By default, sampling is only performed when there is compilation work. Refer to budget 11,111 microseconds |
+| `XRACK_OVERLAY_PREWARM=0` | Independent warm-up for the original atlas and masks in the canvas |
 
-用以下命令复现 GPU 压力测试。去掉末行的三个选项可以单独测场景成本。将预算换为 `4000` 可检查调度器在持续超预算时能否优先处理即将使用的程序。运行结束分别报告最后一帧和加载队列排空后的状态，后者不计入 FPS。
+Use the following commands to reproduce the GPU stress test. Uncomment the three options at the end to test the scenario cost separately. Replace the budget with `4000` to check whether the scheduler can prioritize processing of programs that are about to be used when the budget is exceeded. After the test, report the results of the last frame and the state after the loading queue is emptied. The latter is not included in the FPS calculation.
 
 ```sh
 bazel run //tests:world_gpu_bench -- --actors 100000 --frames 60 --completion \
@@ -576,163 +576,163 @@ bazel run //tests:world_gpu_bench -- --actors 100000 --frames 60 --completion \
   --warm-programs --compile-variants 32 --gpu-budget-us 11111
 ```
 
-### 跨进程预热与 Vulkan 管线归档
+### Cross-process warm-up and Vulkan pipeline archives
 
-应用可以把 `XRACK_PIPELINE_CACHE_DIR` 指向专用可写目录。渲染器记录本次运行中真正请求的内建程序族及其首次请求次序，退出时原子更新 JSON。也可在关卡切换时调用 `renderer.save_program_profile()?`。下一次启动在构造画布之前开始预热，后台工作仍遵守 GPU 预算，实际需求可提升排队优先级。`compilation_stats().restored` 记录从上次运行安排的任务数，成功、失败和缓存命中另行统计。应用名、适配器、驱动信息和版本共同划分记录。格式版本不符、未知或重复程序、文件超出 2 KiB 时从空记录开始。只允许重建已知的内建程序，文件不含用户着色器、设备句柄或可执行代码。仅由预热触发的请求不会进入下一轮记录。
+The application can point `XRACK_PIPELINE_CACHE_DIR` to a dedicated writable directory. The renderer records the list of built-in programs that are actually requested during this rendering process, as well as their order of first request. At the end of the process, atomic updates to the JSON file are performed. The `renderer.save_program_profile()?` can also be called during level switching. The warm-up process starts before constructing the canvas, while the background operations still follow the GPU budget. The actual priority of tasks can be increased. `compilation_stats().restored` records the number of tasks scheduled from the last run. Successes, failures, and cache hits are counted separately. The application name, adapter, driver information, and version are all used to categorize the records. If the format version does not match, or if the program or file is unknown or duplicate, or if the file size exceeds 2 KiB, the record starts from scratch. Only built-in programs that are known can be recreated. Files that do not contain user shaders, device handles, or executable code are not allowed. Requests triggered by warm-up will not be recorded in the next round.
 
-Metal 使用上述预热记录和系统驱动缓存。wgpu 30 在支持 `PIPELINE_CACHE` 的 Vulkan 设备上还可以导出驱动二进制。宿主在构造渲染器之前调用 [`RenderDevice::attach_vulkan_archive`](../crates/xrack-renderer-wgpu/src/compilation/archive.rs)，保留返回的归档对象。之后未显式指定其他驱动缓存的图形和计算管线共享该缓存。加载结束或退出时在帧循环外调用 `archive.save()`。其他后端返回 `Ok(None)`。
+Metal uses the aforementioned warm-up records and system-driven cache. wgpu 30 can also export the driver binary on Vulkan devices that support `PIPELINE_CACHE`. Before constructing the renderer, the host calls [`RenderDevice::attach_vulkan_archive`](../crates/xrack-renderer-wgpu/src/compilation/archive.rs), retaining the returned archive object. Any subsequent graphics and compute pipelines that do not explicitly specify other driver caches will share this cache. `archive.save()` is called outside the frame loop when the loading is complete or the process exits. Other backends return `Ok(None)`.
 
-该接口为 `unsafe`。宿主必须保证目录私有，已有二进制只能来自该接口保存的 wgpu 数据。不能使用可下载资源、模组目录或不受信任的共享目录。文件按适配器分开，采用临时文件原子替换，限制为 64 MiB。版本头和 CRC 用于检测损坏，来源保证由宿主负责。普通预热目录不会触发驱动二进制导入。
+This interface is `unsafe`. The host must ensure that the directory is private. Existing binary files can only come from the wgpu data stored in this interface. Downloadable resources, mod directory, or untrusted shared directories cannot be used. Files are separated by adapter, and temporary file atomic replacement is used, with a limit of 64 MiB. Version headers and CRC are used to detect corruption, and the source assurance is the responsibility of the host. The normal warm-up directory will not trigger the import of driver binaries.
 
-### 视线和地形高度
+### Line of sight and terrain height
 
-共享 `Grid::height_line` 沿主轴每次前进一步，并保留次轴的整数余数。起始位置包含两端的留白。坐标取整、障碍物检查顺序和高度插值与直接计算每个采样点一致。坐标越界、末行缺失或采样高度无效时按受阻处理。
+The `Grid::height_line` moves forward one step along the principal axis each time, and the integer remainder of the secondary axis is retained. The starting position includes the empty spaces at both ends. Coordinate rounding, obstacle detection order, and height interpolation are consistent with direct calculations for each sampling point. When the coordinates exceed the boundary, the last row is missing, or the sampled height is invalid, it is treated as a blocked state.
 
-### 场景的增量更新
+### Incremental scene updates
 
-`SceneRows::update_changed` 在实体列表和顺序稳定时接受按索引递增的稀疏更新。先完成所有采样，再写入对应行，因此采样函数读取到的是上一份完整快照。行键不变，各行继续按字段通知依赖者。整份模型的编辑版本在一批中最多增加一次。没有实际变化时不通知。实体增删或排序变化仍由 `update` 对账。
+`SceneRows::update_changed` accepts sparse updates that increase in index order when the entity list and order are stable. All samples must be processed before the corresponding row is written. Therefore, the sampling function reads from the last complete snapshot. The row keys remain unchanged, and each row continues to be updated according to the field notification mechanism for dependent entities. The edited version of the entire model can be added only once per batch. No notifications are given if there is no actual change. Changes to entities, their order, or sorting are still handled by `update` for reconciliation purposes.
 
-`Node::set_properties` 按源顺序处理属性。对共享快照，首个实际变化之前的标量、字符串和三维变换不会触发复制。三维变换按浮点位比较。模型、纹理、资源句柄等仍替换底层数据。直接写入属性表仍走保守的失效路径。
+`Node::set_properties` processes attributes in the order of their source. For shared snapshots, scalar, string, and 3D transformations that occur before the actual change will not trigger replication. 3D transformations are sorted based on floating-point values. Models, textures, resource handles, etc., still replace the underlying data. Direct writes to the attribute table still follow a conservative invalidation path.
 
-挂载的视口只保留上轮使用过的局部姿态采样，最多 256 组，共 4,096 个网格放置项。每次仍解析实时资源。骨架对象、片段对象、采样时间的精确位、实例范围和姿态需求必须相同。世界变换、拾取与父子关系仍按当前帧计算。骨骼覆盖、分层动画、附加摄像机或光源、形变权重等沿用各自的完整求值。资源重新加载或视口卸载时不会把旧姿态应用到新资产。
+The mounted viewport only retains the local pose samples used in the previous frame. There are a maximum of 256 groups, totaling 4,096 mesh placement items. The real-time resources are still parsed each time. The exact bits of the skeleton object, clip objects, sampling time, instance range, and pose requirements must be the same. World transformation, picking, and parent-child relationships are still calculated based on the current frame. Bone coverage, hierarchical animation, additional cameras or lights, and deformation weights all continue to be evaluated independently. When resources are reloaded or the viewport is unloaded, old poses will not be applied to new assets.
 
-共享的双字光源遍历先选取包含下一盏灯的 32 位掩码，再查找最低有效位。不会重排光源或更改阴影采样。HDR 合成在输入纹理视图、管线和设置完全相同时复用绑定。输入纹理内容仍由 GPU 每帧读取。无色调映射的路径可以保留两组同尺寸的交替视图绑定，尺寸改变时释放旧绑定。
+For the shared dual-light source traversal, first select the 32-bit mask that contains the next light source. Then find the least significant bit. The light sources will not be rearranged, and the shadow sampling will not be changed. HDR synthesis uses the same binding as the input texture view, pipeline, and settings. The content of the input texture is still read by the GPU per frame. Paths without tone mapping can retain two sets of alternating view bindings of the same size. When the size changes, the old binding will be released.
 
-### 混合可见性与间接绘制
+### Mixed visibility and indirect drawing
 
-批量实例可以同时包含 GPU 剔除和普通绘制。每个视口分别维护长短两类可见性描述表。主视口复用已有 GPU 存储，只上传发生变化的首尾描述之间的区间。派发数量由本次有效描述数决定，旧表末尾不会参与本次绘制。裁剪矩阵改变时重新检查所有实例，额外视口使用独立资源。
+Batch instances can simultaneously include GPU culling and regular rendering. Each viewport maintains two types of visibility description tables: long and short. The main viewport reuses the existing GPU storage, only uploading the interval between the initial and final descriptions that have changed. The number of instances allocated is determined by the number of valid descriptions for this operation. The end of the old table will not be included in this rendering. When the clipping matrix changes, all instances are rechecked. Additional viewports use independent resources.
 
-通过 `SceneDrawStats` 中的 `visibility_run_allocations`、`visibility_run_updates` 和 `gpu_visibility_binding_hits` 分别查看分配、局部更新和绑定复用次数。少量实例的场景仍可直接绘制。间接绘制路径与可选的 MLIR 优化相互独立。
+Inspect `visibility_run_allocations`, `visibility_run_updates` and `gpu_visibility_binding_hits` in `SceneDrawStats` for allocations, partial updates and binding reuse respectively. Small instance sets can still use direct draws. Indirect drawing works independently of the optional MLIR optimization.
 
-### 基于呈现反馈的游戏窗口调度
+### Game window scheduling from presentation feedback
 
-macOS 上的双帧、未限帧游戏窗口在启用 Metal 呈现反馈且窗口尺寸稳定时，可以提前准备一帧。两个 GPU 提交都未完成时，UI 线程先更新动画和场景，取 drawable 之前再次检查容量。仍无空位时，返回事件循环等待完成通知，恢复时复用帧回调结果并检查场景更新。不会保留第三张 drawable。可通过 `XRACK_GAME_PREPARE_AHEAD=0` 恢复先等待再准备的行为。
+In macOS, for dual-frame and unlimited-frame game windows with Metal rendering enabled, and when the window size is stable, one frame can be prepared in advance. When both GPU submissions are not completed, the UI thread will first update the animation and scene, and then check the capacity of the drawable again before taking it. If there is still no space available, the event loop will wait for the completion notification. When the process resumes, the frame callback result will be reused, and the scene update will be checked. The third drawable will not be retained. The behavior of waiting and preparing in advance can be resumed using `XRACK_GAME_PREPARE_AHEAD=0`.
 
-双帧、未限帧游戏窗口默认按取帧压力预取。连续两次等待至少 0.7 ms 或单次等待达到 4 ms 后，后续有提交空位的帧可以在准备期间异步取得 drawable。单次长等待后，连续 12 次小于 0.25 ms 的取帧即可退出预取。等待至少 100 ms 时重置。若有取帧压力且两个 GPU 槽位都被占用，先登记一个请求。下一次 GPU 完成通知释放槽位时，就能把这项工作投递到 Tokio 阻塞线程池，与本帧剩余 CPU 准备并行。登记和完成通知交错时会复查容量，同一个请求最多启动一次。窗口退出或队列超时重置时取消旧代尚未派发的工作。
+For dual-frame and unlimited-frame game windows, frame preemption is performed by default under the pressure of frame fetching. If there is a consecutive wait of at least 0.7 milliseconds, or a single wait of 4 milliseconds, the subsequent frames that need to be fetched can be obtained asynchronously during the preparation phase. After a single long wait, 12 fetches less than 0.25 milliseconds each can be used to exit the preemption. The wait is reset after at least 100 milliseconds. If there is a frame fetching pressure and both GPU slots are occupied, one request will be registered first. When the next GPU completes the notification to release the slot, the work can be delivered to the Tokio blocking thread pool, allowing parallel processing with the remaining CPU resources of the current frame. Capacity will be rechecked during the interleaved process of registration and completion notifications. The same request can be initiated at most once. Old tasks will be canceled if the window exits or the queue times out.
 
-预取完成且 UI 已准备好时，直接非阻塞地取出结果。如果 UI 先准备好，窗口会返回事件循环。Tokio 工作线程通知对应的窗口，窗口在下一次绘制请求中检查任务身份、表面和尺寸，复用之前的帧回调结果。迟到的通知不会唤醒下一次取帧请求。预取未激活、首次遇到压力或不支持原生 Metal 呈现的窗口仍可能同步等待。
+When the prefetch is completed and the UI is ready, the results can be retrieved directly and non-blockingly. If the UI is ready first, the window will return to the event loop. Tokio worker threads notify the corresponding window, and the window checks the task identity, surface, and size during the next frame drawing request, reusing the results of previous frame callbacks. Late notifications will not wake up the next frame retrieval request. Windows that are not activated for prefetching, encounter difficulties for the first time, or do not support native Metal rendering may still wait synchronously.
 
-默认调度以实际呈现回执估计周期，只有持续出现较深的显示队列时才按截止时间唤醒。固定帧率和单帧队列沿用已有调度。`XRACK_GAME_PIPELINE=auto` 关闭唤醒偏差补偿但保留反馈。`XRACK_GAME_PIPELINE=off` 关闭自动预取和反馈调度，仍可提前准备。
+The default dispatch follows the estimated cycle of the presentation, and only wakes up on time when a deep display queue persists. Fixed frame rates and single-frame queues continue to follow the existing dispatch rules. `XRACK_GAME_PIPELINE=auto` disables the wake-up bias compensation but retains feedback. `XRACK_GAME_PIPELINE=off` disables automatic prefetching and feedback scheduling, but still allows for early preparation.
 
-- 实际显示回执连续稳定后，只有提交到显示的延迟持续偏高才推迟下一次动画唤醒。小幅唤醒偏差沿用上一次期限，避免定时器抖动累积。漏刷后暂停延迟，连续变频后重新估计。等待过程保留原生事件处理和用户输入。
-- 直接测量 `nextDrawable`，持续出现取帧等待时通过 Tokio 预取，让 UI 同时准备动画与布局。短等待累积后回到同步取帧。单个窗口同时只有一个预取请求。窗口尺寸改变时先释放旧结果。多个时钟有重叠，避免把 UI 剩余等待与驱动取帧时间相加。
+- After the actual display confirmation is stable, the next animation wake-up is delayed only if the latency from submission to display is still high. The slight deviation in the wake-up is carried over from the previous period to avoid cumulative timer jitter. The pause in the delay after missing a frame is re-estimated after continuous frequency changes. The waiting process retains the native event handling and user input.
+- Directly measure `nextDrawable`. When frame fetching waits continuously, use Tokio for prefetching to allow the UI to prepare animations and layouts simultaneously. After a short wait accumulates, return to synchronous frame fetching. Only one prefetch request can occur per window at a time. When the window size changes, release the old result first. If multiple clocks overlap, avoid adding the remaining wait time of the UI to the time required for frame fetching.
 
-显式设置 `XRACK_ADAPTIVE_PACING=0` 或 `XRACK_METAL_PREFETCH=0` 可分别关闭反馈限速与预取。后者设置为 `1` 则强制对符合条件的窗口预取。采样字段和 GPU 时间戳见[帧性能分析](testing.md#frame-profiling)。
+Explicitly setting `XRACK_ADAPTIVE_PACING=0` or `XRACK_METAL_PREFETCH=0` can respectively disable the feedback rate limit and prefetching. Setting the latter to `1` will enforce prefetching for windows that meet certain conditions. For details on the sampling field and GPU timestamp, see [Frame performance analysis](testing.md#frame-profiling).
 
-### 视口输出、时间域重建和分块渲染
+### Viewport outputs, temporal reconstruction and tiled rendering
 
-默认路径遵循场景指定的栅格尺寸、采样和 HDR 管线。下列原生实验在进程启动前选择，均保留已有的显示输出尺寸和 UI 逻辑坐标。不同模式的性能需要搭配图像误差一起比较。
+The default path follows the grid size, sampling, and HDR pipeline specified in the scenario. The following native experiments are selected before the process starts, and all retain the existing display output size and UI logical coordinates. The performance of different modes needs to be compared with the image error.
 
-| 开关 | 用途 |
+| switch | Purpose |
 | --- | --- |
-| `XRACK_TILE_RESOLVE=1` | 符合条件的不透明视口直接写入 sRGB 颜色附件，使用硬件多重采样解析，避免中间 HDR 图像和独立显示转换 |
-| `XRACK_RENDER_SCALE=75` | 以每轴 75% 的输入尺寸绘制 3D，GPU 重建回原尺寸。固定值支持 50 到 99 的整数百分比 |
-| `XRACK_RENDER_SCALE=auto` | 从 100% 开始，依据 GPU 绘制时间和可用的显示反馈在 65% 至 100% 之间调节。缺少时间戳支持时保持原尺寸 |
-| `XRACK_SCALE_TARGET_US=10000` | 自动模式的 GPU 绘制时间预算，默认 10 ms，范围为 1,000 至 100,000 微秒。与后台编译预算和帧率上限独立 |
-| `XRACK_WIDE_CULL=0` | 将混合剔除的长批次恢复为 32 线程工作组，便于和 128 线程实现对照 |
+| `XRACK_TILE_RESOLVE=1` | Viewport that meet the conditions are directly written into the sRGB color profile. Utilize hardware multi-sampling for processing to avoid intermediate HDR images and independent display conversions |
+| `XRACK_RENDER_SCALE=75` | Draw the 3D model with a scale of 75% of the input size per axis. The GPU will rescale the model back to the original size. The fixed values range from 50 to 99, in integer percentages |
+| `XRACK_RENDER_SCALE=auto` | Starting from 100%, the value can be adjusted between 65% and 100%, based on the GPU rendering time and available display capabilities. If timestamp support is not available, the size should be maintained as it is |
+| `XRACK_SCALE_TARGET_US=10000` | Automatic GPU rendering time budget, default is 10 ms, ranging from 1,000 to 100,000 microseconds. This is independent of the background compilation budget and the maximum frame rate |
+| `XRACK_WIDE_CULL=0` | Restore the long batch that was culled to a workgroup of 32 threads, facilitating comparison with the 128-threaded configuration |
 
-**画质配置**　宿主可以用 [`RenderQuality`](../crates/xrack-renderer-wgpu/src/quality.rs) 为每个渲染器单独选档。原生游戏窗口提供 `run_game_window_with_quality(component, options, profile, Some(RenderQuality::Balanced))`。离屏宿主可以在绘制前调用 `renderer.set_render_quality(RenderQuality::Quality)`。切换档位会重置低分辨率图像、运动历史和动态预算反馈。重复设置同一档不会重置。没有宿主覆盖时，启动配置按 `XRACK_RENDER_QUALITY`、`XRACK_RENDER_SCALE`、原生的顺序选择。
+In **Image quality configuration**, the host can switch between renderers using [`RenderQuality`](../crates/xrack-renderer-wgpu/src/quality.rs). The native game window provides `run_game_window_with_quality(component, options, profile, Some(RenderQuality::Balanced))`. The offscreen host can call `renderer.set_render_quality(RenderQuality::Quality)` before rendering. Switching between modes will reset the low-resolution images, motion history, and dynamic budget feedback. Repeating the same mode setting will not reset these values. When there is no host override, the startup configuration is selected in the order of `XRACK_RENDER_QUALITY`, `XRACK_RENDER_SCALE`, and native.
 
-| 档位 | 3D 每轴比例 | 3840×2160 下的场景输入 | 历史取样 |
+| gear | 3D axis ratio | Scene input at 3840×2160 resolution | Historical sampling |
 | --- | ---: | --- | --- |
-| `native` | 100% | 3840×2160 | 保留场景原有设置 |
-| `quality` | 85% | 3264×1836 | 物体运动、表面 ID 和深度 |
-| `balanced` | 75% | 2880×1620 | 物体运动、表面 ID 和深度 |
-| `performance` | 60% | 2304×1296 | 相机重投影和颜色限幅 |
-| `auto` | 65%–100% | 2496×1404 到 3840×2160 | 降档时使用相机重投影 |
-| 数字，例如 `75` | 50%–99% | 2880×1620 | 保留原有相机重投影 |
+| `native` | 100% | 3840×2160 | Keep the original settings of the scenario |
+| `quality` | 85% | 3264×1836 | Object movement, surface ID, and depth |
+| `balanced` | 75% | 2880×1620 | Object movement, surface ID, and depth |
+| `performance` | 60% | 2304×1296 | Camera reprojection and color clipping |
+| `auto` | 65%–100% | 2496×1404 to 3840×2160 | Use the camera for refocusing during downshifting |
+| Numbers, such as `75` | 50%–99% | 2880×1620 | Retain the original camera projection |
 
-降低每轴比例后，像素数按比例的平方变化。75% 的场景需要处理原来约 56.25% 的栅格像素，独立阴影贴图、动画、合成和 UI 仍有自身的开销。自动模式不会改变游戏模拟步长、跳过绘制帧或主动删减场景对象。应用原有的可见性剔除和细节层级规则仍然生效。
+After reducing the proportion per axis, the number of pixels changes proportionally to the square of the proportion. A 75% scene requires processing approximately 56.25% of the original grid pixels. Independent shadow maps, animations, compositing, and UI still incur their own overhead. The automatic mode does not change the game simulation step size, skip rendering frames, or actively remove scene objects. The original culling and detail hierarchy rules still apply.
 
-**片上附件和显示转换**　[视口渲染](../crates/xrack-renderer-wgpu/src/scene3d/mod.rs)复用已有的临时 MSAA 附件和丢弃策略。直接 sRGB 优化只允许无需后续 HDR 读取、额外调色、透明混合及自定义后处理的中性显示变换。普通 HDR 先在高精度空间平均再编码，直接模式可能先限制每个样本的亮度，尤其影响高亮轮廓。硬件是否使用片上存储由后端决定。该选项不保证画面逐字节一致。
+**On-chip accessories and display conversion**, [Viewport Rendering](../crates/xrack-renderer-wgpu/src/scene3d/mod.rs) reuse the existing temporary MSAA attachments and discard strategies. Direct sRGB optimization allows for neutral display transformations without the need for subsequent HDR reading, additional color adjustment, transparent blending, and custom postprocessing. Ordinary HDR is first encoded using high-precision spatial averaging. The direct mode may limit the brightness of each sample, especially affecting high-contrast outlines. Whether hardware uses on-chip storage is determined by the backend. This option does not guarantee pixel-per-pixel consistency of the image.
 
-**时间域重建**　[重建管线](../crates/xrack-renderer-wgpu/src/scene3d/reconstruct.rs)只处理每帧首个符合条件且至少为 1280×720 的不透明视口，排除已有时间采样、缓存输出、捕获依赖和额外效果等路径。两张交替使用的低分辨率线性纹理保存当前和上一帧。一个片元着色器执行 Catmull-Rom 重建、邻域限幅、历史拒绝以及中性显示变换或全画幅 Reinhard 映射。原生 UI 和文字在重建之后绘制。多重采样继续按设备支持情况选择。
+**Temporal reconstruction** and [Rebuild the pipeline](../crates/xrack-renderer-wgpu/src/scene3d/reconstruct.rs) only process the first eligible transparent viewport that meets the criteria and has a resolution of at least 1280×720 per frame. Paths such as existing time sampling, cache output, capture dependencies, and additional effects are excluded. The two low-resolution linear textures used alternately store the current frame and the previous frame. A pixel shader performs Catmull-Rom reconstruction, neighborhood clipping, history rejection, as well as neutral display transformation or full-screen Reinhard mapping. The native UI and text are rendered after the reconstruction. Multipampling continues to be selected based on device support.
 
-两相位抖动配合历史重投影。视图身份、历史版本、尺寸和裁剪必须一致。相机切换、投影变化及提交失败会使历史失效。相机模式只在相同投影或较小的正交平移时复用历史。物体模式复用 [运动矢量通道](../crates/xrack-renderer-wgpu/src/scene3d/motion.rs)，在输入分辨率记录当前和上一帧的表面身份与对数眼空间深度。重投影后按四个相邻样本分别检查物体对应关系和深度，按有效覆盖权重混合，最后用当前邻域限制历史颜色。无有效 ID、透明覆盖、深度不符或历史缺失时，直接使用当前画面。额外的运动通道增加显存和 GPU 开销。
+Two-phase jitter coordination with historical re-projection. The view identity, historical versions, dimensions, and clipping must be consistent. Camera switching, projection changes, and submission failures can make the historical data invalid. The camera mode only reuses the history when there is a similar projection or small orthogonal translation. The object mode reuses [Motion Vector Channel](../crates/xrack-renderer-wgpu/src/scene3d/motion.rs), recording the surface identity and logarithmic eye space depth of the current and previous frames at the input resolution. After re-projection, the corresponding relationships between objects and depth are checked based on four adjacent samples. The results are mixed using effective coverage weights, and finally, the current neighborhood limits the historical color. If there is no valid ID, transparent coverage, inconsistent depth, or missing historical data, the current frame is used directly. Additional motion channels increase memory and GPU overhead.
 
-自动模式按首个合格视口的整帧绘制时间调节。GPU 反馈取同一帧已计时的 3D 和 UI Pass 从最早开始到最后结束的跨度，独立于几何校准和 XRG 时间反馈。只接受单个已计时 3D 视口且查询完整的样本。系统呈现与 CPU 逻辑不在 GPU 计时范围内。真实上屏回执可用时，按帧号去重，连续出现超预算间隔且 GPU 时间达到目标的 85% 时也可触发降档。显示器刷新慢而 GPU 负载低时不会单独触发降档。平滑后的 GPU 时间连续三次超预算时降档，连续十六次低于预算的 70% 且显示压力低时升档，步长为五个百分点，调节后忽略八个有效 GPU 样本。支持时间戳但无上屏反馈的离屏场景只使用 GPU 计时。
+The auto mode adjusts the rendering time for a full frame based on the viewport with the earliest qualified viewport. The GPU feedback takes into account the duration of the 3D and UI Pass from the beginning to the end, independently of geometric calibration and XRG time feedback. Only individual, time-tagged 3D viewports with complete samples are accepted. The system renders scenes that do not fall within the GPU's timing range compared to the CPU's logic. When the real-time display is available, the data is deduplicated by frame number. A downgrade can also occur if there are consecutive periods exceeding the budget, and when the GPU time reaches 85% of the target. A downgrade is not triggered when the monitor refresh rate is slow and the GPU load is low. A downgrade occurs when the smoothed GPU time exceeds the budget three times in a row, or when the performance is 70% below the budget for sixteen consecutive times, with a step size of five percentage points. After adjustment, eight valid GPU samples are ignored. For offscreen scenarios that support timestamps but lack real-time display feedback, only GPU timing is used.
 
-**常驻可见性数据**　相机移动时，原生间接绘制复用相同实例流的批次描述、参数缓冲和三个计算通道的绑定。相机变化只需按命令编码顺序更新 80 字节的查询参数。其他视口使用独立工作区，避免尚未提交的绘制互相覆盖。模型或绑定缓冲变化时重新匹配，取消上传时失效缓存。混合剔除复用同一套相机参数更新方式。
+When the **Permanent visibility data** camera moves, the batch description, parameter buffer, and binding of the same instance stream are reused for native indirect rendering. When the camera changes, only 80 bytes of query parameters need to be updated in the order of command encoding. Other viewports use a separate workspace to avoid overlapping unsubmitted rendering. When the model or binding buffer changes, it is re-matched, and the cache becomes invalid when the upload is canceled. The mixed culling uses the same camera parameter update method.
 
-**混合剔除**　长批次的[计算着色器](../crates/xrack-renderer-wgpu/src/scene3d/instances/visibility.wgsl)用四个 32 位掩码生成有序压缩偏移，保留反向排列的离屏投影者。设备上限不足时沿用 32 线程实现。仅首个视口可复用驻留的参数和绑定，额外视口使用独立输出。缓存键覆盖来源、输出、相机、间接参数和批次表缓冲区。投射阴影策略变化也会使可见性缓存失效。保留原有场景规模门槛，小场景可以用 `XRACK_XRG_CULL=hybrid` 强制比较。
+For **Mixed culling**, the long batch of [compute shader](../crates/xrack-renderer-wgpu/src/scene3d/instances/visibility.wgsl) generates an ordered compressed offset using four 32-bit masks, retaining the reverse arrangement of offscreen projectors. When the device limit is insufficient, 32 threads are used to achieve this. Only the parameters and bindings that are resident in the first viewport can be reused. Additional viewports use independent outputs. The cache keys override the sources, outputs, cameras, indirect parameters, and batch table buffers. Changes to the projection shadow strategy can also cause the visibility cache to become invalid. The original scene scale threshold is retained, and small scenes can be forced for comparison using `XRACK_XRG_CULL=hybrid`.
 
-### 原生画质下的光照、合成与提交调度
+### Lighting, compositing and submission at native resolution
 
-以下选项不调整场景输入尺寸。比较时显式使用 Ironwood 的 `--quality native`，不打开 `XRACK_TILE_RESOLVE`。控制变量时分别检查真实像素、队列排空后的整帧开销和实际显示回执。
+The following options do not adjust the scene input size. During comparison, Ironwood's `--quality native` is explicitly used, and `XRACK_TILE_RESOLVE` is not enabled. When controlling variables, we check the actual pixels, the overhead after emptying the queue, and the actual display time.
 
-| 进程选项 | 行为 |
+| Process options | Behavior |
 | --- | --- |
-| `XRACK_LIGHT_GRID=dense` | 默认。第 33 盏灯出现且前 32 盏中有方向光时，继续使用 960 格单字掩码。其他数量沿用原布局 |
-| `XRACK_LIGHT_GRID=legacy` | 原有的世界空间 Forward+ 分区，17–32 盏灯使用 960 格，33–64 盏灯使用 480 格 |
-| `XRACK_LIGHT_TAIL=0` | 在单投影阴影的 Naga 变体中关闭第 33 盏灯的遍历优化。保留原采样位置和 PCF 数量 |
-| `XRACK_LIGHT_PAIR=0` | 关闭单投影阴影变体在 33–64 盏光源时的双字掩码遍历。第 33 盏灯已有的专用路径优先，光源顺序、采样和阴影质量均不变 |
-| `XRACK_LIGHT_FALLOFF=generic` | 强制使用完整的光照衰减公式，便于对照。默认情况下，全视口的局部光源均采用标准平方反比衰减时，直接以距离平方作为分母，省去额外平方根。自定义系数和非有限距离使用完整公式 |
-| `XRACK_UI_BIND_CACHE=0` | 关闭跨帧复用 UI 绑定组，仍在帧内共享 |
-| `XRACK_VIEW_IMAGE=0` | 对大幅预乘图像重新使用通用 UI 片元程序 |
-| `XRACK_WINDOW_RESOLVE=0` | 在 Metal 的 OffscreenQueue 中关闭直接写入最终附件的优化。窗口交换链不读取该开关 |
-| `XRACK_LIGHT_GRID=packed` | CPU 计算保守球体相交，按实际光源数量打包高位掩码 |
-| `XRACK_LIGHT_GRID=gpu` | 在支持计算的实时光照路径中，GPU 生成掩码并有序复制回同一份光照 uniform。静态、设备不支持或关闭紧密剔除时沿用 CPU 路径 |
-| `XRACK_PAINT_PREWARM=0` | 关闭新增的常规画笔与凹多边形模板状态预热，保留原来的图集与蒙版预热 |
-| `XRACK_ATLAS_QUADS=0` | 关闭新的四顶点条带，恢复每个图集实例使用六个顶点 |
-| `XRACK_HDR_AREA_FUSION=1` | 在符合条件的 Metal 视口中合并超采样面积滤波和中性 HDR 到 sRGB 的转换 |
-| `XRACK_GAME_PIPELINE=deadline` | 未限帧双帧窗口的默认策略，按近期定时唤醒偏差略微提前请求唤醒 |
-| `XRACK_XRG_SUBMISSION=live-rust` 或 `live-mlir` | 仅实验 XRG 渲染器读取，为同次提交选择 Rust 或可用的 MLIR 调度 |
+| `XRACK_LIGHT_GRID=dense` | By default, if the 33rd light is visible and there are directional lights among the first 32 lights, the 960-grid character mask will continue to be used. For other quantities, the original layout will be retained |
+| `XRACK_LIGHT_GRID=legacy` | The original world space Forward+ partition, with 17–32 lights using 960 cells, and 33–64 lights using 480 cells |
+| `XRACK_LIGHT_TAIL=0` | The traversal optimization for the Naga variant with single projection shadows, where the 33rd light is turned off. The original sampling position and PCF quantity are retained |
+| `XRACK_LIGHT_PAIR=0` | The double-word mask traversal for the variant with shadows in the projection of a single projection when the number of light sources is 33–64. The dedicated path for the 33rd light source is given priority, and the order of light sources, sampling, and shadow quality remain unchanged |
+| `XRACK_LIGHT_FALLOFF=generic` | For convenience, use the complete lighting attenuation formula. By default, for local lights in the full viewport, use the standard inverse square attenuation formula. In this case, simply use the square of the distance as the denominator, eliminating the need for additional square roots. Use the complete formula for custom coefficients and non-finite distances |
+| `XRACK_UI_BIND_CACHE=0` | Disable the cross-frame reuse UI bind group, still share within the frame |
+| `XRACK_VIEW_IMAGE=0` | Reuse the common UI element program for the significantly pre-multiplied images |
+| `XRACK_WINDOW_RESOLVE=0` | Disabling the optimization that allows direct writing to the final attachment in Metal's OffscreenQueue. The window swap chain does not read this setting |
+| `XRACK_LIGHT_GRID=packed` | The CPU calculates the intersection of conservative spheres, and high-level masks are packaged based on the actual number of light sources |
+| `XRACK_LIGHT_GRID=gpu` | In the real-time lighting path that supports calculations, the GPU generates masks and copies them back to the same lighting uniform in an orderly manner. This process is used when there are static elements, devices that do not support it, or when culling is disabled |
+| `XRACK_PAINT_PREWARM=0` | Close the newly added regular brush and concave polygon template states. Keep the original atlas and mask warm-up |
+| `XRACK_ATLAS_QUADS=0` | Disable the new four-vertex band, allowing each set instance to use six vertices |
+| `XRACK_HDR_AREA_FUSION=1` | Combine overscan area filtering and neutral HDR to sRGB conversion in eligible Metal viewports |
+| `XRACK_GAME_PIPELINE=deadline` | Default policy for unlimited frames and dual-frame windows, requesting wake-up slightly earlier based on the deviation of recent scheduled awakenings |
+| `XRACK_XRG_SUBMISSION=live-rust` or `live-mlir` | Only experiment with the XRG renderer for reading, choose Rust or available MLIR dispatch for the same submission |
 
-**第 33 盏灯**　[光照上传](../crates/xrack-renderer-wgpu/src/scene3d/lighting.rs)会先确认方向光一定在每格的空间候选中。原掩码里它的位可以存第 33 盏灯的覆盖状态。用负的二次幂记录借用的位，解码时先恢复方向光，再单独还原高位。光源编号、作用域检查、迭代顺序与阴影槽均不重排。没有可借用位或关闭紧凑分区时使用原有布局。使用 `packed` 或 `gpu` 时仍由原先的高位打包逻辑负责。单投影光照程序在 33 盏灯时直接检查唯一的高位，不遍历空字。
+For **Light No. 33** and [Lighting upload](../crates/xrack-renderer-wgpu/src/scene3d/lighting.rs), we first confirm that the directional light is definitely in the space candidate of each cell. In the original mask, its bits can store the coverage status of the 33th light. The borrowed bits are recorded using negative quadratic powers. During decoding, we first restore the directional light, and then separately restore the higher bits. The light source number, scope check, iteration order, and shadow slots are not rearranged. When there are no available bits to borrow or when the compact partition is turned off, the original layout is used. When using `packed` or `gpu`, the original high-bit packaging logic still takes effect. The single projection lighting program directly checks the unique high-bit when there are 33 lights, without traversing empty words.
 
-**画布与输出**　绘制绑定组最多保留上一轮的 256 组，复用时核对主图、字形图、裁剪蒙版的纹理身份和采样参数。释放或重新分配图像时清理对应绑定，uniform 缓冲区扩容时全部重建。图像变换、混合、裁剪和采样规则保持不变。对于符合条件的大图，片元程序省略不相关的画笔分支。
+For **Canvas and output**, a maximum of 256 bind groups from the previous round can be retained. When multiple bind groups are used, it is necessary to check the texture IDs and sampling parameters of the main image, font image, and crop mask. When releasing or reallocating images, the corresponding bind groups are cleared. When the uniform buffer is expanded, all bind groups need to be recreated. The rules for image transformation, mixing, cropping, and sampling remain unchanged. For large images that meet the criteria, the pixel program omits the irrelevant brush branches.
 
-只有引擎创建并声明了兼容 sRGB 视图的 Metal 离屏队列，才允许大尺寸、不透明且与输出逐像素对齐的首个 3D 视口直接写入最终颜色附件。保持 HDR 中间精度和 4× MSAA 的解析顺序，画布随后载入同一附件，省去一次完整的场景纹理合成。其他目标、缩放、先前已有绘制、半透明、非整屏裁剪、反馈或需要保留的视口继续使用独立纹理。用 `direct_underlays` 确认是否命中，不能将离屏节省的纹理读写计入缩放窗口。
+Only when the engine creates and declares a Metal offscreen queue that is compatible with sRGB view, is it allowed to directly write the final color attachment to the first 3D viewport with large size, opacity, and per-pixel alignment with the output. Maintain the HDR intermediate precision and 4× MSAA rendering order. The canvas is then loaded with the same attachment, eliminating the need for a complete scene texture synthesis. Other targets, scaling, previously drawn views, semi-transparent views, non-full-screen clipping, feedback, or views that need to be retained continue to use independent textures. Use `direct_underlays` to determine whether it is a hit. The offscreen saved textures should not be included in the scaling window.
 
-**光照分区**　[布局与计算着色器](../crates/xrack-renderer-wgpu/src/scene3d/lighting/bins.rs)保留原来的 uniform 大小。前 32 盏灯使用每格一个字的索引掩码，其余光源的有效位按格连续排列。33–34、35–36、37–40 和 41–48 盏灯分别使用 900、810、768、624 格。更大的光源集合沿用原有布局。不同格共享一个溢出字时，GPU 只对互不重叠的位做原子或。表面、雾和粒子使用同一解码规则，按原始光源编号遍历。该方法没有限制场景光源数量。可以通过 `XRACK_VIEWPORT_TRACE=1` 检查分区数量，通过 `XRACK_DRAW_TRACE=1` 检查实际派发次数。GPU 模式增加一次计算与缓冲复制，小场景或光照变化很少时需要单独评估。
+**Partitioned lighting** and [Layout and compute shader](../crates/xrack-renderer-wgpu/src/scene3d/lighting/bins.rs) retain the original uniform size. The first 32 lights use an index mask with one character per cell, while the valid bits of the remaining lights are arranged consecutively by cell. Lights 33–34, 35–36, 37–40, and 41–48 use 900, 810, 768, and 624 cells respectively. Larger light sources continue to follow the original layout. When different cells share an overflow character, the GPU performs atomic or bitwise operations on non-overlapping bits. Surface, fog, and particle effects follow the same decoding rules, iterating through the original light source IDs. This method does not limit the number of scene lights. The number of partitions can be checked using `XRACK_VIEWPORT_TRACE=1`, and the actual distribution can be verified using `XRACK_DRAW_TRACE=1`. The GPU mode adds an additional step of calculation and buffer copying, which is necessary for small scenes or when there are few changes in lighting.
 
-**管线与合成**　常规画笔的预热复用实际的绕数、边缘和覆盖状态构造函数。为窗口格式和 RGBA8 辅助附件分别准备画布与图像两种目标的顶点入口，避免首次绘制辅助图层时临时编译整组管线。预热由既有 Tokio 工作任务执行，首次使用仍可按需创建。计数器按调用线程区分渲染线程和后台任务，创建计时包含在请求时间内。透明图集仍按原绘制顺序实例化。顶点着色器保守收紧软裁剪边界外的四边形，着色器按像素中心计算真实覆盖率。HDR 融合只在超采样且中间纹理没有其他读者时使用。保留历史、后续调色、显式特效、普通 MSAA 以及其他后端继续使用原路径。不能将提前限制高亮的直接 sRGB 选项当作无损替代。
+**Pipeline and synthesis**: Reuse the warm-up of the conventional brush shader for actual rendering, with consideration given to the number of loops, edges, and coverage states in the constructor. Prepare vertex entries for both canvas and image targets for window formats and RGBA8 auxiliary attachments, to avoid temporarily compiling the entire pipeline during the first rendering of auxiliary layers. The warm-up is executed by existing Tokio tasks, and can still be created on demand when needed. Counters are differentiated between rendering threads and background tasks based on the calling thread. Creation timing is included within the request time. Transparent atlas instances are still created in the original rendering order. Vertex shaders carefully limit quadrilaterals outside the soft clipping boundary, and the shader calculates the actual coverage based on the pixel center. HDR fusion is only used when oversampling is performed and there are no other readers in the intermediate texture. The original path is still used for historical rendering, subsequent color adjustments, explicit effects, ordinary MSAA, and other backends. The direct sRGB option cannot be considered a lossless alternative due to its limitations.
 
-**调度与性能反馈**　[帧级 XRG 提交计划](../crates/xrack-renderer-wgpu/src/frame/submission.rs)复用正式渲染器的阶段依赖，包含上传、圆角、透明图集来源和合成、场景、覆盖率、画布、传输及回读。空阶段继续传递依赖。执行前验证每个阶段恰好出现一次且位于全部前驱之后。编译失败或后端缺失时采用原顺序。计划只在同一次提交内调整相互独立的工作，不能跨越已经提交的编码器。按实际存在的阶段集合缓存最多 32 个计划。普通渲染器不链接 MLIR。
+For **Dispatch and performance feedback** and [Frame-level XRG submission plan](../crates/xrack-renderer-wgpu/src/frame/submission.rs), the stage dependencies of the official renderer include upload, rounded corners, source of transparent atlas, synthesis, scene, coverage rate, canvas, transmission, and readback. Empty stages continue to pass the dependencies. Verify that each stage appears exactly once and is located after all predecessors. If the compilation fails or the backend is missing, the original order will be used. Adjustments are only allowed within the same submission, and cannot cross the encoder that has already been submitted. A maximum of 32 plans can be cached based on the actual set of stages. The regular renderer does not link with MLIR.
 
-开启 `XRACK_XRG_VIEW=tune` 时，实验调度器把提交阶段集合纳入帧签名，按已打点的 3D 和 UI 区间整体跨度评估候选，不能直接把有重叠的时长相加。诊断回读不会生成新的表现类型。使用相同的 `XRACK_XRG_PROFILE_CACHE` 和 `XRACK_XRG_SUBMISSION`，再用 `XRACK_XRG_VIEW=auto` 恢复已稳定的选择。缓存只包含策略编号与计时，不保存可执行代码。不同的分区模式、图集实现和调度后端使用独立的缓存键。日常默认路径保持原生，启用或关闭上述候选都需要像素和性能回归。
+When `XRACK_XRG_VIEW=tune` is enabled, the experiment dispatch will include the submitted phase collection in the frame signature. Candidates will be evaluated based on the overall span of the 3D and UI intervals. It is not possible to directly add overlapping durations. The readback for diagnosis will not generate new performance types. Use the same `XRACK_XRG_PROFILE_CACHE` and `XRACK_XRG_SUBMISSION`, and use `XRACK_XRG_VIEW=auto` to restore the stable selection. The cache only contains policy numbers and timing information. Executable code is not saved. Different partition modes, set implementations, and dispatch backends use separate cache keys. The default path remains native in daily use. Enabling or disabling the above candidates requires pixel and performance optimization.
 
-### 画布绘制与图层依赖
+### Canvas drawing and layer dependencies
 
-[画布调度器](../crates/xrack-painter/src/renderer/wgpu/layers.rs)检查至少 1,048,576 像素、未启用提交切片的 wgpu 画布。在一个安全区间内，先录制离屏图层，再按原顺序合成屏幕内容。每个目标内部的绘制顺序保持不变。该步骤在生成顶点扇索引、模板状态和动态偏移前执行，普通 Rust 路径也会使用。
+[Canvas Scheduler](../crates/xrack-painter/src/renderer/wgpu/layers.rs) checks for a canvas with at least 1,048,576 pixels, where the submission of slices is not enabled in wgpu. Within a safe range, record offscreen layers first, and then composite the screen content in the original order. The drawing order within each target remains unchanged. This step is performed before generating vertex fan indices, template states, and dynamic offsets. It is also used in the regular Rust path.
 
-- 依赖按底层纹理检查。不同的图片 ID 可能指向同一块纹理。屏幕命令对颜色图、字形或裁剪蒙版的读取，会阻止后续对同一资源的写入提前。
-- 屏幕自身的别名、外部纹理、无法解析的纹理、滤镜、背景模糊和目标没有切回屏幕的命令流保持原顺序。没有可省的切换时也保留原命令。
-- `XRACK_LAYER_SCHEDULE=0` 可用于单独回退。用 `XRACK_VIEWPORT_TRACE=1` 查看调度分段，另一次用 GPU 时间戳确认 `UI canvas` 和 `UI offscreen layer` 的实际次数。RGBA8 的整屏保存和恢复在 4K 共涉及 63.3 MiB 的逻辑颜色数据，物理带宽还受缓存、压缩和后端行为影响。
+- Dependency is checked based on the underlying texture. Different image IDs may refer to the same texture. Screen commands that read color maps, font styles, or crop masks can prevent subsequent writes to the same resource from happening in advance.
+- The order of the screen's own alias, external textures, unparseable textures, filters, background blur, and the command stream that indicates no return to the screen remains unchanged. The original commands are also preserved when there are no switches to be omitted.
+- `XRACK_LAYER_SCHEDULE=0` can be used for individual rollback. Use `XRACK_VIEWPORT_TRACE=1` to view the dispatch segments, and use the GPU timestamp to confirm the actual counts of `UI canvas` and `UI offscreen layer`. The saving and restoration of the full screen in RGBA8 format in 4K involves 63.3 MiB of logical color data. The physical bandwidth is also affected by cache, compression, and backend behavior.
 
-### 分级深度归约与 GPU 调度
+### Hierarchical depth reduction and GPU scheduling
 
-**绘制命令。** [间接绘制表](../crates/xrack-renderer-wgpu/src/scene3d/render_world/draws.rs)负责模型部件、LOD、网格簇和阴影的命令寻址。普通刚体和混合场景共用表的分配与复用逻辑。单部件把顶点或索引数和起始位置存进包围盒描述的两个空位。两个剔除内核共用 `write_parts`，直接生成五个命令字，单部件流无需额外的参数模板上传。多部件保留静态几何范围表，由 GPU 更新各部件的实例数。连续且无填充的多条世界绘制命令可一次提交，带对齐填充的记录按实际步长逐条提交。其他视图使用独立表，避免后录制的视图改写先前命令。
+**Drawing command.** and [Indirect drawing table](../crates/xrack-renderer-wgpu/src/scene3d/render_world/draws.rs) are responsible for addressing commands related to model components, LOD levels, mesh clusters, and shadows. Regular rigid bodies and mixed scenes share the same allocation and reuse logic. For single components, the number of vertices or indices and their starting positions are stored in two empty positions in the bounding box description. Two culling cores share `write_parts`, directly generating five command words. Single-component streams do not require additional parameter templates for uploading. Multiple components retain a static geometry range table, and the GPU updates the instance count of each component. Multiple world drawing commands that are continuous and without padding can be submitted at once. Records with aligned padding are submitted one by one at the actual step size. Other views use separate tables to avoid overwriting previous commands when subsequent views are recorded.
 
-**跨帧重放。** 普通不透明材质在满足管线和资源约束时，可以把直接与间接绘制记录到同一 Render Bundle。相机改变时仍要重新计算可见性，但相同的参数缓冲、偏移、实例流、材质、深度格式和绑定组可以复用绘制命令。高开销命令观察、带动画变形的绘制、额外纹理捕获、阴影和环境光遮蔽等路径仍保留原来的条件。间接绘制的真实实例数留在 GPU 端，分析器不为补全计数同步回读。
+For **Cross-frame playback.**, when dealing with ordinary opaque materials and meeting pipeline and resource constraints, it is possible to record both direct and indirect rendering in the same Render Bundle. When the camera changes, the visibility needs to be recalculated. However, the same parameter buffers, offsets, instance streams, materials, depth formats, and bind groups can reuse the rendering commands. High-cost command observations, rendering for animation deformation, additional texture capture, shadows, and environmental light occlusion still retain their original conditions. The actual number of instances for indirect rendering is handled on the GPU, and the analyzer synchronizes the readback result with the completion count.
 
-**Hi-Z。** 当 GPU 世界启用深度遮挡时，[深度归约内核](../crates/xrack-renderer-wgpu/src/scene3d/world/hiz.wgsl)使用 8 × 8 工作组。每条线程从 2 × 2 输入生成一对最近和最远深度，后续在工作组共享内存里逐级合并。最多四级后需要跨组通信，此时结束本次调度。在每一级写出完整结果，保留奇数边缘和清屏像素。仍用本帧深度判定遮挡。该优化不自动开启遮挡剔除，也不把普通 SceneView3D 变成网格簇场景。
+**Hi-Z.**: When depth occlusion is enabled in the GPU world, [Deep Reduction Kernel](../crates/xrack-renderer-wgpu/src/scene3d/world/hiz.wgsl) uses a 8 × 8 workgroup. Each thread generates a pair of nearest and farthest depths from the 2 × 2 input. These depths are then merged in the workgroup shared memory. After a maximum of four levels, cross-workgroup communication is required, and the dispatch ends at this point. The complete result is written out at each level, with odd edges and cleared pixels retained. The occlusion is still determined by the depth of the current frame. This optimization does not automatically enable occlusion culling, nor does it convert a regular SceneView3D into a mesh cluster scene.
 
-可选的 [XRG 滤镜链优化](../mlir/lib/Dialect/XRG/Transforms/FilterChains.cc)识别深度区间归约。Rust 通过类型化操作构建器提交依赖关系，把所有中间层声明为输出。普通图像滤镜仍要求中间版本私有。深度内核保留所有中间结果，因此允许它们被其他阶段读取。编译时按相邻依赖、内核类型和四级上限分组，Rust 校验返回的计划并为其生成参数表。运行时使用同一组 GPU 内核。启用 `--define=xrg_live=true` 的实验目标可设置 `XRACK_XRG=live-mlir` 并通过 `XRACK_XRG_DUMP=1` 核对计划。默认目标不链接 MLIR。
+Optional [Optimization of the XRG filter chain](../mlir/lib/Dialect/XRG/Transforms/FilterChains.cc) identification depth interval reduction. Rust constructs dependency relationships through type-based builders, declaring all intermediate layers as outputs. The ordinary image filter still requires intermediate versions to be private. The depth kernel retains all intermediate results, allowing them to be read by other stages. At compile time, dependencies are grouped by adjacent dependencies, kernel type, and fourth-level limit. Rust verifies the returned plan and generates a parameter table for it. The runtime uses the same set of GPU kernels. Experiments with enabled `--define=xrg_live=true` can set `XRACK_XRG=live-mlir` and pass through `XRACK_XRG_DUMP=1` to verify the plan. The default target does not link MLIR.
 
-| 配置 | 行为 |
+| Configuration | Behavior |
 | --- | --- |
-| `XRACK_HIZ_REDUCTION=split` | 逐级归约，作为正确性和耗时对照 |
-| `XRACK_HIZ_REDUCTION=tiled` | 默认分块归约，4K 下将 12 级合并为 3 次调度 |
-| `XRACK_HIZ_REDUCTION=auto` | 采集当前金字塔分块与逐级归约的 GPU 耗时，尺寸或深度方向变化后重新选择 |
-| `XRACK_INCREMENTAL_AO=auto` | 在满足增量条件的视图中比较增量和全量 AO。全量计算后重新进入增量模式的第一帧重建历史，不计入增量样本 |
+| `XRACK_HIZ_REDUCTION=split` | Step-by-step reduction, as a comparison between correctness and time consumption |
+| `XRACK_HIZ_REDUCTION=tiled` | Default block reduction, with 12 levels of merging at 4K down to 3 dispatch levels |
+| `XRACK_HIZ_REDUCTION=auto` | Collect the GPU time required for adjusting the current pyramid blocks and performing step-by-step reduction. Re-select the configuration after changes in size or depth requirements |
+| `XRACK_INCREMENTAL_AO=auto` | Compare the incremental and full data AO in the view that meet the incremental conditions. After the full data is calculated, re-enter the incremental mode. The first frame after reconstruction of the history is not included in the incremental samples |
 
-两种自动模式共用[时间戳采样](../crates/xrack-renderer-wgpu/src/frame/viewport_gpu_timing/profile.rs)。每条路径先预热一次，再交替顺序测六对真实绘制。只有至少五对更快且中位耗时下降至少 5% 才切换，之后间隔 240 次调用再评估。优先复用现有的视口时间戳，否则异步读取专用查询缓冲。没有时间戳支持时使用默认路径。缺失、无效或者超时的样本不计为成功。决策仅针对当前阶段，整帧收益仍需用无插桩回放验证。
+Both automatic modes share [Timestamp sampling](../crates/xrack-renderer-wgpu/src/frame/viewport_gpu_timing/profile.rs). Each path is warmed up first, and then six pairs of real renders are measured in sequence. The switch occurs only when at least five pairs are faster and the median time consumption decreases by at least 5%. After that, the evaluation is performed after 240 calls. Existing viewport timestamps are prioritized for reuse. Otherwise, asynchronous reading of dedicated query buffers is used. If no timestamp support is available, the default path is used. Missing, invalid, or timed-out samples are not counted as successful. The decision is only for the current stage, and the overall performance of the frame still needs to be verified with a replay without instrumentation.
 
-#### 4K 深度金字塔对照
+#### 4K depth pyramid comparison
 
-首轮在 Apple M1 Max、Metal 上运行 `world_gpu_bench`，包含 4,096 个角色和一个前景遮挡物。开启网格簇和 Hi-Z，固定 3840 × 2160，预热 16 帧后统计 80 帧，每帧等待 GPU 完成。四种策略在 5 个回读帧上的 RGBA 摘要全部相同，最后一帧都拒绝了 5,956 个网格簇。
+The first round was run on Apple M1 Max and Metal. The `world_gpu_bench` included 4,096 characters and a foreground occlusion. Mesh clusters and Hi-Z were enabled, with a fixed resolution of 3840 × 2160. After warm-up for 16 frames, 80 frames were recorded. Each frame was waited until the GPU completed processing. The four strategies had identical RGBA summaries across 5 readback frames, and the last frame rejected 5,956 mesh clusters.
 
-| 归约策略 | 每帧调度 | 关闭时间戳的整帧 FPS | 启用时间戳的整帧 FPS | 归约 GPU 时间 |
+| Reduction strategies | Dispatch per frame | Close the entire frame of the timestamp FPS | Enable timestamp for entire frames in FPS | Reduction in GPU time |
 | --- | ---: | ---: | ---: | ---: |
-| 逐级 | 12 | 161.65 | 153.83 | 0.230 ms |
-| Rust 分块 | 3 | 169.27 | 154.10 | 0.282 ms |
-| 自动选择 | 试探后 3 | 未测 | 159.43 | 0.250 ms |
-| MLIR 分块 | 3 | 未测 | 167.64 | 0.217 ms |
+| step by step | 12 | 161.65 | 153.83 | 0.230 ms |
+| Rust Fragmentation | 3 | 169.27 | 154.10 | 0.282 ms |
+| Automatic selection | After the trial, 3 | Not measured | 159.43 | 0.250 ms |
+| MLIR blocks | 3 | Not measured | 167.64 | 0.217 ms |
 
-无时间戳组每种策略两轮，顺序为逐级、分块、分块、逐级。四轮分策略诊断使用各轮 FPS 均值和归约耗时中位数的均值。MLIR 实际导出 `[4, 4, 4]`，与 Rust 分块使用同一内核和调度形状。两者有明显的运行波动，不能把计时差异归因于编译器。分块减少了 CPU 录制的调度次数，无时间戳的完成吞吐提高约 4.7%，GPU 时间未稳定下降。该负载与 Ironwood 的普通场景分开统计。
+There are two rounds of dispatch for each policy without timestamps, with the order being step-by-step, block-by-block, block-by-block, and step-by-step. The four rounds of policy diagnosis use the average of the FPS values and the median of the reduction time. The actual `[4, 4, 4]` exported by MLIR is used in Rust block-based systems, sharing the same kernel and dispatch format. There is a significant difference in performance between the two, and the timing differences cannot be attributed to the compiler. The block-based approach reduces the number of dispatch operations recorded by the CPU, with a reduction of approximately 4.7% in throughput. The GPU time did not decrease significantly. This load is counted separately from Ironwood's normal scenarios.
 
-加入单部件命令生成后，在最终程序上按相同顺序复测。无时间戳时逐级和分块分别为 161.38 和 167.57 FPS，完成吞吐提高 3.8%。启用时间戳后，逐级、Rust 分块、自动、MLIR 分块分别为 157.48、162.98、159.94、159.57 FPS。四者的归约 GPU 中位耗时均值依次为 0.224、0.217、0.234、0.235 ms。自动组每轮都完成一次时间戳决策。两次测量中 Rust 和 MLIR 的排序发生反转，说明这组数据无法证明其中一个编译后端更快。
+After adding the command to generate single-component results, retesting was performed in the final program using the same sequence. When no timestamp was used, the respective FPS values were 161.38 and 167.57 for individual tasks and block-level tasks, resulting in a 3.8% increase in throughput. With timestamps enabled, the FPS values were 157.48, 162.98, 159.94, and 159.57 for individual tasks, Rust block-level tasks, automatic tasks, and MLIR block-level tasks. The average time spent on these tasks on the GPU was 0.224, 0.217, 0.234, and 0.235 ms respectively. The automatic group completed a timestamp decision at each round. The order of Rust and MLIR changed during the two measurements, indicating that this dataset does not prove that one of the compilation backends is faster.
 
 ```sh
 bazel build //tests:world_gpu_bench
@@ -744,18 +744,18 @@ bazel build --define=xrg_live=true //tests:xrg_world_gpu_bench
 XRACK_XRG=live-mlir XRACK_XRG_DUMP=1 "$(bazel info bazel-bin)/tests/xrg_world_gpu_bench" --actors 4096 --cover --meshlets --hiz --uhd --frames 80 --completion
 ```
 
-### 带动画、阴影及 AO 的命令重放
+### Command replay with animation, shadows and ambient occlusion
 
-[普通场景的主颜色通道](../crates/xrack-renderer-wgpu/src/scene3d/mod.rs)可对带蒙皮、形变、动态灯光、阴影和环境光遮蔽的不透明绘制创建 Render Bundle。关节矩阵、形变权重、灯光和阴影投影按本帧命令顺序写入有界的常量缓冲池。一个视图内共享同一套关节姿态的模型部件共用上传槽。动画内容变化仍更新 GPU 数据。AO 深度有效性额外检查关节姿态和形变权重，避免同一个绑定组已经指向新姿态时复用旧的深度结果。
+[The main color channel in regular scenarios](../crates/xrack-renderer-wgpu/src/scene3d/mod.rs) can create a Render Bundle for opaque rendering with skinning, deformation, dynamic lighting, shadows, and environmental light occlusion. Joint matrices, deformation weights, lighting, and shadow projection are written to the bounded constant buffer pool in the order specified by the frame. Model components that share the same joint pose within a view share the same upload slot. GPU data is still updated when the animation content changes. Additional checks are performed on AO depth to ensure that joint poses and deformation weights are respected, preventing the reuse of old depth results when the same bind group points to a new pose.
 
-每个签名包含视口裁剪区域、附件格式与采样数、接收阴影的着色路径、材质和网格、变形绑定、实例流和间接绘制参数等。阴影图集可能在两张纹理之间轮换，分别保留对应的绑定和命令。签名改变、资源替换或命令录制失败会重录或回到逐条绘制。带程序化材质、实时捕获、局部反射探针、额外附件或特殊管线状态的场景仍受原有条件限制。半透明排序仍独立处理。设备不支持所需的缓冲更新路径时继续直接绘制。
+Each signature includes the viewport clipping area, attachment format and number of samples, the shading path for receiving shadows, materials and mesh, deformation binding, instance flow and indirect rendering parameters, etc. The shadow atlas may be rotated between two textures, each retaining the corresponding binding and commands. If the signature changes, resources are replaced, or command recording fails, the process will be redone or proceed step by step. Scenes with procedural materials, real-time capture, local reflection probes, additional attachments, or special pipeline states are still subject to the original conditions. Transparent sorting is still processed independently. Direct rendering continues when the device does not support the required buffer update path.
 
-| 能力 | 直接影响 | 适用边界 |
+| ability | Direct impact | Applicable boundaries |
 | --- | --- | --- |
-| 普通场景的 Hi-Z | 从全分辨率场景深度预绘制中构建金字塔，沿用 GPU 世界的归约内核和调度计划。多采样时归约所有样本，包括轮廓处的背景。 | 用于符合条件的大型驻留三角网格。不会把半分辨率的 AO 深度当作全分辨率遮挡依据。临时预绘制只供遮挡判定，颜色通道仍按原始深度加载策略执行。 |
-| 跨通道可见性 | 颜色与兼容的相机深度绘制共用可见前缀和间接参数。启用阴影时，GPU 将摄像机外的行反向写入同一实例区间的尾部。 | 对光源需要整个原始批次的情形，深度阴影读取前缀和尾部。若投影范围只覆盖部分批次或有额外数据，回到原始行。相机不可见的投影物体不能直接删除。 |
-| 材质合批 | 相邻且使用同一材质槽、体积变换、可见性、光照和深度规则的连续不透明三角形范围合并到首条间接命令。 | CPU 在导入时判断范围是否兼容，GPU 更新可见实例数。保留后续命令偏移，不重排材质，不跨网格合并，拾取继续使用原始部件。 |
+| In regular scenarios, it’s a Hi-Z connection | Construct a pyramid from the full resolution scene depth pre-rendering, utilizing the GPU world's reduction kernel and dispatch plan. During multi-sampling, all samples are reduced, including the background in the outline areas. | Used for large occlusion triangles that meet certain conditions. Half-resolution AO depths will not be used as a basis for occlusion judgment. Temporary pre-rendering is only used for occlusion determination, and the color channel will still be loaded according to the original depth loading strategy. |
+| Cross-channel visibility | The colors share a common visible prefix and indirect parameters with the depth drawing of compatible cameras. When shadows are enabled, the GPU writes the rows outside the camera in reverse order at the end of the same instance interval. | In cases where the entire original batch of objects requires a light source, the prefix and suffix of the depth shadows are read. If the projection range only covers a part of the batch or there is additional data, return to the original row. Projection objects that are not visible to the camera cannot be directly deleted. |
+| Material batch | The contiguous opaque triangle regions that use the same material slot, volume transformation, visibility, lighting, and depth rules are merged into the first indirect command. | When importing, the CPU determines whether the scope is compatible. The GPU updates the number of visible instances. The subsequent command offsets are retained. Materials are not rearranged, and no cross-mesh merging occurs. The picking process continues to use the original components. |
 
-设置 `XRACK_SHADED_BUNDLES=0` 可关闭新增的复杂场景重放和配套的动态常量槽。普通视口默认复用已有的 `depth-prepass`，设置 `XRACK_SCENE_HIZ=1` 可为符合条件的场景额外请求深度预绘制，`XRACK_SCENE_HIZ=0` 禁用普通场景的这条归约路径。强制预绘制会增加绘制、带宽与深度归约开销，应按负载对照。MLIR 保持可选。
+Setting `XRACK_SHADED_BUNDLES=0` can disable the additional complex scene playback and the corresponding dynamic constant slots. The default viewport will reuse the existing `depth-prepass`. Setting `XRACK_SCENE_HIZ=1` allows for additional depth pre-rendering for eligible scenes. `XRACK_SCENE_HIZ=0` disables this optimization for regular scenes. Forced pre-rendering increases rendering, bandwidth, and depth optimization costs, and should be considered based on load constraints. MLIR remains optional.
 
-原生窗口设置 `XRACK_FRAME_PROFILE_DIR` 时，`*.render.csv` 追加每帧的 `shaded_candidates`、`shaded_hits`、`animated_hits`、`bundled_draws`、`shared_depth_draws`、`shared_shadow_ranges`、`merged_ranges` 和 `depth_pyramids`。前三项统计同时使用阴影和 AO 的不透明主通道。一个窗口帧可能包含多个视口，所以通用的动画重放占比应以候选次数为分母。记录这些计数无需从 GPU 读回实例列表，也不会打开逐条绘制观察。
+When setting the native window for `XRACK_FRAME_PROFILE_DIR`, `*.render.csv` adds `shaded_candidates`, `shaded_hits`, `animated_hits`, `bundled_draws`, `shared_depth_draws`, `shared_shadow_ranges`, `merged_ranges`, and `depth_pyramids` per frame. The first four items count the use of shadows and AO in the opaque main channel. A window frame may contain multiple viewports, so the general animation playback ratio should be based on the number of occurrences. Recording these counts does not require reading back the instance list from the GPU, nor does it require opening individual drawing observations.

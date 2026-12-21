@@ -2,9 +2,12 @@ import { Panel } from "panel.xr";
 import { Cell as Other } from "right.xr";
 export struct PointRecord { n: int }
 export component Example inherits Window {
-    width: 160px; height: 80px;
+    width <- root.count > 50 ? 180px : 160px; height: 80px;
     in-out property <int> count: 20;
+    in property <string> caption: "Counter";
+    title <- root.caption + " / " + root.count;
     out property <int> answer <- peer.doubled;
+    out property <bool> guarded <- root.count == 20 || 10 / (root.count - 20) == 10;
     panel := Panel {
         width: 80px; height: 80px; count <- root.count;
         selected(n) => { root.count = n; }

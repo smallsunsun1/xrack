@@ -28,4 +28,4 @@ bazel run --config=ios-sim //examples/mobile-system-bars:ios_app \
 
 The SwiftPM consumer opens the same screen with `--system-bars`. Its `testEmbeddedSystemBarsUseTheOwningController` case verifies UIKit status bar visibility and appearance.
 
-[Rust window API](../../docs/desktop.md#移动端系统栏) · [Embedded SDK API](../../docs/mobile-sdk.md#移动端系统栏)
+[Rust window API](../../docs/desktop.md#mobile-system-bars) · [Embedded SDK API](../../docs/mobile-sdk.md#mobile-system-bars)

@@ -1,22 +1,22 @@
-# 将多个手写颜色特效融合成一次 GPU 绘制
+# Combining color effects in one GPU draw
 
-本文介绍 `XRACK_XRG_EFFECTS=fuse` 的同像素规则。需要融合模糊、共享输入分支或根据 GPU 反馈选择深度时，见[邻域采样和共享内存分块](Neighborhood.md)。
+This guide describes same-pixel fusion in `XRACK_XRG_EFFECTS=fuse`. See [Neighborhood sampling and shared memory blocks](Neighborhood.md) for blur fusion, shared input branches and depth selection based on GPU feedback.
 
-## 规划、编译和执行
+## Planning, compilation and execution
 
-假设开发者分别写了[增益](../examples/effects/gain.wgsl)、[色调曲线](../examples/effects/curve.wgsl)、[着色](../examples/effects/tint.wgsl)三个 WGSL 文件，后一层只读取前一层的同一个像素。
+Suppose the developer has written three WGSL files, named [Gain](../examples/effects/gain.wgsl), [curve](../examples/effects/curve.wgsl), and [Shading](../examples/effects/tint.wgsl). The subsequent layer only reads the same pixel from the previous layer.
 
-| 步骤 | 输入 | 输出 |
+| Step | Input | Output |
 |---|---|---|
-| 规划 | 三层声明、纹理规格和读写依赖 | 决定保留哪些绘制、按什么顺序执行、哪些结果要写入纹理 |
-| 编译 | 保留下来的阶段、手写 Shader 和设备能力 | 将三层组合成一个片元入口，验证 Naga 模块并创建 wgpu 管线 |
-| 执行 | 已就绪的管线、输入纹理和当帧参数 | 在 GPU 上绘制一次，写入最终附件 |
+| Planning | Three-layer declaration, texture specifications, and read/write dependencies | Decide which rendering to keep, the order of execution, and which results should be written to the texture |
+| Compilation | The stages that were retained, handwritten Shader codes, and device capabilities | Combine the three layers into a single entry point, verify the Naga module, and create the wgpu pipeline |
+| Execute | Ready pipeline, input texture, and frame parameters | Draw on the GPU once, and write the final result to the attachment |
 
-只做[图像规划](ImageGraph.md)时，三项计算不同，仍需 3 次绘制，临时纹理可交替复用。启用融合后，三项计算保留，中间颜色留在片元调用内，省去两次写入和后续采样。当前链只需要 1 张输出纹理。夹在两个三层分组之间的模糊需要读取周围像素，此时保留模糊前后的图像，整条链由 7 次绘制变成 3 次。
+When only [Image planning](ImageGraph.md) is used, the three calculations are different, still requiring 3 rendering passes. The temporary textures can be reused alternately. After enabling fusion, the three calculations are retained, and the intermediate colors are stored within the pixel invocation, eliminating the need for two writes and subsequent sampling. The current chain only requires 1 output texture. The blurring that occurs between two layers of grouping requires reading surrounding pixels. In this case, the images before and after blurring are retained. The entire chain reduces from 7 rendering passes to 3.
 
-## 如何启用
+## Enable fusion
 
-在依赖 `//crates/xrack-renderer-wgpu:xrg_renderer` 的目标上使用 `--define=xrg_live=true`。启动应用前可设置
+Use `--define=xrg_live=true` in targets that depend on `//crates/xrack-renderer-wgpu:xrg_renderer`. This can be set before starting the application
 
 ```sh
 export XRACK_XRG_EFFECTS=fuse
@@ -24,24 +24,24 @@ export XRACK_XRG_COMPILE=async
 export XRACK_XRG_DUMP=1
 ```
 
-第一项启用融合。第二项可选，启用 Tokio 后台编译。第三项可选，输出 XRG 规划和 XRS 变换前后的 IR。使用 `XRACK_XRG_EFFECTS=mlir` 只做图像规划，`rust` 使用 Rust 参考规划器。默认渲染器保留原来的绘制路径。
+The first item is to enable fusion. The second item is optional. It allows for enabling Tokio background compilation. The third item is optional. It outputs IR before and after XRG planning and XRS transformation. Use `XRACK_XRG_EFFECTS=mlir` for image planning only, and use `rust` with the Rust reference planner. The default renderer retains the original rendering path.
 
-[编译槽](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_compile.rs)使用 Tokio 的 `spawn_blocking`，由原生阻塞工作线程处理耗时的同步任务。每份计划只提交一次。工作线程在自己的 MLIR 上下文中分析依赖、构造融合的 Naga IR 并创建设备管线。渲染线程不等待结果，在缓存缺失时仍按原声明绘制。普通路径首次创建设备资源仍可能有成本。后台任务完成后，后续请求读取完整计划和管线，绑定当帧参数并录制 GPU 命令。只在测试代码中显式等待 GPU。
+In [Compilation slot](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_compile.rs), Tokio's `spawn_blocking` is used, with native-blocking worker threads handling time-consuming synchronization tasks. Each plan is submitted only once. The worker threads analyze dependencies within their own MLIR context, construct the fused Naga IR, and create the device pipeline. The rendering thread does not wait for results. It still renders as declared in the original declaration when the cache is missing. Creating device resources for the first time through the regular path may still incur costs. After the background tasks are completed, subsequent requests read the complete plan and pipeline, bind the parameters of the current frame, and record GPU commands. Explicit waiting for the GPU is only required in test code.
 
-缓存按拓扑、等价分组和参与分析的 Shader 源码区分，上限 16 份。每帧的参数与混合强度仍通过 uniform 上传，保持同一等价分组的动画无需重编译。改写源码会使对应缓存失效。缓存只在当前 Effects 实例中复用，不保存驱动二进制。
+The cache is divided by topology, equivalent groups, and the shader source code being analyzed. There is a limit of 16 copies per frame. The parameters and mixing intensity of each frame are still uploaded via uniform, and animations from the same equivalent group do not need to be recompiled. Rewriting the source code will cause the corresponding cache to become invalid. The cache is only reused within the current Effects instance, and the driver binary is not saved.
 
-## 编译器怎样判断可以融合
+## Conditions for fusion
 
-1. [Naga 导入器](../bindings/rust/graph/naga_ir/effects.rs)解析完整的宿主特效模块。识别 `scene_effect(uv: vec2f) -> vec4f`，要求 `scene_color` 直接接收当前 UV。允许不可变局部值、标量与向量运算、构造与类型转换、局部条件分支、`scene_size()` 和 `scene_effect_parameters()`。未知调用、偏移或重排 UV、导数、直接纹理访问、可变状态和 discard 均不参与融合。
-2. [XRG 的 xrg-fuse-images](../lib/Dialect/XRG/Transforms/Images.cc) 在去重后、调度和纹理分配前运行。只合并相邻、同规格、上游仅有一个使用者的可融合节点。参与的绘制最多读取一个图像输入。导出、共享读取和外部写入构成边界。每组 2 至 8 层，较长的链分组执行。Rust 参考实现独立复核融合链接和槽位。
-3. [XRS](../include/xrack/Dialect/XRS/IR/XRS.td) 使用 `xrs.apply_effect` 表达函数调用，`xrs.materialize` 表达图像边界，`xrs.half_color` 保留 RGBA16Float 存储转换。[像素融合 Pass](../lib/Dialect/XRS/Transforms/PixelFusion.cc)消除不再需要的图像边界。各层通过 Naga 句柄与独立作用域连接。中间层仍按原有顺序处理 alpha 限幅、预乘、强度混合、半精度舍入和下一层读取时的反预乘。
-4. [实际执行器](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph.rs)使用首层的输入路由与末层的输出目标。融合入口沿用原有绑定。第 2 号 uniform 保留 48 字节宿主前缀，之后按阶段顺序追加 `vec4f(parameters.xyz, strength)`，每层 16 字节，包含首层。宿主前缀的 strength 使用首层强度。
+1. [Naga Importer](../bindings/rust/graph/naga_ir/effects.rs) parses the entire effect module, recognizes `scene_effect(uv: vec2f) -> vec4f` and requires `scene_color` to receive the current UV directly. It permits immutable local values, scalar and vector operations, construction, casts, local conditional branches, `scene_size()` and `scene_effect_parameters()`. Unknown calls, UV offsets or permutations, derivatives, direct texture access, mutable state and discard prevent fusion.
+2. [XRG’s xrg-fuse-images](../lib/Dialect/XRG/Transforms/Images.cc) runs after deduplication, before dispatch and texture allocation. Only those nodes that are adjacent, of the same specification, and have only one user upstream can be merged. The drawing process can read at most one image input. Export, shared reading, and external writing constitute the boundaries. Each group consists of 2 to 8 layers, and longer chains are grouped for execution. The Rust reference implementation independently reviews the fusion links and slots.
+3. [XRS](../include/xrack/Dialect/XRS/IR/XRS.td) uses `xrs.apply_effect` to represent function calls, `xrs.materialize` represents image boundaries, and `xrs.half_color` retains the RGBA16Float storage conversion. [Pixel Fusion Pass](../lib/Dialect/XRS/Transforms/PixelFusion.cc) eliminates the unnecessary image boundaries. Each layer is connected to its independent scope through Naga handles. The intermediate layers still process alpha clipping, pre-multiplying, intensity mixing, half-precision rounding, and anti-pre-multiplying during the next layer's reading in the original order.
+4. [Actual executor](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph.rs) uses the input route of the upper layer and the output target of the lower layer. The fusion entry continues to use the same binding as before. The 2nd uniform retains a 48-byte host prefix, followed by the addition of `vec4f(parameters.xyz, strength)` in sequence, with 16 bytes per layer, including the upper layer. The strength of the host prefix is based on the strength of the upper layer.
 
-只在帧内 RGBA16Float 颜色链上尝试融合。图中不满足条件的普通 Pass 可以独立绘制。需要历史、外部输入、时钟、深度、命名 uniform 等能力的链沿用原执行器。生成或设备验证失败时回到保留图像的计划，原 Shader 无效时按原有错误处理路径执行。仅在 Metal 硬件上完成数值对照。其他后端的半精度转换和纹理过滤可能存在末位差异。
+Only attempts to fuse in the RGBA16Float color chain within the frame. Ordinary Passes that do not meet the conditions in the image can be drawn independently. Chains that require capabilities such as history, external inputs, clock, depth, and named uniforms will continue to use the original executor. If there is a failure in generating or device verification, the plan to retain the image will be followed. If the original Shader is invalid, the error handling path will be executed as before. Numerical comparisons are only completed on Metal hardware. There may be differences in the last digit due to half-precision conversion and texture filtering at other backend stages.
 
-## 查看生成代码
+## Inspect the generated shader
 
-每个输入文件都是独立的 `scene_effect`，函数名可以相同。离线模式假设用户选择了同尺寸、单消费者的颜色链，会拒绝无法证明的采样方式。另存到新文件即可编辑。
+Each input file is an independent `scene_effect`. The function names can be the same. In the offline mode, if the user has selected a color chain with the same size and for a single consumer, sampling methods that cannot be proven will be rejected. Save the files to a new file for further editing.
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -56,23 +56,23 @@ for emit in before after wgsl; do
 done
 ```
 
-`--metal` 选择 Metal 存储舍入模拟，省略时采用 Naga 的半精度量化操作。运行时直接提交 Naga 模块，无需源码导出配置。
+`--metal` selects Metal storage rounding simulation, and uses Naga's half-precision quantization operations when omitted. The Naga module is directly submitted during runtime, without the need for source code export configuration.
 
-## Metal 离屏实测
+## Offscreen Metal measurements
 
-Apple M1 Max。每个进程执行三条路径，先回读完整输出，再预热 6 轮、平衡轮换 24 轮。6 个进程、4 组链、3 个分辨率，共 5,184 条热路径计时。下表为 GPU 各 Pass 耗时之和的中位数，单位为微秒。降幅按同轮的 `1 − 融合 / 只规划` 取中位数。
+Apple M1 Max. Each process executes three paths. First, it reads back the complete output, then performs warm-up for 6 rounds, followed by balanced rotation for 24 rounds. With 6 processes, 4 groups of links, and 3 resolutions, there are a total of 5,184 hot paths for timing. The table below shows the median time spent on each Pass of the GPU, in microseconds. The reduction is based on the median value of `1 − fused / plan-only` for the same round.
 
-| 场景 | 尺寸 | 原顺序 | 只规划 | 开启融合 | 相对只规划 |
+| Scene | Size | Original order | Just plan it | Fusion enabled | It’s just about planning in a relative sense |
 |---|---|---:|---:|---:|---:|
-| 增益、曲线、着色 | 1920×1080 | 362.50 | 367.06 | 163.92 | 54.83% |
-| 增益、曲线、着色 | 3840×2160 | 1489.96 | 1499.13 | 443.10 | 70.30% |
-| 六层带强度混合 | 1920×1080 | 799.60 | 813.31 | 272.40 | 66.01% |
-| 六层带强度混合 | 3840×2160 | 5263.81 | 5257.65 | 873.48 | 83.37% |
-| 七层含模糊 | 1920×1080 | 782.29 | 787.96 | 623.08 | 20.22% |
-| 七层含模糊 | 3840×2160 | 6376.27 | 6402.52 | 2195.92 | 65.41% |
-| 无可融合阶段的分支图 | 3840×2160 | 6294.19 | 2904.35 | 2917.62 | −0.29% |
+| gain, curve, coloring | 1920×1080 | 362.50 | 367.06 | 163.92 | 54.83% |
+| gain, curve, coloring | 3840×2160 | 1489.96 | 1499.13 | 443.10 | 70.30% |
+| Six-layer mixed with enhanced strength | 1920×1080 | 799.60 | 813.31 | 272.40 | 66.01% |
+| Six-layer mixed with enhanced strength | 3840×2160 | 5263.81 | 5257.65 | 873.48 | 83.37% |
+| The seventh layer includes ambiguity | 1920×1080 | 782.29 | 787.96 | 623.08 | 20.22% |
+| The seventh layer includes ambiguity | 3840×2160 | 6376.27 | 6402.52 | 2195.92 | 65.41% |
+| Branch diagrams in the non-fusion stage | 3840×2160 | 6294.19 | 2904.35 | 2917.62 | −0.29% |
 
-六层 4K 案例的附件从两张变成一张，首次逻辑分配减少 63.28 MiB。图片回读覆盖 72 组，原顺序、只规划和融合输出逐通道一致。无可融合阶段时没有稳定的额外加速。基准使用合成输入和真实的 Effects::render，各路径采用同步编译，系统驱动缓存未清空。结果不代表完整游戏帧时间。后台切换、参数变化与无效 Shader 另有回归。
+In the 6-layer 4K case, the number of attachments has decreased from two to one, and the initial logical allocation has reduced by 63.28 MiB. The image readback covers 72 groups, and the output order, planning, and fusion are consistent across channels. There was no stable additional acceleration during the non-fusion phase. The benchmark uses synthetic input and real Effects::render, with synchronous compilation for each path. The system-driven cache has not been cleared. The results do not represent the entire game frame time. Background switching, parameter changes, and invalid shaders have additional regressions.
 
 ```sh
 bazel test --config=fast-ui --define=xrg_live=true \
@@ -86,4 +86,4 @@ for n in 0 1 2 3 4 5; do
 done
 ```
 
-完整夹具和断言见[融合回归与性能对照](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph/tests/fusion.rs)。
+For details on the complete fixture and assertions, see [Fusion regression and performance comparison](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph/tests/fusion.rs).

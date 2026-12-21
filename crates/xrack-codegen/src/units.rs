@@ -1,13 +1,18 @@
 //! Rust compilation units for one verified XR module. Never inspect the
 //! generated Rust to infer ownership or to discover dependencies.
+mod incremental;
+pub(super) use incremental::Environment;
+pub use incremental::{ComponentCache, Reuse};
+mod panels;
 mod parameters;
+mod root;
 use super::*;
 pub(crate) use parameters::Bank;
 use std::path::Path;
 
 /// One build-system declaration. Sources are entry-relative module keys.
 /// Dependencies name other units within the same compilation.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitSpec {
     pub name: String,
     pub sources: BTreeSet<String>,
@@ -98,12 +103,15 @@ fn automatic(sources: &BTreeMap<String, Source>, budget: usize) -> Result<Vec<Un
 }
 
 /// Stable module ownership and actual edges derived from MLIR symbol references.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompilationPlan {
     /// Dependencies precede their consumers. The shared and root crates are implicit.
     units: Vec<UnitSpec>,
     owners: BTreeMap<String, Option<String>>,
     separate_values: bool,
+    pub(crate) split_root: bool,
+    panels: BTreeSet<String>,
+    pub(crate) boundaries: BTreeSet<String>,
 }
 
 impl CompilationPlan {
@@ -158,7 +166,9 @@ impl CompilationPlan {
         let mut by_name = BTreeMap::new();
         for unit in units {
             let name = unit.name.clone();
-            if !valid_name(&name) || matches!(name.as_str(), "root" | "shared") {
+            if !valid_name(&name)
+                || matches!(name.as_str(), "root" | "shared" | "mounts" | "values")
+            {
                 return Err(format!("Invalid AOT unit name {name:?}"));
             }
             for key in &unit.sources {
@@ -217,6 +227,74 @@ impl CompilationPlan {
             units,
             owners,
             separate_values: false,
+            split_root: false,
+            panels: BTreeSet::new(),
+            boundaries: BTreeSet::new(),
+        })
+    }
+
+    /// Bazel declares a fixed set of outputs before loading the document.
+    /// Assign each non-root component independently, including declarations
+    /// that share a file. Changing a body or adding a sibling never rebalances
+    /// existing symbols. Every cross-shard reference uses a typed factory.
+    pub fn partition_panels(module: &Module, root: &str, count: usize) -> Result<Self, String> {
+        if !(1..=256).contains(&count) {
+            return Err("Expected between 1 and 256 AOT panel shards".into());
+        }
+        let mut units: Vec<_> = (0..count)
+            .map(|index| UnitSpec {
+                name: format!("panel_{index}"),
+                ..Default::default()
+            })
+            .collect();
+        let mut owners = BTreeMap::new();
+        for op in module
+            .operations()
+            .filter(|op| op.kind() == OperationKind::Component)
+        {
+            let symbol = op.attr("sym_name")?;
+            if op.attribute("global") == Some("true") {
+                return Err(format!("AOT panels cannot split global component {symbol}"));
+            }
+            let owner = if symbol == root {
+                None
+            } else {
+                // FNV-1a is independent of the process and host word size.
+                let hash = symbol.bytes().fold(0xcbf29ce484222325u64, |v, b| {
+                    (v ^ u64::from(b)).wrapping_mul(0x100000001b3)
+                });
+                let unit = &mut units[(hash % count as u64) as usize];
+                unit.sources
+                    .insert(op.source_module().unwrap_or(".").into());
+                Some(unit.name.clone())
+            };
+            owners.insert(symbol.into(), owner);
+        }
+        if !owners.contains_key(root) {
+            return Err(format!("Missing AOT panel root {root}"));
+        }
+        let names = units
+            .iter()
+            .map(|unit| unit.name.clone())
+            .collect::<Vec<_>>();
+        Self {
+            units,
+            owners,
+            separate_values: true,
+            split_root: true,
+            panels: BTreeSet::new(),
+            boundaries: BTreeSet::new(),
+        }
+        .with_panels(module, &names)
+    }
+
+    pub fn splits_root(&self) -> bool {
+        self.split_root
+    }
+
+    pub fn symbols(&self, unit: &str) -> impl Iterator<Item = &str> {
+        self.owners.iter().filter_map(move |(name, owner)| {
+            (owner.as_deref() == Some(unit)).then_some(name.as_str())
         })
     }
 
@@ -245,13 +323,17 @@ pub(super) fn link_visibility(external: bool) -> TokenStream {
 }
 
 pub struct GeneratedUnits {
-    common: Ident,
+    pub(super) cache: Option<ComponentCache>,
+    pub(super) common: Ident,
     pub plan: CompilationPlan,
     pub shared: TokenStream,
     pub units: BTreeMap<String, TokenStream>,
     pub root: TokenStream,
     pub pack: Vec<u8>,
     pub parameters: Option<TokenStream>,
+    pub mounts: Option<TokenStream>,
+    pub(crate) contracts: TokenStream,
+    pub(crate) registration: TokenStream,
     pools: Vec<std::cell::RefCell<parameters::Pool>>,
 }
 
@@ -264,6 +346,7 @@ impl GeneratedUnits {
             let shared = format_ident!("{prefix}_shared");
             let names = deps
                 .into_iter()
+                .filter(|name| !plan.panels.contains(*name))
                 .map(|name| format_ident!("{prefix}_{name}"));
             quote! {
                 #[allow(unused_imports)] use ::#shared::*;
@@ -277,6 +360,7 @@ impl GeneratedUnits {
             .map(|u| (u.name.clone(), imports(u.dependencies.iter().collect())))
             .collect();
         Ok(Self {
+            cache: None,
             common: format_ident!("{prefix}_shared"),
             pools: if plan.separate_values {
                 (0..=plan.units.len()).map(|_| Default::default()).collect()
@@ -289,6 +373,9 @@ impl GeneratedUnits {
             shared: TokenStream::new(),
             pack: Vec::new(),
             parameters: None,
+            mounts: None,
+            contracts: TokenStream::new(),
+            registration: TokenStream::new(),
         })
     }
 
@@ -344,7 +431,32 @@ pub fn generate(
     plan: CompilationPlan,
     pack: Option<&str>,
 ) -> Result<GeneratedUnits, String> {
+    generate_in(
+        module,
+        assets,
+        translations,
+        entry_file,
+        prefix,
+        plan,
+        pack,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_in(
+    module: &Module,
+    assets: &xrack_resources::ResolvedAssets,
+    translations: Option<&EmbeddedTranslations>,
+    entry_file: &Path,
+    prefix: &str,
+    plan: CompilationPlan,
+    pack: Option<&str>,
+    mut cache: Option<&mut ComponentCache>,
+) -> Result<GeneratedUnits, String> {
     let mut result = GeneratedUnits::new(plan, prefix)?;
+    // Move the previous generation out. Never publish partial entries.
+    result.cache = cache.as_deref_mut().map(std::mem::take);
     let mut buffers = if pack.is_some() {
         AssetWriter::packed()
     } else {
@@ -368,6 +480,11 @@ pub fn generate(
     } else {
         result.shared = shared;
     }
+    result.shared.extend(std::mem::take(&mut result.contracts));
     parameters::emit(&mut result);
+    result.emit_mounts(prefix)?;
+    if let (Some(destination), Some(completed)) = (cache, result.cache.take()) {
+        *destination = completed;
+    }
     Ok(result)
 }

@@ -55,7 +55,7 @@ impl<'a, 'w> Scan<'a, 'w> {
         }
     }
 
-    pub(crate) fn component(&mut self, members: &[LoweredMember<'_>]) {
+    pub(crate) fn component(&mut self, members: &[LoweredMember]) {
         // A mutable property can select a different shader after the initial frame.
         let fixed = members
             .iter()

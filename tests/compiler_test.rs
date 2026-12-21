@@ -15531,6 +15531,58 @@ fn cross_file_writes_use_instance_storage_and_resolve_callback_effects() {
 }
 
 #[test]
+fn dependency_walk_handles_deep_chains_and_reports_the_first_cycle_in_source_order() {
+    let mut edges = std::collections::BTreeMap::new();
+    for i in 0..32_768 {
+        edges.insert(format!("a{i:05}"), ((), vec![format!("a{:05}", i + 1)]));
+    }
+    // An unbound input at the end of the chain is a leaf.
+    assert_eq!(semantic::dependency_cycle(&edges), None);
+    edges.insert(
+        "a32768".into(),
+        ((), vec!["a00123".into(), "a00001".into()]),
+    );
+    edges.insert("z".into(), ((), vec!["z".into()]));
+    assert_eq!(semantic::dependency_cycle(&edges), Some("a00123"));
+    edges.remove("a32768");
+    assert_eq!(semantic::dependency_cycle(&edges), Some("z"));
+}
+
+#[test]
+fn raw_mlir_checks_nested_callback_writes_on_the_correct_instance() {
+    let raw = lower(
+        r#"component Leaf inherits Rectangle {
+            in-out property <string> text;
+            callback rename(string);
+            rename(v) => { root.text = v; }
+        }
+        component Editor inherits Rectangle {
+            leaf := Leaf {}
+            in-out property <string> caption <-> leaf.text;
+            callback change <-> leaf.rename;
+        }
+        export component App inherits Window {
+            in-out property <string> source: "old";
+            locked := Editor { caption <- root.source; }
+            writable := Editor { caption <-> root.source; }
+            callback act();
+            act => { writable.change("new"); }
+        }"#,
+        "nested-callback.xr",
+    );
+    mlir::Module::parse(&raw).unwrap().optimize().unwrap();
+    let invalid = raw.replace(r#"owner = "writable""#, r#"owner = "locked""#);
+    assert_ne!(raw, invalid);
+    let error = mlir::Module::parse(&invalid).unwrap_err();
+    assert!(
+        error.contains("one-way input")
+            && error.contains("locked")
+            && error.contains("nested-callback.xr"),
+        "{error}"
+    );
+}
+
+#[test]
 fn raw_mlir_rejects_writes_through_a_second_name_for_one_way_input_storage() {
     let raw = lower(
         r#"component Editor inherits Rectangle {

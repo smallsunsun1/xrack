@@ -1,8 +1,8 @@
-# Ironwood · 暮岭美术记录
+# Ironwood art notes
 
-本页的相对图片链接用于本地查看。请先执行 `bazel run //examples/ironwood:prepare_assets`，或下载并解压 [Ironwood 资源包](https://github.com/smallsunsun1/xrack-assets/releases/tag/ironwood-v1)。
+To view the images locally, run `bazel run //examples/ironwood:prepare_assets` or download and extract the [Ironwood asset bundle](https://github.com/smallsunsun1/xrack-assets/releases/tag/ironwood-v1).
 
-以下四张原始 PNG 通过内置 OpenAI ImageGen 生成，未使用参考图或第三方游戏资产。人物与指令图集由界面按格取样，地表纹理映射到三维地形。以下为实际生成提示词。
+The four source PNGs were generated with OpenAI ImageGen without reference images or third-party game assets. The UI samples individual cells in the portrait and command atlases. The terrain uses the ground textures. The original prompts follow.
 
 ## [portraits.png](assets/portraits.png)
 

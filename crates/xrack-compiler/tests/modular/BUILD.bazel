@@ -28,6 +28,7 @@ xr_ui_library(
     component = "Example",
     sources = _IMPORTS,
     aot_values = True,
+    aot_panels = ["left", "panel", "right"],
     aot_units = {
         "left": ("left.xr", []),
         "right": ("right.xr", []),
@@ -35,21 +36,36 @@ xr_ui_library(
     },
 )
 
+xr_ui_library(
+    name = "sharded",
+    src = "main.xr",
+    component = "Example",
+    sources = _IMPORTS,
+    aot_values = True,
+    aot_panel_shards = 4,
+)
+
 rust_test(
     name = "modular_test",
     srcs = ["parity.rs"],
-    data = ["main.xr"] + _IMPORTS,
+    data = ["main.xr", "//crates/xrack-compiler:xrack_codegen_driver"] + _IMPORTS,
+    env = {"XRACK_TEST_DRIVER": "$(rootpath //crates/xrack-compiler:xrack_codegen_driver)"},
     edition = "2024",
     deps = [
         ":late",
         ":late_values",
+        ":late_mounts",
         ":modular",
         ":plain",
+        ":sharded",
+        ":sharded_values",
+        ":sharded_mounts",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
         "@crates//:tempfile",
+        "@crates//:serde_json",
     ],
 )
 
@@ -62,6 +78,7 @@ rust_test(
     deps = [
         ":late",
         ":late_values",
+        ":late_mounts",
         "//crates/xrack-compiler:xrack_compiler",
         "@crates//:serde_json",
     ],

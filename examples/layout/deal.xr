@@ -1,0 +1,125 @@
+import { AnimationSequence, AnimationStep, SpringCurve } from "../../crates/xrack/ui/animation_sequence.xr";
+import { PropertyTween } from "../../crates/xrack/ui/property_animation.xr";
+
+component DealCard inherits Rectangle {
+    in property <int> slot-index;
+    in property <string> rank;
+    in property <float> flight;
+    in property <float> flip;
+    in property <float> lift;
+    private property <bool> face <- root.flip >= 0.5;
+    private property <color> ink <- root.slot-index % 2 == 1 ? #c43448 : #162e3b;
+    private property <string> suit <- root.slot-index % 2 == 1 ? "♥" : "♠";
+    move := PropertyTween { progress <- root.flight * root.flight * (3 - 2 * root.flight); }
+    x <- move.distance(344px, 44px + root.slot-index * 100px);
+    y <- move.distance(104px - root.lift * 14px, 175px) - 120px * root.flight * (1 - root.flight);
+    width: 80px; height: 114px;
+    transform-scale-x <- Math.max(0.02, Math.abs(1 - 2 * root.flip));
+    transform-rotation <- (1 - root.flight) * (root.slot-index - 3) * 2;
+    background <- root.face ? #fffaf0 : #1c4360;
+    border-width: 2px; border-color: #fff3d5; border-radius: 9px;
+    drop-shadow-blur: 8px; drop-shadow-offset-y: 4px; drop-shadow-color: #001c2355;
+    if !root.face : Rectangle {
+        x: 7px; y: 7px; width: 66px; height: 100px;
+        border-width: 1px; border-color: #83aaa9; border-radius: 5px;
+        Rectangle {
+            x: 19px; y: 36px; width: 28px; height: 28px; transform-rotation: 45;
+            border-color: #ffdb96; border-width: 2px;
+            Rectangle { x: 9px; y: 9px; width: 10px; height: 10px; background: #ffdb96; }
+        }
+    }
+    if root.face : Text {
+        x: 9px; y: 6px; font-size: 21px; font-weight: 700; color <- root.ink; text <- root.rank;
+    }
+    if root.face : Text {
+        x: 0px; y: 4px; width: 80px; height: 114px;
+        horizontal-alignment: center; vertical-alignment: center;
+        color <- root.ink; font-size: 37px; text <- root.suit;
+    }
+    if root.face : Text {
+        x: 46px; y: 80px; width: 24px; horizontal-alignment: center;
+        transform-rotation: 180; font-size: 21px; font-weight: 700; color <- root.ink; text <- root.rank;
+    }
+}
+
+export component DealDemo inherits Window {
+    title: "XRack · Deal";
+    width: 768px; height: 444px;
+    background: #0c3534;
+    in property <bool> automatic: true;
+    out property <float> elapsed <- deal.time;
+    out property <float> duration <- deal.duration;
+    out property <bool> running <- deal.running;
+    out property <bool> paused <- deal.paused;
+    out property <string> status: "Ready";
+    private property <[string]> ranks: ["A", "K", "Q", "J", "10", "9", "8"];
+
+    deal := AnimationSequence {
+        auto-clock <- root.automatic;
+        steps: [
+            AnimationStep::Play("lift", 0.24),
+            AnimationStep::Parallel("highlight", 0.36),
+            AnimationStep::Pause(0.14),
+            AnimationStep::Cue("Dealing"),
+            AnimationStep::Stagger { name: "deal", count: 7, duration: 0.5, interval: 0.125 },
+            AnimationStep::Cue("Revealing"),
+            AnimationStep::Stagger { name: "flip", count: 7, duration: 0.32, interval: 0.125 },
+        ];
+        cue-reached(name, reverse) => { root.status = reverse ? "Rewinding" : name; }
+        finished(reverse) => { root.status = reverse ? "Ready" : "Complete"; }
+        cancelled => { root.status = "Cancelled"; }
+    }
+    spring := SpringCurve { progress <- deal.progress-of("lift"); }
+    public function advance(seconds: float) -> bool { deal.advance(seconds) }
+    private function start() {
+        if deal.start() { root.status = "Lifting"; }
+    }
+    mounted => { root.start(); }
+
+    Text { x: 44px; y: 31px; text: "Seven-card deal"; color: #fff6dc; font-size: 28px; font-weight: 700; }
+    Text {
+        x: 494px; y: 41px; width: 230px; horizontal-alignment: right;
+        text <- root.paused ? "Paused" : root.status; color: #ffdc98; font-size: 16px;
+    }
+    Rectangle {
+        x: 44px; y: 75px; width: 680px; height: 1px; background: #407068;
+        opacity <- 0.25 + 0.75 * deal.progress-of("highlight");
+    }
+    for rank[index] in root.ranks : DealCard {
+        rank <- rank;
+        slot-index <- index;
+        lift <- spring.value;
+        flight <- deal.item-progress("deal", index);
+        flip <- deal.item-progress("flip", index);
+    }
+    Rectangle {
+        x: 44px; y: 326px; width: 680px; height: 4px; background: #345b55; border-radius: 2px;
+        Rectangle { width <- 680px * deal.progress; height: 4px; background: #ffd28a; border-radius: 2px; }
+    }
+    restart := Button {
+        x: 44px; y: 360px; width: 158px; height: 44px;
+        text: "Deal again"; background: #ffda94; color: #153331;
+        clicked => { root.start(); }
+    }
+    pause := Button {
+        x: 218px; y: 360px; width: 158px; height: 44px;
+        background: #205953; color: #e1f5ea;
+        text <- deal.paused ? "Resume" : "Pause";
+        enabled <- deal.running || deal.paused;
+        clicked => { if deal.paused { deal.resume(); } else { deal.pause(); } }
+    }
+    backwards := Button {
+        x: 392px; y: 360px; width: 158px; height: 44px;
+        background: #205953; color: #e1f5ea;
+        text <- deal.reversed && (deal.running || deal.paused) ? "Forward" : "Reverse";
+        clicked => {
+            if deal.reverse() { root.status = deal.reversed ? "Rewinding" : "Playing"; }
+        }
+    }
+    cancel := Button {
+        x: 566px; y: 360px; width: 158px; height: 44px;
+        background: #205953; color: #e1f5ea;
+        text: "Cancel"; enabled <- deal.running || deal.paused;
+        clicked => { deal.cancel(); }
+    }
+}

@@ -8,8 +8,8 @@ use xrack_resources::literal::Literal as Scalar;
 
 #[derive(Default)]
 pub(in crate::units) struct Pool {
-    words: Vec<u64>,
-    strings: Vec<String>,
+    pub(super) words: Vec<u64>,
+    pub(super) strings: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -68,13 +68,45 @@ pub(super) fn emit(result: &mut GeneratedUnits) {
     }
     let mut arrays = Vec::new();
     let mut sizes = Vec::new();
-    for pool in &result.pools {
+    for (index, pool) in result.pools.iter().enumerate() {
         let pool = pool.borrow();
         let words = &pool.words;
         let text = &pool.strings;
         let (n, m) = (words.len(), text.len());
         arrays.push(quote!((&[#(#words),*], &[#(#text),*])));
-        sizes.push(quote!((#n,#m)));
+        if index == 0 && result.plan.split_root {
+            sizes.push(quote!(
+                *__XR_ROOT_SHAPE
+                    .get()
+                    .ok_or("Missing AOT root registration")?
+            ));
+            result.shared.extend(quote! {
+                #[doc(hidden)]
+                pub static __XR_ROOT_SHAPE: ::std::sync::OnceLock<(::core::primitive::usize, ::core::primitive::usize)> = ::std::sync::OnceLock::new();
+            });
+            result.registration.extend(quote! {
+                __XR_ROOT_SHAPE.set((#n,#m)).map_err(|_| "AOT root shape already installed")?;
+            });
+        } else if let Some(i) = index.checked_sub(1)
+            && result.plan.panels.contains(&result.plan.units[i].name)
+        {
+            let unit = &result.plan.units[i];
+            let shape = format_ident!("__XR_SHAPE_{}", unit.name);
+            sizes.push(quote!(*#shape.get().ok_or("Missing AOT panel registration")?));
+            result.shared.extend(quote!{
+                #[allow(non_upper_case_globals)]
+                pub static #shape: ::std::sync::OnceLock<(::core::primitive::usize,::core::primitive::usize)> = ::std::sync::OnceLock::new();
+            });
+            if let Some(body) = result.units.get_mut(&unit.name) {
+                body.extend(quote! {
+                    pub fn __install_shape()->::core::result::Result<(), &'static ::core::primitive::str>{
+                        #shape.set((#n,#m)).map_err(|_|"Panel shape already installed")
+                    }
+                });
+            }
+        } else {
+            sizes.push(quote!((#n,#m)));
+        }
     }
     result.parameters = Some(quote! {
         pub static VALUES: &[(&[u64], &[&str])] = &[#(#arrays),*];

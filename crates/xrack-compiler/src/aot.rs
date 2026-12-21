@@ -8,6 +8,7 @@ pub struct Options<'a> {
     pub prefix: &'a str,
     pub units: &'a [String],
     pub budget: usize,
+    pub panel_shards: Option<usize>,
     pub pack: Option<&'a str>,
 }
 
@@ -19,6 +20,9 @@ pub struct Compilation {
 
 pub struct Outputs {
     pub rust: Vec<(PathBuf, TokenStream)>,
+    /// Rust files owned by individual component units. Shared data and
+    /// launcher registrations are assembled separately each generation.
+    pub unit_files: BTreeMap<PathBuf, String>,
     pub manifest: Vec<u8>,
     /// Optional literal data for a launcher that loads build-system runfiles.
     pub values: Option<(PathBuf, Vec<u8>)>,
@@ -73,39 +77,171 @@ pub fn compile_with_values(
     options: &Options<'_>,
     separate_values: bool,
 ) -> Result<Compilation, CompilerError> {
-    let entry = Path::new(filename);
-    let specs = declared_units(entry, options.units)?;
-    let raw = parse(source).map_err(|errors| ir::modules::ModuleError::syntax(entry, errors))?;
-    let mut doc = ir::modules::resolve_modular_document(raw, entry, sources)?;
-    select_component(&mut doc, options.component)?;
-    let (module, translations) = prepare(&doc, filename, assets, &BTreeMap::new())?;
-    let plan =
-        CompilationPlan::build(&module, &specs, options.budget).map_err(CompilerError::Codegen)?;
-    let resources = resolve_assets(&module, entry, assets).map_err(CompilerError::Resources)?;
-    let program = codegen::units::generate(
-        &module,
-        &resources,
-        translations.catalog.as_ref(),
-        entry,
-        options.prefix,
-        if separate_values {
-            plan.with_separate_values()
-        } else {
-            plan
-        },
-        options.pack,
+    compile_with_panels(
+        source,
+        filename,
+        sources,
+        assets,
+        options,
+        separate_values,
+        &[],
     )
-    .map_err(CompilerError::Codegen)?;
-    for message in anchor_warning_messages(&doc, filename) {
-        eprintln!("warning: {message}");
-    }
-    Ok(Compilation {
-        program,
-        prefix: options.prefix.into(),
-        pack: options.pack.map(str::to_owned),
-    })
 }
 
+/// Isolate selected units behind generated Rust interfaces. The build
+/// system links the generated mounts library only at the binary boundary.
+pub fn compile_with_panels(
+    source: &str,
+    filename: &str,
+    sources: Option<&[PathBuf]>,
+    assets: Option<&[PathBuf]>,
+    options: &Options<'_>,
+    separate_values: bool,
+    panels: &[String],
+) -> Result<Compilation, CompilerError> {
+    let mut session = Session::single_use();
+    let result = session.compile(
+        source,
+        filename,
+        sources,
+        assets,
+        options,
+        separate_values,
+        panels,
+    )?;
+    for message in session.warnings() {
+        eprintln!("warning: {message}");
+    }
+    Ok(result)
+}
+
+pub type Session = CompilerSession<Native>;
+
+#[derive(Default)]
+pub struct Native {
+    warnings: Vec<String>,
+    single_use: bool,
+    times: BTreeMap<&'static str, u128>,
+    codegen: codegen::units::ComponentCache,
+    lowering: mlir::LoweringCache,
+    optimized: mlir::OptimizationCache,
+}
+
+impl Session {
+    /// Skip building snapshots for command-line invocations with no next request.
+    pub fn single_use() -> Self {
+        let mut session = Self::default();
+        session.backend.single_use = true;
+        session
+    }
+
+    pub fn timings_us(&self) -> &BTreeMap<&'static str, u128> {
+        &self.backend.times
+    }
+
+    pub fn reused_optimization(&self) -> bool {
+        self.backend.optimized.hit()
+    }
+
+    pub fn reused_lowering(&self) -> &BTreeSet<String> {
+        self.backend.lowering.reused()
+    }
+
+    pub fn reuse(&self) -> &codegen::units::Reuse {
+        self.backend.codegen.reuse()
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.backend.warnings
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile(
+        &mut self,
+        source: &str,
+        filename: &str,
+        sources: Option<&[PathBuf]>,
+        assets: Option<&[PathBuf]>,
+        options: &Options<'_>,
+        separate_values: bool,
+        panels: &[String],
+    ) -> Result<Compilation, CompilerError> {
+        self.backend.warnings.clear();
+        self.backend.times.clear();
+        let mut start = std::time::Instant::now();
+        let mut mark = |stage| {
+            self.backend
+                .times
+                .insert(stage, start.elapsed().as_micros());
+            start = std::time::Instant::now();
+        };
+        let entry = Path::new(filename);
+        let specs = declared_units(entry, options.units)?;
+        let mut doc = self.cache.resolve_modular(source, entry, sources)?;
+        select_component(&mut doc, options.component)?;
+        mark("resolve");
+        let raw = if self.backend.single_use {
+            lower_raw(&doc, filename)?
+        } else {
+            self.backend
+                .lowering
+                .lower(&doc, filename)
+                .map_err(|diagnostics| CompilerError::Diagnostics {
+                    filename: filename.into(),
+                    diagnostics,
+                })?
+        };
+        mark("lower");
+        let (module, translations) =
+            xrack_resources::prepare_module_with(raw, entry, assets, &BTreeMap::new(), |module| {
+                if self.backend.single_use {
+                    module.optimize()
+                } else {
+                    self.backend.optimized.optimize(module)
+                }
+            })
+            .map_err(prepare_error)?;
+        mark("optimize");
+        let plan = if let Some(count) = options.panel_shards {
+            if !separate_values || !panels.is_empty() || !specs.is_empty() {
+                return Err(CompilerError::Resources(
+                    "Automatic panel shards require separate values and no manual units".into(),
+                ));
+            }
+            CompilationPlan::partition_panels(&module, options.component, count)
+        } else {
+            let plan = CompilationPlan::build(&module, &specs, options.budget)
+                .map_err(CompilerError::Codegen)?;
+            let plan = if separate_values {
+                plan.with_separate_values()
+            } else {
+                plan
+            };
+            plan.with_panels(&module, panels)
+        }
+        .map_err(CompilerError::Codegen)?;
+        let resources = resolve_assets(&module, entry, assets).map_err(CompilerError::Resources)?;
+        mark("plan_assets");
+        let program = codegen::units::generate_in(
+            &module,
+            &resources,
+            translations.catalog.as_ref(),
+            entry,
+            options.prefix,
+            plan,
+            options.pack,
+            (!self.backend.single_use).then_some(&mut self.backend.codegen),
+        )
+        .map_err(CompilerError::Codegen)?;
+        mark("codegen");
+        self.backend.warnings = anchor_warning_messages(&doc, filename);
+        Ok(Compilation {
+            program,
+            prefix: options.prefix.into(),
+            pack: options.pack.map(str::to_owned),
+        })
+    }
+}
 impl Compilation {
     /// Root source keeps its original filename. Paths in the manifest are
     /// relative to the output directory, including the optional asset pack.
@@ -128,19 +264,32 @@ impl Compilation {
         let mut entries = vec![
             serde_json::json!({"crate":shared,"file":format!("{stem}_shared.rs"),"dependencies":[],"pack":self.pack}),
         ];
+        let mut unit_files = BTreeMap::from([(root.to_owned(), "root".to_owned())]);
         let mut roots = vec![shared.clone()];
+        let panels = self.program.plan.panels();
+        let mut mounted = if self.program.plan.splits_root() {
+            vec![shared.clone()]
+        } else {
+            Vec::new()
+        };
         for unit in self.program.plan.units() {
             let key = &unit.name;
             let name = format!("{prefix}_{key}");
             let file = format!("{stem}_{key}.rs");
+            unit_files.insert(root.with_file_name(&file), key.clone());
             let mut deps = vec![shared.clone()];
             deps.extend(
                 unit.dependencies
                     .iter()
+                    .filter(|key| !panels.contains(*key))
                     .map(|key| format!("{prefix}_{key}")),
             );
-            entries.push(serde_json::json!({"crate":name,"file":file,"modules":unit.sources,"dependencies":deps}));
-            roots.push(name);
+            entries.push(serde_json::json!({"crate":name,"file":file,"modules":unit.sources,"components":self.program.plan.symbols(key).collect::<Vec<_>>(),"dependencies":deps}));
+            if panels.contains(key) {
+                mounted.push(name);
+            } else {
+                roots.push(name);
+            }
             rust.push((
                 root.with_file_name(file),
                 self.program
@@ -154,6 +303,11 @@ impl Compilation {
             serde_json::json!({"crate":prefix,"file":format!("{stem}.rs"),"dependencies":roots}),
         );
         rust.push((root.to_owned(), self.program.root.clone()));
+        if let Some(mounts) = &self.program.mounts {
+            let file = format!("{stem}_mounts.rs");
+            rust.push((root.with_file_name(&file), mounts.clone()));
+            entries.push(serde_json::json!({"crate":format!("{prefix}_mounts"),"file":file,"dependencies":mounted,"launcher":true}));
+        }
         if let Some(parameters) = &self.program.parameters {
             let file = format!("{stem}.values.rs");
             rust.push((root.with_file_name(&file), parameters.clone()));
@@ -173,6 +327,7 @@ impl Compilation {
         };
         Ok(Outputs {
             rust,
+            unit_files,
             manifest,
             values,
         })

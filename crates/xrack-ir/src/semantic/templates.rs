@@ -216,12 +216,12 @@ pub(super) fn collect_table_column_fields(
     }
 }
 
-pub(super) fn lower_model_columns<'a>(
+pub(super) fn lower_model_columns(
     binding: &ast::Binding,
     row: &str,
     scope: &Scope<'_>,
     owner: &str,
-    lowered: &mut Vec<LoweredMember<'a>>,
+    lowered: &mut Vec<LoweredMember>,
 ) -> Result<bool> {
     let span = binding.span;
     let model = expression(&binding.value, scope, owner)?;

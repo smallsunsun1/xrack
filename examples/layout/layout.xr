@@ -344,6 +344,64 @@ export component AnimationsDemo inherits Window {
     Label { x <- 24px; y <- 253px; text <- "Local state update " + root.changes + " times"; }
 }
 
+component HandCard inherits Button {
+    in property <string> rank;
+    in property <int> position;
+    private property <bool> raised: false;
+    x <- root.position * 80px;
+    y <- root.raised ? 0px : 20px;
+    width: 68px; height: 100px;
+    text <- root.rank;
+    font-size: 24px;
+    background <- root.raised ? #f6c762 : #fffaf0;
+    color: #182e2c;
+    clicked => { root.raised = !root.raised; }
+    animate x { duration: 300ms; }
+    animate y, background { duration: 120ms; easing: ease-out; }
+}
+
+export component HandDemo inherits Window {
+    title: "XRack · Moving rows";
+    width: 612px; height: 322px;
+    background: #103a35;
+    property <[string]> cards: ["3", "4", "5", "6", "7", "8", "9"];
+    property <[string]> played: [];
+    Text { x: 32px; y: 24px; color: #fffaf0; font-size: 24px; text: "Follow the cards"; }
+    Text { x: 32px; y: 60px; color: #b6d7ca; text: "Tap a card to lift it. Move or play the first card while the hand is sliding."; }
+    hand := Rectangle {
+        x: 32px; y: 94px; width: 548px; height: 120px;
+        for card[index] in root.cards : HandCard {
+            rank <- card;
+            position <- index;
+        }
+    }
+    cut := Button {
+        x: 32px; y: 248px; width: 170px; height: 42px;
+        text: "Move first to end";
+        enabled <- Model.count(root.cards) > 1;
+        clicked => { Model.move(root.cards, 0, Model.count(root.cards) - 1); }
+    }
+    play := Button {
+        x: 221px; y: 248px; width: 170px; height: 42px;
+        text: "Play first card";
+        enabled <- Model.count(root.cards) > 0;
+        clicked => {
+            Model.append(root.played, Model.at(root.cards, 0, ""));
+            Model.remove(root.cards, 0);
+        }
+    }
+    restore := Button {
+        x: 410px; y: 248px; width: 170px; height: 42px;
+        text: "Return last card";
+        enabled <- Model.count(root.played) > 0;
+        clicked => {
+            let last = Model.count(root.played) - 1;
+            Model.insert(root.cards, 0, Model.at(root.played, last, ""));
+            Model.remove(root.played, last);
+        }
+    }
+}
+
 export component StatesDemo inherits Window {
     title <- "XRack · Declarative state";
     width <- 518px; height <- 234px;

@@ -1,0 +1,203 @@
+import { AnimationCue, AnimationTimeline } from "property_animation.xr";
+
+// All times are seconds. Parallel joins the previous group at its start.
+export enum AnimationStep {
+    Play(string, float),
+    Parallel(string, float),
+    Stagger { name: string, count: int, duration: float, interval: float },
+    Pause(float),
+    Cue(string),
+}
+
+struct SequenceTrack { name: string, start: float, length: float, count: int, interval: float }
+struct SequencePlan { tracks: [SequenceTrack], cues: [AnimationCue], duration: float }
+
+// Keep one timeline for the whole sequence. Changes to the input model take
+// effect on the next successful start, even when the model is edited in place.
+export component AnimationSequence inherits Rectangle {
+    width: 0px; height: 0px;
+    in property <[AnimationStep]> steps;
+    in property <bool> auto-clock: true;
+    out property <bool> running;
+    out property <bool> paused;
+    out property <bool> reversed;
+    out property <float> duration <- root.plan.duration;
+    out property <float> time <- timeline.time;
+    out property <float> progress <- timeline.progress;
+    signal cue-reached(name: string, reverse: bool);
+    signal finished(reverse: bool);
+    signal cancelled();
+
+    private property <SequencePlan> plan;
+    private property <SequenceTrack> missing;
+    private property <bool> advancing;
+    timeline := AnimationTimeline {
+        duration <- root.duration;
+        cues <- root.plan.cues;
+        cue-reached(name, reverse) => { root.cue-reached.emit(name, reverse); }
+        finished(reverse) => { root.complete(reverse); }
+    }
+    clock := FrameAnimation {
+        running <- root.auto-clock && root.running;
+        triggered(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    private function begin(backwards: bool) -> bool {
+        let mut tracks: [SequenceTrack] = [];
+        let mut cues: [AnimationCue] = [];
+        let mut end = 0.0;
+        let mut group = 0.0;
+        let mut joined = false;
+        for step in root.steps {
+            let mut id = "";
+            let mut length = 0.0;
+            let mut copies = 1;
+            let mut spacing = 0.0;
+            match step {
+                Play(name, seconds) => {
+                    group = end;
+                    id = name;
+                    length = seconds;
+                },
+                Parallel(name, seconds) => {
+                    if !joined { return false; }
+                    id = name;
+                    length = seconds;
+                },
+                Stagger { name, count, duration, interval } => {
+                    group = end;
+                    id = name;
+                    length = duration;
+                    copies = count;
+                    spacing = interval;
+                },
+                Pause(seconds) => {
+                    if seconds < 0 || !Math.is-finite(end + seconds) { return false; }
+                    end += seconds;
+                    joined = false;
+                    continue;
+                },
+                Cue(name) => {
+                    if name == "" || end <= 0 || Model.count(cues) >= 128 { return false; }
+                    Model.append(cues, AnimationCue { time: end, name: name });
+                    joined = false;
+                    continue;
+                }
+            }
+            if id == "" || Model.index-of(tracks, "name", id) >= 0 || length <= 0
+                || copies < 1 || spacing < 0 || !Math.is-finite(length + spacing) { return false; }
+            let finish = group + (copies - 1) * spacing + length;
+            if !Math.is-finite(finish) || finish <= group { return false; }
+            Model.append(tracks, SequenceTrack {
+                name: id, start: group, length: length, count: copies, interval: spacing,
+            });
+            end = Math.max(end, finish);
+            joined = true;
+        }
+        if end <= 0 { return false; }
+        root.plan = SequencePlan { tracks: tracks, cues: cues, duration: end };
+        timeline.seek(backwards ? end : 0);
+        root.reversed = backwards;
+        root.paused = false;
+        root.running = true;
+        true
+    }
+
+    public function start() -> bool { root.begin(false) }
+    public function pause() -> bool {
+        if !root.running { return false; }
+        root.running = false;
+        root.paused = true;
+        true
+    }
+    public function resume() -> bool {
+        if !root.paused { return false; }
+        root.paused = false;
+        root.running = true;
+        true
+    }
+    public function reverse() -> bool {
+        if !root.running && !root.paused { return root.begin(true); }
+        root.reversed = !root.reversed;
+        true
+    }
+    public function cancel() -> bool {
+        if !root.running && !root.paused { return false; }
+        // Seeking invalidates any pending cues from the current advance.
+        timeline.seek(root.time);
+        root.running = false;
+        root.paused = false;
+        root.cancelled.emit();
+        true
+    }
+    public function stop() -> bool {
+        if !timeline.seek(0) { return false; }
+        root.running = false;
+        root.paused = false;
+        root.reversed = false;
+        true
+    }
+    public function seek(seconds: float) -> bool { timeline.seek(seconds) }
+    private function complete(backwards: bool) {
+        root.running = false;
+        root.paused = false;
+        root.finished.emit(backwards);
+    }
+    public function advance(seconds: float) -> bool {
+        if root.advancing || !root.running || seconds <= 0 || !Math.is-finite(seconds) { return false; }
+        root.advancing = true;
+        let remaining = root.reversed ? root.time : root.duration - root.time;
+        // A silent seek or a reversal at the start may already be at the end.
+        if remaining == 0 {
+            root.complete(root.reversed);
+        } else {
+            let delta = seconds >= remaining - root.duration * 0.000000000001 ? root.duration : seconds;
+            timeline.advance(root.reversed ? -delta : delta);
+        }
+        root.advancing = false;
+        true
+    }
+    public pure function item-progress(name: string, index: int) -> float {
+        let slot = Model.index-of(root.plan.tracks, "name", name);
+        if slot < 0 { return 0.0; }
+        let track = Model.at(root.plan.tracks, slot, root.missing);
+        if index < 0 || index >= track.count { return 0.0; }
+        let offset = track.start + track.interval * index;
+        if root.time >= offset + track.length { return 1.0; }
+        Math.clamp((root.time - offset) / track.length, 0, 1)
+    }
+    public pure function progress-of(name: string) -> float { root.item-progress(name, 0) }
+}
+
+// Unit-mass spring starting at rest. Normalize the step response so that
+// sampling the same progress always gives the same value in either direction.
+export component SpringCurve inherits Object {
+    in property <float> progress;
+    in property <float> stiffness: 180;
+    in property <float> damping: 14;
+    out property <bool> valid <- root.stiffness > 0 && root.damping > 0
+        && Math.is-finite(root.scale) && root.scale > 0.000000001;
+    out property <float> value <- root.sample(root.progress);
+    private property <float> scale <- root.response(1);
+
+    private pure function response(t: float) -> float {
+        let d = root.damping * 0.5;
+        let diff = root.stiffness - d * d;
+        if Math.abs(diff) < 0.00000001 {
+            return 1 - (1 + d * t) * Math.exp(-d * t);
+        }
+        let w = Math.sqrt(Math.abs(diff));
+        if diff > 0 {
+            return 1 - Math.exp(-d * t) * (Math.cos(w * t) + d / w * Math.sin(w * t));
+        }
+        let fast = d + w;
+        let slow = root.stiffness / fast;
+        1 - (fast * Math.exp(-slow * t) - slow * Math.exp(-fast * t)) / (2 * w)
+    }
+
+    public pure function sample(progress: float) -> float {
+        if !Math.is-finite(progress) || progress <= 0 { return 0.0; }
+        if progress >= 1 { return 1.0; }
+        root.valid ? root.response(progress) / root.scale : progress
+    }
+}

@@ -65,7 +65,7 @@ LineEdit {
 }
 ```
 
-The shipping form uses a text keyboard so postal codes can contain letters. Set `input-type: number` for numeric-only postal codes. Pass `--ez xrack-contact-autofill true` to the embedded Android example or `--contact-autofill` to the Swift consumer. [Input purposes](../../docs/controls.md#文字和输入)
+The shipping form uses a text keyboard so postal codes can contain letters. Set `input-type: number` for numeric-only postal codes. Pass `--ez xrack-contact-autofill true` to the embedded Android example or `--contact-autofill` to the Swift consumer. [Input purposes](../../docs/controls.md#text-and-input)
 
 The Android test uses a dedicated emulator with a fixture autofill service. Choose **Fill XRack test form** and check for **Autofill complete**. Replace the serial below with the test emulator's serial.
 

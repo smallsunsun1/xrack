@@ -306,15 +306,44 @@ impl ParseCache {
         buffers: &BTreeMap<PathBuf, &str>,
         inputs: &mut BTreeMap<PathBuf, ast::Span>,
     ) -> Result<ast::Document, ModuleError> {
+        self.resolve_cached(source, file, buffers, inputs, None, false)
+    }
+
+    /// Recheck the current action's declared imports even on an AST hit.
+    pub fn resolve_modular(
+        &mut self,
+        source: &str,
+        file: &Path,
+        declared: Option<&[PathBuf]>,
+    ) -> Result<ast::Document, ModuleError> {
+        self.resolve_cached(
+            source,
+            file,
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
+            declared,
+            true,
+        )
+    }
+
+    fn resolve_cached(
+        &mut self,
+        source: &str,
+        file: &Path,
+        buffers: &BTreeMap<PathBuf, &str>,
+        inputs: &mut BTreeMap<PathBuf, ast::Span>,
+        declared: Option<&[PathBuf]>,
+        modular: bool,
+    ) -> Result<ast::Document, ModuleError> {
         let key = normalize_source_path(file);
         let entry = self.parse(&key, file, source)?;
         let result = resolve(
             entry,
             file,
-            None,
+            declared,
             SourceLookup {
                 cache: Some(self),
-                modular: false,
+                modular,
                 widget_library: false,
                 buffers,
                 parsed: None,

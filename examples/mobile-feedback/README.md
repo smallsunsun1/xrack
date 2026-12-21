@@ -15,4 +15,4 @@ bazel run --config=ios-sim //examples/mobile-feedback:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-Kotlin and Swift apps can request feedback from the same component callbacks using the [mobile SDK haptics API](../../docs/mobile-sdk.md#系统触觉反馈).
+Kotlin and Swift apps can request feedback from the same component callbacks using the [mobile SDK haptics API](../../docs/mobile-sdk.md#system-haptics).

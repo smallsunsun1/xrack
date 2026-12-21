@@ -1,4 +1,4 @@
-# 铁木 · 暮岭围城 | Ironwood
+# Ironwood
 
 [Project workflow and publishing](WORKFLOW.md) · [Melee tuning and references](BALANCE.md)
 
@@ -150,11 +150,11 @@ atlas, hero models and combat effects.
 
 ## Standard skirmish
 
-这是原创的 1 对 1 即时战略遭遇战。玩家从西堡出发，电脑从东堡出发。摧毁对方主堡获胜。普通启动先进入自定义对局，选择战场、对手后按 Enter。对局中点右上角“对局”可以更改设置，按 Esc 返回原局，开始新对局才会重置战场。
+In this 1-on-1 skirmish, you start at the western keep and the AI starts at the eastern keep. Destroy the opposing keep to win. Choose a battlefield and opponent in the lobby and press Enter. During play, open **Match** at the top right. Escape returns to the current match. Only starting a new match resets the battlefield.
 
-- **三桥河谷**中路开阔。**雾松林道**使用相同的河道和高地，增加阻挡视线和移动的密林，可以砍树开路。
-- **静态陪练**保留对方守军但不经营。**简单、普通、困难**改变决策频率、采集者目标和出征条件。双方起始均为 185 赤金、145 木材、6/9 人口，拥有主堡、哨塔、两名工匠、两名铁卫、一名星术师和守望者。双方主堡均有 600 生命，兵营、训练、科技、复苏和人口遵循相同约束。
-- 命令行可用 `--map ford|forest`、`--bot passive|easy|normal|hard` 跳过大厅。联机观战、指定种子与录像也会直接开始。未指定时选择三桥河谷和普通电脑。
+- **Three Bridges** has an open central route. **Mistpine Trail** keeps the rivers and high ground but adds forests that block sight and movement. Cut trees to open a path.
+- **Passive** defenders retaliate without developing the base. **Easy**, **Normal** and **Hard** change decision frequency, gathering targets and attack conditions. Both sides start with 185 gold, 145 wood, 6/9 population, a keep, a watchtower, two workers, two Iron Guards, an Astromancer and a Warden. Both keeps have 600 health and use the same barracks, training, research, revival and population rules.
+- Skip the lobby with `--map ford|forest` and `--bot passive|easy|normal|hard`. Spectating, an explicit seed or a replay also bypasses the lobby. The default is Three Bridges with Normal AI.
 
 ```sh
 bazel run --config=fast-ui //examples/ironwood:play_live
@@ -162,23 +162,23 @@ bazel run --config=fast-ui //examples/ironwood:play
 bazel run //examples/ironwood:play -- --4k
 ```
 
-首次构建会从 [Ironwood v1](https://github.com/smallsunsun1/xrack-assets/releases/tag/ironwood-v1) 下载约 17.5 MiB 的模型和贴图压缩包。Bazel 校验 SHA-256 并缓存。AOT 和自动化测试直接使用固定版本，`play_live` 会把缺少的资源放到本地 `assets/`。单独使用编辑器预览或解释器时，先执行 `bazel run //examples/ironwood:prepare_assets`。本地二进制内容有冲突时会停止并提示保留修改。详见[资源更新和离线构建](../../tools/example_assets/README.md)。
+The first build will download a model and texture package of approximately 17.5 MiB from [Ironwood v1](https://github.com/smallsunsun1/xrack-assets/releases/tag/ironwood-v1). Bazel performs SHA-256 verification and caches the files. AOT and automated testing use a fixed version. `play_live` will move missing resources to the local `assets/`. When using the editor preview or interpreter separately, `bazel run //examples/ironwood:prepare_assets` is executed first. If there are conflicts between local binary contents, the process will be stopped and a prompt will appear to allow for modifications. For more details, see [Resource updates and offline builds](../../tools/example_assets/README.md).
 
-- **调界面**。第一条命令启动后保持游戏运行，直接保存 [ironwood.xr](ironwood.xr)。布局、颜色、文案或已引用的 SVG 变动会触发热重载。兼容的修改会保留 Rust 对局、已有资源和动作连接。输入错误或接口不兼容时，上一版界面会继续运行。
-- **验证 AOT**。第二条命令使用编译后的界面。模型和共享贴图单独编译到 `ironwood_ui_meshes`。只改标题或布局时，Bazel 可以复用整个模型库。修改 Rust 逻辑或组件对外接口后，重新运行相应命令。
-- **测帧率和发布**。第三条命令使用默认优化级别。`--config=fast-ui` 只降低生成的 UI 和模型库的编译优化级别。
+- **Adjust the interface**. Leave the game running after the first command and save [ironwood.xr](ironwood.xr). Changes to layout, colors, text or referenced SVGs trigger a reload. Compatible edits preserve the Rust match, loaded assets and action connections. Invalid input or incompatible interfaces leave the previous UI running.
+- **Verify AOT**. The second command uses the compiled interface. Models and shared textures are compiled separately into `ironwood_ui_meshes`. When only the title or layout is changed, Bazel can reuse the entire model library. After modifying the Rust logic or the external interfaces of components, run the corresponding commands again.
+- **Measure the frame rate and release it**: The third command uses the default optimization level. `--config=fast-ui` only reduces the compilation optimization level of the generated UI and model libraries.
 
-普通窗口使用 1280 × 720 逻辑像素，`--4k` 会请求全屏并使用 3840 × 2160 的战场渲染纹理。实际显示取决于屏幕分辨率和缩放。完整对局由 Rust 宿主运行，单独预览 .xr 只会显示界面。
+The ordinary window uses a 1280 × 720 logical pixels. `--4k` will request full screen and use a 3840 × 2160 battlefield rendering texture. The actual display depends on the screen resolution and zoom level. The full game session is run by the Rust host. A single preview of.xr will only show the interface.
 
-### 窗口帧率与输入
+### Window frame rates and input
 
-本地对局按 20 Hz 推进模拟，显示帧在上一次与当前模拟姿态间插值。移动和动画因此最多落后一个模拟步。命令、选中状态、冷却及伤害仍使用当前游戏状态。新增实体、瞬移、跨步和模型切换直接采用当前姿态。`--fixed-poses` 可禁用插值。联网、观战和录像播放沿用各自的时钟。
+Local matches use 20 Hz for analog advancement, with the frame displayed as an interpolation between the previous and current analog pose. Movements and animations therefore lag by at most one analog step. Commands, selection states, cooldowns, and damage are still based on the current game state. New entities, teleportation, steps, and model switching directly use the current pose. `--fixed-poses` can disable interpolation. Networking, watching matches, and video playback follow their respective clocks.
 
-- `--queue-depth 2` 是默认值。GPU 最多并行处理两个在途提交，队列满时原生事件循环继续接收输入。`--queue-depth 1` 可以单独测量缩短队列的效果。
-- `--fps 0` 使用显示器允许的节奏，`--fps 60` 为动画设置频率上限。输入仍可请求刷新。在支持的 macOS Metal 层上，60 Hz 及其整数分频还使用最短显示时间约束，降低短帧之后错过刷新时机的概率。GPU 完成与实际呈现分开计时。
-- `--window-bench 14` 使用正式窗口启动固定种子对局，静音并从小地图下达移动指令，第 134 步切换英雄镜头，14 秒模拟时间后关闭。默认在窗口中请求 4K 战场，加上 `--4k` 则请求全屏。`--window-bench` 的参数范围为 8 到 120 秒。测试时不要暂停对局。
+- `--queue-depth 2` is the default value. The GPU can process up to two pending submissions in parallel. When the queue is full, the native event loop continues to accept inputs. `--queue-depth 1` can be used to measure the effect of reducing the queue size.
+- `--fps 0` uses the frame rate allowed by the monitor, while `--fps 60` sets an upper limit on the animation's frame rate. Input requests can still trigger a refresh. On supported macOS Metal layers, 60 Hz and its integer multiples also follow the shortest display time constraint, reducing the likelihood of missing refresh opportunities after short frames. The timing for GPU completion is separate from the timing for actual rendering.
+- In `--window-bench 14`, the fixed-seed match is started through the native window. Movements are commanded from the minimap. Step 134 involves switching the hero camera. After 14 seconds of simulation time, the process ends. By default, a 4K battlefield is requested within the window. With `--4k`, an full-screen request is made. The parameter range for `--window-bench` is 8 to 120 seconds. Do not pause the match during testing.
 
-以下命令在 macOS 上采集真实 Metal 呈现时间。先构建再采集，避免并发构建干扰。重复时请使用新目录。
+The following command collects real Metal rendering times on macOS. Build first, then collect the results to avoid interference from concurrent builds. Use a new directory if there are duplicates.
 
 ```sh
 bazel build //examples/ironwood:play
@@ -187,42 +187,42 @@ XRACK_FRAME_PROFILE_DIR="$recording" "$(bazel info bazel-bin)/examples/ironwood/
 python3 tools/profiling/window_presentations.py --warmup 3 --seconds 9 "$recording"
 ```
 
-以报告的 `raster` 确认场景实际像素尺寸和 MSAA 采样数，以 `surface` 确认最终呈现表面。每次均从第一次提交后预热三秒，再取连续九秒。测试输入时，在这九秒内按方向键。事件计时从窗口收到键盘等事件起，到对应 Metal drawable 呈现为止，不能覆盖物理设备延迟。无实际呈现反馈时工具会报告缺失。
+Use `raster` to confirm the actual pixel size and MSAA sampling rate of the report. Use `surface` to confirm the final rendered surface. Warm-up for three seconds after the first submission, and then take nine consecutive seconds. During the test input, press the direction keys during these nine seconds. The event timer starts from the moment the window receives events such as keyboard input, until the corresponding Metal drawable is rendered. It cannot overlap with the physical device's latency. The tool will report a missing feedback if there is no actual rendering.
 
-### 2026-12-17 原生窗口实测
+### Native window measurements on 2026-12-17
 
-Apple M1 Max，24 核 GPU，内置屏幕最高 120 Hz。正式构建使用默认 Rust 路径，未链接 XRG 编译器。战场渲染纹理为 3840 × 2160，保留 4× MSAA、环境光遮蔽和 PCF16。窗口呈现表面为 2560 × 1440，全屏为 3456 × 2168。未测试外接 4K 显示器。窗口内的上下不透明面板遮住了战场的一部分，渲染器通过裁剪减少了隐藏区域的颜色绘制及 AO 计算，完整深度仍供邻域采样使用。
+Apple M1 Max, with a 24-core GPU, has a built-in screen with a maximum refresh rate of 120 Hz. The official build uses the default Rust path, without linking the XRG compiler. The battlefield rendering texture is 3840 × 2160, with 4× MSAA, ambient occlusion, and PCF16 features retained. The window's display resolution is 2560 × 1440, and the full screen resolution is 3456 × 2168. No external 4K monitors were tested. The opaque panels at the top and bottom of the window cover part of the battlefield, and the renderer reduces the color rendering and AO calculations for the hidden areas through clipping. The full depth is still available for neighborhood sampling.
 
-| 场景 | 轮数 | 实际呈现 FPS | 间隔 P95 | 间隔 P99 |
+| Scene | Number of wheels | The actual FPS value displayed | Interval: P95 | Interval: P99 |
 | --- | ---: | ---: | ---: | ---: |
-| 窗口，默认 | 3 | 78.81 | 20.83 ms | 25.00 ms |
-| 全屏，默认 | 3 | 79.37 | 20.83 ms | 25.00 ms |
-| 窗口，限 60 FPS | 2 | 59.85 | 16.67 ms | 16.67 ms |
-| 全屏，限 60 FPS | 2 | 60.00 | 16.67 ms | 16.67 ms |
+| Window, default | 3 | 78.81 | 20.83 ms | 25.00 ms |
+| Full screen, default | 3 | 79.37 | 20.83 ms | 25.00 ms |
+| Window, with a limit of 60 FPS | 2 | 59.85 | 16.67 ms | 16.67 ms |
+| Full screen, with a limit of 60 FPSs | 2 | 60.00 | 16.67 ms | 16.67 ms |
 
-FPS 取各轮平均帧率的中位数，间隔百分位合并同组各轮数据计算。限帧的全屏组最长间隔 20.83 ms。未限帧的全屏组三轮范围为 75.55 到 79.41 FPS。另起进程仅向测试程序投递左右方向键的按下与释放事件。全屏默认组共采集 143 个输入样本，事件到呈现耗时 P50、P95、P99 依次为 32.89、40.51、47.27 ms。全屏限帧组 142 个样本为 41.20、45.84、59.20 ms，输入期间帧率中位数为 59.68 FPS，帧间隔 P99 为 25.00 ms。每轮先预热三秒，再取连续九秒。后台构建或测试与测量重叠时重跑整轮。一轮全屏测量的呈现回调提前停止，629 帧只匹配 277 帧，已排除并补测。
+Report the median of run-average FPS values and pool the frame intervals within each group for percentile calculations. The longest capped full-screen interval was 20.83 ms. Uncapped full-screen runs ranged from 75.55 to 79.41 FPS. A separate process sent left and right arrow press and release events to the test application only. In the default full-screen group, 143 input samples yielded event-to-presentation P50, P95 and P99 values of 32.89, 40.51 and 47.27 ms. The corresponding values for 142 capped samples were 41.20, 45.84 and 59.20 ms. During input the median frame rate was 59.68 FPS with a P99 interval of 25.00 ms. Each round used three seconds of warm-up and nine consecutive seconds of sampling. Rounds that overlapped builds or tests were repeated. One full-screen run lost presentation callbacks early, matching only 277 of 629 frames. It was excluded and repeated.
 
 
-## 第一次上手
+## Getting started
 
-### 2026-12-17 渲染器分组对照
+### Renderer groups on 2026-12-17
 
-同一台 Apple M1 Max，使用上述 14 秒固定种子窗口回放。内部纹理 3840 × 2160、4× MSAA、环境光遮蔽、2048 方向光阴影、PCF16 和两帧队列。此次系统锁屏，未取得完整显示时间戳。即使请求全屏，运行记录中的窗口表面仍然是 2560 × 1440。下面统计的是窗口提交节奏，不能和前面解锁时的实际呈现 FPS 直接对比。
+The same Apple M1 Max was used, with the 14-second fixed-seed window replay. The internal texture resolution is 3840 × 2160, with 4× MSAA, ambient occlusion, 2048 directional light shadows, PCF16, and a two-frame queue. This time, the system lock screen did not provide a complete display of the timestamp. Even when the full screen was requested, the window surface in the running record still had a resolution of 2560 × 1440. The statistics below represent the rate at which the window was submitted, and cannot be directly compared with the actual FPS when the screen was unlocked before.
 
-| 对照范围 | 基线提交 Hz | 候选提交 Hz | 基线 P99 ms | 候选 P99 ms |
+| Range of Comparison | Baseline submission frequency in Hz | Candidate submission rate in Hz | Baseline P99 ms | Candidate P99 ms |
 | --- | ---: | ---: | ---: | ---: |
-| 237a5c22 渲染器与加入簇流送等改动后的工作区 | 84.41 | 84.54 | 24.83 | 23.94 |
-| 同期工作区与精简 HDR 输出路径 | 84.29 | 85.09 | 24.18 | 23.85 |
-| 同期工作区与增加共享深度、接收点和蒙皮支持的版本 | 84.31 | 85.14 | 24.47 | 23.89 |
-| 237a5c22 渲染器与本轮最终版 | 84.34 | 85.01 | 24.83 | 23.34 |
+| 237a5c22 The renderer and changes such as joining clusters in the streaming environment | 84.41 | 84.54 | 24.83 | 23.94 |
+| Current checkout with a simplified HDR output path | 84.29 | 85.09 | 24.18 | 23.85 |
+| The same-time workspace and versions with increased shared depth, receiver points, and skinning support | 84.31 | 85.14 | 24.47 | 23.89 |
+| 237a5c22 Renderer and this round's final version | 84.34 | 85.01 | 24.83 | 23.34 |
 
-前三组各版本两轮，末组各版本四轮。采用交替顺序，末组一轮检测到后台编译，单独保留并补测。每轮预热三秒后采样九秒，频率取逐轮算术平均，P99 合并同组同版本的帧间隔计算。基线通过 Bazel 包路径只替换渲染器源码。游戏输入、战场和画质一致。最终版对照的频率增幅约 0.79%，样本不足以证明跨设备或不同地图上的稳定增益。
+The first three groups each have two rounds, and the last group has four rounds. The rounds are arranged in an alternating order. The last round is detected by the backend compiler, and it is retained separately for additional testing. Each round starts with a warm-up of three seconds, followed by a sampling period of nine seconds. The frequency is calculated as the arithmetic average of each round. The P99 is calculated by combining the frame intervals of frames from the same version within the same group. The baseline is updated using the Bazel package path to only replace the renderer's source code. The input, battlefield, and quality of the game remain consistent. The final version shows a frequency increase of approximately 0.79%. The sample size is not sufficient to prove the stable gain across different devices or maps.
 
-运行时视图计划的 `world` 为 `false`，本例走普通 `SceneView3D`，未注册虚拟几何批次。发生变化的常规路径是无色调映射的等尺寸不透明 HDR 输出。它保留线性 HDR 中间纹理和 MSAA，在最终 sRGB 写出时省去调色、采样缩放等通用逻辑。存在透明合成、动态调色或后处理时保留对应的通用路径。两次英雄镜头切换附近的 14 帧离屏 4K RGBA 数据在五个构建中逐字节相同。
+The runtime view plan reports `world` as `false`. The example uses ordinary `SceneView3D` with no virtual geometry batches. The change affects same-size opaque HDR output without tone mapping. It keeps the linear HDR intermediate texture and MSAA while bypassing general color grading and resampling during final sRGB output. Transparency, dynamic grading and postprocessing still use their general paths. All five builds produced byte-identical offscreen 4K RGBA values for 14 frames around the two hero camera cuts.
 
-最终版四轮中有两轮在约 7.34 秒出现 66.89 和 68.47 ms 的提交间隔。第二轮第 636 帧绘制耗时 54.67 ms，前一帧为 3.05 ms，获取表面分别为 0.062 和 0.045 ms。独立的 GPU 标记运行也有一次相近的停顿。离屏回放在第 147 步有资源上传，尚未确定两者的因果关系。
+In the final version, two of the four frames had submission intervals of 66.89 and 68.47 ms, respectively, occurring at approximately 7.34 seconds. The time taken for the 636th frame in the second round was 54.67 ms, with the previous frame taking 3.05 ms. The surface acquisition times were 0.062 ms and 0.045 ms, respectively. There was also a similar pause during the independent GPU marking process. Resource upload occurred at step 147 in the replay, but the causal relationship between these two events is still unclear.
 
-要区分命令提交和 GPU 完成，可在 macOS 单独使用 `--gpu-timing`。它只用于 `--window-bench`，增加 Metal 标记和诊断日志，默认关闭。标记的完成时间间隔表示 GPU 完成节奏，不能视为单帧着色器耗时。下面的离屏回放另行收集阶段计时。
+To distinguish between command submission and GPU completion, use `--gpu-timing` in macOS. It is only used for `--window-bench`, with the Metal tag and diagnostic logs enabled by default. The completion time interval represents the GPU completion rate and cannot be considered as the time taken by a single frame shader. The offscreen replay is collected separately for stage timing.
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -233,20 +233,20 @@ XRACK_FRAME_PROFILE_DIR="$recording" "$bin/play" --window-bench 14 --gpu-timing 
 XRACK_XRG_DUMP=1 "$bin/frame_bench" --uhd --profile --skip 102 --warmup 18 --frames 68 >"$recording/probe.csv" 2>"$recording/probe.log"
 ```
 
-### 统一几何与交战预加载
+### Unified geometry and preloading for combat
 
-战场使用 `preload-meshes` 在开局分帧预热角色、建筑和地图据点。首批十个网格覆盖常规交战，后续七个覆盖泉水、岗哨、信标、商队、铁匠铺、民居和兵营。第 145 和 147 个模拟步原本合计有 10 次网格上传、604,152 字节顶点数据、2 次场景图片上传和 20 层材质纹理上传，预热后这些计数均为零。第 134 和 183 步切换镜头前后的 14 帧离屏回放保留了同样的 4K RGBA 输出。
+In the battlefield, use `preload-meshes` to warm-up the characters, buildings, and map points at the beginning of the game. The first ten meshes cover regular combat areas, while the following seven cover sources of water, sentries, beacons, caravans, blacksmiths' shops, residential buildings, and barracks. Steps 145 and 147 originally involved 10 mesh uploads, 604,152 bytes of vertex data, 2 scene image uploads, and 20 layers of material textures. After the warm-up, all these counts were zero. The 14 frames of offscreen playback before and after the switch between cameras in steps 134 and 183 retained the same 4K RGBA output.
 
-普通网格沿用原生材质。较大的合格模型自动使用[共享 GPU 三角形筛选](../../docs/engine-production.md#普通模型与流送几何共用主颜色管线)。可用 `frame_bench --triangles auto`、`--triangles hardware` 和 `--triangles hybrid` 分别检查自动选择、原始硬件路径和强制候选。保留现有的 4× MSAA 设置。使用 `--profile` 时，标准错误中 `triangles` 行的列依次为模拟步、新筛选次数、复用次数、经过共享路径的批次数和预加载的网格数。
+The native material is used for ordinary meshes. For larger qualified models, [Shared GPU triangle filtering](../../docs/engine-production.md#sharing-the-main-color-pipeline-between-ordinary-models-and-streamed-geometry) is automatically applied. `frame_bench --triangles auto`, `--triangles hardware`, and `--triangles hybrid` can be used to check automatic selection, original hardware path, and forced candidates. The existing 4× MSAA setting is retained. When using `--profile`, the columns in the standard error for `triangles` row include the simulation step, number of new filterings, number of reuse times, number of batches passed through the shared path, and the number of pre-loaded meshes.
 
-可选的几何校准比较直接绘制、1,024 组和 128 组两个筛选阈值。手动指定 `hardware`、`hybrid` 或同时开启 XRG 的 `tune` 模式会被拒绝。可用以下命令查看每组校准的 GPU 中位数和最后选择。
+The optional geometric calibration involves two filtering thresholds: direct rendering and 1,024 groups and 128 groups. Manual specification of `hardware`, `hybrid`, or the `tune` mode with XRG will be rejected. The median GPU and the last selected value for each group of calibrations can be viewed using the following commands.
 
 ```sh
 bazel build //examples/ironwood:frame_bench
 XRACK_TRIANGLE_TRACE=1 "$(bazel info bazel-bin)/examples/ironwood/frame_bench" --uhd --skip 101 --warmup 24 --frames 200 --calibrate-triangles
 ```
 
-`threshold=4294967295` 表示该组直接绘制。某候选没有对应模型时会跳过，中位数列记为 0。`saved_source_bytes` 累计统计省去的重复几何源缓冲字节。视口 GPU 时间不含宿主模拟和窗口呈现。
+`threshold=4294967295` indicates that this group is directly rendered. If a candidate does not have a corresponding model, it will be skipped. The middle column is marked as 0. `saved_source_bytes` represents the cumulative number of buffer bytes for redundant geometric sources that were omitted. The viewport GPU time does not include host simulation and window rendering.
 
 ```sh
 bazel build //examples/ironwood:frame_bench
@@ -259,69 +259,69 @@ do
 done
 ```
 
-在 86 帧诊断中，自动策略有 86 个批次使用共享路径，其中 83 次直接复用现有索引，只需要三次重新筛选。强制使用时有 3,844 个合格批次，其中 2,666 次需要重新计算。双缓冲离屏对照各两轮，自动、硬件和强制候选的平均吞吐分别为 77.37、77.24 和 67.79 帧/秒。小网格的额外工作会抵消可见性筛选的收益。可选的 [MLIR 校准](../../mlir/docs/FrameProfile.md#在-ironwood-核对-gpu-反馈) 另行运行。
+In the 86-frame diagnosis, the automatic policy was used for 86 batches via shared paths. Out of these, 83 cases directly reused existing indexes, requiring only three re-screenings. When forced to use, there were 3,844 valid batches, of which 2,666 required recalculation. The average throughput for automatic, hardware-based, and forced candidates was 77.37, 77.24, and 67.79 frames per second, respectively. The additional work for small meshes offsets the benefits of visibility filtering. The optional [MLIR calibration](../../mlir/docs/FrameProfile.md#check-gpu-feedback-in-ironwood) will run separately.
 
-#### 同机原生窗口对照
+#### Native window comparison on one machine
 
-本组使用本轮修改前保存的 Ironwood 构建为基线。每个版本 4 轮，按两种相反顺序交替运行。每轮 14 秒，预热 3 秒后分析 9 秒。Apple M1 Max、Metal、3840 × 2160 战场、2560 × 1440 的窗口表面，保留 4× MSAA、环境光遮蔽和 PCF16。锁屏期间没有完整屏幕呈现回执，表中只统计提交间隔。
+This group uses the Ironwood build saved before this round of modifications as the baseline. Each version has 4 rounds, with alternating runs in two opposite sequences. Each round lasts for 14 seconds, with a warm-up of 3 seconds followed by analysis for 9 seconds. For Apple M1 Max, Metal, 3840 × 2160 battlefield, and 2560 × 1440 window surfaces, 4× MSAA, ambient occlusion, and PCF16 are retained. There is no full screen presentation during the lock screen period. Only the submission intervals are counted in the table.
 
-| 版本 | 平均提交 Hz | P95 ms | P99 ms | 全部样本最长 ms | 7.20–7.50 秒内峰值 ms |
+| version | Average submission rate in Hz | P95 ms | P99 ms | The maximum length of all samples in milliseconds | Peak value within 7.20–7.50 seconds, in milliseconds |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 同期基线 | 85.24 | 18.16 | 23.61 | 31.72 | 30.18 |
-| 自动策略和索引复用 | 85.56 | 17.55 | 22.75 | 30.04 | 29.94 |
+| Baseline for the same interval | 85.24 | 18.16 | 23.61 | 31.72 | 30.18 |
+| Automatic policy management and index reuse | 85.56 | 17.55 | 22.75 | 30.04 | 29.94 |
 
-平均提交频率变化约 0.37%。独立采集完成标记时，GPU 完成频率为 85.45 Hz。早期基线 A1 在第 636 帧出现 70.73 ms 间隔，前一帧为 11.82 ms。最终版四轮交战采样未复现该尖峰，同期基线也未复现。预加载确实消除了相关模拟步的网格和图像上传，尚不能断言长帧已彻底解决。排除首次绘制后，开局 59 帧中最大绘制时间的逐轮中位数从 4.59 ms 升至 9.11 ms。
+The average submission frequency changes by approximately 0.37%. When the independent collection completion marker is reached, the GPU completion frequency is 85.45 Hz. In the early baseline A1, a peak of 70.73 ms occurred at frame 636, with the previous frame being 11.82 ms. The final version of the four-round combat sample did not reproduce this peak, and the baseline also did not reproduce it. Preloading indeed eliminated the mesh and image uploads related to the simulation steps. It is still not possible to assert that long frames have been completely resolved. After excluding the initial rendering, the median rendering time per round in the first 59 frames increased from 4.59 ms to 9.11 ms.
 
-最终版 C6 第 567 帧接近英雄镜头切换，间隔 30.04 ms，其中准备 13.51 ms、获取表面 0.07 ms、绘制 10.67 ms。第 566 帧分别为 12.28、3.06、0.07、3.50 ms。后续应分开追踪切换镜头时的 UI 重新布局和首批可见物体准备开销。
+In the final version of C6, at frame 567, there is a transition between hero shots, with an interval of 30.04 milliseconds. Of this time, 13.51 milliseconds is spent on preparation, 0.07 milliseconds for acquiring the surface, and 10.67 milliseconds for rendering. At frame 566, the respective times are 12.28, 3.06, 0.07, and 3.50 milliseconds. Subsequently, the UI layout during camera transitions and the preparation time for the first visible objects should be tracked separately.
 
-#### 复用原生缓冲后的对照
+#### Results after reusing native buffers
 
-在同一台 M1 Max 上另取上一版已预加载、可复用索引的程序作对照。沿用上面的窗口设置，排除与编译任务重叠的轮次。每版保留两轮，上一版和直接读取顶点及索引的版本平均提交分别为 85.51 和 85.34 Hz，P99 分别为 22.60 和 23.00 ms。新版另开 Metal 标记测得 85.14 Hz 的完成频率。没有有效的显示回执，不能据此断言达到了稳定的到屏帧率。
+On the same M1 Max, another version of the pre-loaded and reusable index program was used for comparison. The same window settings were applied, and rounds that overlapped with the compilation tasks were excluded. Two rounds were reserved for each version. The average submission rates for the previous version and the version that directly read vertex and index data were 85.51 and 85.34 Hz, respectively. The P99 values were 22.60 and 23.00 ms. The new version had a completion rate of 85.14 Hz when measured with the Metal marker. Without any valid display feedback, it cannot be concluded that a stable frame rate has been achieved.
 
-86 帧诊断中默认策略省去 2,887,680 字节重复源数据，依然只重新筛选 3 次。双缓冲离屏吞吐为上一版 76.99、新版 77.17、在线校准 76.50、直接绘制 77.11、强制筛选 68.20 帧/秒。新版默认取四轮，其余各两轮。当前样本没有显示出可靠的整帧提速，默认保持固定阈值。可选 MLIR 单独校准，下一进程恢复了同一份 Joint 方案。六种配置在两次切换附近的 14 帧 RGBA 摘要一致。
+In the 86-frame diagnosis, the default policy eliminates 2,887,680 bytes of duplicate source data, and still only re-screening is performed 3 times. The double-buffering offscreen throughput is 76.99 for the previous version, 77.17 for the new version, 76.50 for online calibration, 77.11 for direct rendering, and 68.20 frames per second for forced filtering. The new version defaults to four rounds, with the remaining rounds also being re-screened. No reliable improvement in frame rate was observed in the current samples, and the fixed threshold is retained by default. Optional MLIR calibration can be performed separately, and the same Joint scheme is used in the next process. The six configurations show consistency in the RGBA summary of 14 frames within a two-switch interval.
 
-新版一次回放的第 563 到 564 帧，间隔从 11.51 增至 30.14 ms。准备耗时从 2.85 增至 13.41 ms，绘制耗时从 3.26 增至 10.40 ms，获取表面约 0.05 ms。第 565 帧的准备耗时又降到 2.55 ms。进一步定位长帧时应同时检查镜头切换的场景准备和绘制录制。
+In the 563rd to 564th frames of the new version of the replay, the interval increased from 11.51 ms to 30.14 ms. The preparation time increased from 2.85 ms to 13.41 ms, and the rendering time increased from 3.26 ms to 10.40 ms. The acquisition time was approximately 0.05 ms. The preparation time for the 565th frame dropped to 2.55 ms. When positioning longer frames, it is necessary to check the scene preparation and rendering during the camera switch.
 
-#### 地块和实例的增量更新
+#### Incremental tile and instance updates
 
-普通玩家窗口用地块坐标、LOD 和格内序号作为场景装饰的稳定行键。载入另一张地形时重置这些键。实时编辑入口保留相同内容的值快照。实例数量变化时，渲染器可以继续使用容量足够且没有被本帧其他绘制引用的缓冲。缩短只读前缀时不必覆盖尾部，重新增长时会显式写入新出现的行。
+The ordinary player window uses tile coordinates, LOD, and grid sequence as stable keys for scene decoration. These keys are reset when loading another terrain. The real-time editing interface retains snapshots of the same values. When the number of instances changes, the renderer can continue to use buffers that have sufficient capacity and have not been referenced by other rendering operations in this frame. There is no need to overwrite the trailing part when shortening the read-only prefix. It will be explicitly written when it grows back.
 
-`frame_bench --profile` 的 `stage` 行中，模拟步后依次为输入和推进耗时（纳秒）、网格上传次数、顶点字节、实例字节、材质 mip 层数、场景图片上传次数、颜色压缩上传次数、视口缓存分配次数及临时池缓存和在途字节。复测切换镜头时同时核对第 133、134、136、183 和 185 步。对原生窗口可用 `--window-bench 8` 让切镜位置保留在短期绑定和布局记录内，较长的 `--window-bench 14` 则用于统计稳态提交间隔。
+In the `stage` row of `frame_bench --profile`, the following items are listed in order of importance: input and rendering time (in nanoseconds), number of mesh uploads, vertex bytes, instance bytes, number of material mip layers, number of scene image uploads, number of color compression uploads, number of viewport cache allocations, and temporary pool cache and bytes in transit. When switching between cameras during the re-test, steps 133, 134, 136, 183, and 185 are all checked. For native windows, `--window-bench 8` is used to retain the camera switching position within the short-term binding and layout records. The longer `--window-bench 14` is used for statistics on steady-state submission intervals.
 
-同机再次比较增量更新和额外资源预热。上一版已包含最初十个网格的预热。M1 Max、Metal、4K 光栅、4× MSAA，窗口表面 2560 × 1440。各两轮，窗口按上一版、本版、本版、上一版运行。窗口每轮统计第 3 到第 12 秒，离屏队列深度为 2，每轮预热 24 帧后连续计时 100 帧。
+Compare the incremental updates and the warm-up of additional resources on the same machine. The previous version already included the warm-up for the first ten meshes. M1 Max, Metal, 4K raster, 4× MSAA, with a window size of 2560 × 1440. Each round of operation involves the window running in the order of previous version, this version, this version, previous version. The statistics for each round cover the 3rd to 12th seconds, with a screenless queue depth of 2. After 24 frames of warm-up in each round, continuous timing is performed for 100 frames.
 
-| 版本 | 窗口提交 Hz | P99 ms | 切镜峰值均值 ms | 离屏完成 Hz |
+| version | Window submission rate in Hz | P99 ms | Mean value of peak values of the cut-off mirror: ms | Complete outside the screen, in Hz |
 | --- | ---: | ---: | ---: | ---: |
-| 上一版 | 85.32 | 23.38 | 30.51 | 77.34 |
-| 增量更新和额外预热 | 85.46 | 22.50 | 29.87 | 76.74 |
-| 可选 MLIR 自动调度 | 未测 | 未测 | 未测 | 76.99 |
+| Previous version | 85.32 | 23.38 | 30.51 | 77.34 |
+| Incremental updates and additional warm-up | 85.46 | 22.50 | 29.87 | 76.74 |
+| Optional MLIR automatic dispatch | Not measured | Not measured | Not measured | 76.99 |
 
-切镜列取每轮第 6.32 至 6.68 秒的最长提交间隔，再取均值。独立 Metal 标记测得新版 GPU 完成频率 85.34 Hz。系统没有返回可用的呈现时间戳。四种配置（另含固定联合调度）在两次切镜附近各 14 帧的 4K RGBA 摘要一致。独立诊断里第 136 和 185 步的网格上传合计从 504,840 字节降至零，预先准备仍会产生开局开销。吞吐变化较小，不能据此判断哪条路径普遍更快。
+The longest submission interval from 6.32 to 6.68 seconds per frame was taken, and then the average was calculated. The frequency of completion for the new GPU with independent Metal markers is 85.34 Hz. No available presentation timestamps were returned by the system. The 4K RGBA summaries of 14 frames each near the two cuts for the four configurations (including fixed combined dispatch) were consistent. In the independent diagnosis, the total mesh upload from step 136 to step 185 decreased from 504,840 bytes to zero, indicating that pre-prepared settings still result in initial setup overhead. The change in throughput was minimal, so it is not possible to determine which path is generally faster.
 
-8 秒回放中，第 563、564、565 帧间隔分别为 11.46、29.12、6.21 ms，绑定求值次数分别为 517、4,390、517。第 564 帧有两次布局，准备和绘制耗时分别为 12.97 和 10.22 ms。额外预热常用字形的独立对照没有降低切镜峰值，未启用该方案。仍需检查相同模拟步内的输入发布、绑定重新求值和布局复用。
+The 8-second replay shows that the intervals between frames 563, 564, and 565 are 11.46, 29.12, and 6.21 milliseconds respectively. The number of times the binding evaluation was performed is 517, 4,390, and 517 respectively. There are two layout changes in frame 564, with the preparation and rendering times being 12.97 and 10.22 milliseconds respectively. The additional warm-up for the common shape comparison did not reduce the peak value of the cut-off effect. This approach was not used. It is still necessary to check the input publishing, binding re-evaluation, and layout reuse within the same simulation step.
 
-#### 增量更新对照
+#### Incremental update results
 
-后续版本为普通记录重复行增加字段级依赖，为带变换的 HUD 重复行复用局部布局。角色插值直接使用固定步的剩余比例，动画回调仍按顺序派发。游戏只在列表内容发生变化时替换相同归属的快照。切换选中对象、英雄、聚焦兵种或编队页时会重新发布交互列表。通用实现与边界见[固定模拟步和 UI 增量更新](../../docs/engine-production.md#固定模拟步和-ui-增量更新)。
+In subsequent versions, additional fields will be added for unit type dependency in regular record duplicates. For HUD duplicates with transformations, local layouts will be reused. Character interpolation will directly use the remaining proportion of the fixed step, and animation callbacks will still be distributed in order. The game will only replace snapshots with the same ownership when the content in the list changes. When switching between selected objects, heroes, focused unit types, or formation pages, the interaction list will be reissued. The general implementation and boundaries are specified in [Fixed the simulation step and UI incremental updates](../../docs/engine-production.md#fixed-simulation-steps-and-incremental-ui-updates).
 
-在 Apple M1 Max、Metal 上，使用上一节已经包含几何预热的最终版本为基线。窗口与离屏都保持同一组战斗指令。以下正式计时排除了检测到编译或其他测试并发的轮次。
+On Apple M1 Max and Metal, we use the final version of the geometry warm-up that was included in the previous section as the baseline. Both windows and offscreen elements have the same set of command settings. The following official timing excludes any rounds where compilation or other tests are being performed simultaneously.
 
-| 指标 | 上一版 | 增量更新版 |
+| Indicators | Previous version | Incremental update version |
 | --- | ---: | ---: |
-| 720p 离屏双缓冲完成速率 | 113.80 FPS | 135.35 FPS |
-| 4K 离屏双缓冲完成速率 | 77.24 FPS | 78.81 FPS |
-| 原生窗口平均提交频率 | 85.52 Hz | 85.74 Hz |
-| 每帧平均准备耗时 | 3.47 ms | 2.37 ms |
-| 每帧平均绘制耗时 | 3.55 ms | 3.55 ms |
-| 提交间隔 P95 | 17.36 ms | 14.31 ms |
-| 提交间隔 P99 | 22.13 ms | 19.40 ms |
-| 切镜附近的最长提交间隔均值 | 29.72 ms | 27.30 ms |
+| 720p Off-Screen Double Buffering Completion Rate | 113.80 FPS | 135.35 FPS |
+| 4K Off-screen Double Buffering Completion Rate | 77.24 FPS | 78.81 FPS |
+| Average submission frequency of native windows | 85.52 Hz | 85.74 Hz |
+| Average preparation time per frame | 3.47 ms | 2.37 ms |
+| Average rendering time per frame | 3.55 ms | 3.55 ms |
+| Submission interval: P95 | 17.36 ms | 14.31 ms |
+| Submission interval: P99 | 22.13 ms | 19.40 ms |
+| The average maximum interval between commits near the cut-off point | 29.72 ms | 27.30 ms |
 
-窗口使用 3840 × 2160 光栅、4× MSAA 和 2560 × 1440 表面，每版三轮。每轮 14 秒，分析第 3 至 12 秒。取每轮第 6.3 至 6.7 秒内最大提交间隔，再对三轮取平均。峰值附近仍有明显的 CPU 准备和绘制开销。另开 Metal 完成标记时新版测得 85.58 Hz。系统没有提供可用的显示回执，以上结果无法证明稳定的到屏帧率。
+The window uses a 3840 × 2160 resolution, with 4× MSAA and a 2560 × 1440 surface. Each frame lasts for 14 seconds, and the analysis is conducted from the 3rd to the 12th second of each frame. The maximum submission interval within the 6.3 to 6.7 seconds of each frame is taken, and then the average of the three frames is calculated. There is still significant CPU preparation and rendering overhead near the peak values. When the Metal completion marker is activated, the new version measures a frame rate of 85.58 Hz. The system does not provide an available display refresh rate, so the above results cannot be considered as a stable frame rate.
 
-8 秒短回放每版两轮，核对第 5.50 至 7.55 秒。按布局执行和复用之和分类，多次准备帧的绑定求值中位数从 3,365 降至 251，布局由执行两次变成一次执行和一次复用。单次准备帧的求值中位数从 517 降至 158。新版一个切镜样本的第 564、565、566 帧间隔依次为 11.86、27.15、5.75 ms，绑定求值分别为 158、3,469、159 次。不要用普通模拟帧的中位数代表切镜帧。
+A short replay of 8 seconds for each version, with verification from 5.50 to 7.55 seconds. Classified by the sum of execution and reuse, the median number of bindings for frames prepared multiple times decreased from 3,365 to 251. The layout changed from two executions to one execution and one reuse. The median number of bindings for frames prepared once decreased from 517 to 158. In the new version, the intervals between frames 564, 565, and 566 were 11.86, 27.15, and 5.75 milliseconds respectively, with the number of bindings being 158, 3,469, and 159 times respectively. Do not use the median of ordinary simulation frames to represent the frames of the split mirror.
 
-离屏使用队列深度 2，预热 24 帧后取 100 帧。每版每个分辨率四轮，按两种相反顺序交替运行。每帧推进一次固定模拟步。两次切镜附近的 14 个 4K RGBA 摘要和绘制负载一致。
+Use a queue depth of 2 outside the screen, warm-up for 24 frames, and then select 100 frames. Each version is processed in four rounds for each resolution, with alternating sequences in opposite orders. Each frame advances by a fixed simulation step. The 14 4K RGBA summaries near the cut-off point are consistent with the rendering load.
 
 ```sh
 bazel build //examples/ironwood:play //examples/ironwood:frame_bench
@@ -333,28 +333,28 @@ XRACK_FRAME_PROFILE_DIR="$out" "$bin/play" --window-bench 8
 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --queue-depth 2
 ```
 
-### 4K 战场的实际呈现与增量渲染
+### 4K presentation and incremental rendering
 
-在 Apple M1 Max、32 GB、Metal 上，以前一节 UI 增量版的二进制为基线，用同一台机器交替运行两版。均保留 3840 × 2160 光栅、4× MSAA、PCF16 阴影、动态单位插值和两帧在途上限，使用默认 Rust 渲染器。改动和回退条件见[逐帧复用模型与屏幕空间结果](../../docs/engine-production.md#逐帧复用模型与屏幕空间结果)。
+On the Apple M1 Max, 32 GB, and Metal platform, the previous version of the UI incremental binary was used as the baseline. Both versions were run on the same machine. Both versions retained a resolution of 3840 × 2160, 4× MSAA, PCF16 shadows, dynamic unit interpolation, and two frames in the pipeline. The rendering was done using the default Rust renderer. For details on the changes and backports, see [Frame by frame reuse model and screen space results](../../docs/engine-production.md#reusing-models-and-screen-space-results-across-frames).
 
-| 指标 | 上一版 | 本轮 |
+| Indicators | Previous version | This round |
 | --- | ---: | ---: |
-| 全屏呈现，三轮平均 | 79.93 FPS | 99.87 FPS |
-| 全屏呈现间隔中位数 | 12.50 ms | 8.33 ms |
-| 全屏呈现间隔 P95 | 16.67 ms | 16.67 ms |
-| 全屏呈现间隔 P99 | 20.83 ms | 25.00 ms |
-| 全屏超出 90 FPS 帧预算的间隔占比 | 52.7% | 18.1% |
-| 普通窗口呈现，两轮平均 | 75.08 FPS | 108.09 FPS |
-| 普通窗口呈现间隔 P99 | 25.00 ms | 16.67 ms |
-| 4K 离屏双缓冲完成速率，四轮平均 | 73.45 FPS | 91.17 FPS |
+| Full screen display, average for three wheels | 79.93 FPS | 99.87 FPS |
+| Median interval for full-screen display | 12.50 ms | 8.33 ms |
+| Full-screen display interval: P95 | 16.67 ms | 16.67 ms |
+| Full-screen display interval: P99 | 20.83 ms | 25.00 ms |
+| The proportion of intervals where the full screen exceeds the 90 FPS frame budget | 52.7% | 18.1% |
+| Normal window display, average for two rounds | 75.08 FPS | 108.09 FPS |
+| The normal window shows an interval of P99 | 25.00 ms | 16.67 ms |
+| 4K Off-screen Double Buffering Completion Rate, Average of Four Rounds | 73.45 FPS | 91.17 FPS |
 
-全屏的 Metal 表面为 3456 × 2168，普通窗口为 2560 × 1440。每轮运行 14 秒，取第 3 至 12 秒。全屏两版分别取得 2,158 和 2,695 条完整的呈现回执，均无重复时间戳。按轮次平均帧率，汇总轮内相邻呈现间隔计算分位数。没有测试原生 3840 × 2160 外接显示器。
+The native Metal interface has dimensions of 3456 × 2168, while the regular window size is 2560 × 1440. Each run takes 14 seconds, with samples taken from the 3rd to 12th seconds. The two versions of the native interface each received 2,158 and 2,695 complete presentation records, with no duplicate timestamps. The median frame rate per run was calculated by averaging the intervals between adjacent presentations within each run. No tests were conducted on a native 3840 × 2160 external monitor.
 
-新版三轮全屏为 102.32、87.05、110.26 FPS。前两轮第 10 至 12 秒约为 60 FPS，第三轮同一段约 86 FPS。三轮 CPU 平均准备时间均在 2.03 至 2.05 ms，获取显示表面平均花费分别为 1.71、4.78、0.91 ms。另一次全屏启用 `--gpu-timing`，测得 Metal 完成标记 109.41 Hz、实际呈现 109.49 FPS。该轮独立计时，无法据此确定前两轮降速的原因。平均性能超过 90 FPS，仍有慢帧，尤其要关注全屏 P99。
+The new version of the three-wheeled mode achieved 102.32, 87.05, and 110.26 FPS for full-screen display. The first two rounds had approximately 60 FPS in the 10th to 12th seconds, while the third round had approximately 86 FPS for the same segment. The average preparation time for the three-wheeled mode was between 2.03 and 2.05 milliseconds, with the average time spent on acquiring the display surface being 1.71, 4.78, and 0.91 milliseconds respectively. Another instance where `--gpu-timing` was used for full-screen display showed that Metal completed 109.41 Hz of markers, with an actual rendering rate of 109.49 FPS. This round was timed independently, so it is not possible to determine the reasons for the slowdown in the previous two rounds. The average performance exceeded 90 FPS, but there were still slow frames, especially regarding the P99 full-screen display.
 
-离屏沿用前一节的 4K 队列命令，按正向和逆向顺序交替运行上一版、本轮默认、本轮设置 `XRACK_INCREMENTAL_AO=0`。关闭增量计算时仍绘制全量 AO，均值为 85.89 FPS。开启后吞吐增加 6.1%。独立的 `--profile` 串行诊断中，3D 视口 GPU 耗时中位数从 10.33 ms 降到 6.84 ms。全量 AO 中位数为 1.18 ms，新版深度比较和分块更新分别为 0.08、0.15 ms。不同阶段可能重叠，其他改动的收益未单独拆分。
+Following the 4K queue commands from the previous section, the commands are executed in a forward and reverse order: the previous version, the current version's default settings, and the current version's `XRACK_INCREMENTAL_AO=0` settings. When incremental rendering is disabled, full AO is still rendered, with an average FPS of 85.89. When enabled, the throughput increases by 6.1%. In the independent `--profile` serial diagnostic, the median time spent by the 3D viewport GPU decreased from 10.33 ms to 6.84 ms. The median time for full AO was 1.18 ms, and the new depth comparison and block updates were 0.08 and 0.15 ms respectively. The different stages may overlap, and the benefits of other changes are not separately listed.
 
-逐帧对照第 41–47、131–137、180–186、217–223、261–267 步，两版全部 35 帧的离屏 RGBA 和绘制计数一致。单独的 8 秒窗口诊断中，新版第 702、703、704 帧的绑定求值分别为 158、3,469、159 次，第 703 帧准备和绘制分别耗时 10.78、10.35 ms，提交间隔 27.00 ms，实际呈现间隔 16.67 ms。切换镜头时仍需检查重复行和视图可见性变化触发的工作。
+Comparing frames 41–47, 131–137, 180–186, 217–223, and 261–267, it can be seen that the offscreen RGBA and rendering counts for all 35 frames in both versions are consistent. In the 8-second window diagnosis, the binding evaluations for frames 702, 703, and 704 in the new version were 158, 3,469, and 159 times respectively. The preparation and rendering time for frame 703 was 10.78 ms and 10.35 ms respectively, with a submission interval of 27.00 ms and an actual rendering interval of 16.67 ms. When switching between scenes, it is still necessary to check the work triggered by repeated lines and changes in view visibility.
 
 ```sh
 bazel build //examples/ironwood:play //examples/ironwood:frame_bench
@@ -366,35 +366,35 @@ XRACK_INCREMENTAL_AO=0 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 
 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --profile
 ```
 
-### 取帧、切镜、可见性与 HUD 缓存
+### Frame acquisition, camera cuts, visibility and HUD caches
 
-本轮沿用上一节的最终版程序作为基线，在 Apple M1 Max 上用相同的 Ironwood 对局交替回放。窗口运行 14 秒，统计第 3 至 12 秒。只有同编号两版均未检测到并发编译或测试、Metal 呈现回执完整的轮次才计入呈现对照。两版都使用 3840 × 2160 光栅、4× MSAA 和 PCF16 阴影。全屏与窗口的实际呈现表面分别为 3456 × 2168 和 2560 × 1440。测试期间工作区也有生成器改动，跨版本数字衡量整版表现。
+This round uses the final version of the previous section as the baseline. The same Ironwood matches are replayed on the Apple M1 Max. The window lasts for 14 seconds, with statistics collected from seconds 3 to 12. Only those rounds where neither of the two versions detected any concurrent compilation or testing issues, as well as those where Metal rendering was complete, are considered for comparison. Both versions use a 3840 × 2160 resolution, 4× MSAA, and PCF16 shadows. The full screen and the actual rendering surfaces of the window are 3456 × 2168 and 2560 × 1440 respectively. During the testing period, there were also changes to the generator, and the performance of the entire round was measured across the two versions.
 
-| 默认配置 | 上一版 | 本轮 |
+| Default configuration | Previous version | This round |
 | --- | ---: | ---: |
-| 全屏实际呈现，2 组配对 | 110.31 FPS | 110.51 FPS |
-| 全屏呈现间隔 P95 | 16.67 ms | 16.67 ms |
-| 全屏呈现间隔 P99 | 16.67 ms | 16.67 ms |
-| 全屏用时超过 11.11 ms 的间隔占比 | 9.1% | 8.8% |
-| 普通窗口实际呈现，2 组配对 | 107.98 FPS | 111.21 FPS |
-| 普通窗口呈现间隔 P95 | 16.67 ms | 16.67 ms |
-| 普通窗口呈现间隔 P99 | 16.67 ms | 16.67 ms |
-| 普通窗口用时超过 11.11 ms 的间隔占比 | 11.0% | 7.8% |
-| 4K 离屏双缓冲，每轮 100 帧 | 93.60 FPS | 92.93 FPS |
+| The entire screen is used for display. There are 2 pairs of elements | 110.31 FPS | 110.51 FPS |
+| Full-screen display interval: P95 | 16.67 ms | 16.67 ms |
+| Full-screen display interval: P99 | 16.67 ms | 16.67 ms |
+| The proportion of sessions that take more than 11.11 ms to complete on full screen | 9.1% | 8.8% |
+| The ordinary window is actually displayed, with 2 pairs of elements arranged in pairs | 107.98 FPS | 111.21 FPS |
+| The normal window shows intervals at P95 | 16.67 ms | 16.67 ms |
+| The normal window shows an interval of P99 | 16.67 ms | 16.67 ms |
+| The proportion of common windows that require more than 11.11 ms between each action | 11.0% | 7.8% |
+| 4K Off-Screen Double Buffering, 100 frames per round | 93.60 FPS | 92.93 FPS |
 
-切镜时，隐藏的金矿标记、选择圈和生命条通过条件表达式跳过屏幕坐标计算。地表装饰物的初始分布按地形单元预先索引。换地图后，仍按新地形过滤水域、计算高度，并保持单元内对象的顺序。短回放中切镜附近的最高绑定求值次数从 3,469 降至 3,070。新版第 681、682、683 帧分别求值 146、3,070、138 次。中间一帧 CPU 准备和绘制分别耗时 10.07 和 10.70 ms。
+When switching between mirrors, the hidden gold mine markers, selection circles, and health bars are skipped during the screen coordinate calculation through conditional expressions. The initial distribution of surface decorations is pre-indexed according to the terrain units. After switching maps, the filtration of water areas and height calculation continue to be performed based on the new terrain, while maintaining the order of objects within the unit. During the short replay, the maximum number of evaluations near the mirror has decreased from 3,469 to 3,070. In the new version, evaluations at frames 681, 682, and 683 are 146, 3,070, and 138 respectively. The CPU preparation and rendering times for the intermediate frame are 10.07 and 10.70 ms respectively.
 
-三种单独实验可通过启动环境变量控制，均无需启用 MLIR。详细约束见[游戏窗口的并行取帧与混合剔除](../../docs/engine-production.md#游戏窗口的并行取帧与混合剔除)。
+The three separate experiments can be controlled through environment variables. None of them require the activation of MLIR. For detailed constraints, please refer to [Parallel frame capture and mixed culling in the game window](../../docs/engine-production.md#parallel-frame-acquisition-and-hybrid-culling-in-game-windows).
 
-| 开关 | 用途 | 验证结果 |
+| switch | Purpose | Verification results |
 | --- | --- | --- |
-| `XRACK_METAL_PREFETCH=1` | 双帧队列中让 Metal 获取下一张可绘制表面与当前 UI 准备重叠 | 早期预取版与上一版三组全屏配对均值分别为 101.27 和 107.90 FPS，P99 分别为 25.00 和 16.67 ms。最终版默认使用同步取帧。 |
-| `XRACK_XRG_CULL=hybrid` | 强制让小场景也尝试 GPU 混合剔除 | 强制混合组离屏平均 93.69 FPS。100 帧诊断累计调度 118 次，实际检查 8,134 行。保留默认门槛。 |
-| `XRACK_IRONWOOD_RETAIN_HUD=1` | 缓存资源条与下方面板底板，动态小地图、选中状态和浮层继续单独绘制 | 离屏平均 91.42 FPS。诊断首尾累计复用次数相差 188，14 帧抽检最大通道差 2/255。默认直接绘制。 |
+| `XRACK_METAL_PREFETCH=1` | In the dual-frame queue, let Metal obtain the next dravable surface and prepare it to overlap with the current UI | The average frame rates for the early prefetch version and the previous version in terms of full-screen pairing were 101.27 and 107.90 FPS, respectively. The P99 values were 25.00 and 16.67 ms, respectively. The final version uses synchronous frame extraction by default. |
+| `XRACK_XRG_CULL=hybrid` | Forcedly enabling small scenes to also try GPU hybrid culling | The forced mixed group achieved an average of 93.69 FPSs across frames. A total of 118 dispatches were performed for the 100 frames, with 8,134 lines of code being checked. The default threshold was retained. |
+| `XRACK_IRONWOOD_RETAIN_HUD=1` | The cache resources and the following panels, such as the dynamic mini-map, selected status, and floating layer, are still drawn separately | Offscreen rendering averaged 91.42 FPS. The reuse counter increased by 188. Across 14 sampled frames, the largest channel difference was 2/255. Direct drawing remains the default. |
 
-单独用同一个最终版程序启用 `--gpu-timing` 后，同步与并行两轮实际呈现分别为 96.76 和 109.32 FPS。早期实验程序使用同一开关对照时，分别为 88.61 和 85.75 FPS。额外标记轮次和正式计时分开统计。并行取帧的效果随运行条件变化，暂不作为默认设置。
+When `--gpu-timing` is enabled using the same final version of the program, the synchronization and parallel rendering times are 96.76 and 109.32 FPS respectively. In earlier experiments with the same switch, the corresponding values were 88.61 and 85.75 FPS. The additional marking rounds and official timing are counted separately. The effect of parallel frame extraction varies with the running conditions, and is not set as the default setting for now.
 
-默认两版在上一节的五段共 35 帧 4K 离屏截图中，RGBA 和绘制计数完全一致。强制混合组另外核对两次切镜附近的 14 帧，RGBA 逐字节相同。不同轮次的帧率存在波动，均值超过 90 FPS 仍可能出现较长的单帧间隔。
+In the default version, as shown in the previous section, there are 35 frames in 5 segments of the 4K offscreen screenshot. The RGBA values and the number of rendering passes are exactly the same. For the forced blending group, another check was performed on 14 frames near the cut scene. The RGBA values were identical bit by bit. There is a fluctuation in the frame rate between different rounds. Even when the average frame rate exceeds 90 FPS, it is still possible to have longer single-frame intervals.
 
 ```sh
 bazel build //examples/ironwood:play //examples/ironwood:frame_bench
@@ -406,24 +406,24 @@ XRACK_XRG_CULL=hybrid "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 1
 XRACK_IRONWOOD_RETAIN_HUD=1 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --profile
 ```
 
-`--profile` 中的 `hud` 行按顺序记录帧号、累计栅格化、复用和直接绘制次数，包含框架中的其他图层。`cull` 行前三个计数是本帧计算调度次数、实际参与剔除的候选数和间接绘制调用数。离屏计时用 `--queue-depth 2`，诊断轮和截图轮分开运行。
+In `--profile`, the `hud` row records the frame number, cumulative rasterization, reuse, and direct rendering counts in order, including other layers in the framework. The first three counts in the `cull` row represent the dispatch count for this frame, the number of candidates that actually participated in the culling process, and the indirect rendering calls. The offscreen timing is handled by `--queue-depth 2`, with the diagnostic round and screenshot round running separately.
 
-### 间接绘制与 GPU 时间戳选择
+### Indirect drawing and GPU timestamp selection
 
-Ironwood 的普通 SceneView3D 与单独的 GPU 世界负载有不同的瓶颈，相关实现和独立压力测试见[分级深度归约与 GPU 调度](../../docs/engine-production.md#分级深度归约与-gpu-调度)。本轮复用上一节的最终程序作为基线，均使用 Apple M1 Max、Metal、3840 × 2160 光栅、4× MSAA 和 PCF16。不同轮次的后台负载有波动，跨版计时仅代表整版结果。
+The common SceneView3D in Ironwood has different bottlenecks compared to the separate GPU-world load. For details on the implementations and independent stress tests, see [Hierarchical depth reduction and GPU scheduling](../../docs/engine-production.md#hierarchical-depth-reduction-and-gpu-scheduling). In this round, the final program from the previous section was used as a baseline. All tests were conducted using Apple M1 Max, Metal technology, 3840 × 2160 resolution, 4× MSAA, and PCF16. The backend load varies between rounds, and the cross-platform timing only represents the results for the entire version.
 
-| 离屏双缓冲 | 有效轮次 | 平均完成 FPS | 各轮范围 |
+| Dual buffering away from the screen | Effective Rounds | Average completion rate in FPS | The range of each round |
 | --- | ---: | ---: | ---: |
-| 上一版 | 4 | 96.63 | 95.40 – 97.93 |
-| 本轮默认 | 4 | 97.27 | 94.73 – 99.49 |
-| 自动 AO | 4 | 97.62 | 95.30 – 99.59 |
-| 全量 AO | 4 | 92.07 | 90.00 – 94.16 |
+| Previous version | 4 | 96.63 | 95.40 – 97.93 |
+| This round is defaulted | 4 | 97.27 | 94.73 – 99.49 |
+| Automatic AO | 4 | 97.62 | 95.30 – 99.59 |
+| Full AO | 4 | 92.07 | 90.00 – 94.16 |
 
-每轮跳过 101 步、预热 24 帧并统计 100 帧。自动 AO 启动时会实际试跑两条路径，预热不保证覆盖所有试探帧。独立的 GPU 诊断中，增量与全量 AO 的时间中位数分别为 0.263 和 1.483 ms。默认仍使用增量 AO，开启自动选择可在大面积变化时比较全量方案。默认版与基线的五段共 35 帧 4K RGBA 一致。自动 AO、全量 AO、强制混合剔除分别回读两处切镜附近的 14 帧，均与基线逐字节相同。
+Each round involves culling 101 steps, warm-up for 24 frames, and counting 100 frames. When the automatic AO is enabled, two paths will be actually tested. The warm-up does not guarantee covering all test frames. In independent GPU diagnostics, the median times for incremental and full AO are 0.263 ms and 1.483 ms, respectively. By default, incremental AO is still used. Enabling automatic selection allows for comparing the full AO solution when there are significant changes. The default version is consistent with the baseline's five segments of 35 frames in 4K RGBA format. The readback results from two locations near the cut-off point show that the automatic AO, full AO, and forced blending culling methods are identical to the baseline's byte-by-byte results.
 
-恢复显示回执后，使用 `--window-bench 14 --4k`，取第 3 至 12 秒的 2 组有效全屏配对。两版的平均实际呈现分别为 98.27 和 106.12 FPS，呈现间隔 P99 为 25.00 和 16.67 ms。仅统计完整回执，排除并发测试或编译轮次。内部光栅为 4K，系统全屏表面为 3456 × 2168。锁屏标记组缺少实际呈现时间，未计入全屏结果。
+After the confirmation message is displayed again, use `--window-bench 14 --4k` to retrieve the 2 sets of valid full-screen pairs from the 3rd to the 12th seconds. The average actual frame rates for both versions are 98.27 and 106.12 FPS, respectively. The P99 intervals between the frames are 25.00 and 16.67 ms. Only complete confirmation messages are counted, excluding concurrent tests or compilation rounds. The internal raster is 4K, and the system's full-screen resolution is 3456 × 2168. The lock screen marker group lacks actual presentation time, so it is not included in the full-screen results.
 
-全屏超过 11.11 ms 的间隔占比从 20.4% 降至 13.1%，平均取帧等待从 2.64 ms 降至 1.38 ms。两轮新版最后两秒分别约 61 和 86 FPS。离屏完成吞吐只提升约 0.7%，游戏的带阴影、AO 和变形模型的主场景未命中本次扩展的 Bundle 路径。本轮全屏约 8% 的差距不能完全归因于绘制优化。先前不同时间段测得的 110.51 FPS 与本轮复跑存在波动。
+The proportion of full-screen intervals exceeding 11.11 ms has decreased from 20.4% to 13.1%. The average frame fetch time has reduced from 2.64 ms to 1.38 ms. In the last two seconds of the new version, the FPS values were approximately 61 and 86, respectively. The throughput improvement outside the screen was only about 0.7%. The main scenes with shadows, AO, and deformation models did not hit the extended Bundle path in this update. The difference of approximately 8% in full-screen performance cannot be fully attributed to rendering optimization. There was a fluctuation in the FPS value of 110.51, which was measured at different times before this update.
 
 ```sh
 bazel build //examples/ironwood:frame_bench
@@ -432,33 +432,33 @@ XRACK_DRAW_TRACE=1 XRACK_INCREMENTAL_AO=auto "$bin" --uhd --skip 101 --warmup 24
 XRACK_INCREMENTAL_AO=auto "$bin" --uhd --skip 101 --warmup 24 --frames 100 --profile
 ```
 
-`draw_stats` 的 `bundles` 是不透明命令重放次数，`indirect` 是间接绘制次数，`tables` 是复用的描述表与参数表次数。统计具体绘制命令时会关闭 Bundle 快速路径，检查命中情况请使用首条带 `XRACK_DRAW_TRACE` 的队列命令。
+For `draw_stats`, `bundles` represents the number of opaque command replays. `indirect` represents the number of indirect rendering operations. And `tables` represents the number of reused description tables and parameter tables. When counting specific rendering commands, the Bundle fast path will be disabled. To check hit counts, use the first queue command that contains `XRACK_DRAW_TRACE`.
 
-### 动画、阴影和环境光遮蔽共存时的命令复用
+### Command reuse with animation, shadows and ambient occlusion
 
-本轮固定种子进入同一局战斗，执行技能选择、出兵、地图指令和英雄定位。使用 Apple M1 Max、Metal、3840 × 2160 内部光栅、4× MSAA、PCF16 阴影，实际全屏表面为 3456 × 2168。基线是上一节最终程序在同一台机器上重跑的结果。每轮 14 秒，分析第 3 至 12 秒。按相同编号、完整 Metal 回执和无并发编译或测试配对。每轮帧率取算术平均，间隔分位数由轮内相邻呈现间隔汇总。
+In this round, the fixed seeds enter the same battle session, performing skill selection, troop deployment, map commands, and hero positioning. The Apple M1 Max, Metal technology, 3840 × 2160 internal raster, 4× MSAA, and PCF16 shadows are used. The actual full-screen resolution is 3456 × 2168. The baseline is the result of running the final program on the same machine in the previous section. Each round lasts for 14 seconds, with analysis conducted from the 3rd to the 12th second. All processes are carried out with the same number, complete Metal specifications, and without concurrent compilation or testing pairs. The frame rate for each round is taken as the arithmetic average, and the interval between frames is summarized based on the adjacent frames within the round.
 
-| 配置 | 轮次 | 实际 FPS | P95 ms | P99 ms | 超过 11.11 ms | CPU 绘制 ms |
+| Configuration | Rounds | Actual FPS | P95 ms | P99 ms | Exceeds 11.11 ms | CPU rendering time: ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 上一版 | 3 | 110.52 | 16.67 | 16.67 | 8.8% | 3.95 |
-| 本轮默认 | 3 | 110.62 | 16.67 | 16.67 | 8.8% | 3.85 |
-| 本轮停用复杂场景重放 | 2 | 110.65 | 16.67 | 16.67 | 9.1% | 3.98 |
+| Previous version | 3 | 110.52 | 16.67 | 16.67 | 8.8% | 3.95 |
+| This round is defaulted | 3 | 110.62 | 16.67 | 16.67 | 8.8% | 3.85 |
+| This round of operations involves the disabling of complex scenarios for playback purposes | 2 | 110.65 | 16.67 | 16.67 | 9.1% | 3.98 |
 
-默认版记录了 2,986 次阴影和 AO 同时生效的候选绘制，其中 2,578 次命中带动画的 Render Bundle，占 86.3%，合计重放 300,189 次绘制。单次命中可以代替多条 CPU 录制操作，GPU 仍然执行这些绘制。角色姿态、阴影和 AO 继续更新。相机移动和连续定位同一英雄时单独更新视图、命令引导和标记位置，保留已有单位快照。运行条件有波动，个别时段会错过 90 FPS 的帧预算。
+The default version recorded 2,986 candidate draws where shadows and AO were applied simultaneously. Of these, 2,578 hits led to the rendering of the game's Render Bundle, accounting for 86.3%. In total, 300,189 draws were replayed. A single hit could replace multiple CPU recording operations, and the GPU still executed these draws. The character's pose, shadows, and AO continued to be updated. Camera movements and continuous positioning of the same hero were updated separately, while existing unit snapshots were retained. There were fluctuations in the running conditions, and at certain times, frames with 90 FPS were missed.
 
-| 4K 离屏方案 | 轮次 | 完成 FPS | 轮次范围 |
+| 4K Off-screen Solution | Rounds | Complete the FPS task | Rolling range |
 | --- | ---: | ---: | ---: |
-| 上一版 | 4 | 94.11 | 90.31 – 97.08 |
-| 本轮默认 | 4 | 94.97 | 93.34 – 97.18 |
-| 关闭复杂场景重放 | 4 | 95.98 | 94.11 – 97.23 |
-| 强制预绘制和 Hi-Z | 4 | 83.63 | 81.83 – 85.30 |
-| 强制小批次 GPU 剔除 | 4 | 94.22 | 93.26 – 96.35 |
+| Previous version | 4 | 94.11 | 90.31 – 97.08 |
+| This round is defaulted | 4 | 94.97 | 93.34 – 97.18 |
+| Disable complex scenario playback | 4 | 95.98 | 94.11 – 97.23 |
+| Forced pre-rendering and Hi-Z | 4 | 83.63 | 81.83 – 85.30 |
+| Forced culling of GPUs in small batches | 4 | 94.22 | 93.26 – 96.35 |
 
-离屏双缓冲跳过 101 个模拟步、预热 24 帧，测量 100 帧并排空队列。首轮有效强制 GPU 剔除记录中，含预热共享了 13,523 次相机深度绘制和 11,826 个完整投影范围。该路径只在兼容的批次复用，不剔除屏幕外仍能投影的物体。合批只对相邻且状态完全一致的材质范围生效，本段回放没有可合并的范围。强制 Hi-Z 会额外执行全分辨率深度预绘制，默认只在已有兼容预绘制时复用。
+The first round of warm-up for 24 frames was measured, and 100 frames were recorded. The queue was emptied. In the forced GPU culling records, 13,523 camera depth draws and 11,826 complete projection ranges were shared during the warm-up phase. This path is only applicable to compatible batch reuse, and objects that can still be projected outside the screen are not culled. The batch operation is only effective for materials with completely consistent states. There are no overlapping areas in this replay. Forced Hi-Z will additionally perform full-resolution depth warm-up, and it is only reused when there is already a compatible warm-up.
 
-三轮默认版的最后两秒分别约为 86 至 88 FPS。平均帧率超过 90 FPS，但约 8.8% 的呈现间隔超过 11.11 ms。同程序关闭复用时平均帧率几乎一致，CPU 绘制平均耗时从开启时的 3.85 ms 变成 3.98 ms。两者只有两轮共同的无干扰样本，不能据此断言重放提高了整帧吞吐。独立固定步诊断中，第 134、183 步的切镜命令录制平均耗时由上一版的 10.84 ms 变为 10.67 ms。
+In the last two seconds of the three-wheeled default version, the frame rate ranged from approximately 86 to 88 FPS. The average frame rate exceeded 90 FPS, but the presentation interval was about 8.8%, which lasted for more than 11.11 milliseconds. When the program was closed and reopened, the average frame rate remained almost the same. The average CPU rendering time decreased from 3.85 milliseconds when the program was enabled to 3.98 milliseconds. There were only two rounds of samples without interference between the two versions, so it cannot be concluded that the replay improved the overall frame throughput. In the independent fixed-step diagnosis, the average time taken for the cut scene commands in steps 134 and 183 decreased from 10.84 milliseconds in the previous version to 10.67 milliseconds.
 
-默认版与基线的 35 帧 4K RGBA 及绘制计数一致。关闭复杂场景重放、强制 Hi-Z、强制混合剔除和可选 MLIR 路径各抽查 14 帧，两处切镜附近均与基线逐字节一致。实现边界见[带动画、阴影及 AO 的命令重放](../../docs/engine-production.md#带动画阴影及-ao-的命令重放)。
+The default build matched baseline RGBA and draw counts in 35 frames at 4K. Four additional configurations were sampled over 14 frames each, with complex scene replay disabled, forced Hi-Z, forced mixed culling and optional MLIR respectively. All matched the baseline byte for byte around both camera cuts. See [Replay commands for animation, shadows, and AO](../../docs/engine-production.md#command-replay-with-animation-shadows-and-ambient-occlusion) for limitations.
 
 ```sh
 bazel build //examples/ironwood:play //examples/ironwood:frame_bench
@@ -470,15 +470,15 @@ XRACK_DRAW_TRACE=1 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 
 XRACK_DRAW_TRACE=1 XRACK_SHADED_BUNDLES=0 "$bin/frame_bench" --uhd --skip 101 --warmup 24 --frames 100 --queue-depth 2
 ```
 
-窗口分析器在 `*.render.csv` 中逐帧输出 `shaded_candidates`、`animated_hits` 和 `bundled_draws` 等计数。`XRACK_DRAW_TRACE=1` 在基准程序结束时输出累计值，包含预热帧。逐条命令观察会抑制 Bundle 重放，因此查看命中率时不要加 `--profile`。
+The window analyzer outputs the counts of `shaded_candidates`, `animated_hits`, and `bundled_draws` frame by frame in `*.render.csv`. `XRACK_DRAW_TRACE=1` outputs the cumulative values at the end of the benchmark program, including the warm-up frames. The command observation mode suppresses Bundle playback, so do not add `--profile` when checking the hit rate.
 
-### 战斗后段的透明合成和 SVG 预取
+### Late combat compositing and SVG prefetch
 
-`--window-bench` 的第 10 至 13 秒有密集的火花、飘字和技能光圈。这里的每个火花都是带透明度的圆角矩形。全屏时，界面按比例放大并居中。旧版图集要求绘制变换和窗口 DPI 相同，带平移的火花和飘字会逐个切换离屏目标，再切回主画布合成。Render Bundle 在这里复用 3D 不透明物体的绘制命令，这些切换发生在 3D 提交之后。阴影、AO、着色和最终合成仍要逐帧执行。
+In `--window-bench`, from 10 to 13 seconds, there are dense sparks, floating text, and skill flares. Each spark here is a rounded rectangle with transparency. When the screen is fullscreen, the interface is scaled and centered accordingly. The old atlas requires that the drawing transformation and window DPI be the same. The spark and floating text with translation will switch between offscreen targets and then back to the main canvas composition. The Render Bundle reuses the drawing commands for 3D opaque objects here, and these transitions occur after the 3D submission. Shadows, AO, shading, and final composition still need to be executed frame by frame.
 
-- WGPU 允许受同一比例缩放且平移落在整像素上的简单填充和文字使用透明图集。每个元素在独立区域内绘制，按原顺序、设备像素坐标和祖先裁剪合成。旋转、非等比缩放、分数像素平移、阴影或图集容量不足时仍走原路径。
-- Ironwood 向场景登记技能光圈的尺寸序列。渲染器知道实际缩放比例后，通过已有 Tokio 资源池提前准备最多四个后续尺寸。每个序列使用一个后台任务，栅格缓存预算为 16 MiB。UI 线程只使用同一图片、同一像素尺寸的结果。未就绪时沿用同步绘制，场景释放后不再接收结果。
-- `XRACK_SCALED_OPACITY=0` 和 `XRACK_IRONWOOD_PREFETCH=0` 可分别关闭上述优化。`XRACK_VIEWPORT_TRACE=1` 在支持时间戳的设备上额外记录 GPU 首尾跨度、场景提前提交时间、画布提交时间和透明图集累计组数。诊断保留 Bundle，GPU 跨度可能与其他帧重叠。只有 `early=1` 时，`record_us - scene_us` 才能用来估算提前提交之后的 CPU 工作。
+- wgpu allows simple fill and text elements that are scaled and translated to fit the entire pixel to use a transparent atlas. Each element is drawn in a separate area, and is synthesized according to the original order, device pixel coordinates, and ancestor clipping. If there are rotations, non-scaled comparisons, fractional pixel translations, shadows, or insufficient atlas capacity, the original path is still followed.
+- Ironwood registers the size sequence for each ability ring. Once the renderer knows the scale, it prepares up to four upcoming sizes in the existing Tokio pool. Each sequence uses one background task and a raster cache budget of 16 MiB. The UI thread accepts only the same image at the requested pixel dimensions. If no result is ready, drawing stays synchronous. Disposed scenes ignore late results.
+- `XRACK_SCALED_OPACITY=0` and `XRACK_IRONWOOD_PREFETCH=0` can disable the above optimizations respectively. On `XRACK_VIEWPORT_TRACE=1`, additional records are kept for the GPU's start and end time span, the scene's early submission time, the canvas submission time, and the total number of groups in the transparent atlas. The diagnostic tool retains the Bundle, and the GPU span may overlap with other frames. Only on `early=1` can `record_us - scene_us` be used to estimate the CPU work after the early submission.
 
 ```sh
 bazel build //examples/ironwood:play //examples/ironwood:frame_bench
@@ -491,38 +491,38 @@ python3 -B tools/profiling/window_presentations.py "$out/before" "$out/after" --
 "$bin/frame_bench" --uhd --window-replay --surface 3456x2168@2 --skip 193 --warmup 5 --frames 25 --profile
 ```
 
-离屏的 `--window-replay` 复用窗口开局指令、平滑姿态和第 134 步的切镜，仍按每帧一个 50 ms 模拟步推进。`--surface` 指定输出尺寸与整数 DPI 倍率，可复现窗口缩放。原有默认回放继续在第 134 和 183 步切镜。用 `--capture` 保存回读结果，配合 `--isolate-opacity` 和 `XRACK_IRONWOOD_PREFETCH=0` 对照独立透明层。离屏时长不能代替实际呈现间隔。
+For the command in the `--window-replay` multiplexing window that is not on the screen, the smooth posture and the cut-off at step 134 still proceed with a 50 ms simulation step per frame. The output size specified by `--surface` and the integer DPI multiplier can be used to reproduce window scaling. The original default replay continues at the cut-off points of step 134 and 183. Use `--capture` to save the readback results, and use `--isolate-opacity` and `XRACK_IRONWOOD_PREFETCH=0` to compare and work with the independent transparent layers. The offscreen duration cannot replace the actual rendering interval.
 
-Apple M1 Max 上使用正式 Metal 游戏窗口，固定种子 33471，每轮 14 秒，按基线、优化、优化、基线顺序各测两次。基线仅关闭上面的两项优化。窗口表面为 3456 × 2168，3D 光栅为 3840 × 2160，保留 4× MSAA、动画、阴影、AO 和全部特效。按首帧提交时间分段，所有样本均匹配到呈现回执。下表取每轮指标的算术平均值。
+On the Apple M1 Max, use a formal Metal game window with a fixed seed of 33471. Each round takes 14 seconds. Test twice each in the order of baseline, optimized, optimized again, and baseline. The baseline mode only disables the two optimization options mentioned above. The window's resolution is 3456 × 2168, and the 3D raster is 3840 × 2160. Keep 4× MSAA, animation, shadows, AO, and all effects. Segment the results by the first frame submission time, and all samples are matched to the presentation report. The following table shows the arithmetic average of the metrics for each round.
 
-| 指标 | 基线 | 优化后 |
+| Indicators | Baseline | Optimized |
 | --- | ---: | ---: |
-| 第 3–12 秒呈现 FPS | 110.70 | 118.61 |
-| 第 10–13 秒呈现 FPS | 86.91 | 117.00 |
-| 后段 CPU 绘制均值 | 5.50 ms | 3.65 ms |
-| 后段获取窗口纹理均值 | 2.63 ms | 0.15 ms |
-| 后段提交到呈现的中位数 | 18.69 ms | 23.87 ms |
-| 后段超过 90 FPS 预算 | 38.85% | 2.57% |
-| 后段呈现间隔 P99 | 16.67 ms | 16.67 ms |
+| FPS displayed in seconds 3–12 | 110.70 | 118.61 |
+| FPS displayed in seconds 10–13 | 86.91 | 117.00 |
+| Average value of subsequent CPU rendering stages | 5.50 ms | 3.65 ms |
+| Obtain the mean value of the texture in the posterior section | 2.63 ms | 0.15 ms |
+| The median value of the submitted data at the latter stage | 18.69 ms | 23.87 ms |
+| The subsequent segment exceeds the 90 FPS budget | 38.85% | 2.57% |
+| The subsequent segment has a spacing of P99 | 16.67 ms | 16.67 ms |
 
-第 10–12 秒的两组 Bundle 命中率均为 100%。单独关掉复杂场景 Bundle 后，第 10–13 秒仍有 117.00 FPS。关闭 SVG 预取时同段有 10 帧 CPU 绘制超过 8 ms，默认版两轮均为零。独立计时回放的 24 次 SVG 尺寸请求中有 23 次已准备好。场景提前提交至主画布提交的 CPU 均值从 4.13 ms 下降至 2.35 ms。后段仍有 18 个呈现间隔超过 11.11 ms，集中在第 10–11 秒，不能保证每帧都达到 90 FPS。
+The hit rates of the two sets of Bundle at 10–12 seconds were both 100%. When the complex scenario Bundle was turned off, there was still 117.00 FPS at 10–13 seconds. When SVG prefetching was disabled, there were 10 frames with CPU rendering time exceeding 8 ms in the same segment. For the default version, both rounds had zero hits. In the 24 SVG size requests for independent replay timing, 23 were already prepared. The average CPU rendering time for scenes submitted in advance to the main canvas decreased from 4.13 ms to 2.35 ms. There were still 18 frames with a rendering interval exceeding 11.11 ms, mainly in the 10–11 seconds, so it cannot be guaranteed that 90 FPS will be achieved every frame.
 
-在 3456 × 2168 和 3840 × 2160 两种输出上，分别回读 25 和 13 帧。对照组关闭预取并逐项绘制独立透明层。两组相比，每帧最多 6 个像素变化，单个 8 位通道的最大差值为 1。
+On the 3456 × 2168 and 3840 × 2160 outputs, readback was performed on 25 and 13 frames respectively. In the control group, pre-fetch was disabled, and independent transparent layers were drawn one by one. Compared to the two groups, there was a maximum of 6 pixel changes per frame, and the maximum difference between individual 8-bit channels was 1.
 
-另测一次 `--queue-depth 1`，后段提交至呈现的中位数缩短到 12.07 ms，帧率也降至 59.24 FPS，因此保留默认队列深度 2。提交至呈现只计算提交完成后的时间，不能直接用来估计点击响应延迟。
+Another test with `--queue-depth 1` showed that the median time for rendering after submission was shortened to 12.07 ms, and the frame rate dropped to 59.24 FPS. Therefore, the default queue depth of 2 was retained. The time after submission only accounts for the time after the submission is completed, and cannot be used directly to estimate click response latency.
 
-把 UI 和 3D 都输出到 3840 × 2160 纹理，使用 `--uhd --window-replay --surface 3840x2160@2 --skip 174 --warmup 24 --frames 60 --queue-depth 2` 交替各跑两轮。基线和优化后的离屏吞吐分别为 75.43 和 107.55 FPS，包含模拟、布局和排空 GPU 队列，不经过窗口呈现。
+Output both the UI and 3D elements to a 3840 × 2160 texture. Use `--uhd --window-replay --surface 3840x2160@2 --skip 174 --warmup 24 --frames 60 --queue-depth 2` to alternate between these two processes. The baseline and optimized offscreen throughput are 75.43 and 107.55 FPS respectively. This process includes simulating, layouting, and emptying the GPU queue, without any window rendering.
 
-### 多次插值绘制与战斗特效
+### Interpolated draws and combat effects
 
-模拟频率保持 20 Hz。`frame_bench --window-replay --samples-per-tick 6 --queue-depth 2` 在每步之间等分 50 ms，绘制六个插值姿态。跳过、预热和统计区间仍以模拟步计，CSV 中的帧数按实际绘制次数计。跳过的区间只推进模拟。时钟按相邻边界差推进，一个模拟步内的六段时间之和恰好为 50 ms。这个设置描述输入负载，运行时没有锁到 120 FPS。
+The simulation frequency remains at 20 Hz. `frame_bench --window-replay --samples-per-tick 6 --queue-depth 2` divides 50 ms into equal parts between each step, and six interpolated poses are drawn. The skipped, warm-up, and statistical intervals are still calculated in simulation steps. The number of frames in the CSV file is based on the actual number of drawings. The skipped intervals only advance the simulation. The clock advances based on the difference between adjacent boundaries, and the sum of the six periods within one simulation step is exactly 50 ms. This setting describes the input load, and during runtime, it is not locked to 120 FPS.
 
-| 选项 | 作用 |
+| Option | Function/Effect |
 | --- | --- |
-| `XRACK_PARTICLE_BATCH=0` | 关闭透明图集的实例合成。默认路径仅合并相邻、使用同一图集且状态兼容的绘制。GPU 生成四边形，保留每项的纹理位置、透明度和设备像素裁剪。轨迹和伤害继续由模拟计算。 |
-| `XRACK_LOCAL_CLUSTERS=0` | 让 33–64 盏灯沿用每格四个 32 位字的掩码。默认改为每格两个字，在同一份 uniform 里容纳 480 个分区。17–32 盏灯仍为 960 个分区，65–128 盏仍为 240 个。雾、粒子和表面共享相同布局。 |
-| `XRACK_FX_IMAGES=0` | 关闭单张纯色着色 SVG 的合成优化。独立的片元着色器模拟透明层的 RGBA8 舍入。带子节点、渐变着色、九宫格或阴影的图像保留原有路径。 |
-| `XRACK_ADAPTIVE_PACING=1` | 仅在 macOS Metal、队列深度 2 且没有显式帧率上限时，根据真正的呈现时间调整下一次动画请求。连续六个稳定间隔后，如果提交至呈现超过 2.25 个刷新周期，每次最多增加 0.5 ms。出现掉帧、回执中断或延迟降到 1.5 个周期以内时停止主动等待。默认关闭。 |
+| `XRACK_PARTICLE_BATCH=0` | Disables the instance synthesis of transparent image sets. The default path only combines adjacent instances that use the same image set and have compatible states. Quadrangles are generated by the GPU, retaining the texture position, transparency, and device pixel clipping for each item. The trajectory and damage are still calculated by simulation. |
+| `XRACK_LOCAL_CLUSTERS=0` | Let 33–64 lights use a mask of four 32-bit words per partition. By default, it is changed to two words per partition, allowing 480 partitions in one uniform. Lights 17–32 still have 960 partitions, while lights 65–128 still have 240 partitions. The layout for fog, particles, and surfaces is the same. |
+| `XRACK_FX_IMAGES=0` | Optimize the synthesis of SVG with single-color shaders. The RGBA8 format for transparent layers is approximated using independent patch shader simulations. Images with child nodes, gradients, a nine-grid layout, or shadows retain their original paths. |
+| `XRACK_ADAPTIVE_PACING=1` | The next animation request is adjusted based on the actual rendering time, only when using macOS Metal, with a queue depth of 2, and no explicit frame rate limit. After six consecutive stable intervals, if the rendering time exceeds 2.25 refresh cycles, the interval can be increased by up to 0.5 milliseconds at a time. Active waiting will stop when the frame drop, heartbeat interruption, or delay falls within 1.5 cycles. This feature is disabled by default. |
 
 ```sh
 bazel build //examples/ironwood:play //examples/ironwood:frame_bench
@@ -534,38 +534,38 @@ XRACK_FRAME_PROFILE_DIR="$out" XRACK_ADAPTIVE_PACING=1 "$bin/play" --4k --window
 python3 -B tools/profiling/window_presentations.py "$out" --warmup 10 --seconds 3 --target-fps 90
 ```
 
-离屏对照可在相同命令前同时设置前三项开关。用 `--profile` 观察单个模拟步时，去掉 `--samples-per-tick` 和 `--queue-depth`。光照掩码宽度可以用 `XRACK_VIEWPORT_TRACE=1` 追踪。计数 `instances` 和 `instance_draws` 包含预热，只统计图集的最终合成。
+For the offscreen comparison set the first three switches together before the same command. To inspect one simulation step with `--profile`, omit `--samples-per-tick` and `--queue-depth`. Trace the lighting mask width with `XRACK_VIEWPORT_TRACE=1`. The `instances` and `instance_draws` counters include warm-up and count only the final atlas composite.
 
-Apple M1 Max 的 Metal 离屏结果如下。每组为四轮有效对照的均值，使用 3840 × 2160 输出、4× MSAA、动画、PCF16 阴影和 AO。离屏计入模拟、布局、绘制及队列排空。一次与 Bazel 项目导出重叠的插值对照测到 54.31 FPS，已排除并补测。
+The Metal results for the Apple M1 Max are as follows. Each group represents the average of four valid comparisons. The output resolution is 3840 × 2160, with 4× MSAA, animation, PCF16 shadows, and AO. The shadows include simulation, layout, rendering, and queue emptying. A comparison with a Bazel project showed an average of 54.31 FPS, which has been excluded and rechecked.
 
-| 回放 | 对照 FPS | 优化后 FPS | 变化 |
+| Replay | Compare with FPS | After optimization, FPS | Changed |
 | --- | ---: | ---: | ---: |
-| 原固定步基准，旧程序与新程序各 60 帧 | 107.91 | 110.08 | +2.01% |
-| 战斗后段，第 201–260 步共 360 帧 | 112.15 | 112.95 | +0.71% |
-| 技能集中释放，第 200–215 步共 96 帧 | 101.66 | 104.83 | +3.12% |
+| Original fixed step reference, 60 frames for each of the old and new programs | 107.91 | 110.08 | +2.01% |
+| Post-battle phase, steps 201–260, total 360 frames | 112.15 | 112.95 | +0.71% |
+| Skill is released in a concentrated manner. Steps 200–215, totaling 96 frames | 101.66 | 104.83 | +3.12% |
 
-后两行对照使用同一程序关闭三项优化。后段计入 72 帧预热后，10,069 个透明元素合并为 493 次实例绘制。仅关闭实例绘制时，技能段两轮均值为 104.62 FPS，说明大幅减少绘制指令并不会带来同比例的整帧收益。第 210–214 步有 33 盏灯，双字掩码在这五步起作用。三种输出尺寸共回读 58 对画面，每个 8 位通道最大差值为 2，4K 单帧最多 22 个像素的差值超过 1。
+The last two lines use the same program to disable three types of optimizations. After the latter part is included in the 72-frame warm-up, 10,069 transparent elements are combined into 493 instance draws. When only instance drawing is disabled, the average FPS for both skill segments is 104.62. This indicates that significantly reducing the number of drawing commands does not result in a proportional increase in frame performance. Steps 210–214 involve 33 lights, and the double-word mask is effective in these five steps. The three output sizes together readback 58 pairs of images, with the maximum difference between each 8-bit channel being 2. In 4K single frames, the maximum difference between pixels exceeding 1 is 22.
 
-另在正式窗口各做一次 Metal 完成标记诊断，窗口表面为 2560 × 1440，3D 光栅为 3840 × 2160。第 10–13 秒的完成间隔 P99 从 10.88 ms 下降到 10.28 ms。锁屏期间没有收到实际呈现回执，调度器保持原节奏。这组数据不能用于判断到屏帧率或输入延迟。
+Additionally, perform the Metal completion marker diagnosis once in the main window. The window resolution is 2560 × 1440, and the 3D raster resolution is 3840 × 2160. The P99 interval for completion, from 10–13 seconds, decreased from 10.88 ms to 10.28 ms. No actual presentation receipt was received during the screen lock period, and the scheduler remained at its original rate. This set of data cannot be used to determine the screen frame rate or input latency.
 
-### 阴影投影、HDR 裁剪和首次施法
+### Shadow projection, HDR clipping and the first spell
 
-在 Apple M1 Max 上用同一场种子 33471 的战斗做 14 秒全屏回放。3D 内部光栅 3840 × 2160，窗口表面 3456 × 2168，保留 4× MSAA、2048 阴影图、PCF16、AO 和全部特效。上一版和默认新版按旧、新、新、旧顺序运行，随后单独跑两轮自适应调度。所有帧都匹配到 Metal 实际呈现回执。下表的 FPS 和提交到呈现的中位数按两轮等权平均，最长间隔列出两轮中的最大值。
+A 14-second full-screen replay of the same battle with the ID 33471 was performed on the Apple M1 Max. The 3D internal raster size is 3840 × 2160, and the window surface size is 3456 × 2168. Features such as 4× MSAA, 2048 shadow maps, PCF16, AO, and all effects were retained. The previous version and the default new version were run in the order of old, new, new, old. Subsequently, two rounds of adaptive dispatch were performed separately. All frames were matched to the Metal rendering output. The median FPS and submission to rendering were averaged over the two rounds, with the maximum values from each round listed in the longest interval.
 
-| 实际窗口 | 第 3–12 秒 FPS | 此段最长间隔 | 此段提交至呈现 | 第 10–13 秒 FPS | 后段超出 11.11 ms |
+| Actual window | FPS from seconds 3–12 | The maximum interval for this segment | This section is submitted for presentation | FPS from seconds 10–13 | The subsequent segment exceeds 11.11 milliseconds |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 上一版 | 115.91 | 154.17 ms | 24.99 ms | 118.00 | 12 / 708 |
-| 新版默认 | 119.28 | 16.67 ms | 24.27 ms | 118.17 | 11 / 709 |
-| 新版自适应 | 119.11 | 16.67 ms | 12.82 ms | 118.33 | 10 / 709 |
+| Previous version | 115.91 | 154.17 ms | 24.99 ms | 118.00 | 12 / 708 |
+| The new version defaults to | 119.28 | 16.67 ms | 24.27 ms | 118.17 | 11 / 709 |
+| New version of adaptive system | 119.11 | 16.67 ms | 12.82 ms | 118.33 | 10 / 709 |
 
-最明显的改善集中在第 7–8 秒。旧版一次回放的第 855、856、857 帧，CPU 绘制分别为 3.45、151.78、15.01 ms。新版两轮的这个时段都达到约 119 FPS，整个测量段内按秒统计的最低帧率为 114 FPS。战斗后段的呈现间隔 P99 仍为 16.67 ms。提交至呈现不等于按键到画面的延迟，自适应调度仍需显式开启。
+The most obvious improvements are evident in the 7th to 8th seconds. In the old version, the CPU rendering times for frames 855, 856, and 857 were 3.45, 151.78, and 15.01 milliseconds respectively. In the new version, the frame rate during this period reaches approximately 119 FPS. The lowest frame rate over the entire measurement period is 114 FPS. The P99 interval for the post-battle rendering remains at 16.67 milliseconds. The time taken to submit a frame to the display is not equal to the delay between pressing a button and the image being displayed. The adaptive dispatch still needs to be explicitly enabled.
 
-- 已登记 SVG 尺寸序列的大视口场景在主画布提交后，用已有 Tokio 资源线程后台准备图集与光圈管线。按目标格式、图元和模板状态选择管线，结果只在渲染线程发布。普通按需创建始终可用。冷启动诊断中，图集和光圈管线曾分别花费约 75 和 139 ms。驱动缓存命中时也可能只需不到 1 ms。
-- 单方向光的 Naga 特化在实际阴影图确认只有一个完整图层后，直接索引第零层。保留采样位置、顺序和数量。多层、级联、分页或打包阴影仍用兼容路径。分区光照增加球体和分区盒的保守相交测试，保留边界误差余量。
-- 对不透明、直接清屏、等尺寸且没有额外显示效果的视口，HDR 转换沿用前向绘制的裁剪区。Ironwood 的转换面积从 3840 × 2160 减到 3840 × 1497。区域外使用原背景清屏。这个比例只描述该阶段的覆盖面积。
-- 大型单色 SVG 光圈在上传蒙版时检查真实透明像素。仅在缩放和采样条件匹配时裁掉透明角，保留滤波及抗锯齿余量。三种尺寸共回读 58 对画面，对比上一版的最大通道差值为 2/255。4K 单帧最多 7 个像素的差值超过 1/255。
+- For large viewports with registered SVG size sequences, the existing Tokio resource pool prepares atlas and ring pipelines after main canvas submission. The target format, primitive and stencil state determine the pipeline. Only the render thread publishes results. On-demand creation stays available. Cold-start diagnostics recorded about 75 ms for the atlas and 139 ms for the ring pipeline. A driver cache hit can reduce that to under 1 ms.
+- For single-direction lighting in Naga-specific scenarios, the actual shadow map is confirmed only after there is a complete layer. The zero-layer is directly indexed. The sampling position, order, and quantity are preserved. For multi-layer, cascading, paginated, or packaged shadows, compatible paths are still used. The partition lighting adds a conservative intersection test for spheres and partition boxes, and boundary error margins are retained.
+- For viewport that are opaque, directly cleared, of the same size, and do not have any additional display effects, the HDR conversion follows the clipping area of the forward rendering. The conversion area of Ironwood has been reduced from 3840 × 2160 to 3840 × 1497. For areas outside the designated area, the original background clearing method is used. This ratio only describes the coverage area at this stage.
+- For large monochrome SVG apertures, check the actual transparent pixels when uploading masks. Only cut off the transparent corners when the scaling and sampling conditions match, and retain the filter and anti-aliasing margins. For all three sizes, there are 58 pairs of images for readback, with the maximum difference in channels compared to the previous version being 2/255. For 4K single frames, the maximum difference of 7 pixels exceeds 1/255.
 
-以下开关可独立对照。`XRACK_OVERLAY_PREWARM=0` 关闭后台预热，`XRACK_SINGLE_PROJECTOR=0` 恢复动态投影索引，`XRACK_TIGHT_LIGHTS=0` 只按光源包围盒分配分区，`XRACK_HDR_SCISSOR=0` 恢复全屏转换，`XRACK_ALPHA_CROP=0` 保留完整光圈矩形。使用 `XRACK_PIPELINE_TRACE=1` 诊断管线创建位置和耗时。普通 Rust 渲染不需要启用 MLIR。
+The following switches can be used independently. `XRACK_OVERLAY_PREWARM=0` turns off the background warm-up. `XRACK_SINGLE_PROJECTOR=0` restores the dynamic projection index. `XRACK_TIGHT_LIGHTS=0` distributes partitions based on the light source bounding box. `XRACK_HDR_SCISSOR=0` restores the full-screen transition. `XRACK_ALPHA_CROP=0` retains the complete aperture rectangle. Use `XRACK_PIPELINE_TRACE=1` to create the position and time consumption for the diagnostic pipeline. Regular Rust rendering does not require the activation of MLIR.
 
 ```sh
 bazel build //examples/ironwood:play //examples/ironwood:frame_bench
@@ -576,13 +576,13 @@ python3 -B tools/profiling/window_presentations.py "$out" --warmup 3 --seconds 9
 "$bin/frame_bench" --uhd --surface 3840x2160@2 --window-replay --samples-per-tick 6 --skip 188 --warmup 12 --frames 60 --queue-depth 2 --retire-trace 2>"$out/retire.log"
 ```
 
-`--retire-trace` 只用于有界离屏队列，排空后输出 `retire,frame,simulation_step,subframe,interval_ns`。首帧没有前一帧，360 帧产生 359 个间隔。统计的是 CPU 观察到相邻 GPU 输出可读的间隔，包含线程调度及模拟影响。双缓冲全画幅 4K 插值回放每版四轮，战斗后段平均完成吞吐从 106.32 提升至 115.12 FPS。技能段另测 96 帧，均值从 86.47 提升至 102.78 FPS，轮间波动较大，包含首次使用管线的成本。
+`--retire-trace` is only used for bounded offscreen queues. After emptying, `retire,frame,simulation_step,subframe,interval_ns` is output. The first frame has no previous frame, and 360 frames result in 359 intervals. The statistics account for the readable intervals observed by the CPU between adjacent GPU outputs, including thread scheduling and simulation effects. The dual-buffer full-pixel 4K interpolation replay has four rounds per version. The average completion rate after battles increased from 106.32 to 115.12 FPS. The skill segment measured 96 frames, with the average increasing from 86.47 to 102.78 FPS. There is a significant fluctuation between rounds, including the cost of using the pipeline for the first time.
 
-### 设备级管线缓存与编译预算
+### Device pipeline cache and compilation budget
 
-[缓存、预热 API 和 GPU 预算](../../docs/engine-production.md#原生渲染器的管线缓存与后台编译)覆盖原生画布、2D 效果、3D 图形和计算管线。普通游戏沿用 Rust 渲染。构建带 MLIR 优化器的实验版时才需要 `--define=xrg_live=true //examples/ironwood:xrg_frame_bench`。
+[Cache, Warm-up API and GPU Budget](../../docs/engine-production.md#native-renderer-pipeline-caching-and-background-compilation) covers the native canvas, 2D effects, 3D graphics, and computing pipelines. Regular games continue to use Rust rendering. `--define=xrg_live=true //examples/ironwood:xrg_frame_bench` is only required when building an experimental version with the MLIR optimizer.
 
-按上一节构建并设置 `bin`、`out`。固定窗口基准在内部渲染 3840×2160，去掉 `--4k` 只改变窗口模式。用新目录保存每一轮记录。实际显示 FPS 要求所选区间逐帧都有呈现回执。
+Follow the steps in the previous section to construct and set up `bin` and `out`. The fixed window size is 3840×2160 for internal rendering. Remove `--4k` and only change the window mode. Save each round of records in a new directory. The actual display FPS requires that the selected area is presented frame by frame.
 
 ```sh
 XRACK_FRAME_PROFILE_DIR="$out/fixed" "$bin/play" --window-bench 14
@@ -592,24 +592,24 @@ XRACK_DRAW_TRACE=1 XRACK_PIPELINE_TRACE=1 "$bin/frame_bench" --window-replay --u
   --skip 188 --warmup 12 --frames 60 2>"$out/programs.log"
 ```
 
-将最后一行的步数替换为 `--skip 189 --warmup 10 --frames 16` 可单独测 96 帧技能段。进程启动前设置 `XRACK_PROGRAM_CACHE=0` 可绕过新增缓存和预热，设置 `XRACK_ASYNC_PROGRAMS=0` 只关闭新预热队列，设置 `XRACK_GPU_BUDGET_US=11111` 可持续采样。日志中的 `programs` 统计设备创建与复用，`jobs` 统计后台任务。总创建时间跨线程累加，包含预热。
+Replace the number of steps in the last line with `--skip 189 --warmup 10 --frames 16` to measure 96 frames for the skill segment separately. Before the process starts, set `XRACK_PROGRAM_CACHE=0` to bypass the new cache and warm-up. Set `XRACK_ASYNC_PROGRAMS=0` to only disable the new warm-up queue. Set `XRACK_GPU_BUDGET_US=11111` for continuous sampling. In the log, `programs` counts the creation and reuse of devices, and `jobs` counts the background tasks. The total creation time is accumulated across threads, including the warm-up.
 
-2026 年 12 月 18 日在 Apple M1 Max、Metal、4× MSAA 上对照本轮修改前保留的程序和本版默认配置。每轮使用独立进程。未清除系统驱动缓存。表中 FPS 为各轮平均。离屏 P99 是各轮完成间隔 P99 的均值。
+On December 18, 2026, the program and default configuration remain unchanged compared to the previous version on Apple M1 Max, Metal, and 4× MSAA. Each iteration uses a separate process. The system driver cache has not been cleared. The FPS values in the table represent the average of each iteration. The offscreen P99 value is the average of the P99 values across all iterations.
 
-| 测量区间 | 上一版 FPS | 本版 FPS | 本版 P99 | 本版超过 11.11 ms |
+| Measurement interval | Previous version of FPS | This version of FPS | This version of P99 | This version exceeds 11.11 milliseconds in duration |
 | --- | ---: | ---: | ---: | ---: |
-| 固定窗口 3–12 秒，上一版两轮，本版一轮 | 116.72 | 116.11 | 16.67 ms | 34 / 1,044 |
-| 同一固定窗口 10–13 秒 | 116.66 | 109.27 | 16.67 ms | 32 / 326 |
-| 完整 4K 离屏后段，各四轮 × 360 帧 | 115.21 | 112.87 | 11.05 ms | 24 / 1,436 |
-| 完整 4K 离屏技能段，各四轮 × 96 帧 | 106.62 | 105.07 | 13.42 ms | 23 / 380 |
+| The fixed window lasts for 3–12 seconds. This version represents one round of the process | 116.72 | 116.11 | 16.67 ms | 34 / 1,044 |
+| The same fixed window, 10–13 seconds each time | 116.66 | 109.27 | 16.67 ms | 32 / 326 |
+| Complete 4K offscreen post-processing, with four wheels × 360 frames each | 115.21 | 112.87 | 11.05 ms | 24 / 1,436 |
+| Complete 4K offscreen skill segment, four rounds × 96 frames each | 106.62 | 105.07 | 13.42 ms | 23 / 380 |
 
-固定窗口表面为 2560×1440。另测本版全屏，表面为 3456×2168。3–12 秒内 1,011 帧有完整回执，均值 112.43 FPS，P99 为 16.67 ms。10–12 秒 232 帧的着色通道 Bundle 全部命中，仍有 7 个间隔超过预算。全屏从第 12.7 秒起发生窗口切换，未用于 10–13 秒对照。所有窗口的内部场景均为 3840×2160。数据无法证明原生 4K 显示器稳定 90 FPS。
+The fixed window surface is 2560×1440. In another test, the full screen version has a surface size of 3456×2168. Within 3–12 seconds, 1,011 frames had complete rendering, with an average of 112.43 FPS. The P99 value was 16.67 ms. In the 10–12 seconds, 232 frames in the colored channel Bundle were fully rendered, but 7 frames still exceeded the budget. Window switching occurred starting from the 12.7th second, and this was not used for comparison with the 10–13 seconds. All internal scenes within the windows are 3840×2160. The data does not prove that the native 4K monitor can maintain a stable 90 FPS.
 
-在 360 帧回放中，画布 `flush=120` 的一次管线获取由上一版的 1,084–1,127 微秒降到 4–5 微秒。这一次命中摊到整段每帧仅约 0.003 ms。默认版四轮中每轮新增后台任务完成 2 个，均无失败。启用持续预算的两轮离屏后段平均 115.17 FPS。轮次较少，未观察到稳定的整帧收益。三种输出尺寸共 58 对 RGBA8 逐字节一致，其中完整 4K 为 25 对。另用可选的 MLIR 实验版启用 `XRACK_XRG_MATERIAL=mlir`、`XRACK_XRG_VIEW=auto` 和 11,111 微秒预算，核对 12 对 4K 画面，全部与基线逐字节一致。
+In the 360-frame replay, the pipeline time for the canvas `flush=120` has been reduced from 1,084–1,127 microseconds in the previous version to 4–5 microseconds. This reduction translates to approximately 0.003 milliseconds per frame. In the default version, each round adds 2 background tasks, all of which are successful. In the two rounds with continuous budgets, the average FPS after the offscreen section is 115.17. With fewer rounds, no stable frame-level performance was observed. There are 58 pairs of RGBA8 output sizes for all three output resolutions, with 25 pairs being full 4K resolutions. Additionally, the optional MLIR beta version was used to test `XRACK_XRG_MATERIAL=mlir`, `XRACK_XRG_VIEW=auto`, and a budget of 11,111 microseconds. All 12 pairs of 4K images were checked, and all matched the baseline byte-level specifications.
 
-### 实际显示间隔、GPU Pass 与预热重放
+### Display intervals, GPU passes and replay warm-up
 
-使用 `XRACK_GAME_PIPELINE=auto` 在支持 Metal 呈现回执的游戏窗口试用[反馈调度与取帧预取](../../docs/engine-production.md#基于呈现反馈的游戏窗口调度)。以下窗口命令同时记录 GPU 诊断数据。做常规对照时去掉 `XRACK_GPU_PASS_INTERVAL`，保持相同的窗口、战斗脚本、队列深度和显示器。
+Use `XRACK_GAME_PIPELINE=auto` to test [Feedback dispatch and frame fetch preemption](../../docs/engine-production.md#game-window-scheduling-from-presentation-feedback) in game windows that support Metal rendering. The following window commands also record GPU diagnostic data. For comparative purposes, remove `XRACK_GPU_PASS_INTERVAL`. Keep the same window configuration, battle script, queue depth, and display settings.
 
 ```sh
 bazel build //examples/ironwood:play //examples/ironwood:frame_bench
@@ -624,32 +624,32 @@ XRACK_DRAW_TRACE=1 XRACK_PIPELINE_CACHE_DIR="$out/programs" \
   --pass-csv "$out/gpu.csv" --pass-interval 1 2>"$out/retire.log"
 ```
 
-`--pass-csv` 仅用于排队回放。记录计时区间的帧号，首帧为 1，和同一轮 `retire` 的帧号对齐。`renderer_frame` 还包含预热，不能直接拿它与 `retire` 做关联。时间戳异步回读，结束时仅轮询已经完成的结果。间隔大于 1 时要留意采样与模拟步或队列的周期重合。使用相同预热目录重复最后一条命令，在日志中核对 `restored` 和 `ready`。本机三次进程的恢复数分别为 0、2、2，均完成了 AO 和显示转换。普通渲染和可选 MLIR 分别编译。
+`--pass-csv` is only used for queueing replay. It records the frame numbers within the timing interval. The first frame is 1, and the frame numbers are aligned with those of `retire` in the same round. `renderer_frame` also includes warm-up, and it cannot be directly associated with `retire`. The timestamp is readback asynchronously. Only the results that have been completed are polled at the end. When the interval is greater than 1, pay attention to whether the sampling coincides with the simulation step or the queue cycle. Repeat the last command using the same warm-up directory, and verify `restored` and `ready` in the log. The number of process restarts on this machine is 0, 2, and 2 respectively, and AO and display conversion are both completed. Normal rendering and optional MLIR are compiled separately.
 
-2026 年 12 月 18 日，Apple M1 Max、Metal、4× MSAA。正式窗口使用 2560×1440 表面和 3840×2160 场景。每轮 14 秒，使用同一程序按普通、自动、自动、普通的顺序对照。以下均值使用两轮完整的真实呈现回执，排除编译干扰和打开 GPU 查询的诊断轮次。
+On December 18, 2026, Apple M1 Max, Metal, and 4× MSAA will be utilized. The official interface will use a resolution of 2560×1440 for the main interface and 3840×2160 for other scenarios. Each cycle will last 14 seconds, with the same program being used in the order of normal, automatic, automatic, and normal again. The following averages are based on two complete cycles of real-world data, excluding any interference from compilation processes and GPU query-related issues.
 
-| 正式窗口 | 普通 | 自动 |
+| Formal window | Normal | Auto |
 | --- | ---: | ---: |
-| 第 3–12 秒 FPS | 116.33 | 115.11 |
-| 第 10–13 秒 FPS | 113.98 | 114.14 |
-| 后段显示间隔 P99 | 16.67 ms | 16.67 ms |
-| 后段超过 11.11 ms | 36 / 682 | 35 / 682 |
-| 后段提交至显示延迟 P50 的轮均值 | 28.28 ms | 28.21 ms |
+| FPS from seconds 3–12 | 116.33 | 115.11 |
+| FPS from seconds 10–13 | 113.98 | 114.14 |
+| The interval between subsequent displays is P99 | 16.67 ms | 16.67 ms |
+| The subsequent segment exceeds 11.11 milliseconds | 36 / 682 | 35 / 682 |
+| The average delay time for the latter phase, as indicated by P50 | 28.28 ms | 28.21 ms |
 
-两组后段的差值仅一个超预算间隔。第二组相邻回放都降至约 110 FPS，轮间波动超过策略差异。保持普通调度为默认。单独打开 GPU 逐帧采样的诊断轮次中，后段 353 个有效样本的 3D GPU 跨度 P50 为 7.55 ms，P95 为 8.74 ms，最大为 9.41 ms。第 1215 帧的 3D GPU 跨度为 9.41 ms，超过 120 Hz 的 8.33 ms 刷新周期，显示间隔为 16.67 ms。GPU 视口跨度不含 UI 合成与系统呈现，不能单独解释整帧延迟。
+The difference between the two groups in the latter stage is only one budget overrun interval. The adjacent replays of the second group have all dropped to approximately 110 FPS, with fluctuations between rounds exceeding the policy's tolerance. Keep the default setting for regular dispatch. In the diagnostic cycle that uses GPU frame-by-frame sampling, the 3D GPU P50 for the 353 valid samples in the latter stage is 7.55 ms, the P95 is 8.74 ms, and the maximum is 9.41 ms. The 3D GPU span at frame 1215 is 9.41 ms, which exceeds the 120 Hz refresh cycle of 8.33 ms, with a display interval of 16.67 ms. The GPU viewport span does not include UI synthesis and system rendering, so the frame delay cannot be explained separately.
 
-在完整 3840×2160 离屏输出上，上一版与本版各四轮，360 帧后段均值分别为 115.45 与 115.48 FPS，96 帧技能段均为 107.90 FPS。默认路径三种输出尺寸共 58 对画面逐字节一致。这些数据尚不能证明稳定 4K 90 FPS。
+At 3840×2160 offscreen, four runs per version averaged 115.45 and 115.48 FPS for the final 360 frames. Both versions averaged 107.90 FPS for the 96-frame spell sequence. All 58 frame pairs at three output sizes on the default path were byte-identical. These measurements do not establish sustained 4K presentation at 90 FPS.
 
-### UI 与 3D 时间线、分块渲染和时间域重建
+### UI and 3D timelines, tiled rendering and temporal reconstruction
 
-在上述相同回放命令前设置以下环境变量，每次启动只选一组。用独立目录保存每轮数据。[引擎说明](../../docs/engine-production.md#视口输出时间域重建和分块渲染)列出视口条件和失效策略。
+Set the following environment variables before the same replay command. Only one set should be selected each time it starts. Save the data for each round in a separate directory. [Engine description](../../docs/engine-production.md#viewport-outputs-temporal-reconstruction-and-tiled-rendering) lists the viewport conditions and failure strategies.
 
-| 模式 | 配置 | 场景栅格尺寸 |
+| Mode | Configuration | Scene grid size |
 | --- | --- | --- |
-| 原生 | 默认 | 3840×2160 |
-| 直接 sRGB | `XRACK_TILE_RESOLVE=1` | 3840×2160，在符合条件的视口省去独立 HDR 解析 |
-| 固定 75% | `XRACK_RENDER_SCALE=75` | 2880×1620，时间域重建至 3840×2160 |
-| 动态 | `XRACK_RENDER_SCALE=auto` | 每轴 65% 至 100%，依据 GPU 时间调整 |
+| Native | Default | 3840×2160 |
+| Direct sRGB | `XRACK_TILE_RESOLVE=1` | 3840×2160, omitting independent HDR parsing in eligible viewports |
+| Fixed 75% | `XRACK_RENDER_SCALE=75` | 2880×1620, time-domain reconstruction to 3840×2160 |
+| Dynamic | `XRACK_RENDER_SCALE=auto` | 65% to 100% per axis, adjusted based on GPU availability |
 
 ```sh
 out="$(mktemp -d)"
@@ -660,38 +660,38 @@ XRACK_DRAW_TRACE=1 XRACK_RENDER_SCALE=75 "$bin/frame_bench" --window-replay --uh
   --queue-depth 2 --retire-trace --pass-csv "$out/scene.csv" 2>"$out/log"
 ```
 
-原生窗口同时生成 `window-*.passes.csv` 和 `window-*.gpu.csv`。前者按视口和 Pass 汇总，后者逐条保留相对时间戳与绘制类别。上述离屏命令对应 `scene.csv` 和 `scene.csv.gpu.csv`。GPU 查询加在绘制或计算 Pass 的边界，结果经同次队列提交中的异步回读取得，避免为了测量逐帧等待。未测到的复制和系统呈现时间不能从这些区间推算。查看 `raster`、`samples`、`tile`、`reconstructed`、`history`、`bindings` 等字段可以核对实际走过的路径。累计计数含预热。
+The native window generates both `window-*.passes.csv` and `window-*.gpu.csv`. The former is summarized by viewport and pass, while the latter retains the relative timestamps and rendering categories frame by frame. The above offscreen commands correspond to `scene.csv` and `scene.csv.gpu.csv`. GPU queries are added to the boundaries of the rendering or calculation pass, and the results are obtained through asynchronous readback in the same queue, avoiding the need to wait frame by frame for measurement. The time taken for replication and system rendering cannot be inferred from these intervals. You can check the actual path taken by referring to fields such as `raster`, `samples`, `tile`, `reconstructed`, `history`, `bindings`, etc. The cumulative count includes the warm-up time.
 
-在 Apple M1 Max、Metal 的固定窗口诊断回放中，10–13 秒有 355 个 GPU 样本。3D 与 UI 的区间并集中位数分别为 7.12 和 5.89 ms，重叠中位数为 4.88 ms，最早到最晚的跨度中位数为 8.15 ms。第 1224 帧的 GPU 绘制跨度为 9.52 ms，实际显示间隔为 16.67 ms。相邻的第 1223 帧为 9.72 和 8.33 ms。显示节奏还取决于排队和刷新时机。长帧分析应对齐相同帧号，并保留相邻帧。
+In the Apple M1 Max and Metal fixed-window diagnostic replay, there were 355 GPU samples over the 10–13 seconds period. The median time for 3D and UI operations was 7.12 and 5.89 ms, respectively. The median overlap time was 4.88 ms, and the median time span from the earliest to the latest operation was 8.15 ms. The GPU rendering duration at frame 1224 was 9.52 ms, with an actual display interval of 16.67 ms. The adjacent frame at frame 1223 had durations of 9.72 and 8.33 ms. The display rhythm also depends on the timing of queuing and refreshing. Long-frame analysis should align frames with the same frame number, while preserving the adjacent frames.
 
-2026 年 12 月 18 日，正式窗口基准使用 2560×1440 表面与 4× MSAA。以下每组取一轮无并发编译标记且收到完整显示回执的测试。显示表面低于 4K，无法据此验证原生 4K 面板的显示效果。
+On December 18, 2026, the native window benchmark used a 2560×1440 resolution with 4× MSAA. The tests were conducted with one round of concurrent compilation markers and complete confirmation of the display. The display resolution was below 4K, so it is not possible to verify the display performance of the native 4K panel based on this information.
 
-| 模式 | 3–12 秒实际 FPS | 后段 10–13 秒实际 FPS | 后段超 11.11 ms |
+| Mode | 3–12 seconds actual FPS | Actual FPS in the latter 10–13 seconds | The subsequent period exceeds 11.11 milliseconds |
 | --- | ---: | ---: | ---: |
-| 原生 4K 场景 | 119.11 | 118.66 | 4 / 355 |
-| 直接 sRGB | 115.89 | 106.93 | 39 / 319 |
-| 75% 时间域重建 | 119.78 | 120.00 | 0 / 359 |
-| 动态重建 | 119.33 | 119.33 | 2 / 357 |
+| Native 4K scenario | 119.11 | 118.66 | 4 / 355 |
+| Direct sRGB | 115.89 | 106.93 | 39 / 319 |
+| 75% of the time domain is reconstructed | 119.78 | 120.00 | 0 / 359 |
+| Dynamic reconstruction | 119.33 | 119.33 | 2 / 357 |
 
-固定 75% 的 3–12 秒区间仍有 2 个间隔超出预算。三种尺寸累计 58 对默认输出与前版完全一致。强制混合剔除另测 25 对 4K 画面，也全部一致。各 25 对 4K 对照中，直接 sRGB 每通道平均绝对差约 0.0074，最大 87，75% 重建平均约 0.202，最大 183，范围均以 0–255 计。平均数包含相同的 UI 区域，不能替代对运动边缘和细小物体的目视检查。
+At a fixed 75% scale, 2 intervals between seconds 3–12 still exceeded budget. All 58 default frame pairs at three sizes matched the preceding version exactly. Another 25 forced hybrid-culling pairs at 4K matched as well. For 25 pairs per 4K configuration, direct sRGB had a mean absolute difference of 0.0074 per channel and a maximum of 87. Reconstruction at 75% averaged 0.202 with a maximum of 183. Values use a 0–255 scale and include unchanged UI regions. Inspect moving edges and small objects separately.
 
-在 Ironwood 强制混合剔除时，含预热的后段回放有 443 次可见性调度，复用了 296 次绑定。绘制指令由 46,748 增至 68,107。默认保留规模门槛。独立的 8,192 实例测试中，移动相机时两种工作组的帧完成耗时均约 0.76 ms。大组减少了组内串行处理，现有测试未显示稳定的整帧加速。
+When Ironwood performs forced mixing culling, there are 443 dispatchings for post-processing with warm-up, and 296 bindings are reused. The number of drawing commands increased from 46,748 to 68,107. The default retention scale threshold is maintained. In tests with 8,192 independent instances, the completion time for frames in both workgroups when the camera is moved is approximately 0.76 ms. The large group reduces serial processing within the group, and the existing tests do not show a stable acceleration in full-frame rendering.
 
-另测 3840×2160 全尺寸离屏输出，固定 20 Hz 模拟、每步插值 6 帧、双帧队列，排除检测到编译干扰的轮次。这里的 FPS 包含 UI 和模拟，计时到 GPU 队列排空。P99 为各轮完成间隔 P99 的算术平均，包含主机调度波动。
+Another measurement: 3840×2160 full-size offscreen output, fixed 20 Hz simulation, 6 frames per step interpolation, dual-frame queue. Exclude rounds where compilation interference is detected. The FPS here includes both UI and simulation. The timing is recorded until the GPU queue is empty. P99 represents the arithmetic average of the intervals between each round, including host scheduling fluctuations.
 
-| 模式 | 后段 FPS | 后段 P99 | 技能段 FPS | 技能段 P99 |
+| Mode | Later stages of FPS | Later stage: P99 | Skill-based FPS | Skill level: P99 |
 | --- | ---: | ---: | ---: | ---: |
-| 上一版 | 106.19 | 12.38 ms | 101.10 | 19.99 ms |
-| 本版默认 | 105.74 | 15.87 ms | 97.31 | 17.27 ms |
-| 直接 sRGB | 106.99 | 12.18 ms | 97.09 | 12.53 ms |
-| 75% 重建 | 129.23 | 10.76 ms | 119.49 | 12.57 ms |
-| 动态重建 | 137.41 | 13.99 ms | 125.47 | 14.13 ms |
+| Previous version | 106.19 | 12.38 ms | 101.10 | 19.99 ms |
+| This version is defaulted | 105.74 | 15.87 ms | 97.31 | 17.27 ms |
+| Direct sRGB | 106.99 | 12.18 ms | 97.09 | 12.53 ms |
+| 75% of the structure was rebuilt | 129.23 | 10.76 ms | 119.49 | 12.57 ms |
+| Dynamic reconstruction | 137.41 | 13.99 ms | 125.47 | 14.13 ms |
 
-后段 360 帧，上版两轮、本版默认与直接 sRGB 各四轮、重建各两轮。技能段 96 帧，默认与上版各四轮，其余各两轮。追加的四次交替技能回放中，上版均值 98.22，本版 101.18 FPS，方向与总体均值不同。现有数据不足以判断默认路径有稳定收益。完整输出下，固定 75% 的后段完成间隔有 7 / 718 超过 11.11 ms，动态模式为 27 / 718。重建提高了吞吐，仍需结合画面质量和长帧来选择。
+The latter section has 360 frames. The upper version has two rounds, and the default and direct sRGB versions each have four rounds, with additional rounds for reconstruction. The skill section has 96 frames, with four rounds in the default setting, and additional rounds for other sections. In the additional four alternating skill replays, the upper version has an average of 98.22 FPS, while the current version has an average of 101.18 FPS. The direction is different from the overall average. The current data is not sufficient to determine whether the default path provides stable benefits. In the complete output, the fixed 75% of the latter section has 7/718 cases that exceed 11.11 ms, and in the dynamic mode, there are 27/718 cases. The reconstruction improves throughput, but it is still necessary to consider the image quality and the number of frames when making a choice.
 
-### 选择画质和复核运动边缘
+### Quality settings and moving edges
 
-正式游戏和 `frame_bench` 共用渲染器的[画质设置](../../docs/engine-production.md#视口输出时间域重建和分块渲染)。原生是默认值。可用参数包括 `native`、`quality`、`balanced`、`performance`、`auto` 和 50 到 100 的整数。CLI 优先于环境变量。普通游戏使用 `--4k` 时输出目标是 3840×2160，窗口基准的 3D 目标始终是 4K，实际窗口表面尺寸另计。
+The game and `frame_bench` share the renderer’s [Image quality settings](../../docs/engine-production.md#viewport-outputs-temporal-reconstruction-and-tiled-rendering). Native resolution is the default. Accepted values include `native`, `quality`, `balanced`, `performance`, `auto` and integers from 50 to 100. CLI arguments override environment variables. `--4k` sets a 3840×2160 output target in the game. The window benchmark always renders 3D at 4K and records the actual surface dimensions separately.
 
 ```sh
 bazel run //examples/ironwood:play -- --4k --quality auto
@@ -701,13 +701,13 @@ bazel run //examples/ironwood:frame_bench -- --quality 75 --window-replay --uhd 
   --queue-depth 2 --retire-trace
 ```
 
-对照 `--quality 75` 和 `--quality balanced` 可以保持同样的 2880×1620 场景输入和 4K 输出，仅改变历史取样方法。前者采用相机重投影。后者额外绘制物体运动矢量并检查表面 ID 和历史深度。85% 的对应选项为 `--quality 85` 和 `--quality quality`。用 `XRACK_DRAW_TRACE=1` 检查运动绘制次数和具备运动历史的帧数。动态分辨率使用相机重投影，避免额外的运动通道影响 GPU 时间预算。
+By comparing `--quality 75` and `--quality balanced`, it can be seen that the same 2880×1620 scene input and 4K output are maintained, with only the historical sampling method being different. The former uses camera reprojection. The latter additionally draws objects' motion vectors and checks surface IDs and historical depths. 85% of the corresponding options are similar to `--quality 85` and `--quality quality`. `XRACK_DRAW_TRACE=1` is used to check the number of motion drawings and the number of frames with motion history. Dynamic resolution uses camera reprojection to avoid additional motion channels from affecting the GPU's time budget.
 
-`XRACK_RENDER_SCALE=auto` 仍然有效。现在预算覆盖已计时的场景和 UI 绘制，默认值为 10 ms。旧版本使用 3D 视口时间和 8 ms 预算，前文的旧记录保留原测量条件。可从 `.render.csv` 中的实际输入尺寸、`scale_feedback_ns`、`scale_presentations` 与 `scale_switches` 复核每次调节。
+`XRACK_RENDER_SCALE=auto` is still valid. Currently, the budget covers the time taken for scene rendering and UI drawing, with a default value of 10 ms. Older versions used the 3D viewport time and a budget of 8 ms. The previous records remain under the original measurement conditions. Each adjustment can be reviewed in `.render.csv`, `scale_feedback_ns`, `scale_presentations`, and `scale_switches`.
 
-同一台 Apple M1 Max 上的画质对照使用相同的 4× MSAA、阴影和 AO，采用 3840×2160 离屏输出。后段为 360 帧，技能段为 96 帧，吞吐计入 GPU 队列排空。各项为两轮均值，性能档技能段为一轮。自动档的场景输入会改变，离屏后段的两轮都以 2496×1404 结束。
+On the same Apple M1 Max, the image quality was compared by using the same 4× MSAA, shadows, and AO. The output was set to 3840×2160 offscreen. The latter half consisted of 360 frames, while the skill segment consisted of 96 frames. The throughput was recorded in the GPU queue. All values were the average of two rounds, with the performance segment of the skill segment being the result of one round. The scene input for the automatic mode changed, and the latter half of the offscreen output ended with a resolution of 2496×1404.
 
-| 参数 | 后段完成 FPS | 技能段完成 FPS | 后段完成间隔 P99 |
+| Parameter | The latter stage of completing FPS | Skill level completion in FPS | Post-completion interval: P99 |
 | --- | ---: | ---: | ---: |
 | `native` | 112.81 | 105.05 | 11.46 ms |
 | `quality` | 103.02 | 97.64 | 11.74 ms |
@@ -716,13 +716,13 @@ bazel run //examples/ironwood:frame_bench -- --quality 75 --window-replay --uhd 
 | `auto` | 151.92 | 133.20 | 8.94 ms |
 | `75` | 138.18 | 129.64 | 9.64 ms |
 
-相同 75% 输入下，运动矢量有额外开销。取模拟步 206–213，参考图相邻两帧任一 RGB 通道变化至少 16 级的像素共计 1,270,361 个。相机模式在这些像素的 RGB 平均绝对误差为 0.802，均衡档为 0.689。相邻帧 RGB 变化量的平均绝对误差分别为 0.977 和 0.857。单位为 8 位通道值。运动区域误差降低，仍需目视复核边缘闪烁和遮挡。
+Under an occlusion of 75%, there is additional overhead in the motion vector calculation. Taking frames 206–213 as examples, there are 1,270,361 pixels where the change in any RGB channel between adjacent frames is at least 16 levels. The average absolute error of the camera mode for the RGB values of these pixels is 0.802, and the balance factor is 0.689. The average absolute error of the RGB change between adjacent frames is 0.977 and 0.857, respectively. The units are 8-bit channel values. Although the error in the motion area has decreased, it is still necessary to perform visual verification for any flickering at the edges and occlusions.
 
-正式窗口另外使用 2560×1440 表面，按收到的 Metal 呈现时间计算。自动档从 3840×2160 降到 3648×2052、3456×1944、3264×1836，共三次。第 10–13 秒实际显示均值为 119.33 FPS，357 个间隔中有 2 个超过 11.11 ms。该结果是单轮短时观察，不能用来保证原生 4K 面板的持续表现。
+The official window uses a different 2560×1440 resolution, calculated based on the Metal rendering time. The auto mode has been reduced from 3840×2160 to 3648×2052, 3456×1944, and 3264×1836, a total of three times. The average FPS during the 10–13 seconds of actual display is 119.33, and out of 357 intervals, 2 exceed 11.11 ms. This result is a single-round short-term observation and cannot be used to ensure the consistent performance of native 4K panels.
 
-### 原生画质的长帧归因
+### Investigating slow frames at native resolution
 
-原生模式保持场景分辨率。下列回放使用 3840×2160 输出和 4× MSAA。对照时关闭自适应分辨率和直接 sRGB 实验，显式选择原生画质。技能段在第 189 个模拟步后开始预热，预热十步，随后测十六步，每步六帧。
+The native mode maintains the scene resolution. The following replay uses an output of 3840×2160 and 4× MSAA. The adaptive resolution and direct sRGB are disabled during the comparison. The native quality is explicitly selected. The warm-up starts after the 189th simulation step. There are ten warm-up steps, followed by sixteen test steps, with six frames per step.
 
 ```sh
 bazel build //examples/ironwood:frame_bench
@@ -736,13 +736,13 @@ python3 -B tools/profiling/frame_hotspots.py "$out/frames.log" --depth 2 \
   --target-fps 90 --timeline "$out/pass.csv.gpu.csv"
 ```
 
-`--pass-csv` 用于独立的诊断回放。测吞吐时去掉该选项和对应的文件名，同时从分析命令中去掉 `--timeline`。把步数换为 `--skip 188 --warmup 12 --frames 60` 可以测后段的 360 个插值帧。首个完成帧没有前驱。
+`--pass-csv` is used for independent diagnostic replay. When measuring throughput, remove this option and the corresponding file name. Also, remove `--timeline` from the analysis commands. Changing the step count to `--skip 188 --warmup 12 --frames 60` allows for the measurement of the last 360 interpolated frames. The first completed frame has no predecessor.
 
-- 日志里 `producer` 的编号对应发起更新与编码的帧，`retire` 对应队列最早的完成帧。双帧队列中，完成间隔 17 可能包含第 18 帧的编码和第 19 帧的更新。第 18 帧位于第 202 步的子帧 5。不要直接把第 17 帧看到的延迟归给第 17 帧绘制。
-- 对照组设置 `XRACK_PAINT_PREWARM=0`，仅关闭新增的常规画笔预热。用 `XRACK_PIPELINE_TRACE=1` 查看首次请求的模板状态。创建耗时已经包含在请求和编码耗时中。统计渲染线程的实际创建次数时要排除后台工作。
-- 设置 `XRACK_LIGHT_GRID=packed` 或 `XRACK_LIGHT_GRID=gpu` 分别检查 CPU 紧凑分区与 GPU 生成掩码。第 210–214 步有 33 盏灯，可用 `XRACK_VIEWPORT_TRACE=1` 核对 900 格的布局。普通基准不使用 SSAA，因此无法靠它验证超采样的显示转换融合。
+- In the log, the number `producer` corresponds to the frame that initiates the update and encoding. `retire` corresponds to the earliest completed frame in the queue. In a dual-frame queue, the completion interval of 17 may include the encoding of the 18th frame and the update of the 19th frame. The 18th frame is located in sub-frame 5 of step 202. Do not directly attribute the latency seen in the 17th frame to the 17th frame's rendering.
+- For the control group, set `XRACK_PAINT_PREWARM=0`. Only disable the warm-up for the newly added regular brush. Use `XRACK_PIPELINE_TRACE=1` to check the status of the template for the first request. The creation time is already included in the request and encoding time. When counting the actual number of rendering threads created, exclude background work.
+- Set `XRACK_LIGHT_GRID=packed` or `XRACK_LIGHT_GRID=gpu` to check the CPU compact partition and GPU generated mask respectively. Steps 210–214 have 33 lights, which can be verified using `XRACK_VIEWPORT_TRACE=1` for the 900-grid layout. The regular benchmark does not use SSAA, so it is not possible to verify the display conversion fusion through this method.
 
-以下命令在可选的 XRG 构建中测量并恢复整帧策略。保持设备、目标格式、光照和 UI 变体一致。只有帧签名稳定且完成实际采样的策略才会写入缓存。日志中的 `xrg-submit` 对应提交顺序，`xrg-frame-decision` 对应完成的选择，`xrg-frame-restored` 表示读回记录。
+The commands below measure and restore a full-frame strategy in the optional XRG build. Keep the device, target format, lighting and UI variant fixed. Only measured strategies with stable frame signatures enter the cache. In the log, `xrg-submit` identifies submission order, `xrg-frame-decision` the completed selection and `xrg-frame-restored` the readback record.
 
 ```sh
 bazel build --define=xrg_live=true //examples/ironwood:xrg_frame_bench
@@ -757,54 +757,54 @@ for mode in tune auto; do
 done
 ```
 
-[引擎层实现、开关和适用边界](../../docs/engine-production.md#原生画质下的光照合成与提交调度)。
+[Implementation at the engine level, switches, and applicable boundaries](../../docs/engine-production.md#lighting-compositing-and-submission-at-native-resolution).
 
-#### 原生 4K 的对照结果
+#### Native 4K results
 
-Apple M1 Max、Metal，3840 × 2160 离屏，4× MSAA，保留 PCF16、AO、动画和 UI。旧版与本版各取四次独立进程回放，排除采样期间观察到并发编译、测试或其他游戏窗口的轮次。单独的 GPU 打点回放不计入下表。FPS 和 P99 分别取各轮均值。技能段每轮只有 95 个完成间隔，最近秩 P99 等于该轮最大值。超预算按间隔大于 1000 / 90 ms 统计。
+Apple M1 Max, Metal, 3840 × 2160 resolution without screen display, 4× MSAA, with PCF16, AO, animation, and UI features retained. For the old version and this new version, four independent processes are used for replaying each session. Consecutive sessions where concurrent compilation, testing, or other game windows were active during the sampling period are excluded. Individual GPU performance metrics are not included in the following table. The average values for FPS and P99 are taken from each session. There is only a 95% interval between completed tasks in each session, and the latest P99 value is equal to the maximum value of that session. Sessions that exceed the budget are counted as such if the interval is greater than 1000 / 90 ms.
 
-| 回放 | 旧版 → 本版 FPS | 旧版 → 本版 P99（ms） | 旧版 → 本版超预算间隔 |
+| Replay | Old version → This version of FPS | Previous version → This version of P99 (ms) | Previous version → Current version: Overbudget interval |
 | --- | ---: | ---: | ---: |
-| 技能段，每轮 96 帧 | 109.54 → 109.31 | 12.65 → 14.30 | 8/380 → 7/380 |
-| 后段，每轮 360 帧 | 117.31 → 117.28 | 10.05 → 10.13 | 7/1436 → 7/1436 |
+| Skill segment, 96 frames per round | 109.54 → 109.31 | 12.65 → 14.30 | 8/380 → 7/380 |
+| Later stage, 360 frames per round | 117.31 → 117.28 | 10.05 → 10.13 | 7/1436 → 7/1436 |
 
-单独开关新增的画笔预热，各测四轮。第 18 帧的渲染线程同步创建从每轮 5 次变为 0 次，平均编码从 9.19 ms 降到 4.40 ms，对应第 17 帧完成间隔从 11.53 ms 降到 8.60 ms。含预热的程序缓存累计构建数从 84 增至 86。整帧均值没有明显改善。后段默认路径的 7 个超预算间隔中，第 201 步出现 3 次，关联的更新用时 7.82–7.93 ms。第 209 步出现 4 次，关联的队列等待为 8.05–9.76 ms。等待时间本身不能确定具体的 GPU 瓶颈。
+The warm-up for the brush, which is a new feature in the switch settings, is applied to all four wheels. The rendering thread synchronization at the 18th frame has reduced from 5 occurrences per wheel to 0 occurrences. The average encoding time has decreased from 9.19 ms to 4.40 ms. Correspondingly, the completion interval at the 17th frame has reduced from 11.53 ms to 8.60 ms. The cumulative number of program caches with warm-up has increased from 84 to 86. There is no significant improvement in the average time for the entire frame. Among the 7 instances of exceeding the budget in the default path, step 201 occurred 3 times, with associated updates taking 7.82–7.93 ms. Step 209 occurred 4 times, with queue waits ranging from 8.05–9.76 ms. The waiting time itself cannot determine the specific GPU bottleneck.
 
-后段紧凑 CPU 分区和 GPU 分区各测两轮，平均为 117.66 和 117.22 FPS，P99 分别为 9.85 和 17.18 ms。保留原分区作为默认值。本次按同一模拟步对照三种分辨率的 261 对 RGBA8 图像，全部字节相同，其中 213 对为 4K，包含各个候选在相同步骤的重复比较。锁屏时没有真实窗口的显示回执，这些数据不能证明稳定到屏 90 FPS。
+The partition for the compact CPU and GPU were measured twice, with average values of 117.66 and 117.22 FPS respectively for P99, which were 9.85 and 17.18 ms respectively. The original partition was retained as the default value. This time, 261 pairs of RGBA8 images with different resolutions were compared using the same simulation step. All bytes were identical, with 213 pairs being 4K. These pairs included all candidates that were compared in the same steps. Since there was no real window display during the lock screen, these data cannot prove that the stability can reach 90 FPS on the screen.
 
-### 战斗后段的增量更新与画布合成
+### Late combat updates and canvas compositing
 
-回放第 201 步附近，侦察兵会收到一个目标格被占用的命令。[八方向寻路](../../crates/xrack-runtime/src/world/grid.rs)用目标周围最多 9 × 9 格建立距离下界。只有已从优先队列取出的候选达到下界时才能提前结束。附近有更近的空格却不可达时，仍会继续搜索。保留最近可达目标、同分决策、斜向拐角和单向边规则。
+During the replay of step 201, the scout will receive an order to occupy a target cell. [Eight-direction path finding](../../crates/xrack-runtime/src/world/grid.rs) sets a lower limit of 9 × 9 cells around the target. Only candidates that have been removed from the priority queue can be terminated before reaching this limit. If there are closer unattainable spaces nearby, the search will continue. The rules of retaining the closest reachable target, equal division, diagonal corners, and one-way edges are still applicable.
 
-- 固定模拟步发布完整实体顺序与外观。中间帧用 [SceneRows::update_changed](../../crates/xrack-game/src/presentation.rs) 更新位置、朝向或动画相位发生变化的行。行顺序改变、模型被替换或使用实时解释器时采用完整快照。飞行单位的附加模型仍使用相同的插值相位。
-- [视野投影](vision.rs)对比每行亮度和已探索状态。小地图只重算变化行，战争迷雾按高程投影查找对应行，水平滤波后再扩展上下各两行。切换地形会重建投影。游戏视线算法、贴图尺寸与滤波核都保持不变。发布时仍提交完整的两张图像。
-- [画布合成](../../docs/engine-production.md#画布绘制与图层依赖)按真实纹理的读写顺序合并屏幕绘制。对照同一可执行文件时使用 `XRACK_LAYER_SCHEDULE=0` 关闭该项。新增的提前结束和增量投影不受这个开关影响。
+- Fix the order and appearance of the complete entity for fixed analog steps. In intermediate frames, use [SceneRows::update_changed](../../crates/xrack-game/src/presentation.rs) to update rows where the position, orientation, or animation phase has changed. If the row order changes, the model is replaced, or a complete snapshot is used when using the real-time interpreter, the additional models of the flying unit still use the same interpolation phase.
+- [field of view projection](vision.rs) compares the brightness of each row and the explored state. The small map only recalculates the rows that have changed. The war fog is located by projecting according to the elevation, and then the horizontal filter is applied before expanding two rows above and below. Switching the terrain will reconstruct the projection. The game's sighting algorithm, map size, and filtering kernel remain unchanged. Both complete images will still be submitted during release.
+- [Canvas synthesis](../../docs/engine-production.md#canvas-drawing-and-layer-dependencies) combines screen rendering according to the actual texture reading and writing order. This option is disabled when using the same executable file with `XRACK_LAYER_SCHEDULE=0`. The new features such as early termination and incremental projection are not affected by this switch.
 
-复现时沿用上方的原生回放和双帧队列。单独检查第 208–209 步时，先选中完成帧，再关联后面两帧的编码和更新。CPU 更新提前结束也会增加等待时长，因此同时对照完成间隔和实际呈现间隔。GPU 打点与性能计时分轮进行。
+The replay uses the same native replay and double-frame queue as before. When checking step 208–209 separately, first select the completed frame, and then associate the encoding and update of the next two frames. The delay caused by the CPU's update being completed earlier also increases the waiting time. Therefore, it is necessary to compare the completion interval with the actual rendering interval. The GPU rendering and performance timing are carried out in turns.
 
-#### 这轮回归的测量结果
+#### Regression measurements
 
-Apple M1 Max、Metal、固定种子 33471、4× MSAA，保留全部光照、阴影、AO 和 UI。普通版与新版各两次独立窗口运行，顺序为旧、新、新、旧。取第 10–13 秒的 Metal 实际呈现回执。系统表面是 3456 × 2168，内部光栅是 3840 × 2160。这次可以验证原生 4K 场景绘制，无法据此推断物理 4K 显示器上的到屏表现。
+Apple M1 Max, Metal, fixed seeds 33471, 4× MSAA, retaining all lighting, shadows, AO, and UI. The regular version and the new version each run in two separate windows, in the order of old, new, new, old. The actual rendering of Metal is taken from the 10–13 seconds. The system's surface size is 3456 × 2168, while the internal raster size is 3840 × 2160. This can be used to verify native 4K scene rendering, but it cannot be used to infer the screen performance on physical 4K monitors.
 
-| 正式窗口 | FPS 均值 | 每轮 P99 的均值 | 超过 11.11 ms 的呈现间隔 |
+| Formal window | FPS average | Mean value of each P99 round | Presentation interval exceeding 11.11 milliseconds |
 | --- | ---: | ---: | ---: |
-| 上一版 | 118.00 | 16.67 ms | 12 / 709 |
-| 本版默认 | 118.66 | 16.67 ms | 8 / 710 |
-| 本版另开紧凑 CPU 分区 | 119.00 | 8.35 ms | 6 / 712 |
+| Previous version | 118.00 | 16.67 ms | 12 / 709 |
+| This version is defaulted | 118.66 | 16.67 ms | 8 / 710 |
+| This edition features a compact partition for the CPU | 119.00 | 8.35 ms | 6 / 712 |
 
-单独补测的两轮紧凑分区仍有 16.67 ms 的呈现间隔。离屏后段另测四轮，紧凑分区均值为 109.27 FPS，表现随负载变化，保留为可选。不能将 119 FPS 均值作为每个间隔都满足 90 FPS 预算的保证。
+The two rounds of separate measurements for the compact partition still have a presentation interval of 16.67 milliseconds. The remaining part after the screen is measured in four rounds. The average FPS for the compact partition is 109.27, and the performance varies with the load. It is left as an optional setting. The average of 119 FPS cannot be used as a guarantee that each interval will meet the 90 FPS budget.
 
-实际 3840 × 2160 离屏目标采用相同的战斗输入，旧版与新版各四轮有效回放。GPU 查询另外测量。表中 P99 是每轮最近秩 P99 的均值，时长单位为毫秒。
+The actual 3840 × 2160 screenless targets use the same battle input. There are four valid replays for both the old and new versions. The GPU query is measured separately. In the table, P99 refers to the average of the last rank P99 per round, with the time unit being milliseconds.
 
-| 回放 | 旧版 → 新版 FPS | 旧版 → 新版 P99 | 超预算间隔 |
+| Replay | Old version → New version FPS | Old version → New version of P99 | Intervals over budget |
 | --- | ---: | ---: | ---: |
-| 技能段 | 106.39 → 105.90 | 15.83 → 11.23 | 14/380 → 11/380 |
-| 战斗后段 | 113.41 → 112.47 | 12.22 → 13.80 | 17/1436 → 12/1436 |
+| Skill level | 106.39 → 105.90 | 15.83 → 11.23 | 14/380 → 11/380 |
+| Post-fight period | 113.41 → 112.47 | 12.22 → 13.80 | 17/1436 → 12/1436 |
 
-- 后段第 201 步子帧 5 的 CPU 更新均值从 8.09 降至 3.87 ms。第 208–209 步对应的等待 P99 从 10.45 降到 3.97 ms。新版单独关闭图层调度后该等待为 8.85 ms，两轮样本。
-- 新版后段有一次 50.32 ms 的完成间隔，关联编码用时 43.31 ms，采样时未确认并发编译，保留该轮。该间隔的原因仍待确定。整帧吞吐没有提高。
-- 独立的技能段 GPU 时间戳对照中，每轮 96 帧，屏幕画布绘制从 362 次降至 271 次，离屏图层均为 170 次。其余 GPU 时间可能相互重叠，绘制次数变化不等于带宽或帧率的变化。
-- 四种尺寸共检查 230 对画面，其中 138 对为 3840 × 2160。包括默认、单项诊断、紧凑分区和可选 MLIR 在内的全部 RGBA8 字节一致，含多个模式下相同的测试时间点。
+- The average CPU update time for frame 5 in step 201 has decreased from 8.09 ms to 3.87 ms. The waiting time for P99 in steps 208–209 has decreased from 10.45 ms to 3.97 ms. When the layer dispatch is disabled, this waiting time becomes 8.85 ms, based on two rounds of samples.
+- In the new version, there is a completion interval of 50.32 ms at the last stage. The associated encoding time is 43.31 ms. The concurrent compilation during sampling was not confirmed, so this round is retained. The reason for this interval remains to be determined. The overall frame throughput has not improved.
+- In the comparison of independent skill segments and GPU timestamps, there are 96 frames per round. The number of frame draws on the canvas has decreased from 362 to 271, while the number of draws for offscreen layers has remained constant at 170. The GPU timestamps may overlap, and the change in the number of draws does not correspond to changes in bandwidth or frame rate.
+- A total of 230 pairs of images were examined for four different sizes. Among them, 138 pairs were 3840 × 2160 pixels. All RGBA8 byte consistency checks included the default setting, single-item diagnosis, compact partition, and optional MLIR. The tests were conducted at the same time points in multiple modes.
 
 ```sh
 bazel build //examples/ironwood:play
@@ -814,19 +814,19 @@ XRACK_FRAME_PROFILE_DIR="$out" "$bin/play" --window-bench 14 --4k --quality nati
 python3 -B tools/profiling/window_presentations.py "$out" --warmup 10 --seconds 3 --target-fps 90
 ```
 
-### 第 33 盏灯和录制长帧
+### The 33rd light and slow frames during recording
 
-原生画质的相同战斗回放在 33 盏灯时继续使用 960 个分区。一盏必定覆盖所有空间分区的方向光让出自己的标记位，解码后恢复原顺序与作用域。没有合适方向光时仍使用双字分区。Naga 生成的单投影材质在 33 盏灯时只需判断一个高位。可选 XRG 与普通 Rust 后端共享实现。
+The replay of the native quality continues to use 960 partitions at 33 lights. A directional light that covers all spatial partitions will reserve its own marker position, and after decoding, it will return to its original order and scope. If there are no suitable directional lights, double-word partitions will still be used. The single-projection material generated by Naga only requires one high bit at 33 lights. The optional XRG and the common Rust backend are implemented together.
 
-| 对照选项 | 仅关闭的优化 |
+| Compare options | Optimization only for those that are turned off |
 | --- | --- |
-| `XRACK_LIGHT_GRID=legacy` | 方向光借位，回到双字掩码 |
-| `XRACK_LIGHT_TAIL=0` | 单个高位的光源遍历 |
-| `XRACK_VIEW_IMAGE=0` | 大幅预乘纹理专用片元着色器 |
-| `XRACK_UI_BIND_CACHE=0` | UI 纹理绑定组跨帧复用 |
-| `XRACK_WINDOW_RESOLVE=0` | 等尺寸 Metal 离屏队列直接写入颜色附件 |
+| `XRACK_LIGHT_GRID=legacy` | Directional light borrowing, back to the double word mask |
+| `XRACK_LIGHT_TAIL=0` | Traversal of individual high-position light sources |
+| `XRACK_VIEW_IMAGE=0` | Large-scale pre-multiplication texture-specific pixel shader |
+| `XRACK_UI_BIND_CACHE=0` | UI texture bind group can be reused across frames |
+| `XRACK_WINDOW_RESOLVE=0` | Write directly to color attachments in Metal offscreen queues of equal size |
 
-窗口与离屏记录都能区分录制墙钟时间和当前线程的 CPU 时间。两者相差很大时，应检查线程调度、锁和驱动调用。不能把这部分时间都算在 GPU 上。先前 43.31 ms 的单帧样本不含分段计时，因此无法事后确定它在何处暂停。
+Both window-based and offscreen recordings can distinguish between the clock time of the recording and the CPU time of the current thread. When there is a significant difference between the two, it is necessary to check the thread dispatch, locks, and driver calls. This portion of time should not be attributed to the GPU. The previous single-frame sample, which lasted 43.31 ms, did not include segmented timing, so it is impossible to determine where the pause occurred in the future.
 
 ```sh
 bazel build //examples/ironwood:frame_bench //examples/ironwood:play
@@ -840,45 +840,45 @@ XRACK_FRAME_PROFILE_DIR="$out" "$bin/play" --window-bench 14 --4k --quality nati
 python3 -B tools/profiling/window_presentations.py "$out" --warmup 10 --seconds 3 --target-fps 90
 ```
 
-用 `--surface 3456x2168@2 --skip 196 --warmup 10 --frames 12` 替换离屏命令中的对应参数，可重放缩放窗口中的技能段。`forward_lights` 记录最后一个前向视口的实际光源数。离屏记录按生产帧对齐，窗口使用 `.render.csv` 的同名列。详情见[引擎选项](../../docs/engine-production.md#原生画质下的光照合成与提交调度)。
+Replace the corresponding parameters in the offscreen command with `--surface 3456x2168@2 --skip 196 --warmup 10 --frames 12`. This allows for the playback of the skill segments in the zoomable window. `forward_lights` records the actual number of lights in the last forward viewport. The offscreen recordings are aligned with the production frame, and the window uses the same column names as `.render.csv`. For more details, see [Engine options](../../docs/engine-production.md#lighting-compositing-and-submission-at-native-resolution).
 
-#### 离屏复测
+#### Offscreen comparison
 
-以下结果使用 Apple M1 Max 和 Metal，固定种子 33471，4× MSAA、PCF16、AO、动画与 UI 全部保留。每个版本分别跑四次，每轮重启进程，顺序为旧、新、新、旧，重复两组。画面与目标均为 3840 × 2160。表中为各轮均值，超预算间隔按总数计算，预算为 11.11 ms。GPU 查询另开进程。
+The following results were generated using the Apple M1 Max and Metal. The seed number is 33471. The parameters include 4× MSAA, PCF16, AO, animation, and UI. Each version was run four times, with the process restarted after each round. The sequence is old, new, new, old, repeating twice. Both the screen resolution and the target resolution are 3840×2160. The table shows the average values for each round. The time spent beyond the budget was calculated based on the total number of iterations, with a budget of 11.11 ms per iteration. GPU queries ran in separate processes.
 
-| 回放 | 旧版 → 新版 FPS | 旧版 → 新版 P99 | 旧版 → 新版超预算 |
+| Replay | Old version → New version FPS | Old version → New version of P99 | Over budget, previous → current |
 | --- | ---: | ---: | ---: |
-| 技能段，每轮 96 帧 | 106.89 → 115.31 | 10.83 → 10.17 ms | 0/380 → 1/380 |
-| 后段，每轮 360 帧 | 111.57 → 113.44 | 11.18 → 12.16 ms | 12/1436 → 16/1436 |
+| Skill segment, 96 frames per round | 106.89 → 115.31 | 10.83 → 10.17 ms | 0/380 → 1/380 |
+| Later stage, 360 frames per round | 111.57 → 113.44 | 11.18 → 12.16 ms | 12/1436 → 16/1436 |
 
-新版后段有一轮在第 249 步附近出现连续长帧，保留在统计中。四轮最慢的渲染录制为 15.22 ms，未重现旧的 43.31 ms。渲染器在同一批次的四轮共复用 47,772 个绑定组，新建 448 个。额外两轮关闭复用后共新建 24,110 个。跨帧缓存减轻了绑定创建工作，不能从次数推算整帧提速。
+In the new version of the backend, there was a series of consecutive long frames around step 249, which were retained in the statistics. The slowest rendering of the four rounds was recorded at 15.22 ms, which is not as fast as the previous record of 43.31 ms. The renderer reused 47,772 bind groups across the four rounds of rendering, and 448 new bind groups were created. In the additional two rounds, after disabling reuse, 24,110 new bind groups were created. The cross-frame cache reduced the workload of binding operations, and it is not possible to infer an improvement in rendering speed from the number of repetitions.
 
-缩放窗口尺寸的离屏对照每种开关独立测两次。每轮共 72 帧，其中 30 帧有 33 盏灯。仅在这些帧统计主机观察到的完成间隔，默认均值为 8.58 ms。恢复旧分区为 9.09 ms，关闭单高位优化为 9.48 ms，关闭大图专用片元程序为 8.85 ms。各项收益有重叠。直接写入颜色附件只在等尺寸 Metal 离屏队列生效，缩放窗口继续使用独立的场景纹理。
+The size of the zoom window is measured twice independently for each switch. There are 72 frames in each round, with 30 frames featuring 33 lights. The completion intervals observed by the host are calculated only for these frames, with an average of 8.58 ms. The recovery time for the old partition is 9.09 ms, while the time for disabling single-high optimization is 9.48 ms. The time for disabling the special texture processing program for large images is 8.85 ms. The benefits of these changes overlap. Direct writing of color attachments is only effective in the same-sized Metal offscreen queues. The zoom window still uses separate scene textures.
 
-默认版核对 159 对 RGBA8 图像，可选 MLIR 另外核对 36 对，全部逐字节相同。包含相同模拟步在不同路径和尺寸的重复对照。每次打开 MLIR 测试都使用独立的 XRG 二进制，普通游戏窗口使用默认 Rust 路径。
+The default version involves checking 159 pairs of RGBA8 images. Optionally, MLIR can be used to check an additional 36 pairs. All pairs must be identical bit by bit. This includes repeated comparisons for the same simulation steps across different paths and sizes. Each test using MLIR employs a separate XRG binary file, while standard game windows use the default Rust path.
 
-#### 管线预热修正与最终窗口验证
+#### Pipeline warm-up fixes and window verification
 
-在上面的对照中，窗口第 7.5 秒附近还会连续同步创建 8 条和 2 条管线，第一帧仅创建就耗时约 7 ms。绘制到窗口与绘制到单独图像使用不同的顶点入口，辅助图层使用 RGBA8，窗口可能是 BGRA8。后台任务现按目标格式与实际绘制方向预热。修正后的两轮窗口里，这两帧都没有同步创建。第 6.5 和 6.7 秒附近仍各有一次小于 1 ms 的创建。
+In the above comparison, around the 7.5th second of the window, there are 8 pipelines and 2 pipelines that are created synchronously. The first frame takes only about 7 ms to create. The vertex entry used for rendering to the window is different from that used for rendering to individual images. The auxiliary layer uses RGBA8, while the window may use BGRA8. The background tasks are now warm-up according to the target format and actual rendering direction. In the revised two rounds of windows, there is no synchronization in the creation of these frames. Around the 6.5th and 6.7th seconds, there is still a creation that lasts less than 1 ms.
 
-Apple M1 Max 上用相同的中文界面、素材和种子，抽取没有其他编译或测试进程干扰的旧版、最终版、最终版、旧版四轮正式游戏窗口。另有一次中间版本的窗口验证单列。使用系统 Metal 呈现时间，所有统计区间均匹配到了实际呈现回执。窗口表面 3456 × 2168，3D 光栅 3840 × 2160，保留 4× MSAA。
+On the Apple M1 Max, the same Chinese interface, materials, and seeds are used. The extracted game windows include both older versions, final versions, and other versions of the game. There is also a separate window for verifying intermediate versions. The time is presented using the system’s Metal rendering technology, and all statistical intervals match the actual rendering results. The window resolution is 3456 × 2168, and the 3D rendering resolution is 3840 × 2160, with 4× MSAA effects retained.
 
-| 区间 | 旧版 → 最终版 FPS | 旧版 → 最终版最长间隔（ms） | 超出 11.11 ms 的间隔 |
+| Interval | FPS, previous → final | Latest version vs. previous version: maximum interval (in milliseconds) | Interval exceeding 11.11 ms |
 | --- | ---: | ---: | ---: |
-| 第 10–13 秒 | 118.50 → 120.00 | 16.67 → 8.344 | 9/711 → 0/718 |
-| 第 2–13 秒 | 119.50 → 120.00 | 16.67 → 8.344 | 11/2626 → 0/2636 |
+| Seconds 10–13 | 118.50 → 120.00 | 16.67 → 8.344 | 9/711 → 0/718 |
+| Seconds 2–13 | 119.50 → 120.00 | 16.67 → 8.344 | 11/2626 → 0/2636 |
 
-两个区间重叠。最终版两轮有 60 帧记录到 33 盏灯，对应显示间隔均不超过 8.335 ms。第 2–13 秒的最长录制时间分别为 10.51 和 10.26 ms。另一次有并发编译的早期诊断中，录制经过 73.64 ms，当前线程实际运行 4.53 ms。这个样本只说明墙钟与线程时间可能差距很大，不能用于确定旧版那一次停顿的原因。
+The two intervals overlap. In the final version, there were 60 frames recorded during two rounds, with 33 lights displayed, and the corresponding display intervals did not exceed 8.335 ms. The longest recording times for seconds 2–13 were 10.51 and 10.26 ms respectively. In another early diagnosis with concurrent compilation, the recording took 73.64 ms, while the actual runtime of the current thread was 4.53 ms. This sample only shows that there may be a significant difference between the wall clock time and the thread time, and it cannot be used to determine the cause of the pause in the older version.
 
-最终版另外测量两轮全尺寸 3840 × 2160 离屏队列，技能段平均 116.89 FPS，0/190 个间隔超预算，后段平均 119.50 FPS，5/718 个间隔超预算。最终版的独立复测不与前四轮合并。普通和 MLIR 路径又核对了 216 对同相位画面，覆盖首次绘制和第 33 盏灯出现的时段。连同预热修正前的 195 对，总计 411 对逐字节一致。多个路径会重复同一时间点。
+The final version measured two additional full-size frames with dimensions of 3840 × 2160, resulting in an average frame rate of 116.89 FPS per skill segment. There were 0/190 frames that exceeded the budget, with an average frame rate of 119.50 FPS per skill segment. Additionally, there were 5/718 frames that exceeded the budget. The independent testing for the final version was separate from the previous four rounds. For both normal and MLIR paths, 216 pairs of phase-matched frames were reviewed, covering the period from the initial rendering to the appearance of the 33rd light. Together with the 195 pairs before the warm-up correction, this brings the total number of byte-level consistent pairs to 411. Multiple paths may overlap at the same time.
 
-短时窗口结果不代表物理 4K 屏幕上的长期稳定性，也不包含首次冷启动。对照期间示例有其他本地化调整，测量固定在本轮开始时的同一份 Ironwood 源码。
+The results for the short period of time do not represent the long-term stability of physical 4K screens. They also do not include data from initial cold starts. The examples used in the comparison period underwent other localization adjustments. The measurements were taken from the same Ironwood source code at the beginning of this round.
 
-### 四席位多人战斗与持续性能测试
+### Four-player combat and sustained performance
 
-`--battle-size` 指定每个阵营的作战单位目标数，取值为 8 到 96。正式游戏窗口显示西方指挥官视角。一个本机服务器与四个独立的 TCP 客户端复用正常房间的指令、战斗、校验和回滚逻辑。四个席位由脚本发出指令，三个后台客户端没有单独的渲染窗口。端口由系统在 IPv4 回环地址上分配，正常房间不启用测试规则。
+The `--battle-size` field specifies the number of combat units for each faction, with values ranging from 8 to 96. The official game window displays from the Western Commander's perspective. The command, battle, verification, and rollback logic for a single server and four independent TCP clients are reused in a normal room. Four seats are controlled by commands sent by the script, while the three background clients do not have separate rendering windows. The port is assigned by the system using the IPv4 loop address, and no test rules are enabled in normal rooms.
 
-战斗单位配额不包括工人、资源、建筑和野怪。两军在中路交战，每十个模拟步检查一次阵亡补给。增援会检查地形与现有单位的碰撞范围，受可用位置约束，实际兵力会变化。测试使用已有的技能、攻击、导航、动画和战争迷雾。自动补兵只用于持续制造渲染负载，不能据此衡量正常对局的经济平衡。
+The combat unit quota does not include workers, resources, buildings, and wild monsters. Two armies combat in the middle lane, with a check on the death supplies every ten simulated steps. The reinforcement force checks the collision range of the terrain and existing units, which is constrained by available positions, resulting in changes in actual troop numbers. The test uses existing skills, attacks, navigation, animations, and war fog. Automatic troop replenishment is only used to continuously generate rendering load and cannot be used to measure the economic balance of normal matches.
 
 ```sh
 bazel build //examples/ironwood:play
@@ -890,13 +890,13 @@ XRACK_FRAME_STREAM=1 XRACK_FRAME_PROFILE_DIR="$out" \
 python3 -B tools/profiling/ironwood_session.py "$out" --target-fps 90 >"$out/summary.json"
 ```
 
-多人测量时，`--window-bench` 使用第一次游戏回调起算的墙钟秒数。保持游戏窗口在前台可见，结束后再读取文件。工具会检查日志尾标、丢失事件、未匹配的呈现回执和重复时间。查看 `full` 获取全程结果，`selected` 默认从第 3 秒开始，`minutes` 和 `seconds` 给出局部分布。窗口初始化和切入全屏期间可能出现不同表面尺寸。显示时钟与主机提交时钟分开统计，不能直接相减。没有有效 Metal 呈现时间时，FPS 为空。
+During multi-person measurements, `--window-bench` uses the wall clock seconds calculated from the first game callback. The game window must remain visible on the foreground. The file is read after the measurement ends. The tool checks for log trailers, lost events, unmatched presentation receipts, and duplicate times. `full` provides the full measurement results. `selected` starts counting from the 3rd second by default. `minutes` and `seconds` provide information on the distribution of time spent on different tasks. The surface size may vary during window initialization and transitioning to full screen. The display clock is counted separately from the host submission clock. They cannot be directly subtracted. When there is no valid Metal rendering time, the FPS value is empty.
 
-每秒一条 `match` 记录，依次包括运行毫秒数、主客户端模拟步、在线掩码、另外三个客户端的模拟步、累计校正次数、两边作战单位数、场景投影行数、在途投射物数、伤害文字数、累计增援数、四席位各自的已应用指令数和当前房间摘要。投影行可能包含静态物件。不同客户端的网络送达进度允许短暂不同。该模式能验证同机跨套接字战斗与显示负载，跨机器延迟、丢包、异构设备和多个 GPU 客户端仍需单独测量。
+One `match` record per second, including the number of milliseconds elapsed, the simulation steps of the main client, the online mask, the simulation steps of the other three clients, the total number of corrections, the number of battles on both sides, the number of scene projection rows, the number of objects in transit, the number of damage text entries, the total number of reinforcements, the number of applied commands for each of the four seats, and the current room summary. The projection rows may contain static objects. The network delivery progress of different clients may differ slightly. This mode allows for the verification of cross-socket battles and display load, as well as the measurement of cross-machine delays, packet loss, heterogeneous devices, and multiple GPU clients.
 
-#### 两分钟对照与固定步回放
+#### Two-minute comparison and fixed-step replay
 
-日常回归每轮运行 120 秒，记录全程结果。对两轮都使用系统采样器的测试，再用 `--warmup 20 --seconds 98` 比较相同的稳定区间。启动阶段、采样期间的停顿和退出阶段仍保留在 `full` 内。
+The daily regression process lasts for 120 seconds per round, with the entire process being recorded. For tests involving system samplers across two rounds, `--warmup 20 --seconds 98` is used to compare the stability of the results. The stages of initialization, sampling period, and exit stage are still included in `full`.
 
 ```sh
 bazel build //examples/ironwood:frame_bench
@@ -906,108 +906,108 @@ bin="$(bazel info bazel-bin)/examples/ironwood"
   --queue-depth 2 --retire-trace
 ```
 
-固定步回放与房间共用兵力、增援、指令生成和战斗模拟。回放按固定的模拟步交付指令，去掉网络抖动，便于逐帧比较画面。它不能用来测量真实网络延迟或窗口帧率。需要逐像素检查时使用 `--capture` 并去掉 `--retire-trace`，两次回放的种子、预热和插值采样数保持一致。
+Fixed-step replay shares resources with the room, including troops, reinforcements, command generation, and battle simulation. The replay delivers commands in a fixed simulation step, eliminating network jitter, making it easier to compare frames by frame. It cannot be used to measure real-world network latency or window frame rate. Use `--capture` for per-pixel checks, and remove `--retire-trace`. The seeds, warm-up, and interpolation sample numbers for the two replays should be consistent.
 
-[角色打包工具](pack_characters.py)在构建时合并五个指定角色的相邻、不透明、同材质、同蒙皮叶节点，保留原始模型。武器、没有共用蒙皮的装备、独立动画目标不合并。合并后的绘制部件不再有原来的独立网格编号，依赖逐部件拾取的其他资产不能直接套用。原文件和派生文件的哈希见 [SOURCES.json](assets/SOURCES.json)。`bazel run //examples/ironwood:prepare_assets` 可为编辑器准备对应资源。
+In [Role packaging tool](pack_characters.py), five nodes with adjacent, opaque, the same material, and the same skinning for specified characters are merged at build time, while the original model is retained. Weapons, equipment without shared skinning, and independent animation targets are not merged. The merged drawing components no longer have their original mesh numbers, and other assets that rely on component-based picking cannot be directly applied. The hash values of the original and derived files are provided in [SOURCES.json](assets/SOURCES.json). `bazel run //examples/ironwood:prepare_assets` can prepare corresponding resources for the editor.
 
-#### 两分钟窗口结果
+#### Two-minute window results
 
-在 Apple M1 Max 上用 Metal 和正式窗口测试每方 32 个作战单位的四席位战斗。场景保持 3840 × 2160、4× MSAA、PCF16 阴影、AO 和动画插值，内屏全屏表面为 3456 × 2168。关闭动态分辨率，未启用可选的 MLIR 渲染路径。每轮在启动约 14 秒后用系统 `sample` 采集 4 秒调用栈。除全程 FPS 外，下表均统计第 20–118 秒。
+On the Apple M1 Max, tested a four-seater battle with 32 combat units on Metal and a formal window. The scene was rendered at 3840 × 2160 resolution, with 4× MSAA, PCF16 shadows, AO, and animation interpolation. The inner screen had a resolution of 3456 × 2168. Dynamic resolution was turned off, and the optional MLIR rendering path was not enabled. Each round took about 14 seconds to start, and the system `sample` captured the call stack for 4 seconds. Except for the overall FPS, all statistics in the table are from seconds 20–118.
 
-| 版本 | 全程 FPS | 区间 FPS | 呈现间隔 P99 | 超出 11.11 ms | 准备与录制提交中位数 | 3D 绘制中位数 |
+| version | Throughout the entire process, FPS | Interval-based FPS | Presentation interval: P99 | Exceeding 11.11 ms | Prepare and submit the median values for recording purposes | 3D rendering median value |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 基线 | 77.48 | 81.98 | 20.83 ms | 55.43% | 11.181 ms | 574 |
-| 复用相同姿态、合并角色网格 | 85.90 | 88.45 | 16.67 ms | 39.20% | 9.919 ms | 319 |
-| 再优化普通 Model3D 属性读取，复测 | 87.50 | 90.21 | 16.67 ms | 34.25% | 9.166 ms | 309 |
+| Baseline | 77.48 | 81.98 | 20.83 ms | 55.43% | 11.181 ms | 574 |
+| Reuse the same pose and merge character meshes | 85.90 | 88.45 | 16.67 ms | 39.20% | 9.919 ms | 319 |
+| Further optimizing the reading of common Model3D attributes. Retesting | 87.50 | 90.21 | 16.67 ms | 34.25% | 9.166 ms | 309 |
 
-最后一个版本首次运行时曾失去前台，完整 120 秒为 83.16 FPS，主区间缺少 423 个显示回执。表中使用同一程序重新运行的完整结果。基线与复测全程分别有 38 和 39 个提交未匹配到显示时间，主区间均无缺失，四席位复测结束时均在第 2,337 步且无需同步修正。
+The last version lost the foreground during the first run. A total of 120 seconds resulted in 83.16 FPS, and there were 423 display records missing in the main section. The complete results from the same program run again in the table. There were 38 and 39 submissions that did not match the displayed time during the baseline and re-measurement processes. There were no missing records in the main section, and all four seats completed the re-measurement process at step 2,337 without any need for simultaneous correction.
 
-基线与复测主区间的光源中位数均为 42，同步创建管线次数均为零。准备和录制提交合计耗时超过 11.11 ms 的帧从 52.27% 降至 7.28%。触发队列等待的帧从 7.51% 增至 55.52%，等待 P95 从 1.41 ms 增至 2.64 ms，包含 GPU 完成通知和宿主重新调度时间。呈现间隔仍有超过三分之一超出预算，尚未达到稳定 90 FPS。
+The median value of the light sources in both the base and the re-measurement main intervals is 42. The number of pipeline creations that are synchronized is zero. The total time spent on preparation and recording submission has decreased from 52.27% to 7.28% for frames with a duration of more than 11.11 ms. The number of frames waiting in the trigger queue has increased from 7.51% to 55.52%. The P95 latency has increased from 1.41 ms to 2.64 ms, including the time it takes for the GPU to complete its tasks and the time required for the host to reschedule tasks. More than one-third of the presentation intervals still exceed the budget, and the stable 90 FPS has not yet been achieved.
 
-固定步离屏测试对三个版本依次进行正序和倒序测量，使用上面的回放命令并把表面改为 `3456x2168@2`。在共同启用精确姿态复用的条件下，原模型、网格合并、再加入普通模型快速路径的平均吞吐分别为 74.85、84.85、85.65 FPS。对原模型与最终版本在普通回放和 32 对 32 战斗中核对 64 对 RGBA8 画面，逐字节一致。该对照未单独隔离姿态复用的像素影响。
+The fixed-step out-of-screen test performed measurements in descending order for three versions. The replay command was used, and the surface was set to `3456x2168@2`. Under the condition of enabling precise pose reuse, the average throughputs for the original model, mesh merging, and the additional ordinary model fast path were 74.85, 84.85, and 85.65 FPS respectively. The comparison between the original model and the final version in ordinary replay and 32x32 battles showed that the 64x64 RGBA8 images were consistent bit-by-bit. This comparison did not isolate the impact of pose reuse on the pixels.
 
-#### 四席位五分钟采样
+#### Five-minute four-player sample
 
-Apple M1 Max，Metal，当前内屏全屏表面 3456 × 2168，3D 使用 3840 × 2160 和 4× MSAA，未启用动态分辨率或重建。每方目标 32 人，实际平均 31.45 和 31.47 人。连续运行 300.034 秒，共 5,802 个经房间校验的模拟步，四个客户端最终步数一致，未触发同步修正。应用 902 条席位指令，补充 1,085 名阵亡单位。
+Apple M1 Max, Metal. Current screen resolution: 3456 × 2168. 3D rendering uses 3840 × 2160 and 4× MSAA. Dynamic resolution or reconstruction is not enabled. There are 32 targets per side, with an average of 31.45 and 31.47 targets respectively. The operation lasted for 300.034 seconds, with a total of 5,802 simulated steps verified by the room. The number of steps for all four clients was consistent, and no synchronization correction was triggered. 902 seat commands were applied, and 1,085 fallen units were added.
 
-| 区间 | 呈现 FPS | P99 间隔 | 超出 11.11 ms | 提交 / 有显示回执 |
+| Interval | Presented in FPS format | P99 interval | Exceeding 11.11 ms | Submitted / Confirmation email received |
 | --- | ---: | ---: | ---: | ---: |
-| 全程 | 77.24 | 25.00 ms | 65.21% | 23,246 / 23,170 |
-| 第 120–300 秒 | 79.54 | 20.83 ms | 64.42% | 14,317 / 14,317 |
+| The entire process | 77.24 | 25.00 ms | 65.21% | 23,246 / 23,170 |
+| 120–300 seconds | 79.54 | 20.83 ms | 64.42% | 14,317 / 14,317 |
 
-日志队列没有丢失事件。前段有并行构建与未匹配的显示回执，保留了这部分数据。后 180 秒的进程采样没有观察到并行构建，这段中界面准备与命令录制的合计中位数为 11.55 ms，已超过 90 FPS 预算。上述结果仅覆盖单 GPU、同机 TCP 对战，物理 4K 面板仍待验证。
+The log queue does not contain any missing events. There are records of parallel builds and unmatched notifications, which have been retained. No parallel builds were observed during the last 180 seconds. The median time for interface preparation and command recording is 11.55 ms, exceeding the 90 FPS budget. The above results only apply to single-GPU scenarios and TCP battles on the same machine. The performance of physical 4K panels remains to be verified.
 
-### 查看 ECS 系统耗时
+### Inspect ECS system timing
 
-在本地单人对局中按 **F7** 打开系统分析，再按一次 F7 或 Esc 关闭。联网、录制和回放模式关闭此入口。
+In local single-player matches, open the system analysis by pressing **F7**, and close it again by pressing F7 or Esc. This option is not available in online, recording, and replay modes.
 
-面板显示阶段、调度波次、直接前置系统、匹配行数、延迟命令数和耗时。横条以本次采样中最慢的系统为基准。计时只覆盖已注册到 ECS 的系统，渲染、AI、网络和调度器外的移动结算另计。暂停时保持上次结果。
+The panel displays the stage of rendering, dispatch order, directly preceding systems, number of matching rows, number of delayed commands, and processing time. The horizontal bar is based on the slowest system in this sample. The timing only covers the systems that are registered to ECS. Other calculations, such as rendering, AI, network, and those outside the scheduler, are calculated separately. The last result is retained during pauses.
 
-### 开局操作
+### Opening moves
 
-1. 开局已选中守望者。按 **K** 进入技能页，再按 **Q** 学习星落。回到主指令卡后按 **Q**，在目标位置左键施放。每个英雄初始有一个技能点。
-2. 按 **2** 选工匠，右键主堡西侧赤金矿。交付一趟后，按 **B → B** 选择兵营，在主堡东南的空地左键落地。施工需要 5 秒，其他工匠可以右键工地协建。
-3. 左键选中完工的兵营。按 **Y → L** 研究符文学。6 秒后按 **Esc** 返回兵营主卡，按 **L** 招募霜语者。可以在训练期间右键指定集结点。
-4. 按 **F2** 选中霜语者，按 **K → W** 学习星幕，再按 **W** 保护附近部队。按 **1** 选择全军，**Tab** 切换分组，或点击下方兵种头像。选择英雄分组后可以单独施法，移动时仍然整队行动。
-5. 按 **C** 找到低级营地，按 **A** 后点击营火。东堡派出已训练的部队，依据实际兵力、经济和侦察情况决定出征。注意留兵守家。
+1. The Warden has been selected at the beginning. Press **K** to enter the skill page, then press **Q** to learn "Fall of Stars". After returning to the main command card, press **Q** to cast the skill on the target location. Each hero starts with one skill point.
+2. Select the craftsman using **2**, right-click the gold mine on the west side of the keep. After delivering a task, select the barracks using **B → B**, and left-click the open area southeast of the keep. The construction takes 5 seconds. Other craftsmen can right-click the construction site to assist in the construction.
+3. Right-click to select the completed barracks. Press **Y → L** to study literature. After 6 seconds, press **Esc** to return to the main barracks screen. Press **L** to recruit Frostcallers. You can right-click to specify the collection point during training.
+4. Click **F2** to select the Frost Spacer, click **K → W** to learn the Star Screen, and then click **W** to protect nearby units. Click **1** to choose the entire army, **Tab** to switch groups, or click the unit type avatar below. After selecting the hero group, you can cast spells individually, and still act as a team when moving.
+5. Click **C** to find the lower-level camp. After clicking on **A**, click the campfire. The East Fort dispatches trained troops, and the expedition is determined based on actual troop strength, economic conditions, and reconnaissance results. Note: Keep troops to guard the homes.
 
-## 巡卫、空地配合与野外补给
+## Patrols, combined air and ground forces and field supplies
 
-- 选中英雄按 **T** 花 45 法力召唤一只巡卫。持续时间为 12 秒加每级 2 秒，冷却 45 秒。它会加入当前选择，按 Tab 切换分组后可用 Q，实际占用的分组顺序以头像为准。召唤物不占人口，不提供击杀奖励。主动技能页仍可用 K → E 学习被动。
-- 要塞阶段，兵营 **T** 消耗 85 金、40 木，7 秒训练一只常驻巡卫，使用一个人口。它能越过树木与河道，有自己的空中碰撞范围，不能夺取据点或阻止地面占领。弓手、术师、医师、霜语者、巡林使、哨塔、祭坛和巡卫可以对空。地面近战不能跟随集火空中目标。
-- 青藤翼的 Q 给予周围 3.6 格友军 40 护盾，持续 6 秒。疾风翼的 Q 提速 35%，持续 6 秒。赤焰翼的 Q 加快攻击，持续 4.5 秒，自己对建筑额外造成 12 点基础伤害。三者冷却均为 20 秒。
-- 每升 3 级，守望者增加 1 点护甲，霜语者每秒额外回复 1 法力，巡林使额外获得 1 格基础视野。霜语者冰缓目标后，破阵者命中可消耗冰缓，增加 18 点伤害并眩晕半秒。同时携带雾纱坠和清泉铃可触发共鸣，护盾提升到 95，群疗提升到 50。
-- 占领商队后英雄在 3.5 格内按 V 可以交易和雇佣。铁木盟、逐风庭、熔火誓分别可雇佣医师、弓手、骑士，每次 95 金，按阵营共用 30 秒补货时间。主堡按 J 可以花 90 金让第一位等待复苏的英雄在己方月辉泉立即回归，泉边 3.6 格内不能有敌军或野怪。
-- 普攻从转身、前摇进入命中或弹道，前摇期间可用移动指令打断，出手后可以立即移动。骑士与巡卫前摇 3 步，铁卫、守望者、弓手和巡林使 4 步，破阵者 7 步，其余 5 步。每步 50 毫秒。长距离行军优先让近战靠前，过桥队列在拥堵时会缩短步幅。
+- Select a hero and press **T** to spend 45 mana on a Sky sentinel. It lasts 12 seconds plus 2 seconds per level, with a 45-second cooldown. It joins the current selection. Use Tab to select its subgroup, then Q. Check the portraits for group order. Summons use no population and award no kill bounty. The active abilities page still supports K → E to learn the passive.
+- In the fortress phase, Camp **T** requires 85 gold and 40 wood. It takes 7 seconds to train a permanent patrol guard, and it uses one unit. The patrol guard can cross trees and rivers, has its own aerial collision range, and cannot capture strongholds or prevent ground occupation. Archers, sorcerers, physicians, Frostcasters, Forest Patrolers, watchtowers, altars, and patrol guards can attack from the air. Ground-based melee units cannot follow and target aerial targets.
+- The Q ability of Green Vine Wing grants a 40-health shield to allies within 3.6 tiles, lasting for 6 seconds. The Q ability of Gale Wing increases attack speed by 35%, also lasting for 6 seconds. The Q ability of Red Flame Wing accelerates the attack, lasting for 4.5 seconds. This ability also inflicts an additional 12 basic damage on buildings. The cooldowns for all three abilities are 20 seconds each.
+- Every 3 levels, the Warden gains 1 armor, the Frostcaller regenerates 1 additional mana per second and the Ranger gains 1 tile of base vision. A Linebreaker hit can consume the Frostcaller’s slow for 18 extra damage and a half-second stun. Equipping the mist pendant and spring bell together increases shielding to 95 and group healing to 50.
+- After capturing a caravan, heroes can be traded and hired within 3.5 tiles. Ironwood Alliance, Windward Court, and Flame Oath can hire physicians, archers, and knights respectively, each for 95 gold. There is a 30-second replenishment time for all factions. The keep can be used to spend 90 gold to immediately return the first hero waiting to be revived to your side's Moonlight Spring. There should be no enemies or monsters within 3.6 tiles from the spring.
+- The melee attack enters the hit or ballistic phase after a turn or roll. During the roll phase, it can be interrupted by movement commands, and the character can move immediately after hitting. Knights and patrolmen have a 3-step roll phase, while Iron Guard, Warden, Archer, and Ranger have a 4-step roll phase. Siege Breakers have a 7-step roll phase, and the remaining characters have a 5-step roll phase. Each step lasts 50 milliseconds. Long-distance marching prioritizes putting the melee units in front, while the bridge formation shortens its step length when congested.
 
-## 阵营与主堡
+## Factions and strongholds
 
-在大厅点己方或对方阵营按钮循环切换。对局内双方都沿用相同的建造、招募、视野和支付规则，阵营加成对双方都生效。
+In the lobby, switch between your own and the opponent's camp buttons in a cycle. Both sides use the same construction, recruitment, vision, and payment rules. The camp bonuses apply to both sides.
 
-| 阵营 | 指令行名称 | 特性 |
+| Faction | CLI name | Traits |
 | --- | --- | --- |
-| 铁木盟 | `grove` | 铁卫减伤 2，二级起建筑额外减伤 2。工匠每次交木多得 3 木。 |
-| 逐风庭 | `gale` | 远程移动单位的速度提高 12%，英雄自然回蓝间隔缩短一个模拟步。 |
-| 熔火誓 | `ember` | 铁卫、破阵者和熔火骑士攻击 +4。破阵者训练时间由 7 秒缩至 5 秒。 |
+| Ironwood Alliance | `grove` | Iron Shield reduces damage by 2. Buildings equipped with this item receive an additional reduction in damage of 2. Craftsmen gain 3 units of wood each time they collect more wood. |
+| Chasing the Wind Court | `gale` | The speed of remote movement units has increased by 12%. The interval between heroes naturally returning to the blue area has been shortened by one simulation step. |
+| Fire Oath | `ember` | Iron Guard, Siege Breaker, and Fire Knight attacks +4. The training time for the Siege Breaker has been reduced from 7 seconds to 5 seconds. |
 
-按 Home 选主堡，用 U 从据城升到要塞，再升到王城。要塞需要 95 金、55 木和 16 秒，王城需要 155 金、90 木和 24 秒。每次升级增加 3 人口上限和 2 点建筑护甲。升级时仍可训练工匠，再按 U 取消并退款。训练队列最多五个位置。
+Press Home to select the keep. Use U to upgrade from the stronghold to the fortress, and then to the royal city. The fortress requires 95 gold, 55 wood, and 16 seconds to upgrade. The royal city requires 155 gold, 90 wood, and 24 seconds to upgrade. Each upgrade increases the population by 3 and adds 2 points of architectural protection. You can still train craftsmen during the upgrade process, and press U to cancel and get a refund. There are a maximum of five positions for the training queue.
 
-### 祭坛与英雄
+### Altars and heroes
 
-1. 开局分配工匠采集金矿和树木。建祭坛、升要塞和招募第三名英雄合计需要 305 金、155 木。开局的 145 木不够，请至少交付一次木材。
-2. 选工匠按 **B → L**，在空地建造星火祭坛。祭坛竣工后自动攻击附近敌军，攻击力 17，射程 4.5 格。敌方可右键集火祭坛，工匠可维修。只要还有一座己方祭坛存活，英雄复苏倒计时就以双倍速度推进。
-3. 要塞竣工后选祭坛按 **R** 招募巡林使。按 **F3** 选中，连按定位。Q 藤缚使范围内敌人定身 2 秒，W 顺风使附近友军加速 30%，R 复苏林净化并治疗 110 生命。
+1. Send workers to mine gold and collect wood. Building the altar, upgrading the keep and hiring the third hero cost 305 gold and 155 wood in total. You start with 145 wood, so bring back at least one load.
+2. Select the craftsman by pressing **B → L**. Build a Starfire Altar in the empty area. Once the altar is completed, it will automatically attack nearby enemies. The attack power of the altar is 17, with a range of 4.5 tiles. Enemies can right-click to target the altar, and craftsmen can repair it. As long as one of the altars remains alive, the countdown for Hero Resurrection will proceed at double speed.
+3. After the fortress is completed, the altar can be recruited using **R** to select the Ranger. Press **F3** to select it, and hold down the button to confirm the selection. Q: The Tentacle Bind immobilizes enemies within its range for 2 seconds. W: The Wind Boost increases the speed of nearby allies by 30%. R: The Resurrection Forest cleans up the area and heals 110 health points.
 
-英雄承受普通攻击时，在原护甲之后减伤 35%。刚受击后的 0.4 秒内，再次受到普通攻击还会减伤 35%，两次减免相乘。生命降至四分之一时触发护命，提供约四分之一最大生命的护盾并加速 35%，持续 3 秒，冷却 45 秒。护盾不足以抵消的伤害仍会扣血。受伤后脱战 5 秒，每秒恢复 5 点生命。
+When a hero is hit by normal attacks, the damage reduction effect increases by 35% after the initial armor protection. Within 0.4 seconds after being hit, another normal attack will still reduce damage by 35%. The two reductions add up. When the health drops to one-fourth, the "Protect Life" ability is activated. A shield will be granted, providing protection equivalent to about one-fourth of the maximum health, with an effect of 35% speed increase, lasting for 3 seconds and having a cooldown of 45 seconds. If the damage exceeds the protection offered by the shield, the health will still be deducted. If the hero leaves the battlefield within 5 seconds after being hit, 5 points of health will be restored per second.
 
-碰撞按水平面上的圆形占地计算。移动检查整条路径上的接触，近战距离考虑双方半径。若训练出口不足以容纳单位，保留队列并在空位出现后出兵。单人模式按 I 显示占地，选中后用 [ 和 ] 调整半径，0 恢复。联机禁用调试修改。
+Collisions are calculated based on the area occupied by circular shapes on the horizontal plane. Movement checks involve considering the contact points along the entire path, with melee distances taking into account the radii of both sides. If the training area is insufficient to accommodate a unit, the queue will be reserved until a space becomes available, at which point a unit can be deployed. In single-player mode, the "I" key is used to display the occupied area. After selection, the radius can be adjusted using the [ and ] keys. A value of 0 will restore the original state. In online mode, debugging-related modifications are disabled.
 
-### 新装备与兵种
+### Equipment and unit types
 
-- 选英雄按 V，在交易范围内购买雾纱坠（90 金）或清泉铃（105 金）。雾纱坠提供 75 点护盾，持续 7 秒，冷却 30 秒。清泉铃治疗周围 3.5 格内友军 38 生命并解除控制，冷却 24 秒。左键或 Alt 加格号发动，使用后保留，同一英雄的同类装备共享冷却。
-- 要塞阶段在兵营按 D 招募逐风弓手，射程 4.4 格，Q 齐射在 6 秒内缩短攻击间隔。王城阶段按 R 招募熔火骑士，Q 疾驰在 5 秒内加速 40%。
+- Select a hero in trade range and press V to buy the mist pendant for 90 gold or the spring bell for 105 gold. The pendant grants 75 shield for 7 seconds on a 30-second cooldown. The bell restores 38 health to allies within 3.5 tiles and removes crowd control on a 24-second cooldown. Click the item or use Alt and the slot number. Items persist after use. Copies on the same hero share a cooldown.
+- In the Fortress stage, recruit Wind Harpists at the barracks using the D key. Their range is 4.4 squares. The mass attack triggered by Q reduces the attack interval by 6 seconds. In the Castle stage, recruit Fire Knights using the R key. The speed increased by 40% for the attack triggered by Q within 5 seconds.
 
-### 战役任务
+### Campaign objectives
 
-在「Studio → Missions」添加最多六个依次执行的阶段。选中阶段后可更换目标、调整数量、金币奖励或删除。交金和清营从阶段开始重新计数，集结按当前存活部队人数计算，主堡升级看当前等级，驻守要求连续拥有至少一个据点。双方独立推进，率先完成全部阶段或先摧毁对方主堡获胜。阶段奖励各发一次。清空列表即可恢复普通遭遇战。
+In "Studio → Missions", you can add up to six stages that are executed in sequence. After selecting a stage, you can change the target, adjust the quantity, gold rewards, or delete it. The number of battles and clearing missions starts anew from the beginning of each stage. The gathering count is based on the number of troops currently alive. The keep's level determines its upgrade. Staying in a position requires having at least one stronghold continuously. Both sides advance independently, and the winner is determined by whoever completes all stages first or destroys the opponent's keep first. The rewards for each stage are awarded once. Clearing the list will restore the normal battle mode.
 
-### 双人对战
+### Two-player matches
 
-双人使用按固定步同步输入的直接 TCP 连接，和只读观战分开。以下命令适合在同一台机器的两个终端测试。主机在另一方接入后打开窗口，两端分别控制西堡和东堡。
+For dual-user use, a direct TCP connection is established with synchronized input, separate from the read-only viewing mode. The following commands are suitable for testing on two terminals on the same machine. After the host on one side is connected, windows will open on both ends, with each end controlling the West Fort and East Fort respectively.
 
 ```sh
 bazel run //examples/ironwood:play -- --duel-host 127.0.0.1:43171 --house gale --map forest
 bazel run //examples/ironwood:play -- --join 127.0.0.1:43171 --house ember
 ```
 
-在可信局域网中，两端将 127.0.0.1 换成主机的局域网 IP。主机可用 `--map-file` 提供自定义地图，客机自动接收。双方各自用 `--house` 选择阵营。单人用 `--opponent` 直接指定电脑阵营。
+In the trusted local area network, replace 127.0.0.1 with the local IP address of the host at both ends. The host can use `--map-file` to provide a custom map, which is automatically received by the client. Each party uses `--house` to select their faction. For single-player games, `--opponent` is used to directly specify the computer's faction.
 
-联机要求相同版本，停用电脑、暂停、重开和录像。每步最多 48 条输入，连接超时或检测到状态摘要不一致会停止推进。没有账号认证、加密、中途加入或重连，只在可信网络中使用。双方都模拟完整世界，适合好友对局，不能防止修改客户端查看隐藏状态。
+The online requirements must be of the same version. Computers can be disabled, paused, re-opened, or recorded during the session. Each step can have a maximum of 48 entries. The process will stop if the connection times out or if inconsistencies are detected in the status summary. This mode does not involve account authentication, encryption, mid-session joining, or reconnection. It is only used in a trusted network environment. Both parties simulate a full-world experience, making it suitable for friend-to-friend matches. However, it does not prevent the possibility of modifying the hidden states visible to the client.
 
 
-### 局域网协同指挥和观战
+### LAN co-command and spectators
 
-同盟房间中两军各有一位主将和一位副将。同一方共享单位、生产、资源和战场视野。镜头、选区、编队和指令页独立。每侧至少一个席位在线即可开战。先运行第一行，再按需要启动后面的客户端。本机测试可直接使用回环地址，局域网对战改用主机的实际局域网地址。
+In the alliance room, each side has a commander and a deputy commander. Units, production, resources, and battlefield visibility are shared among the same side. The camera, selection area, formation, and command page are independent. A minimum of one seat on each side is required for the battle to start. Run the first line of the script, and then activate the subsequent clients as needed. For testing on this machine, you can use the loopback address. For LAN battles, use the actual LAN address of the host.
 
 ```sh
 bazel run //examples/ironwood:play -- --room-host 127.0.0.1:43172 --map forest --house grove --opponent ember
@@ -1017,159 +1017,159 @@ bazel run //examples/ironwood:play -- --room-join 127.0.0.1:43172 --seat east-su
 bazel run //examples/ironwood:play -- --room-join 127.0.0.1:43172 --seat watch
 ```
 
-同盟房间使用 `IR02` 协议。主机为每批输入分配生效帧，重复发送仍返回原确认帧。客户端用临时副本预览本地指令，主机帧生效后撤掉预览。预览期间不修改正式对局的资源、队列和摘要。新主机兼容 `IR01` 客户端，新客户端连接旧主机时关闭输入预览。
+The alliance room uses the `IR02` protocol. The host assigns an effective frame for each batch of inputs, and repeated transmissions still return the original confirmation frame. The client uses a temporary preview to view the local command. The preview is removed after the host frame takes effect. During the preview period, the resources, queues, and summaries of the official session are not modified. The new host is compatible with the `IR01` client. When a new client connects to an old host, the input preview is disabled.
 
-每隔 32 个模拟步，客户端会保存一份独立的内存检查点。摘要不一致时，客户端从检查点重演已确认的指令并逐步校验。恢复成功后显示纠偏次数。若重演仍无法匹配，房间将停止，以免继续运行错误状态。该机制只修复能由本地重演恢复的偏差。
+Every 32 simulation steps, the client saves an independent memory checkpoint. When the summaries are inconsistent, the client reexecutes the confirmed commands from the checkpoint and checks them step by step. The number of corrections required for successful recovery is displayed. If the reexecution still fails to match the original state, the process will stop to prevent further operation in an incorrect state. This mechanism only fixes deviations that can be recovered through local reexecution.
 
-观众可中途进入，按 F6 在四个席位之间切换，不能下达指令。短暂断线后，保留进程的客户端会自动重连，按序补齐缺失的命令并校验状态摘要。重试窗口约 24 秒，席位预留 30 秒。主机关闭即结束房间。房间使用两张内置地图，暂不支持自定义地图、录像或主机迁移。最多同时连接 12 个客户端，历史命令上限 64 MiB。仅用于可信网络，不提供账号认证、加密和防作弊。原有双人模式仍使用独立协议。
+Viewers can enter at any time. Press F6 to switch between the four seats. No commands can be issued. After a brief connection failure, the client of the ongoing process will automatically reconnect. The missing commands will be filled in order, and the status summary will be verified. The retry window is approximately 24 seconds, with seat reservation time of 30 seconds. The room ends when the main computer shuts down. The room uses two built-in maps. Custom maps, recording, or host migration are not supported at this time. A maximum of 12 clients can connect simultaneously. The maximum number of historical commands is 64 MiB. This service is only available in a trusted network. No account authentication, encryption, or anti-cheating features are provided. The original two-person mode still uses its own independent protocol.
 
-## 部队微操和基地生产
+## Unit control and base production
 
-- 双击战场上的友军，或按住 Ctrl / Command 点选，选中同屏同类单位。再按住 Shift 可以把同类单位加入当前选择。多选后底栏按个体显示血条，每页 12 人，超过一页时点页码轮换。点击单兵头像只选这一人，Shift 点击移出，Ctrl / Command 点击保留当前选择中的同类，Alt 点击只定位。需要让残血铁卫撤退时，点击他的头像后右键后方空地，其他人继续原来的指令。
-- 点击视野内的敌军、野怪、树木或矿场查看生命、基础攻击或资源余量。失去视野就结束查看。受袭时小地图亮起红圈，点击警报或按 F5 跳到事发地点。警报保留 8 秒，英雄或主堡生命不足三分之一时优先显示。定位不改变选兵和已有指令。
-- Home 选中主堡后，右键矿场或林木，再按 W。新工匠从出口出来就会采集。砍完树后自动寻找 5 格内已探索的下一棵树，手动排队的命令优先。矿场枯竭后不自动跨矿。主堡、兵营和祭坛都可右键友军，让新兵跟随。右键空地恢复定点集结。
-- 在生产建筑的五格队列里，金框标出正在训练的单位。悬停查看时间和费用，点击任意一格退款并释放人口。取消等待中的单位会保留当前训练进度。按 X 仍可撤销队尾，研究页的 X 撤回研究。
+- Double-click on a friendly unit on the battlefield, or hold down Ctrl/Command to select units of the same type on the same screen. Holding Shift will add similar units to the current selection. After multiple selections, the bar for each individual unit will be displayed in the bottom bar. There are 12 people per page, and when the number of people exceeds one page, click the page number to cycle through. Click an individual soldier's avatar to select that person only. Hold Shift to remove the selected person, and hold Ctrl/Command to keep the similar units in the current selection. Hold Alt to only locate the target. When you need to retreat a unit with low health, click their avatar and right-click the empty space behind them. Other units will continue to follow the original command.
+- Click enemy troops, monsters, trees, or mines within the view to check their health, basic attacks, or remaining resources. The view ends when you lose sight of them. When attacked, the small map will highlight with a red circle. Click the alert or press F5 to jump to the location of the incident. Alerts last for 8 seconds. Alerts will be displayed first if the health of the hero or keep falls below one-third. The location does not change the selected troops or existing commands.
+- After selecting the keep, right-click the mine or trees, then press W. The new craftsman will start mining as soon as they exit the exit. After cutting down a tree, it will automatically find the next tree within 5 squares that has been explored. Commands with manual queuing are prioritized. When the mine runs out, there is no automatic crossing between mines. You can right-click the keep, barracks, and altar to have new recruits follow you. Right-clicking on open land will restore the fixed assembly point.
+- In the five-grid layout of the production building, the units that are currently training are marked with a gold frame. Hover over the time and cost to view them. Click any cell to get a refund and release the population. Units that are waiting can retain their current training progress. You can still undo the move to the end of the queue by pressing X. The X on the research page is used to retract the research.
 
-## 边境规则与操作
+## Frontier rules and controls
 
-在「Studio → Skills」修改三名英雄的 Q、W、R。每次调整 5 点法力或 1 秒冷却。法力范围 0–100，冷却范围 1–120 秒。带星号的技能使用地图覆盖值，点击还原可恢复默认。玩家与电脑读取同一份技能配置。
+In "Studio → Skills", modify the Q, W, and R attributes of three heroes. Each adjustment involves 5 mana points or 1 second of cooldown. The mana range is 0–100, and the cooldown range is 1–120 seconds. Skills marked with stars represent the map coverage values. Click "Reset" to revert to the default settings. Players and the computer use the same skill configuration.
 
-- **编队**　Ctrl 或 Command 加 0–9 保存，Shift 加数字向该队追加当前选择，按数字召回，快速连按定位。未设置 1、2 队时分别选择全军和工匠。左下角两个按钮始终选择全军和工匠。调试时 0 优先恢复碰撞半径。
-- **经济**　按 F8 或点击左上角空闲工匠逐个定位。选中工匠后右键受损的己方建筑，每 0.5 秒支付 1 木，最多恢复 8 点生命。木材耗尽时停止。采金收入按在场存活单位计算，训练队列和等待复苏者不计维护费。11 人及以下全额，12–17 人保留 80%，18 人起保留 60%。只影响工匠交金。
-- **战令**　F4 显示本方任务。交付四次金矿奖励 30 金，击败两个营地的最后一名守卫奖励 35 木，持续拥有至少一个据点 10 秒奖励 45 金。双方独立计数，各项只结算一次。
-- **背包**　Alt 加 1–6 使用物品。商店新增踏风鼓（45 金）和归城行印（70 金）。踏风鼓使附近 4 格内的友军加速 30%，持续 7 秒。归城需要原地引导 2 秒，最多带走身边 2.8 格内的 5 名友军。移动或眩晕会中断，成功后才消耗行印。
+- **formation**: Use Ctrl or Command keys plus numbers 0–9 to save the selection. Use Shift plus numbers to add the current selection to the team. Press the corresponding number to recall the previous selection. Press the button repeatedly to move the cursor quickly. When teams 1 and 2 are not set, select "All Troops" and "Craftsmen" respectively. The two buttons in the lower left corner always select "All Troops" and "Craftsmen". During debugging, 0 is used to restore the collision radius.
+- **economy**: Press F8 or click the idle craftsman at the upper left corner to locate them one by one. After selecting a craftsman, right-click the damaged own building. A fee of 1 wood is required every 0.5 seconds, with a maximum recovery of 8 points of life. The process stops when the wood runs out. The gold income is calculated based on the number of surviving units present. Training queues and those waiting for recovery are not subject to maintenance fees. For 11 or fewer people, the full amount is applicable. For 12–17 people, 80% is retained. And for 18 people or more, 60% is retained. This only affects the craftsmen who pay for gold.
+- **Orders** F4 displays the current team's tasks. Deliver four gold mines, which reward 30 gold. Defeating the last guard in two camps rewards 35 wood. Continuously holding at least one stronghold for 10 seconds rewards 45 gold. Both counts are independent, and each reward is only settled once.
+- **Inventory**: Add 1–6 items. The store now has a Wind-Catching Drum (45 gold) and a Returning to City Seal (70 gold). The Wind-Catching Drum increases the speed of allies within 4 squares by 30% for 7 seconds. The Returning to City Seal requires 2 seconds of guidance at the original location, and can take up to 5 allies within a range of 2.8 squares. Movement or stun effects will interrupt this process. The seal consumes after successful completion.
 
-### 兵种战技
+### Unit abilities
 
-选中混编部队后，按 Tab 或点击兵种头像切换当前分组。Q 只对该组可行动的单位生效。
+After selecting the mixed unit type, press Tab or click the unit type icon to switch the current group. The Q key only works for the movable units in this group.
 
-| 兵种 | Q 指令 | 规则 |
+| Unit | command | Rules |
 |---|---|---|
-| 铁卫 | 列盾 | 5 秒内普攻减伤 40%，移动速度降低 28%，冷却 15 秒 |
-| 星术师 | 净化 | 解除自身周围 3.2 格内友军的减速与眩晕，冷却 14 秒 |
-| 破阵者 | 震地 | 6 秒内攻击建筑增加 18 点基础伤害，冷却 18 秒 |
-| 林歌医师 | 启疗或停疗 | 默认自动治疗。每 3 秒为 3.6 格内生命比例最低的受伤友军恢复最多 18 点，要求视线畅通 |
+| Iron Guard | Shield wall | In 5 seconds, regular attacks suffer a 40% reduction in damage, while the movement speed is reduced by 28%. The cooldown period is 15 seconds |
+| Astromancer | Purification | Removes the slowdown and stun effects on allies within a 3.2 grid radius. Cooldown time: 14 seconds |
+| Linebreaker | Earthquake | The attack on buildings within 6 seconds increases the base damage by 18 points. The cooldown period is 18 seconds |
+| Grove healer | Start/Stop treatment | Default automatic healing. Every 3 seconds, the least vitalized allies within a range of 3.6 grids receive a maximum recovery of 18 points. This function requires clear visibility |
 
-建筑受到非破阵者普通攻击时，先减少 20% 伤害，再结算防御。两方破阵者都保留针对建筑的克制。电脑采用守家、侦察和分波出击的优先顺序，开局要先支付费用、实际完成建造与训练，才会有可派出的新兵。
+When a building is hit by normal attacks from non-battlers, 20% of the damage is reduced first, followed by the calculation of defense measures. Both battlers retain their advantages over the building. The computer prioritizes defense, reconnaissance, and wave-based attacks. At the beginning, costs must be paid, construction and training must be completed before new soldiers can be dispatched.
 
 
-## 英雄与指令卡
+## Heroes and command cards
 
-选中对象决定右下角四列三行的指令。图标、键帽、悬停说明和键盘共用一份指令表。选中英雄时只显示部队与英雄指令，工匠的建造目录、兵营生产和研究各有独立页面。灰色指令可查看未满足的条件。
+The command for selecting an object, which includes four columns and three rows in the lower right corner. The icon, keycap, hover description, and keyboard share the same command list. When selecting a hero, only the commands related to the unit and the hero are displayed. The construction catalog of artisans, as well as the production and research sections for barracks, have separate pages. The gray commands can be used to view conditions that are not met.
 
-| 操作 | 守望者 · F1 | 霜语者 · F2 |
+| Actions | Warden · F1 | Frostcaller · F2 |
 | --- | --- | --- |
-| Q，点地面 | 星落，范围伤害与短暂眩晕，30 法力 | 霜环，范围伤害与 4 秒减速，35 法力 |
-| W，立即生效 | 春潮，恢复附近友军生命，40 法力 | 星幕，为附近友军提供 6 秒护盾，35 法力 |
-| E，被动 | 铁腕，每级普攻 +4 | 铁腕，每级普攻 +4 |
-| R，3 级可学 | 战吼，附近友军 10 秒内普攻 +12 | 极夜，附近可见敌军受 85 点伤害并冻结 3 秒 |
+| Q, point the ground | Starfall: Causes area damage and temporary dizziness. Consumes 30 mana | Frost Circle: Area damage and 4-second slowness. 35 mana |
+| W, effective immediately | Spring Tide: Revive the lives of nearby allies, 40 mana | Star Screen: Provides 6 seconds of shield protection for nearby allies, costs 35 mana |
+| E, passive | Iron Fist: +4 to every attack level | Iron Fist: +4 to every attack level |
+| R, level 3 – Learable | War cry. Enemy troops within 10 seconds: +12 to regular attacks | During polar nights, enemy units can be seen. They suffer 85 damage and are frozen for 3 seconds |
 
-每名在击败地点 7 格内的存活英雄独立获得经验。每 90 经验升一级，新对局最高 10 级。每升一级获得 1 点技能点。按 K 再按对应键学习，普通技能的第二级和终极技能需英雄达到 3 级，普通技能第三级需英雄达到 5 级。守望者和霜语者的终极技能需 60 法力，冷却 45 秒。巡林使的终极技能需 70 法力，冷却 40 秒。三名英雄的法力、冷却、背包、等级、技能和 20 秒复苏计时分别保存。阵亡期间保留人口。按一次 F1 或 F2 选中对应英雄，再按一次定位。
+Each surviving hero within 7 squares from the defeat location earns experience. A level up occurs every 90 experience points, with a maximum of 10 levels in a new game. Each level up grants 1 skill point. Skills can be learned by pressing K and the corresponding key again. The second level of regular skills and ultimate skills require the hero to reach level 3, while the third level of regular skills requires the hero to reach level 5. The ultimate skills of Warden and Frostcaller require 60 mana, with a cooldown of 45 seconds. The ultimate skill of Ranger requires 70 mana, with a cooldown of 40 seconds. The mana, cooldown, backpack, level, skills, and 20-second revival timer of each hero are preserved. Population is retained during the death of a hero. Select the corresponding hero by pressing F1 or F2, and then select "Position" again.
 
-## 探索暮岭
+## Explore Dusk Ridge
 
-开场已选中守望者。按 **N** 或点右上角探索进度，定位一个未控制的据点。右键小地图西北的 **?** 就能派他出发。小地图可以先看地形，移动镜头不会驱散迷雾。发现据点后，靠近中心 2.2 格以内，连续驻留 2 秒即可控制。周围 3.6 格内有敌军时进度会重置。两岸共有八个据点，电脑和玩家都能占领、反夺。商队奖励每处只发放一次。
+The Warden has been selected at the beginning. Press **N** or click the upper right corner of the map to explore the progress. Locate an unoccupied stronghold. Right-click on **?** in the northwest of the mini-map to send him out. You can first view the terrain in the mini-map, and moving the camera will not disperse the fog. Once a stronghold is found, stay within 2.2 squares from the center for 2 seconds to gain control over it. The progress will reset if there are enemies within 3.6 squares around it. There are eight strongholds on both sides of the river, which can be occupied by both the computer and the player. The rewards for each stronghold are distributed only once.
 
-| 据点 | 收益 |
+| fortresses | Benefit |
 | --- | --- |
-| 西北的北岭烽台 | 永久照亮北桥一带，部队可以离开 |
-| 西南的月辉泉 | 3.5 格内友军每秒回复 12 生命，守望者额外回复 8 法力 |
-| 东北的矿场前哨 | 指派工匠采集附近金矿，交货时会在前哨和主堡中选择较近的一处 |
-| 东南的失落商队 | 一次获得 120 赤金和 80 木材 |
+| Beilings Fort in the northwest | It will permanently illuminate the area around the North Bridge. The troops can then leave |
+| Southwest Moonlight Spring | 3.5 Allies within the grid regenerate 12 health per second, while Warden adds an extra 8 mana regeneration |
+| Frontier mines in the Northeast | Assign craftsmen to collect gold mines nearby. The delivery location will be chosen from the outposts and the keep, based on the nearest one |
+| The lost caravan of the southeast | Obtained 120 gold and 80 wood in one transaction |
 
-河道只能从三座桥通过。直接右键对岸会自动找桥，也可以按住 Shift 依次指定桥头和终点。已探索的地形、资源和据点会保留在地图上，敌军离开视野后隐藏。
+The river channel can only pass through three bridges. You can automatically find a bridge by right-clicking on the opposite side. You can also hold down the Shift key and specify the bridgeheads and the end point in sequence. The explored terrain, resources, and strongholds will be retained on the map. They will hide once the enemy leaves the view.
 
-## 登高与清剿营地
+## High ground and clearing camps
 
-按 **C** 或单击右上角的营地计数，镜头会按难度轮看未清剿营地。小地图上绿、橙、红三个颜色分别表示一至三级。开局选中守望者，按 **C** 找到松烟坡，再按 **A** 左键点营火。战斗结束后按 **G**，守望者就会走到最近的已发现宝箱旁拾取物品。先去南风岗或月辉泉补给，再决定何时挑战岩王。
+Press **C** or click the camp count in the upper right corner. The camera will display the number of camps that need to be cleared based on the difficulty level. In the small map, the green, orange, and red colors represent levels 1 to 3. Select the Warden at the beginning, find Songyan Slope using **C**, and click the campfire with the left button using **A**. After the battle, press **G**, and the Warden will walk to the nearest discovered treasure chest to pick up items. First, go to Nanfeng Gang or Yuehui Quan to refuel, and then decide when to challenge the Rock King.
 
-八处高地都可以沿坡面登上去。爬坡会减速，过陡的地面不能建造。高地延伸视野，树冠与山脊遮挡视线。守望者或其他侦察单位靠近坡顶才能看清高处的敌人。哨塔和已控制的烽台可以越过部分树冠。砍掉树木后，穿过林地的视线随之改变。星落和霜环需要施法者亲自看清目标区域。
+All eight high grounds can be reached along the slopes. Climbing up the slopes will slow down progress, and steep terrains are not suitable for construction. The high grounds provide a better view, as tree crowns and mountain ridges can block the line of sight. The Warden or other reconnaissance units need to approach the top of the slopes to see the enemies at higher levels. Sentry towers and controlled watchtowers can pass over some tree crowns. After cutting down trees, the line of sight through the forest changes accordingly. For Starfall and Frost Ring spells, it is necessary for the caster to personally see the target area.
 
-野怪会攻击进入警戒范围的双方单位。引开野怪超过营地的追击范围，它们会返回出生地并恢复生命。击败最后一只野怪后，营地只结算一次。每次开局的掉落结果由主机种子决定，观战端沿用同一个种子。
+Wild monsters will attack both units that enter the warning range. If you can keep the wild monsters away from the camp's pursuit range, they will return to their original habitat and regain their health. After defeating the last wild monster, the camp is only settled once. The drop results at the beginning of each game are determined by the host seed, and the viewing endpoint uses the same seed.
 
-| 营地 | 驻守 | 随机装备池 |
+| camp | guard | Random Equipment Pool |
 | --- | --- | --- |
-| 一级 · 松烟坡、白杉坡 | 两只碎岩灵 | 月牙坠、岩纹甲、鹰眼石、踏风靴 |
-| 二级 · 南风岗、北风岗、残星顶、月岩台 | 岩卫与两只碎岩灵 | 青藤心、岩纹甲、月牙坠、烬火印 |
-| 三级 · 鸦巢岭、赤石峰 | 岩王、岩卫与两只碎岩灵 | 烬火印、青藤心 |
+| Level 1 · Songyan Slope, Bai Shan Slope | Two broken rock spirits | Crescent Pendants, Rock Pattern Armor, Hawkstones, Wind-Attacking Boots |
+| Level 2: Nanfenggang, Beifenggang, Canshengding, Yueyantai | Rock Guardian and two broken rock spirits | Green vine heart, rock-like armor, crescent-shaped pendants, ashes-like marks |
+| Level 3 · Crow's Nest Ridge, Red Rock Peak | Rock King, Rock Guardian, and two Rock Fragments Spirits | ashes and flames, a heart of green vines |
 
-营地按中心旋转配对，同局同一对的掉落内容相同，先后顺序不改变结果。夜间未进入战斗的野怪缩小警戒范围。二级岩卫可治疗附近受伤的同营守卫。三级岩王重踏前会在地面预警 1.2 秒，离开红圈可以躲避。击败首领或打断可取消蓄力。
+The camps are paired around the center. The drop content for the same pair of camps remains the same, and the order does not change the result. Wild monsters that are not in combat at night have a reduced warning range. Level 2 Rock Guardians can heal nearby camp guards who are injured. Level 3 Rock Kings will give a 1.2-second ground warning before leaving the red circle, allowing for avoidance. The ability to cancel the charge can be done by defeating the leader or breaking the interruption.
 
-每处营地必掉一件装备。一、二级有 35% 的机会附带药剂，三级必掉一瓶。宝箱标签可以直接点击，选中守望者后也可以右键宝箱。守望者必须到达物品附近才能拾取。背包满时物品留在原地。离开后，小地图的金色方框会标出已发现的宝箱，可以再按 G 回去取。
+Every camp will drop one piece of equipment. Items with a chance of dropping additional items have a 35% chance at level 1 and 2. Items at level 3 will definitely be dropped. Treasure chests can be clicked directly, or you can right-click the Warden to select them. The Warden must be near the item to pick it up. Items will remain in their original positions when the backpack is full. After leaving, the golden boxes on the small map will indicate the treasure chests that have been found. You can press G again to retrieve them.
 
-### 英雄背包
+### Hero inventory
 
-底栏的六格背包跟随当前英雄分组，随复苏保留。悬停查看说明，左键用药，右键放下物品。装备放入背包后生效，同类效果可叠加。
+The six slots in the bottom bar correspond to the current hero’s items. These slots will remain available during the revival period. Hover over the items to view descriptions. Use the left button to place items into the backpack. The effects of these items become active after they are placed in the backpack, and similar effects can be stacked.
 
-用左键拖到另一格交换位置。拖到左上角另一位英雄的头像可交接物品。两人必须在场且能直接通行，相距不超过 2.8 格，接收方需要空位。眩晕、归城引导或出售模式会阻止交接。冷却中的主动装备可以换位，暂时无法放下或交接。
+Use the left mouse button to drag an item to another cell to swap positions. Dragging to the upper left corner of another hero’s avatar allows for the transfer of items. Both players must be present and able to move freely. The distance between them should not exceed 2.8 cells. The recipient must have an empty space available. Maneuvering, city-recovery guidance, or sale mode will prevent the transfer of items. Active equipment that is still cooling down can be moved around, but it cannot be placed or transferred temporarily.
 
-| 物品 | 效果 |
+| Item | Effect |
 | --- | --- |
-| 月牙坠 / 岩纹甲 | 普攻 +6 / 每次普通攻击受到的伤害减少 3，至少扣 1 生命 |
-| 鹰眼石 / 踏风靴 | 视野 +2 格 / 移速 +15% |
-| 青藤心 / 烬火印 | 每秒恢复 6 生命 / 普攻 +10 且 Q 技能伤害 +20 |
-| 赤露 / 蓝露 | 使用后恢复 100 生命 / 60 法力，相应数值已满时保留药剂 |
+| Moon charm / Stone armor | Normal Attack +6: Reduces 3 points of damage per normal attack. Saves at least 1 point of life |
+| Hawkstone / Wind boots | Vision +2 tiles / Movement Speed +15% |
+| Vine heart / Ember seal | recovers 6 health per second / +10 to regular attacks, and +20 to Q skill damage |
+| Red dew / Blue dew | After use, recovers 100 health / 60 mana. If the corresponding values are full, potions will be retained |
 
-## 出征与补给
+## Expeditions and supplies
 
-- **先夺视野**。英雄可以向友军发现的高地目标靠近。真正出手时仍需自身视线通畅。失去团队视野后只会前往最后看见的位置。
-- **切断补给**。东堡与玩家一样由工匠实际运回金木，建兵营、扩人口、排队训练。袭扰矿区、拆毁兵营可以切断生产，野怪和战斗赏金也能带来收入。
-- **昼夜轮换**。每 180 秒循环一次。第 60 秒开始入夜，第 80 秒进入黑夜，第 130 秒开始天亮，第 150 秒恢复白昼。深夜移动单位基础视野缩小 27%，主堡、哨塔和北岭烽台仍能照明，野怪主动警戒范围也会缩小。
-- **军需交易**。选中英雄按 V。主堡 5 格内或已控制的矿场前哨 3.5 格内可以交易。月牙坠和鹰眼石加 30 金可合成烬火印。点“出售物品”后左键点背包格出售，Esc 取消。
-- **排队行军**。选中队伍时，战场上的连点提示领队当前行进方向，数字表示排队目标的顺序。排队指令之间的连线仅显示意图，部队会在执行时按实际地形重新规划。建造和星落模式下，红框会提示当前落点不可用的原因。
+- **First, seize the field of vision**. Heroes can approach high-ground targets that are visible to their teammates. However, they still need clear visibility when taking actual action. If they lose their team's view, they will only move towards the last position where they were seen.
+- **Cut off the supply**. Dongbao, like the players, is managed by craftsmen who actually transport gold and wood. They build military camps, expand the population, and arrange training schedules. Harassing mining areas and destroying military camps can disrupt production. In addition, income can also come from wild monsters and battle rewards.
+- **Routinize between day and night**. Each cycle lasts 180 seconds. Dusk starts at 60 seconds, night at 80, dawn at 130 and daylight returns at 150. At night, mobile units lose 27% of their base sight range. The keep, watchtowers and North Ridge beacon still provide light. Neutral enemies also have a shorter detection radius.
+- **Supplies trading**. Select the hero and press V. The keep can be traded within 5 squares or 3.5 squares from the minefield that is under your control. The Crescent Earring and Hawkstone can be combined with 30 gold to synthesize the Bursting Mark. Click "Sold Item" and right-click the backpack slot to sell it. Press Esc to cancel.
+- **Line-up march**. When selecting a team, the connection points on the battlefield indicate the leader's current direction of movement, with numbers indicating the order of the targets to be reached. The connections between the queue commands only show intentions. The troops will re-plan based on the actual terrain during execution. In construction and starfall modes, the red box will indicate the reasons why the current landing point is unavailable.
 
-## 指令和资源
+## Orders and resources
 
-工匠、铁卫、星术师与霜语者训练耗时 4 秒，弓手 5 秒，医师 6 秒，破阵者和骑士 7 秒，巡林使 9 秒，入队时预占人口。选中生产建筑按 X 取消最后一项训练，返还费用。下表的费用按赤金和木材排列。
+Workers, Iron Guards, Astromancers and Frostcallers train in 4 seconds. Archers need 5 seconds, healers 6, Linebreakers and knights 7, and Rangers 9. Units reserve population when queued. Select the production building and press X to cancel the last item for a refund. Costs below list gold first, then wood.
 
-| 选中对象 | 按键 | 指令 | 赤金 | 木材 |
+| Selection | Press the button | Command | Gold | Wood |
 | --- | --- | --- | ---: | ---: |
-| 主堡 | W | 工匠 | 25 | 0 |
-| 工匠 | B → B | 兵营 | 35 | 60 |
-| 工匠 | B → F | 民居，提升人口上限 5，最多 30 | 10 | 35 |
-| 工匠 | B → T | 哨塔 | 25 | 45 |
-| 工匠 | B → L | 星火祭坛 | 70 | 45 |
-| 祭坛 | R | 巡林使，需要塞 | 140 | 55 |
-| 兵营 | D | 逐风弓手，需要塞 | 50 | 15 |
-| 兵营 | R | 熔火骑士，需王城 | 85 | 35 |
-| 兵营 | Q | 铁卫 | 40 | 10 |
-| 兵营 | W | 星术师 | 60 | 20 |
-| 兵营 | E | 林歌医师，需符文学 | 65 | 25 |
-| 兵营 | J | 破阵者，需重构 | 75 | 30 |
-| 兵营 | L | 霜语者，需符文学，全军限一名 | 120 | 40 |
+| Keep | W | Worker | 25 | 0 |
+| Worker | B → B | Barracks | 35 | 60 |
+| Worker | B → F | Residential buildings: Increases the maximum population limit by 5. Maximum value: 30 | 10 | 35 |
+| Worker | B → T | Watchtower | 25 | 45 |
+| Worker | B → L | Star altar | 70 | 45 |
+| Altar | R | The forest patrol needs to be filled | 140 | 55 |
+| Barracks | D | The bowman who follows the wind needs to be filled | 50 | 15 |
+| Barracks | R | Flaming Knight, needed by the Castle of Kings | 85 | 35 |
+| Barracks | Q | Iron Guard | 40 | 10 |
+| Barracks | W | Astromancer | 60 | 20 |
+| Barracks | E | Dr. Lin Ge, requires Fu Wenxue | 65 | 25 |
+| Barracks | J | Those who break the formation must reconstruct it | 75 | 30 |
+| Barracks | L | The speaker of frost requires a magical script. Only one person in the entire army is qualified to perform this task | 120 | 40 |
 
-选中兵营按 **Y** 打开研究页，一次只能研究一项。所有兵营被毁时研究暂停，重建后继续。研究页按 **X** 取消并退款。
+Select the barracks and press **Y** to open the research page. Only one item can be researched at a time. The research will be paused when all barracks are destroyed, and will continue after reconstruction. Press **X** to cancel and get a refund for the research page.
 
-| 研究键 | 科技 | 前置 | 效果 | 赤金 / 木材 |
+| Research key | Research | Prerequisites | Effect | Gold / Wood |
 | --- | --- | --- | --- | --- |
-| U | 锻造 | 兵营 | 部队普攻 +4，最多三级 | 65 / 35 |
-| A | 列阵 | 锻造一级 | 铁卫、破阵者和哨塔减伤 2 | 55 / 35 |
-| J | 重构 | 列阵 | 解锁破阵者 | 90 / 50 |
-| L | 符文学 | 兵营 | 解锁霜语者 | 50 / 25 |
-| W | 灵泉 | 符文学 | 加快三名英雄的自然回蓝 | 80 / 45 |
+| U | forging | Barracks | Standard attack of the unit +4, up to 3 levels | 65 / 35 |
+| A | Formation | Forged level 1 | Iron Guard, Defensive Warriors, and Watchtowers reduce damage by 2 | 55 / 35 |
+| J | Reconstruction | Formation | Unlock the Breaker | 90 / 50 |
+| L | Phoenix Literature | Barracks | Unlock the Frostcaller | 50 / 25 |
+| W | Spiritual Spring | Phoenix Literature | Speed up the natural rejoin of the three heroes | 80 / 45 |
 
-步兵克制术师，术师克制重装，重装克制步兵。普通攻击顺向造成 125% 伤害，逆向 80%，重装攻击建筑为 150%，伤害取整后再结算防御。英雄和野怪不参与三类兵种之间的克制。东堡研究重构之后也可以训练灰烬巨像。
+Infantry counters casters, casters counter heavy units, and heavy units counter infantry. Basic attacks deal 125% damage with advantage and 80% against a counter. Heavy units deal 150% against buildings. Round damage before applying defense. Heroes and neutral enemies are exempt from the three-way relationship. The eastern keep can train Ash Colossi after researching Rebuild.
 
-| 操作 | 效果 |
+| Actions | Effect |
 | --- | --- |
-| 左键点选或框选 | 选择友方建筑或部队，按住 Shift 增减选择 |
-| 右键 | 移动、跟随未选中的友军、集火、采集、协建或设置集结点 |
-| Shift + 右键 | 每个单位可追加 16 条指令，退格撤回最后一条 |
-| M / S / H / A / P | 移动 / 停止并清空队列 / 在射程内坚守 / 进攻 / 往返巡逻 |
-| 1 / 2 / Home | 全军 / 工匠 / 定位并选中主堡 |
-| Ctrl 或 Command + 0 至 9 | 保存编队，单按数字召回，连按两次定位队伍 |
-| Shift + 数字 | 追加到指定编队，忽略重复成员 |
-| 双击 / Ctrl 或 Command + 左键 | 选择同屏同类友军 |
-| F5 / F8 | 定位受袭位置 / 轮换空闲工匠 |
-| C / N | 轮看营地 / 未控制据点 |
-| G | 英雄拾取最近的已发现宝箱，工匠指定采集点或工地 |
-| F | 选中主堡或兵营后设置集结点 |
-| 小地图左键点按或拖动 / 右键 | 移动镜头 / 向目标位置下令 |
-| 滚轮或触控板纵向滚动 / Z | 围绕指针缩放 / 切换三档视野 |
-| 中键拖动、方向键、指针贴近战场边缘 | 平移镜头 |
-| I | 显示碰撞范围，用 [ 和 ] 调整所选半径，0 恢复 |
-| Esc / 空格 / O | 取消操作或返回主卡 / 暂停或继续 / 音效开关 |
-| 右上角“对局” | 暂停并选择对手或地图 |
+| Click the left mouse button to select or box-select the items | Select a friendly building or unit. Hold Shift to adjust the quantity |
+| Right-click | Move, follow unselected allies, target, collect, assist in construction, or set up collection points |
+| Shift + Right-click | Each unit can have up to 16 commands, with the last command being a backspace command |
+| M / S / H / A / P | Move / Stop and clear the queue / Stay within range / Attack / Patrol back and forth |
+| 1 / 2 / Home | The whole army/artisan/keep was positioned and selected |
+| Ctrl or Command + 0 to 9 | Save the formation. Press the number to recall it. Double-click to reposition the team |
+| Shift + Number | Append to the specified formation, ignoring duplicate members |
+| Double-click / Ctrl, or Command + left button | Choose allies who share the same goals as you |
+| F5 / F8 | Locate the affected area / Rotate idle craftsmen |
+| C / N | Rolling camp / Uncontrolled positions |
+| G | Hero picks up the nearest discovered chests. Craftsmen designate collection points or construction sites for collection |
+| F | Set the collection point after selecting the keep or barracks |
+| Left-click or drag the map / Right-click | Move the camera/Issue commands to the target location |
+| The wheel or trackpad scrolls vertically / Z | Scale/switch between three levels of view around the pointer |
+| Middle button drag, direction keys, pointer close to the edge of the battlefield | Panning shot |
+| I | Display the collision range. Use [ and ] to adjust the selected radius. 0 indicates reset |
+| Esc / Space / O | Cancel the operation or return to the main card / Pause or continue / Sound effect switch |
+| “Match” in the upper right corner | Pause and select an opponent or map |
 
 ## Editing and playing maps
 
@@ -1183,7 +1183,7 @@ bazel run --config=fast-ui //examples/ironwood:play -- --map-file "$HOME/forest.
 bazel run --config=fast-ui //examples/ironwood:simulate -- --map-file "$HOME/forest.tmj" --ticks 0
 ```
 
-## 录像、回放和续玩
+## Recording, replay and resuming a match
 
 ```sh
 bazel run //examples/ironwood:play -- --seed 614 --record "$HOME/ironwood-614.iw"
@@ -1191,22 +1191,22 @@ bazel run //examples/ironwood:play -- --replay "$HOME/ironwood-614.iw"
 bazel run //examples/ironwood:play -- --resume "$HOME/ironwood-614.iw"
 ```
 
-录制只创建新文件，指定的文件已存在时会报错。回放按 20 Hz 重放种子和指令，暂停期间没有模拟步，停留时间会被跳过。续玩从开局顺序执行到末尾再交给玩家，长局的载入时间会增加。续玩不会继续写入原文件。新录像使用 IW13 规则头，随后使用 IW07、IW08 或 IW09 区分内置地图、点布局和扩展场景。IW07–IW12 录像与续玩按各自版本保留集结、采集、寻路和战斗规则。两种自定义模式都在开局指令前写入经校验的地图，回放、续玩和观战不依赖原始地图文件。旧版 IW06 的按键语义和对局规则不同，加载时会拒绝旧文件。
+When recording, only new files are created. If the specified file already exists, an error will occur. During replaying, the seeds and commands are played at 20 Hz. There are no simulated steps during pauses, and the remaining time will be skipped. Replay continues from the start order to the end, and the loading time for long matches will increase. Replay does not continue to write to the original file. New recordings use the IW13 rule header, followed by IW07, IW08, or IW09 to distinguish between built-in maps, point layouts, and extended scenarios. Recordings from IW07 to IW12 retain the rules for assembly, collection, pathfinding, and combat according to their respective versions. Both custom modes write the verified map before the start commands. Replay, replaying, and watching matches do not rely on the original map file. Old versions of IW06 have different key semantics and match rules, and old files will be rejected during loading.
 
-## 本机观战
+## Local spectating
 
-在同一台电脑的两个终端分别运行下面的命令。主机会等待一个观战端接入再开局。
+Run the following commands on two different terminals on the same computer. The host will wait for a viewer’s terminal to connect before starting the game.
 
 ```sh
 bazel run //examples/ironwood:play -- --host 43170
 bazel run //examples/ironwood:play -- --watch 43170
 ```
 
-本机 TCP 支持 IW07、IW08 和 IW09。可在主机命令上追加 `--map-file "$HOME/forest.tmj"`，观战端自动收到自定义布局。观战端只读，两端需使用同一版本。主机在观战端断开后继续运行。目前不支持中途加入、重连和联网对战。
+This machine's TCP supports IW07, IW08, and IW09. The `--map-file "$HOME/forest.tmj"` can be appended to the host command, and the observation interface will automatically receive the customized layout. The observation interface is read-only, and both ends must use the same version. The host will continue to run after disconnecting from the observation interface. Currently, joining mid-game, reconnection, and online battles are not supported.
 
-## 无界面模拟
+## Headless simulation
 
-只改战斗、寻路、电脑或掉落时，可以直接运行同一套 Rust 模拟。这两个目标跳过界面生成、模型编译和窗口初始化。
+Just by modifying the combat, pathfinding, AI, or item drop mechanics, the same set of Rust simulations can be run directly. These two targets eliminate the need for interface generation, model compilation, and window initialization.
 
 ```sh
 bazel test //examples/ironwood:simulation_test
@@ -1214,25 +1214,25 @@ bazel run //examples/ironwood:simulate -- --seed 514 --ticks 1200
 bazel run //examples/ironwood:simulate -- --map ford --export-map "$HOME/valley.tmj"
 bazel run //examples/ironwood:simulate -- --map-file "$HOME/valley.tmj" --ticks 0
 bazel run //examples/ironwood:simulate -- --map-file "$HOME/valley.tmj" --bot hard --ticks 2400
-bazel run //examples/ironwood:simulate -- --replay /绝对路径/match.iw
+bazel run //examples/ironwood:simulate -- --replay /absolute/path/match.iw
 ```
 
-`--replay` 默认停在录像末尾，追加 `--ticks 100` 可以再推进 5 秒。暂停、设置对局和比赛结束时，模拟停止推进。
+`--replay` defaults to stopping at the end of the recording. Adding `--ticks 100` can advance the time by another 5 seconds. Pauses, setting up matches, and when the match ends, the simulation stops advancing the time.
 
-[自研 ECS](../../docs/ecs.md) 分开存储单位、位置、状态、寻路和动画。所有单位都带位置，只有可移动单位才有路径和动画。行动按生成顺序执行，后行动的单位能看到前面单位的新位置。场景只投影可见单位，迷雾遮住的敌人继续参与模拟。
+[Self-developed ECS](../../docs/ecs.md) stores units separately for their units, positions, states, paths, and animations. All units have a position, but only movable units have paths and animations. Actions are executed in the order they were generated, and units with later actions can see the new positions of units with earlier actions. The scene only projects visible units. Enemies hidden behind fog continue to participate in the simulation.
 
-`--export-map` 仅新建文件。`--ticks 0` 校验文件并完成初始布局。地图校验失败会输出错误并返回非零状态。
+`--export-map`: Only creates new files. `--ticks 0`: Verifies the files and completes the initial layout. If the map verification fails, an error will be reported and a non-zero status will be returned.
 
-### 用开局脚本检查节奏
+### Check pacing with an opening script
 
 ```sh
 bazel run //examples/ironwood:simulate -- --seed 42 --map ford --bot easy --opening march --ticks 620 --record "$HOME/company.iw"
 bazel run //examples/ironwood:play -- --resume "$HOME/company.iw"
 ```
 
-`idle` 不下达玩家指令。`garrison` 和 `march` 都在第 0、175、350 步分配工匠、建造和采集，从第 360 步开始训练。第 1080 步选择守家或进攻。这些脚本针对内置地图，全部指令经过正常输入分发。输出中的首次出征、到家、伤害均以 20 Hz 的模拟步表示，0 表示尚未发生。仅用于固定条件下的对照。
+`idle` does not issue player commands. `garrison` and `march` allocate craftsmen, construction, and harvesting at steps 0, 175, and 350 respectively, and start training from step 360. At step 1080, choose to defend or attack. These scripts are for the built-in map, and all commands are distributed normally when inputted. The first expedition, arrival at home, and damage in the output are represented by analog steps at 20 Hz, with 0 indicating that nothing has occurred yet. Used only for comparison under fixed conditions.
 
-双端自动验证会用两个进程操作不同阵营，训练工匠、升级、采矿、行军并比较每步摘要。两端使用相同的步数。
+The dual-end automatic verification process involves two processes operating on different camps: training, upgrading, mining, marching, and comparing the summaries of each step. Both ends use the same number of steps.
 
 ```sh
 bazel run //examples/ironwood:simulate -- --duel-host 127.0.0.1:43171 --house gale --ticks 520
@@ -1261,7 +1261,7 @@ The interaction test compares generated Rust and the interpreter using the same 
 
 ## Art and licensing
 
-[素材来源与许可](CREDITS.md) · [File inventory and SHA-256 digests](assets/SOURCES.json) · [CC0 legal code](assets/licenses/CC0-1.0.txt)
+[Source and licensing of materials](CREDITS.md) · [File inventory and SHA-256 digests](assets/SOURCES.json) · [CC0 legal code](assets/licenses/CC0-1.0.txt)
 
 Run `bazel test //examples/ironwood:asset_licenses_test` after reviewing any
 new asset, updating its source record and preserving the original terms.

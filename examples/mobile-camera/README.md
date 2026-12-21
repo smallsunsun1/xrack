@@ -26,4 +26,4 @@ On iOS, XRack checks camera availability at runtime and presents the system came
 
 Run `bazel test --config=ios-sim //examples/mobile-camera:ios_gallery_test` to verify permission denial and reading a saved photo through the system picker. It starts a dedicated simulator and injects a synthetic image. Use the iPhone Duo simulator with the iOS 27.2 runtime for the permission sheet test.
 
-`bazel test //examples/mobile-camera:parity_test` compares AOT and interpreter button state and the capture, picker, export, and photo library callbacks. [Camera API](../../docs/desktop.md#移动端拍照) · [Photo library API](../../docs/desktop.md#保存到系统相册)
+`bazel test //examples/mobile-camera:parity_test` compares AOT and interpreter button state and the capture, picker, export, and photo library callbacks. [Camera API](../../docs/desktop.md#capture-photos-on-mobile) · [Photo library API](../../docs/desktop.md#save-to-the-system-photo-library)

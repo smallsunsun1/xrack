@@ -240,10 +240,80 @@ in build order. Resolve files relative to the manifest and compile each unit
 with the shared XRack runtime and the listed crates. The optional
 `--rust-asset-pack` adds a sibling binary referenced by the shared source.
 
-Changing a source still runs the frontend for the whole document. Measure
-separate Rust actions by changing one leaf file, building again with the same
-flags, and inspecting the Bazel profile. Changes to shared records, asset
-tables or the logical module path can invalidate additional units.
+### Incremental AOT sessions
+
+For a local application with many components, the compiler can partition
+components even when they share a file. Declare the number of panel crates
+up front so Bazel can schedule their Rust actions.
+
+```python
+xr_ui_library(
+    name = "sharded",
+    src = "main.xr",
+    component = "Example",
+    sources = ["left.xr", "right.xr", "panel.xr"],
+    aot_values = True,
+    aot_panel_shards = 4,
+)
+```
+
+Use `--aot-values --aot-panel-shards 4` for the equivalent CLI layout.
+Choose 1 through 256 shards, omitting manual units and panel lists. The
+compiler assigns non-root symbols by stable name, including private
+components declared in the entry file. A body edit leaves other component
+assignments intact. A new component can share an existing crate. Empty
+shards still register a value bank. Changing the shard count reshuffles
+the assignments. The manifest lists both source files and component
+symbols. Register the generated mounts and install the values as described
+below. The mounts crate depends on the generated shared crate, the panel
+crates and the XRack runtime.
+
+Automatic panels also move eligible root formulas and window bindings into
+the mounts crate. A binding can combine public scalar root getters, constants,
+operators, casts, conditional expressions and string concatenation. The
+launcher registers typed Rust functions. The host invokes them inside the
+original lazy binding, so conditional reads retain their dependency tracking
+and short-circuit behavior. Changing a condition can leave the root Rust
+source unchanged even when the expression adds a constant. Direct reads,
+aliases, child references and expressions that need other runtime state stay
+inline. A change in eligibility, the set of bindings or the public interface
+can still require rebuilding the root and its consumers.
+
+`--config=studio-iterate` selects one persistent `XrackCodegen` worker
+for eligible modular value builds using the default driver. Supply
+`--strategy=XrackCodegen=sandboxed` to compare with a fresh compiler.
+Both paths consume the same declared inputs and republish every output.
+Use `--worker_extra_flag=XrackCodegen=--worker-stats` to include reuse
+counts and microsecond timings in worker responses. A Bazel action cache
+hit skips the worker entirely.
+
+An embedded build client can keep one `xrack_compiler::aot::Session`
+on its compiler thread across calls to `compile`. The preview watcher
+uses the same syntax cache in a separate `PreviewCompiler`. Each request
+resolves imports and checks the current input allowlist. AOT sessions
+retain one generation of checked bodies and raw MLIR. A change to a
+referenced component invalidates semantic consumers transitively. Dynamic
+mount owners depend on every component. Record changes invalidate the
+whole document. Every request checks composition and resolves resources.
+An exact match of verified IR after text embedding can reuse the previous
+optimized module. Changed modules run the full optimization pipeline with
+input and output verification. One-shot compilation also verifies each
+intermediate pass. The worker periodically rotates the MLIR context to
+release interned data.
+
+During validation each nested component has a local dependency graph.
+Applying it to an instance qualifies endpoints by the instance path before
+processing input overrides. Callback and state edges can accumulate at the
+same endpoint. Graphs reference only operations in the current module.
+
+Rust fragments can be reused when optimized definitions, linked interfaces,
+alias routes, resource indices and value offsets agree. The worker also
+retains formatted sources for automatic panel units and the root. Reuse
+requires every member to hit in the same declaration order. Every action
+writes its full output set, including newly assembled shared declarations,
+launcher registrations, asset packs and value tables. A changed public interface,
+shared record or module path can still invalidate additional Rust crates.
+Compare Bazel profiles after changing a single leaf with the same build flags.
 
 ### Separate values for modular AOT
 
@@ -261,6 +331,30 @@ the bank sizes and reject a second initialization. Keep the data with the
 build that emitted it. It contains no callbacks or executable code.
 See [Studio iteration](../crates/xrack-game-editor/README.md#main-window-aot-iteration)
 and the [table replacement test](../crates/xrack-compiler/tests/modular/values.rs).
+
+### Isolate native panel implementations
+
+For modules that have a stable public interface, enable separate values
+and pass a list of unit names such as `aot_panels = ["toolbar", "workspace"]`
+to `xr_ui_library`. CLI builds use one `--aot-panel UNIT` per unit.
+The generator emits the input types, typed member calls and event routes
+into the shared crate. The implementation owns the concrete state, and
+the generated factory returns a handle to that state. Secondary windows
+retain weak ownership across this boundary.
+
+Only the final launcher needs the additional `_mounts` dependency.
+A fast iteration binary can compile the generated `_mounts.rs` directly
+using `compile_data`, `$(execpath ...)` and `xr_aot_mount_deps(name, count)`
+for automatic panels. See [Studio's launcher](../crates/xrack-game-editor/app/quick_main.rs)
+and [its Bazel target](../crates/xrack-game-editor/BUILD.bazel). Call
+`example_mounts::install()?` once **before** installing the value table
+or constructing components. The table sizes of these panels are registered
+by the panels themselves. Adding an internal numeric or text constant
+therefore leaves the parent Rust source unchanged. The manifest records
+the launcher dependencies separately from the root dependencies.
+
+Exercise the factory and both value installation paths with
+`bazel test --config=studio-iterate //crates/xrack-compiler/tests/modular:modular_test //crates/xrack-compiler/tests/modular:aot_values_test //crates/xrack-game-editor:studio_panel_test`.
 
 ### Iterating on a large UI
 
@@ -332,6 +426,25 @@ Declare update effects on the property in `xrack-syntax/src/item_schema/`. For e
 Implement behavior through `Item`, the runtime and any required lowering for commands or property reads. Use `PropertyId` in specialized dispatch. Each declared property gets a process-local ID automatically. Generated Rust can address frequently used keys through the constants in `xrack-syntax/src/property.rs`. Serialized files retain names.
 
 A new kind automatically participates in VSIX grammar generation. Run `bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update` for a development copy of the grammar.
+
+## Release checks
+
+Use Python 3.11 or later. Run these checks from the repository root before opening a release pull request. Include new test targets exactly once in [the suite inventory](../tests/ci_suites.bzl).
+
+```sh
+export CARGO_BAZEL_ISOLATED=false
+python3 tools/release/version.py check
+python3 tools/ci/test_inventory.py
+python3 tools/ci/check_boundaries.py
+python3 tools/ci/host_types.py
+python3 -m unittest discover -s tools/ci
+bazel build --config=fmt --lockfile_mode=update //... //tests:gpu_test //tests:ui_frame_benchmark
+bazel test --lockfile_mode=update //tests:ci_core //tests:ci_regression
+bazel build --config=lint --lockfile_mode=error --keep_going //... //tests:gpu_test //tests:ui_frame_benchmark
+bazel build --config=lint --config=media --lockfile_mode=error //crates/xrack-media:xrack_media
+```
+
+The [CI workflow](../.github/workflows/ci.yml) also formats the standalone Cargo examples with the pinned Rustfmt executable. Follow the [release checklist](release.md#check-a-candidate-before-tagging) for platform builds and package checks.
 
 ## Tests
 

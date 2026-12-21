@@ -2,14 +2,25 @@
 
 [Back to the project README](../README.md)
 
-## 0.14.0 release candidate
+## 0.15.0 release candidate
+
+This is the candidate for the next shared Cargo, VS Code, Python and SDK release. The commands below verify the checkout. Registry availability and device support require separate checks.
+
+- **Interaction and motion.** Repeated items retain motion across inserts, removals and moves. [Range selection](models.md#rangegesturehandler) supports overlapping items, cancellation and upward activation. [Animation sequences](controls.md#animationsequence-and-springcurve) combine named tracks on one frame clock.
+- **Compiler.** Split a large application into [AOT compilation units](development.md#modular-aot-for-a-single-root), separate value changes from implementation changes and reuse an [incremental compilation session](development.md#incremental-aot-sessions). The ordinary single-component path remains available.
+- **Studio.** The [standalone editor](../crates/xrack-game-editor/README.md) shares a [template catalog](../templates/README.md) with the CLI and VS Code. The [connected workflow](../examples/ironwood/WORKFLOW.md) runs gameplay in an independent host. The editor crate is a source-checkout tool and has `publish = false`.
+- **Rendering.** The renderer can reuse pipelines and stream large worlds. [XR, XRG and XRS](../mlir/README.md) cover UI, render graph and shader operations. [Ray tracing](ray-tracing.md) is opt-in and experimental.
+
+See [Upgrading from 0.14](migration/0.14-to-0.15.md) for version alignment, changed paths and a local smoke test.
+
+## 0.14.0 release notes
 
 - [Pure Rust UI](cargo.md#write-a-native-view-entirely-in-rust) adds typed builders, state selections, property bindings and independently mounted subtrees. Generated SDK widgets use the same one-way setter and two-way link conventions.
 - The compiler and runtime share property effects and update plans. The runtime checks actual changes before reusing geometry. Large Cargo applications can generate separate [AOT groups](cargo.md#split-large-aot-outputs).
 - [Game development](game-development.md) adds optional ECS and game crates, a standalone map editor, deterministic simulation and Ironwood multiplayer. Native gameplay services run through both AOT and the interpreter.
 - The host SDKs cover more system services and typed events. [Mobile validation](mobile-validation.md) covers embedding, application state and platform integration.
 
-**Upgrade required.** Rebuild generated sources, migrate two imports and review callback and signal declarations. See the [0.13 to 0.14 migration guide](migration/0.13-to-0.14.md).
+**Upgrading from 0.13.** Rebuild generated sources, migrate two imports and review callback and signal declarations. See the [0.13 to 0.14 migration guide](migration/0.13-to-0.14.md).
 
 ## 0.13.0 release notes
 
@@ -72,15 +83,15 @@ Each of the five compiler crates depends on a matching, version-pinned `-tail` c
 
 ### Check a candidate before tagging
 
-1. Freeze the intended changes. Run `python3 tools/release/version.py set 0.14.0` when changing versions. This updates package manifests, templates, examples and lockfiles. Review both Cargo and Bazel locks for unrelated upgrades.
+1. Freeze the intended changes. Run `python3 tools/release/version.py set 0.15.0` when changing versions. This updates package manifests, templates, examples and lockfiles. Review both Cargo and Bazel locks for unrelated upgrades.
 2. Run the checks below with Python 3.11 or later. The package command shares `BOOTSTRAP_CRATES` with CI and the publisher, including `xrack-core`, `xrack-macros`, `xrack-ecs` and `xrack-game`. It compiles the archived sources. Use `--allow-dirty` only for a local rehearsal. Use `--no-verify` only for archive inventory.
 3. After merging, require successful **CI** and **Python wheels** push runs for the exact main commit. If a hosted runner never acquired a job, retry the failed jobs on that commit.
 4. Run [Release candidate checks](../.github/workflows/release-preflight.yml) manually on main. The read-only workflow verifies five compiler bundles, staged Cargo packages, C++ SDKs, VSIX files and wheels. It runs the same [Android and iOS build jobs](../.github/workflows/build-mobile-sdk.yml) as the mobile release. It does not publish packages or create tags. Repeat if the commit changes.
 5. Check mobile consumer results and the [device matrix](mobile-validation.md). Confirm the registry token can create new crate names. Tag only the verified commit. After publication, verify Gradle and SwiftPM consumers against the public registries.
 
 ```sh
-python3 tools/release/version.py check --tag v0.14.0
-python3 tools/release/package_vscode.py check-tag v0.14.0
+python3 tools/release/version.py check --tag v0.15.0
+python3 tools/release/package_vscode.py check-tag v0.15.0
 python3 tools/release/version.py package
 python3 -m unittest discover -s tools/ci
 bazel test //tools:publish_crates_test //tests/mobile:package_sdk_test

@@ -1,54 +1,54 @@
-# SceneView3D、GpuWorld 和 XRG 如何配合
+# SceneView3D, GpuWorld and XRG
 
-> 当前默认路径和新接口见[统一场景](UnifiedScene.md)。下文中旧版本的测量保留当时的配置。
+> For the current default path and new interfaces, refer to [Unified scenes](UnifiedScene.md). Historical measurements retain their original configurations.
 
-## 三个概念，两个问题
+## Responsibilities and integration choices
 
-**场景的数据由谁提供？** `SceneView3D` 是应用里放置三维内容的视口。`scene3d` 是渲染器内部处理相机、网格、材质、灯光、阴影和后处理的 Rust 模块。在同一视口中，可以同时绘制由常规场景模型提供的物体，以及由 `GpuWorld` 扩展提供的批次。
+**Who provides the data for the scenario?** and `SceneView3D` are the viewports where three-dimensional content is placed in the application. `scene3d` is the Rust module within the renderer that handles camera, mesh, materials, lights, shadows, and postprocessing. In the same viewport, objects provided by the regular scene model can be rendered, as well as batches provided by `GpuWorld` extension.
 
-**这些工作用什么次序执行？** Render Graph 描述任务、依赖和资源。XRG 是 XRack 的渲染图表示与优化实验，包含 Rust 图描述、参考规划器和 MLIR 的 `xrg` 方言。图编译的输出是执行计划，最终由 wgpu 录制和提交 GPU 命令。未启用 XRG 时，已有的渲染图和提交机制仍然存在。
+**In what order are these tasks executed?** A render graph describes tasks, dependencies and resources. XRG is the experimental XRack representation and optimizer, comprising a Rust graph description, a reference planner and the `xrg` MLIR dialect. The graph compiler produces an execution plan. wgpu records and submits the GPU commands. With XRG disabled, the existing graph and submission path remain active.
 
 ```text
-应用 / 游戏逻辑 / ECS
-    └── SceneView3D 视口
-         ├── SceneModel、Model3D、Light3D 等常规场景内容
-         └── render-extensions 选中的扩展
-              └── GpuWorld 注册的批次
+Application / game logic / ECS
+    └── SceneView3D viewport
+         ├── SceneModel, Model3D, Light3D and other scene content
+         └── Extensions selected by render-extensions
+              └── Batches registered with GpuWorld
                      ↓
-        深度、阴影、剔除、颜色绘制、后处理等工作
+        Depth, shadows, culling, color passes and postprocessing
                      ↓
-        默认调度，或为受支持的子图启用 XRG
+        Default scheduling or XRG for supported subgraphs
                      ↓
                 wgpu → GPU
 ```
 
-`GpuWorld` 的准备和绘制嵌在视口执行中。上图按职责分层，具体渲染阶段会交错。`GpuWorld` 可以有自己的子图，XRG 也可用于未注册 `GpuWorld` 的常规视口。GPU 上下文、游戏 ECS 和渲染图分别拥有自己的生命周期。
+The preparation and rendering of `GpuWorld` are executed within the viewport. The above diagram shows the hierarchy by responsibilities, with different rendering stages overlapping. `GpuWorld` can have its own sub-renderings, and XRG can also be used in regular viewports that are not registered as `GpuWorld`. The GPU context, game ECS, and render graph each have their own lifecycle.
 
-- [Ironwood 的视口](../../examples/ironwood/ironwood.xr)通过 `for f in root.figures : Model3D` 等声明构建场景。常规路径已使用 GPU 绘制，还可执行原生 GPU 剔除与间接绘制。当前游戏没有调用 `GpuWorld::register_scene`。
-- [GpuWorld 登记和提交示例](../../tests/world_gpu_bench.rs)使用 `register_scene` 创建批次，`app.set_extensions` 将名字传给视口，`submit_scene` 提交帧数据。对应的 [SceneExtensionProbe](../../tests/custom_render.xr) 同时绑定了模型和扩展。
-- [注册代码](../../crates/xrack-renderer-wgpu/src/scene3d/world/mod.rs)调用内部的 `register_world`。扩展在 `prepare` 准备数据，在 `render_pre_color` 参与颜色绘制，可以选择接入视口原生阴影。宿主需要管理批次、动画、材质映射、虚拟纹理页面和每个独立相机的注册对象。详见 [GpuWorld](../../docs/gpu-world.md)。
-- [世界子图](../../crates/xrack-renderer-wgpu/src/scene3d/world/graph.rs)默认采用自己的计划。启用实验后可将同一份工作描述[投影到 XRG](../../crates/xrack-renderer-wgpu/src/scene3d/world/graph/live.rs)。[常规前向视图](ForwardView.md)和下文的实例子图也可单独使用 XRG。原有的[窗口提交图](../../crates/xrack-painter/src/renderer/graph.rs)仍然负责窗口各阶段的提交次序。
+- [Ironwood's viewport](../../examples/ironwood/ironwood.xr) constructs the scene through declarations like `for f in root.figures : Model3D`. The regular path uses GPU rendering, and native GPU culling and indirect rendering can also be performed. Currently, the game does not call `GpuWorld::register_scene`.
+- [Example of registering and submitting an entry on GpuWorld](../../tests/world_gpu_bench.rs) uses `register_scene` to create a batch. `app.set_extensions` passes the name to the viewport. `submit_scene` submits the frame data. The corresponding [SceneExtensionProbe](../../tests/custom_render.xr) binds both the model and the extension at the same time.
+- [Registration code](../../crates/xrack-renderer-wgpu/src/scene3d/world/mod.rs) calls the internal `register_world`. The extension prepares data in `prepare` and participates in color renderinging in `render_pre_color`. It is possible to enable native shadows for the viewport. The host needs to manage batch processing, animations, material mappings, virtual texture pages, and the registered objects of each individual camera. For more details, see [GpuWorld](../../docs/gpu-world.md).
+- [World sub-graphs](../../crates/xrack-renderer-wgpu/src/scene3d/world/graph.rs) uses its own plan by default. After enabling the experiment, the same job description [Projected onto XRG](../../crates/xrack-renderer-wgpu/src/scene3d/world/graph/live.rs) can be used. [Conventional forward view](ForwardView.md) and the instances in the following sub-charts can also be used independently with XRG. The existing [Window submission diagram](../../crates/xrack-painter/src/renderer/graph.rs) is still responsible for determining the order of submission at each stage of the window.
 
-游戏默认使用 GPU 渲染。是否使用 `GpuWorld` 还取决于数据组织。它适合能够长期驻留在设备上的大批同类实例。直接把一个完整视口切换成该扩展，需要处理模型身份、动画、拾取回传、透明排序和资源加载的语义。现有 `GameRuntime::render_frame` 可以按资产自动挂载和回收批次，保留稳定的实体到实例映射。任意 `SceneModel` 仍可保留自己的材质和实例流。
+The game uses GPU rendering by default. Whether to use `GpuWorld` also depends on data organization. It is suitable for large batches of similar instances that can remain on the device for a long time. Converting a complete viewport to this extension requires handling semantics such as model identity, animation, pickback, transparent sorting, and resource loading. The existing `GameRuntime::render_frame` can automatically mount and recycle batches based on assets, maintaining a stable mapping between entities and instances. Any `SceneModel` can still retain its own materials and instance flows.
 
-## XRG 可见性子图
+## XRG visibility subgraph
 
-实验使用 `//crates/xrack-renderer-wgpu:xrg_renderer`，配合 `--define=xrg_live=true`。没有环境开关时沿用原有策略。
+The experiment uses `//crates/xrack-renderer-wgpu:xrg_renderer`, in conjunction with `--define=xrg_live=true`. When there is no environmental switch, the original policy will be applied.
 
-| `XRACK_XRG_CULL` | 行为 |
+| `XRACK_XRG_CULL` | Behavior |
 |---|---|
-| 未设置或 `off` | 原有 CPU 与原生 GPU 剔除规则 |
-| `auto` | 大型兼容刚性实例列表可复用已有间接绘制结果。混合场景在至少 3,072 个合格实例时尝试拆批，单个短于 8 行的范围留在常规路径 |
-| `hybrid` | 强制尝试处理满足约束的批次，用来验证和测量小批次。数据、设备或语义条件不满足时继续常规绘制 |
+| Not set or `off` | Original CPU and native GPU culling rules |
+| `auto` | The list of large compatible rigid instances can reuse existing indirect rendering results. Mixed scenes attempt splitting when there are at least 3,072 eligible instances. Ranges shorter than 8 lines remain in the regular path |
+| `hybrid` | Force processing of batches that meet the constraints, to verify and measure small batches. If the data, equipment, or semantic conditions do not meet the requirements, continue with the regular drawing process |
 
-1. [实例规划](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect.rs)使用现有的有序几何分组。选出同一局部包围盒、刚性、无自定义程序、普通不透明三角网格的范围。蒙皮、变形、透明、非零实例扩展数据和不完整层掩码保留 CPU 可见性。已具备旧版大型刚性间接绘制条件的场景优先使用原生路径。
-2. 短范围至多 32 行，长范围每 512 行切分。[调度器](../bindings/rust/graph/view.rs)把活跃的短、长计算和消费它们的间接绘制声明为 XRG 任务，编译并缓存调度。计算次序可改变，命令索引和实例排列顺序保持不变。
-3. [GPU 程序](../../crates/xrack-renderer-wgpu/src/scene3d/instances/visibility.wgsl)复用现有的包围盒与六个齐次裁剪面判定。每组使用 32 个线程，通过可见位掩码和前缀计数稳定压紧。每个批次独占输出区间，部件命令的实例数由 GPU 更新。混合路径仍为阴影、辅助深度或复杂对象保存 CPU 可见性，不能声称消除了整帧 CPU 剔除。
-4. **增量更新**分两级。无过滤掩码和额外数据流时，可以通过已有实例绘制计划的弱引用身份复用混合布局，直接绘制的片段仍按当前相机重新生成。描述和命令表按实际内容比较。大型原生刚性路径在实例流身份、相机裁剪矩阵完全相同且当前帧没有竞争视图时，可直接复用压紧结果和间接参数。失败的帧会丢弃记录。第二个视口使用独立的写入资源。
-5. [材质状态](../../crates/xrack-renderer-wgpu/src/scene3d/material.rs)只在同一个绘制状态内跳过重复绑定同一个材质组的操作。切换管线时清空记录。相同着色器但不同纹理或参数仍需要各自的绑定。没有对不相邻的材质进行全局重排。
-6. 本次只处理视锥。已有的簇级 Hi-Z 遮挡适用于常驻资产，通过 `RenderAsset::occluder` 或底层注册启用。详见 [UE 5.9 对照](UnrealRendering.md)。
+1. [Instance Planning](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect.rs) uses the existing ordered geometric grouping. It selects the range of the same local bounding box, rigidity, no custom programs, and ordinary opaque triangular mesh. Skinning, deformation, transparency, non-zero instance extension data, and incomplete layer masks are retained for CPU visibility. Scenarios with older versions of large rigid indirect rendering conditions are prioritized over using the native path.
+2. The short range can be up to 32 lines, and the long range is divided every 512 lines. [Scheduler](../bindings/rust/graph/view.rs) identifies active short and long computations and their indirect rendering as XRG tasks, and compiles and caches the dispatch. The order of computations can be changed, but the order of command indices and instances remains unchanged.
+3. For [GPU program](../../crates/xrack-renderer-wgpu/src/scene3d/instances/visibility.wgsl), it uses the existing bounding boxes and six homogeneous clipping surfaces for determination. Each group operates with 32 threads, and the layout is stabilized through visible bit masks and prefix counts. Each batch has its own output area, and the number of instances of component commands is updated by the GPU. The mixed path remains shadowed, auxiliary depth, or complex objects, and their CPU visibility cannot be claimed to eliminate CPU culling for the entire frame.
+4. **Incremental updates** has two levels. When there are no filter masks and no additional data streams, the mixed layout can be reused from existing instances, and the directly rendered segments will still be re-generated according to the current camera settings. The description and command tables are compared based on their actual content. Large native rigid paths can be directly reused with the same instance stream identity, camera clipping matrix, and indirect parameters, provided that there are no competing views in the current frame. Failed frames will be discarded. The second viewport uses independent write resources.
+5. In [material status](../../crates/xrack-renderer-wgpu/src/scene3d/material.rs), operations that involve binding the same material group repeatedly are skipped within the same rendering state. The records are cleared when the pipeline is switched. The same shader but different textures or parameters still require their own bindings. There is no global reordering of materials that are not adjacent to each other.
+6. This time, only the visual cones are processed. The existing cluster-level Hi-Z occlusion is applicable to permanent assets, and can be enabled through `RenderAsset::occluder` or underlying registration. For more details, see [UE 5.9 Comparison](UnrealRendering.md).
 
-## 运行
+## Run the example
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -63,27 +63,27 @@ python3 -B mlir/benchmarks/culling.py --quiet \
   --output "$out/runs"
 ```
 
-[脚本](../benchmarks/culling.py)轮换三种策略的全部六种顺序。`--quiet` 用于具备 `ps` 的 POSIX 主机，定期读取进程名，检测到编译器后重跑同一排列内的三组测试。被排除的原始日志保留在 `overlaps`。该检查不能消除系统热状态、其他 GPU 工作或操作系统调度带来的影响。
+[Script](../benchmarks/culling.py) represents all six sequences of the three rotation strategies. `--quiet` is used for POSIX hosts that have `ps`. It periodically reads process names and, upon detecting a compiler, reruns the three sets of tests within the same sequence. The original logs that are excluded are kept in `overlaps`. This check cannot eliminate the impact of system thermal states, other GPU operations, or operating system dispatch.
 
-Ironwood 采用相同实验二进制和 `XRACK_XRG_VIEW=prepared`，只改变剔除开关。统计范围为游戏与布局更新开始到本帧 GPU 完成，关闭主计时过程的读回和时间戳。各进程预热 16 帧，保留 48 帧。单独的画面检查覆盖第 127 至 142 步。各组对照模拟步、单位、敌方数量、AO 和阴影。间接绘制的实际可见数量由 GPU 写入，不以 CPU 提交的命令数代替。
+Ironwood uses the same experimental binary and `XRACK_XRG_VIEW=prepared`, with the only change being the culling switch. The statistical range covers from the start of the game and layout updates to the frame when the GPU completes the task. The readback and timestamp of the main timer process are disabled. Each process has a warm-up of 16 frames, with 48 frames retained. The separate image check covers steps 127 to 142. Each group is compared against the simulation steps, units, number of enemies, AO, and shadows. The actual visible quantity for indirect rendering is written by the GPU, and does not replace the number of commands submitted by the CPU.
 
-[密集场景](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests.rs)使用 640×360 离屏目标，包含交替可见的实例、镜像绕序和多种网格。每个进程预热 16 次，保留 64 次。单独的固定相机场景只改变环境光，检查可见性重用。它测量视口绘制到 GPU 完成，与包含游戏更新和 HUD 的 Ironwood 端点应分别比较。
+[Dense scenes](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests.rs) uses a 640×360 offscreen target, including instances that are alternately visible, mirror ordering, and various meshes. Each process is warm-up 16 times, with 64 warm-ups retained. The separate fixed camera scenes only change the ambient light, checking visibility reuse. It measures the time it takes for the viewport to be rendered to the GPU, and should be compared with the Ironwood endpoint that includes game updates and HUD.
 
-## 本机验证
+## Local verification
 
-Apple M1 Max，Metal。下表为屏蔽编译负载后的结果，18 组排列完成，监测到编译器的 5 组尝试整组重跑。其他系统任务及测试仍可能影响时序。每列为 6 个进程各自总耗时的中位数，单位为毫秒。括号内按同轮配对统计快于关闭新策略的次数。负值表示变慢。
+Apple M1 Max, Metal. The table excludes compiler load. All 18 permutations completed. The 5 attempts with detected compiler activity were repeated in full. Other tasks and tests can still affect timing. Each column reports the median total time in milliseconds across 6 processes. Parentheses count paired wins against the same round with the new policy off. Negative values mean a slowdown.
 
-| 负载 | 关闭 | 自动 | 强制 | 自动节省 | 强制节省 |
+| Workload | Off | Auto | Forced | Automatic savings | Forced savings |
 |---|---:|---:|---:|---:|---:|
 | Ironwood 720p | 1009.49 | 989.30 | 976.63 | 2.00% (3/6) | 3.25% (4/6) |
 | Ironwood 4K | 1868.43 | 1831.43 | 1916.17 | 1.98% (4/6) | -2.55% (1/6) |
-| 512 实例，移动相机 | 32.77 | 34.04 | 61.15 | -3.86% (1/6) | -86.59% (0/6) |
-| 2,048 实例，移动相机 | 33.20 | 32.75 | 56.61 | 1.35% (3/6) | -70.50% (1/6) |
-| 8,192 实例，移动相机 | 93.60 | 67.49 | 68.50 | 27.90% (4/6) | 26.81% (4/6) |
-| 8,192 实例，只改灯光 | 77.85 | 67.73 | 68.45 | 13.00% (5/6) | 12.08% (5/6) |
+| 512 instance, move the camera | 32.77 | 34.04 | 61.15 | -3.86% (1/6) | -86.59% (0/6) |
+| 2,048 instances, moving cameras | 33.20 | 32.75 | 56.61 | 1.35% (3/6) | -70.50% (1/6) |
+| 8,192 instances, moving cameras | 93.60 | 67.49 | 68.50 | 27.90% (4/6) | 26.81% (4/6) |
+| 8,192 instances, just changing the lighting | 77.85 | 67.73 | 68.45 | 13.00% (5/6) | 12.08% (5/6) |
 
-- Ironwood 的自动策略没有启用混合剔除。强制模式在第 133 步提交 186 个候选、99 个短范围、1 个长范围和 107 个间接命令。布局命中，3 张表全部复用。第 134 步聚焦后表数据变化，上传 5,716 字节。实际游戏没有观察到重复材质绑定被省略。两种分辨率各 16 个完整画面，自动和强制模式对关闭模式共 64 次对照，RGBA8 哈希逐帧一致。
-- 512 和 2,048 个实例时强制拆批均有明显额外开销。这是保留门槛的原因。3,072 来自仓库已有的原生路径门槛，尚未在多个 GPU 上验证它是否最优。
-- 8,192 个实例的移动相机用例已经命中原生大型刚性路径，仍需重算可见性。该项有较大波动，只有 4 轮更快，首批受编译干扰的数据中甚至出现反方向变化，不宜把 27.90% 归功于新着色器。
-- 固定相机只改灯光时，自动组每个正式帧都复用了间接参数和可见实例，避免重复计算。此场景每帧仍发出 6 次间接绘制，省去 4 次相同材质组的重复绑定。独立测试还检查了相机、变换、间隙、两个视口和额外实例数据。
-- 目前结果不足以说明将 Ironwood 整体改写为 GpuWorld 能带来加速。此次比较中三个配置均使用相同的常规视口，测量的是剔除和复用策略。
+- Ironwood's automatic strategy does not enable mixed culling. In the forced mode, 186 candidates were submitted in step 133, 99 short-range ones, 1 long-range one, and 107 indirect commands. The layout hit, and all 3 tables were reused. In step 134, the table data changed after focusing, with 5,716 bytes being uploaded. No duplicate material bindings were observed in the actual game. There were 16 complete frames for each of the two resolutions. The automatic and forced modes were compared with the off-mode 64 times, and the RGBA8 hash was consistent frame by frame.
+- There is a significant additional overhead when forcing batch splitting for 512 and 2,048 instances. This is why there is a threshold for this. The 3,072 instance limit comes from the native path limit of the repository, and it has not been verified on multiple GPUs to determine its optimality.
+- There are 8,192 instance-based camera scenarios that have successfully identified the native rigid path, but the visibility still needs to be recalculated. There is a significant fluctuation in this area, with only 4 rounds being faster. In the first batch of data affected by compilation interference, there was even a reverse change. It is not appropriate to attribute 27.90% to the new shader.
+- With the camera fixed and only lights changing, the automatic mode reused indirect arguments and visible instances on every measured frame. It still issued 6 indirect draws per frame and avoided 4 redundant material bindings. Independent tests also covered camera and transform changes, gaps, two viewports and extra instance data.
+- The current results are not sufficient to demonstrate that rewriting Ironwood entirely as GpuWorld can lead to an improvement in performance. In this comparison, all three configurations used the same conventional viewport, and the measurements were taken based on the culling and reuse strategies.

@@ -12,7 +12,7 @@ impl<'a> MemberContext<'a, '_> {
         b: &'a ast::Binding,
         scope: &Scope<'_>,
         targets: &mut BindingTargets<'a>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<bool> {
         let Self {
             kind,
@@ -122,7 +122,7 @@ impl<'a> MemberContext<'a, '_> {
         b: &'a ast::Binding,
         scope: &Scope<'_>,
         targets: &mut BindingTargets<'a>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<bool> {
         let Self {
             kind,
@@ -327,7 +327,7 @@ impl<'a> MemberContext<'a, '_> {
         b: &'a ast::Binding,
         scope: &Scope<'_>,
         targets: &mut BindingTargets<'a>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<()> {
         let Self {
             kind,

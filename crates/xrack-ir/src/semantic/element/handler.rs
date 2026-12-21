@@ -115,7 +115,7 @@ impl<'a> MemberContext<'a, '_> {
         h: &'a ast::Handler,
         scope: &Scope<'_>,
         handlers: &mut BTreeSet<&'a String>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<()> {
         let Self {
             kind,

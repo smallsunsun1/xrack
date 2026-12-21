@@ -63,17 +63,116 @@ pub(crate) fn triangles(d: &w::Device, enc: &mut w::CommandEncoder, vertices: &[
     blas
 }
 
+pub(crate) fn update_flags() -> w::AccelerationStructureFlags {
+    w::AccelerationStructureFlags::ALLOW_UPDATE | w::AccelerationStructureFlags::PREFER_FAST_BUILD
+}
+pub(crate) fn dynamic(d: &w::Device, count: u32) -> w::Blas {
+    d.create_blas(
+        &w::CreateBlasDescriptor {
+            label: Some("Ray animated BLAS"),
+            flags: update_flags(),
+            update_mode: w::AccelerationStructureUpdateMode::Build,
+        },
+        w::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![dynamic_size(count)],
+        },
+    )
+}
+pub(crate) fn dynamic_size(count: u32) -> w::BlasTriangleGeometrySizeDescriptor {
+    w::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: w::VertexFormat::Float32x3,
+        vertex_count: count,
+        index_format: None,
+        index_count: None,
+        flags: w::AccelerationStructureGeometryFlags::OPAQUE,
+    }
+}
+pub(crate) fn build_dynamic(
+    enc: &mut w::CommandEncoder,
+    blas: &w::Blas,
+    buffer: &w::Buffer,
+    count: u32,
+) {
+    let size = dynamic_size(count);
+    let entry = w::BlasBuildEntry {
+        blas,
+        geometry: w::BlasGeometries::TriangleGeometries(vec![w::BlasTriangleGeometry {
+            size: &size,
+            vertex_buffer: buffer,
+            first_vertex: 0,
+            vertex_stride: 16,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    enc.build_acceleration_structures([&entry], []);
+}
 pub(crate) fn instances(d: &w::Device, n: u32) -> w::Tlas {
     d.create_tlas(&w::CreateTlasDescriptor {
         label: Some("Ray scene"),
         max_instances: n,
-        flags: w::AccelerationStructureFlags::PREFER_FAST_BUILD,
+        flags: update_flags(),
         update_mode: w::AccelerationStructureUpdateMode::Build,
     })
 }
 
+pub(crate) fn shaders(multi: bool, query: bool, wave: bool, gi: bool) -> [String; 2] {
+    let header = if query {
+        "enable wgpu_ray_query;\n"
+    } else {
+        ""
+    };
+    let depth = if multi {
+        "texture_depth_multisampled_2d"
+    } else {
+        "texture_depth_2d"
+    };
+    let backend = if query {
+        include_str!("query.wgsl")
+    } else {
+        include_str!("bvh.wgsl")
+    };
+
+    [
+        [
+            header,
+            include_str!("trace.wgsl"),
+            backend,
+            if wave { include_str!("wave.wgsl") } else { "" },
+            if gi { include_str!("gi.wgsl") } else { "" },
+        ]
+        .concat()
+        .replace("DEPTH_TYPE", depth),
+        include_str!("filter.wgsl").replace("DEPTH_TYPE", depth),
+    ]
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    #[test]
+    fn shader_variants() {
+        use wgpu::naga::{front::wgsl, valid};
+        for multi in [false, true] {
+            for query in [false, true] {
+                for source in [(false, false), (true, false), (false, true)]
+                    .into_iter()
+                    .flat_map(|(wave, gi)| super::shaders(multi, query, wave, gi))
+                {
+                    let module = wgsl::parse_str(&source)
+                        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                    valid::Validator::new(
+                        valid::ValidationFlags::all(),
+                        valid::Capabilities::all(),
+                    )
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                }
+            }
+        }
+    }
+
     use super::*;
     #[test]
     fn ray_query_triangle() -> Result<(), Box<dyn std::error::Error>> {
@@ -104,6 +203,16 @@ mod tests {
             255,
         ));
         enc.build_acceleration_structures([], [&top]);
+        q.submit([enc.finish()]);
+        assert_eq!(probe(&d, &q, &top)?, [7, 0]);
+        Ok(())
+    }
+    pub(crate) fn probe(
+        d: &w::Device,
+        q: &w::Queue,
+        top: &w::Tlas,
+    ) -> Result<[u32; 2], Box<dyn std::error::Error>> {
+        let mut enc = d.create_command_encoder(&Default::default());
         let shader=d.create_shader_module(w::ShaderModuleDescriptor{label:Some("Ray smoke test"),source:w::ShaderSource::Wgsl(r#"
 enable wgpu_ray_query;
 @group(0) @binding(0) var scene:acceleration_structure;
@@ -163,8 +272,9 @@ fn main(@builtin(global_invocation_id) id:vec3u){
         d.poll(w::PollType::wait_indefinitely())?;
         rx.recv()??;
         let out = dst.slice(..).get_mapped_range()?;
-        eprintln!("Ray hit + miss: {:?}", &out[..]);
-        assert_eq!(&out[..], &[7, 0, 0, 0, 0, 0, 0, 0]);
-        Ok(())
+        Ok([
+            u32::from_le_bytes(out[..4].try_into()?),
+            u32::from_le_bytes(out[4..8].try_into()?),
+        ])
     }
 }

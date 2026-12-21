@@ -1,0 +1,352 @@
+// World-space queries over the opaque raster depth. Matrices are rows on
+// the host, so all homogeneous points multiply the matrix on the left.
+struct Params {
+    inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,
+    viewport:vec4f,sun:vec4f,control:vec4f,options:vec4f,
+    lights:array<vec4f,64>,
+}
+struct Row { x:vec4f,y:vec4f,z:vec4f,tint:vec4f,span:vec4u }
+struct Face {a:vec4f,b:vec4f,c:vec4f,color:vec4f}
+struct Hit {t:f32,id:u32,tri:u32}
+@group(0) @binding(0) var<uniform> u:Params;
+@group(0) @binding(1) var<storage,read> rows:array<Row>;
+@group(0) @binding(2) var<storage,read> faces:array<Face>;
+@group(0) @binding(4) var depth:DEPTH_TYPE;
+@group(0) @binding(5) var source:texture_2d<f32>;
+@group(0) @binding(6) var history:texture_2d<f32>;
+@group(0) @binding(7) var output_signal:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(8) var velocity:texture_2d<f32>;
+@group(0) @binding(9) var old_samples:texture_2d<f32>;
+@group(0) @binding(10) var new_samples:texture_storage_2d<rgba16float,write>;
+
+@group(0) @binding(13) var surface_data:texture_2d<f32>;
+@group(0) @binding(14) var previous_guide:texture_2d<f32>;
+@group(0) @binding(15) var guide:texture_storage_2d<rgba16float,write>;
+
+// Previous-frame world cache. One atomic word carries both tag and RGB565
+// to avoid tearing. A collision evicts one sample and never mixes its color.
+@group(0) @binding(11) var<storage,read> previous_radiance:array<u32>;
+@group(0) @binding(12) var<storage,read_write> next_radiance:array<atomic<u32>>;
+fn surface_key(p:vec3f,n:vec3f,c:vec3f)->u32{
+    let cell=bitcast<vec3u>(vec3i(floor(p*8.)));
+    var h=cell.x*73856093u ^ cell.y*19349663u ^ cell.z*83492791u;
+    h^=pack4x8snorm(vec4f(round(n*4.)*0.25,1.));
+    if (u32(u.options.w)&1u)==0u {h^=pack4x8unorm(vec4f(c,1.))*2654435761u;}
+    h=(h^(h>>16u))*2246822519u;
+    return (h^(h>>13u))|0x80000000u;
+}
+fn remember_surface(p:vec3f,n:vec3f,c:vec3f,radiance:vec3f){
+    let key=surface_key(p,n,c);
+    let v=vec3u(round(sqrt(clamp(radiance*0.25,vec3f(0.),vec3f(1.)))*vec3f(31.,63.,31.)));
+    let tag=select(key&0xffff0000u,(key&0x3fff0000u)|0xc0000000u,(u32(u.options.w)&8u)!=0u);
+    let word=tag|(v.x<<11u)|(v.y<<5u)|v.z;
+    atomicMax(&next_radiance[key&262143u],word);
+}
+fn miss(limit:f32)->Hit{return Hit(limit,0xffffffffu,0u);}
+fn valid(hit:Hit)->bool{return hit.id!=0xffffffffu;}
+fn to_local(row:Row,v:vec4f)->vec3f{return vec3f(dot(row.x,v),dot(row.y,v),dot(row.z,v));}
+fn normal(hit:Hit,dir:vec3f)->vec3f{
+    let face=faces[hit.tri];
+    let row=rows[hit.id];
+    let n=cross(face.b.xyz-face.a.xyz,face.c.xyz-face.a.xyz);
+    let v=normalize(n.x*row.x.xyz+n.y*row.y.xyz+n.z*row.z.xyz);
+    return select(v,-v,dot(v,dir)>0.);
+}
+fn albedo(hit:Hit)->vec3f{return clamp(faces[hit.tri].color.rgb*rows[hit.id].tint.rgb,vec3f(0.),vec3f(1.));}
+fn world(uv:vec2f,z:f32)->vec3f{
+    let ndc=vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),z,1.)*u.inv;
+    return ndc.xyz/ndc.w;
+}
+fn project(q:vec4f)->vec2f{return q.xy/q.w*vec2f(0.5,-0.5)+0.5;}
+fn on_screen(uv:vec2f)->bool{return all(uv>=vec2f(0.))&&all(uv<vec2f(1.));}
+fn hash(id:u32)->f32{
+    var x=id*747796405u+2891336453u;
+    x=((x>>((x>>28u)+4u))^x)*277803737u;
+    return f32((x>>22u)^x)*2.3283064e-10;
+}
+fn hemisphere(n:vec3f,seed:u32)->vec3f{
+    let a=hash(seed)*6.2831853;
+    let r=hash(seed+1u);
+    let t=normalize(cross(n,select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(n.y)>0.95)));
+    return sqrt(1.-r)*n+sqrt(r)*(cos(a)*t+sin(a)*cross(n,t));
+}
+fn shade_hit(hit:Hit,d:vec3f,p:vec3f)->vec3f{
+    // Visible hits can reuse the full raster material. Off-screen hits use
+    // the mesh surface response, including inverse-transpose normals.
+    let q=vec4f(p,1.)*u.clip;
+    let uv=project(q);
+    if q.w>0. && on_screen(uv){
+        let at=vec2i(uv*u.viewport.xy);
+        let z=textureLoad(depth,at,0);
+        if distance(world(uv,z),p)<0.05 {return textureLoad(source,at,0).rgb;}
+    }
+    let n=normal(hit,d);
+    let key=surface_key(p,n,albedo(hit));
+    let sample=previous_radiance[key&262143u];
+    let age_mask=select(0xffff0000u,0x3fff0000u,(u32(u.options.w)&8u)!=0u);
+    if u.viewport.w>0. && sample!=0u && ((sample^key)&age_mask)==0u {
+        let v=vec3f(vec3u((sample>>11u)&31u,(sample>>5u)&63u,sample&31u))/vec3f(31.,63.,31.);
+        return 4.*v*v;
+    }
+    return albedo(hit)*(0.12+0.7*max(0.,dot(n,u.sun.xyz))*u.sun.w);
+}
+
+fn ray_fresnel(cosine:f32,roughness:f32)->f32{
+    let a=1.-cosine;
+    return (0.04+0.96*a*a*a*a*a)*(1.-roughness);
+}
+fn ray_attenuation(t:f32)->f32{
+    return 1./(1.+t*t*0.2);
+}
+// Pixel identity drives random sampling even if the GPU reorders the queues.
+struct Receiver {
+    pixel:vec2i, seed:u32, z:f32,
+    n:vec3f, roughness:f32, origin:vec3f, view:vec3f,
+    primary:Hit, old_pixel:vec2i, accept:bool, stable:bool, change:f32, live:bool,
+}
+struct ResultSet { sun:Hit, diffuse:Hit, mirror:Hit }
+struct Shading { delta:vec3f, shadow:f32, ao:f32, bounce:vec3f, reflected:vec3f }
+
+fn prepare_receiver(gid:vec3u)->Receiver {
+    let dims=textureDimensions(output_signal);
+    if any(gid.xy>=dims){return Receiver();}
+    let k=vec2i(gid.xy);
+    let stride=u32(u.viewport.z);
+    let pixel=vec2i(min(gid.xy*stride+stride/2u,vec2u(u.viewport.xy)-1u));
+    let z=textureLoad(depth,pixel,0);
+    let use_lights=(u32(u.control.y)&16u)!=0u || u.control.z==6.;
+    if use_lights {textureStore(new_samples,k,vec4f(0.));}
+    if z==1.-u.options.y {
+        textureStore(guide,k,vec4f(0.));
+        textureStore(output_signal,k,vec4f(0.));return Receiver();
+    }
+    let uv=(vec2f(pixel)+0.5)/u.viewport.xy;
+    let p=world(uv,z);
+    let view=normalize(p-world(uv,u.options.y));
+    let opts=u32(u.options.w);
+    let bias=clamp(distance(p,world(uv+vec2f(1./u.viewport.x,0.),z))*0.4,0.002,0.04);
+    var primary=miss(0.);
+    var n=vec3f(0.);
+    var roughness=1.;
+    if (opts&1u)!=0u {
+        let packed=textureLoad(surface_data,vec2i(uv*vec2f(textureDimensions(surface_data))),0);
+        n=packed.xyz;
+        roughness=clamp(packed.w,0.,1.);
+    }
+    // A receiver missing from the raster surface may be procedural or a
+    // cutout. Preserve the narrow depth-constrained query for these pixels.
+    if dot(n,n)<0.5 {
+        primary=intersect(p-view*(bias*2.),view,bias*4.,4u);
+        if !valid(primary){
+            textureStore(guide,k,vec4f(0.));
+            textureStore(output_signal,k,vec4f(0.));return Receiver();
+        }
+        n=normal(primary,view);
+        roughness=clamp(faces[primary.tri].color.w,0.,1.);
+    }else{
+        n=normalize(select(n,-n,dot(n,view)>0.));
+    }
+    let origin=p+n*bias;
+    let flags=u32(u.control.y);
+    let debug=u32(u.control.z);
+    let frame=u32(u.viewport.w);
+    let seed=(gid.x+gid.y*dims.x)*3919u+frame*7331u;
+    let base=textureLoad(source,pixel,0).rgb;
+    if (flags&12u)!=0u && (gid.x&1u)==0u && (gid.y&1u)==0u{
+        var surface_color=vec3f(0.);
+        if valid(primary){surface_color=albedo(primary);}
+        remember_surface(p,n,surface_color,base);
+    }
+    let prev=vec4f(p,1.)*u.previous;
+    var prior=project(prev);
+    var accept=frame>0u && prev.w>0. && (opts&4u)!=0u;
+    if u.options.z!=0. {
+        let v=textureLoad(velocity,vec2i(uv*vec2f(textureDimensions(velocity))),0);
+        if v.z< -60.{accept=false;}else if any(v.xy!=vec2f(0.)){prior=uv+v.xy;}
+    }
+    let old_pixel=clamp(vec2i(prior*vec2f(dims)),vec2i(0),vec2i(dims)-1);
+    let old=textureLoad(history,old_pixel,0);
+    accept=accept&&on_screen(prior)&&old.w>0.&&abs(old.w-(prev.z/prev.w+0.01))<0.001;
+    let prior_guide=textureLoad(previous_guide,old_pixel,0);
+    let luminance=log2(1.+dot(base,vec3f(0.2126,0.7152,0.0722)));
+    let change=abs(luminance-prior_guide.w);
+    let similarity=dot(n,prior_guide.xyz);
+    let movement=length((uv-prior)*vec2f(dims));
+    accept=accept && similarity>0.92 && change<0.12 && movement<24.;
+    textureStore(guide,k,vec4f(n,luminance));
+    // Interleave only stable, low-variance receivers. Never reuse an
+    // unverified disocclusion, or skip consecutive samples at a fixed pixel.
+    let stable=accept && movement<0.4 && change<0.016 && similarity>0.997;
+    let reuse=((gid.x/4u + gid.y/4u + frame)&1u)!=0u;
+    if (opts&2u)!=0u && stable && reuse && frame>1u && debug==0u
+        && !use_lights && (flags&32u)==0u && roughness>0.32 {
+        textureStore(output_signal,k,vec4f(max(old.xyz,-base),z+0.01));
+        // A retained GI receiver can keep its reprojected sample. Sky
+        // pixels and misses leave accept=false and must drop old samples.
+        var retained:Receiver;
+        retained.accept=true;
+        retained.old_pixel=old_pixel;
+        return retained;
+    }
+    return Receiver(pixel,seed,z,n,roughness,origin,view,primary,old_pixel,accept,stable,change,true);
+}
+
+fn needed(r:Receiver,kind:u32)->bool {
+    let flags=u32(u.control.y);
+    let debug=u32(u.control.z);
+    switch kind {
+        case 1u:{return ((flags&1u)!=0u || debug==1u) && u.sun.w>0. && dot(r.n,u.sun.xyz)>0.;}
+        case 2u:{return (flags&10u)!=0u || debug==2u || debug==4u;}
+        case 3u:{return ((flags&4u)!=0u || debug==3u) && r.roughness<0.85;}
+        default:{return r.live;}
+    }
+}
+fn specular_direction(r:Receiver)->vec3f {
+    return normalize(mix(reflect(r.view,r.n),hemisphere(r.n,r.seed+4u),r.roughness*r.roughness));
+}
+fn cast_one(r:Receiver,kind:u32)->Hit {
+    switch kind{
+        case 1u:{
+            let d=normalize(u.sun.xyz+hemisphere(u.sun.xyz,r.seed+2u)*0.015);
+            return intersect(r.origin,d,min(4.,u.options.x),1u);
+        }
+        case 2u:{return intersect(r.origin,hemisphere(r.n,r.seed),min(8.,u.options.x),4u);}
+        default:{return intersect(r.origin,specular_direction(r),u.options.x,2u);}
+    }
+}
+fn lighting(r:Receiver,hits:ResultSet,base:vec3f)->Shading {
+    var result:Shading;
+    let flags=u32(u.control.y);
+    if valid(hits.sun){
+        result.shadow=1.-smoothstep(2.,4.,hits.sun.t);
+        result.delta-=base*max(0.,dot(r.n,u.sun.xyz))*result.shadow*0.21;
+    }
+    if valid(hits.diffuse){
+        let d=hemisphere(r.n,r.seed);
+        let hit=hits.diffuse;
+        result.ao=1.-smoothstep(0.,1.5,hit.t);
+        if (flags&8u)!=0u || u.control.z==4.{
+            result.bounce=shade_hit(hit,d,r.origin+d*hit.t)*ray_attenuation(hit.t);
+            result.delta+=result.bounce*min(base,vec3f(1.))*0.36;
+        }
+        if (flags&2u)!=0u {result.delta-=base*result.ao*0.22;}
+    }
+    if valid(hits.mirror){
+        let dir=specular_direction(r);
+        result.reflected=shade_hit(hits.mirror,dir,r.origin+dir*hits.mirror.t);
+        let f=ray_fresnel(clamp(dot(r.n,-r.view),0.,1.),r.roughness);
+        result.delta+=(result.reflected-base)*f;
+    }
+    return result;
+}
+fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
+    let flags=u32(u.control.y);
+    let debug=u32(u.control.z);
+    let old=textureLoad(history,r.old_pixel,0);
+    let accept=r.accept;let stable=r.stable;let change=r.change;let z=r.z;
+    var delta=light;
+    if accept && (flags&32u)!=0u {
+        delta=mix(old.xyz,delta,1./min(1024.,u.viewport.w+1.));
+    }else if accept && debug!=5u {
+        let span=0.04+0.3*abs(base);
+        let trust=select(0.58,0.84,stable)*(1.-smoothstep(0.035,0.12,change));
+        delta=mix(delta,clamp(old.xyz,delta-span,delta+span),trust);
+    }
+    textureStore(output_signal,k,vec4f(clamp(delta,-base,vec3f(100.)),z+0.01));
+}
+
+fn trace_lobes(r:Receiver)->ResultSet{
+    var hits=ResultSet(miss(0.),miss(0.),miss(0.));
+    if needed(r,1u){hits.sun=cast_one(r,1u);}
+    if needed(r,2u){hits.diffuse=cast_one(r,2u);}
+    if needed(r,3u){hits.mirror=cast_one(r,3u);}
+    return hits;
+}
+@compute @workgroup_size(8,8)
+fn trace(@builtin(global_invocation_id) gid:vec3u){
+    let r=prepare_receiver(gid);
+    if !r.live {return;}
+    let k=vec2i(gid.xy);
+    let base=textureLoad(source,r.pixel,0).rgb;
+    finish_trace(k,r,base,lighting(r,trace_lobes(r),base));
+}
+fn finish_trace(k:vec2i,r:Receiver,base:vec3f,lit:Shading){
+    let flags=u32(u.control.y);
+    let debug=u32(u.control.z);
+    let use_lights=(flags&16u)!=0u || debug==6u;
+    var delta=lit.delta;
+    let n=r.n;let primary=r.primary;let origin=r.origin;let seed=r.seed;
+    let old_pixel=r.old_pixel;let old=textureLoad(history,old_pixel,0);let accept=r.accept;
+    if use_lights {
+        let reservoir=textureLoad(old_samples,old_pixel,0);
+        let neighbor=old_pixel+select(vec2i(0,1),vec2i(1,0),hash(seed+19u)>0.5);
+        let neighbor_depth=textureLoad(history,neighbor,0).w;
+        let neighbor_sample=textureLoad(old_samples,neighbor,0);
+        let sample=sample_direct(origin,n,seed,select(vec4f(0.),reservoir,accept),
+            select(vec4f(0.),neighbor_sample,accept&&abs(neighbor_depth-old.w)<0.0008));
+        textureStore(new_samples,k,sample);
+        delta+=direct_light(origin,n,sample)*base;
+    }
+    if (flags&32u)!=0u {delta=path_radiance(origin,n,primary,seed)-base;}
+    switch debug {
+        case 1u:{delta=vec3f(1.-lit.shadow)-base;}
+        case 2u:{delta=vec3f(1.-lit.ao)-base;}
+        case 3u:{delta=lit.reflected-base;}
+        case 4u:{delta=lit.bounce-base;}
+        case 5u:{delta=vec3f(hash(primary.id),hash(primary.id+17u),hash(primary.id+32u))-base;}
+        case 6u:{delta=textureLoad(old_samples,old_pixel,0).xxx/32.-base;}
+        default:{}
+    }
+    accumulate(k,r,base,delta);
+}
+
+// The four lanes carry selected light + 1, normalized weight, effective
+// sample count and target density. Visibility is retested after reuse.
+fn contribution(p:vec3f,n:vec3f,id:u32)->vec3f{
+    let l=u.lights[id*2u];
+    let d=l.xyz-p;
+    let d2=max(dot(d,d),0.01);
+    let attenuation=max(0.,1.-d2*l.w);
+    return u.lights[id*2u+1u].rgb*(max(0.,dot(d,n))*inverseSqrt(d2)*attenuation*attenuation/max(1.,d2));
+}
+fn sample_direct(p:vec3f,n:vec3f,seed:u32,reused:vec4f,neighbor:vec4f)->vec4f{
+    let count=u32(u.control.w);
+    if count==0u{return vec4f(0.);}
+    var sum=0.;var selected=0u;var density=0.;var m=0.;
+    for(var j=0u;j<6u;j++){
+        var id=min(count-1u,u32(hash(seed+j*2u+20u)*f32(count)));
+        var scale=f32(count);var samples=1.;
+        if j>=4u{
+            let old=select(reused,neighbor,j==5u);
+            if old.x<1.||old.x>f32(count)||old.z<1.{continue;}
+            id=u32(old.x)-1u;samples=min(12.,old.z);scale=samples*old.y;
+        }
+        let v=dot(contribution(p,n,id),vec3f(0.2126,0.7152,0.0722));
+        let w=v*scale;
+        sum+=w;m+=samples;
+        if hash(seed+j*2u+21u)*sum<w{selected=id;density=v;}
+    }
+    if density<=0. {return vec4f(0.);}
+    return vec4f(f32(selected+1u),min(sum/(density*m),1024.),m,min(density,65000.));
+}
+fn direct_light(p:vec3f,n:vec3f,sample:vec4f)->vec3f{
+    if sample.x<1.{return vec3f(0.);}
+    let id=u32(sample.x)-1u;
+    let d=u.lights[id*2u].xyz-p;
+    if length(d)<0.005||valid(intersect(p,normalize(d),max(length(d)-0.002,0.002),1u)){return vec3f(0.);}
+    return min(contribution(p,n,id)*sample.y,vec3f(1.))*0.18;
+}
+fn path_radiance(start:vec3f,first:vec3f,primary:Hit,seed:u32)->vec3f{
+    var p=start;var n=first;var throughput=albedo(primary);var sum=vec3f(0.);
+    for(var i=0u;i<3u;i++){
+        let nl=max(0.,dot(n,u.sun.xyz));
+        if nl>0. && u.sun.w>0. && !valid(intersect(p,u.sun.xyz,u.options.x,1u)){
+            sum+=throughput*nl*0.8;
+        }
+        let d=hemisphere(n,seed+2u*i);
+        let h=intersect(p,d,u.options.x,4u);
+        if !valid(h){sum+=throughput*vec3f(0.25,0.32,0.45);break;}
+        n=normal(h,d);p+=d*h.t+n*0.003;throughput*=albedo(h);
+    }
+    return sum;
+}

@@ -1,0 +1,177 @@
+# Optional ray tracing
+
+XRack can trace opaque scene meshes with either inline wgpu Ray Query or a
+GPU compute shader that traverses a software BVH. Both are experimental.
+The default renderer requests no experimental features and allocates no
+ray buffers. Keep this default for production unless a measured target
+meets your frame and memory budgets.
+
+```sh
+bazel build --config=fast-ui //examples/ironwood:play //examples/ironwood:frame_bench //:studio
+bin="$(bazel info bazel-bin)"
+XRACK_RAY_TRACING=auto XRACK_RT_STATS=1 "$bin/examples/ironwood/play"
+"$bin/crates/xrack-game-editor/xrack-studio" --ray-tracing compute --ray-debug instances
+```
+
+A native host can call `xrack_renderer_wgpu::configure_ray_tracing("auto", "off")`
+once before creating its first renderer. Configuration is process-wide.
+Changing a shell variable after startup has no effect.
+
+| Setting | Values |
+| --- | --- |
+| `XRACK_RAY_TRACING` | `off` (default), `auto` (request inline queries and fall back to compute if unavailable), `query` (require the experimental device feature), `compute` (portable shader traversal) |
+| `XRACK_RT_EFFECTS` | Comma-separated `shadow,ao,reflection,gi` by default. `direct` adds experimental reservoir-sampled point lighting. Use `path` alone for a diffuse reference view. |
+| `XRACK_RT_STRIDE` | Integer 1 to 4, default 2. A stride of two traces one sample per 2×2 raster pixels. The primary raster, depth, postprocessing and UI retain their own resolution. |
+| `XRACK_RT_DISTANCE` | Camera-to-bounds admission distance and upper limit for secondary rays in world units, default 250 |
+| `XRACK_RT_DEBUG` | `off`, `instances`, `shadow`, `ao`, `reflection`, `gi`, `lights`. The Studio equivalent is `--ray-debug` with `--ray-tracing`. |
+| `XRACK_RT_STATS` | Set to 1 to sample pose and acceleration structure updates, instance counts, skipped geometry, surface and sampling modes. Use `all` for every ray frame. |
+| `XRACK_RT_SLOTS` | Set to 1 to reserve spare Metal TLAS slots. Requires refit and native queries. Disabled by default because a larger tree can make traversal slower. |
+| `XRACK_RT_LOD_BIAS` | Scale authored mesh and subtree LOD thresholds for secondary geometry. Default 1. Values above 1 select coarser levels sooner. Values are limited to 0.125 through 16. |
+| `XRACK_RT_WAVEFRONT` | Set to 1 for compacted, indirect GPU dispatch of shadow, diffuse and reflection rays. This is an opt-in memory/performance tradeoff. |
+| `XRACK_RT_RESTIR_GI` | Set to 1 with `gi` for experimental spatiotemporal secondary-hit reuse. It selects the fused shader when wavefront is also requested. |
+| `XRACK_RT_GPU_SKIN` | Set to 0 to force CPU pose generation. Native queries use compute skinning for eligible meshes by default. |
+| `XRACK_RT_REFIT` | Set to 0 to rebuild changed acceleration structures. Unchanged meshes are still retained. |
+| `XRACK_RT_GBUFFER` | Set to 0 to use a short primary ray at each receiver. |
+| `XRACK_RT_ADAPTIVE` | Set to 0 to disable interleaved reuse of stable pixels. |
+| `XRACK_RT_TEMPORAL` | Set to 0 to disable reprojected per-pixel history and interleaving. |
+| `XRACK_RT_VERIFY_SKIN` | Set to 1 for a blocking diagnostic comparing GPU vertex positions with the CPU deformation reference. Leave it unset when timing. |
+
+The selected adapter must support the requested storage and texture limits.
+The `query` backend uses the experimental wgpu token. An adapter reporting
+Ray Query support may implement intersection in software. Validate both
+correctness and throughput on each target. `auto` can fall back during device
+initialization. A device loss or driver error after initialization requires
+renderer recovery.
+
+## Integration and limits
+
+- The ordinary depth-tested 3D viewport supplies mesh geometry before frustum
+  culling, the current camera, lights and the resolved linear color buffer.
+  Captures, inline geometry and the dedicated GPU World resolve keep their
+  existing behavior. Ray effects run before final display postprocessing.
+- [Local mesh extraction](../crates/xrack-runtime/src/scene3d/object/pose/vertex_deformation.rs)
+  follows the current skin, morph and model-blend pose. [Scene preparation](../crates/xrack-renderer-wgpu/src/scene3d/ray/scene.rs)
+  shares rigid geometry. [GPU skinning](../crates/xrack-renderer-wgpu/src/scene3d/ray/skin.rs)
+  retains bind poses and weights, uploads joint matrices and writes BLAS
+  input and face data in a single compute pass. Combined morph or model
+  blend poses and the portable BVH retain CPU deformation. Transform-only
+  changes reuse the mesh and its face data.
+- [Metal refit](../crates/xrack-renderer-wgpu/src/scene3d/ray/metal.rs) uses
+  dedicated raw encoders for updates. In wgpu-core 30 the public
+  `PreferUpdate` request still performs a rebuild. Updated BLASes retain
+  their original buffers and vertex counts. A TLAS can only be refitted
+  with the same ordered BLAS dependencies. New topology, changing instance
+  counts and unsupported backends use a full build. The compute BVH updates
+  leaf bounds and propagates them up its tree, rebuilding after
+  32 consecutive refits or after a count change.
+  A view admits up to 32,768 instances and 800,000 unique triangles, subject
+  to device limits. Far or over-budget entries are omitted. This bounds the
+  active set and releases departed geometry. There is no asynchronous disk
+  pager for BVH nodes.
+- The primary hit reuses world normals and roughness in the post-effect
+  G-buffer. If the scene lacks one, a surface pass draws at ray resolution.
+  Missing data, the instance diagnostic and the path mode still use a
+  short camera ray at raster depth. Unsupported
+  surfaces keep their raster shading. Cutouts, transmission, transparent
+  meshes, procedural vertex programs and particle geometry do not have an
+  exact intersection representation. At MSAA edges the query samples depth
+  sample zero. Transparent overlays may inherit the opaque receiver's delta.
+- [Lighting](../crates/xrack-renderer-wgpu/src/scene3d/ray/trace.wgsl)
+  adds bounded directional contact shadows, diffuse visibility, one diffuse
+  bounce and rough reflections. The first shadow-casting directional light
+  drives contact tests. Screen hits reuse raster shading. For offscreen hits
+  a small previous-frame world-space radiance cache precedes a normal and
+  base-color approximation. The cache stores quantized RGB565 and a hash tag.
+  It can miss, collide or lag changes. This is an approximate enhancement over
+  existing raster shading and can double-count occlusion or lighting.
+- The temporal filter reprojects by camera and uses motion vectors when the
+  host already produced them. Depth, normal, luminance and motion reject
+  stale samples. Stable rough surfaces may reuse alternating 4×4 groups.
+  Moving receivers, glossy materials and history misses trace every frame.
+  Bilateral reconstruction also uses surface similarity and brightness.
+  Only one viewport history is retained.
+  Alternating views reset history. Fast motion can still produce noise.
+- The optional direct-light experiment samples at most 32 point lights, with
+  four fresh candidates, a temporal and a neighboring reservoir and a fresh
+  visibility test. It adds a bounded contribution over the raster lights.
+  The path experiment traces up to three diffuse segments with a simple sky
+  and sun. It accumulates stationary frames and resets when the camera, lights
+  or geometry change. Both are research modes, with approximate materials
+  and no general emissive, glass or participating-medium transport.
+- A normal build has no dependency on the XRG optimizer. In a separate
+  `--define=xrg_live=true` build of `//examples/ironwood:xrg_frame_bench`,
+  `XRACK_XRG=live-mlir` routes scalar Fresnel and distance attenuation through
+  XRS and links the optimized functions back into Naga. Ray queries and
+  resource bindings stay in Naga. The WGSL path remains available on failure.
+
+## Slot reuse and optional lighting experiments
+
+With spare slots enabled, the Metal TLAS retains slots for recently hidden instances. The physical
+BLAS reference of a slot stays fixed while its custom index addresses the
+current material row. A vacant slot has mask zero. Reactivating a matching
+BLAS can reuse it. Adding an incompatible BLAS or exceeding a per-mesh
+high-water mark triggers a rebuild. Spare slots are capped at half the live
+count rounded up, at most 256. Retired geometry is limited to 48 meshes,
+96,000 triangles within the scene budget, and 32 subsequent synchronizations.
+A single camera can request a separate ray LOD without changing raster or
+picking geometry. It uses authored projected-size and distance levels. Scenes
+without these levels cannot benefit from the bias.
+
+[Wavefront rendering](../crates/xrack-renderer-wgpu/src/scene3d/ray/wave.rs)
+uses an 8×8 classification pass. The GPU skips the sky, dropped receivers
+and reusable history. Workgroup-local counters compact receiver IDs and
+three ray classes. A compute pass emits four indirect dispatch sizes,
+then separate intersection passes write to disjoint hit arrays. Shading
+indexes by the original pixel, preserving its random seed. Set
+`XRACK_RT_STATS=all` to audit the four queue lengths via asynchronous readback.
+Leave logging disabled for timing. Shadow rays store only the hit distance while diffuse and
+mirror rays preserve both IDs. Scratch usage is 76 bytes per trace pixel
+plus counters and arguments, about 150 MiB at 1920×1080. The renderer uses
+the fused path for debug output, direct-light resampling, path mode, GI
+resampling or unsupported buffer sizes and dispatch limits. The queue budget
+is 256 MiB.
+
+[Indirect resampling](../crates/xrack-renderer-wgpu/src/scene3d/ray/gi.wgsl)
+starts from a fresh cosine-weighted sample. It combines the reprojected
+previous reservoir with a neighboring reservoir in area measure, rejects
+depth and normal discontinuities and reconnects the selected hit with a
+visibility ray. Its normal and hit distance are checked before shading.
+Interleaved stable receivers carry the previous reservoir without adding a
+new observation. Misses and disocclusions clear it. The world cache ages
+over three frames. The two history buffers together
+use 64 bytes per trace pixel, limited to 192 MiB. The shader bounds sample
+weights and reuse counts, so it can introduce bias. Changing lighting or
+geometry can still cause temporal errors. Use `restir_gi=true` in the
+trace log to verify activation and compare against ordinary one-bounce GI.
+
+## Validation
+
+For an offscreen comparison in a single process configuration use
+`python3 -B tools/profiling/ironwood_rays.py "$bin/examples/ironwood/frame_bench" /tmp/ironwood-wave --variant wave`.
+Both sides enable ray tracing. The driver alternates the configurations
+and checks the active backend and shader variant in a separate capture.
+The other available variants are `slots`, `combined` (wavefront plus spare
+slots), and `restir-gi`. Run these GPU workloads sequentially. A GPU wait
+timeout invalidates the sample. Do not include partial output in the result.
+
+
+```sh
+bazel test --config=fast-ui //crates/xrack-renderer-wgpu:ray_query_test \
+  //crates/xrack-renderer-wgpu:texture_budget_test //examples/ironwood:gpu_test
+python3 -B tools/profiling/ironwood_rays.py "$bin/examples/ironwood/frame_bench" /tmp/ironwood-ray-run
+```
+
+To compare a saved pre-change game binary with the current window build
+on macOS, run `python3 -B tools/profiling/ironwood_rays.py "$bin/examples/ironwood/play" /tmp/ironwood-window-run --baseline /path/to/previous/play --window`.
+This starts a disabled control and alternates both ray-enabled versions
+for two rounds. Each window runs for 14 seconds and measures seconds
+3 through 12. The script verifies the active backend and raster dimensions,
+and saves a presentation report and raw logs per process.
+
+Use a fresh output directory. The driver alternates the order of enabled and
+disabled runs, reports completed GPU queue throughput and CPU-observed
+retirement intervals, and records screenshots separately. A changed pixel
+count measures image difference only. Check shadows, reflected content and
+temporal stability visually. For presentation measurements use the
+[window benchmark](../examples/ironwood/README.md) and record the actual
+display size and frame cadence separately.

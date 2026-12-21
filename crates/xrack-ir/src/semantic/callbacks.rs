@@ -181,7 +181,7 @@ pub(super) fn resolve_callbacks(scopes: &BTreeMap<&str, Scope<'_>>) -> Result<Ca
         active: BTreeSet::new(),
     };
     for (&component, scope) in scopes {
-        for (owner, element) in &scope.owners {
+        for (owner, element) in scope.owners.iter() {
             if element.instance {
                 continue;
             }
@@ -601,11 +601,11 @@ pub(super) fn lower_callable(
     Ok(callback)
 }
 
-pub(super) fn lower_local_callbacks<'a>(
+pub(super) fn lower_local_callbacks(
     members: &[Member],
     scope: &Scope<'_>,
     owner: &str,
-    lowered: &mut Vec<LoweredMember<'a>>,
+    lowered: &mut Vec<LoweredMember>,
 ) -> Result<()> {
     for info in scope.local_callbacks(owner) {
         let mut handlers = members.iter().filter_map(|member| match member {

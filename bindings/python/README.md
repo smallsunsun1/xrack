@@ -35,7 +35,7 @@ Build the native wheel with `bazel build //bindings/python:wheel`. Bazel generat
 ```sh
 bazel build //bindings/python:wheel
 python3.11 -m venv /tmp/xrack-python-venv
-/tmp/xrack-python-venv/bin/pip install bazel-bin/bindings/python/dist/xrack-0.14.0-cp311-abi3-macosx_13_0_arm64.whl
+/tmp/xrack-python-venv/bin/pip install bazel-bin/bindings/python/dist/xrack-0.15.0-cp311-abi3-macosx_13_0_arm64.whl
 /tmp/xrack-python-venv/bin/python bindings/python/async_demo.py examples/async_demo/async.xr
 ```
 
@@ -48,9 +48,9 @@ import { ChartPoint, ChartSeries, LineChart } from "xrack/ui/charts.xr";
 import { Canvas, Canvas2D } from "xrack/ui/canvas.xr";
 ```
 
-For 3D charts, import `Bars3D`, `Scatter3D`, or `Surface3D` from `xrack/ui/charts3d.xr`. The module resolves its camera dependency from the same directory. [3D chart API](../../docs/controls.md#3d-图表)
+For 3D charts, import `Bars3D`, `Scatter3D`, or `Surface3D` from `xrack/ui/charts3d.xr`. The module resolves its camera dependency from the same directory. [3D chart API](../../docs/controls.md#3d-charts)
 
-For an orthographic minimap, import `SceneMinimap3D` from `xrack/ui/minimap3d.xr`. [3D minimap API](../../docs/controls.md#正交视口与-sceneminimap3d)
+For an orthographic minimap, import `SceneMinimap3D` from `xrack/ui/minimap3d.xr`. [3D minimap API](../../docs/controls.md#sceneminimap3d)
 
 For measurements between 3D surface points, import `SceneMeasure3D` from `xrack/ui/measure3d.xr`. [Measurement API](../../docs/controls.md#scenemeasure3d)
 
@@ -68,7 +68,7 @@ The same module provides `GroupTransformGizmo3D` for moving, rotating, and unifo
 
 Use `TransformHistory3D` to save committed transform snapshots and replay them by stable node reference. [Transform history API](../../docs/controls.md#transformhistory3d)
 
-Import `PdfView` or `PdfMultiPageView` from `xrack/ui/pdf.xr` to display pages supplied by a host. [PDF view API](../../docs/controls.md#pdf-预览)
+Import `PdfView` or `PdfMultiPageView` from `xrack/ui/pdf.xr` to display pages supplied by a host. [PDF view API](../../docs/controls.md#pdf-preview)
 
 ### Typed bindings and live reload
 

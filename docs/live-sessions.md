@@ -159,9 +159,9 @@ bazel-bin/examples/game-editor/editor --join 127.0.0.1:47031 --map /tmp/client-b
 
 Client `--map` specifies an optional **new local backup path**. Omit it for a generated path in your home directory. The server owns the shared map. Use the same model files on each client via `--asset`. A standalone map session transfers only the map. For automatic model distribution use project mode below.
 
-- The toolbar shows the acknowledged revision and local synchronization state. Accepted edits are written to the server's map before broadcast. **保存本地副本** keeps a separate local copy. Wait for the acknowledged revision before closing the client.
+- The toolbar shows the acknowledged revision and local synchronization state. Accepted edits are written to the server's map before broadcast. **Save local copy** keeps a separate local copy. Wait for the acknowledged revision before closing the client.
 - The [server](../crates/xrack-game/src/collaboration.rs) retains the last sixteen revisions. Edits to independent positions or distinct components on a common layout can merge. Concurrent changes to the same position or component, incompatible topology, expired history, and external server-file edits can be rejected.
-- A conflict freezes automatic publication and preserves the local draft. **接收远端** first saves the local revision to a fresh conflict file and then takes the server document. Remote replacements reset local undo history. This prevents a local undo from silently undoing another author's work.
+- A conflict freezes automatic publication and preserves the local draft. **Accept remote** first saves the local revision to a fresh conflict file and then takes the server document. Remote replacements reset local undo history. This prevents a local undo from silently undoing another author's work.
 - Play uses a private world. Synchronization resumes when the editor returns to the map. A disconnected editor can still save a local copy. Rejoin explicitly for a new session.
 - Each client has one edit in flight. The protocol exchanges bounded native scene snapshots with local transforms and point placements. Use it for small teams. The editor samples cursor positions at 15 Hz and projects remote cursors into the local view. Each room maintains its own participants, revisions and conflicts. There is no document-wide lock or CRDT.
 

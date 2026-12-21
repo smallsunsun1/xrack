@@ -32,7 +32,7 @@ bazel run --config=ios-sim //examples/mobile-file-drop:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-On an iPad that supports split-screen mode, open Files alongside the example and drag in a `.txt` or `.md` file. The UIKit host receives a copy from the document provider. [iPad drag and drop test](../ios/guide.zh-CN.md#文件拖放)
+On an iPad that supports split-screen mode, open Files alongside the example and drag in a `.txt` or `.md` file. The UIKit host receives a copy from the document provider. [iPad drag and drop test](../ios/guide.md#file-drag-and-drop)
 
 Run `//examples/mobile-file-drop:ios_source` with the same simulator options to open the standalone drag source. On an iPad in split-screen mode, hold **Drag two documents**, then release the drag over an app that accepts file drops.
 

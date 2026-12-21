@@ -1,8 +1,9 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_dylib_library", "rust_library", "rust_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel:xrack.bzl", "xr_ui_library")
+load("//bazel:xrack.bzl", "xr_aot_mount_deps", "xr_ui_library")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load(":studio.bzl", "studio_link_flags")
+load(":prelink.bzl", "studio_dynamic_host")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
 
@@ -63,17 +64,41 @@ config_setting(
     flag_values = {":launcher_values": "true"},
 )
 
+bool_flag(
+    name = "prelink_host",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "prelinked_mac",
+    flag_values = {":prelink_host": "true"},
+    constraint_values = ["@platforms//os:macos", "@platforms//cpu:aarch64"],
+)
+
+_PRELINK = select({
+    ":prelinked_mac": True,
+    "//conditions:default": False,
+})
+
+# Measured on the Studio component graph. Keep assignment stable across edits.
+_LOCAL_SHARDS = 61
+
 _STUDIO_UNITS = {
     "controls": ("ui/studio/controls.xr", []),
+    "rows": ("ui/studio/rows.xr", ["controls"]),
     "inspector": ("ui/studio/inspector.xr", ["controls"]),
     "graph": ("ui/studio/graph.xr", ["controls"]),
-    "panels": ("ui/studio/panels.xr", ["controls"]),
-    "workbench": ("ui/studio/workbench.xr", ["controls", "panels"]),
+    "panels": ("ui/studio/panels.xr", ["controls", "rows"]),
+    "workbench": ("ui/studio/workbench.xr", ["controls", "rows", "panels"]),
     "windows": ("ui/studio/windows.xr", ["controls", "inspector", "workbench"]),
     "viewport": ("ui/studio/viewport.xr", ["controls"]),
     "terrain": ("ui/studio/terrain.xr", ["controls", "panels"]),
     "workspace": ("ui/studio/workspace.xr", ["controls"]),
-    "project": ("ui/studio/project.xr", ["controls", "inspector"]),
+    "layout_menu": ("ui/studio/layout_menu.xr", ["controls", "workspace"]),
+    "play_inspector": ("ui/studio/play_inspector.xr", ["controls"]),
+    "toolbar": ("ui/studio/toolbar.xr", ["controls"]),
+    "hub": ("ui/studio/hub.xr", ["controls", "inspector"]),
+    "project": ("ui/studio/project.xr", ["controls", "rows", "inspector"]),
 }
 
 [
@@ -84,8 +109,9 @@ _STUDIO_UNITS = {
         sources = _STUDIO_SOURCES,
         assets = _TRANSLATIONS,
         component = "Studio",
-        aot_units = _STUDIO_UNITS,
+        aot_units = _STUDIO_UNITS if not suffix else None,
         aot_values = suffix == "_local",
+        aot_panel_shards = _LOCAL_SHARDS if suffix == "_local" else 0,
     )
     for suffix in ["", "_local"]
 ]
@@ -153,7 +179,7 @@ rust_library(
     compile_data = ["src/logic/actor.xr"],
     crate_root = "src/lib.rs",
     edition = "2024",
-    version = "0.14.0",
+    version = "0.15.0",
     deps = _DEPS + _GRAPHICS,
 )
 
@@ -166,7 +192,7 @@ rust_library(
         crate_name = "xrack_game_editor",
         crate_root = "src/lib.rs",
         edition = "2024",
-        version = "0.14.0",
+        version = "0.15.0",
         deps = _DEPS + _GRAPHICS + [
             ":studio_ui" + suffix,
             "//crates/xrack-painter:xrack_painter",
@@ -194,6 +220,22 @@ rust_library(
     )
     for suffix in ["", "_live"]
 ]
+
+rust_test(
+    name = "studio_panel_test",
+    srcs = ["tests/panels.rs"],
+    crate_root = "tests/panels.rs",
+    link_std_dylib = _PRELINK,
+    rustc_flags = studio_link_flags(),
+    edition = "2024",
+    deps = [
+        ":quick_host",
+        ":studio_ui_local_mounts",
+        ":studio_ui_local_values",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
 
 rust_test(
     name = "studio_live_test",
@@ -244,7 +286,7 @@ rust_library(
     crate_root = "src/lib.rs",
     edition = "2024",
     crate_features = ["bazel_headless"],
-    version = "0.14.0",
+    version = "0.15.0",
     deps = _DEPS,
 )
 
@@ -305,7 +347,7 @@ rust_test(
         name = "studio_app" + suffix,
         crate_name = "studio_app",
         crate_features = ["studio_live"] if suffix == "_live" else [],
-        version = "0.14.0",
+        version = "0.15.0",
         srcs = ["app/lib.rs", "app/connected.rs", "app/resources.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs"]),
         crate_root = "app/lib.rs",
         edition = "2024",
@@ -345,32 +387,81 @@ rust_test(
             "//conditions:default": [],
         }),
         deps = [":desktop_live", ":studio_app_live"] if suffix else select({
-            ":use_launcher_values": [":desktop_local", ":studio_app_local", ":studio_ui_local_values"],
+            ":use_launcher_values": [":desktop_local", ":studio_app_local", ":studio_ui_local_mounts", ":studio_ui_local_values"],
             "//conditions:default": [":desktop", ":studio_app"],
         }),
     )
     for suffix in ["", "_live"]
 ]
 
-# Incremental AOT development only. This launcher reads the generated
-# data through Bazel runfiles. The distributable binary embeds its values.
+# The native host owns the window, engine, compiler and value decoder.
+# Its dependency closure excludes the implementations registered by main.
+_QUICK_HOST_DEPS = [
+    ":desktop_local",
+    ":studio_app_local",
+    "@crates//:serde_json",
+    "@rules_rust//rust/runfiles",
+]
+
+rust_library(
+    name = "quick_host_static",
+    crate_name = "studio_host",
+    srcs = ["app/quick.rs"],
+    crate_root = "app/quick.rs",
+    edition = "2024",
+    deps = _QUICK_HOST_DEPS,
+    visibility = ["//visibility:private"],
+)
+
+rust_dylib_library(
+    name = "quick_host_dylib",
+    tags = ["manual"],
+    crate_name = "studio_host",
+    srcs = ["app/quick.rs"],
+    crate_root = "app/quick.rs",
+    edition = "2024",
+    link_std_dylib = True,
+    rustc_flags = ["-Copt-level=0", "-Cstrip=none", "-Clink-arg=-Wl,-x"],
+    deps = _QUICK_HOST_DEPS,
+    target_compatible_with = ["@platforms//os:macos", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:private"],
+)
+
+studio_dynamic_host(
+    name = "quick_host_prelinked",
+    tags = ["manual"],
+    host = ":quick_host_dylib",
+    target_compatible_with = ["@platforms//os:macos", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:private"],
+)
+
+alias(
+    name = "quick_host",
+    actual = select({
+        ":prelinked_mac": ":quick_host_prelinked",
+        "//conditions:default": ":quick_host_static",
+    }),
+    visibility = ["//visibility:private"],
+)
+
+# This development binary requires its Bazel runfiles. Standalone builds
+# above still embed the value table and link the desktop host statically.
 rust_binary(
     name = "xrack-studio-quick",
-    rustc_flags = studio_link_flags(),
-    srcs = ["app/main.rs", "app/quick.rs"],
-    crate_root = "app/main.rs",
-    crate_features = ["aot_runfiles"],
+    rustc_flags = studio_link_flags() + ["-Copt-level=0"],
+    srcs = ["app/quick_main.rs"],
+    crate_root = "app/quick_main.rs",
+    link_std_dylib = _PRELINK,
     edition = "2024",
+    # The launcher always relinks on panel changes. Compile its small
+    # registration function here to avoid a separate dependent rustc action.
+    compile_data = [":studio_ui_local_mounts.rs"],
     data = [":studio_ui_local.rs.values.json"],
     rustc_env = {
+        "STUDIO_AOT_MOUNTS": "$(execpath :studio_ui_local_mounts.rs)",
         "STUDIO_AOT_TABLE": "$(rlocationpath :studio_ui_local.rs.values.json)",
     },
-    deps = [
-        ":desktop_local",
-        ":studio_app_local",
-        "@crates//:serde_json",
-        "@rules_rust//rust/runfiles",
-    ],
+    deps = [":quick_host"] + xr_aot_mount_deps("studio_ui_local", _LOCAL_SHARDS),
 )
 
 # Package the very same executable used by the project checker and player.

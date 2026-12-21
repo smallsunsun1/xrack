@@ -35,7 +35,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>xrack-studio</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.14.0</string>
+<key>CFBundleShortVersionString</key><string>0.15.0</string>
 <key>CFBundleIconFile</key><string>Studio.icns</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

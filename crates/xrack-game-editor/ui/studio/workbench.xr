@@ -1,5 +1,6 @@
 import { Entry, SpaceLayer, ContentItem, ReviewRow, ColliderPreview, BenchData, BoneMarker } from "records.xr";
-import { Tool, ModelStudy, ReviewItem, ReviewOption, BenchRow } from "controls.xr";
+import { Tool } from "controls.xr";
+import { ModelStudy, ReviewItem, ReviewOption, BenchRow } from "rows.xr";
 import { BlendGraphCard, BoneOverlay, AssetDocument, FxNode } from "panels.xr";
 
 export component Workbench inherits Rectangle {

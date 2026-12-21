@@ -1,31 +1,31 @@
-# Android 和 iOS 联调与验收
+# Android and iOS validation
 
-这份清单针对 XRack 的嵌入式 SDK、独立应用和 [Order Desk](../examples/mobile-extensions/README.md)。本地测试使用合成订单、专用模拟器和独立应用目录，不需要云端账号、推送密钥或实际付款。
+Use these checks for the embedded SDK, standalone applications and [Order Desk](../examples/mobile-extensions/README.md). Local checks use synthetic orders, dedicated simulators and separate application directories. They require no cloud accounts, push credentials or payments.
 
-## 本地验证
+## Local verification
 
-自动保存测试用 60 秒的合并间隔，让应用进入后台前仍有一次待提交的修改。测试先确认界面显示 **Updating preferences**，再回到主屏幕并重新激活应用，要求 30 秒内观察到冲突。这个时间包含进程调度、切换界面和自动化读取的开销。普通应用的默认合并间隔仍是 300 毫秒。
+The autosave conflict test uses a 60-second coalescing interval to keep one change pending when the app enters the background. Wait for **Updating preferences**, go to the home screen and return to the app. Allow up to 30 seconds for the conflict to appear, including process scheduling and automation overhead. The application default remains 300 ms.
 
-| 场景 | 入口 | 验收条件 |
+| Scenario | Entry point | Expected result |
 | --- | --- | --- |
-| Compose 和 SwiftUI 双向绑定 | `//tests/mobile:composition_host_parity_test`、Android `embedded_android_ui_test --test_arg=--compose-bindings`、iOS `make_ios_consumer.py --swiftui-bindings` | 原生和 XRack 分别递增一次，双方都显示 2，派生属性显示 4。两侧都可切换全局收藏。原生写入后同一轮撤回，两边仍显示 2。替换组件后计数和收藏恢复新实例默认值。 |
-| 异步订阅 | Android `embedded_android_ui_test --test_arg=--record-models`、iOS `RecordModelsUITests` | 两个订阅者独立读取，取消其中一个后另一个仍能收到更新。暂停消费时只保留最新值。窗口列表和全局计数共同驱动 Stream 标签，整表替换后显示 Fresh row 和 2 saved。页面重开或释放后旧订阅结束。 |
-| 属性订阅 | `//crates/xrack-runtime:property_test`、`//bindings:parity_test`、Android 和 iOS 的订单模型示例 | 首次显示第一行。内容相同的列表替换不通知。连续插入、移动、修改、删除只通知一次，列表整表替换后继续通知。关闭连接或重新打开组件后，已排队的通知失效。 |
-| 原生宿主访问全局对象 | `//bindings:parity_test`、`//tests/mobile:embedded_parity_test`、Android `embedded_android_ui_test --test_arg=--record-models`、iOS `make_ios_consumer.py --record-models` | 窗口和全局对象的同名属性相互独立。恢复深色模式、闰日、时间和订单后，点击 Pin order，确认原生回调和信号更新列表、行键和主题。旧 Android 句柄不能写入新组件。 |
-| 共享状态和主题 | `//tests/mobile:live_types_test`、`//tools:mobile_live_test` | 同一窗口的不同页面共享主题，第二个窗口独立。热更新保留显式设置、回调和信号订阅，未改动的默认值按新声明求值。拒绝不兼容的全局属性和嵌套类型后，上一版继续工作。 |
-| Live 界面重载 | `//tools:mobile_live_test`、`//tools:mobile_live_device_test`、`//tests/mobile:live_types_test` | 新增属性或其他导出组件后仍能输入。修改已有属性的写权限时保留上一版界面。结束进程后直接启动上次接受的版本，移除新增属性后仍能继续热重载。 |
-| 页面参数和多实例 | `//examples/mobile-quick-actions:link_test`、`//examples/mobile-extensions:parity_test` | 同一页面的不同参数各自保留草稿。重复打开同一订单时，按访问 ID 区分实例。返回时恢复前一个草稿。数据不变时组件能稳定复用场景。 |
-| 系统返回与恢复 | [StackView](controls.md#stackview-navigation)、[会话示例](../examples/mobile-session/README.md) | 取消返回不调用离开检查。拒绝返回不改变栈。接受返回只移除一个实例。重建时先恢复路径和参数，再处理启动链接。 |
-| 自动保存冲突 | [偏好设置](mobile-sdk.md#protect-autosave-across-editors)、Android `embedded_android_ui_test --test_arg=--state-store`、iOS `testApplicationStateStoreSurvivesColdLaunchAndClearsSelectedPreferences` | 两个编辑器读到同一版本。另一个编辑器先提交。切后台后本地草稿仍可见，选择 **Use device** 不写入，选择 **Keep mine** 重新检查已查看的版本。冷启动后读到用户选中的值。 |
-| 多笔订单的草稿恢复 | [订单示例](../examples/mobile-quick-actions/README.md#test-both-installed-versions)、`//tools:mobile_link_device_test` | Live 热重载保持原进程。两种构建在后台结束进程后，返回同一任务或场景，确认进程 ID 已改变。订单 57 显示 573，返回订单 81 显示 812，链接接收次数仍为两次。 |
-| 原生视图 | `//tools:mobile_extension_device_test` | 真实输入两份草稿。原生控件随锚点移动，裁剪区外的触摸落在后面的 XRack 按钮上。禁用、释放后不再拦截触摸。 |
-| Android 消息 | 同一设备测试及 [Firebase 适配器](../bindings/sdk/android/firebase/README.md) | 消息 ID 重放不重复打开订单。前台时 JobScheduler 写入新事件，无需切换应用即可消费。 |
-| Apple 消息与任务 | 同一设备测试及 `--check-services` | 模拟前台通知，检查不同订单和重复 ID。模拟令牌轮换与失败，后台任务过期、失败、成功都只回调一次。 |
-| 性能 | [性能采集命令](#帧采样) | 热身后每次操作取得一份提交样本。回调链路互斥分段，阶段和与总时间一致。 |
+| Compose and SwiftUI two-way binding | `//tests/mobile:composition_host_parity_test`, Android `embedded_android_ui_test --test_arg=--compose-bindings`, iOS `make_ios_consumer.py --swiftui-bindings` | Increment once on each side. Both show 2 and the derived value is 4. Both can toggle the shared favorite. Reverting a native write in the same turn leaves both at 2. Replacing the component restores its defaults. |
+| Async subscriptions | Android `embedded_android_ui_test --test_arg=--record-models`, iOS `RecordModelsUITests` | Cancel one of two independent subscriptions. The other continues and keeps only the latest pending value. The Stream label combines window rows and a global count. Replacing the model shows Fresh row and 2 saved. Reopening or disposing of the page ends the old subscription. |
+| Property observers | `//crates/xrack-runtime:property_test`, `//bindings:parity_test` and the Android and iOS order models | Show the first row initially. Equal content causes no notification. A batch of insert, move, edit and delete operations sends one notification. Observation survives replacement. Disconnecting or reopening invalidates pending deliveries. |
+| Host access to globals | `//bindings:parity_test`, `//tests/mobile:embedded_parity_test`, Android `embedded_android_ui_test --test_arg=--record-models`, iOS `make_ios_consumer.py --record-models` | Window and global properties with the same name are independent. Restore dark mode, a leap day, time and orders. Select **Pin order** and check the callback, signal, row keys and theme. A stale Android handle cannot write to a new instance. |
+| Shared state and themes | `//tests/mobile:live_types_test`, `//tools:mobile_live_test` | Pages in one window share a theme. Another window is independent. Reload keeps explicit values, callbacks and signal subscriptions and reevaluates untouched defaults. Incompatible globals or nested types leave the previous UI running. |
+| Live reload | `//tools:mobile_live_test`, `//tools:mobile_live_device_test`, `//tests/mobile:live_types_test` | Adding a property or exported component preserves input. Changing write permissions leaves the previous UI active. Restart into the last accepted version. Removing the new property still allows future reloads. |
+| Route parameters and repeated visits | `//examples/mobile-quick-actions:link_test`, `//examples/mobile-extensions:parity_test` | Each visit retains its own draft, even for the same order. Back restores the preceding draft. Unchanged data reuses the scene. |
+| System back and restoration | [StackView](controls.md#stackview-navigation), [session example](../examples/mobile-session/README.md) | Cancellation skips exit validation, rejection preserves the stack and acceptance removes one instance. Restore the route and parameters before processing launch links. |
+| Autosave conflicts | [Preferences](mobile-sdk.md#protect-autosave-across-editors), Android `embedded_android_ui_test --test_arg=--state-store`, iOS `testApplicationStateStoreSurvivesColdLaunchAndClearsSelectedPreferences` | Open the same revision in two editors and save from the other editor first. The local draft survives backgrounding. **Use device** performs no write. **Keep mine** rechecks the reviewed revision. Cold launch restores the chosen value. |
+| Multiple order drafts | [Order example](../examples/mobile-quick-actions/README.md#test-both-installed-versions), `//tools:mobile_link_device_test` | Live reload preserves the process. For both builds, terminate the background process and return to the same task or scene. Verify a new PID, 573 on order 57, 812 on return to order 81 and exactly two link deliveries. |
+| Native views | `//tools:mobile_extension_device_test` | Enter two drafts. The native control follows its anchor. Touches outside its clip reach the underlying XRack button. Disabling or releasing the view stops interception. |
+| Android messages | Same device test and [Firebase adapter](../bindings/sdk/android/firebase/README.md) | Replaying a message ID opens no duplicate order. Foreground JobScheduler events are consumable immediately. |
+| Apple messages and tasks | Same device test with `--check-services` | Simulate foreground notifications for different orders and duplicate IDs. Check token rotation and failure. Background expiration, failure and success each complete once. |
+| Performance | [Frame sampling](#frame-sampling) | After warm-up each action produces a submitted frame. Exclusive stages sum to the total display callback time. |
 
-### 帧采样
+### Frame sampling
 
-按 [示例构建说明](../examples/mobile-extensions/README.md) 准备优化前后的四个包。使用相同的界面、系统版本、设备型号和窗口方向。关闭其他重负载构建。将包放到同一个目录，命名为 `base.apk`、`base.ipa`、`fast.apk`、`fast.ipa`。指向专用的 ARM64 Android 模拟器和 iOS 模拟器，测试会重新安装订单示例并停止该应用的旧进程。
+Follow the [build instructions](../examples/mobile-extensions/README.md). Keep the UI, OS version, device model and orientation fixed. Stop heavy builds and place `base.apk`, `base.ipa`, `fast.apk` and `fast.ipa` in one directory. Set `serial` and `udid` for a dedicated ARM64 Android emulator and iOS simulator. The test reinstalls the sample and stops its previous process.
 
 ```sh
 d="$PWD/.tools/order-benchmark"
@@ -38,33 +38,33 @@ done
 bazel run //tools:order_profile -- --compare "$d" --rounds 3 --out "$d/report.html"
 ```
 
-每轮用 SDK 的 `invoke` 交替调用 `open-order("57")` 与 `pop-visit()`，共 72 步。页面初始帧单独等待，前 8 步作预热。每次操作等待新的提交，检查深度为 2 或 1。统计 64 个样本。重新安装不等于清空系统着色器缓存。初次安装和持续交互请分开记录。
+Each run alternates `open-order("57")` and `pop-visit()` via SDK `invoke` for 72 steps. Wait for the first frame separately, discard the first eight steps, then check the stack depth (2 or 1) and collect one new submission per operation for 64 samples. Reinstalling may preserve system shader caches. Record first launch separately from steady interaction.
 
-使用 `view.frameProfiler = XRackFrameProfiler()` 开始采集，`summary()` 查看汇总，`csv()` 导出最近的样本，`reset()` 开始新一段。将属性置为 `null` 或 `nil` 可以停止采集。仅在宿主线程读取。CSV 不存放输入文本和路由参数。
+On the host thread, set `view.frameProfiler = XRackFrameProfiler()`. Use `summary()`, `csv()` and `reset()` to inspect, export and restart sampling. Assign `null` or `nil` to stop. CSV output excludes text input and route parameters.
 
-| 列 | 计时范围 |
+| Column | Measured interval |
 | --- | --- |
-| `action_ns` | 示例调用业务回调的同步时间，在显示回调之外单列 |
-| `total_ns` | 一次宿主显示回调的墙钟时间 |
-| `scene_ns` | 动画、绑定、事件派发和场景更新，扣除布局 |
-| `layout_ns` | 准备布局、查缓存、文本测量和几何刷新，含同一帧内多次准备 |
-| `acquire_ns` | 获取交换链纹理 |
-| `paint_ns` | 准备绘制和资源、生成绘制命令，扣除单列的编码和提交 |
-| `encode_ns` | 最终画布编码、图集和场景命令的整理 |
-| `submit_ns`、`present_ns` | 调用 wgpu 队列提交命令和请求呈现的同步时间 |
-| `bridge_ns`、`host_ns` | 其余原生桥接，以及 Rust 调用之外的宿主同步工作 |
+| `action_ns` | Synchronous application callback, outside the display callback |
+| `total_ns` | Wall time for one host display callback |
+| `scene_ns` | Animation, bindings, events and scene updates excluding layout |
+| `layout_ns` | Preparation, cache lookup, text measurement and geometry refresh, including repeated passes |
+| `acquire_ns` | Swapchain texture acquisition |
+| `paint_ns` | Draw and resource preparation excluding final encoding and submission |
+| `encode_ns` | Final canvas encoding and atlas and scene command assembly |
+| `submit_ns`, `present_ns` | Synchronous calls to submit wgpu work and request presentation |
+| `bridge_ns`, `host_ns` | Remaining native bridge work and host work outside Rust calls |
 
-P95 采用最近秩。逐项 P95 不可相加。报告不包括输入等待下一个显示回调的时间，也不能单独判定 GPU 执行、VSync 等待和系统合成时长。真机上配合 Android FrameTimeline 或 Instruments 检查实际呈现。
+P95 uses nearest rank. Percentiles from different stages cannot be added. The report excludes input waiting for the next display callback. Use Android FrameTimeline or Instruments on hardware to distinguish GPU execution, VSync and composition.
 
-### 列表、连续动画与拖动
+### Lists, continuous animation and drags
 
-使用上面的 Order Desk 安装包和专用模拟器。安装包需包含三个 `Motion` 根组件。Android 的 ADB 由 Bazel 提供。iOS 需要和设备测试相同的 idb 工具。采集会重装示例应用并结束它之前的进程。
+Use the same Order Desk packages with the three Motion roots, Bazel-provided ADB on Android and the device test's idb tools on iOS. Capture reinstalls the app and terminates its previous process.
 
-| 场景 | 输入 | 正确性检查 |
+| Scene | Input | Check |
 | --- | --- | --- |
-| `MotionList` | 对 10,000 行、每行 76 逻辑像素的订单列表向上滑动两次。每行包含多段文字、圆角背景、编号和进度条 | 检查滚动回调。双后端用例还会远距离滚动再回到顶部，检查可见行和实例化数量。 |
-| `MotionCards` | 同时启动 18 张卡片的 3.6 秒横向动画 | 检查动画实际产生多帧，分别验证解释器和 AOT 的中间位置。 |
-| `MotionDrag` | 在 18 行时间轴上往返拖动指示线 | 检查触摸移动事件和实际提交帧，双后端用例另行检查指示线坐标。 |
+| `MotionList` | Swipe up twice over 10,000 order rows, each 76 logical pixels high, with text, rounded corners, identifiers and progress bars. | Check scroll callbacks. In AOT and interpreter tests, scroll far away and back to verify visible rows and instance counts. |
+| `MotionCards` | Start a 3.6-second horizontal animation on 18 cards together. | Verify multiple frames and intermediate positions in both backends. |
+| `MotionDrag` | Drag a playhead back and forth across 18 timeline rows. | Check touch moves, submitted frames and the playhead coordinates in both backends. |
 
 ```sh
 bazel test //examples/mobile-extensions:parity_test //tools:order_profile_test
@@ -80,26 +80,26 @@ for pair in base:1 fast:1 fast:2 base:2 base:3 fast:3; do
 done
 ```
 
-可加 `--scene MotionDrag` 单独采集。每次等待首帧后预留 450 ms，再记录 5 秒。CSV 包含所有完成的显示回调，统计时只取 `submitted=1` 的行，去除前 8 个提交帧。对应的 `.count` 文件记录场景响应次数。手势派发和合帧随平台调度而变，每轮应同时检查帧数、响应次数、P50 和 P95。报告不会把模拟器的提交次数当成真机帧率。
+Use `--scene MotionDrag` to isolate one workload. Wait 450 ms after the first frame, then record for five seconds. The CSV includes all completed callbacks. Filter for `submitted=1` and discard the first eight submitted frames. The companion `.count` file records responses. Compare frame counts, response counts, P50 and P95 together because delivery and frame coalescing depend on the host scheduler. Simulator submission counts do not establish device frame rates.
 
-## 真机联调清单
+## Physical device checklist
 
-每次使用测试账号、测试应用标识和测试后端。只在授权的测试设备上安装。设备令牌、私钥和真实用户载荷不要放进仓库或报告。
+Use test accounts, identifiers, devices and backends. Keep device tokens, private keys and real user payloads out of the repository and reports.
 
 ### Android
 
-- [ ] 使用发行签名的测试 APK，在 Android 8、13、14 及以上设备检查键盘、系统返回、进程回收、分屏、原生控件遮挡和旋转。
-- [ ] 配置 Firebase 测试项目并注册应用自己的消息服务。分别验证首次注册、更新、退出账号和重新登录。区分安装 ID 与旧式注册令牌。
-- [ ] 从测试后端发送数据消息和带通知的消息，分别覆盖前台、后台、点击冷启动和通知权限拒绝。检查重复投递、乱序、过期和越权订单。
-- [ ] 断网后重连，验证网络约束、任务停止、重新提交、重试退避和取消。若启用跨重启任务，重启设备后核对持久化任务。
-- [ ] 用真机 Perfetto 同步记录 60/120 Hz 下的列表滚动和页面切换，核对调度、CPU、GPU 和 SurfaceFlinger 的逐帧时间。
+- [ ] Test a release-signed APK on Android 8, 13, 14 and later. Cover keyboard input, system back, process recreation, split screen, occlusion and rotation.
+- [ ] Register the app's messaging service in a Firebase test project. Verify registration, updates, sign-out and reauthentication. Distinguish installation IDs from legacy registration tokens.
+- [ ] Send data and notification messages in the foreground and background. Test cold starts, denied permissions, duplicates, reordering, expiry and inaccessible orders.
+- [ ] Reconnect after a network outage. Check constraints, stops, rescheduling, retry backoff and cancellation. Reboot to verify persistent jobs when enabled.
+- [ ] Capture Perfetto traces for scrolling and navigation at 60 and 120 Hz. Correlate scheduling, CPU, GPU and SurfaceFlinger events.
 
 ### iOS
 
-- [ ] 使用带 Push Notifications 和所需 Background Modes 的测试描述文件。核对应用标识、签名环境和 APNs topic。
-- [ ] 仅在明确的通知启用操作后调用注册接口，验证同意、拒绝、重新授权、注册错误、令牌更新与后端解绑。
-- [ ] 分别发送前台提示、后台提示、点击进入和纯后台更新。核对 `UNUserNotificationCenterDelegate`、冷启动 `connectionOptions` 及后台回调。记录未送达情况，不把通知注入命令成功视作页面已经处理。
-- [ ] 使用应用自身的 `BGTaskSchedulerPermittedIdentifiers` 注册刷新，开启 Background Fetch。在系统实际调度、超时取消及网络失败时检查完成回调和下次调度。
-- [ ] 在 iPhone、iPad 分别检查返回手势取消和完成、输入焦点、画面旋转、VoiceOver、内存警告与切后台。使用 Instruments 记录冷启动、Metal GPU 工作和实际呈现。
+- [ ] Use a test profile with Push Notifications and the required Background Modes. Check the app ID, signing environment and APNs topic.
+- [ ] Register after an explicit notification opt-in. Test consent, denial, renewed authorization, errors, token changes and backend unbinding.
+- [ ] Test foreground alerts, background alerts, taps and silent updates. Check `UNUserNotificationCenterDelegate`, cold-start `connectionOptions` and background callbacks. Verify the receiving page and log missed deliveries.
+- [ ] Register refresh tasks with the app's own `BGTaskSchedulerPermittedIdentifiers` and enable Background Fetch. Check expiration, network failure, completion and rescheduling.
+- [ ] On iPhone and iPad, test back gesture cancellation and completion, focus, rotation, VoiceOver, memory warnings and backgrounding. Use Instruments for cold launch, Metal execution and presentation.
 
-[Apple 远程通知注册](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) · [Apple 后台任务](https://developer.apple.com/documentation/backgroundtasks/using-background-tasks-to-update-your-app) · [Firebase 消息分发](https://firebase.google.com/docs/cloud-messaging/android/receive-messages) · [Android 任务](https://developer.android.com/reference/android/app/job/JobService)
+[Apple remote notifications](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) · [Apple background tasks](https://developer.apple.com/documentation/backgroundtasks/using-background-tasks-to-update-your-app) · [Firebase delivery](https://firebase.google.com/docs/cloud-messaging/android/receive-messages) · [Android jobs](https://developer.android.com/reference/android/app/job/JobService)

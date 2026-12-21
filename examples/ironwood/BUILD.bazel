@@ -430,7 +430,7 @@ rust_test(
 rust_binary(
     name = "game_host",
     visibility = ["//examples/game-editor:__pkg__"],
-    version = "0.14.0",
+    version = "0.15.0",
     srcs = ["game_host.rs", "trial.rs"],
     compile_data = _SOUNDS,
     data = _NOTICES + _SOUNDS,

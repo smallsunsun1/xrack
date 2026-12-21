@@ -1,6 +1,7 @@
 //! Shared by the Bazel generator and the full CLI. Asset packs and their
 //! manifests use the same paths, checks and component selection in both.
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -20,6 +21,12 @@ pub(super) struct UnitOptions {
     /// Emit typed literal data for the launcher to install before constructing UI.
     #[arg(long, requires = "aot_crate")]
     aot_values: bool,
+    /// Supply this native panel through a launcher-installed typed factory.
+    #[arg(long, requires = "aot_values", value_name = "UNIT")]
+    aot_panel: Vec<String>,
+    /// Assign non-root components to this many stable, independently linked crates.
+    #[arg(long, requires = "aot_values", conflicts_with_all = ["aot_panel","aot_unit","aot_unit_budget"], value_name = "COUNT")]
+    aot_panel_shards: Option<usize>,
     /// Pin a source to a crate. Repeat for every imported component module.
     #[arg(long, requires = "aot_crate", value_name = "NAME[:DEP,DEP]=SOURCE")]
     aot_unit: Vec<String>,
@@ -48,8 +55,29 @@ pub(super) struct Job<'a> {
     pub pack: bool,
     pub split: bool,
 }
+/// The worker owns one generation of formatted Rust. These bytes are
+/// independent of Bazel output paths, which can change between requests.
+#[derive(Default)]
+pub(super) struct BuildSession {
+    pub compiler: xrack_compiler::aot::Session,
+    formatted: BTreeMap<Vec<String>, String>,
+    pub formatting_hits: usize,
+}
+
 impl Job<'_> {
     pub fn generate(self) -> Result<(), CompilerError> {
+        let mut session = BuildSession {
+            compiler: xrack_compiler::aot::Session::single_use(),
+            ..Default::default()
+        };
+        let result = self.generate_in(&mut session);
+        for warning in session.compiler.warnings() {
+            eprintln!("warning: {warning}");
+        }
+        result
+    }
+
+    pub fn generate_in(self, session: &mut BuildSession) -> Result<(), CompilerError> {
         if self.mode != Mode::Aot && (!self.components.is_empty() || self.pack) {
             return Err(CompilerError::Resources(
                 "component selection and resource packs require --emit rust".into(),
@@ -70,7 +98,7 @@ impl Job<'_> {
                 .as_deref()
                 .ok_or_else(|| CompilerError::Resources("AOT units require -o FILE.rs".into()))?;
             let pack = self.pack.then(|| pack_file(Some(path))).transpose()?;
-            let compiled = xrack_compiler::aot::compile_with_values(
+            let compiled = session.compiler.compile(
                 &source,
                 self.input,
                 self.sources,
@@ -80,10 +108,17 @@ impl Job<'_> {
                     prefix,
                     units: &self.units.aot_unit,
                     budget: self.units.aot_unit_budget.unwrap_or(1500),
+                    panel_shards: self.units.aot_panel_shards,
                     pack: pack.as_ref().map(|(_, name)| name.as_str()),
                 },
                 self.units.aot_values,
+                &self.units.aot_panel,
             )?;
+            // The compiler has advanced. Drop previous bytes on any output
+            // failure so a later request cannot mistake old data for a hit.
+            let mut previous = std::mem::take(&mut session.formatted);
+            session.formatting_hits = 0;
+            let reuse = session.compiler.reuse();
             let files = compiled.outputs(path)?;
             if let Some((file, bytes)) = files.values {
                 write_bytes(file, &bytes)?;
@@ -92,7 +127,26 @@ impl Job<'_> {
                 write_bytes(name, &compiled.program.pack)?;
             }
             for (path, tokens) in files.rust {
-                write_output(Some(path), rust_source(tokens))?;
+                let members = files
+                    .unit_files
+                    .get(&path)
+                    .and_then(|key| reuse.unit_members.get(key));
+                // Only automatic panels have independently registered bank
+                // sizes. Their imports and layout are checked by codegen.
+                if let Some(members) = members {
+                    let text = if members.iter().all(|s| reuse.reused.contains(s))
+                        && let Some(text) = previous.remove(members)
+                    {
+                        session.formatting_hits += 1;
+                        text
+                    } else {
+                        rust_source(tokens)
+                    };
+                    write_bytes(path, text.as_bytes())?;
+                    session.formatted.insert(members.clone(), text);
+                } else {
+                    write_output(Some(path), rust_source(tokens))?;
+                }
             }
             return write_bytes(path.with_added_extension("units.json"), &files.manifest);
         }

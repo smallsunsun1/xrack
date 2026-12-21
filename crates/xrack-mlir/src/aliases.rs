@@ -37,6 +37,17 @@ impl<'a> AliasGraphs<'a> {
     }
 }
 
+type OwnedEndpoint = (String, String);
+
+/// Exact storage routes retained by a compiler session. Sorted graph
+/// traversal gives the snapshot a deterministic order without MLIR handles.
+#[derive(PartialEq, Eq)]
+pub struct AliasSnapshot {
+    edges: Vec<(OwnedEndpoint, OwnedEndpoint)>,
+    instances: Vec<(String, String)>,
+    controls: Vec<OwnedEndpoint>,
+}
+
 #[derive(Default)]
 pub struct AliasGraph<'a> {
     edges: BTreeMap<PropertyEndpoint<'a>, PropertyEndpoint<'a>>,
@@ -53,6 +64,23 @@ fn element_key(op: OperationRef<'_>) -> Result<&str, String> {
 }
 
 impl<'a> AliasGraph<'a> {
+    pub fn snapshot(&self) -> AliasSnapshot {
+        let owned = |(owner, name): PropertyEndpoint<'_>| (owner.to_owned(), name.to_owned());
+        AliasSnapshot {
+            edges: self
+                .edges
+                .iter()
+                .map(|(&from, &to)| (owned(from), owned(to)))
+                .collect(),
+            instances: self
+                .instances
+                .iter()
+                .map(|(&key, &name)| owned((key, name)))
+                .collect(),
+            controls: self.controls.iter().copied().map(owned).collect(),
+        }
+    }
+
     pub fn instance(&self, owner: &str) -> Option<&'a str> {
         self.instances.get(owner).copied()
     }

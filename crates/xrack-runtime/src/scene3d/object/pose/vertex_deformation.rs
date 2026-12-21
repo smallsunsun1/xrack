@@ -17,10 +17,10 @@ impl SceneObject {
         }
     }
 
-    /// Local triangles share the picking pose. Keep instance transforms out of the BLAS.
+    /// First vertex and material for each opaque triangle, in the same order
+    /// for GPU skinning and the CPU fallback.
     #[doc(hidden)]
-    pub fn ray_triangles(&self) -> impl Iterator<Item = ([[f32; 3]; 3], [f32; 4])> + '_ {
-        let deformation = self.vertex_deformation();
+    pub fn ray_triangle_indices(&self) -> impl Iterator<Item = (usize, [f32; 4])> + '_ {
         self.mesh
             .triangle_sections()
             .filter(|(_, m)| {
@@ -37,10 +37,16 @@ impl SceneObject {
                     .map_or(0.8, |p| p.roughness);
                 range.step_by(3).map(move |vertex| (vertex, response))
             })
-            .map(move |(vertex, response)| {
-                let points = deformation.deform::<false>(vertex, *self.mesh.triangle_at(vertex));
-                (points.map(|v| v.position), response)
-            })
+    }
+
+    /// Local triangles share the picking pose. Keep instance transforms out of the BLAS.
+    #[doc(hidden)]
+    pub fn ray_triangles(&self) -> impl Iterator<Item = ([[f32; 3]; 3], [f32; 4])> + '_ {
+        let deformation = self.vertex_deformation();
+        self.ray_triangle_indices().map(move |(vertex, response)| {
+            let points = deformation.deform::<false>(vertex, *self.mesh.triangle_at(vertex));
+            (points.map(|v| v.position), response)
+        })
     }
 
     pub(crate) fn posed_triangles(&self) -> impl Iterator<Item = [[f32; 3]; 3]> + '_ {

@@ -310,6 +310,18 @@ pub fn prepare_module(
     declared_assets: Option<&[PathBuf]>,
     buffers: &BTreeMap<PathBuf, String>,
 ) -> Result<(Module, PreparedSourceResources), PrepareMlirError> {
+    prepare_module_with(module, filename, declared_assets, buffers, Module::optimize)
+}
+
+/// Resolve and validate inputs on every generation, including when a
+/// compiler session can reuse previously optimized IR.
+pub fn prepare_module_with(
+    module: Module,
+    filename: &Path,
+    declared_assets: Option<&[PathBuf]>,
+    buffers: &BTreeMap<PathBuf, String>,
+    optimize: impl FnOnce(Module) -> Result<Module, String>,
+) -> Result<(Module, PreparedSourceResources), PrepareMlirError> {
     module.verify().map_err(PrepareMlirError::Mlir)?;
     let ResolvedTranslations {
         catalog,
@@ -319,7 +331,7 @@ pub fn prepare_module(
     let (module, text_inputs) = embed_text_assets(module, filename, declared_assets, buffers)
         .map_err(PrepareMlirError::Resources)?;
     inputs.extend(text_inputs);
-    let module = module.optimize().map_err(PrepareMlirError::Mlir)?;
+    let module = optimize(module).map_err(PrepareMlirError::Mlir)?;
     Ok((module, PreparedSourceResources { catalog, inputs }))
 }
 

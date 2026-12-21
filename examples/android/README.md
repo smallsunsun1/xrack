@@ -17,4 +17,4 @@ The APK targets API 36 and supports API 26 and later. Try editing a task, swipin
 
 ## Packaging and device tests
 
-The `//examples/android:app_bundle` target builds an unsigned AAB. The `//examples/android:app_package_check` target checks APK and AAB packaging, including 16 KB alignment. The [detailed guide in Chinese](guide.zh-CN.md) includes exact emulator test commands and walkthroughs for tables, accessibility, input, and system integration. For consuming XRack from an existing Android application, see the [mobile SDK guide](../../docs/mobile-sdk.md#android).
+The `//examples/android:app_bundle` target builds an unsigned AAB. The `//examples/android:app_package_check` target checks APK and AAB packaging, including 16 KB alignment. The [detailed guide](guide.md) includes exact emulator test commands and walkthroughs for tables, accessibility, input, and system integration. For consuming XRack from an existing Android application, see the [mobile SDK guide](../../docs/mobile-sdk.md#android).

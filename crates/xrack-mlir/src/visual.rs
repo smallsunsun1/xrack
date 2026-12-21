@@ -529,6 +529,8 @@ fn verify_property_and_callback_dependencies(module: &Module) -> Result<(), Stri
         components,
         aliases: AliasGraphs::from_module(module)?,
     };
+    // Templates only borrow operations from this verified generation.
+    let mut templates = BTreeMap::new();
     for (&name, component) in &graph.components {
         // Validate declarations before passes can erase inactive states or repeats.
         // Both backends use this same canonical input and callback analysis.
@@ -541,7 +543,14 @@ fn verify_property_and_callback_dependencies(module: &Module) -> Result<(), Stri
         .map_err(|error| at(*component, &error))?;
         if component.attribute("global") != Some("true") {
             let mut bindings = ComponentBindingEdges::default();
-            graph.collect(name, *component, "", "root", false, &mut bindings)?;
+            graph.collect(
+                name,
+                *component,
+                &mut templates,
+                "root",
+                false,
+                &mut bindings,
+            )?;
             graph.verify_instance_writes(name, *component, &bindings.edges)?;
             for call in &bindings.calls {
                 if let Some((write, binding, conditional)) = blocked_write(
@@ -596,7 +605,6 @@ fn verify_property_and_callback_dependencies(module: &Module) -> Result<(), Stri
 }
 
 fn instance_dependency_slot<'m>(
-    prefix: &str,
     owner: &str,
     child: &'m str,
     graphs: &BTreeMap<&'m str, AliasGraph<'m>>,
@@ -604,7 +612,7 @@ fn instance_dependency_slot<'m>(
 ) -> Result<String, String> {
     let (path, control) = crate::aliases::canonical_input_with_storage(graphs, child, name)?;
     let (endpoint, instances) = path.split_last().ok_or("missing instance endpoint")?;
-    let mut slot = format!("{prefix}{owner}/");
+    let mut slot = format!("{owner}/");
     for (child, _) in instances {
         slot.push_str(child);
         slot.push('/');
@@ -634,11 +642,58 @@ struct ComponentBindingEdges<'m> {
     calls: Vec<Access<OperationRef<'m>>>,
 }
 
+impl<'m> ComponentBindingEdges<'m> {
+    /// Qualify the child's local graph before applying this instance's inputs.
+    /// A parent may already have connected a forwarded callback or state to
+    /// the same slot. Those edges accumulate, while ordinary inputs replace.
+    fn instantiate(&mut self, key: &str, child: &Self) {
+        let prefix = format!("{key}/");
+        let path = |slot: &str| {
+            let mut result = String::with_capacity(prefix.len() + slot.len());
+            result.push_str(&prefix);
+            result.push_str(slot);
+            result
+        };
+        for (name, (op, inputs)) in &child.edges {
+            let dependencies = inputs.iter().map(|name| path(name));
+            if op.kind() == OperationKind::Callback {
+                self.edges
+                    .entry(path(name))
+                    .or_insert_with(|| (*op, Vec::new()))
+                    .1
+                    .extend(dependencies);
+            } else {
+                self.edges.insert(path(name), (*op, dependencies.collect()));
+            }
+        }
+        for (name, (op, inputs)) in &child.state_inputs {
+            self.state_inputs
+                .entry(path(name))
+                .or_insert_with(|| (*op, Vec::new()))
+                .1
+                .extend(inputs.iter().map(|name| path(name)));
+        }
+        for (name, accesses) in &child.callbacks {
+            self.callbacks.insert(
+                path(name),
+                accesses
+                    .iter()
+                    .map(|access| Access {
+                        endpoint: path(&access.endpoint),
+                        site: access.site,
+                        conditional: access.conditional,
+                    })
+                    .collect(),
+            );
+        }
+        // Entry calls are checked only in the component declaring them.
+    }
+}
+
 impl<'m> ComponentDependencies<'m> {
     fn effect_slot(
         &self,
         component: &str,
-        prefix: &str,
         reference: PropertyEndpoint<'m>,
         callback: bool,
     ) -> Result<String, String> {
@@ -650,14 +705,14 @@ impl<'m> ComponentDependencies<'m> {
         let graph = &graphs[component];
         let (owner, name) = graph.resolve(graphs, reference)?;
         let mut slot = if let Some(child) = graph.instance(owner) {
-            instance_dependency_slot(prefix, owner, child, graphs, name)?
+            instance_dependency_slot(owner, child, graphs, name)?
         } else {
             let namespace = if graph.is_control((owner, name)) {
                 "@control:"
             } else {
                 ""
             };
-            format!("{prefix}{owner}.{namespace}{name}")
+            format!("{owner}.{namespace}{name}")
         };
         if callback {
             slot.push_str("()");
@@ -707,7 +762,7 @@ impl<'m> ComponentDependencies<'m> {
             let Some(reference) = reference else {
                 continue;
             };
-            let slot = self.effect_slot(component, "", reference, false)?;
+            let slot = self.effect_slot(component, reference, false)?;
             if let Some((binding, _)) = bindings.get(&slot)
                 && is_one_way_input(*binding)
                 && !(composed_body && binding.kind() == OperationKind::Property)
@@ -730,7 +785,7 @@ impl<'m> ComponentDependencies<'m> {
         &self,
         component: &str,
         scope: OperationRef<'m>,
-        prefix: &str,
+        templates: &mut BTreeMap<&'m str, ComponentBindingEdges<'m>>,
         owner: &str,
         parent_is_table_row: bool,
         bindings: &mut ComponentBindingEdges<'m>,
@@ -742,9 +797,9 @@ impl<'m> ComponentDependencies<'m> {
             .transpose()?;
         let qualify = |owner: &str, member: &str| {
             if properties.instance(owner).is_some() {
-                format!("{prefix}{owner}/root.{member}")
+                format!("{owner}/root.{member}")
             } else {
-                format!("{prefix}{owner}.{member}")
+                format!("{owner}.{member}")
             }
         };
         if scope.kind() == OperationKind::Element
@@ -890,18 +945,16 @@ impl<'m> ComponentDependencies<'m> {
                 member.kind(),
                 OperationKind::Callback | OperationKind::Handler
             ) && member.attribute("pure") != Some("true")
-                && (prefix.is_empty()
-                    || member.kind() == OperationKind::Callback && input_component.is_none())
             {
                 let mut effects = Vec::new();
                 let resolve = |receiver, member, callback| {
-                    self.effect_slot(component, prefix, (receiver, member), callback)
+                    self.effect_slot(component, (receiver, member), callback)
                 };
                 let mut seen = HashSet::new();
                 for statement in member.children() {
                     statement_accesses(statement, false, &resolve, &mut seen, &mut effects)?;
                 }
-                if prefix.is_empty() && member.attribute("composed_body") != Some("true") {
+                if member.attribute("composed_body") != Some("true") {
                     bindings.calls.extend(
                         effects
                             .iter()
@@ -928,21 +981,24 @@ impl<'m> ComponentDependencies<'m> {
                     };
                     if member.kind() == OperationKind::Instance {
                         let child = member.attr("component")?;
-                        let child_prefix = format!("{prefix}{key}/");
-                        // Instance inputs replace the base values declared by the child.
-                        self.collect(
-                            child,
-                            self.components[child],
-                            &child_prefix,
-                            "root",
-                            false,
-                            bindings,
-                        )?;
+                        if !templates.contains_key(child) {
+                            let mut local = ComponentBindingEdges::default();
+                            self.collect(
+                                child,
+                                self.components[child],
+                                templates,
+                                "root",
+                                false,
+                                &mut local,
+                            )?;
+                            templates.insert(child, local);
+                        }
+                        bindings.instantiate(key, &templates[child]);
                     }
                     self.collect(
                         component,
                         member,
-                        prefix,
+                        templates,
                         key,
                         scope.item_kind() == Some(ItemKind::TableRow),
                         bindings,
@@ -974,13 +1030,8 @@ impl<'m> ComponentDependencies<'m> {
             let slot = match member.kind() {
                 OperationKind::Callback => {
                     if let Some(child) = input_component {
-                        let slot = instance_dependency_slot(
-                            prefix,
-                            owner,
-                            child,
-                            &self.aliases.callbacks,
-                            name,
-                        )?;
+                        let slot =
+                            instance_dependency_slot(owner, child, &self.aliases.callbacks, name)?;
                         bindings
                             .edges
                             .entry(format!("{slot}()"))
@@ -997,7 +1048,6 @@ impl<'m> ComponentDependencies<'m> {
                             let mut slot = qualify(target.0, target.1);
                             if let Some(child) = callbacks.instance(target.0) {
                                 slot = instance_dependency_slot(
-                                    prefix,
                                     target.0,
                                     child,
                                     &self.aliases.callbacks,
@@ -1025,7 +1075,7 @@ impl<'m> ComponentDependencies<'m> {
                 }
                 OperationKind::Property => qualify(owner, name),
                 _ if let Some(child) = input_component => {
-                    instance_dependency_slot(prefix, owner, child, &self.aliases.properties, name)?
+                    instance_dependency_slot(owner, child, &self.aliases.properties, name)?
                 }
                 _ => qualify(owner, &format!("@control:{name}")),
             };

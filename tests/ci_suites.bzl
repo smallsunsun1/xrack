@@ -450,6 +450,7 @@ def xrack_test_suites():
             "//crates/xrack-game-editor:player_parity_test",
             "//crates/xrack-game-editor:resource_parity_test",
             "//crates/xrack-game-editor:studio_live_test",
+            "//crates/xrack-game-editor:studio_panel_test",
             "//crates/xrack-game-editor:project_starters_test",
             "//crates/xrack-game-editor:project_starters_live_test",
             "//templates:templates_test",
@@ -553,6 +554,8 @@ def xrack_test_suites():
         name = "ci_regression",
         tags = ["manual"],
         tests = [
+            "//examples/layout:animation_sequence_test",
+            "//examples/layout:gesture_test",
             "//tests:declarative_mobile_aot_test",
             "//tests:declarative_timeline_aot_test",
             "//tests:dynamic_children_test",

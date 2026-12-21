@@ -116,13 +116,16 @@ pub fn prepare_preview_with_ui_modules(
     finish_preview(doc, filename, buffers, inputs)
 }
 
-/// Retain only source ASTs across builds of a single live component.
-/// No component state, MLIR contexts or resource handles cross generations.
+/// One compiler client. The preview watcher keeps only Send-able syntax
+/// trees. Native AOT state stays on the worker thread that created it.
 #[derive(Default)]
-pub struct PreviewCompiler {
+pub struct CompilerSession<Backend = ()> {
     cache: ir::modules::ParseCache,
+    backend: Backend,
 }
-impl PreviewCompiler {
+pub type PreviewCompiler = CompilerSession<()>;
+
+impl CompilerSession<()> {
     pub fn prepare(
         &mut self,
         source: &str,

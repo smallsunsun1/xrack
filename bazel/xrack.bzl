@@ -48,14 +48,87 @@ def xr_ui_test(name, src, sources, assets = [], compiler = _COMPILER, size = "sm
         deps = [_RUNTIME, _TESTING],
     )
 
-def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _GENERATOR, ui_sdk_imports = False, mobile_live = False, crate_name = None, mesh_assets = [], component = None, components = [], aot_units = None, aot_values = False):
+def _modular_codegen_impl(ctx):
+    args = ctx.actions.args()
+    args.add_all(["--emit", "rust", "--restrict-assets", "--restrict-sources"])
+    args.add("--rust-component", ctx.attr.component)
+    args.add("--aot-crate", ctx.attr.crate_name)
+    if ctx.files.assets:
+        args.add("--rust-asset-pack")
+    if ctx.attr.values:
+        args.add("--aot-values")
+    if ctx.attr.panel_shards:
+        args.add("--aot-panel-shards", str(ctx.attr.panel_shards))
+    else:
+        args.add_all(ctx.attr.panels, before_each = "--aot-panel")
+    for target, descriptor in ctx.attr.units.items():
+        files = target.files.to_list()
+        if len(files) != 1 or files[0] not in ctx.files.sources:
+            fail("AOT unit file must appear in sources: %s" % target.label)
+        args.add("--aot-unit", descriptor + "=" + files[0].path)
+    args.add_all(ctx.files.assets, before_each = "--asset")
+    args.add_all(ctx.files.sources, before_each = "--source")
+    args.add("-o", ctx.outputs.outs[0])
+    args.add(ctx.file.src)
+    requirements = {}
+    if ctx.attr.worker:
+        args.use_param_file("@%s", use_always = True)
+        args.set_param_file_format("multiline")
+        requirements = {"supports-workers": "1", "requires-worker-protocol": "json"}
+    ctx.actions.run(
+        executable = ctx.executable.compiler,
+        arguments = [args],
+        inputs = [ctx.file.src] + ctx.files.assets + ctx.files.sources,
+        outputs = ctx.outputs.outs,
+        mnemonic = "XrackCodegen",
+        progress_message = "Generating XRack AOT %{label}",
+        env = {"XRACK_IMPORT_PATH": "crates"} if ctx.attr.sdk else {},
+        execution_requirements = requirements,
+    )
+
+_modular_codegen = rule(
+    implementation = _modular_codegen_impl,
+    attrs = {
+        "src": attr.label(allow_single_file = True, mandatory = True),
+        "compiler": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "sources": attr.label_list(allow_files = True),
+        "assets": attr.label_list(allow_files = True),
+        "units": attr.label_keyed_string_dict(allow_files = True),
+        "panels": attr.string_list(),
+        "panel_shards": attr.int(),
+        "values": attr.bool(),
+        "worker": attr.bool(),
+        "sdk": attr.bool(),
+        "component": attr.string(mandatory = True),
+        "crate_name": attr.string(mandatory = True),
+        "outs": attr.output_list(mandatory = True),
+    },
+)
+
+def _panel_names(count):
+    if count < 1 or count > 256:
+        fail("Use 1 to 256 automatic panel shards")
+    return ["panel_%d" % i for i in range(count)]
+
+def xr_aot_mount_deps(name, panel_shards):
+    """Direct deps for a binary compiling its generated _mounts.rs at the entry point."""
+    return [_RUNTIME, ":" + name + "_shared"] + [
+        ":" + name + "_" + key
+        for key in _panel_names(panel_shards)
+    ]
+
+def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _GENERATOR, ui_sdk_imports = False, mobile_live = False, crate_name = None, mesh_assets = [], component = None, components = [], aot_units = None, aot_values = False, aot_panels = [], aot_panel_shards = 0):
     """Generate a Rust UI library using the XRack compiler for the execution platform.
 
     aot_units maps each private crate suffix to (source or source list, direct
     dependencies). Sources must also appear in sources. Record-only modules
     belong to the shared crate. Pin outputs here during Bazel analysis.
     With aot_values, only the binary should depend on the _values crate.
-    Its main function must call install_aot_values before creating components.
+    The launcher installs either linked constants or the matching runfile.
+    aot_panels moves implementation dependencies into the _mounts target.
+    Call its install function once before installing the value table.
+    aot_panel_shards lets the compiler assign components to a fixed number
+    of panel crates without enumerating modules or edges in BUILD files.
     """
     generated = name + ".rs"
     if live_reload and mobile_live:
@@ -81,6 +154,13 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
     for entry in ([component] if component != None else components):
         pack_arg += " --rust-component " + shell.quote(entry)
     outputs = [generated] + packed + manifest
+    if aot_panel_shards:
+        if aot_units or aot_panels:
+            fail("Automatic panel shards cannot be combined with manual units or panels")
+        aot_panels = _panel_names(aot_panel_shards)
+        aot_units = {key: ([], []) for key in aot_panels}
+    if aot_panels and not aot_values:
+        fail("AOT panel factories require launcher values")
     if aot_values and not aot_units:
         fail("Separate AOT values require modular generation")
     if aot_units:
@@ -88,26 +168,50 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
             fail("AOT units require one root without a live host or mesh sidecars")
         crate = crate_name or name.replace("-", "_")
         outputs.extend([name + "_shared.rs", generated + ".units.json"])
-        pack_arg += " --aot-crate " + shell.quote(crate)
+        descriptors = {}
         if aot_values:
             outputs.extend([name + ".values.rs", generated + ".values.json"])
-            pack_arg += " --aot-values"
+        if aot_panels:
+            outputs.append(name + "_mounts.rs")
+            for key in aot_panels:
+                if key not in aot_units:
+                    fail("Unknown AOT panel " + key)
         for key, (files, deps) in aot_units.items():
-            if key in ["shared", "root", "values"] or not files or any([dep not in aot_units or dep == key for dep in deps]):
+            if key in ["shared", "root", "values", "mounts"] or (not files and not aot_panel_shards) or any([dep not in aot_units or dep == key for dep in deps]):
                 fail("Invalid AOT unit or dependency: " + key)
             outputs.append(name + "_" + key + ".rs")
             members = files if type(files) == "list" else [files]
             for file in members:
                 descriptor = key + (":" + ",".join(deps) if deps else "")
-                pack_arg += " --aot-unit " + shell.quote(descriptor) + '="$(location %s)"' % file
-    native.genrule(
-        name = name + "_codegen",
-        tags = _CODEGEN_TAGS,
-        srcs = [src] + all_assets + sources,
-        outs = outputs,
-        tools = [compiler],
-        cmd = imports + '"$(execpath %s)" --emit %s%s --restrict-assets --restrict-sources%s%s -o "$(location :%s)" "$(location %s)"' % (compiler, "rust-live" if live_host else "rust", pack_arg, asset_args, source_args, generated, src),
-    )
+                if file in descriptors:
+                    fail("Repeated AOT module: " + file)
+                descriptors[file] = descriptor
+        _modular_codegen(
+            name = name + "_codegen",
+            tags = _CODEGEN_TAGS,
+            src = src,
+            sources = sources,
+            assets = all_assets,
+            units = descriptors,
+            component = component,
+            panels = aot_panels,
+            panel_shards = aot_panel_shards,
+            values = aot_values,
+            worker = compiler == _GENERATOR and aot_values and not ui_sdk_imports,
+            sdk = ui_sdk_imports,
+            compiler = compiler,
+            crate_name = crate,
+            outs = outputs,
+        )
+    else:
+        native.genrule(
+            name = name + "_codegen",
+            tags = _CODEGEN_TAGS,
+            srcs = [src] + all_assets + sources,
+            outs = outputs,
+            tools = [compiler],
+            cmd = imports + '"$(execpath %s)" --emit %s%s --restrict-assets --restrict-sources%s%s -o "$(location :%s)" "$(location %s)"' % (compiler, "rust-live" if live_host else "rust", pack_arg, asset_args, source_args, generated, src),
+        )
 
     ui_flags = select({
         Label("//bazel:fast_ui_enabled"): ["-Copt-level=0"],
@@ -152,7 +256,19 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
                 tags = ["no-clippy"],
                 visibility = visibility,
             )
-        _aot_units(name, crate, generated, packed, aot_units, ui_flags, visibility)
+        _aot_units(name, crate, generated, packed, aot_units, ui_flags, visibility, aot_panels)
+        if aot_panels:
+            rust_library(
+                name = name + "_mounts",
+                crate_name = crate + "_mounts",
+                srcs = [name + "_mounts.rs"],
+                crate_root = name + "_mounts.rs",
+                edition = "2024",
+                rustc_flags = ui_flags,
+                deps = xr_aot_mount_deps(name, aot_panel_shards) if aot_panel_shards else [":" + name + "_" + key for key in aot_panels],
+                tags = ["no-clippy"],
+                visibility = visibility,
+            )
         return
 
     # A mobile Live app builds its wrapper in a cross-compiled configuration.
@@ -232,7 +348,7 @@ def xr_widget_library(name, widgets, visibility = None):
     )
 
 
-def _aot_units(name, crate, generated, packed, units, flags, visibility):
+def _aot_units(name, crate, generated, packed, units, flags, visibility, panels):
     """Create a Bazel action boundary for each declared source module."""
     declared = units.keys()
     for key in ["shared"] + declared + ["root"]:
@@ -247,6 +363,6 @@ def _aot_units(name, crate, generated, packed, units, flags, visibility):
             rustc_flags = flags,
             compile_data = packed if key == "shared" else [],
             tags = ["no-clippy"],
-            deps = [_RUNTIME] + [":" + name + "_" + dep for dep in deps],
+            deps = [_RUNTIME] + [":" + name + "_" + dep for dep in deps if dep not in panels],
             visibility = visibility if key == "root" else ["//visibility:private"],
         )

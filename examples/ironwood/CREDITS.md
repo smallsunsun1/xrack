@@ -1,51 +1,46 @@
-# Ironwood 素材来源与许可
+# Ironwood assets and licensing
 
-本示例使用 **Kay Lousberg** 发布的三个 KayKit 素材包。下表中的原始声明链接固定到本次采用的 Git 提交。打开本地副本即可离线查看作者的许可声明。
+Ironwood uses three KayKit packs by **Kay Lousberg**. The links below identify the exact upstream commits and the accompanying license notices. Local copies are available for offline review.
 
-| 素材包 | 采用的内容 | 作者原始声明 | 离线副本 |
+| Asset pack | Content used | Original notice | Local copy |
 | --- | --- | --- | --- |
-| KayKit Adventurers 1.0 | Knight、Barbarian、Mage 三个角色及其贴图、骨骼和动画 | [672074b](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/blob/672074b73ba276876a19e8816ecdc5241817ab47/LICENSE.txt) | [Adventures.txt](assets/licenses/Adventures.txt) |
-| KayKit Skeletons 1.0 | Skeleton Warrior 和 Skeleton Mage 两个角色及其贴图、骨骼和动画 | [15b62b9](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0/blob/15b62b9bad122f72926c10fb14d622c73819fa54/LICENSE.txt) | [Skeletons.txt](assets/licenses/Skeletons.txt) |
-| KayKit Medieval Hexagon 1.0 | 两座城堡、两座塔、兵营、民居、铁匠铺（用作矿场）、两种树木、山地、岩石和共用贴图 | [84fa4e9](https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/blob/84fa4e91af6a88989be7c99e0891cede11f2ca38/LICENSE.txt) | [Medieval.txt](assets/licenses/Medieval.txt) |
+| KayKit Adventurers 1.0 | Knight, Barbarian and Mage with textures, rigs and animations | [672074b](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/blob/672074b73ba276876a19e8816ecdc5241817ab47/LICENSE.txt) | [Adventures.txt](assets/licenses/Adventures.txt) |
+| KayKit Skeletons 1.0 | Skeleton Warrior and Skeleton Mage with textures, rigs and animations | [15b62b9](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0/blob/15b62b9bad122f72926c10fb14d622c73819fa54/LICENSE.txt) | [Skeletons.txt](assets/licenses/Skeletons.txt) |
+| KayKit Medieval Hexagon 1.0 | Two castles, two towers, barracks, a house, a blacksmith used as a mine, two tree types, mountains, rocks and a shared texture | [84fa4e9](https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/blob/84fa4e91af6a88989be7c99e0891cede11f2ca38/LICENSE.txt) | [Medieval.txt](assets/licenses/Medieval.txt) |
 
-这三套素材均附有 [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) 声明，可查阅[完整法律文本](assets/licenses/CC0-1.0.txt)和[官方原文](https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt)。CC0 允许复制、修改和分发作品，包括商业用途。商标、专利和他人可能持有的权利需要分别判断。列出作者是为了方便追溯，不表示作者为本示例背书。
+The packs include the [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) dedication. Review the [local text](assets/licenses/CC0-1.0.txt) or the [official text](https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt). It permits copying, modification and distribution, including commercial use. Review trademarks, patents and other parties' rights separately. Attribution records provenance and implies no endorsement.
 
-## 文件和处理记录
+## Files and processing
 
-[逐文件清单](assets/SOURCES.json)记录每个素材包的仓库地址、提交号、许可声明，以及文件的原始路径、Git blob 哈希和本地 SHA-256。按清单中的仓库、提交号和路径可以找回对应版本。
+The [asset inventory](assets/SOURCES.json) records repositories, commits, notices, original paths, Git blob hashes and local SHA-256 digests. Use the repository, commit and path to recover an original file.
 
-- 五个角色沿用原始蒙皮和内嵌贴图。重新调整头部、手部、髋部和腿部的骨骼变换及对应动画轨道，保留待机、奔跑、交互和攻击四段动画，关闭了多余配件。
-- 十一个场景模型由原始 glTF 描述文件和配套二进制缓冲区打包为 GLB。它们使用同一张未经改动的 `hexagons_medieval.png`。
-- 建筑增加了风化顶点色和底部阴影，并增建程序化城墙、塔楼、屋顶、旗帜、窗灯和火盆。原版两种树木保留为导入测试素材。
+- The five characters retain their original skinning and embedded textures. The project adjusts head, hand, hip and leg transforms and the corresponding animation tracks. It keeps idle, run, interact and attack clips and hides extra accessories.
+- Eleven scene models combine the original glTF files and binary buffers into GLBs. All use the unmodified `hexagons_medieval.png`.
+- Buildings add weathered vertex colors, contact shadows and procedural walls, towers, roofs, flags, window lights and braziers. Both original trees remain available as import fixtures.
 
-### Ironwood 新美术
+### Ironwood artwork
 
-- `army_Knight.glb`、`army_Mage.glb`、`army_Barbarian.glb`、`army_Skeleton_Mage.glb` 和 `army_Skeleton_Warrior.glb` 由 [pack_characters.py](pack_characters.py) 从上述 KayKit CC0 模型生成。仅合并相邻且共用蒙皮和材质的不透明部件。原始输入和生成物均在清单中记录归属与 SHA-256。
-- `twin_ridge.glb`、`twin_underbrush.glb`、`twin_scree.glb` 与 `twin_crossings.glb` 由 Bazel 运行 [mirror.py](mirror.py)，用原有地形、草丛、岩石和河道模型生成。两岸共享旋转配对的地形，桥面与河流保留一份。生成物与输入模型分别登记 SHA-256。
-
+- [pack_characters.py](pack_characters.py) generates `army_Knight.glb`, `army_Mage.glb`, `army_Barbarian.glb`, `army_Skeleton_Mage.glb` and `army_Skeleton_Warrior.glb` from KayKit CC0 models. It merges adjacent opaque parts only when they share the same skin and material. The inventory records attribution and SHA-256 for both inputs and outputs.
+- Bazel runs [mirror.py](mirror.py) on the original terrain, grass, rock and river models to generate `twin_ridge.glb`, `twin_underbrush.glb`, `twin_scree.glb` and `twin_crossings.glb`. The banks share rotated terrain pairs. Bridges and the river appear once. The inventory tracks inputs and outputs separately.
 - [maneuvers.png](assets/maneuvers.png) contains original action and unit icons. The Frostcaller reuses the mage rig and the heavy unit uses the stone guardian model.
-
-- `clash.wav`、`fall.wav` 和 `horn.wav` 是原创的短音效，使用正弦波、包络和带种子的噪声合成，均为 32 kHz 单声道 PCM，没有引入第三方采样。
-
+- `clash.wav`, `fall.wav` and `horn.wav` are original 32 kHz mono PCM effects synthesized with sine waves, envelopes and seeded noise. They contain no third-party samples.
 - [treasures.png](assets/treasures.png) contains original equipment, consumable and supply icons. The terrain, camp, loot chest and animated stone guardian are original Ironwood assets, separate from the KayKit packs.
+- `crossings.glb` contains water, ripples, banks, reeds and three wooden bridges. `beacon.glb`, `spring.glb`, `outpost.glb` and `caravan.glb` represent the beacon, spring, outpost and caravan. See [SOURCES.json](assets/SOURCES.json) for the provenance and hashes of this procedural geometry.
+- `ridge.glb` and `underbrush.glb` contain procedural terrain, rocks and grass. `fir.glb` and `pine.glb` contain procedural conifers. `chassis.svg` is an original frame with copper trim.
+- OpenAI ImageGen generated `portraits.png`, `commands.png`, `ground.png` and `iron.png` from the [original text prompts](ART.md) without reference images from other games. These assets have separate records and fall outside the KayKit CC0 dedication.
+- The original vector assets `orders.svg` and `starfall.svg` cover 14 commands, two resource icons and the Starfall area effect.
 
-- `crossings.glb` 包含河面、浪纹、河岸、芦苇和三座木桥。`beacon.glb`、`spring.glb`、`outpost.glb` 和 `caravan.glb` 分别是烽台、泉水、前哨和商队。均为本示例原创的程序化几何体，来源与文件哈希见 [SOURCES.json](assets/SOURCES.json)。
-- `ridge.glb` 和 `underbrush.glb` 为程序生成的地形、石块与草丛。`fir.glb` 和 `pine.glb` 为程序生成的三维针叶树。`chassis.svg` 为原创的铜饰框架。
-- `portraits.png`、`commands.png`、`ground.png`、`iron.png` 由内置 OpenAI ImageGen 根据文本生成，未上传其他游戏的美术作参考。详见[原始提示词](ART.md)。这些文件独立登记，不套用 KayKit 的 CC0 声明。
+## Software licenses
 
-- `orders.svg` 和 `starfall.svg` 是为本示例绘制的原创矢量图形，包含 14 个指令、2 个资源图标和星落的范围特效，无外部图像来源。
+XRack code uses the repository's [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE) license. Third-party dependencies retain their own licenses. The CC0 notices above cover only the listed KayKit assets.
 
-## 软件许可
+## Updating assets
 
-XRack 代码沿用仓库的 [MIT](../../LICENSE-MIT) 或 [Apache-2.0](../../LICENSE-APACHE) 许可。第三方依赖各自保留其许可。以上 CC0 声明只覆盖列出的 KayKit 素材。
+Verify the publisher, version, permitted use and distribution terms before recording new files and changes. Run `bazel test //examples/ironwood:asset_licenses_test` to detect unregistered files, missing notices and changes. Hashes establish file identity. Consult the original notices for permissions.
 
-## 更新素材时
+## Procedural air units
 
-先核对发布者和对应版本的许可，确认允许预定用途和分发方式，再登记文件及其改动。运行 `bazel test //examples/ironwood:asset_licenses_test` 检查是否有未登记的文件、缺少的许可或内容变化。哈希只能核对文件身份，授权范围仍以原始声明为准。
-
-## 程序生成的空中单位
-
-巡卫的机身、金色翼梁、羽片和尾翼由本项目的 Rust 代码在运行时生成，使用逐面法线与顶点颜色。参见 examples/ironwood/atlas.rs 中的 wing_mesh。受击火星、飞行高度和主堡附塔由本项目的界面与战斗逻辑驱动，附塔使用上表中的 KayKit 塔楼模型。
+The Rust `wing_mesh` function in [atlas.rs](atlas.rs) generates the patrol unit's body, gold spars, feathers and tail at runtime with per-face normals and vertex colors. UI and combat logic drive hit sparks, flight height and the auxiliary keep tower. The tower uses the KayKit model listed above.
 
 [legends.png](assets/legends.png) is an original OpenAI ImageGen atlas created for Ironwood. [Prompt and provenance](ART.md#legendspng). The atlas uses no third-party game artwork.
 

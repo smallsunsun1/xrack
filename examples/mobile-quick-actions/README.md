@@ -88,7 +88,7 @@ Generate a separate Xcode project against a locally staged SwiftPM SDK. Its app 
 
 ```sh
 python3 tests/mobile/ios/make_ios_consumer.py \
-  --app-shortcuts --local-package /path/to/XRackMobile --version 0.14.0 \
+  --app-shortcuts --local-package /path/to/XRackMobile --version 0.15.0 \
   --out /tmp/xrack-orders
 xcodebuild -project /tmp/xrack-orders/XRackConsumer.xcodeproj -scheme XRackConsumer \
   -destination "platform=iOS Simulator,name=iPhone 16 Pro,OS=18.2" \

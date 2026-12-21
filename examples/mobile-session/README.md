@@ -44,7 +44,7 @@ Run `testStandaloneSceneRecoversStateAfterProcessDeath` in the `XRackConsumer` s
 
 For the embedded Swift SDK, generate a second project with the same command, omitting `--session-restoration` and choosing a different output directory. In that project run `ConsumerUITests.testSavedSceneRestoresDraftAndStackInANewProcess` and `ConsumerUITests.testLiveSceneResumesWithExistingComponent`.
 
-[Rust session API](../../docs/desktop.md#移动端会话恢复) · [Embedded view restoration](../../docs/mobile-sdk.md#页面状态恢复)
+[Rust session API](../../docs/desktop.md#mobile-session-restoration) · [Embedded view restoration](../../docs/mobile-sdk.md#restore-page-state)
 
 ## Field library
 
@@ -77,7 +77,7 @@ To run the iOS gesture tests, install the Field Library app on the simulator and
 ```sh
 python3.11 tests/mobile/ios/make_ios_consumer.py \
   --source examples/mobile-session/library.xr --local-package /path/to/XRackMobile \
-  --version 0.14.0 --out /tmp/xrack-field-library
+  --version 0.15.0 --out /tmp/xrack-field-library
 xcodebuild -project /tmp/xrack-field-library/XRackConsumer.xcodeproj -scheme XRackConsumer \
   -destination "id=$simulator_id" -parallel-testing-enabled NO -skipPackagePluginValidation \
   -only-testing:XRackConsumerUITests/ConsumerUITests/testStandaloneLibraryKeepsReadingPositions \

@@ -20,6 +20,8 @@ pub(crate) struct SwipeTarget {
     path: Vec<usize>,
     handle: SwipeHandle,
     row: Option<RowKey>,
+    revision: i64,
+    priority: i64,
     to_local: Transform2D<WindowSpace, LayoutSpace>,
     origin: Point,
     sample: SwipeSample,
@@ -37,6 +39,7 @@ pub struct SwipeDelivery {
     path: Vec<usize>,
     handle: SwipeHandle,
     row: Option<RowKey>,
+    revision: i64,
     sample: SwipeSample,
     phase: SwipePhase,
 }
@@ -52,19 +55,23 @@ impl SwipeDelivery {
     }
 
     pub fn apply(&self, component: &mut impl Component, scene: &Node) {
-        if self.phase == SwipePhase::Moved
-            && (self.handle.cancel_requested() || !self.matches(scene))
-        {
+        let matches = self.matches(scene);
+        let cancelled = self.handle.cancel_requested()
+            || !matches
+            || scene
+                .at_path(&self.path)
+                .is_none_or(|node| node.int("gesture-revision").unwrap_or(0) != self.revision);
+        if self.phase == SwipePhase::Moved && cancelled {
             return;
         }
         let event = match self.phase {
             SwipePhase::Moved => "moved",
-            SwipePhase::Swiped if !self.handle.cancel_requested() => "swiped",
+            SwipePhase::Swiped if !cancelled => "swiped",
             _ => "cancelled",
         };
         self.handle
             .publish(self.sample, self.phase == SwipePhase::Moved);
-        if self.matches(scene) {
+        if matches {
             component.dispatch_at(scene, &self.path, event);
         }
     }
@@ -97,6 +104,8 @@ impl SwipeTarget {
             path: path.to_vec(),
             handle,
             row: scene.row_key_at(path),
+            revision: node.int("gesture-revision").unwrap_or(0),
+            priority: node.int("swipe-priority").unwrap_or(0),
             to_local,
             origin,
             sample: SwipeSample {
@@ -106,6 +115,10 @@ impl SwipeTarget {
                 current_y: y,
             },
         })
+    }
+
+    pub fn priority(&self) -> i64 {
+        self.priority
     }
 
     pub fn accepts(
@@ -144,6 +157,7 @@ impl SwipeTarget {
         gesture_target_live(scene, layout, input, &self.path, self.row)
             && scene
                 .interactive_at_path(&self.path)
+                .filter(|node| node.int("gesture-revision").unwrap_or(0) == self.revision)
                 .and_then(|node| node.swipe_handle())
                 .as_ref()
                 == Some(&self.handle)
@@ -171,6 +185,7 @@ impl SwipeTarget {
             path: self.path.clone(),
             handle: self.handle.clone(),
             row: self.row,
+            revision: self.revision,
             sample: self.sample,
             phase,
         }

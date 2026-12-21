@@ -1,7 +1,7 @@
 //! Builds the XR dialect and exposes MLIR's verified and optimized operations.
 pub use xrack_syntax::operation::OperationKind;
 mod lowering;
-pub use lowering::{lower, lower_module};
+pub use lowering::{LoweringCache, lower, lower_module};
 mod module;
 mod plan_attributes;
 pub use plan_attributes::UpdateEffect;
@@ -21,8 +21,8 @@ mod ffi {
     include!(concat!(env!("XRACK_MLIR_BINDINGS"), "/c_bindings.rs"));
 }
 pub use module::{
-    BlockRef, Module, OperationRef, PreparedModule, RegionRef, ValueRef, builder,
-    parse_float_literal, process,
+    BlockRef, Declaration, Module, OperationRef, OptimizationCache, PreparedModule, RegionRef,
+    ValueRef, builder, parse_float_literal, process,
 };
 
 mod visual;
@@ -45,7 +45,7 @@ pub use record::{
 };
 
 mod aliases;
-pub use aliases::{AliasGraph, AliasGraphs, PropertyEndpoint, canonical_input};
+pub use aliases::{AliasGraph, AliasGraphs, AliasSnapshot, PropertyEndpoint, canonical_input};
 
 mod operator;
 pub use operator::{BinaryOperator, UnaryOperator};

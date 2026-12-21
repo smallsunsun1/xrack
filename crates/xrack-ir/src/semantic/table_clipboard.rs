@@ -94,7 +94,7 @@ pub(super) fn custom_clipboard_paste(
     let mut parser = scope.clone();
     parser.effects_allowed = false;
     parser.parameters.insert(text.clone(), Type::String);
-    parser.owners.retain(|key, _| {
+    Rc::make_mut(&mut parser.owners).retain(|key, _| {
         let mut current = Some(key.as_str());
         while let Some(key) = current {
             let element = &scope.owners[key];

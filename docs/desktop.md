@@ -2,21 +2,24 @@
 
 [Back to the project README](../README.md)
 
+Window events, component state and drawing belong to the UI thread. Use [asynchronous Rust](#asynchronous-rust) for application work and [frame profiling](testing.md#frame-profiling) to measure input, callback, submission and presentation separately. For Android and iOS, see the [standalone app guide](mobile.md) or [embedding SDK](mobile-sdk.md).
 ## Embed in an existing host
 
-Host keeps its own window and event cycle. Rust can draw `EmbeddedView::new` the target texture of AOT components or interpreter examples to the same wgpu device. Rust host using other graphics API can access the RGBA8 bitmap `offscreen_view`. C and C++ SDK provides a bitmap path by `xrack_view_*` or `xrack::EmbeddedView`.
+The host owns the window and event loop. With wgpu, use `EmbeddedView::new` to render a generated component or interpreter instance into a texture on the host device. Hosts that use another graphics API can read an RGBA8 bitmap through `offscreen_view`. The C and C++ SDKs expose this path through `xrack_view_*` and `xrack::EmbeddedView`.
 
-All calls are made on the UI line of the component. The host adjusts the view to the physical pixel size and zoom factor, conveys the mouse and wheel by the logical coordinates of the relative view, forwards the keyboard, focus and IME events. The IME cursor range can be used to place system candidate frames. The host shall redraw after the input, the change in the condition of the component or the viewport, and arrange the next frame of the timer and animation according to `next_frame_delay`. Rust host can also read clipboard requests and accessKit tree increments. Accessible systems fit and host event movement is the responsibility of the integrated equation.
+Make calls on the component's UI thread. Supply the physical size and scale factor when resizing, then send mouse and wheel positions in local logical pixels. Forward keyboard, focus and IME events. Use the IME caret bounds to position the candidate window.
+
+Request a redraw after input, component updates or a viewport change. Schedule timer and animation work using `next_frame_delay`. Rust hosts can read clipboard requests and incremental AccessKit tree updates. The embedding application connects those updates to platform accessibility services and forwards actions back to XRack.
 
 ```sh
 bazel run //examples/native-modules:native_modules -- --embedded-check
 ```
 
-The example C++ for MacOS displays both the original label and the XRack subview with the normal AppKit window. Use the `run_embedded` target of CMake when constructing a consumer project with an installed SDK.
+The macOS C++ sample places a native label and an XRack subview in one AppKit window. Build the CMake `run_embedded` target against an installed SDK to try it.
 
 ## Edit rich documents
 
-`RichDocument` Saves style paragraphs, links and pictures in document blocks with stable ID. Selection is represented by paragraph ID and UTF-8 bytes offsets, which must be at the font boundary. Replaces to support cross-paragraph. Style commands, photo operations and text editing can be revoked and duplicated.
+`RichDocument` stores styled paragraphs, links and images in blocks with stable IDs. Selections use paragraph IDs and UTF-8 byte offsets at character boundaries. A replacement can span paragraphs. Text edits, style changes and image operations support undo and redo.
 
 Apply that you can pass paragraphs `StyledText` to the existing control to draw, and display the picture piece `Image`. Example: Take a single input with `LineEdit` and display the style results with `StyledText`. The layout, cross mouse selection and page break for a single rich text editing face remain independent editorial views.
 
@@ -341,7 +344,7 @@ Callback can be called `root.minimize()`, `root.maximize()`, `root.restore()`, `
 
 `xrack_platform_winit::run_desktop` Runs multiple top layer components in the same winit event cycle. By `Desktop::open` creating a new window on startup or in any UI return of a window. `DesktopWindow::close` Closes the specified window. The event loop exits when all windows are closed, all tray icons are hidden or removed.
 
-Top layer `.xr` `Window` is achievable `close-requested() => { … }`, returns `true` allows closure, returns `false` retention window. Title bar, Rust's `DesktopWindow::close()` and `.xr` It's... `root.close()` All through this processor. `root.close()` Submits a request for closure after the current callback. The processor can be refused and then opened `MessageDialog` by confirming the callback to clear the unsaved tag and re-request to close. Run `bazel run //examples/form:form -- --close-guard` experience.
+Handle `close-requested() => { … }` on the top-level `Window`. Return true to close or false to keep the window open. Title-bar close, `DesktopWindow::close()` and `root.close()` all use this handler. A DSL close request runs after the current callback. For unsaved changes, decline the first request, open a `MessageDialog`, clear the dirty flag on confirmation and request closure again. Try `bazel run //examples/form:form -- --close-guard`.
 
 Declares a named `SecondaryWindow` under root `Window` with an example of a component that inherits `Window`. `visible <-> root.show-inspector;` Syncs the display status with the parent component, `show()`, `hide()` control display, `close()` submits the request for the closing of the sub-window. The sub-window will be closed and will be closed `visible` Write back `false`. Hides releases the original window and preserves the example of the sub-component, which continues to be edited when re-shows. When the parent window exits, the host releases the support window that it has. Run `bazel run //examples/counter:counter -- --secondary` experience.
 
@@ -349,7 +352,7 @@ Each window maintains its own focus, editing status, timer, primary dialogue box
 
 ### iPad pointer input
 
-On iPadOS, UIKits the mouse and touchpads up to `HoverHandler`, and the wheel and two-finger scroll with XRack `WheelHandler` and the viewport scroll path. Right mouse button, touchboard minor click and Control-click open `ContextMenuArea`. Finger can also press open menus or slide lists long enough. [Pointer example](../examples/ios/guide.zh-CN.md#ipad-鼠标与触控板)
+On iPadOS, UIKits the mouse and touchpads up to `HoverHandler`, and the wheel and two-finger scroll with XRack `WheelHandler` and the viewport scroll path. Right mouse button, touchboard minor click and Control-click open `ContextMenuArea`. Finger can also press open menus or slide lists long enough. [Pointer example](../examples/ios/guide.md#mouse-and-trackpad-on-ipad)
 
 <a name="ios-文件与相册"></a>
 
@@ -392,7 +395,7 @@ Use `window.select_contact(ContactField::Phone).await?` to open the system picke
 
 Android gives priority to the system Photo Picker and does not require access to the entire album. When the device lacks Photo Picker, use the System File Selector, which displays only pictures. When the file selector returns more than `limit`, XRack will report errors and allow application to retip the selection. [Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker)
 
-iOS, `IosPhotoSelection` is the same type of current name. `selection.thumbnail(index, maximum_edge)` The results can be returned to the UI thread using the ImageIO decoding preview in the back-stage thread. The `into_image()` that calls the thumbnail is given the `Image` attribute to the image that can be written `.xr`. The iOS applications built by Bazel should be linked `PhotosUI` and `ImageIO`. [Example of Pocket Tasks Albums](../examples/ios/guide.zh-CN.md#系统相册选图)
+iOS, `IosPhotoSelection` is the same type of current name. `selection.thumbnail(index, maximum_edge)` The results can be returned to the UI thread using the ImageIO decoding preview in the back-stage thread. The `into_image()` that calls the thumbnail is given the `Image` attribute to the image that can be written `.xr`. The iOS applications built by Bazel should be linked `PhotosUI` and `ImageIO`. [Example of Pocket Tasks Albums](../examples/ios/guide.md#pick-an-image-from-photos)
 
 ### Android and iOS share files
 

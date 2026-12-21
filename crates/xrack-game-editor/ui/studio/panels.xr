@@ -1,5 +1,6 @@
 import { LogicEntry, Entry, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane } from "records.xr";
-import { Tool, BenchRow } from "controls.xr";
+import { Tool } from "controls.xr";
+import { BenchRow } from "rows.xr";
 
 export component BlendGraphCard inherits Rectangle {
     in property <BlendCard> data;

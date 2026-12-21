@@ -64,6 +64,71 @@ fn drag_auto_scroll_completes_only_on_list_and_grid_views() {
 }
 
 #[test]
+fn swipe_priority_and_range_selection_use_the_declared_gesture_interfaces() {
+    for (prefix, name) in [
+        ("swipe-pr", "swipe-priority"),
+        ("gesture-re", "gesture-revision"),
+    ] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ SwipeGestureHandler {{ {prefix}|"
+        ));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == "int"),
+            "{items:?}"
+        );
+        assert!(
+            !complete_at(&format!(
+                "component App inherits Window {{ Button {{ {prefix}|"
+            ))
+            .iter()
+            .any(|item| item["label"] == name)
+        );
+    }
+    let root = workspace_fixture("range-gesture");
+    let file = root.join("range_gesture.xr");
+    std::fs::write(&file, include_str!("../../../xrack/ui/range_gesture.xr")).unwrap();
+    let uri = workspace_file_uri(&root.join("hand.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let header = r#"import { RangeGestureHandler as Strip } from "range_gesture.xr"; export component Hand inherits Window {"#;
+    for (body, name) in [
+        ("Strip { activation-d| }", "activation-distance"),
+        ("Strip { appl| }", "applied"),
+        ("Strip { is-sel| }", "is-selected"),
+        ("s := Strip {} property <bool> show <- s.prev|;", "preview"),
+        ("s := Strip {} Button { clicked => { s.can| } }", "cancel"),
+    ] {
+        let items = complete_in(&format!("{header} {body} }}"), Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "{body}: {items:?}"
+        );
+    }
+    let marked = format!(
+        "{header} s := Strip {{ stride: 40px; item-count: 4; }} property <bool> show <- s.pre|view(2); }}"
+    );
+    let source = marked.replace('|', "");
+    let report = analysis::analyze(&uri, &source, Some(&workspace));
+    assert!(
+        report.diagnostics.values().flatten().next().is_none(),
+        "{:?}",
+        report.diagnostics
+    );
+    let site = request_at("textDocument/definition", &uri, &marked, Some(&workspace));
+    assert_eq!(site["uri"], workspace_file_uri(&file));
+    let invalid = source.replace("40px", "false");
+    assert!(
+        analysis::analyze(&uri, &invalid, Some(&workspace))
+            .diagnostics
+            .values()
+            .flatten()
+            .any(|d| d["message"].as_str().is_some_and(|s| s.contains("length")))
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn full_swipe_completes_on_swipe_delegates() {
     let source = "component App inherits Window { row := SwipeDelegate { full-swipe-right: true; \
         full-swiped(side) => { if side == SwipeSide.right {} } \

@@ -30,11 +30,11 @@ struct Frame {
 }
 
 fn sample(start: &Node, end: &Node, mut report: Option<(&mut Renderer, &Buffer)>) -> Vec<Frame> {
-    let paths = ["线性进度条", "缓动进度条"].map(|name| {
+    let paths = ["linear", "eased"].map(|name| {
         [start
             .children
             .iter()
-            .position(|node| node.text("accessible-name") == Some(name))
+            .position(|node| node.element_id() == Some(name))
             .unwrap_or_else(|| panic!("missing {name} under {}", start.kind))]
     });
     let transition = SceneTransition::between(start, end);

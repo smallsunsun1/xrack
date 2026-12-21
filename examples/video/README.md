@@ -14,6 +14,6 @@ bazel run --config=media //examples/video:live
 
 1. Live playback starts muted. The panel below the seek bar shows the current bitrate, playback position, and seekable range.
 2. Drag the seek bar left and release to jump to an earlier frame. Click **Go live** to return to the live edge.
-3. Wait for playback to switch from 120 kbps to 480 kbps. Click **Simulate weak network** (模拟弱网) to throttle HLS delivery to 180 kbps and let playback drop to 120 kbps. Click **Restore network** (恢复正常) and wait for the buffer to stabilize before it switches back. Both switches use the same livestream.
+3. Wait for playback to switch from 120 kbps to 480 kbps. Click **Simulate weak network** to throttle HLS delivery to 180 kbps and let playback drop to 120 kbps. Click **Restore network** and wait for the buffer to stabilize before it switches back. Both switches use the same livestream.
 
 The seekable window holds up to twelve one-second segments. The server listens on `127.0.0.1:8785`. Press Ctrl+C to stop it and remove the temporary segments.

@@ -20,4 +20,4 @@ bazel run --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
 
 The device test uses a dedicated Android 14 or later emulator. It injects a drag gesture through the emulator console and restores navigation mode afterward. When using `bazel test`, pass `--test_env=HOME` so the emulator console can authenticate its local ADB client. The test saves screenshots of the two hosts in the Bazel test outputs.
 
-On the iPhone 16 Pro simulator, pass the built `//examples/mobile-back:ios_app` to the [iOS HID test driver](../ios/guide.zh-CN.md#测试). Use `--stack-edge-feedback` to verify pixels during the drag, cancellation, and the navigation guard.
+On the iPhone 16 Pro simulator, pass the built `//examples/mobile-back:ios_app` to the [iOS HID test driver](../ios/guide.md#tests). Use `--stack-edge-feedback` to verify pixels during the drag, cancellation, and the navigation guard.

@@ -176,8 +176,7 @@ impl<'a> Scope<'a> {
             }
             callbacks.insert(callback.name.as_str(), callback);
         }
-        if self
-            .owners
+        if Rc::make_mut(&mut self.owners)
             .insert(
                 owner.into(),
                 Owner {
@@ -715,7 +714,7 @@ impl<'a> Scope<'a> {
                         e.span,
                         e.placement_scope.as_ref(),
                     )?;
-                    if let Some(registered) = self.owners.get_mut(&child) {
+                    if let Some(registered) = Rc::make_mut(&mut self.owners).get_mut(&child) {
                         registered.repeated = e.repeat.is_some();
                     }
                 }

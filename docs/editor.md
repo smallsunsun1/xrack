@@ -4,13 +4,13 @@
 
 ## VS Code
 
-When XRack is installed, the internal functions and constants can be viewed by entering `Math.`, `Strings.`, `Model.`, `Colors.`, `Dates.`, `I18n.` and `Log.` in `.xr`. The extension provides suspension, parameter tips and diagnostics. [XRack Extension Document](../crates/xrack-lsp/vscode/README.md)
+Open an `.xr` file and type `Math.`, `Strings.`, `Model.`, `Colors.`, `Dates.`, `I18n.` or `Log.` to see available functions and constants. Hover over a symbol for its documentation or open a call for parameter hints. See the [extension guide](../crates/xrack-lsp/vscode/README.md) for navigation, rename and diagnostics.
 
-Platform VSIX and C++ SDK both contain embedded modules `Canvas2D`. The extended LSP and SDK compiler find from their respective installer directory `share/xrack/ui`. When entering `import { Canvas2D } from "xrack/ui/canvas.xr"`, both the module path and the export name are completed and you can jump to the module source code. Enter the input `Canvas` directly at the component location, or you can also choose to insert an import statement.
+The platform VSIX and C++ SDK ship standard modules under `share/xrack/ui`. For example, type `import { Canvas2D } from "xrack/ui/canvas.xr";` to explore module path completion, imported names and **Go to Definition**. You can also select an auto-import suggestion while entering a component name. Python's `xrack.load_file()` and `xrack.stubgen` resolve the modules from the active Python environment.
 
-Python's `xrack.load_file()` and `xrack.stubgen` support the same import writing and will find modules from the current Python environment load `xrack` package.
+For motion, import `AnimationSequence`, `AnimationStep` and `SpringCurve` from `xrack/ui/animation_sequence.xr`. The language server resolves aliases and can show the signature of `item-progress(name: string, index: int)`. For [selection gestures](models.md#rangegesturehandler), import `RangeGestureHandler` from `xrack/ui/range_gesture.xr`. Preview the [deal](../examples/layout/deal.xr) and [hand](../examples/layout/gestures.xr) separately to check animation timing and pointer input.
 
-If the project needs to lock a C++ SDK version, point the workspace `xrack.server.path` to the `bin/xrack-lsp` of the SDK and use `xrack-lsp.exe` under Windows. Both compilers and LSP check the relative path of the source code, then the optional `XRACK_IMPORT_PATH` and finally the installed directory `share`. `XRACK_IMPORT_PATH` Use the system path list format to add search directories to other modules libraries.
+To pin a workspace to an installed C++ SDK, set `xrack.server.path` to its `bin/xrack-lsp` executable (`xrack-lsp.exe` on Windows). Use a matching compiler and language server.
 
 The editor tracks bindings and handlers within each item. After `Tumbler { model: ["a"]; }`, completion in that body omits `count`. Editing the name of an existing binding keeps that name available. On an `ItemDelegate`, `pressed` inserts an event handler inside the body and appears as a read-only property on a receiver. With a string model, `ComboBox.current-value` accepts and returns a string. For `Tumbler` and `PathView` with a count or string model, link `current-index` to your own property to read the selection. Their direct selection observations require a record model. For a record-backed `ComboBox`, the selected value and `value-selected` handler follow the type of the value role.
 
@@ -142,7 +142,7 @@ The main interpreter preview displays the corresponding file button after the co
 
 ### Open game saves in preview
 
-[Outpost Traverse](../examples/beacon-relay/outpost-traverse.xr) Supports reading or saving `.save.json` through **Open Game Save…** and **Save Game…**. Turns off the preview and reopens the archive to restore the player position and hatch status. The toolbar displays the corresponding operation by the turnback of the component `import-save(tokens: [string]) -> bool` and `export-save() -> [string]`. The file uses a series of JSON strings with a 1 MiB cap. [Partition Archive Usage](controls.md#division-world-archive-chunkworldsavecodec)
+[Outpost Traverse](../examples/beacon-relay/outpost-traverse.xr) Supports reading or saving `.save.json` through **Open Game Save…** and **Save Game…**. Turns off the preview and reopens the archive to restore the player position and hatch status. The toolbar displays the corresponding operation by the turnback of the component `import-save(tokens: [string]) -> bool` and `export-save() -> [string]`. The file uses a series of JSON strings with a 1 MiB cap. [Partition Archive Usage](controls.md#chunk-world-saves-with-chunkworldsavecodec)
 
 **Switchback Sprint** and **Rover Relay** use the same save controls for their best ghosts. Finish a race, choose **Save Game…**, then close and reopen the preview. **Open Game Save…** restores the best route and timed splits and starts a new attempt with the ghost visible. Use the save for the matching course revision. [Ghost archive API](controls.md#raceghost2d-and-raceghost3d)
 
@@ -238,9 +238,9 @@ In **Aisle Crossing**, dispatch the two carts and choose **Close lane** before e
 
 Open **Sensor Patrol**, select **Corner**, then cycle the sensor shape. The preview shows when the same relative corner position falls inside the rectangle and outside the rounded sensor. [Sensor Patrol](../examples/beacon-relay/sensor-patrol.xr)
 
-Choose **Center**, then **Add partner** to see both occupants in **Sensor Patrol**. Moving the first scout **Outside** leaves the partner in the snapshot. Open the inspection panel to read the current count, handles and tags. [Area2D occupancy](controls.md#2d-sensory-area)
+Choose **Center**, then **Add partner** to see both occupants in **Sensor Patrol**. Moving the first scout **Outside** leaves the partner in the snapshot. Open the inspection panel to read the current count, handles and tags. [Area2D occupancy](controls.md#2d-trigger-areas)
 
-In **Sensor Patrol**, select **Outside**, then **Dash**. The scout crosses the sensor between displayed poses. Watch the entry percentage for first contact along the dash and the crossing count. Choose **Teleport** to reposition it and retain the previous crossing count. [Area2D crossings](controls.md#2d-sensory-area)
+In **Sensor Patrol**, select **Outside**, then **Dash**. The scout crosses the sensor between displayed poses. Watch the entry percentage for first contact along the dash and the crossing count. Choose **Teleport** to reposition it and retain the previous crossing count. [Area2D crossings](controls.md#2d-trigger-areas)
 
 In **Tempo Relay**, choose **Save**, let the two bodies roll, then use **Pause menu** and **Retry**. The displayed game tick and each marker's position and angle return to the checkpoint. Close the menu to resume motion. [Tempo Relay](../examples/beacon-relay/tempo-relay.xr) · [Rigid-body checkpoints](controls.md#rigid-body-motion-checkpoints)
 
@@ -537,7 +537,7 @@ Declaration `Model3D` can be selected at the preview midpoint, and either Option
 
 When you select objects that can be located in the static grid, the panel displays the resource path, as well as the extra-chain resources in the glTF/GLB list and the number of embedded pictures. **Reveal asset** Position the file in the resource manager, **Replace mesh…** selects a new GLB, glTF, OBJ or height PNG. The direct reference only replaces `@mesh-url` path, `auto-lod` and other options follow the original settings. The inherited grid is written overwrited in the selected record. The remodeling will replay the preview and remain in the buffer zone as a revocable editor. Bazel builds the assets distributed with the application and is still read from `xr_ui_library(assets = ...)`.
 
-After attaching **Sync Editor to Running App** to the interpreter primary window, **3D scene** displays the view and model level in operation. Option-click 3D objects can select the node from the original window, and the panel shows the current model line, world position and material slots. panel selects the node, and the original window draws the projection position mark. **Go to Viewport Source** Opens the source code of the corresponding viewport to check its model binding. The line generated by the host recorder tracks the object ID, and retains the selected identity when the line is reset or temporarily disappears. When you open visual statistics, the sample follows the selected view. [Pilot recording back.](../examples/driving_sim/guide.zh-CN.md#回放外部录制)
+After attaching **Sync Editor to Running App** to the interpreter primary window, **3D scene** displays the view and model level in operation. Option-click 3D objects can select the node from the original window, and the panel shows the current model line, world position and material slots. panel selects the node, and the original window draws the projection position mark. **Go to Viewport Source** Opens the source code of the corresponding viewport to check its model binding. The line generated by the host recorder tracks the object ID, and retains the selected identity when the line is reset or temporarily disappears. When you open visual statistics, the sample follows the selected view. [Pilot recording back.](../examples/driving_sim/guide.md#replay-an-external-recording)
 
 ## 3D viewport statistics
 

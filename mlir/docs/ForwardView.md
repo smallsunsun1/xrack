@@ -1,27 +1,27 @@
-# 按设备估算成本与前向渲染图联合优化
+# Device costs and joint optimization of the forward render graph
 
-> 当前默认路径和新接口见[统一场景](UnifiedScene.md)。下文中旧版本的测量保留当时的配置。
+> For the current default path and new interfaces, refer to [Unified scenes](UnifiedScene.md). Historical measurements retain their original configurations.
 
-[Ironwood](../../examples/ironwood/ironwood.xr) 的战斗视图用到方向光阴影、点光源、环境光遮蔽和多重采样。它没有启用自定义模糊链，默认的环境光遮蔽也没有柔化阶段。判断这些优化对实战的意义，需要用游戏本身的输入跑整帧。
+The combat view in [Ironwood](../../examples/ironwood/ironwood.xr) uses directional light shadows, point light sources, ambient light occlusion, and multiple sampling. It does not have a custom blur chain enabled, and the default ambient light occlusion also lacks a softening stage. To determine the significance of these optimizations in real-world scenarios, it is necessary to run the entire frame using the game's own input.
 
-新版的管线预热、几何分组复用、运行时自动选择和实际游戏对照见[整帧调优](FrameProfile.md)。下文保留单独比较调度和接收端特化的方法及原始结果。
+For the warm-up of the new pipeline, geometric grouping reuse, automatic selection during runtime, and comparison with the actual game results, please refer to [Whole frame optimization](FrameProfile.md). This guide retains separate comparisons between the dispatch method and the method specifically for the receiver, as well as the original results.
 
-## 入口和隔离
+## Entry points and scope
 
-普通 `xrack_renderer_wgpu` 已使用 Rust 规划和 Naga 特化。下文的 MLIR 实验需要同时选择 `//crates/xrack-renderer-wgpu:xrg_renderer`、`--define=xrg_live=true` 和 `XRACK_XRG_VIEW`。更新图里的纯任务权重时，未设置权重的调用方保持原来的稳定顺序。实验不修改 Ironwood 的场景、画质、灯数、网格、模拟频率或资源。
+The ordinary `xrack_renderer_wgpu` has been planned using Rust and is specialized for Naga. The MLIR experiment below requires selecting `//crates/xrack-renderer-wgpu:xrg_renderer`, `--define=xrg_live=true`, and `XRACK_XRG_VIEW` simultaneously. When updating the task weights in the diagram, callers without set weights will maintain their original stable order. The experiment does not modify Ironwood's scene, image quality, number of lights, mesh, simulation frequency, or resources.
 
-| 模式 | 规划器 | 调整前置 Pass 顺序 | 特化场景着色器 |
+| Mode | Planner | Adjust the order of the pre-Pass steps | Special Scene Shader |
 |---|---|---|---|
-| 普通目标 | 原执行器 | 关 | 关 |
-| 实验目标，不设置变量 | 原执行器 | 关 | 关 |
-| `order` | MLIR | 开 | 关 |
-| `receiver` | MLIR | 关 | 开 |
-| `joint` | MLIR | 开 | 开 |
-| `rust` | Rust 参考实现 | 开 | 开 |
+| Standard targets | Original executor | Off | Off |
+| Experiment objective: no variables set | Original executor | Off | Off |
+| `order` | MLIR | On | Off |
+| `receiver` | MLIR | Off | On |
+| `joint` | MLIR | On | On |
+| `rust` | Rust Reference Implementation | On | On |
 
-图在 [Scene3D](../../crates/xrack-renderer-wgpu/src/scene3d/mod.rs) 的可见性、材质、阴影请求与 AO 脏标记都已确定后构建。[视图规划器](../../crates/xrack-renderer-wgpu/src/scene3d/render_world.rs)按设备实例缓存至多 32 个结构键。外部扩展和捕获视图不进入该路径。重放中同一结构只需在首次遇到时构建。使用 `XRACK_XRG_DUMP=1` 检查真实输入、优化后 SSA、选用的采样数和图编译时间。
+The image is constructed after the visibility of [Scene3D](../../crates/xrack-renderer-wgpu/src/scene3d/mod.rs), material properties, shadows requests, and AO dirty flags are determined. [View Planner](../../crates/xrack-renderer-wgpu/src/scene3d/render_world.rs) caches up to 32 structure keys per device instance. External extensions and capture views do not enter this path. The same structure is only reconstructed when encountered for the first time during playback. `XRACK_XRG_DUMP=1` is used to check the actual input, optimized SSA, selected sampling numbers, and image compilation time.
 
-## 图和着色器如何配合
+## How the graph and shaders interact
 
 ```text
 shadow.atlas ───────────────────┐
@@ -29,27 +29,27 @@ ao.depth → ao.evaluate → [soften] ├→ view.forward → [display.resolve]
 lighting.clusters ──────────────┘
 ```
 
-1. [Rust 视图描述](../bindings/rust/graph/view.rs)用独立节点描述各阶段。命中缓存的 AO 结果作为已有输入。光源分组描述现有的 CPU 侧数据准备，阴影请求可能命中缓存。图节点数与 GPU Pass 数应分别统计。主场景与显示输出仍由原有执行器负责实际绘制。
-2. [MLIR 调度](../lib/Dialect/XRG/Transforms/Schedule.cc)沿依赖计算最长路径权重，在汇合处先访问较重的独立分支。相同权重保留原先次序，操作数顺序不变。深度、AO 与阴影各自读写不同的目标。在已知 GPU 类别上，AO 分支优先时录制顺序为 AO 深度、AO 计算、阴影深度、主场景、显示输出。这样独立的阴影光栅工作有机会覆盖计算等待。实际重叠程度取决于驱动。执行前检查拓扑、输出根和 AO 阶段连续性。
-3. [xrg-specialize-receiver](../lib/Dialect/XRG/Transforms/SpecializeReceiver.cc)检查前向绘制的直接 SSA 输入。只有唯一的阴影图生产者、唯一的光源分组、17 至 32 个灯、统一的 4/8/16 次固定采样才可发出 `xrg.receiver_taps`。在 [C ABI](../include/xrack-c/Render.h) 返回后，Rust 独立检查生产者和采样证据。光源绑定前再检查实际阴影槽位。蓝噪声、不同采样数、世界单位半径及零半径保留通用着色器。
-4. [Naga 特化](../../crates/xrack-renderer-wgpu/src/scene3d/render_world/receiver.rs)使用宿主标准材质库的类型与函数句柄，把最多一个 32 位字的灯光掩码转换为掩码加尾零计数，展开固定 PCF 采样，维持原来偏移表、比较采样、图集边缘处理与加法顺序。保留原来的阴影层、坐标映射和光源贡献。通过验证后直接提交 Naga 模块。管线键包含采样数。自定义着色器和不兼容的几何变体继续使用原路径。
+1. [Rust view description](../bindings/rust/graph/view.rs) describes each stage using independent nodes. The AO results that are cached will be used as existing inputs. The grouping of light sources describes the existing CPU-side data preparation, and shadow requests may hit the cache. The number of graph nodes and the number of GPU passes should be counted separately. The main scene and display output are still handled by the original executors for actual rendering.
+2. [MLIR dispatch](../lib/Dialect/XRG/Transforms/Schedule.cc) follows the longest path weight for dependency calculations. At the confluence point, the more significant independent branches are accessed first. The same weights are retained in their original order, and the order of operands remains unchanged. Depth, AO, and shadows each have different targets for reading/writing. For known GPU categories, when the AO branch is prioritized, the recording order is AO depth, AO calculation, shadow depth, main scene, and display output. This allows independent shadow raster operations to cover the computation wait time. The actual overlap degree depends on the driver. Check the topology, output root, and continuity of the AO stage before execution.
+3. [xrg-specialize-receiver](../lib/Dialect/XRG/Transforms/SpecializeReceiver.cc) checks the direct SSA input for forward-painted shadows. Only when there is a unique shadow map producer, a unique light group, 17 to 32 lights, and uniform 4/8/16 fixed-sample resolutions can `xrg.receiver_taps` be emitted. After the return of [C ABI](../include/xrack-c/Render.h), Rust independently checks the producers and sampling evidence. The actual shadow slots are checked before the light binding. Blue noise, different sampling rates, world unit radius, and zero radius are retained in a universal shader.
+4. In [Naga-specific features](../../crates/xrack-renderer-wgpu/src/scene3d/render_world/receiver.rs), the type and function handle used by the host's standard material library are utilized to convert the maximum of 32-bit light mask values into a mask plus an additional zero-counting. The fixed PCF sampling is maintained, along with the original offset table, comparison sampling, set edge processing, and addition order. The original shadow layer, coordinate mapping, and light contribution are retained. After verification, the data is directly submitted to the Naga module. The pipeline key includes the number of samples. Custom shaders and incompatible geometric variants continue to use the original path.
 
-目前联合优化覆盖前向视图的这些生产者和消费者。主场景与 HDR 输出仍有独立的资源边界。不同视口、UI 合成和窗口呈现没有并入该图。
+Currently, the joint optimization covers the forward view of producers and consumers. The main scene and HDR output still have separate resource boundaries. Different viewport settings, UI synthesis, and window rendering are not included in this diagram.
 
-## 成本模型
+## Cost model
 
-[公共模型](../bindings/rust/graph/cost.rs)把合法性和候选排序分开。设备上报的临时附件内存收益、设备类别、工作组上限、共享内存上限和固定子组宽度参与选择。只在子组上下限相同时使用已知宽度。软件设备和未知架构不会预设 AO 有重叠收益。硬件档位提供初选，真实执行时间仍以每个设备的反馈为准。
+[Public model](../bindings/rust/graph/cost.rs) separates legitimacy and candidate sorting. The temporary attachment memory benefits reported by devices, device category, upper limit of workgroup, upper limit of shared memory, and participation in fixed subgroup widths are all considered. Only the known width is used when the upper and lower limits of the subgroup are applicable. For software devices and devices with unknown architectures, there is no overlap in AO benefits. The hardware configuration provides a preliminary selection, but the actual execution time is still determined based on the feedback from each device.
 
-| 用途 | 初选 | 后续反馈 |
+| Purpose | Initial choice | Subsequent feedback |
 |---|---|---|
-| 前向视图 | 根据可并行的分支及依赖工作量排序，检查接收端特化条件 | 固定模式保持选定路径，另可启用[整帧选优](FrameProfile.md) |
-| 自定义邻域特效 | 整图工作组写入量、局部存储压力、重算量和子组利用率 | 同设备同类工作的两次结果需一致且有明确优势，才向新键传递候选初值。当前图仍需独立计时，精确键优先 |
-| Bloom | 对原来的像素、边界与写回估算按设备调整，排除超限分块 | 复用现有候选与工作组反馈 |
-| AO 柔化 | 从硬件允许的 8×8、16×4、32×4 中选初值 | 复用已有时间戳和漂移复核 |
+| Front view | Sort the branches that can be parallelized and the dependencies based on the amount of work involved. Check the specialized conditions for the receiver side | In fixed mode, the selected path is retained. Additionally, [Select the best frame](FrameProfile.md) can be enabled |
+| Custom neighborhood effects | Total workgroup write operations, local storage pressure, recalculation volume, and sub-group utilization rate | The results of the same operation on the same device should be consistent, and there must be a clear advantage for the new key to be considered as a candidate. The current graph still requires independent timing. The precise key should be given priority |
+| Bloom | Adjust the original pixels, boundaries, and write-back estimates according to the device, and exclude those blocks that exceed the limit | Reuse existing candidates and workgroup feedback |
+| AO softening | Choose the initial value from the allowed options: 8×8, 16×4, or 32×4 | Reuse existing timestamps and perform drift review |
 
-分块、统一内存、独显、未知设备的邻域写入量初始分界分别为 64、96、192、48 MiB，再按线程容量、共享存储占比和子组填充下调。它们是启发式参数。软件设备采用保守路径。这些数值并非设备带宽或内存分配上限。当前只有 M1 Max 的真实 GPU 数据。不同硬件档位的合成测试只能验证分支和约束，迁移到其他设备应重跑下面的回放。
+The initial thresholds for block division, unified memory, dedicated graphics, and write operations from neighboring devices are 64, 96, 192, and 48 MiB, respectively. These values are adjusted based on thread capacity, shared storage ratio, and group filling. They serve as heuristic parameters. The software device adopts a conservative approach. These numbers do not represent the maximum bandwidth or memory allocation for devices. Currently, only real GPU data for M1 Max is available. Synthetic tests for different hardware configurations can only verify branches and constraints. If migrating to other devices, the replay should be run again.
 
-## 复测
+## Reproduce the comparison
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -61,43 +61,43 @@ python3 mlir/benchmarks/ironwood.py --plain "$bin/frame_bench" \
   --experimental "$bin/xrg_frame_bench" --output "$out/runs"
 ```
 
-`--require-receiver` 额外断言设备启用了专用接收端。`--frames` 和 `--check` 分别设置每进程的正式帧数和单独的画面回读帧数。每次使用一个全新的输出子目录。脚本只会把诊断数据和截图写入指定目录，原始 RGBA 对照在临时目录中完成。
+`--require-receiver`: Additional assertions for devices enable a dedicated receiver. `--frames` and `--check`: Each process has its own number of frames and separate readback frames. A new output sub-directory is used each time. The script only writes diagnostic data and screenshots to the specified directory, while the original RGBA data is processed in a temporary directory.
 
-[游戏回放](../../examples/ironwood/frame_bench.rs)通过 `UiDriver` 启动真实 Rust 模拟和 AOT 界面。种子为 33471，按指令卡和小地图下令，进入敌方视野并在第 134 步聚焦英雄。每次推进 50 ms 的模拟时间。每个进程先推进 110 步，再画 16 个预热帧，正式记录第 127 至 174 步。固定逻辑视口 1280×720，使用游戏自带的 UHD 开关与三倍输出比例测试 3840×2160。
+[replay](../../examples/ironwood/frame_bench.rs) starts the real Rust simulation and AOT interface through `UiDriver`. The seed is 33471. Follow the commands and the minimap to enter the enemy's sight and focus on the hero at step 134. Each simulation time advances by 50 ms. Each process first advances 110 steps, then 16 warm-up frames are displayed, and the actual recording spans steps 127 to 174. The fixed logic viewport is 1280×720. Use the game's UHD switch and triple output ratio to test 3840×2160.
 
-计时从游戏更新前开始，包含 UI 和布局刷新、场景绘制、HUD、命令提交和 GPU 完成等待。每帧同步完成，主测试关闭时间戳采集与像素回读。`wait_ns` 包含队列和驱动等待，不能作为纯 GPU 耗时。这个端点测量的是离屏完成延迟，不能换算成显示帧率或输入到上屏延迟。首次绘制单列，包含首次管线创建等成本，系统驱动缓存未清空。
+The timing starts from before the game update, including UI and layout refresh, scene rendering, HUD display, command submission, and GPU completion waiting. Each frame is synchronized, and the timestamp collection and pixel readback are performed after the main test is completed. `wait_ns` includes queue and driver waiting time. It cannot be used as pure GPU time. This endpoint measures the offscreen completion latency, and it cannot be converted into the frame rate or input to the on-screen latency. The first rendering in a single column includes the cost of the first pipeline creation, and the system driver cache is not cleared.
 
-[测试脚本](../benchmarks/ironwood.py)在每种尺寸上按六种顺序轮换全新进程，控制先后次序影响。每帧核对模拟步、友敌数量、场景绘制、实例、AO、软化和阴影工作量。每种配置另跑一次诊断，使用 GPU 时间戳定位工作，按帧逐字节核对 RGBA8。时间戳可重叠，不把各 Pass 之和当作整帧耗时。
+In [Test script](../benchmarks/ironwood.py), the entire process is rotated in six sequences for each size, with the order of execution affecting the results. Each frame involves checking the simulation steps, the number of friends and enemies, scene rendering, instances, AO, softening, and shadow processing. Each configuration is tested separately using a diagnostic tool, and GPU timestamps are used to determine the work time. RGBA8 is checked byte by byte per frame. The timestamps can overlap, and the total time of all passes is not considered as the time taken for a complete frame.
 
-## 实测结果
+## Results
 
-Apple M1 Max，Metal。Bazel 使用 opt 配置并开启 `fast-ui`。两种尺寸各有 6 个策略，每种策略独立启动 6 次。共保留 3,456 帧。P50 与 P95 取每组 288 个正式帧，48 帧总时间取 6 轮中位数。节省比例以同尺寸普通目标的总时间中位数为基准。负数表示增加。胜出次数按同一轮次两种路径的总时间比较。
+Apple M1 Max, Metal. Bazel uses opt configuration and enables `fast-ui`. There are 6 strategies for each size, with each strategy being activated 6 times. A total of 3,456 frames are retained. For P50 and P95, 288 official frames are taken from each group, and the total time of 48 frames is calculated as the median of 6 rounds. The savings ratio is based on the median of the total time for the regular targets of the same size. Negative numbers indicate an increase. The number of wins is determined by comparing the total time of the two paths within the same round.
 
-| 输出 | 路径 | P50 ms | P95 ms | 48 帧 ms | 节省 | 胜出 |
+| Output | Path | P50 ms | P95 ms | 48 frames per millisecond | Savings | Winner |
 |---|---|---:|---:|---:|---:|---:|
-| 720p | 普通渲染器 | 19.89 | 29.15 | 1015.50 | — | — |
-| 720p | 实验目标，关闭优化 | 20.14 | 28.71 | 1032.29 | -1.65% | 1/6 |
-| 720p | 仅调度 | 20.26 | 30.19 | 1037.79 | -2.19% | 1/6 |
-| 720p | 仅着色器特化 | 19.68 | 29.89 | 1007.16 | 0.82% | 4/6 |
-| 720p | MLIR 联合优化 | 19.69 | 29.06 | 1007.62 | 0.78% | 3/6 |
-| 720p | Rust 参考计划与同一特化 | 19.94 | 30.13 | 1017.03 | -0.15% | 3/6 |
-| 4K | 普通渲染器 | 46.52 | 55.60 | 2279.61 | — | — |
-| 4K | 实验目标，关闭优化 | 46.68 | 55.69 | 2291.67 | -0.53% | 4/6 |
-| 4K | 仅调度 | 46.03 | 56.20 | 2255.62 | 1.05% | 4/6 |
-| 4K | 仅着色器特化 | 39.66 | 48.31 | 1930.36 | 15.32% | 6/6 |
-| 4K | MLIR 联合优化 | 39.40 | 48.14 | 1928.44 | 15.40% | 6/6 |
-| 4K | Rust 参考计划与同一特化 | 39.41 | 48.63 | 1944.41 | 14.70% | 6/6 |
+| 720p | General renderer | 19.89 | 29.15 | 1015.50 | — | — |
+| 720p | Experiment objective: Disable optimization | 20.14 | 28.71 | 1032.29 | -1.65% | 1/6 |
+| 720p | only dispatch | 20.26 | 30.19 | 1037.79 | -2.19% | 1/6 |
+| 720p | Shader-specific | 19.68 | 29.89 | 1007.16 | 0.82% | 4/6 |
+| 720p | Joint optimization of MLIR | 19.69 | 29.06 | 1007.62 | 0.78% | 3/6 |
+| 720p | Rust Reference Plan and the same specialization | 19.94 | 30.13 | 1017.03 | -0.15% | 3/6 |
+| 4K | General renderer | 46.52 | 55.60 | 2279.61 | — | — |
+| 4K | Experiment objective: Disable optimization | 46.68 | 55.69 | 2291.67 | -0.53% | 4/6 |
+| 4K | only dispatch | 46.03 | 56.20 | 2255.62 | 1.05% | 4/6 |
+| 4K | Shader-specific | 39.66 | 48.31 | 1930.36 | 15.32% | 6/6 |
+| 4K | Joint optimization of MLIR | 39.40 | 48.14 | 1928.44 | 15.40% | 6/6 |
+| 4K | Rust Reference Plan and the same specialization | 39.41 | 48.63 | 1944.41 | 14.70% | 6/6 |
 
-4K 下，联合优化每轮比普通目标快 10.88% 至 16.78%，主要收益来自接收端特化。仅调度的差异较小，不能把 15.40% 归因于改变录制顺序。使用同样的 Naga 特化，Rust 参考计划也节省了 14.70%。MLIR 的贡献在于沿图的 SSA 边验证哪些输入可以共同特化。当前数据不足以说明 MLIR 生成的执行计划比同样优化过的 Rust 计划更快。720p 下，联合方案只赢了 3 轮，未观察到稳定的整帧优势。
+At 4K, the combined optimization results in a 10.88% to 16.78% faster performance per round compared to the regular target. The main benefit comes from the specialization of the receiver. The difference in dispatch is minimal, and 15.40% of the improvement cannot be attributed to changes in the recording order. Using the same Naga specialization, the Rust reference plan also saves 14.70%. The contribution of MLIR lies in verifying which inputs can be specialized together along the SSA edge of the graph. The current data is not sufficient to show that the execution plan generated by MLIR is faster than the similarly optimized Rust plan. At 720p, the combined solution only won in 3 rounds, and no stable frame advantage was observed.
 
-4K 联合方案在第 134 步聚焦英雄时出现尖峰。以下数值按同一模拟步取 6 次中位数，分项分别计算。
+The 4K joint solution shows spikes during step 134 when focusing on heroes. The following values are the median values of 6 measurements taken at the same step. Each item is calculated separately.
 
-| 模拟步 | 游戏和布局 ms | 录制与提交 ms | GPU 完成等待 ms | 整帧 ms |
+| Simulated steps | Games and strategies: MS | Record and submit it | Time in milliseconds required for GPU to complete the wait | Entire frame: ms |
 |---|---:|---:|---:|---:|
 | 133 | 8.84 | 3.52 | 27.67 | 39.56 |
 | 134 | 23.92 | 29.46 | 13.45 | 67.12 |
 | 135 | 8.13 | 3.80 | 25.07 | 36.96 |
 
-这次尖峰伴随两次模拟点击、镜头切换与场景变化。主要增加量在游戏更新和命令录制阶段，等待时间反而降低。原始路径第 134 步为 72.24 ms。若要进一步定位这次切换，可在事件派发、场景准备和上传处分别增加计时。
+This peak was accompanied by two simulated clicks, a camera switch, and a scene change. The main increase occurred during the game update and command recording phases, while the wait time was reduced. The original path step 134 lasted 72.24 ms. To further identify this switch, timing can be added at the event distribution, scene preparation, and upload stages.
 
-首次绘制跨度为 214 至 2,723 ms，包含上传和底层管线创建，未清空驱动缓存。独立的 4K 诊断回放中，带 IR 导出的首次 MLIR 图规划约 0.345 ms，Rust 参考规划约 0.0035 ms。此计时不包含 Naga 和设备管线创建。正式测量不会输出 IR。诊断回放覆盖第 127 至 142 步，每个尺寸和策略都保存最终截图与通道哈希。32 张普通目标参考图和 160 张被测图逐帧比较，RGBA8 逐字节相同。这不保证着色器内部的高精度值在所有设备上逐位相同。
+The first rendering took between 214 and 2,723 milliseconds, including the upload process and the creation of the underlying pipeline. The driver cache was not cleared. In the independent 4K diagnostic replay, the first MLIR graph planning, including IR export, took approximately 0.345 milliseconds, while the Rust reference planning took about 0.0035 milliseconds. This time stamp does not include the creation of the Naga and device pipelines. Formal measurements will not output IR. The diagnostic replay covered steps 127 to 142, and final screenshots and channel hashes were saved for each size and strategy. 32 ordinary reference images and 160 test images were compared frame by frame, and the RGBA8 values were identical byte by byte. This does not guarantee that the high-precision values within the shader will be exactly the same on all devices.

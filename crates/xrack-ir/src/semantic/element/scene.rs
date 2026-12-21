@@ -15,7 +15,7 @@ impl<'a> MemberContext<'a, '_> {
         self,
         b: &'a ast::Binding,
         scope: &Scope<'_>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<bool> {
         if self.lower_scene_node(b, scope, lowered)? {
             return Ok(true);
@@ -146,7 +146,7 @@ impl<'a> MemberContext<'a, '_> {
         self,
         b: &'a ast::Binding,
         scope: &Scope<'_>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<bool> {
         let Self {
             kind,

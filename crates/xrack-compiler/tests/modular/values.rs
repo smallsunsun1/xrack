@@ -24,6 +24,7 @@ fn another_value_table_drives_the_existing_native_window() -> Result<(), Box<dyn
             prefix: "late",
             units: &declarations,
             budget: 0,
+            panel_shards: None,
             pack: None,
         },
         true,
@@ -34,6 +35,7 @@ fn another_value_table_drives_the_existing_native_window() -> Result<(), Box<dyn
         .ok_or("Missing literals")?
         .1;
     assert_ne!(declared, values);
+    late_mounts::install()?;
     assert!(late::install_aot_data(vec![]).is_err());
     late::install_aot_data(serde_json::from_slice(&values)?)?;
     let app = late::Example::new();

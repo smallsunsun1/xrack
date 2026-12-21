@@ -7,6 +7,7 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     marker::PhantomData,
+    rc::Rc,
 };
 use xrack_syntax::ast::{Parameter, Span, Type};
 use xrack_syntax::builtins::ItemKind;
@@ -50,14 +51,44 @@ impl Drop for PassManager {
 /// An owned MLIR module. Read-only handles borrow it and cannot survive a pass run.
 pub struct Module {
     raw: ffi::MlirModule,
-    context: Context,
+    context: Rc<Context>,
     verified: Cell<bool>,
     visual_cache_plan: bool,
     _retained_bytecode: Option<Vec<u8>>,
 }
 
+/// One previously optimized, verified generation. Compare the complete
+/// raw bytecode *after* text embedding. A match requires identical resources,
+/// source locations, records and bodies. No untrusted bytecode is imported.
+#[derive(Default)]
+pub struct OptimizationCache {
+    entry: Option<(Vec<u8>, PreparedModule)>,
+    hit: bool,
+}
+
+impl OptimizationCache {
+    pub fn hit(&self) -> bool {
+        self.hit
+    }
+
+    pub fn optimize(&mut self, module: Module) -> Result<Module, String> {
+        self.hit = false;
+        let key = module.prepare_transfer()?.bytecode;
+        if let Some((previous, ir)) = &self.entry
+            && previous == &key
+        {
+            self.hit = true;
+            return ir.clone().open();
+        }
+        let optimized = module.run_pipeline(false)?;
+        self.entry = Some((key, optimized.prepare_transfer()?));
+        Ok(optimized)
+    }
+}
+
 /// An in-process transfer of verified IR to a context on another thread.
 #[doc(hidden)]
+#[derive(Clone)]
 pub struct PreparedModule {
     bytecode: Vec<u8>,
     visual_cache_plan: bool,
@@ -90,7 +121,14 @@ impl Drop for Module {
 
 impl Module {
     pub(crate) fn empty() -> Self {
-        let context = Context::new();
+        Self::in_context(Rc::new(Context::new()))
+    }
+
+    pub(crate) fn empty_sibling(&self) -> Self {
+        Self::in_context(self.context.clone())
+    }
+
+    fn in_context(context: Rc<Context>) -> Self {
         let raw = unsafe { ffi::mlirModuleCreateEmpty(ffi::mlirLocationUnknownGet(context.0)) };
         Self {
             raw,
@@ -98,6 +136,35 @@ impl Module {
             verified: Cell::new(false),
             visual_cache_plan: false,
             _retained_bytecode: None,
+        }
+    }
+
+    /// Copy the freshly lowered IR before resource embedding and passes.
+    /// The two owned modules share only their interned context.
+    pub(crate) fn copy_raw(&self) -> Self {
+        debug_assert!(self._retained_bytecode.is_none());
+        let raw = unsafe {
+            ffi::mlirModuleFromOperation(ffi::mlirOperationClone(ffi::mlirModuleGetOperation(
+                self.raw,
+            )))
+        };
+        Self {
+            raw,
+            context: self.context.clone(),
+            verified: Cell::new(false),
+            visual_cache_plan: false,
+            _retained_bytecode: None,
+        }
+    }
+
+    pub(crate) fn append_component(&mut self, op: OperationRef<'_>) {
+        // Only complete isolated components are copied. No operand can
+        // point into the previous generation or into another context.
+        assert_eq!(op.kind(), OperationKind::Component);
+        let (context, body) = self.builder_handles();
+        unsafe {
+            assert_eq!(context.ptr, ffi::mlirOperationGetContext(op.raw).ptr);
+            ffi::mlirBlockAppendOwnedOperation(body, ffi::mlirOperationClone(op.raw));
         }
     }
 
@@ -123,7 +190,7 @@ impl Module {
         })?;
         Ok(Self {
             raw,
-            context,
+            context: Rc::new(context),
             verified: Cell::new(false),
             visual_cache_plan: false,
             _retained_bytecode: None,
@@ -231,14 +298,18 @@ impl Module {
     }
 
     /// Consume the module before running mutating passes, invalidating old borrows.
-    pub fn optimize(mut self) -> Result<Self, String> {
+    pub fn optimize(self) -> Result<Self, String> {
+        self.run_pipeline(true)
+    }
+
+    fn run_pipeline(mut self, verify_each: bool) -> Result<Self, String> {
         self.verify()?;
         self.verified.set(false);
         capture_diagnostics(&self.context, || {
             let manager = PassManager(unsafe { ffi::mlirPassManagerCreate(self.context.0) });
             // The operation, manager and dialect all belong to this context.
             unsafe {
-                ffi::mlirPassManagerEnableVerifier(manager.0, true);
+                ffi::mlirPassManagerEnableVerifier(manager.0, verify_each);
                 ffi::xrackMlirAddPipeline(manager.0);
                 let result =
                     ffi::mlirPassManagerRunOnOp(manager.0, ffi::mlirModuleGetOperation(self.raw));
@@ -246,7 +317,12 @@ impl Module {
                 if result.value == 0 {
                     return Err("XR optimization pipeline failed");
                 }
-                if !ffi::xrackMlirVerifyModule(self.raw) {
+                // Iteration retains full input and output verification, but
+                // avoids verifying every intermediate representation.
+                if (!verify_each
+                    && !ffi::mlirOperationVerify(ffi::mlirModuleGetOperation(self.raw)))
+                    || !ffi::xrackMlirVerifyModule(self.raw)
+                {
                     return Err("optimized XR module verification failed");
                 }
             }
@@ -567,7 +643,55 @@ pub struct OperationRef<'m> {
     owner: PhantomData<&'m Module>,
 }
 
+/// A declaration's data without locations, SSA numbering or nested bodies.
+#[derive(PartialEq, Eq)]
+pub struct Declaration {
+    name: String,
+    attributes: Vec<(Vec<u8>, Vec<u8>)>,
+    inputs: Vec<String>,
+}
+
 impl<'m> OperationRef<'m> {
+    pub fn declaration(self) -> Declaration {
+        // Printing individual operation bodies would number SSA values
+        // throughout the enclosing region once for every declaration.
+        let mut attributes = Vec::new();
+        // The module owns every attribute. Copy both name and value while
+        // that module is borrowed and the synchronous callback is active.
+        unsafe {
+            for index in 0..ffi::mlirOperationGetNumAttributes(self.raw) {
+                let attr = ffi::mlirOperationGetAttribute(self.raw, index);
+                let name = bytes(ffi::mlirIdentifierStr(attr.name)).to_vec();
+                let mut value = Vec::new();
+                ffi::mlirAttributePrint(attr.attribute, Some(append_bytes), data(&mut value));
+                attributes.push((name, value));
+            }
+        }
+        Declaration {
+            name: self.name().to_owned(),
+            attributes,
+            inputs: (0..self.operand_count())
+                .filter_map(|i| self.operand(i))
+                .map(|v| v.type_name())
+                .collect(),
+        }
+    }
+
+    /// Exact in-process comparison of isolated top-level XR operations.
+    /// Include regions and diagnostic locations. These bytes are never loaded.
+    pub fn definition_bytes(self) -> Vec<u8> {
+        assert!(matches!(
+            self.kind(),
+            OperationKind::Component | OperationKind::RecordDecl
+        ));
+        let mut output = Vec::new();
+        // The writer borrows the operation and output synchronously.
+        unsafe {
+            ffi::mlirOperationWriteBytecode(self.raw, Some(append_bytes), data(&mut output));
+        }
+        output
+    }
+
     pub(crate) fn identity(self) -> usize {
         self.raw.ptr as usize
     }

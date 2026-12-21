@@ -2,6 +2,12 @@
 
 [Back to the project README](../README.md)
 
+## Choosing a setup
+
+- Use [native Rust views](#write-a-native-view-entirely-in-rust) for a typed widget tree authored in Rust.
+- For a declarative application, pair [the runtime and build helper](#use-xrack-in-a-cargo-project). Keep the helper, runtime, test crate and any explicit compiler override on the same release. The snippets below target the next release. Use the [source build](development.md#build-and-run) until the packages are available.
+- Compile `.xr` files from their original paths so relative imports and assets resolve. Use the bundled [animation sequence](controls.md#animationsequence-and-springcurve) and [range gesture](models.md#rangegesturehandler) modules through their `xrack/ui/` imports.
+
 ## Write a native view entirely in Rust
 
 The source checkout includes [Phase Lock](../examples/rust-native/src/lib.rs), a standalone game with a timing strip, a stack of pickable 3D plates and a restart button. Run it from the repository root.
@@ -317,7 +323,7 @@ SDK widget selection uses public names. The codec and history names remain uncha
 
 ## Use XRack in a Cargo project
 
-These instructions use XRack `0.14.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.
+These instructions use XRack `0.15.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.
 
 Create an application using Rust 1.99.1 or later.
 
@@ -331,10 +337,10 @@ Add these sections to `Cargo.toml`. `xrack` is the only runtime dependency the e
 
 ```toml
 [dependencies]
-xrack = "=0.14.0"
+xrack = "=0.15.0"
 
 [build-dependencies]
-xrack-build = "=0.14.0"
+xrack-build = "=0.15.0"
 ```
 
 Save the interface as `ui/app.xr`.
@@ -473,7 +479,7 @@ With XRack's `media` feature enabled, `xrack::run` and `xrack::run_desktop` regi
 
 ```toml
 [dependencies]
-xrack = { version = "=0.14.0", features = ["media"] }
+xrack = { version = "=0.15.0", features = ["media"] }
 ```
 
 The media libraries are shipped with the app executable. Supported targets are macOS arm64, Linux GNU arm64 and x64, and Windows MSVC arm64 and x64. Custom hosts register the backend by calling `xrack::install_media()`. To use a different media library, point `XRACK_MEDIA_LIBRARY` at the absolute path to a compatible library. Release assets include the corresponding FFmpeg source and build configuration. [MediaPlayer usage](controls.md#mediaplayer)

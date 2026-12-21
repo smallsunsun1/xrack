@@ -22,4 +22,4 @@ Move with the arrow keys or WASD. Approach the amber and blue mechanisms, then c
 | [Transform handles](transform_handles.xr) | Use viewport tools to move, rotate, and scale a model in the editor. |
 | [Render capture](capture_data_outputs.xr) | Inspect named texture outputs used by later passes. |
 
-The [3D guide](../../docs/scene3d.md) maps features to runnable examples. The [detailed walkthrough in Chinese](guide.zh-CN.md) includes individual Bazel targets, rendering diagnostics, physics, asset import, and scene editing exercises.
+The [3D guide](../../docs/scene3d.md) maps features to runnable examples. The [detailed walkthrough](guide.md) includes individual Bazel targets, rendering diagnostics, physics, asset import, and scene editing exercises.

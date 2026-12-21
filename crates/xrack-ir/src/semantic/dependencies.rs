@@ -16,34 +16,48 @@ pub(super) fn check_cycles(edges: &Dependencies, description: &str) -> Result<()
 
 /// Find a member that participates in a dependency cycle.
 pub fn dependency_cycle<T>(edges: &BTreeMap<String, (T, Vec<String>)>) -> Option<&str> {
-    fn visit<'a, T>(
-        name: &'a str,
-        edges: &'a BTreeMap<String, (T, Vec<String>)>,
-        active: &mut BTreeSet<&'a str>,
-        done: &mut BTreeSet<&'a str>,
-    ) -> Option<&'a str> {
-        if done.contains(name) {
-            return None;
+    // Keep the diagnostic order of the sorted map and the original adjacency
+    // lists. Only use the index for lookup. Leaf endpoints cannot form cycles.
+    let mut index = std::collections::HashMap::with_capacity(edges.len());
+    let mut nodes = Vec::new();
+    for (name, (_, next)) in edges {
+        if !next.is_empty() {
+            index.insert(name.as_str(), nodes.len());
+            nodes.push(next.as_slice());
         }
-        let (_, next) = edges.get(name)?;
-        if !active.insert(name) {
-            return Some(name);
-        }
-        for dependency in next {
-            if let Some(name) = visit(dependency, edges, active, done) {
-                return Some(name);
-            }
-        }
-        active.remove(name);
-        done.insert(name);
-        None
     }
-
-    let mut done = BTreeSet::new();
-    let mut active = BTreeSet::new();
-    for name in edges.keys() {
-        if let Some(name) = visit(name, edges, &mut active, &mut done) {
-            return Some(name);
+    #[derive(Clone, Copy)]
+    enum Visit {
+        New,
+        Active,
+        Done,
+    }
+    let mut state = vec![Visit::New; nodes.len()];
+    // Long chains of forwarded properties must not exhaust the compiler stack.
+    let mut stack = Vec::new();
+    for (id, next) in nodes.iter().enumerate() {
+        if !matches!(state[id], Visit::New) {
+            continue;
+        }
+        state[id] = Visit::Active;
+        stack.push((id, next.iter()));
+        while let Some((current, adjacent)) = stack.last_mut() {
+            let Some(dependency) = adjacent.next() else {
+                state[*current] = Visit::Done;
+                stack.pop();
+                continue;
+            };
+            let Some(&target) = index.get(dependency.as_str()) else {
+                continue;
+            };
+            match state[target] {
+                Visit::Active => return Some(dependency),
+                Visit::Done => {}
+                Visit::New => {
+                    state[target] = Visit::Active;
+                    stack.push((target, nodes[target].iter()));
+                }
+            }
         }
     }
     None
@@ -61,7 +75,7 @@ pub fn qualify_global_dependency(component: &str, path: &str) -> String {
 }
 
 pub(super) fn check_composition(
-    components: &[(&ast::Component, Vec<LoweredMember<'_>>)],
+    components: &[(&ast::Component, Vec<LoweredMember>)],
     source_files: &[String],
 ) -> Result<()> {
     let definitions: BTreeMap<_, _> = components
@@ -77,7 +91,7 @@ pub(super) fn check_composition(
                     LoweredMember::BeginElement {
                         kind: LoweredElementKind::Component(symbol),
                         ..
-                    } => Some((*symbol).into()),
+                    } => Some(symbol.clone()),
                     _ => None,
                 })
                 .collect();
@@ -217,9 +231,7 @@ pub(super) fn binding_scope<T>(stack: &[T]) -> &T {
     stack.last().expect("active binding scope")
 }
 
-fn geometry_sensitive_parts<'a>(
-    members: &'a [LoweredMember<'_>],
-) -> (BTreeSet<&'a str>, BTreeSet<&'a str>) {
+fn geometry_sensitive_parts(members: &[LoweredMember]) -> (BTreeSet<&str>, BTreeSet<&str>) {
     let mut axes = BTreeMap::<&str, u8>::new();
     let mut layout_progress = BTreeSet::new();
     let mut owners = vec!["root"];
@@ -304,8 +316,8 @@ fn geometry_safe_binding(kind: Option<ItemKind>, property: &str, fixed_label: bo
 }
 
 fn collect_bindings(
-    members: &[LoweredMember<'_>],
-    definitions: &BTreeMap<&str, &[LoweredMember<'_>]>,
+    members: &[LoweredMember],
+    definitions: &BTreeMap<&str, &[LoweredMember]>,
     prefix: &str,
     edges: &mut Dependencies,
     links: &mut BTreeMap<String, String>,
@@ -651,9 +663,9 @@ fn collect_bindings(
                     );
                 layout_scopes.push((item_kind, overlay));
                 checks.geometry.overlays.insert(scope_path(key), overlay);
-                if let LoweredElementKind::Component(symbol) = *kind {
+                if let LoweredElementKind::Component(symbol) = kind {
                     collect_bindings(
-                        definitions[symbol],
+                        definitions[symbol.as_str()],
                         definitions,
                         &format!("{prefix}{key}/"),
                         edges,

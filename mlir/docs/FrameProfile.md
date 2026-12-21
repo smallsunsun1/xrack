@@ -1,37 +1,37 @@
-# 整帧调优、镜头切换和资源复用
+# Frame tuning, camera cuts and resource reuse
 
-> 当前默认路径和新接口见[统一场景](UnifiedScene.md)。下文中旧版本的测量保留当时的配置。
+> For the current default path and new interfaces, refer to [Unified scenes](UnifiedScene.md). Historical measurements retain their original configurations.
 
-[前向视图](ForwardView.md)的图可以给出多种合法的执行顺序和材质实现。设备特性只能帮助选择初值。为了评估使用哪种执行方案，还需计入模拟更新、UI 布局、命令录制、提交和 GPU 完成等待。
+The diagram for [Front view](ForwardView.md) can show various valid execution sequences and material implementations. Device characteristics can only help in selecting initial values. To determine which execution scheme to use, it is also necessary to consider simulation updates, UI layout, command recording, submission, and GPU completion delays.
 
-## 如何启用
+## Enable profiling
 
-原生几何也可[单独校准三角形筛选阈值](../../docs/engine-production.md#普通模型与流送几何共用主颜色管线)。它复用视口 GPU 时间戳机制，普通构建无需链接 MLIR。进行 XRG `tune` 实验时不能同时启用几何校准。使用 `auto` 恢复已选方案后再测几何，可以固定着色器和通道顺序。
+Native geometry is also available in [Calibrate the triangular filter threshold independently](../../docs/engine-production.md#sharing-the-main-color-pipeline-between-ordinary-models-and-streamed-geometry). It reuses the viewport GPU timestamp mechanism. For regular builds, there is no need to link MLIR. When conducting XRG `tune` experiments, geometric calibration cannot be enabled at the same time. Using `auto` to restore the selected configuration and then testing the geometry allows for fixed shader and channel order.
 
-启用可选 MLIR 的大网格视口可以在 `view.forward` 前生成 `geometry.classify`、`geometry.prefix`、`geometry.emit` 三个连续任务。联合方案允许独立的索引准备与阴影、环境光遮蔽分支调整先后次序。输入依赖世界深度时，图中有显式的 `world.pre_color` 前驱。执行器验证任务顺序、数量和接收着色器选择，无法满足约束时保留常规执行次序。已命中常驻索引缓存的批次不再发出三个计算命令。该优化调整命令录制顺序，不保证硬件并行执行。用 `XRACK_XRG_DUMP=1` 查看优化前后图和 `geometry_first`，再通过 `--profile` 对照实际派发。
+With optional MLIR enabled, a large mesh viewport can schedule `geometry.classify`, `geometry.prefix` and `geometry.emit` consecutively before `view.forward`. The joint plan can reorder independent index preparation, shadow and ambient occlusion branches. Inputs that depend on world depth have an explicit `world.pre_color` predecessor. The executor verifies task order, task count and receiver shader selection. It preserves the usual order if a constraint fails. Batches that hit the resident index cache skip all three compute commands. Changing recording order does not guarantee parallel GPU execution. Inspect the graphs and `geometry_first` with `XRACK_XRG_DUMP=1`, then compare actual dispatches using `--profile`.
 
-普通渲染目标使用 Rust 规划器，运行时调优仍可选。下表中的实验路径需要 `//crates/xrack-renderer-wgpu:xrg_renderer` 和 `--define=xrg_live=true`。只设置环境变量不会把它链接进普通渲染目标。
+For the regular rendering target, the Rust planner is used. Runtime optimization is still an option. The experimental paths in the table require `//crates/xrack-renderer-wgpu:xrg_renderer` and `--define=xrg_live=true`. Setting these environment variables alone will not link them to the regular rendering target.
 
-| `XRACK_XRG_VIEW` | 行为 |
+| `XRACK_XRG_VIEW` | Behavior |
 |---|---|
-| `joint` | 前一版 MLIR 调度与固定 PCF 采样、单字灯光掩码特化 |
-| `prepared` | 在 joint 上增加常用蒙皮管线预热、无局部作用域时的材质特化和几何分组复用 |
-| `tune` | 同一次绘制只执行一个候选，自动比较原始顺序与通用着色器、仅接收端特化、联合调度与特化 |
-| `auto` | 复用该设备的校准结果，未命中时使用静态联合方案，跳过在线试选 |
+| `joint` | Previous version of MLIR dispatch and fixed PCF sampling, word-level light mask specialization |
+| `prepared` | Add common skinning pipeline warm-up and material specialization and geometric grouping reuse at the joint |
+| `tune` | Only one candidate will be executed during the same draw call. The original order is automatically compared with that of the general shader. Only end-specific optimizations are applied. Combined dispatch and end-specific optimizations are utilized |
+| `auto` | Reuse the calibration results of this device. If it does not hit any relevant data, use the static combined approach to skip the online trial selection step |
 
-候选之间共用预热和几何复用。基线仍可通过普通目标单独运行。`XRACK_XRG_PROFILE_CACHE` 指定可选的设备配置目录，`XRACK_XRG_PROFILE_TAG` 可将不同游戏或内容版本隔离。`XRACK_XRG_TRACE=1` 输出每帧的签名、选择、校准决策、恢复记录和预算。`XRACK_XRG_STAGES=1` 配合基准的 `--profile` 定位视图准备和录制阶段。建议诊断与正式测量分开运行。
+Candidates share the warm-up and geometric reuse. The baseline can still run independently for regular targets. `XRACK_XRG_PROFILE_CACHE` specifies the optional device configuration directory, while `XRACK_XRG_PROFILE_TAG` can isolate different game or content versions. `XRACK_XRG_TRACE=1` outputs the signature, selection, calibration decisions, recovery records, and budget for each frame. `XRACK_XRG_STAGES=1` works in conjunction with the benchmark `--profile` for view preparation and recording stages. It is recommended to separate diagnostic and formal measurement processes.
 
-## 执行与反馈
+## Execution and feedback
 
-[整帧控制器](../../crates/xrack-renderer-wgpu/src/scene3d/xrg_frame.rs)由 Renderer 持有。在本次绘制前使用上一帧的签名预测候选，依次记录各个视图的尺寸、灯光数量、材质作用域、MSAA、接收端、依赖形状及实例数量档位。输出尺寸、格式、缩放和时间起点类别也参与签名。只有整帧提交成功且实际签名匹配，才接受样本。首帧或结构变化时保留合法输出，跳过不匹配的测量。仅有一个有效候选或缺少比较条件时不探索。
+[Full-frame controller](../../crates/xrack-renderer-wgpu/src/scene3d/xrg_frame.rs) is held by the Renderer. Before this frame is rendered, the signature prediction candidate from the previous frame is used. The dimensions of each view, the number of lights, the material scope, MSAA, receiver, dependent shapes, and the number of instance levels are recorded in order. The output dimensions, format, scaling, and time start point categories also contribute to the signature. Only samples are accepted if the entire frame is successfully submitted and the actual signature matches. Legal outputs are retained for the first frame or when there are structural changes, while measurements that do not match are skipped. Exploration is not performed if there is only one valid candidate or no comparison conditions are available.
 
-- 设备支持时间戳时，校准使用视口 GPU 通道的最早起始时间到最晚结束时间。一次绘制只有一个待回传样本。复用视口的查询与读回缓冲，不打开命令记录器，不为采样额外提交帧。通道可并行，直接相加会重复计算重叠时段。未记录、被截断、无效或与签名不匹配的时间戳都不能作为有效样本。
-- 不支持时间戳的设备使用 `Queue::on_submitted_work_done` 作为异步回退。宿主可以通过 `Renderer::xrg_frame_start` 提供模拟开始时刻，未提供时从绘制入口开始。该耗时包含排队和回调延迟。GPU 时间戳和两种宿主计时分别使用不同的缓存键。更新后的缓存不会读取旧的整帧计时记录。
-- [前向图](../bindings/rust/graph/view.rs) 为原始顺序、接收端特化和联合调度分别生成候选，验证每个结果的任务数量、AO 依赖顺序和接收端资格。每个视图只编译缺少的候选。Rust 计划作为校验和失败回退，未开启实时 MLIR 的渲染器不引入 MLIR 运行依赖。`XRACK_XRG_TRACE=1` 的 `xrg-frame-sample` 标明计时来源。
-- [选择器](../bindings/rust/graph/adaptive.rs)交错执行候选，复核稳定优势再切换。对延迟回调和结构变化丢弃过期样本，并周期性检查性能漂移。缓存只持久化策略编号和耗时基线。设备、后端、驱动、能力、程序版本、着色器源和预算参与隔离。通过已有的 [Tokio 后台缓存](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_profile.rs)读写。
-- 三种候选都必须可用才做完整比较。决策不会更改采样次数或分辨率。一个视图变化会使整帧签名变化，避免拿不同数量或顺序的视口直接对比。低频画面和频繁变化的场景可能没有足够时间收敛。
+- When the device supports timestamps, the calibration uses the earliest start time to the latest end time of the viewport GPU channel. Only one sample is drawn at a time and needs to be transmitted back. The query and read-back buffers of the viewport are reused, without enabling the command recorder, and no additional frames are submitted for sampling. Channels can be processed in parallel, but adding them directly will result in duplicate calculations for overlapping periods. Timestamps that are not recorded, truncated, invalid, or do not match the signature cannot be used as valid samples.
+- Devices without timestamp support fall back to `Queue::on_submitted_work_done` asynchronously. Hosts can supply the simulation start time through `Renderer::xrg_frame_start`. Otherwise timing begins at the draw entry point. This includes queueing and callback latency. GPU timestamps and the two host timing modes have separate cache keys. The new cache ignores older full-frame timing records.
+- For [Forwarding graph](../bindings/rust/graph/view.rs), generate candidates for the original order, receiver-specific optimization, and combined dispatch. Verify the number of tasks for each result, the AO dependency order, and the receiver qualifications. Only compile the missing candidates for each view. The Rust plan serves as a verification and failure fallback mechanism. Renderers that do not use real-time MLIR do not introduce MLIR runtime dependencies. The `xrg-frame-sample` of `XRACK_XRG_TRACE=1` indicates the source of timing information.
+- [selector](../bindings/rust/graph/adaptive.rs): Interleaved execution candidates, review stability advantages before switching. Discard expired samples due to delayed callbacks and structural changes, and periodically check performance fluctuations. The cache only stores the policy number and time baseline. Devices, backend, drivers, capabilities, program versions, shader sources, and budgets are isolated from each other. Read and write operations are performed through the existing [Tokio backend cache](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_profile.rs).
+- A complete comparison can only be made if all three candidates are available. The decision-making process does not change the number of samples or resolution. A change in the view will cause changes in the entire frame signature. Therefore, it is necessary to avoid comparing different numbers or sequences of viewports directly. Low-frequency scenes and scenes with frequent changes may not have enough time to converge.
 
-### 在 Ironwood 核对 GPU 反馈
+### Check GPU feedback in Ironwood
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -47,25 +47,25 @@ do
 done
 ```
 
-本次 M1 Max / Metal 测试在 `tune` 记录中收到 69 个有效的 GPU 样本。首个完成决策的签名下，原始顺序和通用着色器为 24.973 ms，仅接收端特化为 11.060 ms，联合调度和特化为 11.092 ms，均为候选中位数。后两者的差距不足以支持替换，保留了联合方案。独立的 `auto` 进程恢复相同的签名和选择。该数据用于验证测量、调度和恢复流程，不直接代表窗口吞吐或全部场景的优化幅度。只要没有可用记录，`auto` 继续使用默认联合方案。
+In this M1 Max/Metal test, 69 valid GPU samples were collected in the `tune` dataset. The first decision-making process resulted in an original order of 24.973 ms, with a common shader being 11.060 ms. The combined dispatch and specialization resulted in 11.092 ms, both of which were considered candidate medians. The difference between the latter two was not significant enough to justify replacement, so the combined approach was retained. The independent `auto` process replicated the same signature and selection. This data was used to verify the measurement, dispatch, and recovery processes, but it did not directly represent the optimization level for overall scenarios or window throughput. As long as there are no available records, `auto` will continue to use the default combined approach.
 
-## 镜头切换
+## Camera cuts
 
-[Ironwood 发布逻辑](../../examples/ironwood/lib.rs)在指定 `XRACK_IRONWOOD_INCREMENTAL=1` 的本地对局中保留单位列表对应的 ECS 实体序列。AOT 逐行提交变化，未改变的行保留身份。实体标识包含世界和代际，列表重排、增删或换世界时整体重新发布。实时解释执行的宿主接口只提供列表快照，会在快照相同时跳过重复赋值。此选项与渲染器独立，默认关闭。模拟步数、两次点击、回调交付和绘制帧均保留。
+[Ironwood releases the logic](../../examples/ironwood/lib.rs) retains the ECS entities corresponding to the unit list in the local match with `XRACK_IRONWOOD_INCREMENTAL=1`. AOT commits changes line by line, and unchanged lines are preserved. The entity identifiers include world and generation information. When the list is rearranged, added, deleted, or the world is changed, it will be reissued entirely. The host interface for real-time interpretation only provides list snapshots, and duplicate assignments will be skipped when the snapshots are the same. This option is independent of the renderer and is disabled by default. The number of simulation steps, clicks, callback deliveries, and drawing frames are all retained.
 
-[预热](../../crates/xrack-renderer-wgpu/src/scene3d/render_world.rs)在首次符合条件的主场景绘制中利用已驻留的材质，为后续镜头可能遇到的蒙皮和剔除状态创建管线。最多查看 4,096 个实例，尝试 16 个不同的键。捕获、传输、透明或自定义程序等不满足条件的材质继续按需创建。预热在首次绘制时同步发生，可能增加首帧开销。未使用的预测也会占用管线缓存。
+In the first eligible main scene rendering, [warm-up](../../crates/xrack-renderer-wgpu/src/scene3d/render_world.rs) utilizes the existing materials to create pipelines for the skinning and culling processes that may be encountered in subsequent frames. Up to 4,096 instances can be viewed, with 16 different keys tested. Materials that do not meet the conditions, such as those that fail in capturing, transmitting, being transparent, or being custom programs, will continue to be processed as needed. The warm-up process occurs during the first rendering, which may increase the overhead of the first frame. Unused predictions will also occupy pipeline cache space.
 
-[材质特化](../../crates/xrack-renderer-wgpu/src/scene3d/render_world/receiver.rs)只在全部灯光作用域均为全局且已经通过接收端检查时，消去内建材质逐灯的作用域分支。管线缓存键包含此条件。其他材质仍使用通用逻辑。
+For [Material specialization](../../crates/xrack-renderer-wgpu/src/scene3d/render_world/receiver.rs), the scope of the built-in material per light is disabled only when all light scopes are global and have passed the check by the receiver. The pipeline cache key includes this condition. Other materials still follow the general logic.
 
-[阴影绘制](../../crates/xrack-renderer-wgpu/src/scene3d/shadow.rs)可与深度和颜色阶段共用已有实例分组。在每个光源的有序投影列表中只合并原分组内连续的实例。跳过的实例、非刚体及绕序边界不能跨过。存在重映射偏移、扩展或捕获时沿用原分组。三个阶段仍然分别绘制，深度贴图、阴影贴图和颜色目标各自独立。
+[Shadow Drawing](../../crates/xrack-renderer-wgpu/src/scene3d/shadow.rs) can share the existing instance groups with the depth and color stages. In the projection list of each light source, only consecutive instances within the original group are merged. Skipped instances, non-rigid bodies, and instances that cross the order boundary are not allowed to be merged. If there is a repartitioning offset, expansion, or capture, the original group will be retained. The three stages are still drawn separately, with the depth map, shadow map, and color targets being independent of each other.
 
-## 多视口与 UI 缓存
+## Multiple viewports and UI caches
 
-用 `XRACK_XRG_FRAME_BUDGET` 设置每个渲染器的软预算，单位为字节。帧尾统计临时附件、所有视口缓存纹理和 UI 保留图层。先回收已完成 GPU 工作的闲置附件，再处理过期视口和可重建的 UI 历史图层。保留当前使用的资源、未完成提交、持有读者的视口、需要重绘或持续采样的视口以及反馈历史。不能满足时记录超额，不降画质或销毁正在使用的对象。
+Set the soft budget for each renderer using `XRACK_XRG_FRAME_BUDGET`, in bytes. At the end of each frame, temporarily store attachments, cache textures of all viewports, and retain UI layers. First, recycle idle attachments that have completed GPU processing, then handle expired viewports and UI history layers that can be recreated. Retain resources currently in use, unfinished submissions, viewports held by readers, viewports that need to be redrawn or continuously sampled, as well as historical feedback. Record any excess capacity if necessary, without reducing the quality or destroying currently used objects.
 
-该数值是上述缓存的逻辑占用，覆盖多个视口与 UI 合成。同一视口缓存内的纹理按句柄去重，跨类别不承诺对应物理显存。不包括网格、静态材质资产、管线、外部目标及驱动分配。原来各池的局部上限仍然有效。
+This value represents the logical usage of the cache, covering multiple viewports and UI synthesis. Textures within the same viewport cache are deduplicated by handle. There is no guarantee of corresponding physical memory usage across categories. It does not include meshes, static material assets, pipelines, external targets, and driver allocation. The original local limits for each pool remain valid.
 
-## 校准和性能数据库
+## Calibration and performance records
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -78,9 +78,9 @@ python3 mlir/benchmarks/ironwood.py --plain "$bin/frame_bench" \
   --output "$out/runs" --database "$out/frames.sqlite3"
 ```
 
-[回放脚本](../benchmarks/ironwood.py)先比较每种尺寸、策略的连续 16 帧 RGBA8 读回，然后分别在两个独立进程中校准和恢复，每次执行 112 帧。正式测量关闭读回与诊断，单独启动进程。`tune` 从空表开始，`auto` 复用独立校准记录。可在确定支持该优化时加 `--require-receiver`，断言特化、在线选优和缓存恢复证据齐全。
+[replay script](../benchmarks/ironwood.py) first compares the continuous 16 frames of RGBA8 data for each size and strategy, then performs calibration and recovery in two separate processes. Each process involves executing 112 frames. Formal measurements exclude the readback and diagnostic processes, and separate processes are initiated. `tune` starts with an empty table, while `auto` uses reused calibration records. The addition of `--require-receiver` can be implemented when this optimization is confirmed to be supported. It is necessary to have evidence for specialization, online optimization selection, and cache recovery.
 
-`profiles/` 的 JSON 用于运行时选优。`--database` 指向的 SQLite 库用于跨设备离线比较，未指定时写入新输出目录。重复运行时提供同一个数据库文件及不同的输出目录即可追加。按实际适配器信息区分设备，记录逐帧样本、阶段耗时、单位数和诊断日志。可用以下 SQL 复查正式帧均值。
+The JSON for `profiles/` is used for runtime optimization. The SQLite library pointed to by `--database` is used for cross-device offline comparison. If not specified, it will be written to a new output directory. Duplicate runtimes can be processed by providing the same database file and different output directories. Devices are distinguished based on actual adapter information, and frame-by-frame samples, stage time consumption, number of units, and diagnostic logs are recorded. The official frame average can be checked using the following SQL query.
 
 ```sql
 SELECT a.descriptor, r.height, r.mode, count(*) AS frames,
@@ -92,29 +92,29 @@ GROUP BY a.id, r.height, r.mode
 ORDER BY r.height, r.mode
 ```
 
-## Apple M1 Max · Metal 实测
+## Metal measurements on Apple M1 Max
 
-与[前向视图](ForwardView.md)的初次测试分开重测。表中所有数值来自同一批实验。每个进程先推进 110 个游戏步，预热 16 帧，统计第 127 至 174 步。每个配置分别启动六次，交错排列顺序。P50 和 P95 按每种配置的 288 个正式帧统计，聚焦取第 134 步的六次中位数，48 帧总时间取每进程累加后再取六轮中位数。节省比例相对普通路径，负数表示变慢。
+Re-test separately from the initial test with [Front view](ForwardView.md). All values in the table come from the same batch of experiments. Each process progresses 110 game steps first, with a warm-up of 16 frames, and statistics are taken from steps 127 to 174. Each configuration is run six times in a staggered order. P50 and P95 are calculated based on 288 official frames for each configuration. The median of the six results from step 134 is taken as the focus, and the total time of 48 frames is calculated by accumulating the times for each process and then taking the median of the six rounds. The savings ratio is compared to the default path. Negative values indicate slower performance.
 
-| 输出 | 策略 | P50 ms | P95 ms | 聚焦录制 ms | 聚焦整帧 ms | 48 帧 ms | 节省 | 更快轮次 |
+| Output | Strategies | P50 ms | P95 ms | Focus on recording MS | Focus on the entire frame in milliseconds | 48 frames per millisecond | Savings | Faster round-trip times |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| 720p | 普通路径 | 19.36 | 27.71 | 24.26 | 48.21 | 986.21 | — | — |
-| 720p | 上一版联合优化 | 18.91 | 28.33 | 24.50 | 50.39 | 988.68 | -0.25% | 4/6 |
-| 720p | 预热与复用 | 18.81 | 28.82 | 11.08 | 35.83 | 972.79 | 1.36% | 4/6 |
-| 720p | 加增量更新 | 19.23 | 34.86 | 11.36 | 35.72 | 909.06 | 7.82% | 4/6 |
-| 720p | 整帧在线选优 | 18.27 | 32.72 | 11.08 | 33.64 | 955.37 | 3.13% | 5/6 |
-| 720p | 校准记录复用 | 18.79 | 28.42 | 11.03 | 36.27 | 959.19 | 2.74% | 5/6 |
-| 4K | 普通路径 | 45.84 | 55.02 | 30.56 | 71.37 | 2253.17 | — | — |
-| 4K | 上一版联合优化 | 38.51 | 48.69 | 29.67 | 63.65 | 1889.46 | 16.14% | 6/6 |
-| 4K | 预热与复用 | 37.01 | 46.45 | 16.79 | 50.86 | 1821.84 | 19.14% | 6/6 |
-| 4K | 加增量更新 | 38.10 | 52.16 | 17.21 | 52.84 | 1862.66 | 17.33% | 5/6 |
-| 4K | 整帧在线选优 | 38.08 | 49.69 | 16.92 | 52.46 | 1915.84 | 14.97% | 6/6 |
-| 4K | 校准记录复用 | 36.73 | 47.05 | 16.84 | 49.77 | 1794.29 | 20.37% | 6/6 |
+| 720p | Normal path | 19.36 | 27.71 | 24.26 | 48.21 | 986.21 | — | — |
+| 720p | Previous version of joint optimization | 18.91 | 28.33 | 24.50 | 50.39 | 988.68 | -0.25% | 4/6 |
+| 720p | Warm-up and reuse | 18.81 | 28.82 | 11.08 | 35.83 | 972.79 | 1.36% | 4/6 |
+| 720p | Add incremental updates | 19.23 | 34.86 | 11.36 | 35.72 | 909.06 | 7.82% | 4/6 |
+| 720p | Full frame online optimization | 18.27 | 32.72 | 11.08 | 33.64 | 955.37 | 3.13% | 5/6 |
+| 720p | Calibration record reuse | 18.79 | 28.42 | 11.03 | 36.27 | 959.19 | 2.74% | 5/6 |
+| 4K | Normal path | 45.84 | 55.02 | 30.56 | 71.37 | 2253.17 | — | — |
+| 4K | Previous version of joint optimization | 38.51 | 48.69 | 29.67 | 63.65 | 1889.46 | 16.14% | 6/6 |
+| 4K | Warm-up and reuse | 37.01 | 46.45 | 16.79 | 50.86 | 1821.84 | 19.14% | 6/6 |
+| 4K | Add incremental updates | 38.10 | 52.16 | 17.21 | 52.84 | 1862.66 | 17.33% | 5/6 |
+| 4K | Full frame online optimization | 38.08 | 49.69 | 16.92 | 52.46 | 1915.84 | 14.97% | 6/6 |
+| 4K | Calibration record reuse | 36.73 | 47.05 | 16.84 | 49.77 | 1794.29 | 20.37% | 6/6 |
 
-普通路径和上一版的联合优化均关闭增量更新。预热与复用组同时启用管线预热、全局灯光特化和跨阶段几何复用。后面三组均启用增量更新。在线组选优期间的额外开销保留在数据中。校准记录复用组提前用独立进程学习，测试总时间不含独立校准过程。
+Both the common path and the previous version's optimization options disable incremental updates. Warm-up is enabled along with the reuse group, which also includes pipeline warm-up, global lighting optimization, and cross-stage geometric reuse. The last three options enable incremental updates. The additional overhead during the online group optimization process is retained in the data. The calibration record reuse group is learned in a separate process in advance. The total testing time does not include the independent calibration process.
 
-- **主要收益在镜头切换。** 上一版 4K 在聚焦前后使用的场景管线数从 4 变为 6，预热组稳定为 7。聚焦帧录制时间由 29.67 ms 降至 16.79 ms。第 134 步在校准记录复用组中仍为 49.77 ms，相邻两帧分别为 37.44 和 34.89 ms。两次点击和一次模拟更新合计约 22.06 ms，这部分仍是后续优化目标。
-- **与上一版配对。** 4K 预热与复用组的总耗时降低 3.58%，校准记录复用组下降 5.04%，各赢 6/6 轮。720p 复用组相对上一版下降 2.98%，只赢 3/6 轮。单独加入增量更新，在 4K 下比预热与复用组慢 2.24%。当前数据不支持默认打开增量更新。
-- **选优成本。** 4K 在线组比读取已有校准结果多耗时 6.77%。本机两种分辨率均恢复联合策略，与固定增量组采用相同的执行方案。因此不能把两组的波动解释为缓存让同一个着色器运行得更快。首个绘制帧在 210 至 2,496 ms 之间波动，包含驱动与资源初始化，系统驱动缓存未清空。
-- **资源压力。** 诊断中对校准记录复用组设置 1 MiB 软预算，4K 当前帧临时目标占 33,177,600 字节。仍在使用的目标被保留，记录超额 32,129,024 字节。该压力设置没有传给正式计时进程。
-- **验证范围。** 72 个正式进程共 3,456 个计时帧，另有 12 个诊断进程与 4 个校准、恢复进程，数据库合计 5,440 条含预热的帧记录。诊断逐帧对照 32 张参考图与 160 张输出，最终 RGBA8 完全一致。所有正式进程逐帧核对单位数量、可见敌人、绘制、实例和深度工作量。端点为离屏 GPU 完成，不含窗口呈现。只有一台物理 GPU 参与本次测量。
+- For the previous version of **The main benefit lies in the transition between shots.**, the number of pipeline elements used before and after focusing for 4K has increased from 4 to 6. The warm-up group has stabilized at 7. The recording time for focused frames has decreased from 29.67 ms to 16.79 ms. In step 134, the calibration record in the multiplexing group remains at 49.77 ms, with adjacent frames being 37.44 ms and 34.89 ms respectively. The total time for two clicks and one simulation update is approximately 22.06 ms, and this aspect remains a target for future optimization.
+- The total time spent on warm-up for **Paired with the previous version.** 4K and the reused group decreased by 3.58%. The calibration record for the reused group decreased by 5.04%. All groups won 6/6 rounds. The 720p reused group decreased by 2.98% compared to the previous version, with only 3/6 rounds of wins. When incremental updates are enabled separately, the speed is 2.24% slower than that of warm-up and the reused group in 4K. The current data does not support enabling incremental updates by default.
+- **Selection cost.**: The 4K online batching method takes 6.77% more time to read the existing calibration results. The local system uses a combined strategy for both resolutions, and the same execution plan is applied to fixed increment batching. Therefore, the fluctuations between the two batches cannot be interpreted as the cache making the same shader run faster. The time between the first rendering frame varies from 210 to 2,496 ms, including the time spent on resource initialization. The system cache has not been cleared.
+- In the **Resource pressure.** diagnosis, the calibration record reuse group setting sets a soft budget of 1 MiB. The temporary target for the 4K current frame is 33,177,600 bytes. The remaining targets are retained, with an excess of 32,129,024 bytes recorded. This pressure setting is not passed to the formal timing process.
+- For **Scope.**, there are 72 official processes, totaling 3,456 warm-up frames. Additionally, there are 12 diagnostic processes and 4 calibration/restore processes. The database contains a total of 5,440 frames, including warm-up frames. The diagnostic process compares each frame with 32 reference images and 160 output images. The final RGBA8 results are completely consistent. All official processes are checked frame by frame for the number of units, visible enemies, rendering, instances, and depth workload. The endpoint is completed on a screenless GPU, without window rendering. Only one physical GPU was involved in this measurement.

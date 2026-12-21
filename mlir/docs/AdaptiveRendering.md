@@ -1,60 +1,60 @@
-# XRG 与 XRS 的运行时选择
+# Choosing XRG and XRS at runtime
 
-实验渲染器支持 [SSAO 工作组动态调优](DynamicWindows.md)与 Bloom 路径选择。Bloom 把金字塔前两级作为选择单元。三条路径分别是原有片元绘制、两次 Compute 调度和使用工作组共享内存的一次融合调度。普通渲染器不链接这段逻辑。
+The experimental renderer supports [SSAO workgroup dynamic optimization](DynamicWindows.md) and Bloom path selection. Bloom treats the first two levels of the pyramid as selection units. The three paths are original pixel rendering, two times of Compute dispatch, and one fusion dispatch using the workgroup's shared memory. The regular renderer does not link this logic.
 
-## 开关
+## Configuration
 
-构建 `//crates/xrack-renderer-wgpu:xrg_renderer` 的应用时指定 `--define=xrg_live=true`，启动前设置环境变量。所有开关默认关闭。
+When building the application for `//crates/xrack-renderer-wgpu:xrg_renderer`, specify `--define=xrg_live=true`. Set the environment variables before starting the process. All switches are disabled by default.
 
-| 环境变量 | 行为 |
+| Environment variables | Behavior |
 | --- | --- |
-| `XRACK_XRG_VIEW=prepared`、`tune`、`auto` | 打开预热与跨阶段复用，选择[固定策略、整帧校准或按设备恢复](FrameProfile.md) |
-| `XRACK_XRG_FRAME_BUDGET` | 可选的多视口、UI 图层与临时纹理总软预算，单位为字节 |
-| `XRACK_XRG_CULL=auto` 或 `hybrid` | 对常规视口按工作量选择[混合实例与间接绘制](MixedVisibility.md)，或强制尝试支持的批次 |
-| `XRACK_XRG_VIEW=joint` | 联合规划[前向视图](ForwardView.md)，按跨设备成本模型调度独立分支，特化阴影与灯光采样 |
-| `XRACK_XRG_EFFECTS=tune` 或 `auto` | 为[邻域特效](Neighborhood.md)在线选择融合深度或只使用静态初选 |
-| `XRACK_XRG_EFFECTS=raster` 或 `tile` | 尝试整组片元重算或协作式 Compute，供对照测量 |
-| `XRACK_XRG_EFFECT_BUDGET` | 可选的特效图临时纹理软预算，单位为字节 |
-| `XRACK_XRG_EFFECTS=fuse` | 增加[跨 Shader 融合](EffectFusion.md)，对受支持的逐像素特效省去中间写回 |
-| `XRACK_XRG_EFFECTS=mlir` 或 `rust` | 为帧内颜色特效启用[图像依赖和纹理生命周期规划](ImageGraph.md) |
-| `XRACK_XRG_AO=tune` | 为 SSAO 柔化选择 8×8、16×4 或 32×4 工作组 |
-| `XRACK_XRG_BLOOM=auto` | 只用静态成本估算，不申请额外查询 |
-| `XRACK_XRG_BLOOM=profile` | 以同一估算为初值，用在线 GPU 时间戳调整 |
-| `XRACK_XRG_BLOOM=tune` | 融合路径胜出后，再复核工作组尺寸 |
-| `XRACK_XRG_PROFILE_CACHE` | 可选的缓存目录，供 profile 与 tune 持久化测量结果 |
-| `XRACK_XRG_BLOOM=split` 或 `tile` | 强制选用对应的可行方案，便于复测 |
-| `XRACK_XRG_TRACE=1` | 输出采样编号、工作负载、初选、执行路径、时间和最终决定 |
-| `XRACK_XRG_MATERIAL=mlir` | 用 XRS 构造 Fresnel 和 GGX 标量计算，独立于 Bloom 开关 |
-| `XRACK_XRG_COMPILE=async` | 将自定义特效、Bloom 前缀与 SSAO 柔化的编译工作放到[后台编译](Workgroup.md#可选的后台编译) |
-| `XRACK_XRG_MATERIAL=import` | 从现有 WGSL 导入支持的标量函数到 XRS |
-| `XRACK_XRG_GRADE` 和 `XRACK_XRG_FUNCTIONS` | 后处理的[手写调色库与可选函数列表](Authoring.md) |
-| `XRACK_XRG_POST=mlir` | 使用[逐像素融合](RenderGraph.md#xrs-逐像素算子融合)的色调映射与输出编码 |
+| `XRACK_XRG_VIEW=prepared`, `tune`, `auto` | Enable warm-up and cross-stage reuse, select [Fixed policies, frame calibration, or recovery based on devices](FrameProfile.md) |
+| `XRACK_XRG_FRAME_BUDGET` | Optional multiple viewports, UI layers, and temporary textures, all with a soft budget in bytes |
+| `XRACK_XRG_CULL=auto` or `hybrid` | For regular viewports, select [Mixed instance and indirect rendering](MixedVisibility.md) based on workload, or force the batch that supports it to be used |
+| `XRACK_XRG_VIEW=joint` | Joint planning [Front view](ForwardView.md), dispatch independent branches based on cross-device cost model, specializing in shadows and lighting sampling |
+| `XRACK_XRG_EFFECTS=tune` or `auto` | For [Neighborhood effects](Neighborhood.md), choose the fusion depth online or use only static preliminary selection |
+| `XRACK_XRG_EFFECTS=raster` or `tile` | Try recalculating the entire set of elements, or using collaborative computing for comparative measurement |
+| `XRACK_XRG_EFFECT_BUDGET` | Optional special effect texture temporary budget, in bytes |
+| `XRACK_XRG_EFFECTS=fuse` | Add [Cross-Shader Fusion](EffectFusion.md), eliminating the intermediate write-back for supported per-pixel effects |
+| `XRACK_XRG_EFFECTS=mlir` or `rust` | Enable [Image dependency and texture lifecycle planning](ImageGraph.md) for intra-frame color effects |
+| `XRACK_XRG_AO=tune` | For SSAO softening, choose 8×8, 16×4, or 32×4 workgroups |
+| `XRACK_XRG_BLOOM=auto` | Only using static cost estimation, no additional queries are requested |
+| `XRACK_XRG_BLOOM=profile` | Using the same estimation as the initial value, adjust using the online GPU timestamp |
+| `XRACK_XRG_BLOOM=tune` | After the fusion path wins, then review the workgroup size |
+| `XRACK_XRG_PROFILE_CACHE` | Optional cache directory for persisting measurement results for profiles and tunes |
+| `XRACK_XRG_BLOOM=split` or `tile` | Forced selection of the corresponding feasible solution, facilitating re-measurement |
+| `XRACK_XRG_TRACE=1` | Output sample numbers, workload, preliminary selections, execution paths, timing, and final decisions |
+| `XRACK_XRG_MATERIAL=mlir` | Use XRS to perform Fresnel and GGX scalar calculations, independently of the Bloom switch |
+| `XRACK_XRG_COMPILE=async` | Move the compilation work for custom effects, Bloom prefixes, and SSAO smoothing to [Back-end compilation](Workgroup.md#optional-background-compilation) |
+| `XRACK_XRG_MATERIAL=import` | Importing Supported Scalar Functions from the existing WGSL into XRS |
+| `XRACK_XRG_GRADE` and `XRACK_XRG_FUNCTIONS` | Postprocessing [WGSL color library and function list](Authoring.md) |
+| `XRACK_XRG_POST=mlir` | Using [Per-pixel fusion](RenderGraph.md#xrs-per-pixel-operator-fusion)'s tone mapping and output encoding |
 
-不支持 GPU 时间戳时，`profile` 和 `tune` 直接沿用静态方案。Bloom 的尺寸、格式、设备能力或调度不满足[分块前提](TileFusion.md)时，继续使用原来的片元绘制。相邻路径可能有半精度末位差异，要求输出固定时应固定路径。
+When GPU timestamps are not supported, `profile` and `tune` directly use the static scheme. When the size, format, device capabilities, or dispatch of Bloom do not meet [The premise of dividing into blocks](TileFusion.md) requirements, the original pixel rendering method is still used. There may be half-precision floating-point differences in adjacent paths, so the path should remain fixed when the output is required to be constant.
 
-## 图和着色器共享决策
+## Decisions shared by the graph and shaders
 
-[图计划](../bindings/rust/graph/bloom.rs)把提取、各级缩小和重建显式建成 SSA 依赖。重建合并需要读取目标的旧内容，覆盖写不需要。XRG 根据输出根调度后，[识别连续的滤波链](Workgroup.md#从-render-graph-选择融合范围)并检查中间结果是否仍有外部使用者。结果传给 [XRS 滤波器](../bindings/rust/graph/tiles.rs)，决定是否生成首层写回。后续混合与覆盖也按这张计划执行。分阶段路径仍要写首层，供第二阶段读取。
+[Graph plan](../bindings/rust/graph/bloom.rs) represents extraction, each downsampling level and reconstruction as explicit SSA dependencies. Merging requires the previous destination contents. Overwriting does not. Once XRG has scheduled the output roots, [Identify the continuous filter chain](Workgroup.md#select-a-fusion-range-from-the-render-graph) checks for external consumers of intermediate results. [XRS filter](../bindings/rust/graph/tiles.rs) uses this information to decide whether to write back the first level. Later blend and overwrite operations follow the same plan. The staged path still writes the first level for the second stage to read.
 
-[分块 Pass](../lib/Dialect/XRS/Transforms/TileFilters.cc)在 CSE 后统计两个阶段各自的采样点，输出 `xrs.taps`、工作组大小和每组共享内存字节数。成本估算器按向上取整的工作组数计算包含边缘的第一级总工作量，同时计入第二级采样和首层写回。权重基于 [M1 Max 对照实验](TileFusion.md)设置，是比较不同方案的初值，不能当作实测纳秒。估算不再按显卡名称或指定的分辨率选择。
+[Divide into blocks/parts](../lib/Dialect/XRS/Transforms/TileFilters.cc) counts the sampling points in two stages after CSE, and outputs `xrs.taps`, the size of the workgroup, and the number of bytes of shared memory for each group. The cost estimator calculates the total workload for the first level of edges, taking into account the second-level sampling and the first-level write-back. The weights are based on the settings in [M1 Max control experiment](TileFusion.md), which serve as initial values for comparing different scenarios. The estimation does not consider the name of the graphics card or the specified resolution.
 
-## Bloom 的运行时反馈
+## Runtime feedback for bloom
 
-[选择器](../bindings/rust/graph/adaptive.rs)为每个设备内的 Bloom 实例维护最多 16 个工作负载，最近使用的条目优先保留。键包括输入尺寸、高质量开关、首层写回和逐通道提取模式。亮度等连续参数保持为 uniform，变动时不会产生新的着色器。默认只保存在当前进程内。设置缓存目录后可以[跨进程复用](Workgroup.md#工作组搜索与跨进程缓存)。
+For [selector](../bindings/rust/graph/adaptive.rs), each Bloom instance within each device can maintain up to 16 workloads. The most recently used entries are prioritized for retention. The keys include input dimensions, high-quality switches, first-level write-back, and channel-by extraction modes. Continuous parameters such as brightness are kept uniform, and no new shaders will be generated when they change. By default, these settings are only saved within the current process. After setting the cache directory, [Cross-process reuse](Workgroup.md#workgroup-search-and-cross-process-caching) can be used.
 
-1. 每条路径预热一次，接着使用三种方案的六种排列收集六轮配对样本。每次实际渲染只执行一个方案，不在同一帧重复绘制当前任务。等待数据期间继续使用当前方案。
-2. 候选方案的中位耗时须比当前方案低超过 5%，且至少赢得六轮中的四轮，才会进入复核。随后只比较这两个方案，另取四轮新样本，交替采用 AB 和 BA 顺序。候选须再赢至少三轮并保持超过 5% 的中位耗时优势，才会切换。首轮观察可能受缓存、频率变化或其他任务影响，所以复核不复用初选样本。
-3. 进入稳定期后，每约 60 次可采样调用检查当前方案。连续两次比基准慢超过 25% 就重新比较。即使没有明显变慢，约 600 次调用后也会重新检查其他方案。
-4. [计时器](../../crates/xrack-renderer-wgpu/src/frame/viewport_gpu_timing/profile.rs)从首个 Pass 开始计至最后一个 Pass 结束。相邻 Pass 在 GPU 上可能重叠，因此分别验证每一对起止时间。不比较 CPU 提交耗时。视口统计开启时读取同一批时间戳，其他情况下使用最多三个异步回读槽。GPU 忙时跳过采样，渲染代码不额外提交命令，也不等待 GPU 完成。
-5. 迟到或已淘汰的采样编号会被忽略。读回在 120 次轮询后仍未就绪时丢弃该槽的旧缓冲。区间为零、失败或超过一秒都按无效样本处理。连续三次无效后暂停采样 60 次调用。
+1. Each path is warm-up once, and then six permutations of three schemes are used to collect six rounds of paired samples. During actual rendering, only one scheme is executed at a time, and the current task is not redrawn in the same frame. The current scheme continues to be used during the wait for data period.
+2. The median time of the candidate solution must be more than 5% lower than that of the current solution, and it must win at least four out of six rounds to proceed to the review. Only then will these two solutions be compared. Four new samples will be used, with the AB and BA sequences alternating. The candidate solution must win at least three more rounds and maintain a median time advantage of more than 5% before a switch can occur. The initial evaluation may be affected by cache, frequency changes, or other tasks, so the initial sample will not be reused in the review.
+3. After entering a stable period, the current solution is checked every approximately 60 calls. If the performance is 25% slower than the benchmark for two consecutive times, a new comparison will be performed. Even if there is no significant slowdown, other solutions will be rechecked after approximately 600 calls.
+4. [Timer](../../crates/xrack-renderer-wgpu/src/frame/viewport_gpu_timing/profile.rs) is calculated from the first Pass to the last Pass. Adjacent Pases may overlap on the GPU, so each pair of start and end times needs to be verified separately. The CPU submission time is not compared. When viewport statistics are enabled, timestamps from the same batch are read. In other cases, up to three asynchronous readback slots are used. Sampling is skipped when the GPU is busy. The rendering code does not submit additional commands, nor does it wait for the GPU to complete.
+5. Late or eliminated sample numbers will be ignored. If a sample remains unprocessed after 120 polling attempts, the old buffer for that sample will be discarded. Samples with intervals of zero, failures, or durations exceeding one second will be treated as invalid samples. If an invalid sample persists for three consecutive times, sampling will be paused for 60 times.
 
-[设备缓存](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/tiles.rs)分别保存 XRG 调度、XRS 程序、Compute 管线和纹理绑定。首次探索某个方案仍可能需要驱动建管线。测量排除建管线的 CPU 时间，追求首次绘制延迟时可以先用静态方案。
+[Device cache](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/tiles.rs) stores XRG dispatch, XRS program, Compute pipeline, and texture binding. When exploring a solution for the first time, it may still be necessary to drive the construction of the pipeline. Measure the CPU time spent on pipeline construction, and consider using a static solution when aiming for first-time rendering latency.
 
-## PBR 计算
+## PBR evaluation
 
-[材质图](../bindings/rust/graph/material.rs)通过 TableGen 生成的参数、FP32 位常量、加减乘除、最大值和平方根操作构造两个函数，运行标准 CSE。[Naga 链接器](../bindings/rust/graph/naga_ir.rs)检查函数签名，拒绝越界参数和非有限常量。[网格管线](../../crates/xrack-renderer-wgpu/src/scene3d/pipeline.rs)在标准与紧凑网格着色器中链接这两个函数。其余材质采样、光照循环和特效仍由原 WGSL 负责。
+[Material graph](../bindings/rust/graph/material.rs) constructs two functions using parameters generated by TableGen, FP32 constant values, addition, subtraction, multiplication, and division operations, as well as maximum value and square root operations. It runs in standard CSE. [Naga linker](../bindings/rust/graph/naga_ir.rs) checks the function signatures and rejects parameters that go out of bounds and non-finite constants. [pipeline mesh](../../crates/xrack-renderer-wgpu/src/scene3d/pipeline.rs) links these two functions in standard and compact mesh shaders. Other material sampling, lighting loops, and effects are still handled by the original WGSL.
 
-## 复测
+## Reproduce the experiment
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
@@ -72,20 +72,20 @@ XRACK_XRG_TRACE=1 XRACK_XRG_PROFILE_BENCH=1 "$bin/xrg_renderer_test" \
 "$bin/xrs_pixels_test" --nocapture material_fp32_matches_scene_library
 ```
 
-扩展对照覆盖五组输入，每组校准后先检查四次稳定调用，再交替执行 12 轮静态和在线方案。`holdout` 行依次记录宽、高、高质量开关、轮次、静态路径、在线路径和两者的 GPU 纳秒。独立对照只在基准测试内运行。材质测试使用 65,536 组输入，设置 `XRACK_MATERIAL_DUMP` 为已有目录可保存优化前后的 MLIR 和 Naga 函数。
+The expansion comparison covers five groups of inputs. After each group is calibrated, it is checked for stability for four consecutive calls, followed by 12 rounds of static and online scenarios. The `holdout` row records the width, height, high-quality switch, number of rounds, static path, online path, and the GPU nanoseconds of both. Independent comparisons are only performed within the benchmark test. The material test uses 65,536 groups of inputs, and `XRACK_MATERIAL_DUMP` is set as the existing directory to save the MLIR and Naga functions before and after optimization.
 
-## Metal 校准和独立复测
+## Metal calibration and independent validation
 
-2026-12-16 在 Apple M1 Max 上用 5 个新进程，各自运行 5 组离屏 HDR 输入。来自真实 Bloom 金字塔调用的计时只覆盖高亮提取和首次降采样。每次决策后额外采集 12 对独立样本，共 300 对。以下变化是同轮在线耗时除以静态耗时再减一的中位数。负数表示在线方案更快。
+2026-12-16: On Apple M1 Max, 5 new processes are used, each running 5 sets of HDR inputs that do not require a fullscreen display. The timing recorded by the real Bloom pyramid only covers the highlighting process and the initial downsampling step. After each decision-making process, 12 pairs of independent samples are additionally collected, for a total of 300 pairs. The following changes refer to the median value of the ratio of online processing time to static time, minus one. Negative values indicate that the online solution is faster.
 
-| 输入 | 静态路径 | 完成切换 | 全部 60 对 | 只看切换后的样本 |
+| Input | Static path | The switch is completed | All 60 pairs | Post-switch samples |
 | --- | --- | ---: | ---: | ---: |
-| 256 × 128 普通 | Split | 5/5 改为 Tile | −27.44% | −27.44% |
-| 1920 × 1080 普通 | Split | 0/5 | −0.78% | 无 |
-| 1920 × 1080 高质量 | Tile | 3/5 改为 Split | −2.96% | −3.40% |
-| 3840 × 2160 普通 | Raster | 4/5 改为 Split | −1.99% | −2.08% |
-| 3840 × 2160 高质量 | Raster | 0/5 | +0.13% | 无 |
+| 256 × 128 ordinary | Split | 5/5 changed to Tile | −27.44% | −27.44% |
+| 1920 × 1080 Normal Resolution | Split | 0/5 | −0.78% | None |
+| 1920 × 1080 high-quality resolution | Tile | 3/5 has been changed to Split | −2.96% | −3.40% |
+| 3840 × 2160 Normal | Raster | 4/5 has been changed to “Split” | −1.99% | −2.08% |
+| 3840 × 2160 high quality | Raster | 0/5 | +0.13% | None |
 
-25 次校准里，13 次进入二次复核，12 次切换，1 次保留原方案。12 组切换各自的独立复测中位数均下降，但其中的 144 对单次样本只有 119 对变快。5% 是做决定时的门槛，不能保证未来提升幅度。相同路径的两轮测量也有抖动。测试期间机器有其他构建负载，结果体现当时的设备状态，不能直接推算其他平台或完整游戏帧收益。
+In 25 calibrations, 13 cases went through a second review, 12 cases involved switching, and 1 case kept the original plan. The median of the independent tests for the 12 groups that switched was lower, but among the 144 pairs of individual samples, only 119 pairs showed an increase in speed. 5% is the threshold for making decisions, and it cannot guarantee future improvements. There was also some variation in the results of the two rounds of measurements along the same path. During the testing period, the machine had other construction loads, and the results reflect the device's state at that time. It is not possible to directly infer the benefits of the frame for other platforms or the entire game.
 
-测试每三次提交显式等待一次模拟多帧在途，首次决定通常出现在从 0 开始的第 56 或 80 次调用。实际需要的时间取决于异步反馈延迟。以上复测未扣除初期探索和创建 GPU 管线的开销，短场景需单独评估。材质对照中，Fresnel 与 GGX 各 65,536 组 FP32 结果与原函数逐位一致。没有据此推断完整材质管线的性能。
+The test requires explicit waiting once every three submissions, simulating multiple frames in transit. The first decision usually occurs at the 56th or 80th invocation starting from 0. The actual time required depends on the asynchronous feedback delay. The above tests do not include the initial exploration and GPU pipeline creation costs. Short scenarios need to be evaluated separately. In the material comparison, the results of Fresnel and GGX, each with 65,536 sets of FP32 data, are identical bit by bit to the original functions. Therefore, it is not possible to infer the performance of a complete material pipeline based on this.

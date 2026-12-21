@@ -29,6 +29,13 @@ def patterns(root: Path) -> dict[Path, list[str]]:
     add("Cargo.toml", r'(?m)^\[workspace\.package\]\s+version = "')
     add("MODULE.bazel", r'module\(name = "xrack", version = "')
     add("bindings/python/BUILD.bazel", BAZEL)
+    add(
+        "crates/xrack-game-editor/app/package_macos.sh",
+        r"<key>CFBundleShortVersionString</key><string>",
+    )
+    # These two launchers participate in the Studio host protocol.
+    for launcher in ("game-editor", "ironwood"):
+        add(f"examples/{launcher}/BUILD.bazel", BAZEL)
     add(f"{VSCODE}/package.json", r'(?m)^  "version": "')
     add(f"{VSCODE}/package-lock.json", r'(?m)^  "version": "')
     add(
@@ -123,7 +130,7 @@ def main() -> None:
     args = cli.parse_args()
     version = args.version if args.command == "set" else workspace_version()
     if not re.fullmatch(VERSION, version):
-        cli.error("expected a stable version such as 0.14.0")
+        cli.error("expected a stable version such as 0.15.0")
     if args.command == "check" and args.tag and args.tag != f"v{version}":
         cli.error(f"{args.tag} does not match workspace version {version}")
     changes = updates(ROOT, version)

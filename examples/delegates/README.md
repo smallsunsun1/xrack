@@ -1,10 +1,10 @@
 # Mail row actions
 
-Swipe a short distance to reveal **置顶** or **归档**. A longer swipe submits the corresponding action on release with `full-swiped(side)`. The buttons and the swipe invoke the same row callbacks.
+Swipe a short distance to reveal **Pin** or **Archive**. A longer swipe submits the corresponding action on release with `full-swiped(side)`. The buttons and the swipe invoke the same row callbacks.
 
 ```sh
 bazel run //examples/delegates:delegates -- --full-swipe
-bazel run --config=ios-sim //examples/delegates:simulator \
+bazel run --config=ios-sim //examples/delegates:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 bazel build --config=android //examples/delegates:android_app

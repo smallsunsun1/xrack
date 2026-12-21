@@ -10,4 +10,4 @@ bazel run //bazel:adb -- shell am start -n dev.xrack.mobile_screen_privacy/dev.x
 bazel run --config=ios-sim //examples/mobile-screen-privacy:ios_app
 ```
 
-Embedded SDK apps can also request protection. Android hosts use `XRackScreenPrivacy.protect(window)`, and iOS hosts use `XRackView.setScreenPrivacyEnabled(true)`. [Platform behavior and scope](../../docs/mobile-sdk.md#屏幕隐私)
+Embedded SDK apps can also request protection. Android hosts use `XRackScreenPrivacy.protect(window)`, and iOS hosts use `XRackView.setScreenPrivacyEnabled(true)`. [Platform behavior and scope](../../docs/mobile-sdk.md#screen-privacy)

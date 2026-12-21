@@ -1,0 +1,54 @@
+import { AnimationSequence, AnimationStep as Step, SpringCurve } from "../../crates/xrack/ui/animation_sequence.xr";
+
+export component SequenceProbe inherits Window {
+    in-out property <int> copies: 3;
+    in-out property <bool> interrupt;
+    in-out property <bool> restart-on-finish;
+    in-out property <bool> duplicate;
+    in-out property <bool> orphan;
+    in-out property <float> damping: 10;
+    spring := SpringCurve { progress <- seq.progress; stiffness: 100; damping <- root.damping; }
+    out property <float> bounce <- spring.value;
+    out property <bool> spring-valid <- spring.valid;
+    out property <float> time <- seq.time;
+    out property <float> duration <- seq.duration;
+    out property <float> progress <- seq.progress;
+    out property <bool> playing <- seq.running;
+    out property <bool> paused <- seq.paused;
+    out property <bool> backwards <- seq.reversed;
+    out property <string> events;
+    out property <float> a <- seq.progress-of("a");
+    out property <float> b <- seq.progress-of("b");
+    out property <float> first <- seq.item-progress("cards", 0);
+    out property <float> middle <- seq.item-progress("cards", 1);
+    out property <float> last <- seq.item-progress("cards", 2);
+    seq := AnimationSequence {
+        auto-clock: false;
+        steps <- [
+            root.orphan ? Step::Parallel("a", 0.25) : Step::Play("a", 0.25),
+            Step::Parallel(root.duplicate ? "a" : "b", 0.5),
+            Step::Cue("join"),
+            Step::Pause(0.25),
+            Step::Stagger { name: "cards", count: root.copies, duration: 0.5, interval: 0.25 },
+            Step::Cue("dealt"),
+            Step::Play("exit", 0.25),
+        ];
+        cue-reached(name, reverse) => {
+            root.events += (reverse ? "-" : "+") + name;
+            if root.interrupt { seq.cancel(); }
+        }
+        finished(reverse) => {
+            root.events += reverse ? "<" : ">";
+            if root.restart-on-finish { seq.start(); }
+        }
+        cancelled => { root.events += "!"; }
+    }
+    public function start() -> bool { seq.start() }
+    public function pause() -> bool { seq.pause() }
+    public function resume() -> bool { seq.resume() }
+    public function reverse() -> bool { seq.reverse() }
+    public function cancel() -> bool { seq.cancel() }
+    public function stop() -> bool { seq.stop() }
+    public function advance(seconds: float) -> bool { seq.advance(seconds) }
+    public function seek(seconds: float) -> bool { seq.seek(seconds) }
+}

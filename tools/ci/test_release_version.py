@@ -58,6 +58,9 @@ class ReleaseVersionTest(unittest.TestCase):
                 "Cargo.toml",
                 "MODULE.bazel",
                 "crates/xrack/BUILD.bazel",
+                "crates/xrack-game-editor/app/package_macos.sh",
+                "examples/game-editor/BUILD.bazel",
+                "examples/ironwood/BUILD.bazel",
                 "bindings/python/BUILD.bazel",
                 "templates/native/Cargo.toml",
                 "templates/python/requirements.txt",
@@ -81,6 +84,12 @@ class ReleaseVersionTest(unittest.TestCase):
             )
             self.assertFalse(release.updates(root, future))
             notes = (root / "docs/release.md").read_text(encoding="utf-8")
+            studio = (root / "crates/xrack-game-editor/app/package_macos.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                f"<key>CFBundleShortVersionString</key><string>{future}</string>", studio
+            )
             self.assertIn("## 0.13.0 release notes", notes)
             self.assertIn(f"version.py check --tag v{future}", notes)
             self.assertTrue(

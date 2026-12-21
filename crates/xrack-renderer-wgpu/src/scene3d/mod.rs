@@ -110,6 +110,7 @@ mod preload;
 mod primitive_raster;
 mod probe_debug;
 mod progressive;
+pub(crate) mod ray;
 mod reconstruct;
 pub(super) mod reflection_capture;
 mod resource_statistics;
@@ -221,6 +222,15 @@ const INSTANCE_STRIDE: u64 = 72;
 /// Cumulative counters for SceneView3D color passes on this renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneDrawStats {
+    /// Optional scene-query work. These counters never require a GPU readback.
+    pub ray_frames: u64,
+    pub ray_instances: u64,
+    pub ray_triangles: u64,
+    pub ray_mesh_builds: u64,
+    pub ray_gpu_poses: u64,
+    pub ray_blas_refits: u64,
+    pub ray_tlas_refits: u64,
+    pub ray_budget_skips: u64,
     /// Updated scene-captured reflection cubemaps.
     pub reflection_cubemap_updates: u64,
     /// Captured cubemap faces before roughness filtering.
@@ -714,6 +724,7 @@ pub(super) struct SceneRenderer {
     postprocess: PostProcess,
     motion: MotionPass,
     screen_lighting: ScreenLighting,
+    ray: Option<Box<ray::View>>,
     pub stats: SceneDrawStats,
     pub(crate) viewport_collector: viewport_statistics::ViewportCollector,
 }
@@ -2346,6 +2357,9 @@ impl SceneRenderer {
         gpu_supported: bool,
         now: std::time::Duration,
     ) {
+        if let Some(ray) = self.ray.as_mut() {
+            ray.begin_frame();
+        }
         self.world_textures.begin_frame();
         self.viewport_collector.begin_frame(gpu_supported);
         let budget = if matches!(
@@ -4306,7 +4320,18 @@ impl SceneRenderer {
         if depthless {
             post.focus = None;
         }
-        let retain_depth = shared.is_some()
+        let trace_rays = !offscreen
+            && !debug_material
+            && !depthless
+            && inline_origin.is_none()
+            && !load_color
+            && objects.is_some()
+            && ray::enabled();
+        if trace_rays {
+            post.require_linear_intermediate();
+        }
+        let retain_depth = trace_rays
+            || shared.is_some()
             || !panels.is_empty()
             || extensions.needs_depth(offscreen)
             || !offscreen && (debug_probes || post.focus.is_some() || post.needs_effect_depth());
@@ -5881,6 +5906,7 @@ impl SceneRenderer {
             global_directional_count,
             ..output
         };
+        let ray_lights = trace_rays.then(|| lights.lights().to_vec());
         let lights = if shaded_replay {
             scene.lights.live(
                 ctx.device,
@@ -6317,11 +6343,19 @@ impl SceneRenderer {
             scene
                 .environment
                 .bind_skybox(ctx.device, queue, ctx.encoder, sky.as_ref());
-        let effect_surface = (!offscreen && post.needs_effect_surface())
+        // The post-effect G-buffer already carries world normals and roughness.
+        // With no existing consumer, generate just the ray-grid resolution.
+        let ray_surface = trace_rays && ray::needs_surface();
+        let surface_size = if post.needs_effect_surface() || !ray_surface {
+            raster_size
+        } else {
+            ray::trace_size(raster_size)
+        };
+        let effect_surface = (!offscreen && (post.needs_effect_surface() || ray_surface))
             .then(|| {
                 self.postprocess
                     .effects
-                    .prepare_surface(ctx.device, raster_size, raster_camera)
+                    .prepare_surface(ctx.device, surface_size, raster_camera)
             })
             .flatten();
         if let Some(surface) = &effect_surface {
@@ -6340,7 +6374,11 @@ impl SceneRenderer {
             );
             pass.set_bind_group(0, &bind_group, &[]);
             pass.set_bind_group(2, &environment_bindings, &[]);
-            prepare_pass(&mut pass);
+            if surface_size == raster_size {
+                prepare_pass(&mut pass);
+            } else {
+                CaptureRegion::scissor(scissor, surface_size).clip(&mut pass);
+            }
             let capture = ColorOutput {
                 hdr: true,
                 sample_count: multisampling::SampleCount::Single,
@@ -7341,6 +7379,36 @@ impl SceneRenderer {
                 .get_or_init(|| std::env::var_os("XRACK_HDR_SCISSOR").is_none_or(|v| v != "0"))
         {
             post.identity_region = Some((display_region, clear));
+        }
+        if trace_rays
+            && let (Some(color), Some(geometry), Some(z)) = (&post_target, objects, &focus_depth)
+        {
+            let bias = ray::lod_bias();
+            let ray_lod = model.filter(|_| bias != 1.0 || lod_fade).map(|m| {
+                m.ray_geometry(&raster_camera, bias)
+                    .for_capture(m, raster_camera.layer_mask(), source_filter, None, models)
+                    .with_section_caps(&raster_camera, source_filter)
+            });
+            let geometry = ray_lod.as_ref().map_or(geometry, |g| g.objects());
+            self.ray.get_or_insert_with(Default::default).record(
+                ctx.device,
+                ctx.encoder,
+                ray::Inputs {
+                    queue,
+                    surface: effect_surface
+                        .as_ref()
+                        .filter(|_| ray_surface)
+                        .map(|s| &s.view),
+                    color,
+                    depth: &z.view,
+                    camera: raster_camera,
+                    objects: geometry,
+                    lights: ray_lights.as_deref().unwrap_or_default(),
+                    path,
+                    motion: motion.as_ref().map(|m| &m.vectors),
+                },
+                &mut self.stats,
+            );
         }
         let prepared = if let Some(plan) = reconstruction {
             if motion

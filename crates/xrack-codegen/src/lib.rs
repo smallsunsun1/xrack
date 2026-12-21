@@ -466,6 +466,8 @@ impl<'a> VisualScope<'a> {
 
 struct Generator<'a> {
     bank: Option<units::Bank<'a>>,
+    root_bindings: BTreeMap<(bool, &'a str), (OperationRef<'a>, Ident)>,
+    panel_plan: Option<&'a units::CompilationPlan>,
     link: TokenStream,
     initialize_once: bool,
     component_name: &'a str,
@@ -1078,6 +1080,39 @@ fn generate_with_resources(
         op.kind() == OperationKind::Property && op.attribute("mode") == Some("once")
             || op.kind() == OperationKind::Bind && op.attribute("initial") == Some("true")
     });
+    if let Some(units) = &mut outputs
+        && let Some(cache) = &mut units.cache
+    {
+        let names = |map: &BTreeMap<&str, Ident>| {
+            map.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        cache.begin(
+            module,
+            units::Environment {
+                entry: entry_file.into(),
+                common: units.common.to_string(),
+                plan: units.plan.clone(),
+                records: module
+                    .operations()
+                    .filter(|op| op.kind() == OperationKind::RecordDecl)
+                    .map(|op| op.definition_bytes())
+                    .collect(),
+                images: names(&image_names),
+                paths: names(&path_names),
+                markdown: names(&markdown),
+                initialize_once,
+                visual_cache: module.has_visual_cache_plan(),
+                fonts: !fonts.is_empty(),
+                locale: with_locale,
+                appearance: with_appearance,
+                translations: translations.is_some(),
+            },
+            &alias_graphs,
+            &callback_graphs,
+        )?;
+    }
     for op in module.operations().filter(|op| {
         !matches!(
             op.kind(),
@@ -1095,12 +1130,28 @@ fn generate_with_resources(
             .next()
             .ok_or("component has no root element")?;
         let symbol = op.attr("sym_name")?;
+        let cache_key = if let Some(units) = &mut outputs {
+            let key = units.key(symbol, op)?;
+            if let Some(key) = &key
+                && units.replay(symbol, key)?
+            {
+                continue;
+            }
+            key
+        } else {
+            None
+        };
         let external = outputs
             .as_ref()
             .map(|u| u.external(symbol))
             .transpose()?
             .unwrap_or(false);
         let mut generator = Generator {
+            panel_plan: outputs
+                .as_deref()
+                .map(|u| &u.plan)
+                .filter(|plan| !plan.panels().is_empty()),
+            root_bindings: BTreeMap::new(),
             bank: outputs
                 .as_ref()
                 .map(|u| u.bank(symbol))
@@ -1221,8 +1272,18 @@ fn generate_with_resources(
             }
             generator.visuals = visuals;
         }
-        let tokens = generator.component(op)?;
+        if !external && generator.panel_plan.is_some_and(|plan| plan.split_root) {
+            generator.plan_root_bindings(op, root)?;
+        }
+        let mut api = TokenStream::new();
+        let mut tokens = generator.component(op, &mut api)?;
+        let registration = generator.emit_root_bindings(op, &mut api, &mut tokens)?;
         if let Some(units) = &mut outputs {
+            if let Some(key) = cache_key {
+                units.remember(symbol, key, &tokens, &api, &registration)?;
+            }
+            units.registration.extend(registration);
+            units.contracts.extend(api);
             units.component(symbol, tokens)?;
         } else {
             out.extend(tokens);

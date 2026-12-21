@@ -7,12 +7,13 @@ use xrack_syntax::ast::{
 
 use crate::semantic::{is_builtin, layout_item_property};
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Names {
     pub root: String,
     pub ids: BTreeMap<String, String>,
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct PlacedComponent {
     pub component: Component,
     pub scopes: Vec<Names>,

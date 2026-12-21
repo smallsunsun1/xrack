@@ -44,7 +44,7 @@ See [foreground jobs in Kotlin and Swift](../../docs/mobile-sdk.md#run-work-only
 
 ```sh
 bazel build --config=android //examples/mobile-lifecycle:android_app
-bazel run --config=ios-sim //examples/mobile-lifecycle:simulator \
+bazel run --config=ios-sim //examples/mobile-lifecycle:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```

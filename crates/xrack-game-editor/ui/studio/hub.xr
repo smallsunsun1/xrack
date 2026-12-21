@@ -1,0 +1,113 @@
+import { RecentPlace, Entry } from "records.xr";
+import { LanguageChoice, Tool } from "controls.xr";
+import { RecentRow, TemplateCard } from "inspector.xr";
+
+export component ProjectHub inherits Rectangle {
+    in property <bool> watching;
+    in property <bool> native-project;
+    in property <bool> online;
+    in property <bool> import-busy;
+    in property <bool> failed;
+    in property <bool> history-warning;
+    in property <bool> recoverable;
+    in property <int> plugin-count;
+    in property <int> unsaved;
+    in property <string> file-name;
+    in property <string> ui-language;
+    in property <string> starter-entry;
+    in property <string> notice;
+    in property <length> workspace-width;
+    in property <length> workspace-height;
+    in property <[RecentPlace]> recent-files;
+    in property <[Entry]> project-examples;
+    in-out property <bool> hub;
+    in-out property <bool> hub-result;
+    in-out property <string> game-folder;
+    in-out property <string> history-query;
+    private property <length> history-top <- Model.count(root.project-examples)>0 ? 293px : 165px;
+    signal open-project();
+    signal open-scene();
+    signal create(template:string,source:bool);
+    signal command(verb:string);
+    signal request(verb:string,value:string);
+    signal review(verb:string);
+    signal locale-picked(language:string);
+    signal find-tools();
+    width:100%; height:100%; background:#060b13cc;
+    dismiss-hub := TouchArea {width:100%;height:100%;clicked=>{root.game-folder="";root.hub=false;}}
+    Rectangle {x <- (root.workspace-width - 956px)/2; y <- (root.workspace-height - 592px)/2;
+        width:956px;height:592px;background:#182331;border-radius:12px;border-width:1px;border-color:#40536a;
+        hub-body := TouchArea { width:100%;height:100%; }
+        Rectangle {x:1px;y:1px;width:252px;height:590px;background:#101a26;border-radius:11px;}
+        Path { x:25px;y:28px;width:28px;height:26px;viewbox-width:32;viewbox-height:32;fill:#67dfc4;
+            commands:"M1 4 H10 L17 13 L13 18 Z M20 4 H30 L20 16 L30 28 H20 L14 20 L18 15 Z M8 20 L12 25 L10 28 H1 Z"; }
+        Text {x:64px;y:25px;text:"XRack Studio";font-size:22px;font-weight:730;color:#f0f6ff;}
+        Text {x:26px;y:65px;width:206px;max-lines:1;overflow <- elide;text <- root.file-name;color:#9eb4cd;font-size:14px;}
+        open-project := Tool {x:22px;y:109px;width:208px;height:40px;play-action:true;label-size:15px;title <- @tr("open-project");run=>{root.open-project.emit();}}
+        new-empty := Tool {x:22px;y:159px;width:208px;height:40px;label-size:14px;title <- @tr("hub-create-empty");
+            run=>{root.create.emit("empty",false);}}
+        open-standalone := Tool {x:22px;y:209px;width:208px;quiet:true;label-size:14px;title <- @tr("open-map-2");run=>{root.open-scene.emit();}}
+        export-as := Tool {x:22px;y:249px;width:208px;quiet:true;label-size:14px;title <- @tr("export-copy");run=>{root.create.emit("export-as",false);}}
+        Rectangle {x:24px;y:298px;width:204px;height:1px;background:#304256;}
+        watch := Tool {x:22px;y:318px;width:114px;title <- root.watching ? @tr("watching") : @tr("hot-reload");active <- root.watching;
+            run=>{root.hub=false;root.command.emit("watch");}}
+        reload := Tool {x:144px;y:318px;width:86px;title <- @tr("reload");run=>{root.hub=false;root.command.emit("load");}}
+        plugins := Tool {visible <- root.plugin-count>0;x:22px;y:362px;width:208px;quiet:true;title <- @tr("extensions-2");run=>{root.hub=false;root.command.emit("plugin");}}
+        sync-native := Tool {visible <- root.native-project && !root.online;x:22px;y:402px;width:208px;title <- @tr("sync-native");run=>{root.hub=false;root.review.emit("review-native");}}
+        hub-tools := Tool {visible <- !root.online && !root.import-busy;x:22px;y:440px;width:208px;quiet:true;
+            title <- @tr("hub-find-tools");run=>{root.find-tools.emit();}}
+        Rectangle {x:24px;y:476px;width:204px;height:1px;background:#304256;}
+        Text {x:26px;y:493px;text <- @tr("interface-language");color:#a5bbd1;font-size:14px;}
+        Rectangle {x:22px;y:524px;width:208px;height:39px;border-radius:8px;background:#0a121b;border-width:1px;border-color:#304052;
+            hub-en := LanguageChoice {x:4px;y:4px;width:98px;label <- @tr("language-english");selected <- root.ui-language=="en-US";choose=>{root.locale-picked.emit("en-US");}}
+            hub-zh := LanguageChoice {x:106px;y:4px;width:98px;label <- @tr("language-chinese");selected <- root.ui-language=="zh-CN";choose=>{root.locale-picked.emit("zh-CN");}}
+        }
+        Text {x:283px;y:23px;text <- @tr("hub-title");font-size:23px;color:#edf5ff;font-weight:690;}
+        hub-close := Tool {x:891px;y:23px;width:38px;title:"×";description <- @tr("close");run=>{root.game-folder="";root.hub=false;}}
+        Rectangle {x:283px;y:78px;width:645px;height:63px;border-radius:7px;background <- root.recoverable ? #453726 : #203347;
+            Text {x:15px;y:9px;width:380px;max-lines:1;overflow <- elide;font-size:15px;font-weight:640;color:#eff6fc;
+                text <- root.recoverable ? @tr("hub-draft") : root.unsaved>0 ? @tr("hub-dirty",count:root.unsaved) : @tr("hub-ready");}
+            Text {x:15px;y:33px;width:370px;max-lines:1;overflow <- elide;font-size:13px;color:#b5c8dc;
+                text <- root.recoverable ? @tr("hub-review") : root.unsaved>0 ? @tr("hub-protect") : @tr("hub-start");}
+            hub-restore := Tool {visible <- root.recoverable;x:475px;y:14px;width:155px;play-action:true;title <- @tr("restore-draft");
+                run=>{root.command.emit("recover");if !root.failed {root.hub=false;}}}
+            hub-continue := Tool {visible <- !root.recoverable && root.unsaved==0;x:475px;y:14px;width:155px;title <- @tr("hub-continue");run=>{root.hub=false;}}
+            hub-checkpoint := Tool {visible <- !root.recoverable && root.unsaved>0;x:392px;y:14px;width:127px;title <- @tr("hub-checkpoint");
+                run=>{root.command.emit("checkpoint");root.hub-result=true;}}
+            hub-save := Tool {visible <- !root.recoverable && root.unsaved>0;x:526px;y:14px;width:104px;play-action:true;title <- @tr("save-all");
+                run=>{root.command.emit("save-all");root.hub-result=true;}}
+        }
+        Rectangle {visible <- Model.count(root.project-examples)>0;x:283px;y:156px;width:645px;height:121px;background:#00000000;
+            Text {x:1px;y:16px;width:180px;font-size:16px;font-weight:650;color:#deebf7;text <- @tr("new-project");}
+            Text {x:1px;y:45px;width:176px;height:68px;wrap:word-wrap;color:#a3b9ce;font-size:14px;text <- @tr("create-project-help");}
+            ScrollView {x:195px;width:450px;height:120px;content-height:114px;content-width <- Model.count(root.project-examples)*150px;
+                for example in root.project-examples : TemplateCard {
+                    x <- example.slot*150px;style-index <- 1+example.slot;
+                    caption <- example.label=="patrol" ? @tr("patrol-route") : example.label=="arena" ? @tr("skill-demo") : example.label;
+                    create=>{root.create.emit("example-"+example.label,example.chosen);}
+                }
+            }
+        }
+        Rectangle {x:283px;y <- root.history-top;width:645px;height <- 537px - root.history-top;background:#00000000;
+            Text {y:7px;text <- @tr("recent-projects");color:#e4eef8;font-weight:670;font-size:16px;}
+            hub-search := LineEdit {x:276px;width:264px;height:35px;font-size:14px;placeholder-text <- @tr("hub-search");accessible-name <- @tr("hub-search");
+                text <-> root.history-query;edited=>{root.request.emit("history-search",root.history-query);history-list.scroll-to(0px,0px);}}
+            hub-refresh := Tool {x:548px;width:97px;title <- @tr("refresh");run=>{root.request.emit("history-refresh","");}}
+            Rectangle {visible <- Model.count(root.recent-files)==0;y:52px;width:644px;height <- 475px - root.history-top;border-radius:8px;
+                border-color:#304459;border-width:1px;background:#121d2a;
+                Text {x:28px;y:27px;width:588px;font-size:17px;font-weight:620;color:#d3e4f5;
+                    text <- root.history-query!="" ? @tr("hub-no-match") : @tr("recent-project-help");}
+                Text {x:28px;y:64px;width:577px;height:67px;wrap:word-wrap;font-size:14px;color:#a4bdd7;
+                    text <- root.history-query!="" ? @tr("hub-search-tip") : @tr("hub-folder-tip");}
+            }
+            history-list := ListView {visible <- Model.count(root.recent-files)>0;y:49px;width:645px;height <- 481px - root.history-top;row-height:65px;
+                background:#182331;accessible-name <- @tr("recent-projects");
+                for file in root.recent-files : RecentRow {place <- file;
+                    choose(verb)=>{root.request.emit(verb,""+file.key);}}
+            }
+        }
+        Text {x:285px;y:539px;width:644px;height:45px;wrap:word-wrap;
+            color <- root.failed || root.history-warning ? #ffc392 : #9eb7ce;font-size:14px;
+            text <- root.failed ? root.notice : root.starter-entry != "" ? @tr("hub-source-created",entry:root.starter-entry) : root.history-warning ? @tr("hub-history-error") : root.hub-result ? root.notice : @tr("ctrl-o-open-project-ctrl-n-new-project");}
+    }
+}

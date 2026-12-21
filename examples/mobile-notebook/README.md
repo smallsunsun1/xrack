@@ -14,7 +14,7 @@ The [background writer](../../docs/desktop.md#recovering-edits-across-cold-launc
 
 Rotate the phone and bring up the keyboard. The layout follows `Window.content-width` and `Window.content-height`. It keeps a single editor, moves the actions into one row on wide screens, and hides the heading when vertical space is tight.
 
-**Export copy** hands the current text to the system file dialog as `note.txt`. Android lets you change the filename. iOS lets you choose the destination directory. Export and cancellation both preserve the draft and its save state. The sample uses `spawn_local` to wait for a worker to write the export, then uses an `.xr` `FileDialog` with `mode: save-file` for the picker and its result callback. [Notebook UI](notebook.xr) · [FileDialog export settings](../../docs/controls.md#原生对话框)
+**Export copy** hands the current text to the system file dialog as `note.txt`. Android lets you change the filename. iOS lets you choose the destination directory. Export and cancellation both preserve the draft and its save state. The sample uses `spawn_local` to wait for a worker to write the export, then uses an `.xr` `FileDialog` with `mode: save-file` for the picker and its result callback. [Notebook UI](notebook.xr) · [FileDialog export settings](../../docs/controls.md#native-dialogs)
 
 `Desktop::application_data_dir()` stores the draft. `Desktop::application_cache_dir()` stages each export in a unique temporary directory, which is released after the dialog closes. The next export recreates the directory if the cache was cleared. [Mobile development](../../docs/mobile.md)
 
@@ -42,7 +42,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
 
 `bazel test //examples/mobile-notebook:notebook_test` covers interrupted saves, empty and malformed backups, cache eviction and the same editing callbacks in Rust AOT and the MLIR interpreter.
 
-For native checks, build the APK or simulator IPA above and save its absolute path before switching to the host configuration. Use a dedicated emulator or simulator without an existing Notebook installation. Both tests enter text through the native input system, terminate the process, and check the recovered text and the results of saving and discarding. The iOS test also checks recovery from an unreadable document using the [iOS input driver](../ios/guide.zh-CN.md).
+For native checks, build the APK or simulator IPA above and save its absolute path before switching to the host configuration. Use a dedicated emulator or simulator without an existing Notebook installation. Both tests enter text through the native input system, terminate the process, and check the recovered text and the results of saving and discarding. The iOS test also checks recovery from an unreadable document using the [iOS input driver](../ios/guide.md).
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false

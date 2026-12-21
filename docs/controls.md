@@ -4,19 +4,21 @@
 
 See [models and virtual views](models.md) for lists, trees, and tables. The [examples directory](../examples/) contains complete runnable control demos.
 
+For coordinated motion, try the [seven-card sequence](#animationsequence-and-springcurve). For overlapping items, see [range selection](models.md#rangegesturehandler) and [swipe priority](models.md#swipegesturehandler). Both demos run in a native window or a live preview.
+
 For native Rust, use [`xrack::ui`](cargo.md#write-a-native-view-entirely-in-rust). Built-in property names become snake_case methods, for example `font-size` becomes `font_size(px(16))`. Event callbacks use `on_`, as in `Button::new().on_clicked(...)`. The [Rust game](../examples/rust-native/src/lib.rs) combines controls with a 3D viewport.
 
 ## Themes, layout, and animation
 
 Set `color-scheme: system;` to follow the host theme, or use `light` or `dark` to select a fixed palette. Bind `accent-color` to application state to style buttons, sliders, focus indicators, and selections. The theme also applies to menus and popups in the window. Explicit control backgrounds and foregrounds override the palette. Omitting theme properties keeps the original colors. Run `bazel run //examples/controls:controls -- --theme` to switch among the three modes.
 
-The Android Activity forwards system night-mode changes to Rust, which updates the window palette. The example declares `uiMode` in `android:configChanges` so the existing window receives changes and retains page state. [Android system appearance test](../examples/android/guide.zh-CN.md#颜色与字体回归)
+The Android Activity forwards system night-mode changes to Rust, which updates the window palette. The example declares `uiMode` in `android:configChanges` so the existing window receives changes and retains page state. [Android system appearance test](../examples/android/guide.md#color-and-font-pickers)
 
-On iOS, `system` reads the UIKit window's current appearance. It refreshes the palette when the app switches between light and dark and rereads the setting when the app returns to the foreground. [iOS appearance example](../examples/ios/guide.zh-CN.md#系统外观示例)
+On iOS, `system` reads the UIKit window's current appearance. It refreshes the palette when the app switches between light and dark and rereads the setting when the app returns to the foreground. [iOS appearance example](../examples/ios/guide.md#system-appearance)
 
 When Increase Contrast is enabled on iOS, the default text, input borders, focus indicators, selections, and scrollbar thumbs use higher-contrast colors. `system`, `light`, and `dark` all honor this setting. Explicit control colors are still taken from their properties.
 
-With Differentiate Without Color enabled on iOS, `TabBar` and `TabWidget` underline the active tab. `ComboBox` marks the selected option with a checkmark and outlines the keyboard-highlighted option. Custom option content reserves space for the checkmark, and the entire option stays clickable. These indicators refresh when the setting changes or the app returns to the foreground. [iOS selection example](../examples/ios/guide.zh-CN.md#系统外观示例)
+With Differentiate Without Color enabled on iOS, `TabBar` and `TabWidget` underline the active tab. `ComboBox` marks the selected option with a checkmark and outlines the keyboard-highlighted option. Custom option content reserves space for the checkmark, and the entire option stays clickable. These indicators refresh when the setting changes or the app returns to the foreground. [iOS selection example](../examples/ios/guide.md#system-appearance)
 
 `HorizontalLayout` and `VerticalLayout` support per-edge `padding-*`, `spacing`, `min-*`, `preferred-*`, `max-*`, and stretching and alignment on both axes. Component instances can set size constraints and child layout attributes where they are used. Instance bindings enter the scene tree through `xr.layout_bind`. Main-axis alignment supports `stretch`, `start`, `center`, `end`, `space-between`, `space-around`, and `space-evenly`. Use `cross-axis-self-alignment` to override a child's cross-axis alignment. `layout-order` changes visual order. Keyboard focus moves in declaration order.
 
@@ -34,33 +36,33 @@ Each property keeps independent start and end times. When its target changes, it
 
 `states [ alarm when root.level >= 2: { indicator.width: 280px; } ]` can overwrite multiple visual properties in one state. Each status group selects the first state to meet `when` in the order of the declaration. Read the original binding when there is no matching overlay, even if the value on which the original binding depends changes during the active state. The state covers the offspring that can be used to declare the element and the same component, in the same repeat context.
 
-The state changes the layout properties of the component examples `in`, `in-out` input and caller settings, for example, `badge.caption: "告警"; badge.width: 280px;`. Enter the inertity requirement to overwrite the participating component properties, and the internal controls and external getter will read the same values. Restores the latest binding of the caller when the state exits, or uses the default value of the sub-component. State coverage is provided by components that declare it. The receiving end's writing retains this bind and displays the most recent base value after exit status. The state can be stated in the example, which repeats will be selected independently by the current line. Compilers check loop dependence and conflict with two-way links. Runs `bazel run //examples/layout:layout -- --component-states` to see state-connection and layout shifts.
+The state changes the layout properties of the component examples `in`, `in-out` input and caller settings, for example, `badge.caption: "Warning"; badge.width: 280px;`. Enter the inertity requirement to overwrite the participating component properties, and the internal controls and external getter will read the same values. Restores the latest binding of the caller when the state exits, or uses the default value of the sub-component. State coverage is provided by components that declare it. The receiving end's writing retains this bind and displays the most recent base value after exit status. The state can be stated in the example, which repeats will be selected independently by the current line. Compilers check loop dependence and conflict with two-way links. Runs `bazel run //examples/layout:layout -- --component-states` to see state-connection and layout shifts.
 
 The internal `in`, `out` and `in-out` of the state can be declared `animate indicator.width { duration: 300ms; }`. The rotation property requires a visible original binding. `animate *` Provides a default time series for the interpolable properties of the state to be modified, with a visible statement of preference. The same attribute uses an entry sequence when entering and leaving the sequence simultaneously. Run `bazel run //examples/layout:layout -- --states`, switch between normal, early warning and alarm, and observe the intermediate reverse and recovery.
 
-[Example of Android state rotation](../examples/android/guide.zh-CN.md#状态转场回归) Compares the actual mapping of boundaries and touch hits during the movement of components to restore the most up-to-date base width upon validation of exit status.
+[Example of Android state rotation](../examples/android/guide.md#state-transitions) Compares the actual mapping of boundaries and touch hits during the movement of components to restore the most up-to-date base width upon validation of exit status.
 
 `GroupBox` Provides a title and border for the control, and direct sub-items follow the vertical layout spacing, alignment and dimension limits. `content-padding` Sets the default inner margin, which can be covered separately by four sides `padding-*`. After setting `checkable: true;`, the title can be ticked using mouse, keyboard or assistive techniques, `checked` can be bound in two directions and triggered when the user switches `toggled(bool)`.
 
 Uncheck will keep the content and layout and disable group input, shortcuts and ballistic layers. The normal input focus returns to the group headings that are still available. Run `bazel run //examples/controls:controls -- --groups` experience.
 
-`Expander` Default folding. Sets `title` and two-way bound `expanded` to expand and fold by clicking on the title, Enter, Space or barrier-free. The user switch triggers `expanded-changed(bool)`. Collapse the layout space occupied by the content, keep the control state and move the focus back to the header of the content. The expanded sub-section follows the inner margins, spacing and dimensions of the vertical layout. The iOS extension title reads the current state and provides **Expand** or **Collapse** accessibility actions. The expanded subcontrols can focus separately. The tickable `GroupBox` report both the ticking values and the disablement of sub-items to the UIKit. Run `bazel run //examples/controls:controls -- --expander` and press F8 fold after input of the draft, then expand to continue editing.
+`Expander` Default folding. Sets `title` and two-way bound `expanded` to expand and fold by clicking on the title, Enter, Space or accessibility. The user switch triggers `expanded-changed(bool)`. Collapse the layout space occupied by the content, keep the control state and move the focus back to the header of the content. The expanded sub-section follows the inner margins, spacing and dimensions of the vertical layout. The iOS extension title reads the current state and provides **Expand** or **Collapse** accessibility actions. The expanded child controls can focus separately. The tickable `GroupBox` report both the ticking values and the disablement of sub-items to the UIKit. Run `bazel run //examples/controls:controls -- --expander` and press F8 fold after input of the draft, then expand to continue editing.
 
-[Android Connection Panel](../examples/android/guide.zh-CN.md#独立控件回归) Shows a folding of editing, header restoration and draft retention, and also compares the layout that is kept when grouping is disabled.
+[Android Connection Panel](../examples/android/guide.md#standalone-controls) Shows a folding of editing, header restoration and draft retention, and also compares the layout that is kept when grouping is disabled.
 
 `FlowLayout` Wraps automatically the row by the preferred size of the sub-item, and the setting `orientation: vertical;` can be changed to a vertically organized and columned column. Individual applications `alignment` and `cross-axis-alignment` for each row or column, the sub-items may still use size limits, `layout-order` and `cross-axis-self-alignment`. Controls the spacing in both directions using `horizontal-spacing` and `vertical-spacing` and uses `spacing` as default. Hidden and zero-sized sub-sections do not participate in the canvas. Run `bazel run //examples/layout:layout -- --flow` adjusts the width of the window to observe changes in the position of the line break and the lower status text of the button.
 
-`FlexboxLayout` Support `flex-direction` It's... `row`, `row-reverse`, `column` and `column-reverse` and `flex-wrap` It's... `wrap`, `no-wrap` and `wrap-reverse`. `alignment: stretch;` Allocate the remaining space in each row by the weight of the main axis and adhere to the maximum size. When space is not available, it shrinks in proportion to the preferred size and is subject to a minimum size. `cross-axis-line-alignment` allocates space between lines, `cross-axis-alignment` and sub-items `cross-axis-self-alignment` to align the inner elements of the line. `spacing-horizontal` and `spacing-vertical` may set the spacing in both directions. Tab and barrier-free travel by layout and `layout-order`. Run `bazel run //examples/layout:layout -- --flex` experience.
+`FlexboxLayout` accepts `row`, `row-reverse`, `column` and `column-reverse` for `flex-direction`, and `wrap`, `no-wrap` and `wrap-reverse` for `flex-wrap`. With `alignment: stretch;`, each line distributes extra room by main-axis weight up to the maximum size. When space runs out, children shrink in proportion to preferred size down to their minimum. Set `cross-axis-line-alignment` between lines, `cross-axis-alignment` within a line and `cross-axis-self-alignment` on individual children. Use `spacing-horizontal` and `spacing-vertical` for gaps. Tab and accessibility traversal respect layout direction and `layout-order`. Try `bazel run //examples/layout:layout -- --flex`.
 
 A window or container can be used `layout-direction: right-to-left;` to set the layout direction and the sub-tree inherits the most recent statement. Local components can be covered `left-to-right`. Linear layouts, current layouts, Flexbox, GridLayout and GridView will be adjusted to place sub-items in the direction, `start` and `end`. Visible coordinates and quadrilateral padding use the physical direction of the screen. The left and right direction keys of the virtual grid guide you to the screen position. Run `bazel run //examples/layout:layout -- --rtl` to switch direction and compare nested cover.
 
-[Android's direction and line change back](../examples/android/guide.zh-CN.md#方向与换行布局回归) Validates the grid mirror, the touch hit after the Flow and Flex lines are changed, and the keyboard focus order for Flex.
+[Android's direction and line change back](../examples/android/guide.md#layout-direction-and-wrapping) Validates the grid mirror, the touch hit after the Flow and Flex lines are changed, and the keyboard focus order for Flex.
 
 Text and editor can be used `horizontal-alignment: start;` or `end` aligned to the logical start. The most recent `layout-direction` declaration determines the direction of the text itself when it is not declared. `left` and `right` represent the physical edge. The editor calculates the range of hits, selections, cursors, input method anchors and accessible text by actually aligning the text position. Run `bazel run //examples/form:form -- --rtl-text` experience.
 
-`Text` and `Label` can be used to use `accessible-heading-level: 2;` to declare chapter titles. Integer numbers `1` to `6` represent title levels, default `0`, and values outside range are processed in normal text. The title name should be preferred to the non-empty `accessible-name` and the next use `text`. The barrier-free tree will keep the level, iOS will give the title to the system's title navigation. Visual styles and keyboard focus order are determined by the original attribute.
+`Text` and `Label` can be used to use `accessible-heading-level: 2;` to declare chapter titles. Integer numbers `1` to `6` represent title levels, default `0`, and values outside range are processed in normal text. The title name should be preferred to the non-empty `accessible-name` and the next use `text`. The accessibility tree will keep the level, iOS will give the title to the system's title navigation. Visual styles and keyboard focus order are determined by the original attribute.
 
-`Text` and `Label` It's... `accessible-live` Accept `AccessibleLive`. Default `off`. Set `polite` to broadcast state-of-the-art text such as refreshing results when the screen is available, `assertive` for states of emergency that need to interrupt the current broadcast. When it is opened, changes in non-empty text will be given to the system accessibility adapter, and the controls will remain focused in order. When enabled at the same time as the title level, the content is presented using the title ' s accessible name.
+`Text` and `Label` accept `accessible-live` of type `AccessibleLive`. The default is `off`. Use `polite` for updates such as search results and `assertive` for urgent announcements that can interrupt speech. The platform accessibility adapter receives changes to nonempty text without moving focus. Headings use their accessible name.
 
 ```xr
 Label {
@@ -73,11 +75,11 @@ Label {
 
 Subcontrols can be pressed to press pressure first. When the touch point moves beyond the threshold and is taken over by a rolling or double-fingering gesture, the original control is cancelled and the hand lift does not trigger the original click.
 
-### Ember Layout
+### Anchor layout
 
-`HorizontalLayout` and the transverse control can be used `cross-axis-alignment: CrossAxisAlignment.baseline;` to align the first line of text baselines. Individual subitems can be overwrited `cross-axis-self-alignment`. Read-only `baseline-offset: length` after layout is the distance from the top of the element to the baseline. The absolute layout `anchor-baseline: title.baseline;` uses the same geometry and is suitable for matching a different character or body with the input box.
+Use `cross-axis-alignment: CrossAxisAlignment.baseline;` in horizontal layouts to align the first text baselines. Override an individual item with `cross-axis-self-alignment`. After layout, `baseline-offset` gives the distance from the top of the item to its baseline. For absolute positioning, use `anchor-baseline: title.baseline;` to align text and input fields of different sizes.
 
-`Window`, `Rectangle` and others are packagings with absolute layouts that can place direct sub-elements on the sides of the parent packaging content area or the same-grade element. The anchor is calculated using layout coordinates, and rotation, scaling and cropping are applied after placement.
+In an absolute-positioned container such as `Window` or `Rectangle`, anchor a direct child to the content edges of its parent or to a sibling. Anchors use layout coordinates. Rotation, scaling and clipping apply after placement.
 
 ```xr
 sidebar := Rectangle {
@@ -110,7 +112,7 @@ Run `bazel run //examples/layout:layout -- --anchors`, resize the window to obse
 
 ## Customize control parts
 
-Declares a `ButtonContent` under `Button` to replace the default text and icon with any visual subtree. Declares a `SliderHandle` under `Slider` that customises the colour, border and size of the handle. Keys, focus, pointers and barrier-free operations are handled by parent controls and do not create additional focus targets within the widgets. Custom buttons can still provide a name for the assistive technology by `text` or `accessible-name`.
+Declares a `ButtonContent` under `Button` to replace the default text and icon with any visual subtree. Declares a `SliderHandle` under `Slider` that customises the colour, border and size of the handle. Keys, focus, pointers and accessibility operations are handled by parent controls and do not create additional focus targets within the widgets. Custom buttons can still provide a name for the assistive technology by `text` or `accessible-name`.
 
 `CheckBox`, `RadioButton` and `Switch` can each declare one `ToggleIndicator`. The widget is configured by the parent control and can be sized `width` and `height`, and the label will automatically leave space for it. Inside you you can place the same custom visual component and bind the style to the selected or tri-state value. Clicking and keyboarding are still accepted by the parent control, and assistive technology reads the role and state of the original control. Run `bazel run //examples/slots -- --toggle-indicators` an example of three controls sharing visual components.
 
@@ -120,7 +122,7 @@ Declares a `ButtonContent` under `Button` to replace the default text and icon w
 
 `RangeSlider` accepts `RangeLowerHandle` and `RangeUpperHandle` independently. An omitted handle uses its default appearance. The control sizes the shared track using both handles. Drawing, hit testing and accessibility use the same handle bounds. With `live: false;` the handles follow the pointer while the committed values update on release.
 
-When iOS increases the system font, the button measures the required space by text. When the visible limit height, the built-in labels tighten the upper and lower margins and adjust the fonts to the available space. The whole line that you can accommodate is drawn in full, and the contents that you can't leave are indicated with an ellipsis. Keeps the full button name for the barrier-free tree. Replaces `ButtonContent` with your own layout.
+When iOS increases the system font, the button measures the required space by text. When the visible limit height, the built-in labels tighten the upper and lower margins and adjust the fonts to the available space. The whole line that you can accommodate is drawn in full, and the contents that you can't leave are indicated with an ellipsis. Keeps the full button name for the accessibility tree. Replaces `ButtonContent` with your own layout.
 
 `TabButton` supports `ButtonContent`, including labels created in a `for` loop. The tab bar measures the custom content along the layout axis and respects explicit dimensions.
 
@@ -130,14 +132,14 @@ Run `bazel run //examples/slots:slots` to try content slots, buttons with counts
 
 ## Text and input
 
-`StyledText` Accepts `styled-text` values and repeats the layout properties of the label. ``@markdown("**粗体**、*斜体*和 ` xrackc `")`` Generates style ranges that match text and text during compilation. Supports paragraph, title, bold, italics, strikeout, code and links. Pictures and HTML generate diagnostics. Rust can use `StyledText::from_markdown` to resolve dynamic content and `StyledText::from_parts` to provide text with style slots and links.
+`StyledText` accepts `styled-text` and supports label layout properties. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. Supported elements include paragraphs, headings, bold, italics, strikethrough, code and links. Images and HTML produce diagnostics. In Rust, use `StyledText::from_markdown` for dynamic content or `StyledText::from_parts` for explicit text, style ranges and links.
 Use `[label](target)` in Markdown to create a link. Set `link-color` to style it. A click or keyboard activation with Enter emits `link-activated(target)`. The application decides how to handle that target.
 
 An anonymous `StyledText` inside a `for` template also supports `link-activated(target)`. The handler can read the row record. A stale activation is discarded if the row has disappeared or its link has changed.
 
 After setting `selectable: true;`, `StyledText` you can drag, double-click, select and copy pure text. The selection is positioned in a typed font, and styles and links remain valid. Short click Link Trigger `link-activated` and drag from the link to select text. The selection can be read `selected-text` and the focusded selections can be operated `select-all()`, `select-word()`, `set-selection-offsets(anchor, focus)`, `clear-selection()` and `copy()`. The selection of the text contains the cut-off part of the original text. Run `bazel run //examples/layout:layout -- --selectable-styled-text` experience.
 
-An example of Android inventory **Open bulletin** shows light-touch links, long word selections, copying of pure text from the edit menu, and post-cut link hits. The device returns to a target `//examples/android:bulletin_ui_test`. [Android Example](../examples/android/guide.zh-CN.md#富文本触摸回归)
+An example of Android inventory **Open bulletin** shows light-touch links, long word selections, copying of pure text from the edit menu, and post-cut link hits. The device returns to a target `//examples/android:bulletin_ui_test`. [Android Example](../examples/android/guide.md#rich-text-touch-input)
 
 Bind `default-font-family`, `default-font-size`, `default-font-weight`, and `default-font-italic` on the window. Text, buttons, and input controls override those settings with `font-family`, `font-size`, `font-weight`, and `font-italic`. Use a system font family or `monospace`. The system falls back to another font when the selected one lacks a glyph. Weights range from 100 to 900. Use 400 for regular or 0 to inherit the default. Variable fonts use their supported weight and italic axes. Layout, GPU drawing, caret positioning, and accessibility text ranges share font selection. Run `bazel run //examples/layout:layout -- --fonts` to compare monospace and font sizes in single-line input and multiline wrapping.
 
@@ -155,9 +157,9 @@ After setting `input-type: password;` in a single line of input, each word field
 
 `password-mask-delay` in milliseconds. Sets `750` to display single fonts that have just been typed for a short time. Default `0`, all characters are masked immediately. Timing starts with this type. Paste, write, pre-edit or submit the application to keep the mask. The complete mask is restored after the moving cursor, loss of focus, failure of the window or delay in closing. Clipboards and access rules for password fields continue to receive only mask characters.
 
-The Android example **Open holds → Open privacy** can experience custom masks and visible displays. The device from the same scene returns to use the keyboard shortcut to verify the copy and cut protection in both displays. [Android control returns](../examples/android/guide.zh-CN.md#独立控件回归)
+The Android example **Open holds → Open privacy** can experience custom masks and visible displays. The device from the same scene returns to use the keyboard shortcut to verify the copy and cut protection in both displays. [Android control returns](../examples/android/guide.md#standalone-controls)
 
-`TextInput` and `LineEdit` It's... `input-type: number;` Accept ASCII numbers, `decimal` Allows a positive and negative prefix and a decimal separator. `decimal-separator` Default is `"."` and can also be set `","`. Empty text, a separate symbol or separator may be used as an edit middle, submitting at least one number by Enter. `input-type: search;` Marks a single line input to assistive technology as a search box.
+For `TextInput` and `LineEdit`, `input-type: number;` accepts ASCII digits. The `decimal` mode accepts a leading sign and a separator. Set `decimal-separator` to `"."` (default) or `","`. An empty value, a sign or a separator alone can be an intermediate edit. Enter requires at least one digit. Use `input-type: search;` to expose a single-line field as a search box to assistive technology.
 
 `input-type: email;`, `url` and `tel` usable for `TextInput`, `LineEdit` and editable `ComboBox`. On iOS and Android, they select the mailbox, the web site and the telephone keyboard, respectively. iOS also provides UIKit text tips for use. Three types follow the editorial and verification rules of the normal text and can be bound by `input-pattern` or `minimum-length` declaration forms. Example [iOS Inspection Form](../examples/ios/README.md).
 
@@ -170,9 +172,9 @@ The Android example **Open holds → Open privacy** can experience custom masks 
 | Address Line | `street-address`, `address-line1`, `address-line2` |
 | District and posting | `address-city`, `address-region`, `address-sublocality`, `postal-code`, `country-name` |
 
-Use these fields independently and embedded SDK. The Android Autofill service can fill multiple fields at a time, follow the checksum of the control `edited` and return the current focus. Fillable fields must be visible, enabled and editable. iOS provides UIKit with the corresponding content type through a primary input control. The system recommendation depends on the equipment set-up and the available records. [Example of login field](../examples/ios/guide.zh-CN.md#登录与验证码字段)
+Use these fields independently and embedded SDK. The Android Autofill service can fill multiple fields at a time, follow the checksum of the control `edited` and return the current focus. Fillable fields must be visible, enabled and editable. iOS provides UIKit with the corresponding content type through a primary input control. The system recommendation depends on the equipment set-up and the available records. [Example of login field](../examples/ios/guide.md#login-and-one-time-codes)
 
-IOS `TextInput`, `LineEdit`, `TextEdit`, `TextArea`, `SearchField` and editable `ComboBox` can bind `keyboard-capitalization`, `auto-correct` and `spell-check`. `KeyboardCapitalization` Provides `auto`, `none`, `words`, `sentences` and `characters`. Normal text defaults to capitalise sentences, automatically corrects and spellchecks to follow the system settings. Technical field is closed by default for assistive input. The two Boolean properties can override the default behaviour, and the password and the authentication code fields are always closed. The binding changes will take effect after the end of the current cluster. [iOS Keyboard Assistant Input Example](../examples/ios/guide.zh-CN.md#键盘辅助输入)
+IOS `TextInput`, `LineEdit`, `TextEdit`, `TextArea`, `SearchField` and editable `ComboBox` can bind `keyboard-capitalization`, `auto-correct` and `spell-check`. `KeyboardCapitalization` Provides `auto`, `none`, `words`, `sentences` and `characters`. Normal text defaults to capitalise sentences, automatically corrects and spellchecks to follow the system settings. Technical field is closed by default for assistive input. The two Boolean properties can override the default behaviour, and the password and the authentication code fields are always closed. The binding changes will take effect after the end of the current cluster. [iOS Keyboard Assistant Input Example](../examples/ios/guide.md#keyboard-input-accessories)
 
 iOS independent application and embedded `XRackView` use the same set of rules. Android's two hosts will write `keyboard-capitalization` and `auto-correct` to the system text input sign. Android's spelling proposal is managed by the input method, and `spell-check` independent switches are used for UIKit. [Android input type](https://developer.android.com/reference/android/text/InputType)
 
@@ -210,19 +212,19 @@ A rejected value stays in the field with focus intact. The normal submit callbac
 
 Set `keyboard-navigation: true;` to offer separate Previous field and Next field actions, including on multiline editors. Navigation is enabled by default for `next`, `previous` and `done`. Turning it off leaves the primary action available. Android advertises the available directions to the [input method](https://developer.android.com/reference/android/view/inputmethod/EditorInfo). The keyboard app chooses the visible keys. iOS uses the [system Return key](https://developer.apple.com/documentation/uikit/uireturnkeytype) when available and an accessory toolbar for Previous and for numeric or telephone pads. Toolbar titles support the app's localized strings.
 
-iOS Disk When open, `TextEdit` and `TextArea` will move along with the input and cursor, and the outer layer `ScrollView` `auto-reveal-focus` or `Flickable` will be enabled as needed to display the current row. The form is temporarily removed when the iPad floating keyboard covers the visible cursor. Moves the keyboard and returns to its original position, and the original value is preserved by scroll binding. [Examples of long notes](../examples/ios/guide.zh-CN.md#键盘辅助输入)
+iOS Disk When open, `TextEdit` and `TextArea` will move along with the input and cursor, and the outer layer `ScrollView` `auto-reveal-focus` or `Flickable` will be enabled as needed to display the current row. The form is temporarily removed when the iPad floating keyboard covers the visible cursor. Moves the keyboard and returns to its original position, and the original value is preserved by scroll binding. [Examples of long notes](../examples/ios/guide.md#keyboard-input-accessories)
 
-The form dialogue box can place the input entry `ScrollView` or `Flickable` and then use `DialogButton` or `DialogButtonBox` as a direct sub-item immediately after it. Vertical space is sufficient when the button remains below the text. When the keypad or small viewport leaves the body of text in less than one line, the shell layer closes the outer edge up and down in the safety zone. When you have a horizontal surplus, the button moves to the end of the logic and the body continues to scroll. Moves the RTL lower operating area to the left. [Examples of keyboard forms](../examples/ios/guide.zh-CN.md#键盘辅助输入)
+The form dialogue box can place the input entry `ScrollView` or `Flickable` and then use `DialogButton` or `DialogButtonBox` as a direct sub-item immediately after it. Vertical space is sufficient when the button remains below the text. When the keypad or small viewport leaves the body of text in less than one line, the shell layer closes the outer edge up and down in the safety zone. When you have a horizontal surplus, the button moves to the end of the logic and the body continues to scroll. Moves the RTL lower operating area to the left. [Examples of keyboard forms](../examples/ios/guide.md#keyboard-input-accessories)
 
 The iOS editor will retain the remaining UIKit editing focus during the rotation and docking of the keyboard to adjust the view. When the layout is stable, the scroll viewer will continue to show the current field. The focus shifts normally when the control is hidden, disabled or removed from the current shell layer.
 
 The iPad system "Close Keyboard" button keeps the current field draft and logical focus. Keeps the keyboard close when the window size changes, and clicks the original field to resume editing.
 
-[Android Contact Form Return](../examples/android/guide.zh-CN.md#模拟器测试) Checks the type of system keyboard for mail, telephones and web sites, as well as the verification, focus switching and collection behaviour for Next/Done.
+[Android Contact Form Return](../examples/android/guide.md#emulator-tests) Checks the type of system keyboard for mail, telephones and web sites, as well as the verification, focus switching and collection behaviour for Next/Done.
 
 The iOS font of the system retreats to use Core Text to draw a Chinese-speaking penthouse font. The general wordback font shares the same typed data with text measurements, cursor positioning and selections, and applications can continue to specify their own fonts `font-family`.
 
-Word-based operations are supported by single-line and multi-line editors. MacOS uses Option, Windows and Linux with Ctrl. Attaches the left and right arrow keys to move a Unicode word and then press Shift to expand the selection. In conjunction with Backspace or Delete, you can delete the words in front or behind of the cursor or an existing selection. The arrow key follows the visual order of the text in both directions and deletes the logical order in the text. Each deletion can be revoked. Run `bazel run //examples/form:form -- --bidi` to test mixed direction text.
+Word-based operations are supported by single-line and multi-line editors. macOS uses Option, Windows and Linux with Ctrl. Attaches the left and right arrow keys to move a Unicode word and then press Shift to expand the selection. In conjunction with Backspace or Delete, you can delete the words in front or behind of the cursor or an existing selection. The arrow key follows the visual order of the text in both directions and deletes the logical order in the text. Each deletion can be revoked. Run `bazel run //examples/form:form -- --bidi` to test mixed direction text.
 
 `TextInput`, `LineEdit`, `TextEdit`, `TextArea`, `SearchField` and editable `ComboBox` support `mouse-selection-mode`. Default `MouseSelectionMode.characters` drags on Unicode fonts, `MouseSelectionMode.words` allows drag and Shift+ click on full Unicode word fields to expand. Double-click the selected word in both modes, and three-click to select the entire paragraph separated by a line. Hold on to the last click and drag, so that you can continue with the word or paragraph enlargement. The three clicks in the single-line input box select the whole line. Password field is in the whole text when selected by word or by paragraph.
 
@@ -258,7 +260,7 @@ Editable text controls can be called in return `insert-text(offset, text)`, `rep
 
 command parameters are requested when you turn back and then applied to the mounted editor in the order in which you call. Each command uses the executed text, and the current field's input checksum `edited` is returned. The approved changes are recorded as one revocation each and the current focus is maintained. Run `bazel run //examples/form:form -- --text-operations` to modify the body and date by using the toolbar and then try to undo it.
 
-Single-line and multi-line editors can `maximum-length` limit the number of Unicode fonts to unlimited negative values. Keyboard, paste, IME submission and barrier-free replacement verify the whole editing. Invalid input retains the original value, the selection and the withdrawal record. Apply the written value to remain as it is, and a long text can be gradually deleted from the limit. Run `bazel run //examples/form:form -- --validation` experience.
+Single-line and multi-line editors can `maximum-length` limit the number of Unicode fonts to unlimited negative values. Keyboard, paste, IME submission and accessibility replacement verify the whole editing. Invalid input retains the original value, the selection and the withdrawal record. Apply the written value to remain as it is, and a long text can be gradually deleted from the limit. Run `bazel run //examples/form:form -- --validation` experience.
 
 `TextInput`, `LineEdit`, `TextEdit` and `TextArea` can set `minimum-length` the minimum font array required for submission, default 0. `submit-when` can be bound to text and form status, default true. Read-only `acceptable-input` consolidates text formats, lengths and submission conditions with a boolean value that can be tied directly to the submission button `enabled`. Enter of a single-line editor submits the same rule and can still enter an unfinished draft. Enter of a multiline editor continues to insert a line break. Run `bazel run //examples/form:form -- --submission` experience.
 
@@ -268,7 +270,7 @@ Single-line digital input can also be used `float` to bind `minimum-value` and `
 
 The draft can fill only the previous slots. Once all is completed, `acceptable-input` will also check input type, length and `submit-when`, which is suitable for expressing business rules. Paste and IME submit the whole check. Programs can continue to write binding values directly and only in a format that matches the mask. Empty mask restores normal editing. Run `bazel run //examples/form:form -- --input-mask` Experience date and device number.
 
-The Android example **Open dial → Tags** can be used to test paste formatting, IME grouping and submission, restoration of selections after invalid input, and diskette **Done** with the same field. [Android control returns](../examples/android/guide.zh-CN.md#独立控件回归)
+The Android example **Open dial → Tags** can be used to test paste formatting, IME grouping and submission, restoration of selections after invalid input, and diskette **Done** with the same field. [Android control returns](../examples/android/guide.md#standalone-controls)
 
 If you need to verify the variable format, you can bind `TextInput`, `LineEdit`, `TextEdit`, `TextArea` or `ComboBox` editable `input-pattern`. It's a full string match using Rust regular syntax. Take `"[A-Z]{2}-[0-9]{3}"` for example, `AB-12` can continue to enter, `AB-123` meets regular submission conditions. A draft that cannot be completed with a matching value retains the original value after entering, pasting or submitting an IME in the editing area. This rule is effective with length, mask and `submit-when`.
 
@@ -444,11 +446,11 @@ The host delivers events when it commits a scene. A handler may change the selec
 
 `Loader.scene-model` is read-only `scenemodel3d`. Mounted components can be declared `out property <scenemodel3d> scene` and reusable 3D sub-trees will be exposed to the host. Use `Scene3D.mount(loader.scene-model, "room", position)` to place the sub-tree, or use `Scene3D.attach` to hang under the existing scene node. This attribute follows the candidate 's open `scene` and supports the component loaded through `source-url`. It returns the empty scene when it waits for, unmounts, switchs sources or components without the same type of properties that are publicly available. The same mounted result can be passed on to the viewer and the pick-up query. [3D subscenario load example](../examples/puzzle3d/loader_subscene.xr)
 
-Android Navigator Example **Open tools** demonstrates the replacement of a candidate when the finger is still pressed. Releases do not click on a new example where you occupy the same position, and the parent maintains the submitted data. The device returns to a target `//examples/android:loader_ui_test`. [Android Example](../examples/android/guide.zh-CN.md#动态加载回归)
+Android Navigator Example **Open tools** demonstrates the replacement of a candidate when the finger is still pressed. Releases do not click on a new example where you occupy the same position, and the parent maintains the submitted data. The device returns to a target `//examples/android:loader_ui_test`. [Android Example](../examples/android/guide.md#dynamic-loading)
 
 `Loader` Adopts the natural dimensions of the visible size or content on each axis, respectively. When mounted, sub-components occupy the Loader content area, `padding` remaining outside the content area. `loaded()` Trigger once after new example enters the scene. `self.focus()` will focus on the first focus item in the current content. When unmounted, the focus of the example and the input event that points to the old example will expire.
 
-iOS treats mounted `Loader` as a UIKit barrier-free container. Toggle the source will update the elements in the container, and assistive technology will activate the controls in the current instance. [iOS Dynamic Navigation Example](../examples/ios/guide.zh-CN.md#动态加载与页面返回)
+iOS treats mounted `Loader` as a UIKit accessibility container. Toggle the source will update the elements in the container, and assistive technology will activate the controls in the current instance. [iOS Dynamic Navigation Example](../examples/ios/guide.md#dynamic-loading-and-back-navigation)
 
 Rust AOT can `ui.loader_item::<Details>("area")` access the type handle of the mounted candidate. The interpreter `Instance::loader_item("area")` returns the handle of the interpreter example. `upgrade()` returns the example when the original mount is still valid and returns `None` after unmounting. Use `xrack::interpreter::Instance` type for the handle of the external component.
 
@@ -510,7 +512,7 @@ export component App inherits Window {
 
 `get(handle, "property", fallback)` Reads public properties. Returns the specified default when the handle cannot be accessed. `set(handle, "property", value)` Writes `in` or `in-out` properties. `call(handle, "callback", args...)` callback no return value. Returns a return value by passing another default value of the same type before the parameter. `move(handle, index)` Use a zero-start index and keep instance status. `remove(handle)` Unmounts or cancels an instance to render the original handle invalid.
 
-Android Navigator Example **Open cards** demonstrates the synchronisation and delay in creating, retaining card status and focus while moving, and the invalidation of the touch and handle long by removing. The device returns to a target `//examples/android:dynamic_cards_ui_test`. [Android Example](../examples/android/guide.zh-CN.md#动态卡片回归)
+Android Navigator Example **Open cards** demonstrates the synchronisation and delay in creating, retaining card status and focus while moving, and the invalidation of the touch and handle long by removing. The device returns to a target `//examples/android:dynamic_cards_ui_test`. [Android Example](../examples/android/guide.md#dynamic-cards)
 
 `mount-url(source)` Loads external files or URLs by an interpreter, returns `ExternalComponentHandle`. It supports query status, movement and removal, and external URI uses the same load entry as `Loader.source-url`.
 
@@ -546,19 +548,19 @@ The lateral default handle and custom handle inherit `layout-direction`. At `rig
 
 `Slider` and `RangeSlider` support `snap-mode`. Take `ScrollSnapMode.always` to the step tic starting with the smallest value during drag, or `on-release` to adhesion when you release your hand. Maximum values can also be used as endpoints. After setting `live: false;`, mouse and touch drag preview the handle position, release and submit, trigger `changed` when the value changes, and then trigger `released`. Escape can cancel the preview to be submitted, and the keyboard and assistive technology can directly adjust the value. Run `bazel run //examples/controls:controls -- --slider-snap` experience.
 
-Android can build `//examples/android:controls_app` to experience touch drag, adsorption, disable input and layer interaction. **Open dial → Range** Demonstrates that the touch selection, the RTL drag, and the preview after the back and back table switch of the handle is cancelled. The AOT/ Interpreter control command [Android control returns](../examples/android/guide.zh-CN.md#独立控件回归) of the device returns to the same interface.
+Android can build `//examples/android:controls_app` to experience touch drag, adsorption, disable input and layer interaction. **Open dial → Range** Demonstrates that the touch selection, the RTL drag, and the preview after the back and back table switch of the handle is cancelled. The AOT/ Interpreter control command [Android control returns](../examples/android/guide.md#standalone-controls) of the device returns to the same interface.
 
-`Slider`, `RangeSlider`, `Dial`, `SpinBox` and `DoubleSpinBox` can be set `wheel-enabled: true`. The wheel adds value up or right, `RangeSlider` adjusts the handle close to the pointer. The wheel is measured by line increments reported by the system, and the touchboard is cumulatively one step per 28 logical pixels. A multistep combination of the input is submitted, and values are triggered when they change `changed` or `edited`. The upper layer `WheelHandler` can still consume input first. When the non-cycle control reaches the boundary, the subsequent wheel in the same direction returns to the outer horizon. The wheel with the embellishment keys follows the original route. Run `bazel run //examples/controls:controls -- --wheel` trialable.
+`Slider`, `RangeSlider`, `Dial`, `SpinBox` and `DoubleSpinBox` can be set `wheel-enabled: true`. The wheel adds value up or right, `RangeSlider` adjusts the handle close to the pointer. The wheel is measured by line increments reported by the system, and the trackpad is cumulatively one step per 28 logical pixels. A multistep combination of the input is submitted, and values are triggered when they change `changed` or `edited`. The upper layer `WheelHandler` can still consume input first. When the non-cycle control reaches the boundary, the subsequent wheel in the same direction returns to the outer horizon. The wheel with the embellishment keys follows the original route. Run `bazel run //examples/controls:controls -- --wheel` trialable.
 
-The iPadOS mouse wheel and touchboard scroll will pass the embellishment key of the gesture to `WheelHandler`. Command corresponding `event.modifiers.primary`. Controls can consume a combination of scrolls, followed by ordinary scrolls that are left to the outer viewer. [Example of iPad pointer](../examples/ios/guide.zh-CN.md#ipad-鼠标与触控板)
+The iPadOS mouse wheel and trackpad scroll will pass the embellishment key of the gesture to `WheelHandler`. Command corresponding `event.modifiers.primary`. Controls can consume a combination of scrolls, followed by ordinary scrolls that are left to the outer viewer. [Example of iPad pointer](../examples/ios/guide.md#mouse-and-trackpad-on-ipad)
 
 `Pane` Provides the subject background, `ControlFrame` and a pixel theme border. The default inner margin of the two is 12 logical pixels, which can be set to four sides. The coordinates of the sub-elements may also be placed in a layout container relative to the content area within the inner margin. Visible content is measured when no external dimensions are specified, and `content-width/height` can cover hidden content dimensions. `available-width/height` is the size of the read-only content area issued after the layout has been completed and the sub-elements can fill the content area with a percentage size. Blank area intercepts clicks, `enabled: false` will disable the interaction, `clip: true` will cut the cutter elements by round angle. Run `bazel run //examples/controls:controls -- --panes` trialable.
 
 `Dial` supports two-way binding of `value`. Its `DialInputMode` can be `circular`, `horizontal`, or `vertical`. Circular input uses the pointer angle, while linear modes adjust the value by horizontal or vertical displacement. Arrow keys move by `step`, and Home and End go to the endpoints. The default arc spans 280 degrees. `wrap: true;` uses the full circle and allows crossing the endpoints. Set `start-angle` and `end-angle` in clockwise degrees measured from twelve o'clock. The `changed(value)` and `released(value)` events match `Slider`.
 
-[Android control returns](../examples/android/guide.zh-CN.md#独立控件回归) panel **Open dial** can verify three modes by touching, input capture after draging out the knob, and front- and back-stage switching.
+[Android control returns](../examples/android/guide.md#standalone-controls) panel **Open dial** can verify three modes by touching, input capture after draging out the knob, and front- and back-stage switching.
 
-`SpinBox` `value` is a two-way bound integer. It supports `minimum`, `maximum`, `step-size`, `wrap` and `read-only`. Direction keys, step buttons and barrier-free step steps are based on the current valid draft and only the results of the step are submitted. In the absence of a valid draft, the submission value is the starting point. The number entered directly is submitted when Enter or move the focus, Escape discards the draft. Interactive re-alignment trigger `edited(int)`. `DoubleSpinBox` Use the same rule to resolve drafts by the small number precision and separator of the configuration.
+`SpinBox` `value` is a two-way bound integer. It supports `minimum`, `maximum`, `step-size`, `wrap` and `read-only`. Direction keys, step buttons and accessibility step steps are based on the current valid draft and only the results of the step are submitted. In the absence of a valid draft, the submission value is the starting point. The number entered directly is submitted when Enter or move the focus, Escape discards the draft. Interactive re-alignment trigger `edited(int)`. `DoubleSpinBox` Use the same rule to resolve drafts by the small number precision and separator of the configuration.
 
 `DoubleSpinBox` Use the same interaction, `value` and step range `float`, revalue trigger `edited(float)`. `decimals` Specifies 0-15 decimal places, default 2 bits, and steps and submissions are rounded to this accuracy. `decimal-separator` may be set `"."` or `","` to display and enter the same separator. An external update of the values during the editing period would invalidate the old draft. Double-direction float-point fields to be recorded in tables and tree views, and keep updates of other fields in the same line when you submit them. Run `bazel run //examples/controls:controls -- --decimal-spin` experience.
 
@@ -568,9 +570,9 @@ iOS displays integers, decimals or system keyboards with negative numbers by num
 
 Preview when mouse or touch drags. Slow hand-sniffing and quick shakes are presented once in the middle of the target line, first by rolling by inertia. During inertia, the submitted values are retained so that the circular model can cross the end and the non-cycling model adsorbs within the boundary. Repeating to hold down, to use keyboard or wheel adjustments, to disable controls, to reset models or to replace them will cancel the inertial selection to be submitted.
 
-`flick-deceleration` Expresss reduction speed per square second for logical pixels, default `2400`, set `0` to close inertia. Read-only `dragging`, `flicking` and `moving` can be used to bind styles. The wheel moves by item, and the touchboard pixel scrolls cumulative to a line before submitting. Keys, Home, End and Page Up/ Page Down support keyboard selection. Run `bazel run //examples/controls:controls -- --tumbler` experience hour and minute selection.
+`flick-deceleration` Expresss reduction speed per square second for logical pixels, default `2400`, set `0` to close inertia. Read-only `dragging`, `flicking` and `moving` can be used to bind styles. The wheel moves by item, and the trackpad pixel scrolls cumulative to a line before submitting. Keys, Home, End and Page Up/ Page Down support keyboard selection. Run `bazel run //examples/controls:controls -- --tumbler` experience hour and minute selection.
 
-[Example of Android control](../examples/android/guide.zh-CN.md#独立控件回归) It's... **Open wheels** Panel shows the touch wheel and curve card selection. When the device returns to cover the tail cycle, the card lens, disables and applies to the background, cancels the unsubmitted drag.
+In the [Android controls example](../examples/android/guide.md#standalone-controls), open **Open wheels** to try touch scrolling and curved card selection. Check wraparound, snapping and cancellation when the control is disabled or the app enters the background.
 
 The iOS wheel `Tumbler`, `PathView` and the Time Selector still follows the finger when it opens the "reduced dynamic effect". Selects the current row near when you release, skipping the inertial slide. When the settings are opened during the slide, the wheel selects the line of the current display position in the next frame. The options in the time chamber are still in draft form. When the wheel slows down, Tab can move the focus and the wheel continues to slide. Point confirmation buttons or press Return/spaces on them, allow visible lines to drop first, then verify the draft and write the binding. Cancel and discard the draft.
 
@@ -627,13 +629,13 @@ Normal buttons can also be declared `press-and-hold()`. When pressing spaces or 
 
 Normal buttons can be declared `pressed()`, `released()` and `canceled()`. The three types of input share this order. Pressed and released `pressed` properties have been updated and are normally handled by clicking `released()`. Sends `canceled()` when the outside hand is loosed, lost focus or rolling takeover. During the long and recurrent periods, the number of genuine gestures corresponding to the release remained at one point. Run `bazel run //examples/controls:controls -- --button-lifecycle` view order.
 
-[Android, press pressure for example](../examples/android/guide.zh-CN.md#独立控件回归) Displays the touch short, single long, re-offer to the upper limit, and the cancellation event after the contact moves or cuts to the background.
+[Android, press pressure for example](../examples/android/guide.md#standalone-controls) Displays the touch short, single long, re-offer to the upper limit, and the cancellation event after the contact moves or cuts to the background.
 
-The static address can be called from the current component in a side-effect callback `Button`, `ToolButton` or `RoundButton` It's... `click()`. Programically click sync eject `pressed()` and `released()` to follow normal active paths, including ticking, cross-crowding and sharing `Action`. Sends `canceled()` when pressing the back-deposit button, skips active when releasing the back-deposit button. The reverse click of the same button will be ignored. Run `bazel run //examples/controls:controls -- --programmatic-click`, click the trigger button or press F4 to see the order.
+Call `click()` on a named `Button`, `ToolButton` or `RoundButton` from a callback in the same component. A programmatic click emits `pressed()` and `released()` synchronously and follows the usual activation path, including toggles, exclusive groups and shared actions. Disabling the button in the press handler cancels it. Disabling it on release suppresses activation. Recursive clicks on the same button are ignored. Run `bazel run //examples/controls:controls -- --programmatic-click` and press F4 to inspect the order.
 
 `animate-click()` will immediately enter the press and be released and activated by the window in 100 milliseconds. Recalling before release will restart the clock. Disable buttons during the waiting period will cancel activation and remove presses after unmounting. The above-mentioned examples can also experience animated by F5.
 
-[Android click path example](../examples/android/guide.zh-CN.md#独立控件回归) Verifys the order of the touch double click and share commands, as well as the programmed clicks, animation restarts and disables.
+[Android click path example](../examples/android/guide.md#standalone-controls) Verifys the order of the touch double click and share commands, as well as the programmed clicks, animation restarts and disables.
 
 `toggle()` Synchronizes the state of the button, shares `Action` or rebuke groups. It can modify the state of the disabled or hidden buttons and only update the binding and appearance. The cross-reference group switches between the selection of the box and the clean-up option. Use `current-value` `ButtonGroup` as an empty string to indicate no selected entry, with the option to use a non-empty business value. Run `bazel run //examples/controls:controls -- --programmatic-toggle` after press F6 experience.
 
@@ -643,13 +645,13 @@ Repeat button calls `self.toggle()` in line return. It synchronises the button s
 
 At the time of the assistive technology operation, the first activation begins to wait and the hint is ready to be submitted for the second activation. Activating or pressing Escape early will cancel. Run `bazel run //examples/controls:controls -- --delay` experience.
 
-[Android timed confirmation example](../examples/android/guide.zh-CN.md#独立控件回归) Validates pressurized progress, early release, disablement and confirmation after reset in a rolling area.
+[Android timed confirmation example](../examples/android/guide.md#standalone-controls) Validates pressurized progress, early release, disablement and confirmation after reset in a rolling area.
 
 `Button`, `ToolButton` and `RoundButton` can be used to retain the selected status `checkable: true;`. `checked` Default is false, available `checked <-> root.pinned;` for double-direction binding. Write the selected values when the user activates and then send `toggled()` and `clicked()`. The program changes the bound value only to update the selected and accessible state. Unconnected externally bound duplicate entries are kept in each state, and the pattern is selected to follow the same line when you move the model line. Attached `Action` button to continue to use the command selected value. Run `bazel run //examples/controls:controls -- --checkable-buttons`.
 
 You can read the name button `button.checked` in an expression, for example by following the selected text in `ButtonContent`. Reads the button, `Action` or group that tracks the actual holding status, which can be used immediately after the switch. Command changes to use `toggle()` or write `checked <->` bound properties. Repeat button to use `self.checked` to read the current line in its own binding and callback, and read directly `checked` in custom contents. Select the status and content to follow the same line when rearranged. Provides a visible `value` to the group selected by value, allowing text to change according to the selection, while retaining a stable selection value.
 
-`ComboBox` Select one from the `[string]` model to bind `current-index` or `current-value` and trigger `selected(string)` when the user selects. Click the first match by value. Layers are drawn at the top of the window and only current visible rows are drawn to support rollers, arrow keys, Home, End, PageUp, PageDown, Enter and Escape. Clicking outside the bomb layer closes the bomb layer and consumes the current click.
+`ComboBox` Select one from the `[string]` model to bind `current-index` or `current-value` and trigger `selected(string)` when the user selects. Click the first match by value. Layers are drawn at the top of the window and only current visible rows are drawn to support rollers, arrow keys, Home, End, PageUp, PageDown, Enter and Escape. Clicking outside the popup closes the popup and consumes the current click.
 
 Expressions can be read directly `choice.count`, `choice.current-index`, `choice.current-text` and `choice.current-value`. `count` contains disabled entries. When no matches are made, the index is `-1` and the tab is empty. Value binding retains the submitted business value even if the model does not temporarily match the item. When an index is selected, the read-out business value comes from that line, and the default value of field type is used when there are no selected entries. Repeats the list to read the drop box status in the respective components.
 
@@ -683,15 +685,15 @@ Editable `ComboBox` can also use `input-mask` to format keyboard input, paste an
 
 `auto-complete: true;` Displays the suffix of the first prefix match in the edit area. The cursor is displayed at the end of the draft, there is no selection and IME is not pre-edited. Keeps the current text when a precise match is available. Press the arrow key in the direction of the visible suffix to insert the completion and create a reverberable editing. Press Escape to close the hint. A change in the model would invalidate the expired candidate. Press Enter to still submit drafts and Tab to change focus.
 
-The Android navigation example **Open choices** overrides pre-editing, recording the business values of the options, disablement items and confirmation of input methods. The device returns to a target `//examples/android:combo_ime_ui_test`. [Android Example](../examples/android/guide.zh-CN.md#可编辑下拉框与输入法回归)
+The Android navigation example **Open choices** overrides pre-editing, recording the business values of the options, disablement items and confirmation of input methods. The device returns to a target `//examples/android:combo_ime_ui_test`. [Android Example](../examples/android/guide.md#editable-combo-boxes-and-ime)
 
 `SearchField` Supports `text` two-way binding, search icons to submit queries, empty icons and candidates to be withdrawn. Candidate provided by application `suggestions`, type `[string]`. You can use `suggestions-for` tags to generate queries about this result, only if the tag corresponds to the current input. Keys for Highlighted Candidates, Enter selects the Highlighted Item or submits the current query, and Escape gathers the candidate. The change in the candidate's name invalidates the old highlight. iOS provides text areas, submission buttons and available empty buttons to system accessibility in order. When emptied, you can continue to enter, or you can resume the query with Command+Z.
 
-An Android navigation example **Open search** uses a timer to simulate the result of a disorder, overwhelming candidate failure, touch selection, revocation and visible submission. The device returns to a target `//examples/android:search_results_ui_test`. [Android Example](../examples/android/guide.zh-CN.md#搜索候选回归)
+An Android navigation example **Open search** uses a timer to simulate the result of a disorder, overwhelming candidate failure, touch selection, revocation and visible submission. The device returns to a target `//examples/android:search_results_ui_test`. [Android Example](../examples/android/guide.md#search-suggestions)
 
 `ComboBox` and `SearchField` Succession `layout-direction`. RTL lower pull trigger and remove buttons on the left, search buttons on the right, and candidate layers and project text are aligned from the right. The completion of the line is set in the text direction of the draft. Run `bazel run //examples/selection -- --rtl-choice` to switch experience.
 
-Declare in `ComboBox` a `ComboIndicator { width: 44px; height: 24px; … }` to replace the lower pull arrow. Widgets are centered at the end of the logic, and sizes leave space for text and input areas, with control mirrors to the left. The pattern in the widget does not have a separate click, focus or accessibility node. Clicking on patterns, keyboard opening and barrier-free activation is still handled by the drop-down box. Recommended to use `Label`, `Image`, `Rectangle` or `Path` under the pattern.
+Declare in `ComboBox` a `ComboIndicator { width: 44px; height: 24px; … }` to replace the lower pull arrow. Widgets are centered at the end of the logic, and sizes leave space for text and input areas, with control mirrors to the left. The pattern in the widget does not have a separate click, focus or accessibility node. Clicking on patterns, keyboard opening and accessibility activation is still handled by the drop-down box. Recommended to use `Label`, `Image`, `Rectangle` or `Path` under the pattern.
 
 `accepted(string)` Report obvious submission queries, `selected(string)` report the selected candidate. Both operations are triggered `search-triggered(string)`. `live: true;` Also triggers it when you enter a change. `bazel run //examples/async_demo:async_demo` Shows that you will search for Tokio and write your candidacy back on the UI line, for example, by maintaining a separate list of candidates and virtualized results.
 
@@ -707,11 +709,11 @@ The root of the component may also declare visual `ButtonGroup`, each `RadioButt
 
 `ButtonGroup { exclusive: false; }` Combinable normal buttons, `CheckBox` and `Switch`. Normal buttons can be used `checked <-> root.flag;` to bind the respective selection. A full box `check-state <-> options.check-state;` binds the summary results and each regular member maintains the Tab stop. Summarizes all members of the declaration, including hidden or disabled options. `options.set-check-state(CheckState.checked)` and `options.set-check-state(CheckState.unchecked)` are selected and cleared in bulk, respectively, and the current membership status is maintained by the input selection. Batch operations are updated by binding attributes of members, and user callbacks of members are triggered by their respective interactions. Run `bazel run //examples/controls:controls -- --grouped-buttons` experience two groups.
 
-[Android Export Options Example](../examples/android/guide.zh-CN.md#独立控件回归) Places the custom full-select indicator, the tri-state check box and the dragable switch in the same group, demonstrating the order in which the batch updates interacts with the members.
+[Android Export Options Example](../examples/android/guide.md#standalone-controls) Places the custom full-select indicator, the tri-state check box and the dragable switch in the same group, demonstrating the order in which the batch updates interacts with the members.
 
 `TabWidget` can directly declare multiple `Tab` or create labels and pages from models with one `for … : Tab`. You can bind both directions `current-index` and switch the top or side tab bar through `orientation`. Direction keys skip hide and disable entries, and the Tab key views each set of options as a focus anchor.
 
-Android's `//examples/android:navigation_app` displays single groups, tabs, slides, page break points, drawers and stacks. [Page Navigator and Touch Return](../examples/android/guide.zh-CN.md#页面导航与触摸回归) Provides equipment testing and AOT/Interpreter control commands, which can be used in page count to check local state after switching.
+Android's `//examples/android:navigation_app` displays single groups, tabs, slides, page break points, drawers and stacks. [Page Navigator and Touch Return](../examples/android/guide.md#navigation-and-touch) Provides equipment testing and AOT/Interpreter control commands, which can be used in page count to check local state after switching.
 
 Model driven `Tab` can be used `title: doc.title` and `value: doc.id`. The built-in tab bar will read the row titles and the available status, and the contents of the page will only be created when the first selection is made. The local status of the visited page is maintained along with the model line, including inserting, rearranging or cutting pages in the same model. Run `bazel run //examples/navigation:navigation -- --model-tabs` trial model labels, RTL sidebars and page number indicators.
 
@@ -742,17 +744,17 @@ export component Feed inherits Window {
 
 iOS re-measures the tags `TabBar` and `TabWidget` with new characters when the system font is increased, and takes the currently selected labels back to the viewer. When space is available, the independent closing button uses the touch area of 44 x 44 points. Visible sizes still limit layouts. The title of space tension is abbreviated, and VoiceOver is still readable.
 
-Label settings `reorderable: true` generated by models on `TabBar` or `TabWidget` can be followed by drag tags to adjust order. Focus on the label and can also be reset with the Ctrl + Shift + arrow key, using Command + Shift on the MacOS. When you drag, insert a line to show the drop point, which automatically scrolls near the edge of the spill. The label must be `for` read directly the writable list properties. Releases the mouse or touch screen to move the original line in the model, re-uses the page state of the line and then triggers `tab-moved(from, to)`, with parameters that are indexed before and after the move. Press Escape to cancel and drag changes in the model while you are moving. Rust host can use `VecModel::move_row(from, to)` to move rows in the same model. Run `bazel run //examples/navigation:navigation -- --model-swipe` experience sharing models, page status and label re-alignment.
+Label settings `reorderable: true` generated by models on `TabBar` or `TabWidget` can be followed by drag tags to adjust order. Focus on the label and can also be reset with the Ctrl + Shift + arrow key, using Command + Shift on the macOS. When you drag, insert a line to show the drop point, which automatically scrolls near the edge of the spill. The label must be `for` read directly the writable list properties. Releases the mouse or touch screen to move the original line in the model, re-uses the page state of the line and then triggers `tab-moved(from, to)`, with parameters that are indexed before and after the move. Press Escape to cancel and drag changes in the model while you are moving. Rust host can use `VecModel::move_row(from, to)` to move rows in the same model. Run `bazel run //examples/navigation:navigation -- --model-swipe` experience sharing models, page status and label re-alignment.
 
 The list of the iOS VoiceOver operations can also move labels. Horizontal bar provides for movement to and from the right, vertical bar provides for movement up and down. Action skips hidden or disabled tabs, scrolls as necessary to show moving tabs and keeps the currently selected page.
 
 The label size `TabWidget` retains the readable width of the title and the clickable line height. Titles exceed space and can slide or scroll along the label bar. A row can be used for horizontal or Shift + rollers, vertically using up and down scrolls. Only the title bar scrolls and the contents of the page remain stable. Keyboard selects a label that goes beyond the view and rolls it into the view. Run `bazel run //examples/navigation:navigation -- --model-tabs`, open the narrow tab bar for trial drag, scroll and reset.
 
-`TabBar` and `TabWidget` It's... `tabs-closable: true` Adds a closed button to the title. `TabButton` or `Tab` It's... `closable` You can overwrite defaults, e.g. with `closable: false` Fixed a page. Click on the button or press Delete when the title is focused `tab-close-requested(index, value)`. The parameters are zero-based index and current `value`. Unset `value` to pass an empty string. Apply that you can save or confirm in this callback, and use `Model.remove` to remove the corresponding line. (b) Step-by-step recognition of the possibility of repositioning using stable operational markers. Closes the background page to keep the editn page. iOS opens tabs, close buttons and current page contents in barrier-free trees. When the tab bar spills, the UIKit scrolls from visible tabs or off buttons, and only moves the tab bar. Keeps the current page focus when closing the background tab, and after closing the current tab, the focus moves with the selected subsequent page. `--model-tabs` Example includes title off buttons and a fixed " Overview " page.
+Set `tabs-closable: true` on `TabBar` or `TabWidget` to add close buttons. Override individual `TabButton` or `Tab` entries with `closable`. Clicking close or pressing Delete on a focused tab emits `tab-close-requested(index, value)` with a zero-based index and the current value, or an empty string if unset. Confirm or save changes before calling `Model.remove`. Resolve a stable identifier again after asynchronous confirmation. On iOS, UIKit exposes tabs, close buttons and the active page to accessibility. Scrolling from the tab strip moves that strip only. Closing a background tab preserves page focus.
 
 You can call `bar.move-item(from, to)`, `tabs.move-item(from, to)` or `pages.move-item(from, to)` in a callback to move the line in the same writable list. Parameter is a zero-based index, `to` is where the move is completed. The same index or cross-border remains the same. The command is immediately effective within the callback and maintains the selection and page status. `TabBar` and `TabWidget` trigger `tab-moved(from, to)`, `SwipeView` trigger `page-moved(from, to)`. Programmatic moves can also move hidden or disabled lines, `reorderable` only control hand gestures and keyboard rearranging.
 
-Android Navigator Example **Open cards → Open tabs** provides touch resets of model labels, back-office page closing and Delete closing. Devices use examples to check to reschedule the page and to continue working on the current page after closing the background page. [Android model tab returns](../examples/android/guide.zh-CN.md#模型标签页回归)
+Android Navigator Example **Open cards → Open tabs** provides touch resets of model labels, back-office page closing and Delete closing. Devices use examples to check to reschedule the page and to continue working on the current page after closing the background page. [Android model tab returns](../examples/android/guide.md#model-backed-tabs)
 
 `TabBar`, `SwipeView` and `TabWidget` can also share the same string identifier with `current-value <-> root.selected`. To `TabButton`, `SwipePage` and `Tab` declarations `value`. The labels and the pages can each have their own order of presentation. Recalculates the read-only `current-index`, business identifiers and open pages when inserting or rearranging labels.
 
@@ -790,13 +792,13 @@ The horizontal `PageIndicator` page number order and the click area also mirror 
 
 The calendar uses Gregorian dates in years 1–9999. `minimum-date` and `maximum-date` can narrow selection. The default is `1970-01-01`. An application can supply today's date or a business date. `week-start` uses 1 for Monday through 7 for Sunday. `weekday-labels` takes custom names ordered from Monday.
 
-`Calendar`, `MonthGrid` and `DatePickerPopup` can be bound `disabled-weekdays: [6, 7];`, for example, appointment forms should exclude weekends. Numbering from Monday 1 to Sunday 7, is not related to the order of display `week-start`. Repeated or cross-border numbers are ignored, and empty arrays allow for all weeks. The same rule is observed for mouse, keyboard and accessibility. Direction keys skip the disabled date, Home and End only find optional dates within the current month. The rule changes will preserve the application of the already set `date` and the date bomb layer will be allowed to confirm only when the draft is optional. When the currently displayed draft is disabled, the arrow key finds the available day from that date in the given direction.
+`Calendar`, `MonthGrid` and `DatePickerPopup` can be bound `disabled-weekdays: [6, 7];`, for example, appointment forms should exclude weekends. Numbering from Monday 1 to Sunday 7, is not related to the order of display `week-start`. Repeated or cross-border numbers are ignored, and empty arrays allow for all weeks. The same rule is observed for mouse, keyboard and accessibility. Direction keys skip the disabled date, Home and End only find optional dates within the current month. The rule changes will preserve the application of the already set `date` and the date popup will be allowed to confirm only when the draft is optional. When the currently displayed draft is disabled, the arrow key finds the available day from that date in the given direction.
 
 Three date controls are also accepted `disabled-dates` of type `[Date]`. It enters into force at the same time as `disabled-weekdays`, `minimum-date`, `maximum-date`. Repeats or invalid dates are ignored, and selection rules are updated with changes to shared models. Run `bazel run //examples/controls:controls -- --calendar`, click the "Sun of the Day" and move from 28 February to the right, and jump directly to 1 March.
 
 `DateField` is an importable `.xr` component defined in `examples/form/widgets.xr`. It initializes `initial-date` with read-only `date`, `draft-text` and `acceptable-input` respectively. Enter the support `YYYY-MM-DD` to paste with the number. Enter the legal date of submission, Escape reverts to the submitted date. Calendar button `DatePickerPopup` opened, confirmation and keyboard submission shared `committed(date)`. Apply the callable `set-date(date)` syncs the submission dates and drafts. Both input paths share upper and lower limits, disabled weeks and suspended dates. Run `bazel run //examples/form:form -- --date-field` experience.
 
-`DatePickerPopup` Open through `open` and reuse `Calendar` date range, week settings and keyboard navigation. Opens to read a separate draft from `date` and only changes the view by turning the moon. Adjust the draft to the current range, write back the two-way binding and trigger `accepted(date)`, cancel or press Escape trigger `canceled()` when confirming. `title`, `accept-text` and `cancel-text` can be customised. Runs `bazel run //examples/controls:controls -- --calendar` experience the interconnection calendar and date bomb layer.
+`DatePickerPopup` Open through `open` and reuse `Calendar` date range, week settings and keyboard navigation. Opens to read a separate draft from `date` and only changes the view by turning the moon. Adjust the draft to the current range, write back the two-way binding and trigger `accepted(date)`, cancel or press Escape trigger `canceled()` when confirming. `title`, `accept-text` and `cancel-text` can be customised. Runs `bazel run //examples/controls:controls -- --calendar` experience the interconnection calendar and date popup.
 
 `MonthGrid` provides a six-line date grid that can be combined with `DayOfWeekRow` and `WeekNumberColumn`. Allows the weekline and month grid to be as wide, as the week-number column and as high as the month grid, and binds the three controls to the same `week-start`. The week number column and the month grid `display-month` are shared. Weeks are ISO 8601, and each line is attributed to the last of the previous year or the first of the following year.
 
@@ -810,7 +812,7 @@ The month grids `date` and `display-month` can be bound in two directions. Click
 
 Click in the example of a multi-month calendar to select the entry point or click Enter to activate another date to confirm the endpoint. When you select the endpoint, the key moves to update the preview. Example: The two endpoints and the selection phase are kept in the same record.
 
-Declare an anonymous `DayCell` in `MonthGrid` to customise the visual content of each date. Templates can be read `cell-date`, zero base `cell-index`, `cell-weekday`, `cell-week`, `cell-week-year`, `cell-selected`, `cell-today`, `cell-in-month`, `cell-enabled`, `cell-in-range`, `cell-range-start` and `cell-range-end`. `cell-week` and `cell-week-year` indicate the ISO week of the date and the year in which the week is associated. The grid allocates and cropes content areas for each unit, while processing selection, keyboard navigation and barrier-free date actions. Templates `accessible-description` can be used to supplement the schedule information. A separate Cache Template binds each date. Run `bazel run //examples/controls:controls -- --calendar-agenda` to view the monthly grid with a schedule tag.
+Declare an anonymous `DayCell` in `MonthGrid` to customise the visual content of each date. Templates can be read `cell-date`, zero base `cell-index`, `cell-weekday`, `cell-week`, `cell-week-year`, `cell-selected`, `cell-today`, `cell-in-month`, `cell-enabled`, `cell-in-range`, `cell-range-start` and `cell-range-end`. `cell-week` and `cell-week-year` indicate the ISO week of the date and the year in which the week is associated. The grid allocates and cropes content areas for each unit, while processing selection, keyboard navigation and accessibility date actions. Templates `accessible-description` can be used to supplement the schedule information. A separate Cache Template binds each date. Run `bazel run //examples/controls:controls -- --calendar-agenda` to view the monthly grid with a schedule tag.
 
 `TimePicker` and `TimePickerPopup` use `Time { hour: 23, minute: 58, second: 41 }`. Fields are omitted by default to zero. Construct to limit the hours to 0-23 and the minutes to 0-59. `time` can bind in two directions and trigger `changed(time)` when the inner rolling wheel is revalued. The default display is 24 hours, and the settings `use-24-hour-format: false;` show 12 hours and AM/PM. `show-seconds: true;` Displays the seconds and retains the original value while hiding. Wheels support mouse, keyboard and assistive technology operations.
 
@@ -818,13 +820,13 @@ Declare an anonymous `DayCell` in `MonthGrid` to customise the visual content of
 
 On iOS, VoiceOver reads the current values of sliders, stepers and time rollers, and only opens to actually change the direction of the value. The slider of the handles adjusts the upper and lower limit, the decimal stepper is readable by the decimal number and separator of the interface, and the fixed or read-only value is still readable. Keeps the submitted current value when the time wheel drags the preview and updates it when you drop.
 
-The date and time layers are distributed according to the size available. Confirms and cancels the buttons to reserve the width of at least 44 logical pixels for touch. When the screen height is tight and wide enough, the button is moved next to the selection area to keep more heights for calendar cells and time rollers. The narrow screen usually places the button below the selection area, and long button text can be arranged in rows. The iOS barrier-free tree will open individual date, month and operation buttons and the time wheel will be made publicly available as an adjustable control. See [Check page for Pocket Tasks](../examples/ios/README.md).
+The date and time layers are distributed according to the size available. Confirms and cancels the buttons to reserve the width of at least 44 logical pixels for touch. When the screen height is tight and wide enough, the button is moved next to the selection area to keep more heights for calendar cells and time rollers. The narrow screen usually places the button below the selection area, and long button text can be arranged in rows. The iOS accessibility tree will open individual date, month and operation buttons and the time wheel will be made publicly available as an adjustable control. See [Check page for Pocket Tasks](../examples/ios/README.md).
 
 When iOS users increase the system font, the calendar is as high as possible and the compact window still displays the entire month grid. The time wheel increases the height of the line and reduces the number of lined lines when space is scarce. Drag and flip the page and press the line height and line number working after the rearrange. Opened layers will be reset with system settings and the current draft will be retained.
 
-The accessibility focus follows the optional date of the current month when the iOS date bomb layer turns the moon. The Moon itself retains a draft and press return to select the current focus date. When the month does not have an optional date, the focus is on the available month-turn button. If the moon is not used, the focus is on the cancellation button. After closing the bomb layer, the focus returns to the control that opens it.
+The accessibility focus follows the optional date of the current month when the iOS date popup turns the moon. The Moon itself retains a draft and press return to select the current focus date. When the month does not have an optional date, the focus is on the available month-turn button. If the moon is not used, the focus is on the cancellation button. After closing the popup, the focus returns to the control that opens it.
 
-`TimeField` is defined in `examples/form/widgets.xr` and can be imported directly. It combines text editor and time bomb layer to support input or paste pure numbers and submit them in Enter, and Escape restores the submitted time. `show-seconds` Controls whether the text and the wheel are shown in seconds and the minutes submitted when hidden preserves the original number of seconds. Text is made on a 24-hour basis, `use-24-hour-format` and can be adjusted separately. Available `set-time(time)` sync programs write, two input paths `minimum-time`, `maximum-time` and `committed(time)` callback. Run `bazel run //examples/form:form -- --time-field` experience.
+`TimeField` is defined in `examples/form/widgets.xr` and can be imported directly. It combines text editor and time popup to support input or paste pure numbers and submit them in Enter, and Escape restores the submitted time. `show-seconds` Controls whether the text and the wheel are shown in seconds and the minutes submitted when hidden preserves the original number of seconds. Text is made on a 24-hour basis, `use-24-hour-format` and can be adjusted separately. Available `set-time(time)` sync programs write, two input paths `minimum-time`, `maximum-time` and `committed(time)` callback. Run `bazel run //examples/form:form -- --time-field` experience.
 
 `ColorPickerPopup` Supports RGBA slider, 0–255 numeric input and hexadecimal editing. `show-color-plane: true;` Opens the HSV palette and the color slider, with the mouse or touchable to drag the palette, and the arrow key adjusts the saturation and visibility, respectively. All inputs share drafts and update previews on the board in real time. Hexadecimal input accepts six bits of RGB, and you can also enter eight bits of RGBA at `show-alpha: true;`. Six bits of transparency control will be kept and hidden. If the format is invalid, the last valid preview is maintained and can be confirmed with an amendment.
 
@@ -832,9 +834,9 @@ The accessibility focus follows the optional date of the current month when the 
 
 `FontPickerPopup` Open by `open` using the system font and embedded font of the current window renderer. Select the font family, the logical pixel font, the word weight of 1-1000 and the italics, `preview-text` customize the preview content. `font` supports two-way binding, writing back the whole `Font` and triggers `accepted(font)`, canceling or pressing Escape discarding drafts and triggers `canceled()` at a time when confirming. Apply the selection with `Text { font <- root.selected; }`, or bind the window `default-font` to the same value. Separately set `font-family`, `font-size`, `font-weight` and `font-italic` to overwrite corresponding fields. Construct the example `Font { family: "sans-serif", size: 16px, weight: 400, italic: false }`. Run `bazel run //examples/controls:controls -- --font-picker` experience.
 
-Colours and font layers scroll the contents below restricted height to confirm and cancel the button to remain in the visible operating area, with at least 44x44 logical pixels. The Android host integrates the actual occupancy area of the input method into the window layout and remains accessible during editing. [Android Colour & Font Return](../examples/android/guide.zh-CN.md#颜色与字体回归) Provides mobile phone examples, pixel authentication and AOT/Interpreter control commands.
+Colours and font layers scroll the contents below restricted height to confirm and cancel the button to remain in the visible operating area, with at least 44x44 logical pixels. The Android host integrates the actual occupancy area of the input method into the window layout and remains accessible during editing. [Android Colour & Font Return](../examples/android/guide.md#color-and-font-pickers) Provides mobile phone examples, pixel authentication and AOT/Interpreter control commands.
 
-Android's basic editing shortcuts follow the common editor syntax, including full selection, copying, cutting, pasting, undoing/rewrite and Shift selection. The platform clears the state of the modifier keys when the focus is lost, and the editor can still copy them when read only. [Android Keyboard Return](../examples/android/guide.zh-CN.md#键盘快捷键回归) Checks the actual key path for editing controls and independent Shortcut.
+Android's basic editing shortcuts follow the common editor syntax, including full selection, copying, cutting, pasting, undoing/rewrite and Shift selection. The platform clears the state of the modifier keys when the focus is lost, and the editor can still copy them when read only. [Android Keyboard Return](../examples/android/guide.md#keyboard-shortcuts) Checks the actual key path for editing controls and independent Shortcut.
 
 <a name="原生对话框"></a>
 
@@ -846,11 +848,11 @@ Declared named `FileDialog` at the root of the component, calling back `picker.o
 
 In `save-file` mode, bind an absolute path to a written local file `export-source` so that the host can open the system file panel and export a copy. `file-name` You can set the suggested filename and use the source name when omitting. The host creates a snapshot and triggers `exported()` after writing. Cancel and fail to trigger `canceled()` and `failed(string)` respectively. `selected-file` and `selected-files` preserves the path last delivered by `accepted(paths)`. [Example of Notes Export](../examples/mobile-notebook/README.md)
 
-Android's `open-file` and `open-files` supports extension filtering, and when the document is selected a copy of the sandbox will be delivered to `accepted`. Imports a directory with `select-folder`, or adds a directory to `select-folders` and confirms the whole import. A copy of the directory keeps a subdirectorial and a file and clears it with the window closing. One-time import of up to 32 directories and 2,048 sub-items, share 64 MiB size limits, and start the whole batch `failed` when copying failed. Use Rust `DesktopWindow::select_directory()` when you need to operate the authorized directory directly. [Android Example and Device Return](../examples/android/guide.zh-CN.md#声明式目录导入)
+Android's `open-file` and `open-files` supports extension filtering, and when the document is selected a copy of the sandbox will be delivered to `accepted`. Imports a directory with `select-folder`, or adds a directory to `select-folders` and confirms the whole import. A copy of the directory keeps a subdirectorial and a file and clears it with the window closing. One-time import of up to 32 directories and 2,048 sub-items, share 64 MiB size limits, and start the whole batch `failed` when copying failed. Use Rust `DesktopWindow::select_directory()` when you need to operate the authorized directory directly. [Android Example and Device Return](../examples/android/guide.md#declarative-directory-imports)
 
-iOS `open-file`, `open-files`, `select-folder` and `select-folders` open the system Files Selector. Extension filters and start directories are processed by the system and interface titles are provided by Files. When using `select-folders`, you can continue to add a directory, confirm it and then import the whole batch. `accepted` returns the normal path for a copy of the sandbox, keeping the subdirectories and files in the directory. A copy of the directory is cleared with the window closed, and the long-standing contents can be moved to the application management position. If one of the directories fails to copy, the whole batch triggers `failed`. [iOS Directory Import Example](../examples/ios/guide.zh-CN.md#声明式目录导入)
+iOS `open-file`, `open-files`, `select-folder` and `select-folders` open the system Files Selector. Extension filters and start directories are processed by the system and interface titles are provided by Files. When using `select-folders`, you can continue to add a directory, confirm it and then import the whole batch. `accepted` returns the normal path for a copy of the sandbox, keeping the subdirectories and files in the directory. A copy of the directory is cleared with the window closed, and the long-standing contents can be moved to the application management position. If one of the directories fails to copy, the whole batch triggers `failed`. [iOS Directory Import Example](../examples/ios/guide.md#declarative-directory-imports)
 
-Move-end `save-file` to provide files to write with `export-source`. Android saves the system as a panel to allow changes to file name, iOS Files panel to choose to save directory. The independent application of both ends and embedded SDK share this set of echoes. [Save Android System As](https://developer.android.com/training/data-storage/shared/documents-files#create-file) · [Move SDK File Export](mobile-sdk.md#xr-system-dialogue)
+On mobile, use `save-file` with `export-source` to export an existing file. Android opens the system save dialog and allows a new filename. On iOS, choose the destination in Files. The standalone app and embedded SDK share these callbacks. [Android save dialog](https://developer.android.com/training/data-storage/shared/documents-files#create-file) · [SDK file export](mobile-sdk.md#xr-system-dialogue)
 
 `MessageDialog` Opens the system dialogue via `open()` to set `title`, `text`, `informative-text` and `level`. `buttons` Preferable `ok`, `ok-cancel`, `yes-no` or `yes-no-cancel`. Confirm and reject triggers `accepted()` and `rejected()` respectively, and then `finished(StandardButtonKind)` report the results. System closes or cancels return `cancel`, host detected opening error `failed(string)` returns. The file panel and message dialogue box shares the walk queue of the window in the requested order. Run `bazel run //examples/form:form -- --message` experience.
 
@@ -864,9 +866,9 @@ Android `XRackActivity` provides editable text controls `InputConnection` and tr
 
 iOS closes the current menu, drop-down options or bullet layers through the UIKit accessibility cancellation action. Only closes the top layer each time, complying `close-on-escape: false;`. Follow the focus correction of the layer after closing and retain the value before opening when the date and time layer is cancelled.
 
-The Android system returns the key to close the current menu, drop-down frame, popup or dialogue box first, and then handles the page stack. `close-on-escape: false;` The shell layer will be maintained, and the key release and long repeat events will not continue to close down the lower layer. Date and time layers discard unrecognized drafts when they are cancelled by return. `//examples/android:picker_ui_test` Overrides date, time and rotation process. The command is [Android Date and Time Return](../examples/android/guide.zh-CN.md#日期与时间回归).
+The Android system returns the key to close the current menu, drop-down frame, popup or dialogue box first, and then handles the page stack. `close-on-escape: false;` The shell layer will be maintained, and the key release and long repeat events will not continue to close down the lower layer. Date and time layers discard unrecognized drafts when they are cancelled by return. `//examples/android:picker_ui_test` Overrides date, time and rotation process. The command is [Android Date and Time Return](../examples/android/guide.md#date-and-time).
 
-The Android page returns the stack of priority focus. Focus on outside the page will find the only activity `StackView` that can be returned, and priority is given to the inner layer when embedded. Several stand-alone stacks can return at the same time and keep a page when there is no focus at all. Search for only ready visible scenes and do not expand the off-screen lines of the virtual list; Disables, hides, and removes the stack from the screen. [Android Navigator Return](../examples/android/guide.zh-CN.md#页面导航与触摸回归) The path to continue returning to the page after overwhelming the global drawer.
+The Android page returns the stack of priority focus. Focus on outside the page will find the only activity `StackView` that can be returned, and priority is given to the inner layer when embedded. Several stand-alone stacks can return at the same time and keep a page when there is no focus at all. Search for only ready visible scenes and do not expand the off-screen lines of the virtual list; Disables, hides, and removes the stack from the screen. [Android Navigator Return](../examples/android/guide.md#navigation-and-touch) The path to continue returning to the page after overwhelming the global drawer.
 
 The iOS Rust host can call `DesktopWindow::share_text(text)`, `share_file(path)` or `export_file(path)` in `spawn_local`. The first two open system sharing panels `export_file` saves a copy of the existing file through Files. Use an absolute path to pass the file and keep the source file until the end of the round-trip. Returns `Ok(true)` for operation complete, `Ok(false)` for cancellation, `Err` report cannot open or execute failed. When the same window has a system panel, please wait for it to close before starting the operation. Window handles are from `Desktop::open()` or can receive available dimensions at the same time `Desktop::open_with_viewport()`. See [Pocket Tasks iOS Example](../examples/ios/README.md).
 
@@ -874,17 +876,17 @@ Rust host of iOS can also be here `spawn_local` Medium Call `DesktopWindow::sele
 
 `SplitView` Placing direct sub-elements into horizontal or vertical panels to support nesting. The panel uses `min-width`, `preferred-width`, `max-width` or the corresponding height properties in the column direction. Drags the partition line only to adjust the adjacent palette and saves the ratio in the current instance. After using the Tab focus partition line, you can use the directional keys to reach the boundary with Home and End. `handle-size` and `handle-color` set the partition line, `resized()` activated after the scale is updated. The hidden panel does not occupy space and is then shown to restore its proportion.
 
-iOS will make the still-movable separation line public as an adjustable control. The barrier-free additions and subtractions are carried out in one step by 8 logical pixels, following the size limits of touch drag and keyboard step. Only the current dimensions are made public when space is insufficient and the partition line is no longer moving. [Example of iOS column](../examples/ios/guide.zh-CN.md#ipad-分栏示例) repeats the example of the desktop `.xr`.
+iOS will make the still-movable separation line public as an adjustable control. The accessibility additions and subtractions are carried out in one step by 8 logical pixels, following the size limits of touch drag and keyboard step. Only the current dimensions are made public when space is insufficient and the partition line is no longer moving. [Example of iOS column](../examples/ios/guide.md#split-view-on-ipad) repeats the example of the desktop `.xr`.
 
 Horizontal column inheritance `layout-direction`, first panel under RTL is on the right. The drag and arrow key moves the partition in the screen direction, and Home, End and accessibility values correspond to the size of the previous panel in the order of the declaration. Switches the direction and continues to use the saved ratio or sidebar size. Run `bazel run //examples/split -- --rtl-split` toggle authentication.
 
 `SplitView.save-state()` returns a durable layout string, `restore-state(state)` restores the ratio in the callback. Named panels match by ID, anonymous panels match by declared location. Resumes the validation of the version, panel collection and scale, and then binds the layout to the current size. Rust can be used `save_split_state(id)` and `restore_split_state(id, state)` to read and write, which returns whether or not to accept a string. The maintenance of the data is the responsibility of the application. Run `bazel run //examples/split:split`, experience with Save Layout and Restore Layout.
 
-[Android column layout returns](../examples/android/guide.zh-CN.md#分栏布局回归) Checks the tactile heat zone wide than the visible separation line, the size limits of the two-storey column, the RTL drag, disables, and saves back.
+[Android column layout returns](../examples/android/guide.md#split-view) Checks the tactile heat zone wide than the visible separation line, the size limits of the two-storey column, the RTL drag, disables, and saves back.
 
 `handle-hit-size` Sets the width of the mouse and touch to capture, setting the height when the vertical column is separated. The default size of the hit is equal to the size of the visible partition line, which can be larger to enable touch operations. Select the nearest dragable partition line when the hit area overlaps. `resizing` is a read-only Boolean property, which becomes `true` when the mouse or touch grabs the separator, and returns to `false` when the release, cancellation or partition line is disabled. The keyboard is still adjusted by step. Example `--fill-pane` mode to show dragback feedback `handle-color <- self.resizing ? #ffbf69 : #81a6e1;`.
 
-Primary assistive technology can focus on adjustable partitions, read their direction, front panel size and transhipment range, by 8 logical pixels or set specific dimensions. The partition box gives preference to the front side panel `accessible-name`, for example, for the navigation column panel setting `accessible-name: "导航"`. The adjustment for assistive technology follows panel size limits and `resized()` backscaling.
+Primary assistive technology can focus on adjustable partitions, read their direction, front panel size and transhipment range, by 8 logical pixels or set specific dimensions. The partition box gives preference to the front side panel `accessible-name`, for example, for the navigation column panel setting `accessible-name: "Navigation"`. The adjustment for assistive technology follows panel size limits and `resized()` backscaling.
 
 Declares in `SplitView` an anonymous `SplitHandle` template that draws its content for each visible dividing line. Templates and their visual elements can be readable `handle-hovered`, `handle-pressed`, `handle-orientation` and `handle-index`. The index is the panel slot in front of the partition line, starting with 0, and the original slot remains after the hidden panel. The partitioning bar is `SplitView` unified to handle hits, drags and keyboard focus. Run `bazel run //examples/split:split -- --custom-handle` to see the respective status of the two partition bars.
 
@@ -907,13 +909,13 @@ SplitView {
 
 Touch screen, hold down `ContextMenuArea` about 500 milliseconds open the same menu, and release does not trigger a click on the bottom control. When the fingers slide first, the scroll and drag are still handled by the original control. The touch menu has a base line height of 44 logical pixels, which, when too long, can slide through the panel and do not drive the bottom list. The default text edit menu and visible `ContextMenuArea` share long gestures, and the control opens a custom menu when it has a custom menu. Use [Pocket Tasks](../examples/ios/README.md) long mission line experience.
 
-The touchpoint `MenuBar` -opened menu and its submenu also use 44 logical pixels with a base line height. Android Navigator Example **Open commands** overwrites line height, shared command and return keys to close the hierarchy. [Android Example](../examples/android/guide.zh-CN.md#触摸菜单栏回归)
+The touchpoint `MenuBar` -opened menu and its submenu also use 44 logical pixels with a base line height. Android Navigator Example **Open commands** overwrites line height, shared command and return keys to close the hierarchy. [Android Example](../examples/android/guide.md#touch-menu-bar)
 
 Menu inheritance `layout-direction`. RTL The menu bar below is set from the right to the left, the layers and text are aligned by the beginning side, and the icons, tick marks and shortcut bar are rotated by the layout. Left enters the submenu, right returns. The sub-menu should be expanded to the left first, and the space should not be available. Run `bazel run //examples/menu -- --rtl-menu` to switch experience.
 
-On iOS, controls with context menus will be provided in the VoiceOver 'operator' rotor **Show context menu**. When you open it, you can select menu content on a line-by-line basis, initiate a barrier-free page flip from the current menu entry, or return with the system-accessible cancellation action. Sub-menu is a separate page, and after the page is turned, UIKit receives the current visible range.
+On iOS, controls with context menus will be provided in the VoiceOver 'operator' rotor **Show context menu**. When you open it, you can select menu content on a line-by-line basis, initiate a accessibility page flip from the current menu entry, or return with the system-accessible cancellation action. Sub-menu is a separate page, and after the page is turned, UIKit receives the current visible range.
 
-The menu entries for iOS and iPados will adjust the fonts and the area to the system text size. The menu scrolls in the window safety area, displays an ellipsis sign when horizontal space is insufficient, and Voiceover can still read the full name.
+The menu entries for iOS and iPadOS will adjust the fonts and the area to the system text size. The menu scrolls in the window safety area, displays an ellipsis sign when horizontal space is insufficient, and Voiceover can still read the full name.
 
 Single-line, multi-line, search boxes, editable drop-down frames, numerical input boxes and tables or tree cells that are editing provide the default editing menu. Right-key, Shift+F10 or assistive technology can be opened. The menu shares the selection, clipboard and logs with the keyboard. Read-only boxes can be copied, and password boxes are disabled for copying and cutting. The withdrawal and resetting of the number box will be used in the draft and the bound values will be updated when submitted. `ContextMenuArea` Prefer, `context-menu-enabled: false` to close the default menu. menu opens, external changes to the current text or selection will invalidate the old operation. Run `bazel run //examples/form:form -- --editor-menus` experience.
 
@@ -923,9 +925,9 @@ Menubar shortcuts are effective in the current window or in the uppermost molar 
 
 `Shortcut` You can declare that you are in a layout or dialogue box and do not occupy space. Use `sequence: "Primary+K, Primary+P";` to declare a maximum of four segments, with two adjacent segments to be entered within one second. `sequences` Provides multiple individual names, `focus-within: true;` narrows the range to the parent element 's focal tree, `auto-repeat: true;` allowing single-part shortcuts to be triggered by pressing and repeating. Independent `Shortcut` will receive `activated-ambiguously()` when different commands match the same sequence. Short sequences can continue to be entered when the short sequence is also a long sequence prefix. When using a `action` reuse command, the unspecified sequence will use the `shortcut` command, and multiple entry points for the same command will be executed only once. Run `bazel run //examples/menu:menu -- --shortcuts` experience.
 
-iOS and iPados, F1-F12 of the external keyboard can trigger `Shortcut` and enter the click and release callback of the focus field. For example, you can also use `F2` and `Primary+F12` to execute commands when editing drafts. The Applet key and Shift+F10 can open the context menu of the current focus control. [Example of iOS functionality keys](../examples/ios/guide.zh-CN.md#外接键盘功能键)
+iOS and iPadOS, F1-F12 of the external keyboard can trigger `Shortcut` and enter the click and release callback of the focus field. For example, you can also use `F2` and `Primary+F12` to execute commands when editing drafts. The Applet key and Shift+F10 can open the context menu of the current focus control. [Example of iOS functionality keys](../examples/ios/guide.md#external-keyboard-function-keys)
 
-Named at the root of the component `Action` I'm sorry. `Button`, `ToolButton`, `MenuItem` and in the virtual list `ItemDelegate` It's possible. `action: command-id;` Share command. The command focuses on declarations `text`, `icon`, `shortcut`, `enabled`, `checkable`, `checked` and `activated()`. Checkable commands can be switched `checked` and retraces can also be used `checked <-> root.some-flag;` associated component properties. The control can overwrite the display of text and icons or limit itself `enabled`. Multiple controls of the same command share a shortcut key, and the button can trigger the command when shown separately. Each component example holds an independent command status.
+Declare a named `Action` at the component root. Share it through `action: command-id;` on a `Button`, `ToolButton`, `MenuItem` or virtual `ItemDelegate`. The action owns `text`, `icon`, `shortcut`, `enabled`, `checkable`, `checked` and `activated()`. Link a checkable action to writable state with `checked <-> root.some-flag;`. Controls can override text or icons and further restrict activation. Controls sharing an action share a shortcut. Each component instance owns independent action state.
 
 `ActionGroup` may contain named `Action` or add the command of the root of the component `group: group-id;`. The default of the excavator group is to tick the command `current-value`. The command `value` is the only one in the group, using the command ID when omitted. Bind with `current-value <-> root.mode;` and business state, or initialize `checked: true;` on one member. The re-starting of the ticked command will continue and keep the selection. The normal command in the group can be `checkable: false;`.
 
@@ -939,11 +941,11 @@ On the button, the visible settings `primary: true;` use theme emphasis, and the
 
 `RoundButton` Use button text, icons, keyboard activation and `Action` binding. The default radius is half the shorter side of a wide high school, and the square size is drawn into a circle and can be specified in the radius `radius`. Draws and points the geometry of the circular angle in which the transparent corner will give the click to the lower layer. `ToolSeparator` By default draw vertical lines that can be set in the vertical toolbar `orientation: horizontal`. `stroke-width`, `padding` and `color` control line width, end white and colour, respectively. The partition line participates in the layout, and clicks through it. Run `bazel run //examples/menu:menu -- --round-tools` trialable.
 
-Declares `Tooltip { text: "操作说明"; }` within the control or visual element that you can display a hint after suspension or after a Tab focus. Each element can be attached to one `Tooltip` and content can be either pure text or a single custom layout. `delay` Default 600 ms, `timeout` Default continues until departure, loss of focus or input occurs. The hint floats inside the window, avoids the edge, and clicks through the float. The menu and the mode field limit the hint display.
+Declares `Tooltip { text: "Instructions"; }` within the control or visual element that you can display a hint after suspension or after a Tab focus. Each element can be attached to one `Tooltip` and content can be either pure text or a single custom layout. `delay` Default 600 ms, `timeout` Default continues until departure, loss of focus or input occurs. The hint floats inside the window, avoids the edge, and clicks through the float. The menu and the mode field limit the hint display.
 
-The touch device can also press the display hint long, waiting to take the longer `delay` and 500 ms. The long press release does not activate the control. Keeps the hint until the next touch, other input, or `timeout` expires. Text selection, context menu and dedicated long-terms take precedence by gesture. Sliding can still be carried in a rolling container before the time is complete. [iOS Long by Example](../examples/ios/guide.zh-CN.md#长按提示)
+The touch device can also press the display hint long, waiting to take the longer `delay` and 500 ms. The long press release does not activate the control. Keeps the hint until the next touch, other input, or `timeout` expires. Text selection, context menu and dedicated long-terms take precedence by gesture. Sliding can still be carried in a rolling container before the time is complete. [iOS Long by Example](../examples/ios/guide.md#long-press-hints)
 
-♪ iOS will put ♪ `visible` For True Plain Text `Tooltip` Provides Voiceover as a hint to the control. When text is bound to update, the hint is updated. The control `accessible-description` and the frames have operational tips that are given priority. Custom layout tips can be used on the control `accessible-description` to provide a reading.
+On iOS a visible plain-text `Tooltip` supplies a VoiceOver hint. Bound text updates the hint. An explicit `accessible-description` or a built-in action hint takes priority. For custom tooltip layouts, provide an `accessible-description` on the control.
 
 ## Images and paths
 
@@ -953,7 +955,7 @@ Both generated Rust hosts expose an `image` property as `xrack_runtime::Image`. 
 
 `source-clip-x`, `source-clip-y`, `source-clip-width` and `source-clip-height` select the blocks as source pixels. Unspecified width extends to the edge of the source map and is reduced beyond that of the source. This is how it's going to work. `image` Value `.width`, `.height` Returns the full resource size again. `horizontal-alignment` and `vertical-alignment` determine the position of the image on the unpaved axis, `image-rendering: pixelated;` using the nearest neighbour sample. Normal images and GIF frames can also be used by axle `horizontal-tile-mode` and `vertical-tile-mode`. The SVG directly gridd shearing area, and the PNG diagram uses a separate texture area to isolate the adjacent pixels. Run `bazel run //examples/media:media -- --atlas`.
 
-`Image` and `AnimatedImage` It's... `colorize` Accepts pure colour, linear or radial gradient brushes and uses image transparency as a mask. Full transparency of painting to restore original drawings. Gradients are calculated using the full source map coordinates, and the corresponding colour space is maintained after shearing, and the area is paved to repeat, and the blocks of the nine palaces follow the same brush. Pure colour uses a cache of one-channel textures, which are gradually synthesized on GPU. Run `bazel run //examples/media:media -- --colorize`.
+Use `colorize` on `Image` or `AnimatedImage` to apply a solid brush or a linear or radial gradient through the image alpha mask. A fully transparent brush restores the original image. Gradients use full source coordinates so cropping preserves color placement. Run `bazel run //examples/media:media -- --colorize`.
 
 Create a nine-gauge image with `@image-url("assets/frame.svg", nine-slice(4 6 8 10))`. Margins specify the number of source pixels in top, right, bottom and left order. They can also be given a flat value, or both vertical and horizontal. The compiler checks whether the image retains the centre of the correct size. Nine-gauge fill `Image`, four-angle retain logical dimensions, proportionally shrinking the margin of the axis when space is insufficient. `horizontal-tile-mode` and `vertical-tile-mode` stand-alone support `stretch`, `repeat` and `round`, stretching, flattening and cropping the last piece and scaling it up to complete flat units integers. Rust can use `Image::with_nine_slice` to set margins for existing resources. Run-time pictures are available `Image::Loaded` and image values are shared `clone()` with bottom data. Run `bazel run //examples/media:media -- --nine-slice` for comparison.
 
@@ -983,9 +985,9 @@ Native hosts share the result for the same URL and requested size. An HTTP respo
 
 `AnimatedImage` Plays through `@image-url` embedded local GIF. Compiler synthesizes the differential frame and maintains the frame length and the number of times the file cycle is displayed in the common frame `Image`. Use `playing` to start or stop, and stop will return to the front frame. Pause with `paused` or adjust the play rate with `speed`. `loops: 0;` Repeats the file settings, `-1` cycle continuously, with positive numbers representing the total number of playing wheels. Keep end frame and trigger `finished()` after completion of the limited cycle. Read-only `current-frame` and `frame-count` can be used to bind after the window is synchronized. Controls that are still in the scene, but are not visible, freeze the play-time clock and continue when they become visible again. Run `bazel run //examples/media:media -- --animated` experience.
 
-`Sprite2D` Splits the atlas into frames of equal width and height with `frame-columns` and `frame-rows`. Both are defaults `1`. `frame-index` Starts with `0` and selects the frame from left to right, from top to bottom, and can bind to `GameClock` driven game state. Cross-border index selects the nearest frame or frame. `frame-spacing-x` and `frame-spacing-y` specify frame spacing in pixels. Default is `0`. If the atlas has an outer border, use `source-clip-*` to specify a valid area. The tails of each axis that cannot be evenly divided are discarded, and the elf is empty when the complete pixel frame cannot be separated.
+`Sprite2D` Splits the atlas into frames of equal width and height with `frame-columns` and `frame-rows`. Both are defaults `1`. `frame-index` Starts with `0` and selects the frame from left to right, from top to bottom, and can bind to `GameClock` driven game state. Cross-border index selects the nearest frame or frame. `frame-spacing-x` and `frame-spacing-y` specify frame spacing in pixels. Default is `0`. If the atlas has an outer border, use `source-clip-*` to specify a valid area. The tails of each axis that cannot be evenly divided are discarded, and the sprite is empty when the complete pixel frame cannot be separated.
 
-#### 2D Elf Frame Animation
+#### Sprite animation in 2D
 
 Import `AnimatedSprite2D` and `SpriteClip2D` from `xrack/ui/game2d.xr`. Each clip has the only `name`, a frame list `frames`, a positive number `fps` and `looping`. The frame list allows for the rearrangement or repetition of image frames, for example, `[3, 0, 3]`. You can bind `animation` to a role state, or call `play(name)` to select a session. Empty `animation` selects the first item of the list.
 
@@ -1012,7 +1014,7 @@ Bind `sample-phase` to a shared normalized phase to sample a sprite frame direct
 
 Letge Hop uses the same atlas to display the time frame of the flight, the running, the jumping, the landing and the arrival beacon. [Example:](../examples/beacon-relay/ledge-hop.xr) · [Module Source](../crates/xrack/ui/game2d.xr)
 
-#### 2D Elf Frame Marker
+#### Sprite frame markers
 
 From `xrack/ui/game2d.xr` Import `SpriteMarker2D` Yes. `AnimatedSprite2D.markers` Statement `clip`, `name` and `frame`. `frame` is the zero-base serial number in the panel `frames` list. For example, the `frame: 2` segment `[0, 3, 5, 4]` triggers the time axis when entering the third frame, corresponding to the frame `5` of the Atlas. The frame number of the clip itself can also be used as a tail mark.
 
@@ -1027,7 +1029,7 @@ The tags are delivered in play orientation and multiple tags at the same time ar
 
 Run `bazel run //examples/beacon-relay:play_relay_strike`, or open an example in VS Code. Press **Strike** and play a role first. When the frame of contact arrives, it is only when the relay is located that it settles the hit or the failure. [Relay Strike Example](../examples/beacon-relay/relay-strike.xr)
 
-#### 2D Entropy
+#### PhysicsWorld2D and RigidBody2D
 
 Import `PhysicsWorld2D`, `RigidBody2D` and `BodyPose2D` from `xrack/ui/game2d.xr`. `PhysicsWorld2D` Holds a fixed-paced XY physical world, using Rapier to solve the Goku contact. Coordinates are consistent with scenes, X to right, Y down. Set gravity at initialization `gravity` with the default of 981 pixels per second squared. Set the start frequency with `steps-per-second`, default 60, range 1 to 240. Run-time adjusts gravity by `set-gravity(value)`.
 
@@ -1042,7 +1044,7 @@ Import `PhysicsWorld2D`, `RigidBody2D` and `BodyPose2D` from `xrack/ui/game2d.xr
 
 Quality 0 is fixed and positive is dynamic. The friction factor is non-negative and the recovery factor is between 0 and 1. Create failed to return 0, the whole sentence is owned by the current world. When deleted or emptied, the corresponding handle should be discarded. Allows `GameClock` to use the same start-up frequency to call the world `step()` once in each `step` callback. Stop calling when the game is suspended.
 
-`RigidBody2D` Tie `pose` to `world.pose(body)`, use `body-width` and `body-height` to determine the visual centre. The elves or custom controls are used as sub-items, which move and rotate with the Goborg. The shape of the collision is determined by the size of the physical world at the time of the creation of the congener.
+`RigidBody2D` Tie `pose` to `world.pose(body)`, use `body-width` and `body-height` to determine the visual centre. The sprites or custom controls are used as sub-items, which move and rotate with the Goborg. The shape of the collision is determined by the size of the physical world at the time of the creation of the congener.
 
 #### 2D Collision event and trigger area
 
@@ -1125,9 +1127,9 @@ effects.burst(feet, ParticleStyle2D {
 
 The default is driven by frame clock. After binding `auto-clock: false`, you can call `effects.advance(delta)` in `GameClock.step`. `reset()` Empty particles and reset time and random sequences. `active` indicates that the particles are still being launched or are alive and are activated when the last batch of particles disappears after the suspension `drained()`. Ledge Hop sends dust and sparks when the role is landed and when the beacon arrives, with a single launcher for both effects. [Example:](../examples/beacon-relay/ledge-hop.xr) · [Module Source](../crates/xrack/ui/game2d.xr)
 
-Invisible size to take the width and height of the single frame. `flip-x` and `flip-y` flip displays the contents, and layout size and subcontrol position remain unchanged. By default, the frame of the normal bitmap can be shared with the whole texture using the nearest neighbour sample. `image-rendering: smooth` Samples along the boundary of the selected frame to avoid mixing into the border colour. Beacon Relay's 2D minivans switch frames according to a fixed step, flip images when they change direction. [Example of Elf Animation](../examples/beacon-relay/relay.xr)
+Invisible size to take the width and height of the single frame. `flip-x` and `flip-y` flip displays the contents, and layout size and child control position remain unchanged. By default, the frame of the normal bitmap can be shared with the whole texture using the nearest neighbour sample. `image-rendering: smooth` Samples along the boundary of the selected frame to avoid mixing into the border colour. Beacon Relay's 2D minivans switch frames according to a fixed step, flip images when they change direction. [Example of Elf Animation](../examples/beacon-relay/relay.xr)
 
-#### 2D Chart Map
+#### Tile maps in 2D
 
 `TileMap2D` Press the `tiles: [int]` frame number from the left to the right and from the top to the bottom. `map-columns` determines the number of grids per row, which is default `1`, and the number of rows is extrapolated based on the length of the list. The negative frame, the cross-border frame and the missing grid at the end line remain transparent. `tile-width` and `tile-height` default is `32px`. The hidden size is the number of cells multiplied by the size of the grid for the entire map, which is used to cut the display range. Select the atlas by `source` and follow `Sprite2D` the atlas line, frame spacing and source cropping properties.
 
@@ -1383,7 +1385,7 @@ Bind `leg.rotations` to `Model3D.animation-node-overrides`. Each `JointRotation3
 
 Both solvers expose `valid` for the chain, `applied` for active correction and `reached` for whether the target is within reach. Far targets clamp to the reachable distance. `influence` ranges from 0 to 1. A partial weight blends the solution with the original animation. For two legs, connect the first solver's rotations to the second solver's `previous` input and bind the combined result. A lost or released contact passes earlier rotations through unchanged.
 
-#### 2D Chart Role
+#### Moving characters on a tile map
 
 `Tiles2D.contact-cell(tiles, columns, tile-width, tile-height, center, half-size, face, blocking)` Query is just a block that is attached to the specified face of the box, returns the line priority index, returns `-1` without contact. For example, check the floor below the foot with `Vector2D.new(0px, 1px)` and the box can also be searched when it is static. Angular dots alone do not touch.
 
@@ -1449,7 +1451,7 @@ When climbing through a one-way platform within the ladder, physical drawings co
 
 Run `bazel run --config=vsix //examples/beacon-relay:play_relay_shaft`, or open an example in VS Code. Click on the map to use the arrow keys or use the interface button directly. Climb to the middle, then open the hatch of the well to repair the beacon. The main ladder can also go directly down from the upper layer through the middle one-way platform to the bottom. [Relay Shaft Example](../examples/beacon-relay/relay-shaft.xr)
 
-#### Platform 2D Paths Platform Navigator 2D
+#### 2D platform routes with PlatformNavigator2D
 
 Import `PlatformNavigator2D`, `PlatformMotionProfile2D` and `PlatformRouteMotion2D` from `xrack/ui/platform_navigation.xr`. Ties the characters to the road tracker, the size of the collision box, the range of the ladder and the motion parameters. `plan(from: point2d, destination: point2d) -> PlatformRoute2D` Accepts the center coordinates of the two stand-time roles and automatically samples the docking points from the vicinity of the physical blocks, the one-way platform and the ladder. It uses a hidden `TileCharacter2D` to try to walk, jump, climb, and actively penetrate a one-way platform. Only movements where the role actually reaches another stop point will enter the direction map.
 
@@ -1465,7 +1467,7 @@ Set `PlatformNavigator2D.double-jump-enabled: true` to let the planner search fo
 
 `PlatformLegKind2D::DoubleJump(arc)` records the zero-based `arc.second-tick` and the planned `arc.speed`. For these legs, allow one air jump, set the character's `air-jump-speed` to `arc.speed`, and pass the leg's current tick to `PlatformRouteMotion2D.input-at(position, destination, kind, profile, seconds, tick)`. Use the same profile and fixed step as the planner. **Block shaft** in Platform Courier, enable **Double jump**, and click **Send to relay** to see the courier bypass the closed ladder.
 
-#### 2D Outline Planning for Platform Road Search
+#### Incremental platform route planning
 
 `begin-plan(from: point2d, destination: point2d) -> int` snapshots the tile map, ladders, lift links, portal links, and motion settings. Call `advance-plan(ticket: int, budget: int) -> bool` to advance the request by up to 1024 work units. A unit can sample a stop, test a link, visit a reachable stop, or try one double-jump timing. The example uses a standalone `GameClock` to advance the planner once per frame with a default budget of 64 units.
 
@@ -1495,7 +1497,7 @@ To replay the leg, bind `PlatformPortalMotion2D.position`, `grounded`, `speed`, 
 
 In **Platform Courier**, click **Enable gate** and send the courier in either direction. Close the shutter with **Block gate** while the courier is using the gate to see how an occupied exit stops the route. [Platform Courier example](../examples/beacon-relay/platform-courier.xr) · [Component source](../crates/xrack/ui/platform_navigation.xr)
 
-#### 2D Mobile Platform
+#### Moving platforms in 2D
 
 `MovingPlatform2D` Draws the platform from the top left angle `position`, `platform-width` and `platform-height` in the local coordinates of the map and publishes its one-way top side through `surface: PlatformTop2D`. Each platform should set up a unique `platform-id`. Put one or more platforms `surface` in `TileCharacter2D.moving-platforms` so that the role falls on these tops.
 
@@ -1519,7 +1521,7 @@ In **Cargo Lift**, go to the elevator, press **↑** and jump, press **E** or **
 
 Run `bazel run //examples/beacon-relay:play_dock_hop`, or open an example in VS Code. First **Board ferry**, toggle **Platform inertia** and then press **Jump** to compare horizontal shifts when emptied. **Drop test** Approaching the moving board from the air, press **Jump** in front of the site to try to jump the buffer. [Dock Hop Example](../examples/beacon-relay/dock-hop.xr)
 
-#### 2D Sensory Area
+#### 2D trigger areas
 
 `Area2D` Defines the induction area in its own layout rectangle, which can be smoothed, scaled and rotated like normal elements. In the same window or `Camera2D` world, the sensor areas outside camera cutting are also involved in overlapping detection. `Camera2D` The world's own tests. The physical regional overlap triggers the entry event when the outer edge is separated.
 
@@ -1559,7 +1561,7 @@ A crossing reports one event per pair and leaves the endpoint occupancy unchange
 
 #### 2D Game Camera
 
-`Camera2D` is a viewport with rectangular tailoring. The size of the subcontrol `x`, `y` and sub-controls use the world coordinates, and the interface layouts are used for the mouth itself `x`, `y` and dimensions. The duplicate item `for` generated also uses the world coordinates to draw and hit and move with the lens. HUD and buttons can be placed outside the window, in parallel to the camera content. `center: point2d` Specifies the world point that the lens follows, defaults on the midpoint of the view. `zoom: float` Default `1` with a range of 0.01 to 256. `rotation: float` Use an angle, which is the clockwise rotation lens.
+`Camera2D` is a viewport with rectangular tailoring. The size of the child control `x`, `y` and sub-controls use the world coordinates, and the interface layouts are used for the mouth itself `x`, `y` and dimensions. The duplicate item `for` generated also uses the world coordinates to draw and hit and move with the lens. HUD and buttons can be placed outside the window, in parallel to the camera content. `center: point2d` Specifies the world point that the lens follows, defaults on the midpoint of the view. `zoom: float` Default `1` with a range of 0.01 to 256. `rotation: float` Use an angle, which is the clockwise rotation lens.
 
 The simultaneous setting `limit-min` and `limit-max` limits the camera in the world coordinates. Camera by zooming and rotating the visible range binding centre. When an axis of the lens is greater than the limit range, the axis is centered. Read-only `screen-center` returns the actual world centre point.
 
@@ -1585,7 +1587,7 @@ Run `bazel run --config=vsix //examples/beacon-relay:play_squad_relay` or open *
 
 #### 2D and 3D lens sequence GameCameraSequence
 
-Import `GameCameraSequence`, `CameraSequenceKey`, `CameraSequencePose`, `CameraSequenceCurve` and `CameraSequenceEnd` from `xrack/ui/camera_sequence.xr`. Every key frame. `pose` Organisation `Camera2D` It's... `center`, `zoom`, `rotation` and `Camera3D` It's... `position`, `orientation`, `field-of-view`. 2D Rotation degrees, 3D uses the minimum arc plugin for four-digit values. `curve` describes the **Enter the frame** way, `Cut` keeps the frame up until the switch, `Linear` velocity plug-in, `Smooth` slows in and out at both ends. When only one of the visions is used, the output of the other attitude is ignored.
+Import `GameCameraSequence`, `CameraSequenceKey`, `CameraSequencePose`, `CameraSequenceCurve` and `CameraSequenceEnd` from `xrack/ui/camera_sequence.xr`. Every key frame. `pose` Organisation `Camera2D` `center`, `zoom`, `rotation` and `Camera3D` `position`, `orientation`, `field-of-view`. 2D Rotation degrees, 3D uses the minimum arc plugin for four-digit values. `curve` describes the **Enter the frame** way, `Cut` keeps the frame up until the switch, `Linear` velocity plug-in, `Smooth` slows in and out at both ends. When only one of the visions is used, the output of the other attitude is ignored.
 
 `start(keys: [CameraSequenceKey]) -> bool` Copy and verify frame 2 to 256. The first frame must be tick 0, followed by tick must be strictly incremental. Positions, 2D angles and zooms must be limited, scaled to positive and 3D field-of-view angles ranging from 1 to 179 degrees. `start` returns `false` during active activity or when input is invalid, keeping the current progress and attitude. Edits the source list after playing, and the change is effective on the next start. In `GameClock.step` call `advance(1)`, you can also upload more than a few ticks from back. Read only `tick`, `duration`, `key-index`, `progress` and `pose` to provide play locations.
 
@@ -1597,7 +1599,7 @@ Each non-empty `cue` triggers `cue(name: string, tick: int)` once upon arrival o
 bazel run --config=vsix //examples/beacon-relay:play_survey_reel
 ```
 
-The Android Navigator Example **Open images** checks the cut-and-size matching of PNG Atlas by device screenshot, as well as the initial end frame of the GIF and the completion of the callback. The device returns to a target `//examples/android:images_ui_test`. [Android Example](../examples/android/guide.zh-CN.md#图像和-gif-回归)
+The Android Navigator Example **Open images** checks the cut-and-size matching of PNG Atlas by device screenshot, as well as the initial end frame of the GIF and the completion of the callback. The device returns to a target `//examples/android:images_ui_test`. [Android Example](../examples/android/guide.md#images-and-gifs)
 
 `Path` `commands` accepts the SVG path string, which includes relative coordinates, straight lines, curves, arc lines and closed links. Appearances can be set using `fill`, `stroke`, `stroke-width`, `viewbox-x`, `viewbox-y`, `viewbox-width`, `viewbox-height` and `fit` to control fit. Default fill and use `contain` with non-zero loop rules. Optional `fill-even-odd` uses the odd filler rule. Approximate `stroke-line-cap`, `stroke-line-join`, `stroke-miter-limit`, `stroke-dashes` and `stroke-dash-offset`. A non-negative integer logic pixel is used in a dotted line array, with at least one positive value.
 
@@ -1681,7 +1683,7 @@ let _meter = register_custom_item_factory("level-meter", || LevelMeter)?;
 
 - `measure` provides the preferred dimensions, `baseline` provides the text baseline, `arrange` can adjust the local position of the sub-item, and the anchor of the sub-section is subsequently applied. `contains` Defines a local hit shape, which is shared by `inside` between the time of the capture.
 - Draws commands that use rectangles, circuits, polygons, images and text. The context of the example provides a partial visible range, a set of boundaries and an example ID. In `changed` observed mount, location or visible range changes and unmounting. Lists use named components as delegate to create examples of their own controls for each line.
-- Rust `event_mut` handles pointer, keyboard, wheel, focus and activated event on a stand-alone instance, `changed_mut` updates Rust field in a life cycle callback. Share objects continue `event` and `changed`. Components can be used `pointer-event`, `key-pressed`, `scroll-event` and `clicked` to bind themselves. Focused button roles also support keyboard and barrier-free activation. `role` Can declare images or group roles.
+- Rust `event_mut` handles pointer, keyboard, wheel, focus and activated event on a stand-alone instance, `changed_mut` updates Rust field in a life cycle callback. Share objects continue `event` and `changed`. Components can be used `pointer-event`, `key-pressed`, `scroll-event` and `clicked` to bind themselves. Focused button roles also support keyboard and accessibility activation. `role` Can declare images or group roles.
 - Data and `revision` can be updated by binding `.xr`. `update_effects` Declare whether this change in attribute needs a layout and default a new layout. When Rust states change, use `ctx.request_update(CustomItemUpdate::Paint)` to request only repainting, and use `Layout` to request remeasurement and placement. You can keep `ctx.updater()` schedule updates later from the same UI thread.
 
 Runs `bazel run //examples/layout:layout -- --native-item` the raw control registered by Rust, clicks or uses the keyboard to adjust the reading.
@@ -1708,11 +1710,11 @@ The viewer pre-takes up to two pieces of unobserved piece of debris in a moving 
 
 On two consecutive occasions, when the request is less than 80 ms, the background temporarily reduces the total limit to two blocks, postpones advance and gives priority to the first piece of the new view. The new request will not be checked until the start of the Hayro call, and the expiry result does not enter the pixel cache. UI, arranged by page and approved, only once to tailor the old figure. Replaces the whole batch directly when the visible area is covered.
 
-The primary viewer `open_deferred_outline()` delivers page sizes before handing over the directory to the background for processing. The first visible page rendering is delivered first, and the directory button is enabled when the directory returns. Use `XRACK_PROFILE_PDF=1` to record the time of PDF file reading, page resolution, size collection, queue, gridization, interface submission and texture upload call. Upload log log records CPU calls time-consuming and bytes. The grid log records Hayro explanations and command generation, Vello pixel drawing and Alpha conversion, respectively. MacOS Windows Diagnosis is available `--profile-present --profile-gpu`. The probe, after drawing, copys a pixel from the window texture, and uses the same frame number to record the GPU step by step, relying on completion and actual presentation.
+The primary viewer `open_deferred_outline()` delivers page sizes before handing over the directory to the background for processing. The first visible page rendering is delivered first, and the directory button is enabled when the directory returns. Use `XRACK_PROFILE_PDF=1` to record the time of PDF file reading, page resolution, size collection, queue, gridization, interface submission and texture upload call. Upload log log records CPU calls time-consuming and bytes. The grid log records Hayro explanations and command generation, Vello pixel drawing and Alpha conversion, respectively. macOS Windows Diagnosis is available `--profile-present --profile-gpu`. The probe, after drawing, copys a pixel from the window texture, and uses the same frame number to record the GPU step by step, relying on completion and actual presentation.
 
 Original example is default instantaneously submitted. Enter `--frame-coalesce` to submit by display beat on a trial basis. When enabled, the first visible piece of debris is delivered immediately, the following piece of debris that has arrived is updated in a frame rotation, and the expired request is removed when the visual update is made. The host has acquired the current drawable at frameback execution, the current frame contains these updates directly, and the next frame is scheduled when the animation is still running or is returned to create a status to be processed.
 
-The MacOS Metal window accepts `XRACK_METAL_FRAME_LATENCY=1` or `2` against two and three Drawables. An example of a PDF `--profile-present --profile-gpu` can be used for the same frame of diagnosis for the drawable, GPU-dependent completion and actual presentation time.
+The macOS Metal window accepts `XRACK_METAL_FRAME_LATENCY=1` or `2` against two and three Drawables. An example of a PDF `--profile-present --profile-gpu` can be used for the same frame of diagnosis for the drawable, GPU-dependent completion and actual presentation time.
 
 The viewer's directories and links use `PdfSession` the document outline and page link data that you deliver. `PdfDestination::Location` Keeps the coordinates and zooms within the page specified by the internal link visible, and converts the rotated page coordinates. Example: Record the reading position before jump, click Return to restore the original scroll position and zoom. The desktop example gives HTTP and HTTPS external links to the system default browser for processing.
 
@@ -1724,7 +1726,7 @@ Runs `bazel run //examples/pdf_viewer:pdf_viewer` the two-page sample that you w
 
 ### Canvas and charts
 
-`canvas.xr` and `charts.xr` distributed with `xrack` Cargo crate and Python Wheel The `xrack-build` and Python Wheels that support the distribution of standard modules can directly resolve `xrack/ui/canvas.xr` and `xrack/ui/charts.xr`. You can also place the source file in the item and import it on a relative path. The Bazel Project states the corresponding module in `xr_ui_library.sources`. The two modules reproduce the normal 2D controls and path drawings that can be used for interpreter previews and AOT applications. [Cargo Access](cargo.md#use-charts-and-canvas-in-a-cargo-project) · [Python Access](../bindings/python/README.md#charts-and-canvas)
+`canvas.xr` and `charts.xr` distributed with `xrack` Cargo crate and Python Wheel The `xrack-build` and Python Wheels that support the distribution of standard modules can directly resolve `xrack/ui/canvas.xr` and `xrack/ui/charts.xr`. You can also place the source file in the item and import it on a relative path. The Bazel Project states the corresponding module in `xr_ui_library.sources`. The two modules reproduce the normal 2D controls and path drawings that can be used for interpreter previews and AOT applications. [Cargo Access](cargo.md#use-charts-and-canvas-in-a-cargo-project) · [Python Access](../bindings/python/README.md#bundled-xr-modules)
 
 `Canvas` Specifies the preferred size with `canvas-width` and `canvas-height`. When an anchor or layout container is used, the port follows the actual size determined by the layout. Draws coordinates with the top left corner of the canvas as its original point. Synthetic rectangle, ellipse, line, SVG path and text by `commands`. Generate typed `CanvasCommand` with `Canvas2D`. To bind the command list to the input state, you can automatically update the image and use `:` to initialize a list of written commands, and to use `draw(command)` to add or use `clear()` to empty the list in the.xr callback.
 
@@ -1806,7 +1808,7 @@ drawing.fill-rect(104px, 8px, 40px, 24px);
 
 - `set-fill-style(brush)` and `set-stroke-style(brush)` receive colours or brushes. Draws or patterns defined by the canvas coordinates using `set-fill-paint` and `set-stroke-paint` applications `Canvas2D.linear-paint`.
 - Set the type of line `set-line-width`, `set-line-cap`, `set-line-join` and `set-miter-limit`. Sets a dashed line with `set-line-dash([Canvas2D.dash-factor(4), Canvas2D.dash-factor(2)])` and `set-line-dash-offset`. The value is in the current width, which corresponds to 8px when the width is 2px. The list of odd lengths will be repeated. The imported list and the returned list `get-line-dash()` can be independently modified.
-- Configure text and shadows with `set-font`, `set-text-align`, `set-text-baseline` and `set-shadow(color, blur, x, y)`. Read-only `drawing-style` can query the current value or pass `drawing-style.font` to the word measurement. `Font.family` A comma-separated list can be used, for example, `"未安装的字体, XRack Demo, sans-serif"`. Canvas tries to use fonts in order and select fonts to support them for the fonts. The same order is used for measuring, filling, mapping and trans-routing. Enables small uppercase letters with `set-small-caps(true)`. The lowercase letters are typed in smaller uppercase fonts, and the original uppercase letters are maintained with a font. Use the same font layout, `save()` and `restore()` to restore this option. `set-font-style(CanvasFontStyle::Oblique)` Select an oblique font, either `Normal` or `Italic`. `set-font()` Restores the general or italic settings by `Font.italic`. Tilt font preference is provided in fonts, with vertical fonts tilted along the baseline synthesis. Single text command with `Canvas2D.with-font-style(command, style)` settings. You can also configure `Canvas2D.small-caps(command)` single text commands, or enable them to be visible in `CanvasText.width(text, font, true)` and `CanvasText.outline(text, font, true)`.
+- Configure text and shadows with `set-font`, `set-text-align`, `set-text-baseline` and `set-shadow(color, blur, x, y)`. Read-only `drawing-style` can query the current value or pass `drawing-style.font` to the word measurement. `Font.family` A comma-separated list can be used, for example, `"Missing font, XRack Demo, sans-serif"`. Canvas tries to use fonts in order and select fonts to support them for the fonts. The same order is used for measuring, filling, mapping and trans-routing. Enables small uppercase letters with `set-small-caps(true)`. The lowercase letters are typed in smaller uppercase fonts, and the original uppercase letters are maintained with a font. Use the same font layout, `save()` and `restore()` to restore this option. `set-font-style(CanvasFontStyle::Oblique)` Select an oblique font, either `Normal` or `Italic`. `set-font()` Restores the general or italic settings by `Font.italic`. Tilt font preference is provided in fonts, with vertical fonts tilted along the baseline synthesis. Single text command with `Canvas2D.with-font-style(command, style)` settings. You can also configure `Canvas2D.small-caps(command)` single text commands, or enable them to be visible in `CanvasText.width(text, font, true)` and `CanvasText.outline(text, font, true)`.
 - `set-fill-rule(CanvasFillRule::EvenOdd)` Sets the odd filler rule, impact `fill()`, `clip-current()` and `contains-point(x, y)`. The default rule is `NonZero`.
 - `contains-point()` Two and three Bézier curves by the canvas coordinates at the time of drawing. The hit test contains curve boundaries and handles overlapping contours according to the current filling rules.
 
@@ -1839,7 +1841,7 @@ drawing.fill-path(#ff0000, false);
 - `Canvas2D.with-blend(command, CanvasBlend::Multiply)` Sets a hybrid mode for a single command. `set-blend()` Sets the default mode for follow-up `draw()`, saved and restored by `save()` and `restore()`. Mixed in Canvas' own transparency layer. `Copy`, `SourceIn`, `SourceOut`, `DestinationIn` and `DestinationAtop` are synthesized by graphic coverage of the area and the shadows are synthesized in their own drawing area. The anti-saw edges retain the background colour according to the coverage. Common pure colour drawings are directly mixed with GPU. Complex brushes use local textures to save the graphic coverage and source colours, respectively, and to sample the targets before drawing, if needed. `clear-rect()` Wipes the assigned area in a transparent manner and is affected by the current transformation and cropping. The negative width of the rectangle extends from the given starting point to the left or upward and can be used directly to drag backwards.
 - `Canvas2D.clipped-path(command, path, even-odd)` and `clip-path(path, even-odd)` cropping using the SVG path in the canvas coordinates. Sets the state cropping intersections several times. `Canvas2D.is-point-in-path(path, x, y, even-odd)` may test path filling areas, including holes formed by the odd or non-zero number rules. `Canvas2D.with-shadow(command, color, blur, x, y)` Sets the shadow of the drawing command. The shadow is generated by Alpha, the source of the painting or image. Offsets and fuzzies are calculated with mapping changes and equipment multipliers. Fuzzy shadows are synthesized with canvass, and the outlook uses the updated background. Crop the shadow range after the blurring of the constraint.
 - `content-width`, `content-height` Sets the logical content dimensions, and defaults the configuration dimensions of the components. Virtual canvas moves visible windows through `view-x` and `view-y` to support negative coordinates and origin points beyond content dimensions. Canvas background or below is visible on the external side when the visual section exceeds the content. When the view is completely removed, the window and the synchronous visual reading return follows the previous valid drawing, and the drawing request does not trigger `painted()` during the transboundary period. Resizes the mouth of view when you cross the border, and the screens will zoom in on the reserved bitm. `smooth` Defaultly open linear sampling, set `false` to switch to the nearest neighbour sampling. `get-image-data()` Read by device pixels of the original map. Keeps the last valid pixel drawn using real-time texture. Readback by content coordinates still reads the current command. When the size of the content and the viewport is the same, the drawing begins at the original site of the canvas and the point of view is involved in regional rotations. `snapshot-image()` Reads the full content at a multiple rate, `get-image-data()` the device pixels that read the view, `get-content-image-data()`. The list of commands is kept in the order of the model. If you directly refer to a list of dashed lines or crop paths in a `CanvasCommand` record, edit the list to update the corresponding image and the piece. `Canvas2D.dashed(...)` and `Canvas2D.dashed-lengths(...)` use the list contents when calling.
-- When you can't store the whole view bitmap, Canvas will keep the texture version of the last sample and the text layout of the time. The images retained follow the cut range of the original view, including the internal and rounded edges of the components at the time, and are scaled up to the current view. When the visible view is larger than the component, the cut-off of the component in the retention image is scaled along with the image. Canvas' normal subcontrols are cropped using the current inner border and round corner.
+- When you can't store the whole view bitmap, Canvas will keep the texture version of the last sample and the text layout of the time. The images retained follow the cut range of the original view, including the internal and rounded edges of the components at the time, and are scaled up to the current view. When the visible view is larger than the component, the cut-off of the component in the retention image is scaled along with the image. Canvas' normal child controls are cropped using the current inner border and round corner.
 - `view-width`, `view-height` can be set independently for wide viewing. The default `-1px` allows the axis to follow the layout, `0px` represents an empty view. For example, the Canvas `view-width: 20px` and `view-height: 10px` settings for a layout size `40px × 20px`, drawings will cut to the `20px × 10px` area in the upper left corner. This size is used for visual snapshots and export, which are transparent for pixels that fall outside the Canvas' own tailor range. When the anchor or parent layout changes the size of the component, the cut is based on the actual layout size. Visible visuals can reach the layout area of the component, and the cutting of the parent element and the rounding of the Canvas remain valid.
 - `painted()` judge the change in the image by the actual component and mouth size at the time of submission. (c) To suspend the notification of empty viewport, restore the non-empty dimensions and finish the drawing and re-delivery. Readback by content coordinates can still read the current command.
 - `Canvas2D.replace-image-data(x, y, pixels)` Writes `TextureData2D.rgba8` constructed RGBA data to integer coordinates, and transparent pixels also replace target pixels. This operation follows the canvas boundary. Rust host can read the current visible canvas area `Renderer::read_canvas_pixels` and specify a sampling multiplier `Renderer::snapshot_canvas`. The two interfaces are used to decipher the view of the actual layout that enters the scene, and the components are also available when the layout has not yet been written back. Both interfaces follow the simultaneous readback path of Canvas in the browser. Original host(s) can be exported `Snapshot::save_png`.
@@ -1896,7 +1898,7 @@ drawing.draw-image(Canvas2D.image-at(root.sprite, 8px, 8px));
 `put-image-data(x, y, pixels, source-x, source-y, width, height)` Pixels for Qt Quick with source rectangles. It inherits transformation, tailoring, transparency, mixing, sampling and shadowing. `0, 0, pixels.width, pixels.height` You can draw the entire pixel buffer. The source rectangle first handles reverse dimensions and crosses, and then trims twice according to the Qt rule. The second cut beyond the first result is supplemented by transparency, e.g. by removing the target pixels when using `CanvasBlend::Copy`.
 
 
-`load-image(source)` Move to load images. `source` Available local paths, `file://`, HTTP(S) or `data:` URL. You can pass `export-image` returned data URL directly to `load-image`. The relative path is parsed from the directory in which the `.xr` file that states the Canvas instance is located. The directory where the Canvas library file is used to import the internal statement of the component. You can bind `resource-directory` deployment directories. Canvas supports the loading of SVGZs by PNG, JPEG, WebP, BMP, GIF, TIFF, ICO, CUR, TGA 2.0, Netpbm (PBM, PPM, PAM, XBM, WBMP, XPM3, SVG and gzip. The upper limit of the document after the SVGZ depressure is 256 MiB. Animated files read the frame, multiple ICO and CUR read the first image in the file order. XPM3 supports transparent and X11 name colours. ICNS supports PNG, JPEG 2000 icon blocks and old-style bitmaps with masks. JPEG 2000 (JP2, J2K) can be loaded across the platform. JP2 supports the conversion of embedded greyscale, RGB, CMYK and Lab ICC configurations to sRGB. MacOS and iOS can also load HEIC/HEIF through the system Image I/O.
+`load-image(source)` Move to load images. `source` Available local paths, `file://`, HTTP(S) or `data:` URL. You can pass `export-image` returned data URL directly to `load-image`. The relative path is parsed from the directory in which the `.xr` file that states the Canvas instance is located. The directory where the Canvas library file is used to import the internal statement of the component. You can bind `resource-directory` deployment directories. Canvas supports the loading of SVGZs by PNG, JPEG, WebP, BMP, GIF, TIFF, ICO, CUR, TGA 2.0, Netpbm (PBM, PPM, PAM, XBM, WBMP, XPM3, SVG and gzip. The upper limit of the document after the SVGZ depressure is 256 MiB. Animated files read the frame, multiple ICO and CUR read the first image in the file order. XPM3 supports transparent and X11 name colours. ICNS supports PNG, JPEG 2000 icon blocks and old-style bitmaps with masks. JPEG 2000 (JP2, J2K) can be loaded across the platform. JP2 supports the conversion of embedded greyscale, RGB, CMYK and Lab ICC configurations to sRGB. macOS and iOS can also load HEIC/HEIF through the system Image I/O.
 
 Priority is given to the exact name of the document when the native host loads the local path. Canvas drops an image that you want to support in alphabetical order in the same directory when the suffix is omitted and the precise path does not exist. For example, `load-image("logo")` can be found `logo.png` or `logo.svg`. Loads the URL of the state and returns the call.
 
@@ -2021,7 +2023,7 @@ Run `bazel run //examples/charts:charts -- --dashboard` to see group charts, cro
 
 ### CustomRender
 
-`CustomRender` Places the drawing applied by Rust in the normal layout node. Set size and `renderer: "注册名"` to pass parameters `data: string` and `revision: int` to plainter. It follows the order of layout, ancestral tailoring, transformation, transparency and `z`. When application needs to trigger an update, you can modify the properties bound to `data` or `revision`.
+`CustomRender` Places the drawing applied by Rust in the normal layout node. Set size and `renderer: "registered-name"` to pass parameters `data: string` and `revision: int` to plainter. It follows the order of layout, ancestral tailoring, transformation, transparency and `z`. When application needs to trigger an update, you can modify the properties bound to `data` or `revision`.
 
 `register_gpu_pass` Places the drawing order of the same plainter access view. Top level controls that match the pixels and meet the cut conditions can record a GPU pass on the main target. When group transparency, rotation or complex cropping is required, run with the same plainter as the offscreen target. Lines are created in the imported target format, with pre-plication alpha, visual and scissor set by running time.
 
@@ -2052,11 +2054,11 @@ let _painter = register_geometry("level-meter", |context| {
 
 `register_geometry` Accepts rectangles, cones, polygons, images and text from local logical pixel coordinates. `register_gpu` Provides a texture view of the current device, command encoder and node, and applies to create your own pipeline or deep texture and to record render pass. Colour target `Rgba8Unorm` with pre-plication alpha for output. XRack calculates texture pixel sizes by layout, executes these commands and synthesizes the texture into the scene. Applications can capture their own resource caches by recall and reuse resources by equipment and size. [GPU registration and drawing examples](../tests/custom_render_test.rs)
 
-#### 2D colourer and Canvas texture
+#### 2D shaders and Canvas textures
 
 Sets `CustomRender` on `fragment-shader: @shader-url("canvas-color.wgsl")` to run 2D WGSL directly. `AOT`, interpreter and VS Code preview use the same colorer file, which is included in the Bazel project `xr_ui_library.assets`. The compiler validates the WGSL and resource binding, and both the generator code and the interpreter receive the embedded source code. You can also pass the WGSL string to `fragment-shader`. Empty `fragment-shader` will follow registered `renderer`.
 
-The `output-texture` texture of the GPU in the Canvas release window, the effect of which is to quote the name `texture-input`. Set `output-texture-only: true` if the canvas is used only for sampling. The colourer will sample updated GPU contents after the canvas command or state change. Naming textures will update the image history of Canvas and trigger the corresponding `painted()`. Canvas, which only output textures, can also make a visible request to redraw the screen while waiting for the consumer, and will be notified when the GPU is finished. The effect can also be located in another named texture for downstream effects or `Image` sampling.
+The `output-texture` texture of the GPU in the Canvas release window, the effect of which is to quote the name `texture-input`. Set `output-texture-only: true` if the canvas is used only for sampling. The shader will sample updated GPU contents after the canvas command or state change. Naming textures will update the image history of Canvas and trigger the corresponding `painted()`. Canvas, which only output textures, can also make a visible request to redraw the screen while waiting for the consumer, and will be notified when the GPU is finished. The effect can also be located in another named texture for downstream effects or `Image` sampling.
 
 ```xr
 drawing := Canvas {
@@ -2081,11 +2083,11 @@ fn shade(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> {
 }
 ```
 
-`sample_source(uv)` Double-linear sampling using the sub-ordinates of the original point at the top left, returning to RGBA, which runs straight to Alpha. `source_size()` returns the pixel size of the input texture, with the missing input using `1 × 1` transparent texture. `shade(uv, frame)` returns straight to alpha, `frame` in order of output pixel width, scaling and correction. Rust-registered `register_shader_effect` colourers can also use these two sampling functions. [Canvas returns with 2D effects](../examples/charts/canvas_effects.xr)
+`sample_source(uv)` Double-linear sampling using the sub-ordinates of the original point at the top left, returning to RGBA, which runs straight to Alpha. `source_size()` returns the pixel size of the input texture, with the missing input using `1 × 1` transparent texture. `shade(uv, frame)` returns straight to alpha, `frame` in order of output pixel width, scaling and correction. Rust-registered `register_shader_effect` shaders can also use these two sampling functions. [Canvas returns with 2D effects](../examples/charts/canvas_effects.xr)
 
 An effect is available `texture-inputs` to select the texture of up to 16 road windows in order, and the WSL uses `sample_texture(index, uv)` and `texture_size(index)` access. The non-empty list starts with slot 0 and the empty list follows `texture-input`. The current unpublished name and empty string keep the original slot and sample the transparent colour. `sample_source` and `source_size` still point to Zero.
 
-In the WRSL declaration `EffectUniforms` structure, read in `effect_uniforms()`. `shader-uniforms` Ties a.xr record with any corresponding field. The underline of the WGSL corresponds to the hyphen in the name of the.xr field. The field is not provided for zero value. Supports booleans, integers, scales, points and vectors, colours, four-digits and `transform2d`. The color parameters in the 2D colour dyes are the direct connection of the display space to RGBA. It is known that the parameter type in the colour monitor file will be checked with the.xr record at the time of compilation, and the dynamic selected source code will be checked at the time of drawing. The texture that changes the parameter value or replaces the same slot uses the existing pipe line.
+In the WGSL declaration `EffectUniforms` structure, read in `effect_uniforms()`. `shader-uniforms` Ties a.xr record with any corresponding field. The underline of the WGSL corresponds to the hyphen in the name of the.xr field. The field is not provided for zero value. Supports booleans, integers, scales, points and vectors, colours, four-digits and `transform2d`. The color parameters in the 2D colour dyes are the direct connection of the display space to RGBA. It is known that the parameter type in the colour monitor file will be checked with the.xr record at the time of compilation, and the dynamic selected source code will be checked at the time of drawing. The texture that changes the parameter value or replaces the same slot uses the existing pipe line.
 
 ```xr
 struct BlendSettings { blend-amount: float, tint: color }
@@ -2246,7 +2248,7 @@ Thread material can be declared `line-width: float`, also in pixels of the curre
 
 Click on the view, hit list and box to use the screen coverage of points and lines. The pointer returns to the centre position, the pointer returns to the corresponding position on the centre line and the correct UV input value is seen. The layout is based on the actual rendering texture size, with a visible input of the `Scene3D.hit-camera` -sized series overlaying by this coordinates space. Triangular surfaces are used for world rays, grid collisions, area-based particle launches and light-lighted baking. [Example of node pick-up](../examples/puzzle3d/raster_picking.xr) `auto-lod` Keeps the original point and line while simplifying the triangle. VS Code Suspend `@mesh-url` can see the number of steps in each glTF figure pattern. [Example of mixed points, lines and triangles](../examples/puzzle3d/primitive_modes.xr)
 
-#### Custom Grid
+#### Custom meshes
 
 `geometry` Records can also declare `vertices: [Vertex]`, optional `indices: [int]` and `topology: string` and bind directly the vertex and index generated by the application. Both tables are empty, and the line can either use its own `mesh` or serve as a conversion point only.
 
@@ -2316,9 +2318,9 @@ Model records and declaration `Model3D` can be set `depth-bias: float`. default 
 
 Settings `order-independent-transparency: true;` allow the view to use a weighted order that is not transparent. It is weighted by the camera depth and opacity of each piece, and also reflects the different relationships between the two sides at the intersection. The result of the weighting is a transparent supersonic approximation, a semi-transparent model suitable for overlap. The default is still sorted using a sub-grid.
 
-Weighted transparency reverts to non-transparent geometry depths, allowing approval of transparent examples from the grid. When the MSAA is activated, the sample is synthesized, and the HDR view is synthesized and then the colored map is made. When there are no visible examples of transparency following the cone cut, the normal colour channel is followed. `Renderer::scene_draw_stats()` It's... `transparency_composites` The cumulative number of synthesises is recorded. The pick-up is still returning to the actual nearest visible surface. [Intersection Transparency Example](../examples/puzzle3d/transparency.xr)
+Weighted transparency reuses opaque depth. MSAA resolves the samples, and HDR compositing precedes tone mapping. If frustum culling leaves no transparent instances, the renderer uses the ordinary color pass. Read `Renderer::scene_draw_stats().transparency_composites` for the cumulative count. Picking still returns the nearest visible surface. [Intersecting transparency](../examples/puzzle3d/transparency.xr)
 
-#### Wavefront OBJ Grid
+#### Wavefront OBJ meshes
 
 `mesh: @mesh-url("models/concave-panel.obj")` can import static Wavefront grids. Optimum positions, UVs and method lines can be indexed differently, and negative indices can be used relative to the end of the current list. A flat polygon can contain a dent with a maximum of 64 vertexes per face. The importer keeps a face-to-face order and triangulates it and then gives it to drawing, shadowing and picking. Use `s` smoothing group when missing method lines are used to close smooth surfaces using face method lines. UV Axes V converted to texture top to bottom coordinates.
 
@@ -2336,7 +2338,7 @@ The material slots `front`, `back` and `side` are generated. These parts follow 
 
 Adds `asynchronous: bool` to geometric records and sets `true` the cache undecided text to be generated background. `Scene3D.geometry-status(model, "letters")` returns the status of the object specified in the current snapshot with values `"empty"`, `"loading"`, `"ready"` or `"error"`. `Scene3D.geometry-error(model, "letters")` Returns the cause of the error. The normal grid will also return `"ready"` when it is ready. The status can be tied to the interface and windows and previews will be refreshed when you have finished. The geometrically empty text during loading continues to be valid for the transformation of nodes and subnodes. The result of the old request will not overwrite the current geometry with a change in text. Example: Use the Async check box toggle mode.
 
-#### SVG path crowding out geometry
+#### Extruding SVG paths
 
 To `Model3D.geometry` or model record `geometry` settings `shape: "path"`. Field `path: string` accepts the same SVG path string as `Path.commands`, including relative coordinates, curves and arc lines. Path map to XY plane, keep origin, and the down Y axis of SVG is 3D up y-axis. Sets the world size of each path unit with `path-scale: float`, default 1. `depth: float` Squeeze along +Z, default 0.2. Only plane is generated when depth is zero.
 
@@ -2344,7 +2346,7 @@ Default to use non-zero circle fill, setting `even-odd: true` with a fancy fill.
 
 The same path, filling rules and zoom share the fraction results, which can only be reused directly if the depth changes. The same grid continues to be used when changing the material or nodal position. Enables `asynchronous: true` to generate background and view the state by `Scene3D.geometry-status` and `Scene3D.geometry-error`. A maximum of 32,768 bytes per path, a breakdown of no more than 8,192 path events, and an absolute value of no more than 10,000 coordinates. When geometry is empty or the editing is invalid, nodes and sub-trees can still be kept and re-showed after modifying the path. Run `bazel run //examples/puzzle3d:play_path_geometry`, or open an example preview for VS Code toggle filling and thickness observation of 2D contour and 3D grid. [SVG path crowding out example](../examples/puzzle3d/path_geometry.xr)
 
-#### Load 3D assets while running
+#### Load 3D assets at runtime
 
 Rust applies `xrack_scene_import::load_mesh_file(path, options)` to load local OBJ, glTF, GLB or PNG height maps. The importer returns the ready `MeshAsset3D` and the file collection that it reads, and the workspace can send the asset to the UI thread. Python's `xrack.load_mesh_file(path, auto_lod=False, lightmap_uv=False)` returns the same asset and can be used `asyncio.to_thread` to execute it background.
 
@@ -2352,9 +2354,9 @@ In `.xr` declare `in property <meshasset3d> loaded;` that it can be written in t
 
 Opens the System File Selector with `bazel run //examples/puzzle3d:play_runtime_mesh`. This example will be imported in the background and the original window will be updated by the weak handle after completion. The import failed to show the error and save the previous model. You can also add `-- /path/to/model.obj` to the end of the command the specified startup model. [Load Example on Runtime](../examples/puzzle3d/runtime_mesh.xr)
 
-#### Declaration 3D Node and Item2D
+#### Declarative 3D nodes and Item2D
 
-Space Properties Available `animate position, orientation, scale { duration: 300ms; }` ♪ And it can be ♪ `states` It's... `in`, `out` or `in-out` The transition is stated. Points and vectors are interpolated by fractions, and four-digits are interpolated by a ballside value along the shortest rotation arc. When the target is changed midway, it follows from the position of the frame sampled. The updated 3D geometry of the frame is read in visual drawings, world position and radio pick-up. [Examples of space transitions](../examples/puzzle3d/spatial_transitions.xr)
+Animate spatial properties with `animate position, orientation, scale { duration: 300ms; }` or declare an `in`, `out` or `in-out` transition inside `states`. Points and vectors interpolate component by component. Quaternions use spherical interpolation along the shortest arc. A new target starts at the currently sampled pose. Rendering, world positions and ray picking use the same updated geometry. [Spatial transitions](../examples/puzzle3d/spatial_transitions.xr)
 
 `Camera3D` can use the same set of transitions for `field-of-view`, `near-clip`, `far-clip`, the four edges of the cone, and `camera-clip-normal`. Runs first by the declared unit plug-in and then by the frame lens. The main viewport uses the same lens as the projection, tailoring and pick-up of the famous camera query. Direct declarations, `Loader3D` loading and `Repeater3D` examples can all transition to parameterized lenses. Custom lens is driven by the bound `camera-projection` matrix. Opens the example in VS Code and selects `AnimatedCameraLenses`, click **Change lens** to see changes in the three lenses. [Camera Example](../examples/puzzle3d/spatial_camera_lenses.xr)
 
@@ -2373,10 +2375,10 @@ Use an ordinary `for` directly inside the viewport or a spatial node to place re
 - `instance-table: instancetable3d` can bind `Scene3D.instance-table`, random examples or file forms. It supports `instance-start-index`, `instance-count-override`, `instance-depth-sorting` and `instance-has-transparency` by clicking on the following examples to follow the preparation.
 - Yes. `Model3D` Direct binding of middle `animation`, `animation-time` and `animation-loop` Plays a glTF clip. Configure mixes `animation-to`, `animation-to-time`, `animation-to-loop` and `animation-blend`. `morph-weights` Receives float-point records of the shape change target field. [Declaration Model3D Example](../examples/puzzle3d/model3d_features.xr)
 - `Model3D.animation-layers` Receives animated layer record lists. Each record must be filled `clip: string` and can be used `time`, `looping`, `weight`, `root-node` and `mode` to control sampling, weighting and range of effects. Apply layers in list order after mixing the base clips. Modes include `override`, `additive` and `blend`.
-- `Model3D.animation-node-overrides` Covers the local attitude of the glTF node after the animation layer. Each record must be filled `node: string`, optional `translation: vector3d`, `rotation: quaternion3d`, `scale: vector3d` and `weight: float`. Node can be used only by name, path or `"#源索引"`.
+- `Model3D.animation-node-overrides` Covers the local attitude of the glTF node after the animation layer. Each record must be filled `node: string`, optional `translation: vector3d`, `rotation: quaternion3d`, `scale: vector3d` and `weight: float`. Node can be used only by name, path or `"#source-index"`.
 - `Model3D.skin-joints` is a self-defined geometrically bound skeleton containing `skin-weights`, both of which need to be declared simultaneously. Joint records `node: string` use node paths within `SceneView3D`, for example, `"rig/hinge"`. Optional `inverse-bind` is the matrix record containing `m11` to `m44` floating point fields, with unit matrices omitted. The `joint` of the mosaic weight is the zero-start index of the joint list. When reused `Loader3D`, the joint path is still parsed from the loaded scene. [Example of animated layer and mompi](../examples/puzzle3d/model3d_deformation.xr)
 
-- `Model3D.material-variant` may bind the glTF material variant name or `"#索引"`. The transparent mask of the variant acts simultaneously in drawing and picking. Empty selector or non-existent variants follow the raw material.
+- `Model3D.material-variant` may bind the glTF material variant name or `"#index"`. The transparent mask of the variant acts simultaneously in drawing and picking. Empty selector or non-existent variants follow the raw material.
 - `Model3D.imported-camera-overrides` and `Model3D.imported-light-overrides` list of receiving records, each of which selects the camera or light node in the asset as `node: string`. The lens adjusts the angle, width, cut face and reverse depth of the field, and the light adjusts the active state, strength multiplier, tone and projector switch. These bindings can also be used in the `Loader3D` loading scene. VS Code completes the glTF from the model and the node of the corresponding type. [Example of declared asset control](../examples/puzzle3d/model3d_asset_controls.xr)
 
 - Yes. `Node3D` or `Model3D` Top Settings `lod-switch: true` Let the direct child press the node `lod-min-distance` Switch the whole branch. Use `lod-camera` to select the name reference camera, or to leave the current drawing camera empty. `lod-fade-distance` Toggle gradients independently. The atmosphere attachment of the mist in the branch is rotated to the level.
@@ -2411,7 +2413,7 @@ Use an ordinary `for` directly inside the viewport or a spatial node to place re
 - `Item2D.pickable: bool` Default `true`. When setting `false`, mouse, touch, controller ray and VS Code point of view can pass through the panel and select the controls or models available in the rear. Switches removes the existing pointer and controller contact on the panel. The panels are still involved in drawing and in depth testing of 3D, and internal controls are still accessible through keyboards and accessibility. VS Code scene tree can directly select the node. [Example of interactive depth and penetration](../examples/puzzle3d/viewport_ui_depth.xr)
 - `Loader3D` When the component `SceneView3D` is loaded with root, `scene-model` will be carried with it `Item2D`. You can turn it over directly to the viewer or hang it under `Node3D` or `Model3D`. When the same loaded instance is mounted to multiple locations, each location calculates independently the transformation, depth and capture range, and the control state and rotation belong to the same source component. [Hangup panel for example](../examples/puzzle3d/mounted_spatial_items.xr)
 
-`Model3D` 's immediate `Node3D`, `Model3D`, `Item2D`, `Camera3D`, `Light3D`, `ReflectionProbe3D`, `FogVolume3D` and `ParticleSystem3D` can be set `parent-node: string`. Specifies the mount point using the only name, path or `"#源索引"` of the glTF node. The transformation of the subnode is calculated in the hung point coordinates, updated with the base segment, cross-mix, animated layer and attitude overlay. Draws, projectors and picks the same updated transformation. The default empty string uses the model's own coordinate system. When the non-empty selector is unable to resolve, the mounted branch suspends the display and hit. VS Code complements the asset node quoted in the parent model. [Example of declaration animated dots](../examples/puzzle3d/model3d_attachments.xr)
+`Model3D` 's immediate `Node3D`, `Model3D`, `Item2D`, `Camera3D`, `Light3D`, `ReflectionProbe3D`, `FogVolume3D` and `ParticleSystem3D` can be set `parent-node: string`. Specifies the mount point using the only name, path or `"#source-index"` of the glTF node. The transformation of the subnode is calculated in the hung point coordinates, updated with the base segment, cross-mix, animated layer and attitude overlay. Draws, projectors and picks the same updated transformation. The default empty string uses the model's own coordinate system. When the non-empty selector is unable to resolve, the mounted branch suspends the display and hit. VS Code complements the asset node quoted in the parent model. [Example of declaration animated dots](../examples/puzzle3d/model3d_attachments.xr)
 
 `look-at: string` The local-Z point of the above-mentioned visual node may be directed to the target axis in the same stated viewport, for example, `look-at: "rig/beacon"`. The target can also be hung on the glTF animation node. Use `look-at-point: point3d` to bind the target coordinates directly, for example, `look-at-point <- root.subject;`. When the named target is empty, hidden, missing, renamed, reunified or formed towards a dependency ring, a bound coordinates are used. The coordinates are also missing, invalid or duplicated with the current axis, and the position of the declaration is followed.
 
@@ -2431,7 +2433,7 @@ You can use `view.prepared-model()` to get layout release `scenemodel3d` and pas
 
 Enables `SceneView3D.collision-debug: bool` the collision line frame that can be used for vivo stacking and capsule searching. Green means blocking geometry, purple means non-stop sensing areas. Debugs the default closure, and the line frame follows the visual layer mask. Grid and deformation models use the current attitude used in the query, with dense scenes submitted up to 16,384 segments. Existing `physics-debug` displays the shape of the physical solver at the same time. VS Code scene tree can be located to declare a known collision object directly or mounted by `Loader3D` and edit `size: Vector3D.new(...)` the three numerical dimensions. [Example:](../examples/puzzle3d/spatial_colliders.xr)
 
-#### Declaration 3D Physical Node
+#### Declarative physics nodes in 3D
 
 Tie `Physics3D.new` created `physicsworld3d` to `SceneView3D.physics-world`. (c) Declares the amphibians and joints in the mouth of view, and places the collision shape and the visual grid into the fungus. The window and editor preview synchronizes these statements with the existing physical world when preparing the frame.
 
@@ -2451,7 +2453,7 @@ ball := RigidBody3D {
 
 Use `Physics3D.advance` to advance simulations. You can search for loaded handles using `Physics3D.body-by-id(world, "ball")` or `Physics3D.joint-by-id`. There is only one statement in the same world that matches the ID that can be obtained by name, with the same handle as the recorded statement given priority. When the definition remains unchanged, the retention handle and simulation state are drawn over and over again. The conditional branch removes the associated joints and removes the entire view and clears the physical object it declares. Statements can therefore be recorded in the same world operating records and in the visual statements. [Declaring Physical Example](../examples/puzzle3d/spatial_physics.xr)
 
-##### Exposure to materials, collision filters and simulation switches
+##### Contact materials, collision filters and simulation settings
 
 `RigidBody3D` and `CharacterController3D` can bind the same record to `physics-material`. Records can contain `static-friction`, `dynamic-friction` and `restitution` of all types `float`. The friction must be non-negative, with an elastic range of 0 to 1. Fields omitted from the Gon follow the old `friction` or `restitution` settings with defaults of 0.5 and 0, respectively. Role uses the same default value. The material modification will be applied to the existing collision body in frame preparation and will awaken the object in contact.
 
@@ -2459,13 +2461,13 @@ Use `Physics3D.advance` to advance simulations. You can search for loaded handle
 
 These physicss can be bound `simulation-enabled: bool`. When set to `false`, the physical query of the current frame will exclude the object and subsequent simulations will suspend its movement and contact. Re-enabled using the handle, position, speed and joints. Quality and material may still be modified during the suspension period. Visibility controls continue `visible`. View the sensor report in VS Code selection `PhysicsBodySettingsDemo`, click **Step**, **Ignore group** or **Pause bodies**. [Example of exposure configuration](../examples/puzzle3d/spatial_physics.xr)
 
-##### Gravity, obstruction and axle locks of the dynamic remix.
+##### Gravity, damping and axis locks for dynamic bodies
 
 `RigidBody3D.gravity-enabled: bool` Can close gravity. Enables `gravity-scale: float` to scale world gravity, default 1, with negative reverse direction. `linear-damping` and `angular-damping` Receive non-negative `float`. `linear-axis-lock` and `angular-axis-lock` use `int` masks, with the X, Y and Z axes of the world being 1, 2 and 4, respectively, combined with 0, representing the release of the axes. Unbounded settings retain existing values in the physical world.
 
 These properties are used in frame preparation for dynamic rigidities, with existing positions, collision shapes, handles and joints maintained. The speed on the new locked axis will be zero and the rest of the velocity weights will continue to participate in simulations. The current Rapier will suspend gyro-correction during the rotation axis locking to avoid the solver reproducing speed on the lock axis. Non-limited multiples, negative resistance and an axle mask beyond 0-7 cannot be synchronized. In VS Code Select `RigidBodyDynamicsDemo`, click **Kick** and **Step** in turn, then turn on gravity or lock on the x-axis, and then step again to compare. [Example of GMOs](../examples/puzzle3d/spatial_physics.xr)
 
-##### Physical object and role controller
+##### Physics bodies and character controllers
 
 `RigidBody3D` can be used `target-position: point3d`, `target-orientation: quaternion3d` and `target-pivot: vector3d` to configure motor targets when `body-kind` is `"kinematic"`. The omitted smoothing or rotation follows the initial position of the declaration and the axis is defaulted to zero. The axis is the local deviation of the point of origin of the relative rigidity. Step to move the Gon point to `target-position + target-pivot - R * target-pivot` when the target rotates to R. Through `Loader3D` loading, the target and axis enter the system of coordinates after loading.
 
@@ -2499,7 +2501,7 @@ A mobile platform of athletics can drive its role. Can bind `inherit-platform-ve
 
 `wall-slide-speed: float` Limits the speed at which the character falls towards the wall in the air, and `wall-jump-speed: float` sets the speed of roll-out at the level of the wall. Both use world units per second, default 0, which can be opened separately. `wall-jump-lock-seconds: float` Controls the length of time to maintain the direction of the launch after the wall, default 0.12 seconds. Use the current role handle to call the same `Physics3D.request-character-jump` to jump on the ground, off-site grace period or a valid wall.
 
-#### Statement MeshLoader3D
+#### Declaring a MeshLoader3D
 
 Declaring an ID `MeshLoader3D` at the root of the component binds `source` to the local file path and then to the model line `mesh-asset` the read-only `asset`. Paths can be provided `FileDialog.selected-file`. The relative path is based on the `.xr` file in which the statement is made. The control does not participate in layout and drawing.
 
@@ -2525,7 +2527,7 @@ Loaders can bind directly `position`, `orientation`, `scale`, `pivot`, `opacity`
 
 You can bind `instance-table: instancetable3d` on the loader. Use the loaded files and grids when changing the sample layout and keep the root reference for this import. Loads a successful blank table to draw zero examples. Available `Scene3D.bounds(loader.scene-model)` to read the encirclement box after the application has been placed. Run `bazel run //examples/puzzle3d:play_declarative_mesh -- --mount` against two stand-alone mounts, case drawing and removal. [Run-time asset mount example](../examples/puzzle3d/declarative_mesh.xr)
 
-#### Search for material and animation directories
+#### Inspect material and animation catalogs
 
 `Scene3D.mesh-material-slots(asset, variant?)` returns the slot selection for the selected material layout, which can be written back `material-slots`. Use source index `#n` for the same slot, and use hidden material `#default`. Read the original material layout when omitting or giving invalid variants.
 
@@ -2535,7 +2537,7 @@ You can bind `instance-table: instancetable3d` on the loader. Use the loaded fil
 
 Open `MaterialInspector` in VS Code preview, or run `bazel run //examples/puzzle3d:play_material_variants -- --inspector`. Example: Toggle, select a slot, colour, roughness and reduction are supported. VS Code can complete the slot according to the known model path, using the corresponding layout when a font variant is already available. [Example of material checker](../examples/puzzle3d/material_inspector.xr)
 
-#### Reuse Importing Optical Materials
+#### Reuse imported optical materials
 
 `meshmaterial3d` can also read `index-of-refraction`, `transmission`, `thickness`, `attenuation-color`, `attenuation-distance`, `dispersion`, `clearcoat`, `clearcoat-roughness`, `normal-strength`, `clearcoat-normal-strength`, `occlusion-amount`, `specular-amount`, `specular-tint`, `specular-color`, `anisotropy-strength`, `anisotropy-rotation`, `sheen-color`, `sheen-roughness`, `diffuse-transmission`, `diffuse-transmission-color`, `iridescence-factor`, `iridescence-index-of-refraction`, `iridescence-thickness-minimum` and `iridescence-thickness-maximum`. Heterosexual rotation degrees, nanometer thickness of film. Declining distance is 0 for distanceless decay, and colour fields provide sRGB palettes. Rust and Python can also read these properties.
 
@@ -2554,7 +2556,7 @@ Open `OpticalMaterialTransfer` or run `bazel run //examples/puzzle3d:play_materi
 
 `Scene3D.material(properties)` Creates a separate `meshmaterial3d` with a material record, defaulting on metallic and rough workflows. `Scene3D.with-material(material, overrides)` returns a new snapshot of the specified field, and the omitted field in the record is inherited from the source material. `enabled: false` returns the source snapshot. Common colours, optical parameters, sampling settings and texture resources are available for recording.
 
-`meshmaterial3d` may be given directly to `Model3D.material`, to `material` in scenario model records, or to material slot records. The slot record can be used `slot-0`, `default-slot` or the original slot name to select the receiving location. Python corresponding `MeshMaterial3D.from_record(record)` and `material.with_record(record)` acceptance material parameters and memory stickers. Named textures, colourers and probe resources are analyzed by the `.xr` program that loads them.
+`meshmaterial3d` may be given directly to `Model3D.material`, to `material` in scenario model records, or to material slot records. The slot record can be used `slot-0`, `default-slot` or the original slot name to select the receiving location. Python corresponding `MeshMaterial3D.from_record(record)` and `material.with_record(record)` acceptance material parameters and memory stickers. Named textures, shaders and probe resources are analyzed by the `.xr` program that loads them.
 
 Opens `MaterialPropertiesEditor` or runs `bazel run //examples/puzzle3d:play_material_variants -- --material-properties` in VS Code, which regulates both models ' roughness, transmitting and varnishing, and can switch to the material created by the program. [Example of material parameter editing](../examples/puzzle3d/optical_material_transfer.xr)
 
@@ -2562,11 +2564,11 @@ Opens `MaterialPropertiesEditor` or runs `bazel run //examples/puzzle3d:play_mat
 
 `Scene3D.mesh-material-variants(asset)` and `Scene3D.mesh-animation-clips(asset)` list variants and animations by source order. Use `#n` as the only name, missing, renamed or formatted name preferred. Return values can be used directly for `material-variant` and `animation`. `Scene3D.mesh-animation-duration(asset, clip)` returns the number of snivellations, returning 0 if not found.
 
-`Scene3D.mesh-animation-node(asset, clip, time, selector) -> meshnode3d` Sampling in seconds specifies a node in the glTF segment to calculate its transformation with the ancestors. Returned `origin` and coordinates are located in asset space and are suitable for reading weapons or launching anchors in the event of animated events. `selector` Accepts only name, complete path or `"#源索引"`. The limited time is allowed to reach the range of the clips, and no fractions or nodes can be found, and returns `valid: false` when the time is not limited. Model placement, mixing and external attitude overlays used in rendering can continue to be searched through `Scene3D.scene-node`.
+`Scene3D.mesh-animation-node(asset, clip, time, selector) -> meshnode3d` Sampling in seconds specifies a node in the glTF segment to calculate its transformation with the ancestors. Returned `origin` and coordinates are located in asset space and are suitable for reading weapons or launching anchors in the event of animated events. `selector` Accepts only name, complete path or `"#source-index"`. The limited time is allowed to reach the range of the clips, and no fractions or nodes can be found, and returns `valid: false` when the time is not limited. Model placement, mixing and external attitude overlays used in rendering can continue to be searched through `Scene3D.scene-node`.
 
 These functions accept `MeshLoader3D.asset`, the keys generated by the host `meshasset3d` or `@mesh-url`. The directory Caches from the imported asset and returns a separate editable list. VS Code completes the selection with known resource variants and animation parameters. Python can be read through assets `material_slots()`, `material_variants()`, `animation_clips()` and `animation_duration()`. You can choose `MeshCatalogDemo` in the preview, or run `bazel run //examples/puzzle3d:play_gpu_instancing -- --catalog`. [Examples of directories](../examples/puzzle3d/gpu_instancing.xr)
 
-#### Query and reuse glTF Textures
+#### Query and reuse glTF textures
 
 `Scene3D.mesh-textures(asset)` Returns the texture selection list of imported assets, following the glTF source order. Available `MeshLoader3D.asset`, provided by host `meshasset3d` or `@mesh-url(...)`. No name, no name, no name and name starting with `#` use the original texture number, for example, `"#2"`. Multiple samplers of the same image remain separate entries. The directory shares images that have been loaded by scenes or material variants.
 
@@ -2586,7 +2588,7 @@ VS Code completes the UV, sample field for the role and sticker data of the map.
 
 VS Code completes the name and number of the second parameter when the glTF path is known. Rust and Python `MeshAsset3D` can be consulted via `texture_selectors` and `texture`. Run `bazel run //examples/puzzle3d:play_gpu_instancing -- --textures` to bind the same two-colour map to the new right-hand model with the nearest neighbour or linear mode. Use glTF raw material on the left. [Texture Directory Example](../examples/puzzle3d/texture_catalog.xr)
 
-#### 3D Encirclement Boxes and Autograms
+#### 3D bounds and automatic framing
 
 `MeshLoader3D.bounds` and `meshasset3d.bounds` returns `bounds3d`. The asset encirclement box uses the initial posture, which includes a hierarchical transformation of the import node, an example, an initial skin skinning and a physical transformation. Import completed before `valid` is false. Effective results provided `min`, `max`, `center` and `size`. Coordinates and dimensions are expressed in model units.
 
@@ -2598,7 +2600,7 @@ In the `SceneView3D` binding `camera-fit: Scene3D.bounds(root.world);`, the roun
 
 The viewport of settings `camera` or `auto-camera` can also be bound `camera-fit`. The image retains the direction, image deflection and projection forms of the selected camera, including the orthodox, the axle, the reverse depth and the custom matrix. box to reset the camera position and cut range used for the viewport, and restore the stated position and lens to the empty box. The image is used for the current visual camera catch. Draws and visualizes the same image. [Example of institution chart with name](../examples/puzzle3d/named_camera_fit.xr) · [Example of AutoGap](../examples/puzzle3d/declarative_mesh.xr)
 
-#### The coordinates of the world
+#### World coordinates
 
 `SceneView3D.section-point: point3d` Specifies the coordinates of the world through which the face is cut, which is the default point of origin. `section-normal: vector3d` points to the side of the reservation, defaulting zero vector, showing the full scene. The engine will be integrated. For example `section-point: Point3D.new(2, 0, 0)` mix `section-normal: Vector3D.new(1, 0, 0)`, keep `x >= 2` surfaces. Invertable vector allows you to view the other side. The plane is fixed in the coordinates of the scene and can be tied to a slider or animated.
 
@@ -2606,7 +2608,7 @@ The main viewport shares the world's plane with a famous catch, and in exchange 
 
 Run `bazel run //examples/puzzle3d:play_scene_section`, or open an example with VS Code. Switch cameras and cut switches, observe transparency masks, clickable panels, and top bars with purple and green tags that are ineffective and effective in depth. The following two indicators indicate whether the probe is adsorbed to the reserved side and whether the nearest point falls within the shorter search radius. [Example of the cut](../examples/puzzle3d/scene_section.xr)
 
-#### Multi-platform Cut
+#### Multiple section planes
 
 `SceneView3D.section-planes` Accepts a list of records, each row containing `point: point3d` and `normal: vector3d`. Keeps all sections of the active plane together. Enables `section-point` / `section-normal` flats to be recorded first, followed by reading the first six lines of the list, with a maximum of six active flats. The line of the zero-mode vector will be ignored and the flat consolidation will be repeated. You can change a row in the list to update the cut range on an interactive basis.
 
@@ -2624,19 +2626,19 @@ SceneView3D {
 
 The seal will be trimmed from the rest of the plane and multiple sides will be aligned on the crossline. The depth of the mouth, the boxing, the rays and the recent point queries are used in the same intersection. Run `bazel run //examples/puzzle3d:play_section_volume`, or open the VS Code preview, try to move the side-section line and switch to the secondary camera. [Example of multi-species](../examples/puzzle3d/section_volume.xr)
 
-#### Cut the cover.
+#### Section caps
 
 Give `SceneView3D.section-cap-color: color` a visible colour, which will be closed to the entity with non-transparent colours. The colour is by default transparent, and transparent values show openings. The seal draws the closed junction from the non-transparent triangle of the current posture, retaining holes in the contours and separate islands. The openings, the crosses of the fork, and transparent meshes and top-point transfer materials are shown in the original section. When the intersection or source mesh exceeds the interactive budget, the object opens.
 
 The cross section is involved in the main view and the colour and depth of the catch by name. Click, ray, recent point and take the identity by example to return to the original model and example, with a line to the side of the cut. The cross-section is visual geometry, and scene-level physical queries follow the source model. Run `bazel run //examples/puzzle3d:play_section_caps`, or open an example in VS Code, toggle the seal and the secondary camera, and observe the entity with the perforation, the example and the opening surface. [Example of cut-off](../examples/puzzle3d/section_caps.xr)
 
-#### Independent cross-section colour and pick-up
+#### Per-section color and picking
 
 Add `section-planes` to the record `cap-color: color` to cover the viewport `section-cap-color` of the plane. Deletes the field to inherit the colour of the mouth, and the transparency value allows the cut to be opened. Cuts on the floors remain in force together. Even if the unified seal of the view is transparent, records with visible colours produce their own crosses. Repeats the first enabled record on the plane.
 
 `hit3d.section-plane-index` returns a valid plane number starting at 0. Numbers are arranged in the order in which they are enabled, single plane before the list, zero method vectors and repeat plane skips. Normal surface or undefeated return `-1`. The results still point to source models and examples. The VS Code scene examiner displays the number of the cut in the command, which Python can read `Hit3D.section_plane_index`. [Independent colour example](../examples/puzzle3d/section_styles.xr)
 
-#### SectionPlan 3D Follow scene node
+#### Attach a section plane to a scene node
 
 Use `SectionPlane3D` to declare the profile following the parent node. The plane passes its own `position`, `normal: vector3d` points to the side reserved in the local space. Paternity shifts, rotations and uneven scalings affect the world plane. Places it in a subsituation `Loader3D` that can be moved and unmounted with the whole load instance.
 
@@ -2660,7 +2662,7 @@ The main viewport and the depth of the shadow captured by name also use the curr
 
 `PlanarReflection3D` Declares that the local XY plane of the mirror moves with the node and the parent. Namely captured `reflection-plane` fills the ID of this node, captures the camera on both sides of the plane and maintains geometry on the observer side. `reflection-clip-bias` Default 0.001, space the mirror from the geometry of the capture. The mirror clippings occupy an accelerator plane slot, while the rest of the slots follow the acoustic cut settings.
 
-Mirror geometry can be used `Model3D` for declarations. Ties the reflect capture colour to the material `shader-textures` and calls it in the material colourer `material_texture_project(index, input.world_position)`, which matches the capture camera with the visual image `uv` and `valid`. Subsequent sampling is available `material_texture` or `material_texture_lod`. The mirror model should exclude the capture of its sample by capturing `layers` or `models.exclude` and maintain an orderly catch dependence.
+Mirror geometry can be used `Model3D` for declarations. Ties the reflect capture colour to the material `shader-textures` and calls it in the material shader `material_texture_project(index, input.world_position)`, which matches the capture camera with the visual image `uv` and `valid`. Subsequent sampling is available `material_texture` or `material_texture_lod`. The mirror model should exclude the capture of its sample by capturing `layers` or `models.exclude` and maintain an orderly catch dependence.
 
 [Example of mobile observation cameras, tilt lenses and check for reflection capture](../examples/puzzle3d/planar_reflections.xr) · [Reusable Mirror Colours](../examples/puzzle3d/effects/planar_mirror.wgsl)
 
@@ -2668,13 +2670,13 @@ Mirror geometry can be used `Model3D` for declarations. Ties the reflect capture
 
 `Decal3D` Add flowers to the model surface in a local projection box in a 3D scenario. `size` is the full width, height, depth of the box, default `(1, 1, 0.5)`. The U of the stickers follows the local +X, V follows the local-Y, the box follows the local-Z projection. `decal-target` The model ID can be specified, leaving space to cover the non-transparent surface of the box in the same section of the scene. `normal-angle` Controls the receiving face with the maximum angle for local +Z, default 75°. `surface-offset` Leaves a local depth interval for the paste, default 0.001.
 
-Use `color`, `opacity` Or a belt. `base-color-map` It's... `material` Control patterns and transparency. The sticker uses a transparent mix and defaults no light. Models remain responsible for picking and shadowing, and project results follow the receiving model ' s grid posture and current LOD. The main viewer and the famous catcher share the stickers. GPU migration and transparent tailoring surfaces continue to use their respective materials.
+For a decal, set `color`, `opacity` or a `material` with a `base-color-map`. Decals use alpha blending and default to unlit shading. The receiving model provides picking and shadows. Projection follows its mesh pose and LOD. The main view and named captures share decals.
 
 [Example of a sticker that crosses two surfaces with different degrees of tilt](../examples/puzzle3d/decals.xr)
 
 ### AnimationPlayer3D
 
-Import from `crates/xrack/ui/animation3d.xr` `AnimationPlayer3D`. Tie `source` to receive `@mesh-url(...)` or bind `MeshLoader3D.asset` to `asset`. `source` Reads `asset` when it is empty. `clips` Lists optional clips, `duration` and `time` for seconds, `progress` for the consolidation progress. - Yes, sir. `active-clip`, `time`, `target-clip`, `target-time` and `blend` We'll tie them to each other. `Model3D` It's... `animation`, `animation-time`, `animation-to`, `animation-to-time` and `animation-blend`. The player calculates the cycle time.
+Import `AnimationPlayer3D` from `xrack/ui/animation3d.xr`. Set `source` to an `@mesh-url(...)` or leave it empty and bind `asset` to `MeshLoader3D.asset`. Inspect `clips`, `duration` and `time` in seconds, and normalized `progress`. Bind the player’s `active-clip`, `time`, `target-clip`, `target-time` and `blend` to `Model3D.animation`, `animation-time`, `animation-to`, `animation-to-time` and `animation-blend` respectively. The player handles looping.
 
 `play(name)` Plays from the starting point of this direction, empty name selects the first clip. `rate` Control speed, negative values inverted, zero freeze clocks. `pause()` Freezes current posture and transition progress, `resume()` Continue, `stop()` Pauses and returns to zero seconds. `seek(seconds)` Limit the duration of the current segment and clear the ongoing and queued transition. Trigger `finished(clip)` once on a single play to reach the border.
 
@@ -2929,6 +2931,54 @@ Inspect `status: ClipStatus` and `error-index: int` when `valid` is false. Inval
 | `MissingClip`, `InvalidTrim`, `InvalidSpeed`, `InvalidOverlap` | Zero-based index in the segment list |
 
 [Library](../examples/beacon-relay/dance-library.xr) · [Prism Stage](../examples/beacon-relay/prism-stage.xr) · [VS Code sequencer](editor.md#clip-sequencer) · [Source](../crates/xrack/ui/animation_clips.xr)
+
+#### AnimationSequence and SpringCurve
+
+Use one `AnimationSequence` to coordinate several properties or repeated items. Bind the position, scale, opacity or another property to a named track. Run `bazel run //examples/layout:layout -- --deal` for the [seven-card example](../examples/layout/deal.xr).
+
+```xr
+import { AnimationSequence, AnimationStep as Step, SpringCurve } from "xrack/ui/animation_sequence.xr";
+
+export component Deal inherits Window {
+    width: 400px; height: 180px;
+    motion := AnimationSequence {
+        steps: [
+            Step::Play("lift", 0.25),
+            Step::Parallel("fade", 0.5),
+            Step::Pause(0.25),
+            Step::Cue("spread"),
+            Step::Stagger { name: "cards", count: 3, duration: 0.5, interval: 0.125 },
+        ];
+    }
+    lift := SpringCurve { progress <- motion.progress-of("lift"); }
+    for index in 3 : Rectangle {
+        width: 80px; height: 110px; background: #1c4360;
+        x <- 20px + 100px * index * motion.item-progress("cards", index);
+        y <- 40px - 18px * lift.value;
+        opacity <- motion.progress-of("fade");
+    }
+    mounted => { motion.start(); }
+}
+```
+
+Times are in seconds. Here the two opening tracks start together. The longer track ends at 0.5 s, the pause ends at 0.75 s, and the three cards start at 0.75, 0.875 and 1 s. The sequence finishes at 1.5 s.
+
+| Step | Timing |
+| --- | --- |
+| `Play(name, duration)` | Starts after all earlier tracks have finished. |
+| `Parallel(name, duration)` | Starts with the most recent Play or Stagger group. More Parallel steps can join it. The next group waits for the longest track. |
+| `Stagger { name, count, duration, interval }` | Starts a group of `count` items. Each starts `interval` seconds after its predecessor and runs for `duration` seconds. |
+| `Pause(seconds)` | Waits after the group and closes it. |
+| `Cue(name)` | Closes the group and marks its end for `cue-reached(name: string, reverse: bool)`. |
+
+- `start() -> bool` validates and snapshots `steps`, then starts from zero. An invalid plan returns false and preserves the previous run. Track names must be unique and nonempty. Durations and counts must be positive. Intervals and pauses may be zero. All times must be finite. The sequence needs a positive duration and supports up to 128 nonempty cues after time zero.
+- `progress-of(name: string) -> float` samples the first item. `item-progress(name: string, index: int) -> float` samples a zero-based item. Both return linear progress in [0, 1] and return zero for unknown tracks or invalid indices. Bind `time`, `duration` or `progress` for the entire sequence.
+- `pause()` holds the current position. `resume()` continues. `reverse()` changes direction in place, keeps a paused sequence paused, or starts from the end when inactive. `cancel()` freezes the current values and emits `cancelled()` once. `stop()` silently rewinds the current plan. These commands return a Boolean indicating success.
+- `seek(seconds: float) -> bool` silently clamps to the current plan. The default frame clock advances while `running`. Set `auto-clock: false` to drive `advance(seconds: float) -> bool` with positive deltas. Observe `paused` and `reversed` independently.
+- The clock updates the time before delivering crossed cues in travel order. Cancelling, seeking or starting a new run from a cue suppresses remaining events from the old advance. Natural completion emits `finished(reverse: bool)` after clearing the running state.
+- `SpringCurve` takes normalized `progress`, `stiffness` (default 180) and `damping` (default 14). Its `value` and `sample(progress: float) -> float` use the same unit-mass spring response with fixed endpoints. Underdamped motion may overshoot. Invalid parameters set `valid` to false and fall back to linear motion.
+
+For Bazel, declare `animation_sequence.xr`, `property_animation.xr` and `animation_timeline.xr` as sources in `xr_ui_library`. Use `ui_sdk_imports = True` for the SDK import above. See the [relative-import example](../examples/layout/BUILD.bazel) and [source](../crates/xrack/ui/animation_sequence.xr).
 
 #### AnimationTimeline, FloatTrack and FloatMixer
 
@@ -3196,7 +3246,7 @@ export component Delivery inherits Rectangle {
 
 Run `bazel run //examples/relay-outpost:play_lane_shift` or open [Lane Shift](../examples/relay-outpost/lane-shift.xr) in Live Preview. Launch both couriers and close the express lane before they reach the gates. Close the bypass to make them wait and reopen either gate to resume. A gate refuses to close on an overlapping courier. The map shows remaining global routes while the dots track each physical pose during local avoidance.
 
-#### Straight from Scene3D collisions.
+#### Routes from Scene3D collisions
 
 Import `SceneNavigationGrid3D` and `SceneRoute3D` from `xrack/ui/scene_navigation.xr`. Tie `scenemodel3d` snapshots to `scene` and specify `origin` the starting point of the XZ grid and the height down. `columns` and `rows` support 1 to 64, `spacing` and `probe-depth` each using world units. `max-floors` Controls the maximum number of layers of samples per column from top to bottom, default 4, ranging from 1 to 16. `bake() -> bool` Samples a sufficiently clean capsule drop point and press `radius`, `segment-height`, `step-height`, `snap-distance`, `max-slope` and `layer-mask` to verify each connection. The slopes, steps up and directions down are calculated independently. Change the scene or parameter and then recalculate. The invalid parameter emptys the grid.
 
@@ -3238,7 +3288,7 @@ An empty sample list uses the original center ray. `in-cone`, `distance`, and `o
 
 In **Cover Relay**, click **Start** to observe a courier whose head remains visible above a low wall. Click **Crouch**, then **Cross lane** to reach the dock under cover. **Step 0.125 s** advances the simulation and the acquisition timer together. [Cover Relay example](../examples/relay-outpost/cover-relay.xr)
 
-#### Triangular navigation grid NavigationMesh3D
+#### Triangle navigation with NavigationMesh3D
 
 Import `NavigationMesh3D` and `NavigationTriangle3D` from `xrack/ui/navigation_mesh.xr` and `NavigationPoint3D` from `xrack/ui/game3d.xr`. Set `vertices` to world positions and use zero-based vertex indices in each triangle. XZ is the ground plane and Y is height. Adjacent triangles share two vertex indices.
 
@@ -3250,7 +3300,7 @@ Use `NavigationPathFollower3D.follow(points) -> bool` to load the route from the
 
 **Ramp Junction** Displays the same route through the inner corner in both views. Point **Bake and plan** then steps to the ramp in one step or real time, point **Close gate** cuts the route and re-opens the baker to recover. Run `bazel run //examples/relay-outpost:play_ramp_junction`, or a VS Code preview. [Component Source](../crates/xrack/ui/navigation_mesh.xr) · [Ramp Junction Example](../examples/relay-outpost/ramp-junction.xr)
 
-#### Navigation cross-connection
+#### Navigation links
 
 `traversal-links` in `NavigationMesh3D` or `NavigationTerrain3D` provides `NavigationMeshLink3D` for lifts, jumps or interactive breakbridges. Each has the only `id`, world coordinates `from` and `to`, and the `tolerance` that projectes the endpoint to the walkable surface. Use `enabled` to control whether or not it is enabled, and use `two-way` to allow reverse traffic. `penalty` Add road search costs by world unit, with multiple connections between the same opposite.
 
@@ -3266,7 +3316,7 @@ Pass the result `NavigationPathFollower3D.follow-route(route) -> bool`. When the
 
 **Lift Relay** Displays the same route in a 2D high map and 3D platform. Step after point **Plan** to the station, click **Board** by the elevator. Switches **One-way** and **Two-way** to cross-cross. Run `bazel run //examples/relay-outpost:play_lift_relay`, or open an example preview for VS Code. [Component Source](../crates/xrack/ui/navigation_mesh.xr) · [Lift Relay Example](../examples/relay-outpost/lift-relay.xr)
 
-#### Let the physical actors move along the navigational route.
+#### Move a physics character along a navigation route
 
 Import from `xrack/ui/navigation_mesh.xr` `NavigationGroundFollower3D`. When calling `follow-route(route, actual) -> bool`, `actual` is the real point of the world coordinates, which must be near the point of departure of the route. `reach-radius` and `reach-height` control levels and vertical tolerance differences, respectively. Each step starts with `ground-steer(actual, seconds) -> vector3d` the XZ move speed, hand it over to the role controller, and then goes to the physical world and calls `observe-ground(actual)` back to the new footer point.
 
@@ -3404,7 +3454,7 @@ public function import-save(tokens: [string]) -> bool {
 
 If the game also uses `GameClock.tick`, store the restored machine tick in a seed property bound to `initial-tick`, then call `clock.restart()`. Keep the seed fixed while playing. See [Orbit Lock](../examples/relay-outpost/orbit-lock.xr) for the score checks and clock reset. **Save point** and **Restore** use one slot in memory. To keep it between runs, launch `bazel run //examples/relay-outpost:play_orbit_lock -- --save-file orbit.save.json`. Press **Restore** to read that file. The file also works with **Open Game Save…** in Live Preview.
 
-#### 2D and 3D shared behavioral tree
+#### Behavior trees in 2D and 3D
 
 The tree and the Rust ECS behavior API use [one traversal](cargo.md#headless-planning-and-event-delivery). Conditions and actions are queried only for visited leaves. A failed configuration leaves the last successful tree active.
 
@@ -3438,7 +3488,7 @@ A `GameHearing.heard` handler can call `investigate(position: point3d) -> bool`.
 
 Run `bazel run //examples/relay-outpost:play_relay_decoy` or open the VS Code preview. At the initial patrol position, the housing muffles **Quiet tap** below the guard's threshold. **Loud tap** draws the guard away from the supply lane. Collect the supply when the guard reaches the source and starts searching. **Flash decoy** triggers a visual pursuit. [Relay Decoy example](../examples/relay-outpost/relay-decoy.xr) · [Patrol component source](../crates/xrack/ui/game3d.xr)
 
-#### The physical role follows the path.
+#### Path following for physics characters
 
 Put the role and agent at the same point. Direct capsule role, road point using the world coordinates of the character center. At each physical substep, the target speed on the XZ plane is calculated using `ground-steer(actual, delta)` the actual position of the role. The world moves to pass `observe-ground(actual)` the location where the collision solver can solve it. Only character entry. `reach-radius` Corresponds to a horizontal radius, and meets `reach-height` The agent only recognizes point when the corresponding high tolerance difference. Both defaults `0.08` and `0.18` are used in world units.
 
@@ -3515,9 +3565,9 @@ Import `GameTransit` and `TransitStop` from `xrack/ui/game_transit.xr` for a lif
 
 Run `bazel run --config=vsix //examples/beacon-relay:play_ferry_relay` or open **Ferry Relay** in VS Code. Queue the center and east stations, then call West while the ferry is moving. In both views the character stays aboard through the intermediate stops and the return trip. [Ferry Relay example](../examples/beacon-relay/ferry-relay.xr) · [Component source](../crates/xrack/ui/game_transit.xr)
 
-#### Query glTF Node
+#### Query glTF nodes
 
-`Scene3D.mesh-node(asset, selector)` Reads the glTF node. The first parameter can be `MeshLoader3D.asset` or `@mesh-url` returned with an embedded asset key. Selector supports the only name, full path, index of original integer nodes and `"#2"` type of digital selector. For example, a path can be written `"/Workshop/Door~1Leaf/Pivot"` when the porter name is `Door/Leaf`. In the path segment `/` and `~` write `~1` and `~0` respectively, using anonymous nodes `#索引`. The result `valid` is false when the name is changed or not found.
+`Scene3D.mesh-node(asset, selector)` Reads the glTF node. The first parameter can be `MeshLoader3D.asset` or `@mesh-url` returned with an embedded asset key. Selector supports the only name, full path, index of original integer nodes and `"#2"` type of digital selector. For example, a path can be written `"/Workshop/Door~1Leaf/Pivot"` when the porter name is `Door/Leaf`. In the path segment `/` and `~` write `~1` and `~0` respectively, using anonymous nodes `#index`. The result `valid` is false when the name is changed or not found.
 
 `meshnode3d` also provides `source-index`, `parent-index`, `name`, `path`, `origin` and `axis-x/y/z`. The point of origin and the axis of the coordinates are within the initial system of coordinates of the asset and contain the parent-son transformation of the node. The contents of three Boolean fields `has-mesh`, `has-camera`, `has-light` marked nodes are mounted. `Scene3D.mesh-node-indices(asset, kind?)` returns the original index in an all-time order and can be filtered by pressing `all`, `mesh`, `camera` or `light`.
 
@@ -3532,9 +3582,9 @@ property <meshnode3d> camera-mount <- Scene3D.scene-node(root.scene, "dolly", "/
 
 The placements generated by the example form continue to be searched by address `Scene3D.instance`. Python can read the scene node through `SceneModel3D.node` and `node_at`. [Example of animated hanger](../examples/puzzle3d/animation_blend.xr)
 
-#### Hang to glTF Node
+#### Attach to glTF nodes
 
-In the submodel line settings `parent` and `parent-node: string`, you can hang it to the glTF node inside the parent model. Use only name, complete path or `"#索引"`. The coordinates, rotations, zooms and axes of the sublines are in the local space of the hanger, with animated mixing and the physical position of the parent line updated. The scene is prepared to share the posture of each animation asset and to draw, pick and map the coordinates using the deconstructed sub-lineal transformation.
+In the submodel line settings `parent` and `parent-node: string`, you can hang it to the glTF node inside the parent model. Use only name, complete path or `"#index"`. The coordinates, rotations, zooms and axes of the sublines are in the local space of the hanger, with animated mixing and the physical position of the parent line updated. The scene is prepared to share the posture of each animation asset and to draw, pick and map the coordinates using the deconstructed sub-lineal transformation.
 
 ```xr
 BlendActor {
@@ -3549,7 +3599,7 @@ Empty `parent-node` uses the parent's own transformation. The tree is not drawn 
 
 <a name="直接查询-sceneview3d"></a>
 
-#### Direct query SceneView3D
+#### Query SceneView3D directly
 
 `view.render-stats() -> renderstats3d` Reads the rendering statistics of the view in the binding. Change `render-stats-revision` from 0 to a positive integer, which will be sampled at the next drawing. The change to another positive integer will resamp and the change to zero will empty. Timers may be used to add serial numbers when periodic updates are required.
 
@@ -3570,7 +3620,7 @@ The resource field describes the cache shared by each viewer in the same renderi
 
 The frame rhythm is shared with the view of the same renderer. `frames-per-second` is the number of frames that were successfully submitted in the last second, `frame-interval-micros` is the interval from the previous submission, `max-frame-interval-micros` is the longest frame interval that ended in the last second. The frames already have frames, and there's the previous frame `frame-timing-valid` as true. The interval also contains the time that the window is idle between the next frame.
 
-When using the MacOS Metal `PresentationProfile::Presented` path, drawable callback provides the actual display time. `presentation-frame`, `presentations-per-second`, `presentation-interval-micros` and `max-presentation-interval-micros` display feedback from recent service, which may be submitted earlier. `presentation-timing-valid` indicates a physical interval. `frame-timing-truncated` and `presentation-timing-truncated` mark samples with frame-down count capacity, respectively.
+When using the macOS Metal `PresentationProfile::Presented` path, drawable callback provides the actual display time. `presentation-frame`, `presentations-per-second`, `presentation-interval-micros` and `max-presentation-interval-micros` display feedback from recent service, which may be submitted earlier. `presentation-timing-valid` indicates a physical interval. `frame-timing-truncated` and `presentation-timing-truncated` mark samples with frame-down count capacity, respectively.
 
 GPU time step to fill in the same snapshot with reading `gpu-supported`, `gpu-valid`, `gpu-nanos`, `gpu-passes` and `gpu-truncated`. GPU time covers only the channel where the view is sampled. You can select `RenderStatsDemo` in the preview, or use `bazel run //examples/puzzle3d:play_texture_size -- --render-stats` to open an example of a double-viewport mouth. [Statistical examples](../examples/puzzle3d/texture_size.xr)
 
@@ -3643,7 +3693,7 @@ Import `TransformGizmo3D`, `TransformGizmoMode3D` and `GizmoPose3D` from `transf
 | `Rotate` | Drag around the axis |
 | `Scale` | Drag an axle-end square to scale the local axis, drag a light-coloured block, etc. |
 
-Pass. `target` Organisation `position`, `orientation` and `scale` It's... `GizmoPose3D`, bind the model properties to real time `pose`. Saves the attitude in `drag-ended(pose)`. `drag-canceled(original)` Provides the original posture. `local-axes` Toggle the coordinate system for smoothing and rotating, scaling with model local axes. The pattern and coordinates shall be as follows: `size` Specify the size of the handle in the world unit. Enable adsorption with `translation-step`, `angular-step` and `scale-step`, with three default values of 0. [For example, change handle](../examples/puzzle3d/gizmo3d.xr)
+Pass. `target` Organisation `position`, `orientation` and `scale` `GizmoPose3D`, bind the model properties to real time `pose`. Saves the attitude in `drag-ended(pose)`. `drag-canceled(original)` Provides the original posture. `local-axes` Toggle the coordinate system for smoothing and rotating, scaling with model local axes. The pattern and coordinates shall be as follows: `size` Specify the size of the handle in the world unit. Enable adsorption with `translation-step`, `angular-step` and `scale-step`, with three default values of 0. [For example, change handle](../examples/puzzle3d/gizmo3d.xr)
 
 Set `screen-size: 64px` and bind `units-per-pixel <- view.input-world-units-per-pixel(gizmo.pose.position)` when you need to fix the display scale. The handle geometry translates 64 logical pixels into world scales based on the current lens, and the axis is still naturally reduced by perspective. After the conversion value changes, the component is updated in the subsequent frame to capture geometry using the same scaling. The handle is hidden when the conversion value is invalid. `screen-size` Default is `0px` using the original world unit `size`. The examples **World size** and **Near camera** can switch the two sizes of the policy and be closer to the lens.
 
@@ -3829,7 +3879,7 @@ When a query is launched from a game character, tool or any other world coordina
 | Methodology | Result |
 | --- | --- |
 | `view.ray-hit(origin, direction, max-distance)` | returns the nearest `hit3d`. The direction will be uniform and the distance will be in the world unit. |
-| `view.ray-hit-item(origin, direction, max-distance)` | Query interactive paste or controller panel with world ray, return inclusion `item-source` And local logic pixels `item-position` It's... `hit3d`. Enable `texture-input`. |
+| `view.ray-hit-item(origin, direction, max-distance)` | Cast a world-space ray at an interactive texture or controller panel. Enable `texture-input`. The returned `hit3d` contains `item-source` and `item-position` in local logical pixels. |
 | `view.ray-hit-all(origin, direction, max-distance)` | Returns all hits `[hit3d]`, sorted by distance. Keeps a single hit in the same row, and the imported GPU example is recorded by the example address. |
 | `view.ray-hit-row(origin, direction, max-distance, row)` | Only the specified main scene log line is detected. |
 | `view.ray-hit-subset(origin, direction, max-distance, rows)` | Only detects rows in `rows: [int]` and returns a list of hits sorted by distance. |
@@ -3858,15 +3908,15 @@ For `Button`, `RoundButton` and `ToolButton`, press the button to update the pre
 
 When the first layout is hidden or the viewport mouth is hidden, the projection and the object `valid` is empty, the ID and the list is empty, and the reflection returns fallback. When the size, camera or model changes, the query data is refreshed. Click on the import model to view the object ID in the example. [Example:](../examples/puzzle3d/declarative_mesh.xr)
 
-#### Opaque by pixel order
+#### Order-independent transparency
 
-Use `SceneView3D.oit-method: string` visible selection of transparent synthesis methods. `"sorted"` Sorts by subgrid, `"weighted"` uses weighted synthesis, `"linked-list"` records transparent pieces of each pixel tested by depth, sorted by depth to make source-over synthesis. The settings `order-independent-transparency` followed when omitting this property. Comparison can be exchanged when the intersection grids, elves and model particles are mixed.
+Use `SceneView3D.oit-method: string` visible selection of transparent synthesis methods. `"sorted"` Sorts by subgrid, `"weighted"` uses weighted synthesis, `"linked-list"` records transparent pieces of each pixel tested by depth, sorted by depth to make source-over synthesis. The settings `order-independent-transparency` followed when omitting this property. Comparison can be exchanged when the intersection grids, sprites and model particles are mixed.
 
 The additional visible budget ceiling for the chain buffer is 64 MiB. After setting `scissor-rect`, the surface of the chain and the zero range of each frame are distributed by the actual pixel area of the cropping area. A shear frame that shifts to the same size will revert to the buffer. A visual budget continues to be used for the nodes, and the remaining capacity can be used in intensive cropping areas. 4x MSCA saves a separate chain table for each sample, where the transparency element is synthesized with the non-transparent colour of the sample and is then deconstructed to pixels. When a single sample exceeds 32 pieces, the sample uses a weighted result. When the frame exhausts the budget of the node, the frame uses weighted results. Weighted paths are also used when the device cannot meet storage, read-only depth or sample-by-sampling requirements. Material and special hybrid models that require strict sequencing continue to use their own ranking and hybrid rules. [Intersection Transparency Example](../examples/puzzle3d/transparency.xr)
 
 Use `view.pick-scene-nodes-in-rect(start, end)` when selecting models and mount panels in the same box. It calculates the intersectional results based on the current input view ' s near cut surfaces, layers, cut-ups and visual clippings and contains blocked nodes. `view.pick-visible-scene-nodes-in-rect(start, end)` Select the front surface with a maximum pixel sample. Both return the stable node reference `[string]` in the sequence of scene lines, and the selected coordinates use local logical pixels of the viewport, which can be dragged in any direction. `Item2D` Use the panel exterior box and whether to open the controller input is set separately by the application. [Examples of multi-layer pick-up and box selection](../examples/puzzle3d/viewport_ui_depth.xr)
 
-#### Visual Clip Rectangle
+#### Viewport scissor rectangle
 
 `SceneView3D.scissor-rect` Accepts records containing `x`, `y`, `width`, `height` four `length` fields. Coordinates are in logical pixels relative to the upper left corner of the port of view. Optional `enabled: bool` by default opens this rectangle and uses a full view when omitting the entire attribute. The intersection is taken beyond the viewport, and the empty rectangle shows only the clear background.
 
@@ -3878,7 +3928,7 @@ Cuts the frame of the restricted grid, sky box, particle and depth channel, and 
 
 The mesh uses a visual camera and an in-depth test, and the geometry of the outlook can shield the mesh line. When the line becomes dense, it fades out. Visual, orthotic, reverse depth, visual tailoring and anti-scandon replicating. The mesh is written only in the colour of the mouth, and does not generate a mesh vertex, pick up objects or collision bodies, nor does it write in named capture and reflect probes. Do not create or submit mesh lines when closing the mesh. The static viewer can still re-use the cache texture. [Example of terrestrial meshes](../examples/puzzle3d/ground_grid.xr)
 
-#### A screenshot of the window.
+#### Viewport depth testing
 
 `SceneView3D.depth-test: bool` Enables by default. After closing, the model sub-grid of the main viewport is drawn from far to near by camera depth, including opacity, mask and mixed materials. When the depth is the same, it is drawn in the order of the scene line and the material segment. Each instance uses its own location, `Model3D.depth-bias` to push or close the sorting keys of the submap or instance. This setting can also be put in `environment-settings` to be shared with multiple visuals.
 
@@ -3886,7 +3936,7 @@ Sequence mode corresponds to the separate plane and 3D graphics that require a c
 
 Run `bazel run //examples/puzzle3d:play_material_depth -- --depth-sort` to compare three overlapping panels. Closes the Depth test when you keep sorting offsets, and the rear blue panel and the translucent red panel will overwhelm the front green panel. [Sequence Example](../examples/puzzle3d/depth_sort.xr)
 
-#### Opaque Depth Preparatory Channel
+#### Opaque depth prepass
 
 `SceneView3D.depth-prepass: bool` Default closes. Set to `true` the lightweight colorer will be used first to write the depth of the visible opacity and Alpha tailoring grid, allowing subsequent material colours to skip through the blocked pieces. Pre-channels are reused for visibility, case batches, animation vertes and tailoring texture. The depth is written at a very small deviation behind the actual surface, the colour channel is then written into the actual value, and the same depth surface remains in the original drawing order.
 
@@ -3911,7 +3961,7 @@ Debug colours are displayed directly, skipping broad light, depth, colour, fog, 
 
 `SceneView3D.debug-wireframe` is the Boolean attribute that is by default closed. Set `true` to draw the edge of a grid triangle with the current material, which can be combined with diagnostic channels such as `material-debug: "normals"`. GPU with primary line frame capability can directly re-use the index grid, and other GPUs create and cache the triangle vertex stream at the first switch, which is covered by the WGSL calculation edge. Shadows, real-time reflections and naming captures each using the original drawing settings. [Example of a line frame](../examples/puzzle3d/material_debug.xr)
 
-#### Declared PBR material
+#### Declarative PBR materials
 
 You can add `material` fields to the scene object, the value is a custom record. For example, after the scene recording statement `material: SurfaceStyle`, you can bind the material factors below.
 
@@ -3944,7 +3994,7 @@ struct SurfaceStyle {
 
 The material adjustment is a drawing update. Grids, mompets and existing stickers can be left on the GPU at the time of parameter change. Shadows can continue to be used when only roughness, varnish or background RGB changes. [Example of declared material](../examples/puzzle3d/authored_material.xr)
 
-#### Thin and thin.
+#### Diffuse transmission through thin surfaces
 
 The material records can `diffuse-transmission: float` control back-rays of paper or blades, range 0 to 1, default 0. When the intensity is increased, a portion of the reflection energy is transformed into a permutation in another hemisphere, and the mirror reflection maintains its own Fineer response. `diffuse-transmission-color: color` Controls the colours after the transceiving, default white.
 
@@ -3952,7 +4002,7 @@ The material records can `diffuse-transmission: float` control back-rays of pape
 
 glTF import to read candidate extensions `KHR_materials_diffuse_transmission`, including strength, colour, two postings and texture transformations. This extension uses metallic and rough workflows. Runs `bazel run //examples/puzzle3d:play_material_sheen -- --diffuse-transmission` against the.xr material on the left side and the glTF material on the right side, toggle the light direction and the mask channel of.xr. [Examples of thin-filtration flashes](../examples/puzzle3d/diffuse_transmission.xr)
 
-#### The mirrors are working well.
+#### Specular-glossiness workflow
 
 Sets `material-workflow: string` to `"specular-glossiness"` the material records, which can be specified as a wide reflection colour and a mirror reflection colour. `base-color` and `base-color-map` It's not like it's the same thing. `specular-color` and `specular-color-map` Gives a mirror reflection in the direction of the legal line. Metal degree fields are not mixed in this workflow. `glossiness: float` The range is 0 to 1, the first switch is default 1, the higher the light, the higher the light. Refraction rates remain independent and controlable.
 
@@ -3975,7 +4025,7 @@ ProgramStyle {
 
 Use `fn scene_material(input: XrMaterialInput, surface: XrMaterialSurface) -> XrMaterialSurface` of a piece of metamaterial. The input provides two sets of UVs, world coordinates, observational orientation, vertex colour, positive and negative markings and three parameters. The material program can modify the linear base colour, spontaneous light, world space law line, roughness and metallicity that have been sampled. PBR material uses modified data to seek light, with non-luminous material with a background and spontaneous light output. Transparent and tailor to continue using the original material settings, and the compiler will refuse to use `discard` in a custom function.
 
-The binding parameters can vary depending on the interaction or animation, and the same WGSL can be maintained by reusing the colourer pipe and the vertex buffer. VS Code updates the material preview after saving the WGSL. [Example by slot colour](../examples/puzzle3d/material_shader.xr) · [WGSL Materials](../examples/puzzle3d/effects/material_surface.wgsl)
+The binding parameters can vary depending on the interaction or animation, and the same WGSL can be maintained by reusing the shader pipe and the vertex buffer. VS Code updates the material preview after saving the WGSL. [Example by slot colour](../examples/puzzle3d/material_shader.xr) · [WGSL Materials](../examples/puzzle3d/effects/material_surface.wgsl)
 
 `shader-textures` Records in `texture: string` `@texture-url(...)`, `item: string` in the current window `texture-source`, or `capture: string` in the current view. Enter priority `capture`, `texture`, `item`. Each of the settings `enabled: bool`, `filter: string` `nearest` or `linear`, `wrap-u` and `wrap-v` (default `clamp`, or `repeat` and `mirror`. The image `color-space` is default `srgb` and the data diagram is optional `linear`. The real-time 2D source is converted to its capture code.
 
@@ -3987,13 +4037,13 @@ The same WGSL file defines multiple material functions. `fn scene_vertex(input: 
 
 vertex functions to achieve wind swings, waves and local slides. The surface method line is still provided by grids and tablets, and the sample function `shader-textures` is used for the partial phase. CPU picks, collides and bakes using the original grid and its mossy and morph postures. When precise interaction is required, the CPU can be used with a collision object that corresponds to the visual shift. [vertex example](../examples/puzzle3d/vertex_program.xr) · [vertex function for WGSL](../examples/puzzle3d/effects/vertex_program.wgsl)
 
-#### programmable light
+#### Programmable lighting
 
 Defined by photomass `scene_light(input: XrLightInput, response: XrLightResponse) -> XrLightResponse`. Engines call this function in the direction light, in the light at point and in the spotlight, respectively. Match `input.kind` with `XR_DIRECTIONAL_LIGHT`, `XR_POINT_LIGHT` or `XR_SPOT_LIGHT`. The input also provides world space light orientation, linear light colour, decay, shadow visibility and Finnel response. `input.shading` contains surface parameters and material input, including binding `shader-parameters`. Returns a linear permutation and mirror reflection response. The default response already contains a cosine of the surface and the angle of the light, which is multiplied by the light colour, decay and shadow visibility after the engine returns.
 
 `scene_ambient(input: XrAmbientInput, diffuse: vec3<f32>) -> vec3<f32>` Process dynamic environmental overfraction. Enter environmental irradiation, protective factors and material parameters that contain scenes and probes. Reacting linear colours are involved in environmental shades, varnishing layers and indirect light in screen space. The baking light sticker is responsible for the wide reflection that it covers. Two functions can be declared independently, or they can be matched with vertex and surface functions. [Example of light workstations](../examples/puzzle3d/material_lighting.xr) · [WGSL light function](../examples/puzzle3d/effects/material_lighting.wgsl)
 
-#### High light towards the opposite sex.
+#### Anisotropic highlights
 
 Use `anisotropy-strength: float` to control the direction of materials such as lass metal, ranging from 0 to 1, by default 0. Use it. `anisotropy-rotation: float` Rotates the high light along the gridded cut line plane in degrees. When the intensity increases, the GGX light expands in the selected direction.
 
@@ -4001,7 +4051,7 @@ Use `anisotropy-strength: float` to control the direction of materials such as l
 
 The glTF `KHR_materials_anisotropy` will retain strength, rotation and orientation maps. The rotation unit in the glTF file is radians. Direct light uses all-way heterogeneity GGX, and environmental probes and screen space reflector lines are in a similar direction of reflection, keeping the original rough-scale pre-filtration. Reconciling parameters with grids, stickers and environmental probes. [Example of lace metal](../examples/puzzle3d/material_anisotropy.xr)
 
-#### Membrane Rainbow
+#### Thin-film iridescence
 
 Metallic and rough material `iridescence-factor` can be used to control membrane interferometry, range 0 to 1, default 0. Sets a thin membrane refraction rate with `iridescence-index-of-refraction`, default 1.3, minimum 1. Sets the thickness at both ends `iridescence-thickness-minimum` and `iridescence-thickness-maximum` in nanometers, default 100 and 400.
 
@@ -4009,7 +4059,7 @@ Metallic and rough material `iridescence-factor` can be used to control membrane
 
 The glTF import reservation `KHR_materials_iridescence` also supports the need for this extension declaration. Direct light calculates a thin film reflection on a half-angle basis, and the environmental light uses a similar look at Finner's ears and follows the rough pre-filtration of the probe. `f0` The diagnostic view shows the reflecting colour of the face-to-face. [Example of material debugging](../examples/puzzle3d/material_debug.xr)
 
-#### Scrolls of fabric
+#### Fabric sheen
 
 `sheen-color: color` and `sheen-roughness: float` add fabric glaucoma for metallic and rough materials. The colour is by default black, with a broad rough range of 0 to 1 and a default value of 0. It is independent of the roughness of the base material and controls the width of the bright edges of materials such as velvet when it is slashed.
 
@@ -4017,9 +4067,9 @@ The glTF import reservation `KHR_materials_iridescence` also supports the need f
 
 The glTF import will keep `KHR_materials_sheen`. Direct light uses Charlie's distribution, and environmental light uses existing pre-filtration probes to approximate fabric glazing. The colour adjusts the reflection of the base material in the direction of the radiant layer. When used with rainbow or varnish, the glacial layer is above the base of the rainbow and the varnish is located at the outermost level. [Examples of fabrics](../examples/puzzle3d/material_sheen.xr)
 
-#### Finnel Reflections
+#### Fresnel reflections
 
-The Finella curve determines the reflection ratio when looking directly at the surface and slashing the surface. The bottom material uses the following table fields and the paint layer uses the corresponding `clearcoat-fresnel-*` fields, which can be adjusted for two layers.
+The Fresnel curve determines the reflection ratio when looking directly at the surface and slashing the surface. The bottom material uses the following table fields and the paint layer uses the corresponding `clearcoat-fresnel-*` fields, which can be adjusted for two layers.
 
 | Fields | Type and behaviour |
 | --- | --- |
@@ -4030,7 +4080,7 @@ The Finella curve determines the reflection ratio when looking directly at the s
 
 The direct light calculates the high light and the remaining peri-reflective energy using a modified Schlick curve. Environmental probes and screen spatial reflections share the same GGX score approximation, using an angle map to apply the new index. Undefined materials in the curves use common chromosome lines. The binding parameters can be updated with the retention of the GPU grid and probe. [Example fennel](../examples/puzzle3d/material_fresnel.xr)
 
-#### vertex color and material mask
+#### Vertex colors and material masks
 
 The glTF `COLOR_0` default multiplication with the material base colour, with the top alpha also participating in `"mask"` and `"blend"` modes. The material record can be `vertex-colors: bool` controlled by this step, default `true`. When set to `false` depth, shadow, motion vector, pick and draw will skip the top of the alpha together, and the transparency rules for materials, objects and stickers remain in force.
 
@@ -4046,7 +4096,7 @@ The material can also be masked with the vertex colour behind the plug. Each mas
 
 For example `vertex-colors: false, vertex-roughness-channel: "g"` Allows the G channel to control local roughness, and the base colour of the grid continues to be determined by materials and paste. The grid `COLOR_0` that is not provided uses a white vertex value. The GPU grid will be reused when the mask is changed. [Example of vertex mask](../examples/puzzle3d/vertex_masks.xr)
 
-#### Define an instance table in.xr
+#### Declare an instance table in .xr
 
 Declaration `instance-of: string` and `instance-template: bool` in the model log. Prototypes may be built-in graphs or imported glTFs. Example Row `instance-of: "shape"` refers to the only prototype ID in the same list. Prototype lines `instance-template: true` are set to provide only model resources. `false` or omitted, the prototype can also be drawn in its own position.
 
@@ -4054,7 +4104,7 @@ Examples are grids, materials, material variants, animations, deformation weight
 
 Renderers share prepared materials and animated postures for lines that refer to the same prototype and submit visible examples in bulk. Changes the location or colour of a line will revert to the GPU grid. An example of the same size can update the continuous line of change, as can the compact colour batches after the cone is trimmed. When large-scale changes, line changes or the same frame is already used, the renderer prepares an independent complete buffer. Rust `Renderer::scene_draw_stats()` provides examples of upload bytes, partial updates and buffer allocations. The compiler binds such models as drawing and updating processes. VS Code completes the prototype ID in the exact number of records in the same list. [Examples of examples of examples and LODs](../examples/puzzle3d/instance_table.xr)
 
-#### Empirical Table of Feed Generations
+#### Seeded random instance tables
 
 Model line `random-instances` receives a description record. The `count: int` control quantity to be filled in, `seed: int` default 0. An optional `enabled: bool` is opened by default and is set to `false` by drawing by normal model. You can generate other rows from the same model list.
 
@@ -4070,7 +4120,7 @@ Specifies three ranges `vector3d` with `position-min/max`, `rotation-min/max`, a
 
 Normal geometry `mesh-node-index` is `-1`, `instance-index` is the zero-based number in the generation order. The imported asset retains its source node, superseding it on the import instance table, with the example numbering the outer layer multiplied by 4096 and the inner layer numbered. You can pass the pick-up address to `Scene3D.instance` or get the exact pick-up interface. [Example of a seed example](../examples/puzzle3d/random_instances.xr)
 
-#### Empirical data on materials
+#### Per-instance material data
 
 Model records can be declared `instance-data` and field types are records containing `x`, `y`, `z`, `w` four `float`. Each example binds the four values independently. The `XrVertexInput.instance_data` and `XrMaterialInput.instance_data` of the WGSL are read at `vec4<f32>`. The field was omitted from the use of the asset example data, and the asset was not provided with four zeros. The vertex shift continues to be restricted `shader-displacement` with the same data for shadows, depths and motion vectors, and TAA will read the example value of the previous frame to calculate the position of the old vertex.
 
@@ -4078,7 +4128,7 @@ vertex and piece input also provides `instance_index: u32` and `instance_color: 
 
 Example data are independent of grid and colour transformation buffers. The four volumes are submitted in the same order of example after batching and conescing, and the range of changes can only be uploaded when updating individual rows. [Example of instance data](../examples/puzzle3d/instance_data.xr) · [WGSL Program](../examples/puzzle3d/effects/instance_data.wgsl)
 
-#### Four-digit gestures
+#### Quaternion orientation
 
 `quaternion3d` is the unit rotation, with the default value `Quaternion3D.identity()`. It is also constructed using `Quaternion3D.new(x, y, z, w)` to consolidate the original amount and can be constructed `from-axis-angle(axis, degrees)` or `from-euler(angles)`. Axle angles and angles are used, and the three parts of the Euro vector are in order of x, Y, Z axis. Rotation of units with zero length or non-limited weight.
 
@@ -4092,7 +4142,7 @@ Example data are independent of grid and colour transformation buffers. The four
 
 The compiler features a fixed time axis written directly in `track([...])`. Literary gestures can be programmed along with orbits, and dynamic postures can generate orbits directly after they are valued in the original order. The orbit from the variable record model is updated by model version. The camera that plays the example uses static key frames, and the attitude of models and examples is driven by `target` properties.
 
-#### Construct an example from the business model
+#### Build an instance table from application data
 
 `Scene3D.instance-table(rows: [record]) -> instancetable3d` Converts the list of structures to an example table. You can bind the same table on multiple scene model lines `instance-table` and you can also use `instance-start-index` and `instance-count-override` to select a continuous row.
 
@@ -4102,7 +4152,7 @@ The table is not a snapshot. Once the source model has been edited, its binding 
 
 `Scene3D.table-instance(table: instancetable3d, index: int) -> instance3d` Reads directly the zero-based line in the table. The result `origin` and `axis-x/y/z` use the local coordinates of the table, containing negative scaling and cutting, colour and `data-x` to `data-w` from that line. Original line `instance-index` identification, `row-index` and `mesh-node-index` is `-1`. Unmounted, empty table or cross-border index return `valid: false`. This function can be used in front of the construction scene, where the field setting only controls the actual placement. Rust and Python provide `InstanceTable3D.instance(index)`. [Query original line example](../examples/puzzle3d/file_instances.xr)
 
-#### Bind the instance table to the normal list
+#### Bind an instance table to a list
 
 `instancetable3d` is a read-only model that can be used directly as `for` circular and `ListView`. Virtual lists can be read on the basis of visible `instance3d` lines, and the same table can provide placement data for the 3D model at the same time. Regular callback loops and `Model.count`, `Model.is-empty`, and `Model.at` also accept case forms. `Model.at` Returns the backup example given by the caller when crossing the border. The example table shares the original table of slices, and the `instance-index` in rows follows the source number.
 
@@ -4112,7 +4162,7 @@ Lines `origin`, `color` and `data-x/y/z/w` provide location, colour and custom v
 
 `@instance-table-url("models/table.xml")` returns the shareable `instancetable3d`. Tie it to model records `instance-table` where multiple models can refer to the same table. This value is provided `loaded: bool` and `count: int`, and Python is also available through `InstanceTable3D`. Tables take precedence over feed generation settings, and load successful empty tables to generate zero examples. Model rows are available `instance-start-index: int` to select zero-base starting lines, default 0, negative value is 0. `instance-count-override: int` Use the limit number from the start line to the end of the table when the negative number is omitted or entered. No example is selected when starting beyond the end of the table or when the number is zero.
 
-If the case data are already in GPU, the corresponding range in the original buffer can be drawn directly when moving the starting point or changing the quantity within the range. The models of the shared tables can be cited separately for their own compartments. Retains the source table number for pick-up, grid collisions and colourers. When the presence is exceeded or the context of the instance is modified, the renderinger uploads the data as required.
+If the case data are already in GPU, the corresponding range in the original buffer can be drawn directly when moving the starting point or changing the quantity within the range. The models of the shared tables can be cited separately for their own compartments. Retains the source table number for pick-up, grid collisions and shaders. When the presence is exceeded or the context of the instance is modified, the renderinger uploads the data as required.
 
 Sets `instance-has-transparency: true` on a model log to use colour alpha for file sheets, loglists, feed examples and glTF GPU examples. Default is `false`. After opening, the non-transparent material is mixed with example alpha, the masked material is covered by its own cut-off threshold, followed by example alpha. The declared material `alpha-mode: "blend"` continues to multiply the material with the alpha of the example. Transparency examples are not transparent when they are associated with default sequencing or the weighted order of the view. A hybrid with zero transparency can be accurately picked up and jumped. [Example transparency](../examples/puzzle3d/instance_transparency.xr)
 
@@ -4124,13 +4174,13 @@ An example group with a shared range contributes a box of encircles to each shad
 
 Import UTF-8 XML `InstanceTable` and small QtIR 1.0 `.bin` for Qt Quick 3D. XML rows can specify positions, zooms, angles or four-digit figures, SVG colours and four custom values. File line `custom` for material input for this instance. A limited number of values and reversible variations are required. The negative scaling mirrors the respective axis and can also be written directly on model records `scale-x`, `scale-y`, and `scale-z`. Sharing grids with mirror examples, rendering batches to the front, picking and collisions using the same world transformation. The file path corresponds to the declaration `.xr` and is declared by `xr_ui_library(assets = [...])`. AOT is embedded in the decoded table, and the interpreter reads the same resource. [XML and Binary Contrast Example](../examples/puzzle3d/file_instances.xr)
 
-#### Common coordinates origin of instance
+#### Shared instance origins
 
 Settings `instance-root: string` can refer to a named node in the same model list as the point of origin of the example coordinates. It can be written on prototypes to allow examples to succeed, or it can be written on a particular instance line to specify its roots. Declaring examples apply the transformation of the relative root nodes of the prototype, then the variation of the line of the example, and eventually the result is placed in world space. The instance line omitted `parent` is hung under the root of the instance and moves with the root node. The parent node provides the coordinates of the example line when filling in the active form `parent`. The scenario hanger query returns the coordinates of the instance line, and the relative root of the prototype rotates independently with each example.
 
 The model line that directly refers to glTF uses this root to reinterpret the changes in the asset example table. If the world change of root is `G`, the change of the example table is `I` and the change of the model and grid relative to the root is `L`, then the change is drawn to `G × I × L`. The selected LOD, pick-up and grid collisions follow this set of changes, and the normal nodes and imported cameras and lights continue to use the change of scene nodes. By `instance-of` referencing the glTF prototype, the root is shared in the statement instance, and the internal alignment of the prototype is changed with the whole example. When root is hidden, names are not unique, references are missing or mount cycles are formed, affected examples are not involved in drawing and picking. VS Code can complete available root names from the same log list. [Examples of shared coordinates](../examples/puzzle3d/instance_root.xr)
 
-#### Show instance by camera distance
+#### Instance visibility by camera distance
 
 Model records can be set `instancing-lod-min: float` and `instancing-lod-max: float`. The distance from the camera's eye point to the point of origin of the world's coordinates for each instance is calculated in the same units as the scene. Ranges contain the lower boundary, exclude the upper boundary, default 0 for the lower boundary and no upper negative number means no upper limit. Sets the upper and lower boundary of the two sets of examples as the same value, and can draw only one of them at the boundary. When importing a glTF instance table, each example calculates the distance using the parent and animate change of origin.
 
@@ -4142,7 +4192,7 @@ Sets `SceneView3D` on `lod-fade-width: 60px;` to smooth transitions when selecti
 
 The handwritten replacement grid and the grid `auto-lod` generated can be controlled with the same factor. The selected geometry is shared among the viewers when the scenes are of a fixed level. The distance will be determined by example, and the selected grid will be captured. [Example of demixable factors](../examples/puzzle3d/lod.xr)
 
-#### glTF GPU Example
+#### glTF GPU instancing
 
 When directly importing a glTF with `EXT_mesh_gpu_instancing`, `instance-start-index` and `instance-count-override` slices each internal instance group. The original grid node index and example index will be maintained, and the regular node will continue to participate in the scene. Where separate sequences `instance-table` or seeds are bound, they act on the outer layer of the list of examples, and the internal listing of examples of assets follows the original data. [Example of glTF instance](../examples/puzzle3d/gpu_instancing.xr)
 
@@ -4160,7 +4210,7 @@ Models with `KHR_materials_variants` can be stated in the record `material-varia
 
 XRack first applies glTF variants, then `material` and `material-slots`. The slot name or index points to the glTF material selected for the variant. Each variant uses its own drawings, UVs and transparent rules. Color and pick-up shared the rule. Layout-compatible material variants share GPU vertex buffers, while variants that use different UVs or cutting lines retain their vertex data. VS Code completes the variant name and index when you write `@mesh-url` to the same record. [Example of material variants](../examples/puzzle3d/material_variants.xr)
 
-#### Tray-by-Truck Material Overwrite
+#### Per-slot material overrides
 
 The model log statement `material-slots: Palette` is used to cover individual cells of materials separately. Each field in the palette records is a material record that can contain the phrases of background colour, roughness, stickers and transparent modes.
 
@@ -4188,7 +4238,7 @@ If the name itself starts with `#` or `name:`, the prefix `name:` can be found b
 
 Original slot identity enters AOT with resource and keeps with automatic LOD and light UV pre-processing. Material changes continue to re-introduce geometric buffers. Transparent tailoring affects the drawing, picking and shadowing of the slot simultaneously. VS Code completes the slot name and index when writing `@mesh-url` in the same model record. [Example of tank-by-team material](../examples/puzzle3d/material_slots.xr)
 
-#### Mixing mode of materials
+#### Material blend modes
 
 Model record `opacity: float` default 1, limited to 0 to 1. The group node can control future generations even without a grid. Multiply the cascade along the `parent` chain and synthesize it with the colour transparency of each instance. The transparency of the subnet is 0.25 when the parent is 0.5 and the child is 0.5. This rule is followed for example in the example form and in the import grid.
 
@@ -4206,13 +4256,13 @@ The metallic and rough workstream `specular-tint: float` ranges from 0 to 1, def
 
 `emissive-factor: vector3d` Directly provides linear RGB luminescence values that express channel strength above 1. It multiplies with `emissive-strength` and luminous graphs and is used for real-time colour and light baking. In the same record, linear vectors have priority `emissive-color`. Subsequent material slots can replace light colours with either field. [Example of material debugging](../examples/puzzle3d/material_debug.xr)
 
-#### Texture Banner
+#### Face culling
 
 Material records can be declared `cull-mode: string`. `"back"` Remove the back, `"front"` remove the face, `"none"` keep the double side. Colours, depths, shadows, motion vectors, ray pick-up and box selection use the same rule. On the back of the hit, return to the legal line in the direction of the ray.
 
 When omitting the field, the built-in figure uses its default mode, importing the asset using the glTF `doubleSided` and volume material rules. The removal settings on the model slot are effective in the order in which the material is covered. glTF mirror transforms the face direction of the reserved grid. Toggles the removal mode to draw updates and re-use the GPU grid. [Positive and negative examples](../examples/puzzle3d/material_cull.xr)
 
-#### Material Depth Writing
+#### Material depth writes
 
 Material records can be declared `depth-draw-mode: string`. All four models retain an in-depth test.
 
@@ -4225,9 +4275,9 @@ Material records can be declared `depth-draw-mode: string`. All four models reta
 
 Transmitting materials perform their own Depth Preparatory Channels after capturing the non-transparent background. The pre-channel is only submitted when there is a visible material request. Toggle depth mode is a drawing update and pickup continues according to geometry, alpha coverage and `pickable`. [Depth Write Example](../examples/puzzle3d/material_depth.xr)
 
-#### Material Paste
+#### Material textures
 
-`@texture-url("models/tile.png")` Generates a 3D sticker resource key. Supports PNG, JPEG and static WebP, path relative to the `.xr` file where the statement is made. Bazel uses `xr_ui_library(assets = [...])` to declare resources. AOT will embed preprocessed pixels and mip layers, and the interpreter will do the same while loading the scene resources. The background colour, light and high-light colours are sampled as sRGB and the rest of the stickers are sampled as linear data.
+`@texture-url("models/tile.png")` Generates a 3D texture resource key. Supports PNG, JPEG and static WebP, path relative to the `.xr` file where the statement is made. Bazel uses `xr_ui_library(assets = [...])` to declare resources. AOT will embed preprocessed pixels and mip layers, and the interpreter will do the same while loading the scene resources. The background colour, light and high-light colours are sampled as sRGB and the rest of the stickers are sampled as linear data.
 
 You can also use six separate pictures to make up the same cube. `@texture-url("sky_%p.png")` Replace `%p` with `posx`, `negx`, `posy`, `negy`, `posz`, `negz`. When the filename is irregular, you can use `@texture-url("right.png;left.png;top.png;bottom.png;front.png;back.png")` to set six paths by the same side of the sequence. The six sides must be equal-sized squares, and the image rows must be top to bottom. Support for PNG, JPEG, Static WebP and Radiance HDR. The RGB of a normal image is converted to linear light, and HDR retains original linear values. Six images provide only basic layers by default. Writable `@texture-url("sky_%p.png", generate-mipmaps)` creates a complete mip chain in online sexual light. Filters merge the adjacent edges and angles of the sample, with the transparency area weighted by alpha. This option can also be used for KTX/KTX2 cubes with only base layers, where the mip already exists. A conventional downsizing sample layer is generated, and the physical roughness pre-filtration can still be provided by mip on the file.
 
@@ -4328,7 +4378,7 @@ Sets the source rectangle `texture-mipmaps: true;` to enable mip filtering for v
 
 Different materials share the same real-time texture and each chooses the filter. After the source `texture-mipmaps` is enabled, the sample record `mip-filter: "none"` will read only the base layer. Continues to use textures and mip layers generated from sources when changing UVs or samplers.
 
-Sets the source rectangle `texture-only: true;` when displaying controls on 3D face only. Specifies the logical dimensions of the stickers using positive `width` and positive `height`. Rectangles are layouted in a separate coordinate system and exits the parent layout, 2D drawings and window hits. Still can `visible: false;` hide the entire patch source. Enables the input-based Visible Portage to refer to it, the original control receives focus and keyboard operations. Many of the controls shared in the face are kept in the same semantic node in the barrier-free tree.
+Sets the source rectangle `texture-only: true;` when displaying controls on 3D face only. Specifies the logical dimensions of the stickers using positive `width` and positive `height`. Rectangles are layouted in a separate coordinate system and exits the parent layout, 2D drawings and window hits. Still can `visible: false;` hide the entire patch source. Enables the input-based Visible Portage to refer to it, the original control receives focus and keyboard operations. Many of the controls shared in the face are kept in the same semantic node in the accessibility tree.
 
 `SceneView3D` Also available `texture-source: "feed";` to publish the final colour of the camera painting. The other can be quoted as material `base-item` or coloured, effects `item`. Default output format, the window displays and the GPU sample shares the same offscreen texture. Sets `texture-only: true;` to retain hidden production windows, `texture-mipmaps: true;` to generate the mip layers needed to reduce sampling. The visual output contains the results of the reprocessing process, and the leftover and external 2D synthesis effects of the window adhesion are still drawn from the window.
 
@@ -4336,9 +4386,9 @@ Renderers are only intended to be used as a source, processing multi-level refer
 
 Normal `Image` can be written `texture-input: "feed";` to show the name texture in the same window. Enter to show it first when it exists and follow `source` when it is missing. Pictures use their own layout sizes, `image-fit`, alignment, tailoring, paving, sampling and colouring settings. The colour texture, tailoring and colouring of directly synthetic producers is generally shown on the GPU. The same dependency order is added when the picture is placed in another named rectangle. [Image display visual example](../examples/puzzle3d/viewport_image.xr)
 
-#### Release catch attachments across the lens
+#### Share capture attachments across views
 
-To producers. `SceneView3D` Settings `texture-source: "surface-view"` after, available `capture:surface-view/surface/depth` References `scene-captures` Medium `surface` Depth. This name can be used for materials `Image.texture-input`, other viewport mouths `base-item` and colourers and reprocessing `item`. The editor will complete the production window, catch name and accessories in the same component in turn. Port source can be included `/` with a single path segment for the catch name.
+To producers. `SceneView3D` Settings `texture-source: "surface-view"` after, available `capture:surface-view/surface/depth` References `scene-captures` Medium `surface` Depth. This name can be used for materials `Image.texture-input`, other viewport mouths `base-item` and shaders and reprocessing `item`. The editor will complete the production window, catch name and accessories in the same component in turn. Port source can be included `/` with a single path segment for the catch name.
 
 Supports `color`, `depth`, `normal-roughness`, `base-color-metalness`, `emissive-occlusion` and three `material-data` attachments. Colours and filterable material attachments share capture texture directly. When generic material sampling is required, the renderinger produces filtered copies on GPU. Reprocessing continues to read raw data attachments, which can be used `scene_buffer_world_position` to rebuild the coordinates of the world by producing a reverse projection of the camera. `Image` Displays the depth as greyscale and maps the pattern with symbols to the RGB.
 
@@ -4359,9 +4409,9 @@ SceneView3D {
 
 Colours and depth fields accept corresponding attachments, respectively, and the editor screens candidates by field. The projection of the production camera and the current drawing channel must be consistent before the depth of participation in the hardware test. Only the local depth of the current channel is used when importing colours. The dispatcher first executes the quoted producer, recycles back to the missing input processing. Only attachments for synthetic reading use capture texture directly. Cache viewports are redrawn according to the distribution of the texture to which they depend and the content version. When an annex is updated, the re-use results can continue to read other independent annexes. When naming the overlay material, it also determines whether it needs to be re-painted according to the texture used for the material. [Examples of cross-visual synthesis](../tests/published_capture.xr)
 
-#### Host GPU Texture
+#### Host GPU textures
 
-Rust host can register `xrack::renderer::register_scene_texture("app/feed", provider)` an object to achieve `SceneTextureProvider` and keep the handle on the UI thread. `.xr` Use `native:app/feed` to quote the texture, for example, `Image { texture-input: "native:app/feed"; }`, or to fill in the input of materials `base-item`, `specular-reflection-item` or the colourer and effects `item`.. Prefer the window source when the same name `texture-source` is in the window.
+Rust host can register `xrack::renderer::register_scene_texture("app/feed", provider)` an object to achieve `SceneTextureProvider` and keep the handle on the UI thread. `.xr` Use `native:app/feed` to quote the texture, for example, `Image { texture-input: "native:app/feed"; }`, or to fill in the input of materials `base-item`, `specular-reflection-item` or the shader and effects `item`.. Prefer the window source when the same name `texture-source` is in the window.
 
 Renderers only prepare the texture required for the current visible content and its dependence. `descriptor` Provides size, colour format and need for mip layers, `record` with the same GPU device and command encoder to write to the supplied target. Supports `Srgb8` and `Linear16Float` with a single linear pre-multiplier colour for sampling. Calculating colour dyes is available `Linear16Float` and requesting `storage`. The colour conversion and mip generation required for 2D synthesis is done on GPU and the output can be shared by multiple consumers.
 
@@ -4381,7 +4431,7 @@ The wheel uses the same face pick. The source `WheelHandler` receives its own pa
 
 When you drag by touch or middle mouse button, the window coordinates determine the drag threshold, and the UV of the face determines the actual scroll distance. The inertia of drag and release can be transmitted between the embedded scrolling containers of the paste source. The current gesture ends when the face is moved out of the drag, the mask is hidden or the other piece of the same poster is moved.
 
-The source `ScaleRotateGestureHandler` can receive double-finger gestures of the same face, the same UV flat example. The scaling, angle and centre are calculated in local logical pixels of the gesture processor, so shorter vision, UV flip and non-similar scale are reflected in the gesture coordinates. The gesture `cancelled` is sent once when any contact leaves the original face, enters another poster, encounters a mask or loses the source control. The contact points that have been taken over by gestures continue to be handled by gestures before the parties raise their hands. The touchboard that supports the original zooming and rotation events retains the multipliers and angles given by the device, and the central point is mapped to the source control. Run `bazel run //examples/puzzle3d:play_item_texture -- --gestures` to see examples.
+The source `ScaleRotateGestureHandler` can receive double-finger gestures of the same face, the same UV flat example. The scaling, angle and centre are calculated in local logical pixels of the gesture processor, so shorter vision, UV flip and non-similar scale are reflected in the gesture coordinates. The gesture `cancelled` is sent once when any contact leaves the original face, enters another poster, encounters a mask or loses the source control. The contact points that have been taken over by gestures continue to be handled by gestures before the parties raise their hands. The trackpad that supports the original zooming and rotation events retains the multipliers and angles given by the device, and the central point is mapped to the source control. Run `bazel run //examples/puzzle3d:play_item_texture -- --gestures` to see examples.
 
 Options `wrap-u` and `wrap-v` for sampling records `"repeat"`, `"mirror"` or `"clamp"`. Zoom out, Magnify and Mip Filter Usage `min-filter`, `mag-filter`, `mip-filter`, all defaults are `"linear"`, optional `"nearest"`, and mip Filters can also be set `"none"`. The background colour uses UV0, and the rest of the stickers can be used `uv-set: int` to select UV1 to import the model.
 
@@ -4397,7 +4447,7 @@ Two segments of the same asset can be cross- transitioned. Select the target `an
 
 Mokin, pick-up, shadow and glTF internal cameras are mixed with lights. Weights are only sampled on endpoints. Use vertex data for transitioning GPU. VS Code provides snippet names and indexing of original files in strings `animation` and `animation-to`. [Example of animated transition](../examples/puzzle3d/animation_blend.xr)
 
-#### glTF Animation Layer
+#### glTF animation layers
 
 Set `Model3D.animation-layers` or a scene row's `animation-layers` to a list of records. Each layer needs a `clip: string` with an animation name or a selector such as `"#1"`. Optional fields are `time: float` in seconds, `looping: bool`, `weight: float`, `root-node: string` and `mode: string`. By default a layer starts at zero, plays once and applies an override with weight one to the entire model. Use a unique node name, full path or source index in `root-node` to limit a layer to that subtree.
 
@@ -4413,15 +4463,15 @@ Layers apply in list order. `override` interpolates only the channels keyed in i
 
 VS Code can complete clip names, node selectors and modes in inline layers. [Animation layer example](../examples/puzzle3d/animation_blend.xr)
 
-`animation-node-overrides: [record]` Local gestures that cover the glTF Rig after the base segment, cross transition and animation layer. Record needs `node: string` and accept only name, complete path and `"#源索引"`. The optional channels `translation: vector3d`, `rotation: quaternion3d` and `scale: vector3d` follow the sampled values for omitted channels. The optional `weight: float` default is 1 and values are limited to 0 to 1.
+`animation-node-overrides: [record]` Local gestures that cover the glTF Rig after the base segment, cross transition and animation layer. Record needs `node: string` and accept only name, complete path and `"#source-index"`. The optional channels `translation: vector3d`, `rotation: quaternion3d` and `scale: vector3d` follow the sampled values for omitted channels. The optional `weight: float` default is 1 and values are limited to 0 to 1.
 
 Overwrites the application in the list order, rotates with the minimum arc plugin value. Zero weights, invalids or renames node will skip. The matrix node can overwrite the table, and the rotation and scaling will be overwrited without loss by decomposition to TRS. Post-covered postures are used for skins, hangers, imported cameras and lights, as well as for scene pick-up. VS Code selects the full node of the already known glTF line overlay. Select `NodePoseDemo` or run `bazel run //examples/puzzle3d:play_animation_blend -- --node-pose` to rotate the joint on `Bend` display. [Example of joint overwrite](../examples/puzzle3d/animation_blend.xr)
 
-`STEP`, `LINEAR` and `CUBICSPLINE` plug-in values for smoothing, rotating and zooming of nodes in support of glTF. Different frames repeat the same grids and materials, draw, project and pick up changes in nodes using the frames, and retrieve IDs for the return of the outer records. [glTF Animation Example](../examples/puzzle3d/guide.zh-CN.md#gltf-节点动画) You can pause and switch segments. When using Bazel, animated `.glb` or `.gltf` and external resources are added to the static model `assets`.
+`STEP`, `LINEAR` and `CUBICSPLINE` plug-in values for smoothing, rotating and zooming of nodes in support of glTF. Different frames repeat the same grids and materials, draw, project and pick up changes in nodes using the frames, and retrieve IDs for the return of the outer records. [glTF Animation Example](../examples/puzzle3d/guide.md#gltf-node-animation) You can pause and switch segments. When using Bazel, animated `.glb` or `.gltf` and external resources are added to the static model `assets`.
 
 The same set of animation fields also applies to glTF bone skins. A maximum of 128 joints per skin can be used, and a maximum of 8 weights can be used by each vertex `JOINTS_0/WEIGHTS_0` and `JOINTS_1/WEIGHTS_1`. The joint level and the reverse binding matrix are checked at import, and AOT is embedded in preprocessed data. GPU returns the vertex, weight and joint buffer, colour channel and shadow channel sharing skin mask functions. CPU updates the encirclement box according to the change of joints and samples the triangle for pick-up as the ray passes through the encirclement box.
 
-#### Custom Triangular mesh Gmumpy
+#### Custom triangle meshes
 
 Declare `skin-weights: [record]` in the triangulation record, each containing `vertex: int`, `joint: int` and `weight: float`. Both indexes start from zero, `vertex` point to source vertex, `joint` point to the list of `skin-joints` models. Each vertex can be associated with a maximum of 8 joints, and limited positive weights will be unified. Index the weight of the trigonometric re-entry source vertex.
 
@@ -4444,7 +4494,7 @@ Write `morph-weights: PanelWeights { extend <- root.extension, target-0: 0.125 }
 
 Manually bound targets cover animation and initial weights. The unbounded target continues to be determined by a partial or initial weight, and nodal animations and mosaics can also be played simultaneously. Weight 0 indicates that the target is not involved,1 that the full increment of the target is applied, and can also be extrapolated with a negative number or value greater than 1. [Example of shape-shifting block](../examples/puzzle3d/animation.xr) can suspend the interactive adjustment `extend`.
 
-#### Customize triangular mesh transformation
+#### Deforming custom triangle meshes
 
 Add `morph-deltas: [record]` to the trigonometric `geometry` record. Each record needs `target: string` and `vertex: int`. `vertex` points to a source vertex index starting from zero, with the same increment used for the shared index triangle. Optional `position`, `normal` and `tangent` are all `vector3d` type increments, omitted to zero. The tangent increment requires a source vertex statement `tangent: vector3d` indicating the direction of the tangent of the main UV coordinates. vertex can be filled `tangent-sign: float`, taken `1` or `-1`, defaulted `1`. Use other UV coordinates or a methodical UV handle to change the number of UV handles to extrapolate the tangent from the actual sample coordinates.
 
@@ -4467,7 +4517,7 @@ Add model files, external binary buffers and textures `xr_ui_library(assets = [.
 
 `auto-camera: true` can automatically select a scene camera for `camera` space. The sequence follows the scene record, where the statement camera of the same record precedes its embedded camera, and the shared scene `Scene3D.combine` is set ahead of the local scene. Candidate cameras can default ID and skip the camera when the parent node is hidden. The main 3D scene displays the background, projecting and picking back invalid results when the visible designation `camera` is broken by that name, the name is invalid, the camera is hidden or the visible camera is not found in automatic mode. Automatically selects when switching to another camera source. The switch will be closed by default, empty `camera` will follow the bypass and automap settings. [Auto Camera Example](../examples/puzzle3d/texture_size.xr)
 
-You can read the actual selected camera through a read-only query at the end of the layout. `view.has-active-camera()` Distinguishing between usable and undefended cameras is also considered useful. `view.active-camera()` returns the selection name, automatically selects the embedded camera to use `模型ID/#节点索引` and returns an empty string with an unknown camera, detached and unsolved. `view.active-camera-row()` returns the row index in the combo scene, `view.active-camera-node()` returns the original glTF node index with default coordinates `-1`. These queries follow the same camera resolution as drawing and picking.
+You can read the actual selected camera through a read-only query at the end of the layout. `view.has-active-camera()` Distinguishing between usable and undefended cameras is also considered useful. `view.active-camera()` returns the selection name, automatically selects the embedded camera to use `model-id/#node-index` and returns an empty string with an unknown camera, detached and unsolved. `view.active-camera-row()` returns the row index in the combo scene, `view.active-camera-node()` returns the original glTF node index with default coordinates `-1`. These queries follow the same camera resolution as drawing and picking.
 
 The view can be used `camera: "overview"` to select the famous camera in the model. Camera line settings `camera-kind: "perspective"` or `camera-kind: "orthographic"` usually declare `mesh: ""` only as a modified node. The camera follows the local -Z observation and can move, rotate and conceal along the parent node. The scaling of the parent node affects the camera position, and the direction of the lens is determined by the local and parent node rotation.
 
@@ -4475,7 +4525,7 @@ The lens camera `camera-fov` is in degrees, default 45°. `camera-fov-axis: "ver
 
 The active camera is `camera-height` set the vertically covered world unit, default 10. Optional `camera-near` and `camera-far` shearing distance defaults 0.1 and 100, respectively. The empty camera name is used `camera-yaw`, `camera-pitch` and `camera-distance` controlled by the periscope. When a visible camera is not found, hidden or projective parameters are invalid, the view displays the background and picks up an empty string.
 
-#### Cyclops and flight controller
+#### Orbit and fly camera controllers
 
 Camera module export `OrbitCameraController` and `FlyCameraController`. Place the controller above the corresponding viewer, which is the same size. The controller provides `camera-model: scenemodel3d`, `camera-id: string` and the current camera position and direction. After combining camera models and original scenes, the same lens is used for projecting, drawing and pick-up. The control `tapped(point: point2d)` can be passed directly to the viewer `pick` or `hit`.
 
@@ -4518,7 +4568,7 @@ Connects `view-requested` to `orbit.animate-view(orientation, 0.28)` smooth tran
 
 The module source code `xrack` is available with the crime and can also be used `xrackc crates/xrack/ui/camera3d.xr --emit package --output dist/camera3d` to generate the module directory. The name of the Bazel source file in the repository is `//crates/xrack:ui/camera3d.xr`. Open an example in VS Code to preview the original window `bazel run //examples/puzzle3d:play_camera_controls`. [Module Source](../crates/xrack/ui/camera3d.xr) · [Example of a double-viewed mouth](../examples/puzzle3d/camera_controls.xr)
 
-#### Third person calls camera shielding Spring Arm3D.
+#### Third-person camera collision with SpringArm3D
 
 Import from `xrack/ui/game3d.xr` `SpringArm3D`. Tie the position of the character `world`, the following point under the coordinates of the world `pivot` and the desired shot position `desired-eye`. The component sweeps the sphere in the direction of the lens by following the point and shortens the arm length of the camera when it encounters a barrier. Tie `eye-position` and `eye-orientation` to `Camera3D`. The direction is always calculated in the direction of the desired lens, and the arms can still be used in the same direction when they shrink to zero.
 
@@ -4543,7 +4593,7 @@ SceneView3D {
 
 `radius` Default is `0.18`, `margin` Default is `0.04` in the same units as the physical world. Select `group-mask` the group of collisions involved in the shield, and `ignore-body` removes the entropy. The induction zone does not shorten the arm length. `enabled: false` or a non-positive radius will use the desired position. `blocked`, `arm-length` and `collision: physicshit3d` can be used for HUD and debugging. When the barrier leaves the path, the next reading will be full arm length.
 
-#### Follow camera 3D
+#### Follow cameras in 3D
 
 Import from `xrack/ui/game3d.xr` `FollowCamera3D`. Tie the character's world coordinates to `target` Yes, I do. `target-height` Align the altitude. `yaw` and `pitch` Set the angle around which to look. `distance` Set the desired distance. `shoulder` is the horizontal offset of the camera, which is right shoulder, negative shoulder. Tie `eye-position` and `eye-orientation` to `Camera3D` and also use `planar-forward` to convert the move input to the current lens direction.
 
@@ -4553,7 +4603,7 @@ The camera will look at the path from the character to the desired position of t
 
 In Relay Outlook, use **WSD/ Direction Keys** to move, drag or use **Q / E** to look around, **Space** to jump. Switches the right and right shoulder with **C** or shoulder buttons. Following the surface light belt, the wall was removed and the lens was seen gradually stretching back. Original window entry `bazel run //examples/relay-outpost:play`. [Example of level](../examples/relay-outpost/outpost.xr) · [Module Source](../crates/xrack/ui/game3d.xr)
 
-#### 3D ballistic motion projectile3D
+#### Ballistic motion with Projectile3D
 
 Import `Projectile3D` and `ProjectileState3D` from `xrack/ui/game3d.xr`. Tie the current physical world `world` Yes, I do. `launch(origin, initial-velocity) -> bool` Start flying, and then... `GameClock.step` callback in. `projectile.step(delta)`. Tie `position` to `Model3D`, using `state` control model and display of UI.
 
@@ -4565,7 +4615,7 @@ Run `bazel run //examples/relay-outpost:play_orb_courier`, or open an example in
 
 <a name="正交视口与-sceneminimap3d"></a>
 
-#### I'm talking to Scene Minimap3D.
+#### SceneMinimap3D
 
 Sets the positive number `camera-orthographic-height: float` for `SceneView3D` when empty `camera` and closes `auto-camera` to select a positive lens. It defines the world unit that is vertically covered. Specifies a valid `camera-fit: bounds3d` value that is the minimum vertical range before the white and zoom. The viewport expands the range by width and observation angle, using `camera-fit-margin` to remain white. Optional `camera-orthographic-zoom: float` default is 1 and the greater the value, the narrower the coverage. Positive lens support `camera-pitch: 90` right above observation, `camera-yaw` controls the image direction at the polar point. The visible or auto-selected scene camera follows the respective lens settings.
 
@@ -4655,7 +4705,7 @@ root.pin = view.surface-anchor(point);
 
 Run `bazel run //examples/puzzle3d:play_surface_anchor`. When you click a blue square, you can re-list the example table, move the square or hide it and re-show it. Example: Place marks with a model query and read the same anchor point with a visual query.
 
-#### Steady node reference and scene tree
+#### Stable node references and scene trees
 
 `view.pick-node(point)` Picks a node in the current visual snapshot and returns a non-transparent string reference. `Scene3D.node-reference(scene, row)` Take a reference from the line number of the same snapshot. Use `Scene3D.resolve-node(new-scene, reference)` to retrieve the current line number in the next snapshot and continue to pass it to `Scene3D.instance` or by line of view. `Scene3D.map-position`, `Scene3D.map-direction` and `Scene3D.attach` also accept references pointing to nodes. The insertion, sorting and coordinates modification of the storage model preserves the line identity. Targets are deleted or returned `-1` when there is ambiguity in the group. A temporary scene with no stable source returns the empty reference.
 
@@ -4690,7 +4740,7 @@ property <scenemodel3d> placed-doors <- Scene3D.repeat-rows(root.door, root.door
 
 Use the line identity of the setup model is defaulted. The nodal references of the remaining subtrees can still be deciphered when the same model is inserted, edited and reset. If you declare `key: string`, use the key to identify the sub-tree and replace the whole table with the same key to restore the reference. Skips the disabled, invalid, empty or excessively long rows. When multiple valid rows use the same key, these lines skip. When the snapshots of the shared model and the sub-tree template are identical, the prepared scene is used directly. The same model is revised to verify rows, repeat keys and transform the same subtrees, and to combine the scenes in the order of the current model.
 
-#### Loader3D sub-situation load
+#### Load subscenes with Loader3D
 
 In sub-components `animate position`, `animate orientation`, `animate scale` and the corresponding state of transition to frame clock sampling along the father's view. `Loader3D` and `Repeater3D` mounted drawings, projectors, and pickups are performed using sampling gestures. When the repeater is reordered, the animation continues to advance by nodal status. Unmounting a subscenario will end its animation. [Example of a sub-scenario animation](../examples/puzzle3d/spatial_transitions.xr)
 
@@ -4715,7 +4765,7 @@ Multiple candidate `source` selects a named component. When there is no declared
 
 The handle belongs to a specific mount. Switching the source will immediately disable access to the old candidate, and remounting the same type of component will get a new handle. Continues to use the original handle when moving the current scene or updating its binding. An example of an external URL component, Rust, or an interpreter host can follow `loader_item` access.
 
-##### Load a subsituation with a physical statement
+##### Load a subscene with declarative physics
 
 Allows candidate components `SceneView3D` to inherit and to declare `RigidBody3D`, `CollisionShape3D` and `PhysicsJoint3D`. The host will bind `Loader3D.scene-model` to its own view and assign a simulation world through `physics-world` the host view.
 
@@ -4787,7 +4837,7 @@ SceneView3D { model <- exhibits-3d.scene-model; }
 
 Component follows model line identity. Moves a line with the commissioning and the scenes are grouped in a new order. Removes a row that releases the corresponding commission and mount result. Pass. `Scene3D.fragment` Exported sub-trees are quoted by commission isolation node and can still be re-listed `Scene3D.resolve-node` New line number found. [Full Example](../examples/puzzle3d/repeater3d.xr)
 
-`count` Returns the number of model lines, and the commission is created as required for the first reading of the scene. `object-at(index)` returns the corresponding `组件名Handle` component using a zero-start index. Returns the invalid handle when crossing or commissioning has not been created and can be checked `is-mounted(handle)`. Saves a handle that follows the original model line and is reset to access the original commission, even if the same index has been replaced with a different component. Deletes the rows that invalidates the handle.
+`count` Returns the number of model lines, and the commission is created as required for the first reading of the scene. `object-at(index)` returns the corresponding `ComponentNameHandle` component using a zero-start index. Returns the invalid handle when crossing or commissioning has not been created and can be checked `is-mounted(handle)`. Saves a handle that follows the original model line and is reset to access the original commission, even if the same index has been replaced with a different component. Deletes the rows that invalidates the handle.
 
 `get(handle, "property", fallback)` Reads public properties, invalid handle returns the default. `set(handle, "property", value)` Writes `in` or `in-out` properties and returns successfully. `call(handle, "callback", args...)` Calls the commission callback, with a return value to pass the same type of default before the parameter. These operation type checks `set` and `call` can only be performed from a return that allows side effects.
 
@@ -4797,7 +4847,7 @@ Component follows model line identity. Moves a line with the commissioning and t
 
 `Repeater3D` preserves overlapping trusts by source table identity and original index when a fixed torrent table, resource table or record a snapshot slice. Moves the window or changes the length only to send the event into and out of the window. Loop Index and `object-at(index)` use the index in the window, and commission the row `instance-index` to use the original index. The commission that leaves the window is released and the re-entry creates a new commission. [Example of instance window](../examples/puzzle3d/spatial_instance_windows.xr)
 
-#### Visual layer and sampling
+#### Visibility layers and picking
 
 Models, lights and probe records can be stated `layers: int`, default `1`. This is a 64-bit mask `1` and `2` representing the first two layers, `3` containing them at the same time, `-1` indicating all places. The objects are layered, and paternity remains responsible for transformation and overall invisibility. The famous camera uses the record `layers` and the camera is used by default on the first floor. `SceneView3D.layer-mask: int` Covers the camera mask for the current viewport.
 
@@ -4837,7 +4887,7 @@ The extension of the viewport is the off-screen rendering of the main view. Name
 
 Expands the `needs_depth()` request to keep the main scene depth at the time of registration. `begin_color_pass()` Use pre-multiplier colour attachments and limit them to visual clippings. Single sampling depths can be used as read-only attachments and tested in the same depth direction as the camera. When MSAA is enabled, the extension is still written to the parsed colour and can be read through `texture_depth_multisampled_2d` depth samples. Draws a callback to cache the GPU pipe in the reported format and sampling status. Preparing for a failed extension will skip frame drawing, error through `tracing` recording.
 
-Extensions can be `capture_inputs()` of upstream attachments to be sampled. Fill in the capture name in this window and use it across the spectrum `capture:视口纹理源/捕获名/附件名`. Only captures that are used when frame construction is carried out and GPU texture is handed over to the extension after completion in the order of dependency. Available annexes include colour, depth, legal line, base colour, light and customized material data. Named depth is a single sample `R32Float` that can be read by WGSL `textureLoad`.
+Extensions can be `capture_inputs()` of upstream attachments to be sampled. Fill in the capture name in this window and use it across the spectrum `capture:viewport-source/capture-name/attachment-name`. Only captures that are used when frame construction is carried out and GPU texture is handed over to the extension after completion in the order of dependency. Available annexes include colour, depth, legal line, base colour, light and customized material data. Named depth is a single sample `R32Float` that can be read by WGSL `textureLoad`.
 
 ```rust
 use xrack::renderer::{
@@ -4864,13 +4914,13 @@ The extension of the main view can be found in `prepare` Medium Call `ctx.take_m
 
 Run `bazel run //examples/puzzle3d:play_capture_model_outline -- --native-route` to take over and share depth via the Rust host extension model. [Example of original model diversion](../examples/puzzle3d/play_capture_model_outline.rs)
 
-Call `ctx.draw_opaque_models(names, recursive, state)` in `prepare` to redraw the non-transparent Alpha cut-off sub-grid of the selected model within the main colour channel. Repainting is arranged after the pre-existing color correction and before the default model is drawn, following the visual model filtering, layering, camera cutting and current LOD. It uses the peaks, indexes, examples, materials, skin maskes and deformations prepared by the engine. The imported `CapturePipelineState` controls depth comparison with writing, removal, mixing and colour writing under the mask. The raster model and depth attachments are from the viewer. The same `prepare` co-ordinates `take_models` with the completion of the takeover, the latter two requests taking effect together.
+Call `ctx.draw_opaque_models(names, recursive, state)` in `prepare` to redraw the non-transparent Alpha cut-off sub-grid of the selected model within the main colour channel. Repainting is arranged after the pre-existing color correction and before the default model is drawn, following the visual model filtering, layering, camera cutting and current LOD. It uses the peaks, indexes, examples, materials, skin maskes and deformations prepared by the engine. The imported `CapturePipelineState` controls depth comparison with writing, removal, mixing and colour writing under the mask. The raster model and depth attachments are from the viewer. The same `prepare` coordinates `take_models` with the completion of the takeover, the latter two requests taking effect together.
 
 Run `bazel run //examples/puzzle3d:play_capture_model_outline -- --native-redraw` to switch the direct repainting of a model and to observe the impact of colour writing on the overlapping area and depth. [Examples of direct original redrawing](../examples/puzzle3d/play_capture_model_outline.rs)
 
 `draw_opaque_models_with_material` specifies `SceneExtensionMaterial::new(SceneMaterial { ... })` for this redraw. Replaces the material with the selected non-transparent and tailoring subnets, and repeats their geometry, examples and shape changes. It covers the RGB tone of the example, preserves the transparency of the example and selects the vertex, paste and piece of meta hooks by replacing the material.
 
-Rust host can use `MaterialHooks::prepare` to prepare a meta code. The named catch read by the colourer is to be declared `capture_inputs()` that 2D textures in real time use the resources that are ready by viewport. Missing named captures prepare to return error. When the same material handle is maintained, the rendering can re-use the existing binding, and the capture content is updated in place and is sampled by the same binding. Run `bazel run //examples/puzzle3d:play_capture_model_outline -- --native-material` toggle material redrawing. [Example of raw materials](../examples/puzzle3d/play_capture_model_outline.rs)
+Rust host can use `MaterialHooks::prepare` to prepare a meta code. The named catch read by the shader is to be declared `capture_inputs()` that 2D textures in real time use the resources that are ready by viewport. Missing named captures prepare to return error. When the same material handle is maintained, the rendering can re-use the existing binding, and the capture content is updated in place and is sampled by the same binding. Run `bazel run //examples/puzzle3d:play_capture_model_outline -- --native-material` toggle material redrawing. [Example of raw materials](../examples/puzzle3d/play_capture_model_outline.rs)
 
 Native extension can also be reused in a name capture. Rust achieves `draws_capture_models()` return `true` and then fill in the catch record `render-extensions`. This `prepare` can be drawn by capturing its own camera, layer, model and LOD using the same set `draw_opaque_models`, `draw_opaque_models_with_material` and `take_models`. Taking over only affects the current corridor. Captured `renderables: "none"` can be used to draw only extended submitted models.
 
@@ -4884,7 +4934,7 @@ The original animation is available. `prepare`, `render_pre_color` or `render` M
 
 The static viewer, which contains the binding of the regulation, also retains the colour and light texture of the final channel. Directly reruns the final channel and reuses upstream results when only exposure, tuning curve, LUT, colour adjustment, dark angle, sharpening or dithering is modified. Upstream input is updated when the visible Hue curve is enabled. Cache by renderer shares the 16 MiB budget, prioritizing the release of earlier-used inputs when exceeded. A frame-by-scope anti-sawing, historical feedback and geometrically calibrated stack with complete visual updates. Available `Renderer::scene_draw_stats().display_input_cache_hits` to see the actual number of hits.
 
-The attribute is closed by default. A maximum of eight visual textures per renderer, totalling up to 32 MiB. It's possible. `Renderer::scene_draw_stats()` It's... `viewport_renders`, `viewport_cache_hits` and `viewport_cache_allocations` View the number of renderings, the number of cache hits and the number of cache texture allocations, respectively. [Example of viewport cache](../examples/puzzle3d/viewport_cache.xr)
+The attribute is closed by default. A maximum of eight visual textures per renderer, totalling up to 32 MiB. It's possible. `Renderer::scene_draw_stats()` `viewport_renders`, `viewport_cache_hits` and `viewport_cache_allocations` View the number of renderings, the number of cache hits and the number of cache texture allocations, respectively. [Example of viewport cache](../examples/puzzle3d/viewport_cache.xr)
 
 `supersampling: 1.5;` renders the viewport at 1.5 times its width and height, then resolves to window size in linear color space according to pixel coverage. The range is 1 to 2 and the default is 1. An active scale uses a high-resolution, single-sampled attachment. The device texture limit and a budget of roughly 4.2 million extra raster pixels can lower the effective scale. If the dimensions cannot be increased, MSAA can still run according to its setting.
 
@@ -4900,7 +4950,7 @@ The attribute is closed by default. A maximum of eight visual textures per rende
 
 Opens `cache-rendering` the static viewer to switch or adjust FXA from the reserved colour. Rust can be consulted `fxaa_passes`, `fxaa_pixels` and `fxaa_input_allocations`. [FXAA Example](../examples/puzzle3d/fxaa.xr)
 
-Supersampling filters geometric edges, textures and color details at the expense of more pixel colours and attachments. The weighted transparency and depth of the landscape is synthesized by a magnified image, with a panoramic and color-map using a back-to-back image. Layout, pick-up and LOD continue to use their logical visual dimensions. No additional resolution channel is required when oversampling is not enabled. `Renderer::scene_draw_stats()` It's... `supersample_resolves` and `supersample_pixels` The number of resolutions and the number of input pixels processed are recorded separately. [Paint quality example](../examples/puzzle3d/quality.xr)
+Supersampling filters geometric edges, textures and color details at the expense of more pixel colours and attachments. The weighted transparency and depth of the landscape is synthesized by a magnified image, with a panoramic and color-map using a back-to-back image. Layout, pick-up and LOD continue to use their logical visual dimensions. No additional resolution channel is required when oversampling is not enabled. `Renderer::scene_draw_stats()` `supersample_resolves` and `supersample_pixels` The number of resolutions and the number of input pixels processed are recorded separately. [Paint quality example](../examples/puzzle3d/quality.xr)
 
 After setting `progressive-aa: 8;`, the current image is displayed every time the image changes. When the viewport is stable, the next frame uses different subpixels to deflect and accumulates in online colour space. Optional values 2, 4, 8, default 0, other values are treated as closed. The camera, model, light, reflector or rendering size changes will be restarted and the pick-up will continue to be based on the original camera. It can be used together with MSCA, SAAA, accumulated after deep and ultra-sampling resolution, before light and colour mapping.
 
@@ -4920,11 +4970,11 @@ After opening `screen-space-reflections: true;`, the refraction is tracked by co
 
 `ssr-strength` Controls the weight of the screen result, default 1. `ssr-distance` and `ssr-thickness` use scene world units with defaults of 24 and 0.2, respectively. `ssr-steps` is the ceiling for sampling of single rays, default 64, with a range of 8 to 256. `ssr-roughness-cutoff` Default 0.65, the rougher surface follows the probe. `ssr-scale` Controls tracking the ratio of long width to sceneal raster, default 0.5, with 0.25 to 1. Low-resolution results are synthesized by depth and method line to avoid crossing the edge of the material. It can be combined with 4xMSA, ultra-sampling and time zone anti-sawing. In conjunction with the MSCA, the reflect track is able to read the latest depth and synthesis corrects the reflection by surface information for each colour sample, so geometric margins and subsequent transparent mix still use their respective sample coverage.
 
-HDR, deep view and typographic mapping continue to be processed after reflection and transparent synthesis. It's possible. `Renderer::scene_draw_stats()` It's... `screen_reflection_resolves` and `screen_reflection_pixels` Check the actual workload. `opaque_depth_captures` Records the number of recent depth resolutions, which can be shared by screen reflections and volume lenses. `cache-rendering` Reusable completed static viewer. [Example of reflection of screen space](../examples/puzzle3d/screen_reflections.xr)
+HDR, deep view and typographic mapping continue to be processed after reflection and transparent synthesis. It's possible. `Renderer::scene_draw_stats()` `screen_reflection_resolves` and `screen_reflection_pixels` Check the actual workload. `opaque_depth_captures` Records the number of recent depth resolutions, which can be shared by screen reflections and volume lenses. `cache-rendering` Reusable completed static viewer. [Example of reflection of screen space](../examples/puzzle3d/screen_reflections.xr)
 
 Available `ssr-clip-depth: true` to try to accelerate the longer SSR rays. The normal projection initially excludes the apparently undecided sampling in the shearing space, and critical sampling and intersection refinements still use visual space depths. `false` is the default value. Slash, custom projection and SSGI continue to use visual space for tracking. Gains vary with scenes and equipment. [Example of screen reflection](../examples/puzzle3d/screen_reflections.xr)
 
-After opening `screen-space-global-illumination: true;`, the visual vent is tracked from the visible non-transparent surface to the hemispheric, estimating a flash reaction and environmental mask. The colourer increases the indirect light by the amount of the permutation of the receiving material, and the masking is reduced only by the pre-existing environmental permutation. Mirror reflection and direct lighting are combined separately. The offscreen and blocked geometry continue to rely on the original environmental light of the scene.
+After opening `screen-space-global-illumination: true;`, the visual vent is tracked from the visible non-transparent surface to the hemispheric, estimating a flash reaction and environmental mask. The shader increases the indirect light by the amount of the permutation of the receiving material, and the masking is reduced only by the pre-existing environmental permutation. Mirror reflection and direct lighting are combined separately. The offscreen and blocked geometry continue to rely on the original environmental light of the scene.
 
 `ssgi-strength` Default 1, range 0 to 8. Calculates only the environment mask when setting 0. `ssgi-occlusion` Default 0.5, range 0 to 1, take over the environmental mask when it is greater than 0. The original `ambient-occlusion` can be used when setting 0. Both skip global light at 0. The default values `ssgi-radius` and `ssgi-thickness` are 3 and 0.22, respectively, in scene world units.
 
@@ -4998,7 +5048,7 @@ To preview the hybrid photo example in VS Code, set the output directory `"$PWD/
 
 CPU baking supports the analysis of light, environmental constants and HDR environmental light, as well as non-transparent and masked grids. Enables an automatic grid to record the minimum baking resolution required for a chart. Atlas generation, AOT and the interpreter path that loads the same atlas can be compared in examples of bake rooms. [Source scene](../examples/puzzle3d/lightmap_bake_scene.xr) · [How to generate Atlas](../examples/puzzle3d/lightmap_baked_view.xr)
 
-`specular-aa: true;` Lighten the mirror when the lens moves, by default off. The colourer is widening the GGX high light according to the legal changes in the adjacent wiring, calculated in the PBR base and in the varnish layer, with direction light, light light, high light of the spotlight, and roughness following co-filtration of the reflection of the environmental probe. The French border map is also involved in the calculations. It only uses the current frame and can be used together with MSAA, ultra-sampling and transparent synthesis. High light is likely to be wide, with the same resolution and drawing channels as when the switch is closed. [Mirror Highlight Example](../examples/puzzle3d/specular_aa.xr)
+`specular-aa: true;` Lighten the mirror when the lens moves, by default off. The shader is widening the GGX high light according to the legal changes in the adjacent wiring, calculated in the PBR base and in the varnish layer, with direction light, light light, high light of the spotlight, and roughness following co-filtration of the reflection of the environmental probe. The French border map is also involved in the calculations. It only uses the current frame and can be used together with MSAA, ultra-sampling and transparent synthesis. High light is likely to be wide, with the same resolution and drawing channels as when the switch is closed. [Mirror Highlight Example](../examples/puzzle3d/specular_aa.xr)
 
 glTF materials read the filters from the sampler to remove the reduced sawn teeth. Apparel `NEAREST` and `LINEAR` only use original maps. Four `*_MIPMAP_*` modes control sampling at each level, and whether the grades are mixed with the nearest point or linearity. Three linear filters when omitting `minFilter`. The online light space for colour and flash maps has been reduced, and the law line and material channels have been reduced by linear data and contain odd-sized edge pixels.
 
@@ -5038,7 +5088,7 @@ Mist records can be used `yaw`, `pitch` and `roll` to rotate box or elliptical b
 
 Recorded `fog-height-enabled: true` allows local density transitions. `fog-height-start` is a world with zero density Y, `fog-height-end` is a world with record density Y, with defaults of 10 and 0, respectively. Linear transition between two points, where the altitude is interchangeable to reverse the fog layer. Equal density is used for the same two points. Altitude along the world Y calculates that the fog boundary can be rotated independently. [Example of rotation and height decay](../examples/puzzle3d/fog_profiles.xr)
 
-Concentrations correspond to the defrost factor per world unit and are treated by 64 at > 64. The pass-through background ratio is `exp(-浓度 × 穿过的距离)`. Colours are interpreted by linear space as the colour of aerosol dispersion. The cavity will sift off the mask and record outside the cone and will process up to the first eight active aerosols. Zero concentrations, invalid sizes and unknown shapes will skip.
+Concentrations correspond to the defrost factor per world unit and are treated by 64 at > 64. The pass-through background ratio is `exp(-density × distance)`. Colours are interpreted by linear space as the colour of aerosol dispersion. The cavity will sift off the mask and record outside the cone and will process up to the first eight active aerosols. Zero concentrations, invalid sizes and unknown shapes will skip.
 
 Each line of view is a mixture of mist encountered from near to far. The overlaps are polished and mixed in colours by concentration. The camera cut-off surface and model surface cut-off points so that the empty background also shows the fog and the objects in front of the fog remain clear. Normal transparency continues to mix coverage, with refractions of screen space using existing background sampling. When used with the material fog, colour the surface and calculate the volume fog between the camera and the surface.
 
@@ -5157,7 +5207,7 @@ fn scene_effect(vertex: XrEffectVertex) -> vec4<f32> {
 
 vertex functions can read sizes, effect parameters, camera matrices and input that can be sampled at the vertex of WGSL. Quadrilateral uncovered areas are transparent in the effect output. Only `scene_effect(uv: vec2<f32>)` is defined using full-screen drawing. Both methods can be used for visual, famous capture and multi-channel effects. Runs `bazel run //examples/puzzle3d:play_custom_effect -- --effect-vertex`, moves the quadrilateral of the left-hand image and captures it by another camera on the right. [Example of vertex effects](../examples/puzzle3d/effect_vertex.xr) · [WGSL](../examples/puzzle3d/effects/effect_vertex.wgsl)
 
-WGSL can declare `EffectUniforms` structure and use `effect_uniforms()` to read parameters bound by name. The single effect `scene-effect-uniforms`, the effect chain and the named capture of the `uniforms` field of the channel. In both places, any type of record is accepted, and WGSL is underlined against hyphens in the.xr field name. Supports Boolean, Integer, Float, Point, Vector, Color, Four-Dums and `transform2d`, Colour Channel converted to Linear RGB, retaining the original alpha. Fields not provided are zero. Compilers and VS Code do not match diagnostic types when they are able to staticly determine the colored person. The editor rechecks when you modify the.xr binding or saving of the.wgsl quoted. For dynamic selected colourers, check the type when rendering and skip the wrong channel. Updates the parameter to repeat the existing colored pipe, and the vertex and the spectrometer function can read the same set of parameters. [Example of naming parameters](../examples/puzzle3d/effect_uniforms.xr) · [WGSL](../examples/puzzle3d/effects/effect_uniforms.wgsl)
+WGSL can declare `EffectUniforms` structure and use `effect_uniforms()` to read parameters bound by name. The single effect `scene-effect-uniforms`, the effect chain and the named capture of the `uniforms` field of the channel. In both places, any type of record is accepted, and WGSL is underlined against hyphens in the.xr field name. Supports Boolean, Integer, Float, Point, Vector, Color, Four-Dums and `transform2d`, Colour Channel converted to Linear RGB, retaining the original alpha. Fields not provided are zero. Compilers and VS Code do not match diagnostic types when they are able to staticly determine the colored person. The editor rechecks when you modify the.xr binding or saving of the.wgsl quoted. For dynamic selected shaders, check the type when rendering and skip the wrong channel. Updates the parameter to repeat the existing colored pipe, and the vertex and the spectrometer function can read the same set of parameters. [Example of naming parameters](../examples/puzzle3d/effect_uniforms.xr) · [WGSL](../examples/puzzle3d/effects/effect_uniforms.wgsl)
 
 Effect clocks are saved by visual. In a frame, the primary viewport and the name capture share frame number, time and spacing. vertices and tablets are available for reading. The impact frame is only promoted once each successful submission, and the existing image is used when reusing the visual cavity. Settings `scene-effect-animate: true` request a continuum frame for the actual time effects drawn, even if the effect is to read only frame serial numbers instead of historical texture. Toggle `scene-effect-history-revision` after the next drawing starts at zero. The reserved clock status is tied to the visual identity and can be recovered if it is not rendered for a long time. Run `bazel run //examples/puzzle3d:play_custom_effect -- --effect-clock` against main view, catch by name and independent view. [Example of effect clock](../examples/puzzle3d/effect_clock.xr)
 
@@ -5410,7 +5460,7 @@ Optional `models.recursive: bool` Default closes. After opening, `include` and `
 
 Both parent capture and child channel `override-material` receive material records or `meshmaterial3d`. Record the application of fields starting with the default material to support base colour, transparent mode, paste, `material-shader` and `shader-textures`. A snapshot can be imported directly `Scene3D.material(...)`, `Scene3D.mesh-material(...)` or `Scene3D.with-material(...)`. Operating `bazel run //examples/puzzle3d:play_capture_subpasses -- --materials` can observe the three effects of effective coverage, raw materials and inheritance. [Example of material mode](../examples/puzzle3d/capture_subpasses.xr)
 
-The catch is screened by the sub-grid of the layer and the raw material, and the overlay record is applied. For example, `renderables: "transparent"` you can select a translucent sub-grid and then draw a mask with non-transparent material. Draws continue to use original vertex flow, bones and deformation data. The transparent mode and depth settings that cover the material determine how the colour phase is presented. Geometric annexes are generated by a non-transparent surface that is covered. The custom piece colourer can be captured by reference to other names `shader-textures` and the engine only handles input of the material actually used at this stage.
+The catch is screened by the sub-grid of the layer and the raw material, and the overlay record is applied. For example, `renderables: "transparent"` you can select a translucent sub-grid and then draw a mask with non-transparent material. Draws continue to use original vertex flow, bones and deformation data. The transparent mode and depth settings that cover the material determine how the colour phase is presented. Geometric annexes are generated by a non-transparent surface that is covered. The custom piece shader can be captured by reference to other names `shader-textures` and the engine only handles input of the material actually used at this stage.
 
 ```xr
 struct MaskStyle { enabled: bool, base-color: color, unlit: bool, alpha-mode: string }
@@ -5466,7 +5516,7 @@ SceneView3D {
 
 **Select capture colour format**
 
-The capture record is available `color-format: string` to select the storage format for the main colour attachment. Default is `"rgba16f"`. All formats directly store the linear value of the scene, which can be read by `scene-color-capture`, `color-source`, material colourers and effects.
+The capture record is available `color-format: string` to select the storage format for the main colour attachment. Default is `"rgba16f"`. All formats directly store the linear value of the scene, which can be read by `scene-color-capture`, `color-source`, material shaders and effects.
 
 | Format | Channels | Per pixel |
 | --- | --- | ---: |
@@ -5495,17 +5545,17 @@ Multiple sampling geometry captures data on the depth, method and material of ea
 
 Effect, material and capture extension call `scene_buffer_color_lod(index, uv, lod)`, `material_texture_lod(index, uv, lod)` and `capture_augment_texture_lod(index, uv, lod)` visible selection levels, respectively. Enter the value `mip-filter: "linear"` inserted between the adjacent mip layers in the record, `"nearest"` using the nearest layer. Normal sampling follows the 0th layer. File texture input can also be used `mip-filter` to request the mip chain.
 
-The same group of inputs provide `scene_buffer_color_grad(index, uv, dx, dy)`, `material_texture_grad(index, uv, dx, dy)` and `capture_augment_texture_grad(index, uv, dx, dy)`. They select the mip layer using the UV rate of change per pixel. Full screen effects are available `scene_uv_dx()`, `scene_uv_dy()` and materials and catch extensions `input.uv0_dx`, `input.uv0_dy`, `input.uv1_dx` and `input.uv1_dy`. When using the converted UV, you can apply the same linear transformation to the gradient. The material gradient is calculated before cutting, and the compiler uses this group of calculations when the colourer refers to the corresponding field.
+The same group of inputs provide `scene_buffer_color_grad(index, uv, dx, dy)`, `material_texture_grad(index, uv, dx, dy)` and `capture_augment_texture_grad(index, uv, dx, dy)`. They select the mip layer using the UV rate of change per pixel. Full screen effects are available `scene_uv_dx()`, `scene_uv_dy()` and materials and catch extensions `input.uv0_dx`, `input.uv0_dy`, `input.uv1_dx` and `input.uv1_dy`. When using the converted UV, you can apply the same linear transformation to the gradient. The material gradient is calculated before cutting, and the compiler uses this group of calculations when the shader refers to the corresponding field.
 
 The input `min-filter` and `mag-filter` specify pixel sampling methods to be scaled down and amplified, which support `"nearest"` and `"linear"` respectively, to be omitted `filter`. The visible gradient sample selects the mip layer by footprint, `mip-filter` determines the intervalent intervalent value. The next layer is chosen between provinces.
 
-Gradient sampling can also be set `max-anisotropy: int`, default 1, with values limited to 1 to 16. When greater than 1, the mip layer is selected on the basis of the short axis of the texture footprint, with a maximum sampling point set along the long axis. The three coloured portals share the same set of footprint calculations. The square footprints, magnifications and samples that have fallen to the roughest layers follow a single path. The budget revision only updates the sampling parameters, and source capture, mip layers and compiled pipe lines continue to be reused. [Example of the same catch for sampling of three colourers](../examples/puzzle3d/capture_mipmaps.xr)
+Gradient sampling can also be set `max-anisotropy: int`, default 1, with values limited to 1 to 16. When greater than 1, the mip layer is selected on the basis of the short axis of the texture footprint, with a maximum sampling point set along the long axis. The three coloured portals share the same set of footprint calculations. The square footprints, magnifications and samples that have fallen to the roughest layers follow a single path. The budget revision only updates the sampling parameters, and source capture, mip layers and compiled pipe lines continue to be reused. [Example of the same catch for sampling of three shaders](../examples/puzzle3d/capture_mipmaps.xr)
 
 **Output colour and material data in one drawing**
 
 Declaration `combine-attachments: bool` and setting `combine-attachments: true` and `renderables: "opaque"` in the capture record allows the same catch to write colour, material data and depth in a geometric drawing. Colours can still be used `scene-color-capture` and the rest of the attachments can be read through effects or material capture input. Only annexes with consumer requests are distributed.
 
-Merged attachments share geometric coverage and cache refreshing. Colours are written in a mixed state of capture, and material data remain coded. The scheduler will complete the upstream capture of the colourer and perform joint mapping. Imported `color-source` writes colour attachments, and shares templates with the same initial template. The results of the transmission depend on separate drawings to avoid a cycle of consolidation.
+Merged attachments share geometric coverage and cache refreshing. Colours are written in a mixed state of capture, and material data remain coded. The scheduler will complete the upstream capture of the shader and perform joint mapping. Imported `color-source` writes colour attachments, and shares templates with the same initial template. The results of the transmission depend on separate drawings to avoid a cycle of consolidation.
 
 When enabled `multisample-count`, compatible opacity capture can write colour, depth, method and material data in the same drawing. GPU resolves the colour by coverage and the combined geometric annexes from the same recent sample. Consolidation requires the same actual sample numbers and a sufficient annex budget. Example: Switch paths by **Merge** or **Split**, blue is used to mark pixels whose geometric attachment does not match depth. [Multiple sample colours and geometry examples](../examples/puzzle3d/capture_sampled_depth.xr)
 
@@ -5513,7 +5563,7 @@ The total bytes of each sample will be checked in the annex format and the indep
 
 Run `bazel run //examples/puzzle3d:play_capture_composite`, open **Offscreen** later point **MRT**. Show colored results on the left, and results read from legal lines and depth attachments on the right. **Source** access upstream colours and data, **Split** switch to independent drawing. Rust's `scene_capture_mrt_passes` can observe the actual merger.
 
-**Read custom data for material colourers**
+**Read custom data for material shaders**
 
 `@material-shader-url` Loaded WGSL can be defined `scene_material_data`. It receives the UV of the current piece, the world position, the view, the vertex colour and the material parameters, and can also read material paste and applied surface data `scene_material`. Returns values are saved as four linear data channels.
 
@@ -5533,17 +5583,17 @@ The catch can also be declared by `color-attachments: [record]` the name data ou
 
 Adding the WGSL file can define each output `fn scene_capture_output_edge_mask(input: XrMaterialInput, surface: XrMaterialSurface) -> vec4<f32>`. Renderer corresponds to the stated name link. A file can define multiple named functions or use a separate index formula `scene_capture_augment`. The name function and the sample reference are tied to the name and the corresponding data are still read when exchanging the order of the data slot. Run `bazel run //examples/puzzle3d:play_capture_data_outputs -- --named` to view named outputs, formats and cross-capture samples. [Example of name attachments](../examples/puzzle3d/capture_data_outputs.xr)
 
-Set `color-attachments` in a row `main: true` to name the main colour, for example, `name: "beauty", format: "rgba16f", main: true`. Using the first valid master colour declaration, the main colour takes the original `color` annex and the named data can still use three separate slots. You can use this name for the distribution path for sampling, cross-viewport publishing and `scene-color-capture`. If the colourer `scene_capture_output_beauty` is defined, it returns linear straight-up to RGBA, and the rendering is written to the main colour by pre-plication of the coverage of the original material. Use model colour when no matching function is available. Run `bazel run //examples/puzzle3d:play_capture_data_outputs -- --primary` to compare the writing of mask and MRT to split capture. [Example Main Colour Attachments](../examples/puzzle3d/capture_data_outputs.xr)
+Set `color-attachments` in a row `main: true` to name the main colour, for example, `name: "beauty", format: "rgba16f", main: true`. Using the first valid master colour declaration, the main colour takes the original `color` annex and the named data can still use three separate slots. You can use this name for the distribution path for sampling, cross-viewport publishing and `scene-color-capture`. If the shader `scene_capture_output_beauty` is defined, it returns linear straight-up to RGBA, and the rendering is written to the main colour by pre-plication of the coverage of the original material. Use model colour when no matching function is available. Run `bazel run //examples/puzzle3d:play_capture_data_outputs -- --primary` to compare the writing of mask and MRT to split capture. [Example Main Colour Attachments](../examples/puzzle3d/capture_data_outputs.xr)
 
 Capture records can also be set up `augment-shader: @material-shader-url("effects/augment_capture.wgsl");` to be provided from a separate WGSL file `scene_capture_augment(input: XrMaterialInput, surface: XrMaterialSurface, index: u32) -> vec4<f32>`. It reads examples, coordinates and materials that have already completed the paste and surface values, and generates currently captured data attachments. The colour, coverage, vertex shift and light of the model follow the raw material. Raw material and extension can be used to declare each of the auxiliary functions and types, and the compiler will isolate the name of the extension. When the equipment budget is consolidated, the extension is shared with the original material at the same geometrical scale. Pure colour capture skips extension.
 
-The capture record `augment-parameters: vector3d` transfers three bound values `capture_augment_parameters()` to the WGSL, the default zero vector. It uses the currently captured unit, and the model's own parameters are still read through `input.parameters`. Reuse existing pipe lines and accessories when changing the capture parameters. Use the same colourer but separate captures with different parameters, and captures can be shared when the same parameters and other inputs are used. [Example of capture extension](../examples/puzzle3d/capture_augment.xr)
+The capture record `augment-parameters: vector3d` transfers three bound values `capture_augment_parameters()` to the WGSL, the default zero vector. It uses the currently captured unit, and the model's own parameters are still read through `input.parameters`. Reuse existing pipe lines and accessories when changing the capture parameters. Use the same shader but separate captures with different parameters, and captures can be shared when the same parameters and other inputs are used. [Example of capture extension](../examples/puzzle3d/capture_augment.xr)
 
-`augment-uniforms` A name record may be bound. The WGSL declaration `struct CaptureAugmentUniforms` is also read with `capture_augment_uniforms()`. The underline of the WGSL member corresponds to the.xr hyphen. Supports Boolean, Integer, Scale, Vector, Colour, Four-D and Two-D variations, with colour-inbound linear straight-through RGBA, with a layout ceiling of 4096 bytes. Missing member defaults to zero. Use `material-mode: "inherit"` subchannels to follow the parent colourer and values and to cover them item by item with your own records. Use the records of the current stage when you use your own new colourer. The modified value only updates the GPS buffer where the unit is located and continues to use the existing pipe. [Example of name parameters](../examples/puzzle3d/capture_named_uniforms.xr)
+`augment-uniforms` A name record may be bound. The WGSL declaration `struct CaptureAugmentUniforms` is also read with `capture_augment_uniforms()`. The underline of the WGSL member corresponds to the.xr hyphen. Supports Boolean, Integer, Scale, Vector, Colour, Four-D and Two-D variations, with colour-inbound linear straight-through RGBA, with a layout ceiling of 4096 bytes. Missing member defaults to zero. Use `material-mode: "inherit"` subchannels to follow the parent shader and values and to cover them item by item with your own records. Use the records of the current stage when you use your own new shader. The modified value only updates the GPS buffer where the unit is located and continues to use the existing pipe. [Example of name parameters](../examples/puzzle3d/capture_named_uniforms.xr)
 
 Capture and `subpasses` may be used `shader-constants: [record]` to provide the compilation period value for WGSL `override`. Record contains `name: string`, optional `value` and `enabled: bool`. `value` Available `bool`, `int` or `float`, omitted from `1`. The value is converted by the declared WGSL type and the boolean value corresponds to `0` or `1`. For each list, the last enabled valid value is given by the same name as the 32 records before they are read. The sub-channel inherits the constant of the parent channel and can be covered on a case-by-case basis. The model material and the additional colour reader receive the constant by their declared name, respectively, while the rest `override` follows the default values of the WGSL declaration. The same active constant can be reused by a compiled pipe. Run `bazel run //examples/puzzle3d:play_capture_data_outputs -- --constants` to compare colour and vertex shifts in two channels. [Example of compilation parameters](../examples/puzzle3d/capture_data_outputs.xr)
 
-Subchannels. `material-mode` Yes. `"augment"` I'm sorry. `augment-shader: string`, `augment-parameters: vector3d` and `augment-textures: [record]` Continues the capture record type and the WGSL interface. Subchannels read their own configured sampling input and allocate slots according to the sampling machine budget for equipment and materials. Writes the pixels that are covered in the same attachment by drawing order using the subchannel of the same attachment. Colour colourers are empty by raw material output data. Run `bazel run //examples/puzzle3d:play_augment_texture_inputs -- --subpasses`, open **Data** to compare the output of two independent colourers. [Example of subchannel extension](../examples/puzzle3d/augment_texture_inputs.xr)
+Subpasses support `material-mode: "augment"`. The fields `augment-shader: string`, `augment-parameters: vector3d` and `augment-textures: [record]` use the capture record type and WGSL interface. Each subpass reads its own inputs within the device and material sampler budget. Subpasses that share an attachment write covered pixels in draw order. An empty shader uses the original material. Try `bazel run //examples/puzzle3d:play_augment_texture_inputs -- --subpasses` and choose **Data** to compare the two shaders. [Subpass example](../examples/puzzle3d/augment_texture_inputs.xr)
 
 The catch record can also be declared `augment-textures` in the log list. Each entry can be used `capture` and `attachment` to select upstream attachments, or `item` to use the name texture in the reference window, or `texture: @texture-url(...)` to quote resources. WGSL is indexed by `capture_augment_texture(index, uv)` and can be sampled by setting `filter`, `wrap-u`, `wrap-v` and file `color-space`. `capture_augment_has_texture` and `capture_augment_texture_size` Query usability and pixel dimensions. Depth input sampled by recent pixels `capture_augment_texture_world_position(index, uv)` with the captured camera matrix.
 
@@ -5595,7 +5645,7 @@ Name the captured `pipeline-state.target-blend` to overwrite the hybrid equation
 | `color-operation`, `alpha-operation: string` | Available `"add"`, `"subtract"`, `"reverse-subtract"`, `"min"`, `"max"`, default `"add"`. The minimum and maximum values are compared with the channel before the scaling. |
 | `constant: color` | Customly defined mixed constant, default transparent black. RGB converts to linear values, Alpha is directly unified. Changing the constant will recaptulate the capture and reuse the original rendering line. |
 
-Mixed factors can be used `"zero"`, `"one"`, `"src"`, `"dst"`, `"src-alpha"`, `"dst-alpha"`, `"constant"`, and `"one-minus-src"`, `"one-minus-dst"`, `"one-minus-src-alpha"`, `"one-minus-dst-alpha"`, `"one-minus-constant"` and `"src-alpha-saturated"`. The latter RGB factor is the smaller value of the source Alpha and `1 − 目标 Alpha` and the Alpha factor is 1.
+Mixed factors can be used `"zero"`, `"one"`, `"src"`, `"dst"`, `"src-alpha"`, `"dst-alpha"`, `"constant"`, and `"one-minus-src"`, `"one-minus-dst"`, `"one-minus-src-alpha"`, `"one-minus-dst-alpha"`, `"one-minus-constant"` and `"src-alpha-saturated"`. The latter RGB factor is the smaller value of the source Alpha and `1 − destination Alpha` and the Alpha factor is 1.
 
 ```xr
 struct TargetBlend { source-color: string, destination-color: string, write-mask: int }
@@ -5614,7 +5664,7 @@ scene-captures: [
 scene-color-capture: "glow";
 ```
 
-Custom colour blending directly into the target by drawing order and applies to models, elves and particles. Run `bazel run //examples/puzzle3d:play_capture_composite`, click **Blend** after opening **Offscreen** to compare material to custom mix.
+Custom colour blending directly into the target by drawing order and applies to models, sprites and particles. Run `bazel run //examples/puzzle3d:play_capture_composite`, click **Blend** after opening **Offscreen** to compare material to custom mix.
 
 Use `pipeline-state.target-blends` to set the mix equation and write the mask for the named data attachment. Preferable `attachment: string` `"normal-roughness"`, `"base-color-metalness"`, `"emissive-occlusion"`, `"material-data"`, `"material-data-1"` or `"material-data-2"` for each row. Each line supports fields other than `constant` in the above table. The attachments are shared `pipeline-state.blend-constant: color` at the same stage, omitting to the main colour `target-blend.constant` and default transparent black. The same annex uses the record of the last available entry. Parent capture and each `subpasses` phase can be set separately and applied by attachment name when you merge or split drawing. [Naming Annex Mixed Example](../examples/puzzle3d/capture_attachment_blends.xr)
 
@@ -5624,7 +5674,7 @@ Use `pipeline-state.target-blends` to set the mix equation and write the mask fo
 
 **Cross-Framework Effect Texture**
 
-Sets `history: true` on an output channel with a name to save a successful submission. Additional input into the record setting `previous-frame: true`, the same name binding will read the output of the previous frame and can refer to the current channel itself. The first frame receives the missing input, and the colourer can use `scene_has_buffer(0u)` to determine if there is history. Read and write two GPU textures alternately.
+Sets `history: true` on an output channel with a name to save a successful submission. Additional input into the record setting `previous-frame: true`, the same name binding will read the output of the previous frame and can refer to the current channel itself. The first frame receives the missing input, and the shader can use `scene_has_buffer(0u)` to determine if there is history. Read and write two GPU textures alternately.
 
 ```xr
 struct HistoryInput { name: string, previous-frame: bool }
@@ -5640,7 +5690,7 @@ export component TrailView inherits SceneView3D {
 }
 ```
 
-History is preserved by visual expression. The size of the mouth, the output format or the colourer source code changes from blank. Application can also change `scene-effect-history-revision: int` the active replacement, and the strength or parameter adjusted under the same revised value will continue to use the current history. When enabled `cache-rendering`, normal redraws images that can be used to repeat the static view. `scene-effect-animate: true` The continuous frame may be requested to allow the drag to continue decaying after the object has ceased, with the default advancing only when redrawing is required by the view. The historical double buffer budget for each renderer is 128 MiB, calculated by the bytes in texture format. Historical input in excess of budget is processed as missing. [Drag Example](../examples/puzzle3d/effect_history.xr)
+History is preserved by visual expression. The size of the mouth, the output format or the shader source code changes from blank. Application can also change `scene-effect-history-revision: int` the active replacement, and the strength or parameter adjusted under the same revised value will continue to use the current history. When enabled `cache-rendering`, normal redraws images that can be used to repeat the static view. `scene-effect-animate: true` The continuous frame may be requested to allow the drag to continue decaying after the object has ceased, with the default advancing only when redrawing is required by the view. The historical double buffer budget for each renderer is 128 MiB, calculated by the bytes in texture format. Historical input in excess of budget is processed as missing. [Drag Example](../examples/puzzle3d/effect_history.xr)
 
 `bloom: true;` Enables flashlight for visibility, by default, off. `bloom-threshold` is the linear brightness threshold before exposure, default 1, the smooth transition near the threshold. `bloom-strength` Default 0.45, set to 0 to skip the broad light calculation. `bloom-levels` Prefers 1 to 6, default 5, more levels spread further. Renderer extracts high light from synthesized HDR images, filters them with textures that reduce by half the size of the class, and integrates the light with the colour map. Covert, transparent, and MSAA will settle first, and the light will remain in the current view. [HDR Panorama Example](../examples/puzzle3d/bloom.xr)
 
@@ -5674,13 +5724,13 @@ The glTF resource can also `@mesh-url("models/rock.glb", auto-lod)` automaticall
 
 Automatic face loss applies to static, nodal animation, skin mask and shape transformation grids. The last point of survival retains the original joint weight, shape variation increment and target name. The mosaic level samples the glTF animated posture, and the transformation level checks the location deviations of each target. When the absolute weight of a shape changer is greater than 1, the automatic level is reduced by the maximum weight of the current one. AOT embeds the generation results and thresholds into the product, and the interpreter is generated using the same algorithm when preparing the resource. The main grid will be followed by grids that do not have a masked attitude sample, fail to pass the wrong budget or have insufficient returns.
 
-#### Distance of the scene tree, Lod.
+#### Scene tree distance and LOD
 
 Model records can be set on the parent line `lod-switch: true`. The direct sub-lines represent one level each, setting a threshold `lod-min-distance: float` in units consistent with the scene. Switches by `parent` all lower grids associated with these sub-lines. The level of the minimum threshold is used for close proximity and the highest threshold of fulfilment is used when the larger threshold is reached. The default or invalid threshold is treated as 0, and repeats the threshold using the first row in the order of declarations. You can declare a level without grids and subnodes, so that the object disappears beyond the specified distance.
 
 The distance from the current camera eye point to the parent's original point of origin can be moved from the parent to the physical position. `lod-bias` and `camera-lod-bias` follow the multiplication syntax of distance LOD. Multiple viewers can select different levels of the same scene at the same time. `SceneView3D.lod-fade-distance` Smoothly switch two sub-trees. When embedded, the outer layer is covered with a light change, and the inner layer selects the dominant level.
 
-Toggle group use `lod-camera: string` to specify a distance reference camera. The camera can be located in the same prepared scene, the same mounted clip, or other input `Scene3D.combine`. The same part of the available camera gives priority to the imported camera `模型 ID/相机选择器`. The location of the reference camera and its `camera-lod-bias` are used for the main viewport, pick-up, shadowing and capture. Fields are empty, or if the camera is missing or hidden, use the respective current camera. The reference camera controls only the subtree selection level of the group. In the default case, the normal grid LOD still follows the actual drawing lens.
+Toggle group use `lod-camera: string` to specify a distance reference camera. The camera can be located in the same prepared scene, the same mounted clip, or other input `Scene3D.combine`. The same part of the available camera gives priority to the imported camera `model-id/camera-selector`. The location of the reference camera and its `camera-lod-bias` are used for the main viewport, pick-up, shadowing and capture. Fields are empty, or if the camera is missing or hidden, use the respective current camera. The reference camera controls only the subtree selection level of the group. In the default case, the normal grid LOD still follows the actual drawing lens.
 
 Switches the `lod-fade-distance: float` group to cover the width of the viewport in a world unit. Sets an immediate switch to 0, using the visual configuration when omitting or setting negative numbers. When multiple shots use the same reference camera and group width, the selection level and the geometry are shared. VS Code supports camera name completion and definition jump. [Example of reference camera](../examples/puzzle3d/subtree_lod_camera.xr)
 
@@ -5696,7 +5746,7 @@ All branches can be prepared `preload-model`. The same level of camera moves and
 
 glTF camera can be referenced through the scene line ID plus selector, for example, `camera: "rig/Hero";` or `camera: "rig/#1";`. Post-well numbers are the nodal index of the original document. The name is preferred to the nodal name, followed by the camera name, and the duplicate name is indexed with the node. Only camera and animation glTF can be directly referenced. The camera position follows the nodes and animations, and the view direction ignores the nodes scaling.
 
-`imported-camera-overrides: [record]` You can adjust the import camera in the same model line. Each edit `node: string` specifies a single node name, full path or `"#索引"`. The lens covers `camera-fov`, `camera-fov-axis` and `camera-aspect-ratio`. View in degrees, with an axis `"vertical"` or `"horizontal"` and with a width ratio of 0. The active lens is adjusted by `camera-width` and `camera-height` to be visible worldwide. Both shots can be set `camera-near`, `camera-far` and `camera-reverse-depth`. The lens `camera-far: 0` uses infinity to cut the face.
+`imported-camera-overrides: [record]` You can adjust the import camera in the same model line. Each edit `node: string` specifies a single node name, full path or `"#index"`. The lens covers `camera-fov`, `camera-fov-axis` and `camera-aspect-ratio`. View in degrees, with an axis `"vertical"` or `"horizontal"` and with a width ratio of 0. The active lens is adjusted by `camera-width` and `camera-height` to be visible worldwide. Both shots can be set `camera-near`, `camera-far` and `camera-reverse-depth`. The lens `camera-far: 0` uses infinity to cut the face.
 
 Inherits import settings when fields are omitted. A positive value is used for perspective and positive width, and a negative cut-off distance or width ratio is an inheritance. Invalid lens parameter combinations follow the import lens. `enabled: false` does not involve the camera in the selection. Camera changes to preserve the node animation and parent position, rendering, projecting and fetching a common updated camera. Independent coverage is available on `MeshLoader3D.asset` and embedded `@mesh-url(...)`. VS Code completes the camera node. Run `bazel run //examples/puzzle3d:play_imported_cameras` and turn on "photocover" to adjust the perspective of the lens. [Import Camera Example](../examples/puzzle3d/imported_cameras.xr)
 
@@ -5788,7 +5838,7 @@ Model records of boxes, balls, cylinders and cones can be set `trigger: true` to
 
 `Scene3D.capsule-supports(objects, origin, depth, radius, segment-height, max-slope, limit, layer-mask?)` Finds where the capsule can stand down in the same XZ column and returns from high to low `[hit3d]`. `limit` supports the units of 1 to 16 `max-slope`. The result consists of multiple layers of surface below the bridge and within the same grid, and candidates with insufficient cleanness or an excess slope will be bypassed. `hit.position` is the point of contact, `origin.y - hit.distance` is the central height of a standing capsule. The sensory zone is not supporting.
 
-#### 3D Low Barrier Overturn CapsuleVault3D
+#### Vaulting low obstacles with CapsuleVault3D
 
 Import from `xrack/ui/capsule_vault.xr` `CapsuleVault3D` to bind actual impact snapshots to `scene`. Configure the impactors for characters `radius`, `segment-height` and `layer-mask`. Call `begin(start: point3d, forward: vector3d) -> bool` to enter the capsule centre and forward direction as the station stabilizes. The component will look for barriers in `reach`, screen the barrier height with `min-rise` and `max-rise` and press `sample-spacing` in `max-distance` to find a landing point. `landing-rise` and `landing-drop` define the height range of the drop point relative to the starting point. Distance and speed use world units.
 
@@ -5796,7 +5846,7 @@ Available routes are saved to `path: VaultPath3D` and include starting points, l
 
 Run `bazel run --config=vsix //examples/relay-outpost:play_signal_vault`, or open an example in VS Code. Turns the guard through in a space or **Vault** and then goes right to the beacon. It is possible to check overturn conditions by lowering the low roof or closing the drop-off door, or to close the door while the action is under way. [SignalVault Example](../examples/relay-outpost/signal-vault.xr) · [Component Source](../crates/xrack/ui/capsule_vault.xr)
 
-#### 3D capsules down and up CapsuleStance3D
+#### Crouching and standing with CapsuleStance3D
 
 Import `CapsuleStance3D` and `CapsuleStanceKind3D` from `xrack/ui/capsule_stance.xr`. Place a collision snapshot to `scene` and specify two gestures `radius`, `standing-segment-height` and `crouched-segment-height`. The capsules are all high to the axis height plus two radiuss. `place(center, kind)` Checks whether the repositioning position allows for a corresponding attitude.
 
@@ -5842,7 +5892,7 @@ A light with a field of action skips real-time shadow maps and mass fog light di
 
 Sets in `Light3D` or in a light record `ambient-color: color` to add environmental light to a single lamp, by default black. Filling light with linear RGB, following the light's invisibility, layers and `scope`, lighting the peri-reflective material in the range. The colour of the light is independent of the direct light `color`, `intensity`, distance, cones and shadows. Set `intensity` to 0 so that only the patches can be preserved, and the light does not need a shadow. The constant environmental light and light-by-light supplementation of the viewport can be superseded.
 
-• Material masking and custom-defined environmental colour portals shared with photo-and-environment reflections. Baking light is sampled according to the light `bake-mode` and the baking pattern. The elves and dragtails can pass. `particle-lights` Use of light-by-light patches, with the range determined by the launcher ' s node. Run `bazel run //examples/puzzle3d:play_light_scope -- --ambient` to verify blue declaration dots, red recorded direction light and pure metal and unlit materials that are not affected by flashing resonance. [Example of light-by-light patch](../examples/puzzle3d/light_ambient.xr)
+• Material masking and custom-defined environmental colour portals shared with photo-and-environment reflections. Baking light is sampled according to the light `bake-mode` and the baking pattern. The sprites and dragtails can pass. `particle-lights` Use of light-by-light patches, with the range determined by the launcher ' s node. Run `bazel run //examples/puzzle3d:play_light_scope -- --ambient` to verify blue declaration dots, red recorded direction light and pure metal and unlit materials that are not affected by flashing resonance. [Example of light-by-light patch](../examples/puzzle3d/light_ambient.xr)
 
 Optional `parent: string` for the light record to hang the direction light, light or spotlight to the node of the model. The local position of the light and the spotlight inherits the change of the father. The direction of the light and the light in the direction of the light is inherited and the range of the light is still in the world unit. Hides the parent node, invalid parent reference or `visible: false` on the light line will disable the light source. When moving a light, the unchanged depth layer may be maintained with the same shaded layout of the same view and consistent with the projection object.
 
@@ -5850,7 +5900,7 @@ When importing glTF `KHR_lights_punctual`, the direction light, light and spotli
 
 `imported-lights` Default is `true`. When handwritten lights are available and when imported, the light in `lights` is used first for the viewport and then for the glTF, for a total of up to 16. When enabled `shadows`, the imported light can also project. Toggle lenses or geometry LOD using the main scene light `light_buffer_uploads` to see how many times the GPU light buffer zone is uploaded. Suspend `@mesh-url` to view glTF lamps name and type.
 
-Adds `imported-light-overrides: [record]` a model line to load glTF to regulate a single import lamp. Each line `node: string` points to the node where the light is located, supporting the only node name, complete path or `"#索引"`. Optional fields include `enabled: bool`, `intensity-multiplier: float`, `tint: color`, `casts-shadow: bool` and three distance decay factors. Default enabler, strength factor 1, color to white, projection follows the imported settings. Skipped the light when the multiplier was 0 or `enabled: false`. The color is changed to linear RGB and then the light colours are applied. Multiple entries use the last entry when they are parsed to the same node. Node cannot be found or is not uniquely missed.
+Adds `imported-light-overrides: [record]` a model line to load glTF to regulate a single import lamp. Each line `node: string` points to the node where the light is located, supporting the only node name, complete path or `"#index"`. Optional fields include `enabled: bool`, `intensity-multiplier: float`, `tint: color`, `casts-shadow: bool` and three distance decay factors. Default enabler, strength factor 1, color to white, projection follows the imported settings. Skipped the light when the multiplier was 0 or `enabled: false`. The color is changed to linear RGB and then the light colours are applied. Multiple entries use the last entry when they are parsed to the same node. Node cannot be found or is not uniquely missed.
 
 Changes in the cover will update the light and affected shades, and the position of the light will continue to be updated with the glTF animation and the parent node. `MeshLoader3D.asset` shares this set with embedded `@mesh-url(...)`. Apply to list the light nodes `Scene3D.mesh-node-indices(asset, "light")` and VS Code will also complete these selections in the line overlay record. Run `bazel run //examples/puzzle3d:play_punctual_lights` to control the light separately after opening the "regulating main light". [Import Light Example](../examples/puzzle3d/punctual_lights.xr)
 
@@ -5860,7 +5910,7 @@ Sets `shadows: true` on the viewport to enable real-time shadows, which will be 
 
 Light logs can also be used `shadow-map-size: int` to specify the shadow resolution of this lamp and to use the viewing default when the value is 0. Depth maps of different sizes are packaged by region in the same texture array, and PCF sampling is maintained within their respective regions. When the size of a lamp is modified, the other lamps continue to follow the original area and the depth of the drawing, if the atlas capacity permits. The viewport can be used `shadow-map-precision: "depth16"` to select the 16-bit integration depth, or the default `"depth32"` to keep the 32-bit floating point depth. The texture storage in 16 bit format is half of 32 bits at the same size of the atlas. Rust is readable `shadow_atlas_bytes` to see the logical texture and sample buffer bytes of the current atlas.
 
-Light records can be used `shadow-map-precision: string` to overwrite the viewport, support `"depth16"`, `"depth32"` and `"inherit"`. When all lamps select the same accuracy, samples are sampled using primary depth texture and hardware. When mixing precision, 32 bitmaps continue to be compared with hardware, and GPU uses two sets of original rendering 16 bits into the sampling buffer zone, then depth comparisons with colourers and PCFs. Packaging only occurs when the shadow is changed. When the buffer zone is expanded, it is possible to reproduce directly the maps whose content remains valid. Rust can `shadow_packed_passes` view the number of packs. [Example of Shading Atlas](../examples/puzzle3d/shadow_atlas.xr)
+Light records can be used `shadow-map-precision: string` to overwrite the viewport, support `"depth16"`, `"depth32"` and `"inherit"`. When all lamps select the same accuracy, samples are sampled using primary depth texture and hardware. When mixing precision, 32 bitmaps continue to be compared with hardware, and GPU uses two sets of original rendering 16 bits into the sampling buffer zone, then depth comparisons with shaders and PCFs. Packaging only occurs when the shadow is changed. When the buffer zone is expanded, it is possible to reproduce directly the maps whose content remains valid. Rust can `shadow_packed_passes` view the number of packs. [Example of Shading Atlas](../examples/puzzle3d/shadow_atlas.xr)
 
 Light records can be declared `casts-shadow: bool` and object records can be declared `casts-shadow: bool` and `receives-shadow: bool`. When fields are omitted, press `true` to process them. The shadow only diminishes the direct light of the corresponding light. Environmental light, spontaneous light and unlit materials are shown according to the original rules. `MASK` Projectes by the alpha threshold of the material, and the semi-transparent graph `BLEND` receives shadows. Reuse depth maps when viewing and changing light power, and update when moving projectors, moving point light sources or adjusting light orientations. For point light sources, the deviation is scaled as far as possible by the shadow view cone in order to preserve the precision of the outer shield.
 
@@ -5897,7 +5947,7 @@ Use `environment: @environment-url("models/studio.hdr")` to load Radiance HDR en
 
 `environment-horizon: float` Default 0, range 0-1. It decays the light below the horizon in the local coordinates of the probe,1 which means shielding the entire lower hemisphere. Combination of wide-reflection and hemispheric humonic coefficients, mirror reflection using pre-filtration roughness of masked mip. The visible sky box still shows the full sky. The probability of transformation, masking and sampling directly in the same direction at the time of baking. GPU returns the results from the same source and mask intensity. Rust can query `environment_horizon_prefilters` to see the number of pre-filtrations of the HDR file probe. [Example of the orientation of the environmental probe](../examples/puzzle3d/probe_controls.xr)
 
-#### Material environment light probe
+#### Environment probes for materials
 
 Setup for material records `light-probe: string` Yes, I do. `@environment-url("models/probe-amber.hdr")` Specifies your own HDR environment. It provides the material with environmental light, such as transient reflection, mirror reflection and varnish. The same model can `material-slots` select a different probe for each slot. An empty string removes the material probes inherited from the tank and returns to the light of the view.
 
@@ -5905,7 +5955,7 @@ Setup for material records `light-probe: string` Yes, I do. `@environment-url("m
 
 AOT shares HDR pre-processing and GPU cube caches with an interpreter. Multiple materials can be shared with the same probe, and the grid buffer can be reused to switch the cached probe. [Example of material environment light](../examples/puzzle3d/material_probe.xr)
 
-#### Programmatic Sky
+#### Procedural sky
 
 `environment-sky` Accepts a custom record of hemispheric gradients and the Sun to generate the HDR environment. The default value is used for omitted fields, as required, by declaring the following fields. Turning on `environment-skybox` can see the background of the same environment, which is also read in the reflections, mirror reflections and light baking. Default enabled when recording omitted `enabled`. Sets `false` the file probe that will be provided with `environment`.
 
@@ -5934,7 +5984,7 @@ Tie `environment-sky` can light up the sky ' s wide reflection surface and metal
 
 `ibl-render-frames: int` Default is 0, which means IBL is completed within the same frame. Positive numbers spread the sample to the frame of the specified quantity, up to the number of samples. This is followed by a frame for the computation of ceremonialization and over-reflection. During the build period, the last completed ambient light is used, and a non-mixed sky background can be updated instantaneously. When you edit consecutively, the most up-to-date parameters are used when the current task is completed. [programmable sky example](../examples/puzzle3d/program_sky.xr)
 
-Use `skybox-mode: string` to select the search for values for the visible background. Default `"cubemap"` sample sky cubes and support `skybox-blur`. `"screen-space-full"`, `"screen-space-half"` and `"screen-space-quarter"` require a full dimension, half of each axis or one quarter of each axle resolution based on the sight-port grid. The low resolution background is amplified linearly by GPU. The screen space background follows the sky direction, brightness and fog settings, and IBL continues to use a stand-alone cube. When only the screen space background is shown, the sky colourer directly generates 2D HDR images. [Example sky pattern](../examples/puzzle3d/program_sky.xr)
+Use `skybox-mode: string` to select the search for values for the visible background. Default `"cubemap"` sample sky cubes and support `skybox-blur`. `"screen-space-full"`, `"screen-space-half"` and `"screen-space-quarter"` require a full dimension, half of each axis or one quarter of each axle resolution based on the sight-port grid. The low resolution background is amplified linearly by GPU. The screen space background follows the sky direction, brightness and fog settings, and IBL continues to use a stand-alone cube. When only the screen space background is shown, the sky shader directly generates 2D HDR images. [Example sky pattern](../examples/puzzle3d/program_sky.xr)
 
 Sky Record `shader-textures` accepts the first four sampling records. Bind PNG, JPEG, Static WebP or KTX/ KTX2 cubes with `texture: @texture-url(...)` can also be used `data` binding `texturedata2d` or `texturedata3d`. Sample records follow `color-space`, `enabled`, `filter`, `min-filter`, `mag-filter`, `mip-filter`, `wrap-u` and `wrap-v`. The colour of the two-dimensional paste and body data is decoded by default by sRGB. Body data can also be configured with the W-axis `wrap-w`, defaulting on edge pliers.
 
@@ -6022,7 +6072,7 @@ Two probes can be enabled at point [Named Capture Example](../examples/puzzle3d/
 
 The local pointer coordinates of the combination `TouchArea` can be called `Scene3D.pick` to obtain ID of the latest visible object. Records models, camera properties and layout sizes consistent with the input and view. The empty ID object will still shield the rear object. Rust host can send out world space rays `xrack_runtime::scene3d::raycast` to get the ID, distance, location and method of life. View [3D exemplifying puzzles](../examples/puzzle3d/README.md) round-seeing, pick-up and original Play.
 
-#### Specify model pick-up
+#### Restrict picking to specific models
 
 You can enter a line index or line index list at the end of the pick-up parameter, before the optional layer mask. `Scene3D.hit-row`, `Scene3D.hit-row-camera` and `Scene3D.ray-hit-row` returns the specified line `hit3d`. The corresponding `Scene3D.hit-subset`, `Scene3D.hit-subset-camera` and `Scene3D.ray-hit-subset` returns the `[hit3d]` candidate rows from close to far. `hit-row` and `hit-subset` use a round-the-eye camera, a version with `-camera` use a specified camera, `ray-hit-` series use a world ray. Repeated and cross-border indexes are ignored, and the list can use the box results directly.
 
@@ -6040,19 +6090,19 @@ The list of examples generated by the log model retains the source line identity
 
 Effective results provide `color`, `data-x` to `data-w`, `origin`, `axis-x` to `axis-z`, as well as object ID and source index. The three world coordinates are maintained in an uneven scaling and cutting resulting from the transformation of the vectors of the three local units, respectively. `Scene3D.instance-camera` and `Scene3D.instance-orbit` selects the LOD with the appropriate visual link. The original query uses the main grid. Camera query returns model data, and examples can be indexed even if they are decorated by a cone. Python's `SceneModel3D` also provides the corresponding method. [Example of Point Reader](../examples/puzzle3d/gltf_instance_data.xr)
 
-#### View Boxes
+#### Marquee selection
 
 `Scene3D.pick-in-rect(objects, yaw, pitch, distance, viewport, start, end, layer-mask?)` Use the look camera, `Scene3D.pick-in-rect-camera(objects, camera, viewport, start, end, layer-mask?)` use the specified camera. `viewport` is the logical dimension of the viewport, `start` and `end` are two angles in local logic pixels, with any drag direction. The rectangle will be reduced to a valid camera image, and the near cutting of the surface and the layer mask will remain valid.
 
 Returns `[int]` is the line index starting from 0 in the current scene model, in line order. Multiple glTF sub-grids in a row are counted only once, and anonymous models can also be ticked. The triangulation, dot or line of the gleanable model is selected when it intersects with the frame, including geometry that is masked by other models. Query to calculate the geometric intersection directly using the LOD and animation posture selected by the current camera. Returns an empty list of rectangles that are zero width, zero height or that are completely off-screen. [Box Examples](../examples/puzzle3d/marquee.xr)
 
-#### Recent Surface Point
+#### Nearest surface point
 
 `Scene3D.closest-point(objects, origin, radius, layer-mask?)` Find the nearest pickable surface within the world space radius. `Scene3D.closest-point-on(objects, object-id, origin, radius, layer-mask?)` Limits the search to the model that corresponds to the ID. Both return `hit3d` and contain hit objects, log indexes, world and model coordinates, legal lines, UVs and distances from query point to surface. When not hit `valid` is `false`. When the distance is the same, the selection is in the order of the scene.
 
 Query a triangle that changes after animated, through a parent node and example. Non-equilibrium scaling is also involved in the calculation of distance from the use of world units. It calculates geometry distance from either side of the triangle and follows the model. The hidden or `pickable: false` model will skip, `collidable` is used for collision queries such as spherical sweep. Searches the main layer when the layer mask is omitted, 0 means that no layer is searched. Radius 0 can be searched at exactly the point on the surface. [Example of adsorption tags](../examples/puzzle3d/closest_surface.xr)
 
-#### 3D Gun Simulation
+#### Physics simulation in 3D
 
 `Physics3D.new(gravity: vector3d, timestep: float)` Creates a separate `physicsworld3d`. Gravity units are the world units per second square, with fixed steps in seconds. Save the world in properties, and follow-up will revert to the same simulation and exposure status.
 
@@ -6078,7 +6128,7 @@ Example, the raised platform sends the wood into the induction area and lowers t
 
 Sets the filter in the callback. Before moving forward, you can still read the overlap of the previous frame. The next step will report the departure or entry caused by the filter, and the remaining object will also apply. Invalid handle or number outside range returns `false`. Example: Place the wood block in group 1, set the induction area as group 2 and always ignore group 0. In exchange for "sensitization enabled" concerns whether to ignore the group where the wood is located. [Example of collision grouping](../examples/puzzle3d/rigid_bodies.xr)
 
-#### Orderd 2D and 3D trigger events
+#### Ordered 2D and 3D trigger events
 
 Import from `xrack/ui/trigger_events.xr` `TriggerEvents`. Each component observed an induction area. Tie the sensor handle, the number of steps submitted and the most recent events, and call `deliver() -> int` after the physical step is completed. Component calls `entered(body: int)` and `exited(body: int)` in order. If you need to deal with both directions, you can declare `changed(event: TriggerEvent)` and read `sensor`, `body` and `entering`.
 
@@ -6103,13 +6153,13 @@ The shipment was delivered after each effective step. Returns 0 to the same numb
 bazel run //examples/relay-outpost:play_trigger_relay
 ```
 
-#### 3D Scoring Declaration Sync
+#### Synchronize declarative 3D rigid bodies
 
 callback `Physics3D.sync-bodies(world, bodies)` to sync a hard record list to the physical world. Each line contains only non-empty `id: string`, `body-kind: string`, `position: point3d` and `shapes: [Collider]`. `shapes` Use the same local collision body records as `Physics3D.add-body`. `body-kind` may be `"fixed"`, `"dynamic"`, `"kinematic"` or `"trigger"`. The optional fields are `rotation: vector3d` (default zero angle), `mass: float` (dynamic default 1), `friction: float` (default 0.5) and `restitution: float` (default 0). Dynamics and induction areas receive cones shapes. Triangular meshes and height fields are used for fixed or kinetic homogenes, and the plane can only be used for fixed bodies alone.
 
 `Physics3D.body-by-id(world, id)` Reads the current handle in the binding and returns 0 if it is missing. When rearranging tables or editing other rows, the line where content and impact resources are consistent retains the handle, simulated position, velocity and contact status. Modifys a line that replaces its coronary and removes the joints connected to the old coronary. Deletes a line that removes the enantiogon. Manually added carcasses can be left in the same world. The function returns `false` when a duplicate ID or invalid collision object is submitted, and the batch statement will not be applied. [Syndication of Gondor Declarations](../examples/puzzle3d/authored_physics.xr)
 
-#### 3D Consync with joint joints
+#### Synchronize bodies and joints together
 
 callback `Physics3D.sync-scene(world, bodies, joints)` at a call, you can submit a declaration of the goon and joint at a time. Joint records contain non-empty `id: string`, `joint-kind: string`, `first: string`, `second: string`, `first-anchor: point3d` and `second-anchor: point3d`. Two endpoints point to the ID of this batch and at least one endpoint is declared to be dynamic. The anchor and optional `first-rotation: vector3d` `second-rotation: vector3d` are expressed by the local coordinates of each of the entropy, rotate the default zero angles, and use deviating, placing and rolling order.
 
@@ -6135,7 +6185,7 @@ Ties the world to `SceneView3D.physics-world` and adds optional fields `physics-
 
 `SceneView3D.physics-world` resolves the physical position when the view is brought directly into the original record. When transmitting a snapshot to a view, `physics-world` can be used to debug the frame, and the image uses the position in the snapshot. Images of the scene are used when the position remains unchanged, and updated position is used for the preparation of grids, materials and case animation data. [Example of a rigid model](../examples/puzzle3d/authored_physics.xr)
 
-#### 3D Physical exposure report
+#### Kinematic contact reports
 
 `Physics3D.set-kinematic-contact-reports(world, static-kinematic, kinematic-kinematic)` Commencing geometrical exposure reports between the stationary and the kinetic and the two kinetic. Two default closes, which can be modified while running. `Physics3D.report-static-kinematic-collisions(world)` and `Physics3D.report-kinematic-kinematic-collisions(world)` can be used to bind reading switches. Clear the world will keep these two configurations.
 
@@ -6184,21 +6234,21 @@ Open **Echo Relay** in VS Code or run `bazel run --config=vsix //examples/relay-
 
 The above settings are being implemented in reverse. The world-class configuration `Physics3D.clear` is retained, and the releaseable motorists also retain their CCD configuration. The induction zone report reflects the overlap of simulations in each of the submitted steps, and high-speed crossing paths can be swirled with alternative shapes. [Thin wall, predicted exposure versus unit scaling](../examples/puzzle3d/physics_ccd.xr)
 
-#### 3D Collision Body Debug View
+#### Collider debug view
 
 Bind `SceneView3D.physics-world` to a `physicsworld3d` and enable `physics-debug` to display solver colliders and live joint anchors. The overlay is off by default. A pink cross marks the first anchor. A cyan cross and a yellow line show the second anchor and the span when the two points differ. Set `physics-debug-body` to a body handle to isolate its shapes and incident joints, or use zero for the entire world. The [joint rig](../examples/puzzle3d/physics_joints.xr) lets you change limits, replace a collider and step the simulation while inspecting the overlay.
 
 The line frame uses the collision geometry and submission position of the solver, which consists of base maps, complexes, concussion meshes, triangulation meshes and altitude field. Blue for stationary, orange for dynamic, cyan for kinetics, purple for induction. Line frames are folded after the lens is synthesized, and the contours of the block area are still visible. The view can show only the line frame or bind the visual model. [Example of collision body debugging](../examples/puzzle3d/physics_debug.xr)
 
-#### Frame Animation Drive
+#### FrameAnimation and the display clock
 
-`FrameAnimation` is the name statement of the root of the component. Default `running: false`, supports double-direction binding `start()`, `stop()`, `restart()`. `triggered(frame-time, elapsed-time, current-frame)` Execute two time parameters in seconds before the view is drawn, and frame number starts at 1. When starting, restarting, and window resumes drawing, the first frame is separated from 0. The time when the window is blocked does not count for the next frame interval. Set `running` to `false` the frame number and time will be re-cumulated after re-starting. The running `FrameAnimation` call `restart()` will reset the frame clock and keep the current `running` binding.
+Declare a named `FrameAnimation` at the component root. Bind `running` (default false) or call `start()`, `stop()` and `restart()`. Before each draw, `triggered(frame-time, elapsed-time, current-frame)` reports the frame interval and elapsed time in seconds and the one-based frame number. The first interval after starting, restarting or resuming drawing is zero. Suspended time is excluded. Stopping resets the counters on the next start. Calling `restart()` resets the clock and preserves the current binding.
 
-Original window triggers the callback by drawing the clock, and the editor preview moves by the preview frame. The `frame-time` can be passed to `Physics3D.advance(world, frame-time, max-steps)` and the simulation still uses the world 's fixed step and frame caps. [Example of a physical clock](../examples/puzzle3d/physics_clock.xr)
+Native windows use the display clock. Live Preview uses preview frames. Pass `frame-time` to `Physics3D.advance(world, frame-time, max-steps)` to drive physics. The world keeps its fixed time step and per-frame limit. [Physics clock example](../examples/puzzle3d/physics_clock.xr)
 
-#### Game fixed step
+#### Fixed simulation steps with GameClock
 
-Declare an ID `GameClock` in the root of the component. `running` Default `false` supports two-way binding, and `start()`, `stop()`, `restart()`. `steps-per-second: int` Default is `60` and ranges from 1 to 1000. `max-steps-per-frame: int` Default is `4` and ranges from 1 to 64. The values that go beyond the range are condensed to the nearest boundary.
+Declare a named `GameClock` at the component root. Its `running` property defaults to false and supports two-way binding. Use `start()`, `stop()` and `restart()` for explicit control. The default `steps-per-second` is 60, clamped to 1–1000. The default `max-steps-per-frame` is 4, clamped to 1–64.
 
 ```xr
 simulation := GameClock {
@@ -6380,7 +6430,7 @@ In **Turn Relay**, switch between the 8 × 6 Signal Yard and the 7 × 5 Crossing
 
 `GridTurnGame.reload-stage(contents: string) -> bool` applies a valid board of the same size to the running match. A moved gate keeps its open state, and the current units must still occupy walkable cells. Movement checks new walls and costs before entering its next cell. The stage edit is saved with the current history step when the board settles. A change in dimensions starts a fresh match.
 
-#### Touch screen poles and action buttons
+#### Touchscreen joysticks and action buttons
 
 Import `VirtualJoystick2D` and `TouchActionButton2D` from `xrack/ui/game2d.xr`. Rocker output `horizontal`, `vertical` and `strength`. The two axes are between -1 and 1 and are positive right and down, and the length of the composite tilt is 1 full of poles. `dead-zone` Sets the circle dead zone at the rate of the swing drive, default 0.15. After setting `floating: true`, this time press the lower position to be the point of origin of the roller.
 
@@ -6431,7 +6481,7 @@ Import `GameHealth`, `DamageMode` and `DamageOutcome` from `xrack/ui/health.xr`.
 
 2D **Checkpoint Courier** yellow bricks consume shields, red bricks directly damage the body of the car and trigger the rebirth of the checkpoint. 3D **Orb Courier** received the same component from the ballistic impact and showed that the shield was depleted using material changes in the receiver. [2D Example](../examples/beacon-relay/checkpoint-courier.xr) · [3D Example](../examples/relay-outpost/orb-courier.xr) · [Component Source](../crates/xrack/ui/health.xr)
 
-#### Live value of dynamic entity GameHealthPool
+#### Health for dynamic entities with GameHealthPool
 
 Import from `xrack/ui/health.xr` `GameHealthPool`. Call `register(id: string, health: int, shield: int) -> bool` at entity generation to create independent life value, shield and injury protection for SID. Empty ID or repeat ID returns `false` and remains unchanged. `state-of(id) -> GameHealthState` You can bind to a blood strip and return to a state of zero if you cannot find it. `entries: [GameHealthEntry]` Provides a read-only model containing ID and life status.
 
@@ -6474,7 +6524,7 @@ Call `advance(seconds)` in `GameClock.step` and then decide whether to search fo
 | `has-hit(id: string) -> bool` | Ask if the target has been identified in the attack. Updated when read in `hit`. |
 | `cancel(ticket: int) -> bool` | The old instrument lapses when the current attack is cancelled and the old instrument returns to idle space. |
 
-#### Control the attack window with animated tags
+#### Control attack windows with animation markers
 
 `begin-marked(action: AttackAction, track: AttackMarkerTrack) -> int` Lock the attack to a single positive animation. `AttackAction` Declares the assailant, camp, friendly rules and the amount of damage. `AttackMarkerTrack` Specifies the session `clip`, and the different `open-marker` and `close-marker`. The instrument is generated in a forward swing, with the length of the front and back shaking changing with the clips and the rate of play.
 
@@ -6489,7 +6539,7 @@ Call `advance(seconds)` in `GameClock.step` and then decide whether to search fo
 
 Run `bazel run //examples/relay-outpost:play_sparring_yard`, or open **Sparring Yard** VS Code. Use left `PhysicsWorld2D.overlap-box` and right `Physics3D.shape-overlap`. Use **Step in** a practicer that can reach a distance, **Query** toggle queries and tag sources, **Speed** to play more normally and double. Blue teammates keep full of blood. [Examples of practice fields](../examples/relay-outpost/sparring-yard.xr) · [Component Source](../crates/xrack/ui/attack.xr)
 
-#### Continuous hit test for animated hanger
+#### Continuous hit testing for animated attachments
 
 At `window-opened` sample start-up hanger, track the previous sample point during the mid-term and `window-closing` submit the last paragraph. 2D can map the sprite to a custom hanger, using `PhysicsWorld2D.sweep-circle-all` to search for the conjunct between the adjacent points. 3D can be used `Scene3D.mesh-animation-node` to obtain a nodal attitude at the marking time, apply the model and then sweep with `Physics3D.shape-cast-all`. Give the result of the hit to the original assault document to weigh it.
 
@@ -6537,7 +6587,7 @@ Call in fixed step `tick()`. Each skill press `recharge` one layer recovery capa
 
 **Prism Transfer** Take the same prism at the 2D map as the 3D lens and keep their respective target types. Press **Prime** to enable a brief increase. Click Prism to start applying and press **Step** push. The shield will be closed during the application, the target will be lost, the reservation will be released and the energy will not be withheld. Released after recovery until the prism is full. Run `bazel run //examples/relay-outpost:play_prism_transfer`, or open an example preview for VS Code. [Component Source](../crates/xrack/ui/abilities.xr) · [Prism Transfer Example](../examples/relay-outpost/prism-transfer.xr)
 
-#### Continuous status and attribute correction GameEffects
+#### Persistent effects and attribute modifiers with GameEffects
 
 Import from `xrack/ui/status_effects.xr` `GameEffects` and declare the only `id` effect in `definitions: [EffectSpec]`. Each actor can hold a separate set of examples. `tick()` will be delivered to `GameClock.step` or to a physical fixed substep. `duration` and `interval` are both fixed steps, the former must be positive, and the latter is triggered by a 0-hour closure cycle. `interval` The first cycle is calculated from the time of application and cannot exceed `duration` when greater than 0.
 
@@ -7098,7 +7148,7 @@ Run **Drift Yard** with a save file to continue in a fresh process. **Save** rep
 bazel run --config=vsix //examples/beacon-relay:play_drift_yard -- --save-file ./drift-yard-save.json
 ```
 
-#### Single Encounter
+#### Encounters and spawn waves
 
 Import `GameEncounter`, `EncounterWave`, `EncounterSpawn` and `EncounterPosition` from `xrack/ui/encounter.xr`. Declares `waves` wave id, title, pre-open `delay` and generation table. Each article `EncounterSpawn` designate entity `kind`, Benboon `time` and place of birth. Time is used in seconds, which are not decreasing in descending order, and the same time is generated in the order of the declaration. Birthplace is available `At2D(point2d)` or `At3D(point3d)`. The component will verify and copy the entire production table at the beginning of the round, and the configuration saved in the game will remain stable.
 
@@ -7114,7 +7164,7 @@ Import `GameEncounter`, `EncounterWave`, `EncounterSpawn` and `EncounterPosition
 
 Run `bazel run //examples/relay-outpost:play_relay_watch`, or open **Relay Watch** VS Code. On the left is a clickable 2D map, and on the right is a real 3D pick-up to intercept the same entity. Switch **Clock: Manual** allows step-by-step observation of maximum presence, queues and waiting between waves. [Example:](../examples/relay-outpost/relay-watch.xr) · [Component Source](../crates/xrack/ui/encounter.xr)
 
-#### Movement from Level Birth Mark Entity
+#### Spawn entities from level markers
 
 Import `GameStageEncounter`, `StageWave` and `StageSpawn` from `xrack/ui/stage_encounter.xr`. Use `marker` in wavelengths to quote text at the level of Kari `spawn` ID, and fill in this inner `time`. `kind` When space is available, the name of the prefabricated is taken from the label of the birth mark. Achieves a pure back tune `placement(id)`, returns `TileStage3D.placement(id)`. All birth marks and scheduling forms are verified at the beginning of the period before the wavelength is submitted.
 
@@ -7128,13 +7178,13 @@ Drive both views with `actors`. `spawned(actor)`, `retired(actor, reason)` and `
 bazel run //examples/beacon-relay:play_depot_launch
 ```
 
-#### Relay Defensive Guard
+#### Relay Defense
 
 Run `bazel run //examples/relay-outpost:play_relay_defense`, or open **Relay Defense** VS Code. The towers in both views share the same deployment status. The empty tower space was built at three points, and the base tower fired flying shells and reached the target before the blood was seized. After an upgrade of 2 points, the tower is replaced by an instant pulse, increased range and damage, and reduced subsequent cooling. Every target intercepted receives 1 point of resources. You can also click on the moving target to launch the pulse manually. The escorts were shielded and the target would be damaged at the base when it reached its final destination, and the two waves would prevail.
 
 The scene `Path3D` announces the course, starts with the path prepared for the viewport. Every fixed step `Scene3D.path-position` updates the entities present, maps and 3D to pick up shared positions and IDs. `GameEncounter.spawned` The life value of the registered entity, which is settled by hit `GameAttack` and `GameHealthPool` and exits simultaneously removes the model and the vital value record. The arrival of the terminal was preceded by a settlement of the damage to the base and a decision on whether to clear the site to prevent the last leaking target from triggering a victory within the same frame as the destruction of the base. [Level Source](../examples/relay-outpost/relay-defense.xr)
 
-#### Defensive tower range, ensnaring and cooling GameTurrets
+#### Range, targeting and cooldowns with GameTurrets
 
 Import `GameTurrets`, `TurretSpec`, `TurretTarget` and `TurretPriority` from `xrack/ui/turret.xr`. `TurretSpec` Defines the tower position ID, position, range, firing interval, injury and priority. Candidate targets provide stable ID, location in the same coordinates and route progress. The flat play can place the target and tower at the same height.
 
@@ -7146,7 +7196,7 @@ Import `GameTurrets`, `TurretSpec`, `TurretTarget` and `TurretPriority` from `xr
 | `fired(shot)`, `turrets: [TurretState]` | The cooling state was submitted and a shooting incident was launched. The event carries the launcher, the target, the coordinates, the injury and the mode, which can be handed over `GameHealthPool` or used to generate ballistics. |
 | `remove(id: string) -> bool`, `clear()` | Dismantling of a tower or emptying of all deployments. |
 
-#### Multiple Missiles
+#### Multiple projectiles
 
 Import `GameProjectiles`, `ProjectileLaunch` and `ProjectileTarget` from `xrack/ui/projectiles.xr`. Convert the launch event of the tower to `launch(spec: ProjectileLaunch) -> string` specifying the launcher, target ID, birth location, speed, exposure radius, lifetime and injury. A valid launch back to the new shell ID. `projectiles` is a read-only model that can be drawn with the same coordinates driven 2D and 3D.
 
@@ -7160,7 +7210,7 @@ Import `GameProjectiles`, `ProjectileLaunch` and `ProjectileTarget` from `xrack/
 
 **Relay Defense** Build a base tower and switch the manual clock, gradually observing that the shell appears in two views before arriving to settle the hit. If a manual pulse destroys the target first, the body of the bullet that remains on the road will fail. [Show Source](../examples/relay-outpost/relay-defense.xr)
 
-#### Text Map and Topography Editor TileLevelCodec
+#### Text maps and terrain editing with TileLevelCodec
 
 Import `TileLevelCodec`, `TileLevel`, `TileLevelDocument` and `TileLevelIssue` from `xrack/ui/tile_level.xr`. Maps are separated by spaces or tabs in rows, `.` for empty spaces, `#` for walls, `S` and `G` for entrances and endpoints, respectively.
 
@@ -7173,7 +7223,7 @@ S . #
 
 Open **Map editor…** in Grid Defense, click the grid to place or remove the wall, or rewrite the text `S` and `G`. Click **Start on this map** to switch the 2D map to the 3D scene at the same time. The illustrative map for Grid Defense is 8 x 5. Backplay and archiving will be carried with a custom map and loaded with a window change. The early version of Grid Defense's playback is still using the original map. [Map Component](../crates/xrack/ui/tile_level.xr) · [Example of level editing](../examples/relay-outpost/grid-defense.xr)
 
-#### Seed maze GameMaze
+#### Seeded mazes with GameMaze
 
 Import `GameMaze`, `MazeOptions`, `MazeResult` and `MazeIssue` from `xrack/ui/tile_level.xr`. Call `generate(options: MazeOptions) -> MazeResult` and check the issue before using the generated `TileLevel`, route or dead ends.
 
@@ -7196,7 +7246,7 @@ The exit is in the room from the entrance, at the shortest distance possible. `r
 
 **Seed Labyrinth** Supports the exchange of seeds, switch shortcuts, displaying routes, and clicking on the map to arrange for a car to find a road. Click **Drive to exit** to see the cars on both sides arriving at the exit along the same route. Run `bazel run --config=vsix //examples/beacon-relay:play_seed_labyrinth`, or open an example preview for VS Code. [Generator Source](../crates/xrack/ui/tile_level.xr) · [Example of a double-viewed mouth](../examples/beacon-relay/seed-labyrinth.xr)
 
-#### Partition Loading and Status Retain GameChunkStream
+#### Region loading and state retention with GameChunkStream
 
 Import `GameChunkStream`, `ChunkCoordinate`, `ChunkFocus`, `ChunkTicket` and `ChunkPlan` from `xrack/ui/chunk_stream.xr`. Use `plan(ChunkFocus::Planar(point))` or `plan(ChunkFocus::Spatial(point))` to calculate the partition near the player. 2D uses X/Y, 3D using X/Z, map to the same integer grid by `planar-size` and `spatial-size`. Negative number coordinates are rounded down.
 
@@ -7208,7 +7258,7 @@ You can call `remember(chunk, snapshot)`, save `CheckpointSnapshot`, use `id` bl
 
 A pure correction `can-request(coordinate: ChunkCoordinate) -> bool` can be achieved to control which candidates allow new requests to be made. For example, the block was suspended after the document failed, and resources were restored and reprogrammed.
 
-#### background for partition grid import ChunkMeshSlot3D
+#### Background mesh loading with ChunkMeshSlot3D
 
 Import `ChunkMeshSlot3D` and `ChunkMeshResult` from `xrack/ui/chunk_mesh.xr`. Declare `MeshLoader3D` in the resource-owned `.xr` file, using the relative file path as the basis. A pair of slots and loaders can be used repeatedly.
 
@@ -7259,7 +7309,7 @@ bazel build --config=vsix //examples/beacon-relay:outpost_traverse_bundle
 
 After depression `outpost-traverse.zip`, leave `sector-assets` next to the executable. The program reads glTF from this directory and can be started with any working directory `--save-file` to assign archive. When running the example directly through Bazel, the program finds the resource from runfiles.
 
-#### Synchronization of diagram maps, walls and collisions TileWorld3D
+#### Synchronize tiles, walls and collisions with TileWorld3D
 
 Import `TileWorld3D` and `TileWorldResult` from `xrack/ui/tile_world3d.xr`. Turn the `TileLevelCodec` read-out level `apply(level)` to `level` drive `TileMap2D` after submission, and `scene` drive `SceneView3D`. The components create the same set of 3D floors and walls. with `origin` the upper left corner of the grid, with the column growing along +X, the row growing along +Z. `cell-size`, `wall-height` and `floor-depth` use world units. `cell-center(index)` The center of the grid floor is accessible.
 
@@ -7273,7 +7323,7 @@ The component consolidates a continuous wall in a row into a box. `body-at(index
 bazel run //examples/beacon-relay:play_tile_fabric
 ```
 
-#### 2D Chart Lights and Covers
+#### 2D tile lighting and occlusion
 
 Import from `xrack/ui/tile_lighting.xr` `TileLight2D`. Ties the impact map `tiles`, `map-columns` and the grid size to the lamp, setting the map local coordinates `center` and `radius`. `blocking` Default is `[1]` and you can specify multiple unlighted block numbers. `strength` Controls the proportion of the light centre removed from the dark layer from 0 to 1.
 
@@ -7297,7 +7347,7 @@ Place Canvas above the map and lighted role and use the same set of local coordi
 
 Closes or opens the central door again at **Tile Fabric** the rear point **Turn on lights** where the map is loaded. The visible status of the 2D shadows and beacons will be updated, and the 3D scene on the right will also display the corresponding wall. [Example:](../examples/beacon-relay/tile-fabric.xr)
 
-#### 2D Discover Mist
+#### Fog of war in 2D
 
 The exploration controller merges up to 16 observers. An observed tile becomes visible, then returns to remembered when the last observer loses sight of it. Failed loads leave both the live model and the discovery count intact.
 
@@ -7395,7 +7445,7 @@ Direction follows the decorator to write to a file, for example, `2@6` means tha
 
 Leave the bottom topography `TileMap2D`, place it before and after the role `TileStageLayerView2D` and bind it `layers` to the level. Sets the same atlas and grid sizes for both groups of views, and selects the drawing position with `plane`. Marker Workshop **Floor art** and **Canopy** select the layer, **Brush** toggle the block or erase it. [Example:](../examples/beacon-relay/marker-workshop.xr)
 
-#### 3D search for TileStageNavigator3D of the block level
+#### 3D grid navigation with TileStageNavigator3D
 
 Import `TileStageNavigator3D` and `TileStageTravelState3D` from `xrack/ui/stage_navigation.xr`. Tie `TileStage3D.stage.level` and `revision` to the navigation component, map `cell-at(feet)` the world footpoint to the grid, and return `cell-center(cell)` to the ground coordinates of the cell centre. `destination` is the target grid that can be bound to the mark `placement(id).marker.cell`.
 
@@ -7572,7 +7622,7 @@ Write operation returns `InventoryResult`. `Applied` denotes successful submissi
 
 Run `bazel run //examples/relay-outpost:play_relay_foundry`, or open an example in VS Code. Click on the parts on the 3D workstation to pick up or use panel buttons. Two metal plates together occupy a slot. If the waste takes the second slot, the waste is returned and the battery is taken. Synthetic relays click on the console installation. [RelayFoundry Example](../examples/relay-outpost/relay-foundry.xr)
 
-#### Formula & Batch Synth GameCrafting
+#### Recipes and batch crafting with GameCrafting
 
 Import `GameCrafting` and `CraftRecipe` from `xrack/ui/crafting.xr`. The formula has a unique `id` and states `ingredients`, `tools` and `products`. When multiple batches are synthesized, the material and product multiply by several batches, and the tool needs only to keep the specified number of formulations on the table. Use `unlocked(id)` to access blueprints, mission progress or skill levels.
 
@@ -7582,7 +7632,7 @@ Existing backpacks have direct access to formulation components. Transfer `inspe
 
 **Workshop Relay** Displays the same synthesis with 2D backpacks and 3D workstations. First load and unlock blueprints, and attempts to synthesize the pack will retain the original inventory. The point **Trim ore** removes a surplus ore, and material consumption will free up the slot. The finished product appears at the 3D workstation and the calibration is left in the backpack. Run `bazel run //examples/relay-outpost:play_workshop_relay`, or open an example in VS Code. [Component Source](../crates/xrack/ui/crafting.xr) · [Workshop Relay Example](../examples/relay-outpost/workshop-relay.xr)
 
-#### Weighted Falling and Picking GameLootTable
+#### Weighted loot drops with GameLootTable
 
 Import from `xrack/ui/game_loot.xr` `GameLootTable`. Each article `LootEntry` declares the integer number `weight` and the result can be `LootOutcome::Item(id, minimum, maximum)` or `Nothing`. An entry with a weight of 0 will not be drawn, and the total of positive weights will be at most 2147483648. Quantities contain two ends and can contain up to 2147483648 values.
 
@@ -7604,7 +7654,7 @@ Available `equipped(slot)` to read objects ID, `snapshot()` to obtain a separate
 
 **Loadout Relay** Demonstration in 2D panel and 3D runway of the same car. The old motor will be rejected when it is packed with backpacks and replaced with slots that can be released by the new motor. Switching up the enhanced motor rate from 2.5 to 4.5, the second two images of the armour will show a new state of protection. Run `bazel run //examples/relay-outpost:play_loadout_relay`, or open an example preview for VS Code. [Component Source](../crates/xrack/ui/equipment.xr) · [Loadout Relay Example](../examples/relay-outpost/loadout-relay.xr)
 
-#### Game Checkpoint and Rebirth
+#### Checkpoints and respawning
 
 From `xrack/ui/checkpoints.xr` Import `GameCheckpoint`, `CheckpointSnapshot`, `CheckpointSpawn`, `CheckpointField`, `CheckpointValue` and `CheckpointData`. Saves a check point in the current running using `capture(snapshot)`. Snapshot contains non-empty `id`, `CheckpointSpawn::At2D(position)` or `At3D(position)` and applies the name sections that are saved. Field values support Boolean, integer, floating point, string and 2D/3D coordinates.
 
@@ -7857,7 +7907,7 @@ Import `GameReplayArchiveCodec` and `GameReplayArchive` from `xrack/ui/replay_ar
 bazel run //examples/beacon-relay:play_drift_replay -- --replay-file ./drift.replay.json
 ```
 
-#### Midway archiving and renewal
+#### Mid-session saves and resume
 
 The ordinary counterpart of Grid Defense also records successful construction, demolition and opening orders. Open **Replay & checkpoint…** while fighting, click **Save checkpoint** to save to the current archive slot. **Continue saved** Reads slots, **Continue from text** resumes from pasted command log. Recovery will rebuild the battlefield in separate phases in the independent counterpart, and all orders will be replaced after they have been successfully applied. Retain the original match when orders are cancelled or cannot be executed. Plays again in a restored position **Step 0.25 s** one step, or switch to **Clock: Live**. The subsequent order is then entered in the log and can be saved again.
 
@@ -7867,7 +7917,7 @@ Previews use the archive slots in the current session, and cross previews can co
 bazel run //examples/relay-outpost:play_grid_defense -- --save-file ./grid-defense.save
 ```
 
-#### Random number of re-emerging games GameRandom
+#### Reproducible randomness with GameRandom
 
 Import from `xrack/ui/game_random.xr` `GameRandom`. Each example has its own random status. Starts a single game with `reset(seed: int)` to assign individual examples of components for the brush, fall or pure visual effects, and sets their own sequences through `stream`. Seed 0 is used for unnotified reset cases. After changing `stream`, use `reset` to enable the new sequence.
 
@@ -7882,17 +7932,17 @@ The generator 's status is being pushed to `(state * 1664525 + 1013904223) % 429
 
 Grid Defense **Next seed** sets the next torrent. The torrent will be recorded with the opening order and will be replayed at the same time as 2D and 3D reconnaissance aircraft colouring and shot down **Salvage**. The non-parallel start-up command in the old replay is to use torrent 0. [Random Number Component](../crates/xrack/ui/game_random.xr) · [Example of level](../examples/relay-outpost/grid-defense.xr)
 
-#### Merge Game Input Sources
+#### Combine game input sources
 
 Import `GameInputMixer` and `GameInputSource` from `xrack/ui/replay.xr`. Keyboard, touch screen, and host input using one stable source ID each, submitting their own `GameInputFrame` by `submit(source)`. Each source can be configured `dead-zone`. The movement and perspective, respectively, select the sources that are the strongest after integration and follow the order of registration in the same range.
 
 Keep an action `held` when pressed by either source. Global releases occur only when the last source is released or `disconnect(id)`. Submit short-pressed `pressed` with `released` both sides to the next `consume()`. The border should be submitted in the order in which the input is updated. Each fixed step is used once `consume()` to remove and clear the edges, keep the axes and hold them down. Returns values can be passed directly to `GameReplay.advance()`.
 
-Run `bazel run //examples/beacon-relay:play_input_relay`, or open an example in VS Code. Keys and touchshields can move cars. MacOS, Windows, Linux raw windows and a focused VS Code preview panel can receive handle input supported by their respective platforms. You can also use **Sim pad right** and **Tap sim pad pulse** to simulate handle input. Points **Record input** Record movement and pulses, replay **Replay input**. [Input Relay Example](../examples/beacon-relay/input-relay.xr)
+Run `bazel run //examples/beacon-relay:play_input_relay`, or open an example in VS Code. Keys and touchshields can move cars. macOS, Windows, Linux raw windows and a focused VS Code preview panel can receive handle input supported by their respective platforms. You can also use **Sim pad right** and **Tap sim pad pulse** to simulate handle input. Points **Record input** Record movement and pulses, replay **Replay input**. [Input Relay Example](../examples/beacon-relay/input-relay.xr)
 
-#### Original Handheld Incident
+#### Native gamepad events
 
-You can subscribe to the root `Window` or `ApplicationWindow` declaration `gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger)`. MacOS host uses a device that is connected to and supports Extended Gamepad. Windows hosts use the system XInput to track up to four controllers to sample connected devices in a focused input session. The current Focus Window receives initial snapshots and subsequent changes. Neutral snapshots sent `connected == false` when disconnected, lost focus and windows are masked. Device ID remains stable within the current window input session and should be registered according to the source of the newly received snapshot once the focus is re-introduced. [Microsoft XInput Document](https://learn.microsoft.com/en-us/windows/win32/xinput/getting-started-with-xinput)
+You can subscribe to the root `Window` or `ApplicationWindow` declaration `gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger)`. macOS host uses a device that is connected to and supports Extended Gamepad. Windows hosts use the system XInput to track up to four controllers to sample connected devices in a focused input session. The current Focus Window receives initial snapshots and subsequent changes. Neutral snapshots sent `connected == false` when disconnected, lost focus and windows are masked. Device ID remains stable within the current window input session and should be registered according to the source of the newly received snapshot once the focus is re-introduced. [Microsoft XInput Document](https://learn.microsoft.com/en-us/windows/win32/xinput/getting-started-with-xinput)
 
 Linux x 64 and arm64 hosts found standard evdev handles from the current user-readable `/dev/input/event*`. The Digital Direction Key and the Hat axis share the same set of directional signs, and the roller and trigger are harmonized to the extent reported by the device. The host changes the event frame delivery status along the inner core. Enter that the current state of the device is read and synchronized when the queue spills. Turns off the device handle of the session after loss of focus. [Linux handle code](https://docs.kernel.org/input/gamepad.html)
 
@@ -7900,7 +7950,7 @@ Linux x 64 and arm64 hosts found standard evdev handles from the current user-re
 
 The 3D Gap Runner also uses this set of events. Left clicks or arrow keys control the movement, and the lower side key requests a buffer jump. The game removes the moving input of the handle when the fixed physical step consumption is short. [Gap Runner Example](../examples/relay-outpost/gap-runner.xr)
 
-#### Hand handle action map and change keys
+#### Gamepad mappings and rebinding
 
 Import `GamepadInputMapper`, `GamepadButtonBinding`, `GamepadButtons` and `GamepadMovement` from `xrack/ui/replay.xr`. Declare in `default-bindings` the image of the game action with a button, each `action` is a positive single bit sign, such as `1` for jumping. Multiple buttons bind to the same action, and the rest of the buttons keep the action when one of them is released.
 
@@ -7912,7 +7962,7 @@ Call in Windows return `submit-gamepad(device, connected, left-stick, right-stic
 
 Click on **Pulse** for a small car example, press any hand handle key available, or click **Sim East press** for a demonstration. Click again **Cancel binding** will cancel. When you change the key successfully, the preview heat load will keep the key. [Input Relay Example](../examples/beacon-relay/input-relay.xr)
 
-#### Save handle configuration
+#### Save gamepad profiles
 
 `active-profile` Reads the currently valid `GamepadProfile`. Sets the interface available `configure-profile(profile)` to apply a key map, move the plane, roller dead zone and directional switch at a time. Changes to the swing pole set will recalculate the input with the current sample and keep holding the action.
 
@@ -7920,7 +7970,7 @@ Click on **Pulse** for a small car example, press any hand handle key available,
 
 Run `bazel run //examples/beacon-relay:play_input_relay -- --profile-file .tools/input-profile.json`. Click **Pulse** to change the key, the example will save the configuration and start again in the same path. [Small car host achieved](../examples/beacon-relay/play_input_relay.rs)
 
-#### Local Multihandel Input
+#### Local multiplayer gamepads
 
 Import `GamepadPlayerRouter` and `GamepadSnapshot` from `xrack/ui/replay.xr`. Seal the handle event of the window as a snapshot and hand it over `submit-gamepad(snapshot)`. The router passes `player-input(player, snapshot)` each input to the player holding the handle. Each player can have its own `GamepadInputMapper`, action map and archive configuration.
 
@@ -7938,7 +7988,7 @@ Bind `separation` to the distance between the players and call `advance(seconds)
 
 In [Duo Relay](../examples/beacon-relay/duo-relay.xr), activate the second **Sim pad** and choose **Drive right**. When the players separate, try **Show 3D** and **Stack panes**. **Regroup** brings the players together and merges the views.
 
-#### 3D Physical clock and rendering plug-in
+#### 3D physics clock and render interpolation
 
 - `Physics3D.advance(world, elapsed, max-steps)` Receives the number of seconds that actually pass by, at the fixed long substep specified at the time of creation of the world, and returns the number of executed steps. The limit is between 1 and 128. Complete substep `Physics3D.dropped-time(world)` in excess of the limit, with less than one step cumulative to the next call. Available `Physics3D.simulation-time(world)` to read submitted analog seconds.
 - `Physics3D.advance-realtime(world, max-steps)` Uses a single-modular clock, which can be driven by `Timer`. First call to establish benchmarks. Timeout, recovery, speed change, manual progress, clearing the world or re-establishing the benchmark when cutting to the number of visible seconds.
@@ -7947,7 +7997,7 @@ In [Duo Relay](../examples/beacon-relay/duo-relay.xr), activate the second **Sim
 
 Incident reports cover the most recent call at least one step in implementation. The induction areas that occur within a batch call are kept in place for entry, departure, entropy and role collisions. You can continue to display plug-in values when you drive back 0, and use the return step to decide whether or not to consume an event. [Carton frame, plug-in value and one-step example](../examples/puzzle3d/physics_clock.xr)
 
-#### 3D Repositor and Release of the Congener
+#### Kinematic takeover and release
 
 `Physics3D.set-kinematic(world, body, true)` Switch dynamic agonists to motoristic control, while removing existing speeds and one-time and continuous force and twist. Call `Physics3D.set-kinematic(world, body, false)` to release the amphibious body, following the velocity and angular velocity of the last submitted physical learning. No moving step corresponds to zero speed. Targets that had not been implemented before their release would be abandoned. Mode toggle using the handle, collision body, joint and mass properties, and the state can be read by binding `Physics3D.is-kinematic(world, body)`.
 
@@ -7955,7 +8005,7 @@ Incident reports cover the most recent call at least one step in implementation.
 
 An ambulatory mosaic consisting of a cam or its complex can be released into a dynamic trombone, or may be of mass during the takeover. Triangular meshes and hypermolecular kinetics support target positions. The release request returns `false` with the switch request for the fixed core, sensor area, role controller. [Example of pivotal, takeover and release](../examples/puzzle3d/physics_kinematic.xr)
 
-#### 3D Congener Mass Properties
+#### Rigid body mass properties
 
 Quality settings are used for dynamic and releaseable cams. The positive mass given at the time of creation is distributed according to the flat density of the collision object, and the mass is 0, creating a fixed contours. The settings below are implemented in the back-to-back and are included in the calculation of the next force or impulse immediately after success.
 
@@ -7976,7 +8026,7 @@ Dynamic `RigidBody3D` can bind `mass-mode: string` to update the quality propert
 
 Toggle mode maintains the position, velocity, collision shape, handle and joint of the amphibians. has an invalid configuration frame to retain the last valid quality attribute. View five modes by clicking on **Next mass mode** in VS Code selection `RigidBodyMassModesDemo`; Click **Set world density** after selecting `default-density` to see that the mass is updated by the total volume of the collision. [Example of declarative quality mode](../examples/puzzle3d/spatial_physics.xr)
 
-#### 3D Physical material
+#### Physics materials in 3D
 
 `Physics3D.set-material(world, body, static-friction, dynamic-friction, restitution)` Sets the material of a fixed, dynamic or kinetic body in the callback, and applies to all collisions of this body. The friction coefficient shall be limited and greater than or equal to 0, with an elastic range of 0 to 1. Invalid parameter, invalid handle, and induction return `false`. The `friction` that is brought into the creation of the entropy is also initialised by two friction coefficients.
 
@@ -7986,7 +8036,7 @@ The coefficient for both parties is averaged by the Rapier default rule. still o
 
 The current Rapier version will lose the cut-off frictions under certain axe locks, such as the simultaneous locking of an all-rotation axis into a directional shift axis in contact with the plane. Example: Saves two degrees of squares to move the freedom of squares.
 
-#### 3D Physical ray query
+#### 3D ray queries
 
 `Physics3D.ray-cast(world, origin, direction, max-distance, group-mask?, ignore-body?, include-sensors?)` returns the nearest `physicshit3d` and contains `body: int`, `distance: float`, `position: point3d`, `normal: vector3d` and `sensor: bool`. When missed `body` is 0. `Physics3D.ray-cast-all` Same parameter, returns `[physicshit3d]`. Each congener retains the nearest nodal point, arranged from a close to a distant distance from world space, increasing by the handle of the agonist when the distance is the same.
 
@@ -7994,7 +8044,7 @@ Query is consolidated and non-zero, using world units. When the starting point i
 
 Default query for all 32 groups, i-bit `group-mask` to select i-group. You can use `ignore-body` to skip the function of sending a ray, the default 0 means that you do not skip any rigid body. `include-sensors` Default closes. After opening, the intersection of the induction zone also appears in the distance sorting, `sensor` is true. Model interface support `Model.count`, `Model.at` and iterative. [Example of physical rays](../examples/puzzle3d/physics_ray_cast.xr)
 
-#### 3D Physical volume query
+#### 3D volume queries
 
 `Physics3D.shape-cast(world, center, rotation, shapes, direction, max-distance, group-mask?, ignore-body?, include-sensors?)` Move the whole volume along the world direction and remain in the direction of the sweep. Returned `physicshit3d` contains points of contact on the collision body and a line of approach towards the detector, `distance` being the worldwide unit in which the detector moves. The starting point already overlaps with a distance of 0. for the same parameter `Physics3D.shape-cast-all` each homogeneity retains one of the earliest contacts, sorted by distance and handle.
 
@@ -8002,7 +8052,7 @@ Default query for all 32 groups, i-bit `group-mask` to select i-group. You can u
 
 `shapes` Follow `add-body` list of records. The detector body may consist of boxes, balls, capsules, cylinders, cones, cones, cones and cones and their combinations, with each component following a local position and size. The terrain, the triangle mesh and the face of peace in the world can also be the subject of inquiries. (c) A list of non-targets or emptys returned when an empty detector, illegal dimensions, or using a plane, dent or height map as a detector. [Examples of physical space queries](../examples/puzzle3d/physics_ray_cast.xr)
 
-#### 3D Physical Role Control
+#### 3D character control
 
 `Physics3D.add-character(world, center, radius, segment-height)` Creates a straight capsule role and returns the brevity handle. The total capsule is `segment-height + 2 * radius`. The role is straight along the +Y axis of the world, initially using gravitational force of the world, reading through `Physics3D.position` the center of the step.
 
@@ -8031,7 +8081,7 @@ Set `air-jumps` and `air-jump-speed` directly on an authored `CharacterControlle
 
 Run `bazel run --config=vsix //examples/relay-outpost:play_maintenance_run`, or open **Maintenance Run** VS Code. Click to move with **A / D** and **C** to get down or get up. You can try to stand up under the dwarves and get out of the tunnel and use it again. **Space** Jump on the platform. You can also verify the prompt passage of a request to get up in the same role at a point inside the channel **Raise roof**. [Example:](../examples/relay-outpost/maintenance-run.xr)
 
-#### 3D Rolling and Jumping Walls
+#### Wall sliding and wall jumps in 3D
 
 Set up wall actions for the capsule created by the program `Physics3D.set-character-wall-options(world, body, slide-speed, jump-speed, lock-seconds)`. The role can slide at speed as it moves towards the near-stretched collision surface and jumps along the horizontal extralegal line of the contact surface. The speed of slide and horizontal roll-out is used in world units per second, and the vertical rate of jump is still specified by the jump request. Ordinary ground jump, ex-terrestrial grace periods and buffer requests follow the original interface. The buffer re-checks wall contact at the beginning of the simulation step.
 
@@ -8043,7 +8093,7 @@ Click **Wall Chamber** on **Practice route** the character will rotate through t
 bazel run //examples/puzzle3d:play_wall_chamber
 ```
 
-#### 3D ladder LadderMotion3D
+#### Ladders with LadderMotion3D
 
 Import `LadderMotion3D` and `LadderRegion3D` from `xrack/ui/ladder_motion.xr`. Ties the handle to `character` the corresponding `world` and the current total capsule height `body-height`. Ladder area `origin` is the bottom foot point, `height` from the bottom to the top foot point, `grab-radius` specifies the horizontal radius of the capable ladder. Use X/Z `top-exit` to specify the exit of the platform after the top foot point to be placed slightly above the surface of the platform, leaving a collision gap between the stairs. Each region uses the only `id`.
 
@@ -8053,7 +8103,7 @@ Run `bazel run --config=vsix //examples/relay-outpost:play_relay_ladder`, or ope
 
 Click **Route up** or **Route down** after opening the doorboard, the same physical character will automatically walk to the ladder, climb and continue at the actual drop point. Close the door on the way up, the characters will stop below the doorboard and continue to cross the door once. Use **Stop route** to stop the current route and untie the ladder.
 
-#### 3D Dynamic Monument Control
+#### Dynamic rigid body control
 
 The following operations are called in the callback, and the force, impulse, velocity and power points entered use the world coordinates. Active dynamically returning `true`. Return `false` when the handle is disabled, the rodent type is not applicable or out of range is entered.
 
@@ -8188,7 +8238,7 @@ Run `bazel run //examples/beacon-relay:play_grapple_relay` or open **Grapple Rel
 
 [Example of step-by-step force and eccentricity](../examples/puzzle3d/body_dynamics.xr) Displays both the speed of the line and the speed of the angle.
 
-#### 2D and 3D Physical Capture
+#### Grabbing physics objects in 2D and 3D
 
 Import `PhysicsGrab2D`, `PhysicsGrab3D` and `PhysicsGrabResult` from `xrack/ui/physics_grab.xr`. Call the selected world coordinates `grab(body, point)` after searching for the selected object `GameInteraction` or physical ray. The grab point is kept as a local cog and rotates with the object. Returns a positive number of instruments on success and 0 on failure. The stationary and kinetic body is uncapable and applications can continue to control them with their respective position interfaces.
 
@@ -8203,7 +8253,7 @@ Import `PhysicsGrab2D`, `PhysicsGrab3D` and `PhysicsGrabResult` from `xrack/ui/p
 
 **Cargo Grip** Displays the same operation in two separate physical worlds. Click **Set up**, **Grip cargo** and **Pull to dock** in turn, both boxes will be stopped by the middle block. Use **Via bypass**, **Cross yard** and **Pull to dock** to go around. You can also set a target by clicking on a 2D map during the grab. Run `bazel run --config=vsix //examples/beacon-relay:play_cargo_grip`, or open an example preview for VS Code. [Component Source](../crates/xrack/ui/physics_grab.xr) · [Example of a double-viewed mouth](../examples/beacon-relay/cargo-grip.xr)
 
-#### 3D Monostatic Exposure Report
+#### 3D contact reports
 
 Use `Physics3D.set-contact-reports(world, body, send, receive)` to configure a rigid body in a callback. Both directions are by default closed. When sent by one party and received by the other, the receiving party was given the point of contact for the solution. The induction area continues to use access and exit reports.
 
@@ -8223,7 +8273,7 @@ The event will not be triggered until the same counterparty has passed through a
 
 **Impact Yard** At the same time as 3D, two pens were dropped. Life values are maintained in low places, one injury is applied in high places, and subsequent continuous contact is kept quiet. Run `bazel run //examples/relay-outpost:play_impact_yard`, or open an example preview for VS Code. [Component Source](../crates/xrack/ui/impact_events.xr) · [Example Impact Yard](../examples/relay-outpost/impact-yard.xr)
 
-#### 3D Entity Contact Events
+#### 3D contact events
 
 `Physics3D.set-contact-events(world, body, enabled)` Subscriptions in return for a change in contact of a solid entity, which will be closed by default. Incidents of exposure are reported independently of the pressure. Each handle is counted only once in a contact, and multiple impact points of a complex collision body do not repeat the count. The event follows the collision grouping of the physical world, the joint contact rules and the motorized contact switch. The induction area is used `trigger-entered` and `trigger-exited`.
 
@@ -8234,7 +8284,7 @@ The event will not be triggered until the same counterparty has passed through a
 
 Exposure changes are sampled at the end of the fixed substep. Short-term impact reporting for observation within the same substep. [Example of rebound and batch step](../examples/puzzle3d/body_contacts.xr)
 
-##### Declared induction zone back to contact.
+##### Declarative Trigger3D callbacks
 
 Place `SceneView3D` under `Trigger3D`. It defines a non-stop zone by `position`, `orientation` and sub `CollisionShape3D`. Both calls receive the `int` handles of each other's hard bodies.
 
@@ -8257,7 +8307,7 @@ Read `gate.overlap-count` and `gate.overlap-handles` directly from a declared `T
 
 Open **Trigger Patrol** and move both scouts into the sensor bay. Their compound shapes produce two occupant handles. Disable the sensor to clear the set on the next step, then re-enable it or remove just one scout. [Trigger Patrol example](../examples/puzzle3d/trigger-patrol.xr)
 
-#### 3D complex collision shape
+#### Compound collision shapes
 
 `Physics3D.add-body(world, center, rotation, shapes, mass, friction, restitution)` Creates a goon in the given world position. Quality 0 is fixed and positive is the total mass of the dynamic rigid. `Physics3D.add-kinematic-body(world, center, rotation, shapes, friction, restitution)` Creates a rigid object driven by `Physics3D.set-kinematic-target`. `Physics3D.add-trigger(world, center, rotation, shapes)` Creates a fixed sensor area that can be crossed. All three interfaces return a handle.
 
@@ -8273,7 +8323,7 @@ Open **Trigger Patrol** and move both scouts into the sensor bay. Their compound
 
 Reads the shape list when you are created and keeps the synthesis in the physical world. The gap between the two pillars remains through. Parts in the induction area are in a common overlapping state, with only one entry reported when the object encounters multiple components at the same time. Empty list, invalid size or unsupported shape combination returns 0. [Examples of composite door frames](../examples/puzzle3d/compound_bodies.xr)
 
-#### 3D resource impact shape
+#### Collision shapes from 3D assets
 
 Collision shape records can be stated `mesh: string`, by `@mesh-url(...)` reference scene resources. These three types of shape `size` are resource X, Y, Z scaling, default `(1, 1, 1)`.
 
@@ -8285,7 +8335,7 @@ Collision shape records can be stated `mesh: string`, by `@mesh-url(...)` refere
 
 glTF Collision Body reads the main geometry of static postures and contains nodal changes and mirror images within the resource. Renders the animations as usual, and collision geometry is fixed when created. The same resource, zoom and shape types have recently been created out of date, and the geometry that is ready will be reused. The different components of the hybrid grid are in a state of skeletal and sensory. [Example of a model collision with topography](../examples/puzzle3d/mesh_colliders.xr)
 
-#### 3D Congenital joint
+#### Rigid body joints in 3D
 
 The joints are connected to objects in the same world with two entropy handles, at least one end of which needs to be dynamic. The anchors and axes are specified by world coordinates at the time they are created and then move with each other. The associated two ends of default do not give rise to contact and can still interact with other permitted collisions. Creates a successfully returned joint handle, failed to return 0.
 
@@ -8305,7 +8355,7 @@ callback `Physics3D.set-joint-limits(world, joint, min, max)` to update rotation
 
 **Servo Lock** Drives the 2D slide door and the 3D zipper door with a command. Points **Insert stop** Once the door is opened, the slider will be stuck in a physical block and the bolt will reach the target angle first. When the block is removed, the slide door continues to complete the remaining trip. Run `bazel run //examples/relay-outpost:play_servo_lock`, or open an example preview for VS Code. [Example: Servo Lock](../examples/relay-outpost/servo-lock.xr)
 
-##### Overload Disconnect
+##### Breaking joints under load
 
 `Physics3D.set-joint-break-impulse(world, joint, linear-limit, angular-limit) -> bool` Register two non-negative thresholds for joints. 0 Turn off corresponding tests. At the end of a fixed step, the binding, limit and motor levels are added to the absolute amount of the impulse on the same axis, and the linearity and angles are calculated for each of the three axes. If any of the enabled thresholds are exceeded, the joints are removed and the body continues to move and collide.
 
@@ -8317,10 +8367,10 @@ Put a load below the threshold on **Overload Bay** click **Load** and do more **
 
 #### 3D particles
 
-The elves, dragtails and model particles follow the profile of their respective visions. Declared launchers and record launchers attached to nodes may be partially circumscribed with their branches, and independent record launchers will follow the scene level. Anatomy acts on the surface of particles in rendering, and the launch clock and trajectory continue to advance. The main viewport, famous capture, real-time reflection and real-time shadows of model particles shared the drawings. [Example of particle anatomy](../examples/puzzle3d/particle_sections.xr)
+The sprites, dragtails and model particles follow the profile of their respective visions. Declared launchers and record launchers attached to nodes may be partially circumscribed with their branches, and independent record launchers will follow the scene level. Anatomy acts on the surface of particles in rendering, and the launch clock and trajectory continue to advance. The main viewport, famous capture, real-time reflection and real-time shadows of model particles shared the drawings. [Example of particle anatomy](../examples/puzzle3d/particle_sections.xr)
 
 
-##### Declared Particle Component
+##### Declarative particle components
 
 Places `SceneView3D` under other space nodes `ParticleSystem3D` where the effect can be encapsulated as a re-use of a component. Each system has its own `time: float` (in seconds, default 0), `seed: int` and `enabled: bool`. It can also fix, reverse or jump to any time by binding, animation or frame back-up `time`.
 
@@ -8353,16 +8403,16 @@ The launcher and the influencer use their own local transformation to inherit th
 
 When the component `SceneView3D` root is loaded `Loader3D`, its particle system follows the mounted transformation and component life cycle. Systems and visions use the same set of particle budgets, capture, reflection and model particle shadows. The use of `particle-time` continues. [Example of particle system and Loader3D](../examples/puzzle3d/particle_systems.xr)
 
-##### Particle records of the vivo
+##### Particle emitter records
 
 
 `particle-emitters` Accepts a list of launchers using a custom logname. `particle-time` is the play location in seconds, default 0, which can bind `Timer`, slider or business state. The launcher parameters, seeds and time are matched by the same frame particles, which can be suspended, reversed and jumped directly to target time. The reset of a launcher `start-time` will reset its timeline.
 
-`particle-budget: int` Controls the maximum number of particle candidates for each `SceneView3D` main viewport, catch or reflector at a time. Default 8192, value limit to 0-8192. Set to 0 to skip particle candidate preparation, GPU computing and drawing. When the budget is exceeded, the amount is allocated in the order in which the launcher is declared, and the same launcher keeps a relatively new birth record. Elves, dragtails and model particles share a scale.
+`particle-budget: int` Controls the maximum number of particle candidates for each `SceneView3D` main viewport, catch or reflector at a time. Default 8192, value limit to 0-8192. Set to 0 to skip particle candidate preparation, GPU computing and drawing. When the budget is exceeded, the amount is allocated in the order in which the launcher is declared, and the same launcher keeps a relatively new birth record. Sprites, dragtails and model particles share a scale.
 
 The launcher record is optional `max-particles: int`. Limit the launcher's candidate to 0-4096, default 4096. The launcher ceiling will be applied first and then the remaining budget will be limited by the window. The most recent candidate remains for successive launches, scheduled outbreaks and follow-on launches. The launcher stopped drawing at 000, but other launchers could still follow its birth time line. The upper limit is modified to re-samp the current time, and the same time and upper limit can be recreated.
 
-Pass. `view.render-stats()` Or VS Code **3D Stats** View the current frame of the main viewport `particle-budget`, `particle-candidates`, `particle-submitted` and `particle-prepare-micros`. When candidates reach the budget ceiling, the budget or launch volume may be adjusted accordingly. The submissions include examples of elves, dragtails and model particles, and the GPU will still address their individual lifetimes and visibility. Preparation time includes inter-natal sampling and batch preparation of CPUs, and only when statistics are available. The frame candidate, submission and preparation time is 0 when re-advertising the result. VS Code will also show the ceiling and the actual distribution of candidates by launcher. Use `emitter-id` to indicate the name of the entry. Run `bazel run //examples/puzzle3d:play_particle_affectors -- --budget` adjusts the amount, advance time or only samples the current frame. [Example of particle budget](../examples/puzzle3d/particle_affectors.xr)
+Pass. `view.render-stats()` Or VS Code **3D Stats** View the current frame of the main viewport `particle-budget`, `particle-candidates`, `particle-submitted` and `particle-prepare-micros`. When candidates reach the budget ceiling, the budget or launch volume may be adjusted accordingly. The submissions include examples of sprites, dragtails and model particles, and the GPU will still address their individual lifetimes and visibility. Preparation time includes inter-natal sampling and batch preparation of CPUs, and only when statistics are available. The frame candidate, submission and preparation time is 0 when re-advertising the result. VS Code will also show the ceiling and the actual distribution of candidates by launcher. Use `emitter-id` to indicate the name of the entry. Run `bazel run //examples/puzzle3d:play_particle_affectors -- --budget` adjusts the amount, advance time or only samples the current frame. [Example of particle budget](../examples/puzzle3d/particle_affectors.xr)
 
 | Record Fields | Type and meaning |
 | --- | --- |
@@ -8389,7 +8439,7 @@ The outbreak record can be used `position: point3d` to specify a fixed world coo
 
 Interactiveally read back to `view.hit(point)` the world hit position, and use `Model.append` to write time, quantity, duration and location to the model assigned to the launcher. Each event is chosen by default to mark the sample with a stable line in the model. Retains the particle tracks of the event when moving the event or removing other events. You can also declare `seed: int` that you clearly specify event seeds to allow re-launching with the same data. Run `bazel run //examples/puzzle3d:play_particle_trails -- --impacts` by clicking on the wall to add an explosion and drag the time axis back. Example also `burst-at(point)` returns the logical pixel coordinates in the viewer. [Example of a click launch](../examples/puzzle3d/particle_trails.xr)
 
-The launcher can add `parent: string` the name of the visible row in the viewer model, and use `parent-node: string` to select the glTF hanger of the asset. Selector supports only name, complete path and `"#索引"`. Empty Selector uses the parent's own. When the hanger is lost, hidden or renamed, the corresponding launcher pauses to draw. Line launcher records in the same line of view support the completion of the parent and glTF hanger. The parent's name can jump to the scene recording statement.
+The launcher can add `parent: string` the name of the visible row in the viewer model, and use `parent-node: string` to select the glTF hanger of the asset. Selector supports only name, complete path and `"#index"`. Empty Selector uses the parent's own. When the hanger is lost, hidden or renamed, the corresponding launcher pauses to draw. Line launcher records in the same line of view support the completion of the parent and glTF hanger. The parent's name can jump to the scene recording statement.
 
 When bound, the local space at which the hanger is used is the birth point, launch shape, target, velocity and gravity. GPU transforms the entire trajectory into world space at its current hang-up position, with the application of a world space influencer. Particles and dragtails already follow the attached point, allowing for a definite call time. The size of the particle and the rotation of the model itself are still set independently by the launcher. The hanged dots are updated with the glTF animation mixed, stacked and physical position, and the main view, capture and model particle shadows are repeated with the same sceneal posture. [Example of animated-pointed particles](../examples/puzzle3d/animation_blend.xr)
 
@@ -8399,27 +8449,27 @@ Continuous particles and explosive particles are sampled at the respective launc
 
 The launcher `emission-loop: true` can be used to recycle handwritten or glTF baked orbits. The cycle is the relative time of the last key frame and the whole point of the cycle is re-sampled from the first gesture. When the whole point of the cycle is played, the launch clock and the age of the already existing particles continue to advance and the launched particles are moving along their respective tracks. Toggle loop switches will recreate the current frame by new rules. The zero-hour long orbit remains static. Each outbreak is carried out on the time line of the launcher. The old GPU key frame is reused for loop switches and time calls.
 
-Key frames can be reused after GPU upload, and will not be uploaded only at advance time. Elves, dragtails and model particles use the orbit. Run `bazel run //examples/puzzle3d:play_particle_trails -- --birth-track` drags the time axis to observe that the moving white launcher leaves particles at different locations. [Example of birth track](../examples/puzzle3d/particle_trails.xr)
+Key frames can be reused after GPU upload, and will not be uploaded only at advance time. Sprites, dragtails and model particles use the orbit. Run `bazel run //examples/puzzle3d:play_particle_trails -- --birth-track` drags the time axis to observe that the moving white launcher leaves particles at different locations. [Example of birth track](../examples/puzzle3d/particle_trails.xr)
 
-Birth orbits can also be created from glTF animation. To `emission-animation` declare a record, fill in `mesh: string` (for example, `@mesh-url("models/animated-panel.glb")` ) or `mesh-asset: meshasset3d`, and use `clip: string` to select a clip, `node: string` to select a node. Both accept the only name or `"#索引"` and the node accepts the complete path. Prefer loaded `mesh-asset` when running. Non-empty handwritten `emission-track` overrides animated sources.
+Birth orbits can also be created from glTF animation. To `emission-animation` declare a record, fill in `mesh: string` (for example, `@mesh-url("models/animated-panel.glb")` ) or `mesh-asset: meshasset3d`, and use `clip: string` to select a clip, `node: string` to select a node. Both accept the only name or `"#index"` and the node accepts the complete path. Prefer loaded `mesh-asset` when running. Non-empty handwritten `emission-track` overrides animated sources.
 
 Record options `position: point3d`, `orientation: quaternion3d` and `scale: vector3d` specify, respectively, that the model should be smoothed, rotated and scaled in the world. The ancestor zooms are included in the hanger position and the birth is rotated towards the level from which it originates. Animation starts in 0 seconds with the end frame used by default relative to the launcher `start-time`. `sample-rate: float` Controls sampling density, default 60 times per second, range 1-240. The bake preserves the original critical moments and steps of the ancestral chain, while other positions are interpolated between sampling points. Precedence to retain original key points when approaching the 4096 frame budget. The launcher will be deactivated by an invalid asset, segment or node.
 
 Rendering frames to re-orbit ready. VS Code can complete glTF clips and nodes in a row `emission-animation` record. Run `bazel run //examples/puzzle3d:play_animation_blend -- --birth-animation` toggle smoothing, step leaping, and turn to fractions, drag the time axis to see where you were born. [Example of glTF animated launch](../examples/puzzle3d/animation_blend.xr)
 
-The particles use camera-oriented elves to calculate position, size and fade on GPU by time and seed. CPUs each frame submit launcher parameters and current live launch batches. Batchs using the same materials and resources can be combined into a GPU drawing. A maximum of 16 launchers, 8192 particle candidate slots and a maximum of 4096 individual launchers are handled per mouth and relatively new birth records are maintained as a matter of priority.
+The particles use camera-oriented sprites to calculate position, size and fade on GPU by time and seed. CPUs each frame submit launcher parameters and current live launch batches. Batchs using the same materials and resources can be combined into a GPU drawing. A maximum of 16 launchers, 8192 particle candidate slots and a maximum of 4096 individual launchers are handled per mouth and relatively new birth records are maintained as a matter of priority.
 
-The elves accept the depth of opacity geometry and participate in HDRs, flashes and MSAAs. When opening `order-independent-transparency`, the elves participate in the weighted synthesis with a translucent grid. In the normal mode, a transparent grid is drawn and the elves are mixed in the launcher order. Elfs and dragtails can be involved in reflecting probes and in collecting and collisioning scenarios. [Example of particles](../examples/puzzle3d/particles.xr)
+The sprites accept the depth of opacity geometry and participate in HDRs, flashes and MSAAs. When opening `order-independent-transparency`, the sprites participate in the weighted synthesis with a translucent grid. In the normal mode, a transparent grid is drawn and the sprites are mixed in the launcher order. Elfs and dragtails can be involved in reflecting probes and in collecting and collisioning scenarios. [Example of particles](../examples/puzzle3d/particles.xr)
 
 General transparency mix can `particle-sort-mode: string` set the sequence. `"none"` Follow the default drawing order. `"newest"` and `"oldest"` first draw newer and earlier-born particles, respectively. `"distance"` Draws by camera depth from distance to near depth to take the center of the particle or tow head after exerting influence. The particles of the same material and the sampling resources are sorted together and the same key follows the same order. Each batch of materials or resources uses its own drawing order. Distance keys can be added `depth-bias: float`, which is drawn earlier in the same batch. Offsets only participate in sorting, and depth tests and shadows use actual position.
 
 Transparent models can use `oit-method: "sorted"` to access conventional hybrid paths. Sorts the index by group on the GPU, then merges it into the drawing order. Birth ID and random appearance remain stable. Weighted transparency and the synthesis of pixel chains with their respective sequencing rules are followed when equipment is under-resourced. Run `bazel run //examples/puzzle3d:play_particle_affectors -- --sorting` to compare different sequences, depth deviations and lens orientations. [Example of transparent particle sorting](../examples/puzzle3d/particle_affectors.xr)
 
-`depth-fade-distance: float` Makes the elf and dragtails fade when they are near the non-transparent surface. Default 0, use the general depth test. The positive value is the distance from which the dilution begins along the camera ' s depth axis, in the world unit. When the distance is less than that value, the particle transparency transitions from fully visible smooth to zero at the intersection. The particles behind the surface are still shielded and the blank pixels remain transparent. This can be combined with a mix of maps, particle sorting and transparent modes.
+`depth-fade-distance: float` Makes the sprite and dragtails fade when they are near the non-transparent surface. Default 0, use the general depth test. The positive value is the distance from which the dilution begins along the camera ' s depth axis, in the world unit. When the distance is less than that value, the particle transparency transitions from fully visible smooth to zero at the intersection. The particles behind the surface are still shielded and the blank pixels remain transparent. This can be combined with a mix of maps, particle sorting and transparent modes.
 
 The GPS depth snapshot is prepared only when both the visible particle and the scene depth exist and is shared by the launcher of the same viewport with other effects requiring the photograph. The viewport mouths with particles are synthesized from the screen. The current depth of the scene within the pixels is diluted by MSCA to block the depth at which the sampling points are still being used. Run `bazel run //examples/puzzle3d:play_sprite_particles -- --soft`, drag the "surface distance" and "sample" observation edges. [Example of particle dilution](../examples/puzzle3d/sprite_particles.xr)
 
-The launcher can be bound `sprite: image` by `@image-url("sprites.png")`. The PNG is a wide frame, from left to right, and single frames can be used directly. Elf height is controlled by `size` and width is measured by single frame, `color` and `intensity` and multiplied by the top-chart colour. Use the soft elves when there is no sticker available.
+The launcher can be bound `sprite: image` by `@image-url("sprites.png")`. The PNG is a wide frame, from left to right, and single frames can be used directly. Elf height is controlled by `size` and width is measured by single frame, `color` and `intensity` and multiplied by the top-chart colour. Use the soft sprites when there is no sticker available.
 
 | Sequence field | Type and meaning |
 | --- | --- |
@@ -8490,7 +8540,7 @@ The surface method direction of the dots is taken from the back of the zoom core
 | `"gravity"` | Adds a flat acceleration shift along units `direction: vector3d`. `strength` Default 1, in world units of squares per second, is negative. The default direction is -Y. |
 | `"point-rotator"` | Rotate around the axis `position` that goes through and points to `direction`. `angular-speed: float` Default 10 degrees per second, negative. The default axis is +Y. |
 | `"wander"` | A public and per particle waveform is added to the birth trajectories, suitable for fumes, fire and floating material. |
-| `"scale"` | The elf diameter, drag-tail width or model sizes are multiplied by a multiplier in accordance with the age cycle of the particle. |
+| `"scale"` | The sprite diameter, drag-tail width or model sizes are multiplied by a multiplier in accordance with the age cycle of the particle. |
 
 The seductor can pull particles into shape. Select `attractor-shape: string` `"box"`, `"sphere"` ( eval), `"cylinder"`, `"mesh"`, `"scene"`, `"points"` or `"point"`. Use `position-variation` to omit shapes. Specifies the shape after which `position` is the original point of the shape.
 
@@ -8557,7 +8607,7 @@ Use `trail-texcoord-mode: string` to control the vertical distribution of the st
 | `"relative"` | The world distance is flattened from the current head trajectories. The texture phase moves with the head. |
 | `"absolute"` | The world since the time of the birth of the particle lays down its course. The texture phase of the straight track is fixed on the track, and the curve track is estimated using a maximum distance. |
 
-`trail-texcoord-multiplier: float` Default 1. `"stretch"` and `"fill"` use it to specify the number of layouts that cross the entire dragtail. `"relative"` and `"absolute"` use it to specify the number of layouts per world unit. Negative value inverted texture direction. Cycle sampling retains the boundaries of the current elf sequence frame.
+`trail-texcoord-multiplier: float` Default 1. `"stretch"` and `"fill"` use it to specify the number of layouts that cross the entire trail. `"relative"` and `"absolute"` use it to specify the number of layouts per world unit. Negative value inverted texture direction. Cycle sampling retains the boundaries of the current elf sequence frame.
 
 `trail-length: float` Sets the maximum world length for visible drag tails, default -1. When set to a non-negative value, the GPU will divide the number of spacing points from the length of the head by the number of segments. `trail-length-variation: float` Increases the fixed symmetrical deviation at birth to the maximum length of each particle, resulting in a minimum of 0. When the length limit is 0, drag the tail closes to the head.
 
@@ -8565,7 +8615,7 @@ When length is not set, you can specify `trail-length-delta-min: float` the worl
 
 `trail-scale-multiplier: float` Range 0-2, default 1. The width of the end of the `n` segment multiplied by the value `n` next to that value, starting with the numbering of 0 on the head. `trail-alpha-fade: float` The range is 0-1, default 0, adjust transparency according to `(1 - alphaFade)^n`. They can be stacked with linear `trail-end-scale`, `trail-fade` or used separately.
 
-A repeatable GPU track buffer is used for sampling and cropping by length. The reflector probe shared the preparations on various sides of the same capture step. Recreates the same trajectory when you dial the time, and after you have reached the end of your life, you follow the length and texture of the freeze. Run `bazel run //examples/puzzle3d:play_particle_trails -- --mapping` toggle map and length limits. [Example of dragtail map](../examples/puzzle3d/particle_trails.xr)
+A repeatable GPU track buffer is used for sampling and cropping by length. The reflector probe shared the preparations on various sides of the same capture step. Recreates the same trajectory when you dial the time, and after you have reached the end of your life, you follow the length and texture of the freeze. Run `bazel run //examples/puzzle3d:play_particle_trails -- --mapping` toggle map and length limits. [Example of trail map](../examples/puzzle3d/particle_trails.xr)
 
 Launchers can draw model particles `particle-model: string`. Accepts `@mesh-url("models/shape.glb")` or any built-in figure in the above table. Model geometrically takes the initial glTF attitude, follows model materials, maps, depth tests and light, and receives scene shadows. Particle colours multiplied by model colours, `size` and `end-size` are model scaling times. The particles use the same set of launch locations, speeds, influencers, colour tables and time dials.
 
@@ -8578,9 +8628,9 @@ The same gesture is shared by the particle of the launcher. Prototype buffers ar
 Set the launcher `particle-instances-only: bool` as `true` so that it can be used as an invisible example and a follow-up source when no model is bound. Empty models, missing names and renamed launchers are not bound. Ties are made using launcher layers and shadow settings. The local positioning, material and current deformation of the source model will remain. Choose `ParticleInstanceDemo` in the preview, or run `bazel run //examples/puzzle3d:play_authored_mesh -- --particle-instances`. [Example of sharing particles](../examples/puzzle3d/authored_mesh.xr)
 
 `particle-rotation: vector3d` Specifies the initial angles of the X, Y, and Z axes, respectively, by default 0 degrees, to be applied in X, Y, Z order. `particle-rotation-variation: vector3d` Add a fixed symmetric random angle of the torrents to the axes, `particle-angular-velocity: vector3d` is an angle that is rotated per second. Both are default zero vectors.
-`particle-angular-velocity-variation: vector3d` Add symmetric random disturbances to the angles of each axis per second. The elves facing the camera read the Z fraction of the initial angle, angle disturbance, angular velocity and angular velocity disturbance and rotate around the line of view. The model uses three axes to drag tails along the trajectory. The parameters established at the time of each birth are reproduced at a time of change or callback. Run `bazel run //examples/puzzle3d:play_sprite_particles -- --variation` against a fixed launch and the launch of the birth variant. [Example of birth variant](../examples/puzzle3d/sprite_particles.xr)
+`particle-angular-velocity-variation: vector3d` Add symmetric random disturbances to the angles of each axis per second. The sprites facing the camera read the Z fraction of the initial angle, angle disturbance, angular velocity and angular velocity disturbance and rotate around the line of view. The model uses three axes to drag tails along the trajectory. The parameters established at the time of each birth are reproduced at a time of change or callback. Run `bazel run //examples/puzzle3d:play_sprite_particles -- --variation` against a fixed launch and the launch of the birth variant. [Example of birth variant](../examples/puzzle3d/sprite_particles.xr)
 
-The elf and dragtail default `sprite-billboard: true` for the camera. The elves use the Z-axis rotation in this mode. When set `false`, the elves' quadrilaterals and drag strips rotate on the three axes of the World Space Applications. The following `particle-align-mode: string` are supported by fixed plane elf, world space drag and model.
+The sprite and trail default `sprite-billboard: true` for the camera. The sprites use the Z-axis rotation in this mode. When set `false`, the sprites' quadrilaterals and drag strips rotate on the three axes of the World Space Applications. The following `particle-align-mode: string` are supported by fixed plane elf, world space drag and model.
 
 | Mode | Heading. |
 | --- | --- |
@@ -8623,16 +8673,13 @@ Elfs and dragtails can `particle-lights: [Light]` select the light. `Light` is a
 
 The direction light is combined into a unified base light. GPU calculates the distance decay of the point light source at each trajectories at the Elf Center and the dragtails, as well as the distance decay of the spotlight and the light cones. The light adjusts the RGB, and particle transparency continues to come from paste, gradient, fade out and dilution. Model particles follow the light and shadow of grid materials. Elfs with the same lighting and materials can be batched, and only changes in particle time will re-use the light buffer. Run `bazel run //examples/puzzle3d:play_particle_lighting -- --sprite-lights`, compare "direction light / light source / spotlight" with "light position". [Elf Lights Example](../examples/puzzle3d/particle_lighting.xr)
 
-`particle-casts-reflections: bool` Add models, elves and tow-tail particles to the real-time scenario reflector capture, with the default closure. The coating mask of the probe, the refreshing mode and the frame setting are equally effective. The particle time and launcher state at the beginning of the harvest are shared over time. Elves and dragtails are carried out with a decent view of the cube, using the camera depth of the current face when sorted from distance, sharing the particle batches on each side of the same frame and drawings by birth, and static probes can be used across the frame to re-buffer the camera.
+`particle-casts-reflections: bool` Add models, sprites and trail particles to the real-time scenario reflector capture, with the default closure. The coating mask of the probe, the refreshing mode and the frame setting are equally effective. The particle time and launcher state at the beginning of the harvest are shared over time. Sprites and dragtails are carried out with a decent view of the cube, using the camera depth of the current face when sorted from distance, sharing the particle batches on each side of the same frame and drawings by birth, and static probes can be used across the frame to re-buffer the camera.
 
 Conventionally transparent particles caught can be sorted by depth or weighted to be transparent. When you select a pixel-based watch, the probe uses a weighted synthesis. When transparent model particles exist, the probe also uses weighted synthesis. The particles that are coloured, filtered and positive folds use their own blending patterns. Run `bazel run //examples/puzzle3d:play_particle_lighting` toggle "genie particles" or "traw-tail particles" against "entry reflection" and "face-to-face capture". [Example of particle shadows and reflections](../examples/puzzle3d/particle_lighting.xr)
 
 ### SoundEffect
 
-`SoundEffect` Declaration of non-visual objects in the root of the component, where the component is mounted with a different pace preloading local
-WAV. Desktopend through Cargo `media` I don't know, feature or Bazel. `--config=media` Enables sound effects.
-The relative path is based on the file `.xr` where the statement is made. Support for 8, 16, 24, 32-digit integer PCM
-And 32-64 bit floating WAV. Short sound maximum 10 seconds and file maximum 16 MiB.
+Declare a nonvisual `SoundEffect` at the component root. Mounting starts asynchronous preload of a local WAV. Enable the Cargo `media` feature or build with Bazel `--config=media`. Relative paths resolve against the declaring `.xr` file. Supported formats are 8-, 16-, 24- and 32-bit integer PCM and 32- or 64-bit floating-point WAV. Files are limited to ten seconds and 16 MiB.
 
 ```xr
 confirmation := SoundEffect {
@@ -8645,27 +8692,17 @@ confirm := Button {
 }
 ```
 
-`volume` ranges from 0 to 1, default 1. `muted` Default False. `ready`,
-`playing`, `status` and `error` are read-only. `status` can be `empty`, `loading`,
-`ready`, `playing` or `failed`. Loading `play()` triggers a play once the sound is ready.
-Switching back `source` can be called directly `play()` and new files start playing after loading.
-The same example is replayed from scratch on time, and different examples can be played simultaneously.
-`loops` Default 1 0 is also played once, -1 continues to circulate. The change in play will update the remaining number of times.
-And continue from the current sampling position. Read-only `loops-remaining` contains this round that is playing.
-Infinite cycles are -1. `stop()` will stop the current sound or cancel the queue `play()` during preloading.
+`volume` defaults to 1 and ranges from 0 to 1. `muted` defaults to false. Read `ready`, `playing`, `status` and `error` to inspect playback. The status is `empty`, `loading`, `ready`, `playing` or `failed`. Calling `play()` while loading queues playback for the new source. Replaying the same instance starts at the beginning. Different instances can overlap.
 
-`low-pass-cutoff` Specifies the low pass-out frequency by Hz. Default value 0 plays the original sound directly. When you adjust the volume or cut-off frequency during playtime, the stereo mixer will transition to the new settings in 5 milliseconds, and will retain the playspace and the remaining loops.
+`loops` defaults to 1. Zero also plays once. Use −1 to loop indefinitely. `loops-remaining` includes the current iteration and returns −1 for an infinite loop. Changing the count preserves the sample position. Call `stop()` to stop playback or cancel a queued request.
 
-Run `bazel run --config=media //examples/sound_effect`, also on VS Code
-Open [Example:](../examples/sound_effect/sound_effect.xr) and start a real-time preview.
-Click the button or press F2 to trigger the sound in the focus preview panel. It's not like it's a "circle play" or a "circle play."
-Click to stop the button or press F3.
+`low-pass-cutoff` uses hertz. The default of zero bypasses filtering. The stereo mixer applies volume and cutoff changes over five milliseconds, keeping the playback position and loop count.
 
-The independent application and embedded SDK for the Bazel of Android and iOS is also supported `SoundEffect`. The mobile end preloads local WAV with a miniaudio and opens the output device on the first play. Stops the current sound after leaving the foreground. iOS output follows the audio session settings applied by the host. [Move-end running and authentication](../examples/sound_effect/MOBILE.md)
+Run `bazel run --config=media //examples/sound_effect` or open the [sample](../examples/sound_effect/sound_effect.xr) in VS Code Live Preview. With the preview focused, press F2 to play and F3 to stop.
 
-The short sound effects that are being played will end when the iOS audio output is interrupted, or when the XRack player in Android loses its audio focus. The trigger again `play()` will be played from the top. Android UI sound can mix with host.
+[Standalone and embedded mobile hosts](../examples/sound_effect/MOBILE.md) preload WAV data using miniaudio and open the output device on first play. Leaving the foreground stops playback. On iOS the host configures its audio session. An interruption or loss of Android audio focus stops the effect. The next `play()` starts from the beginning.
 
-#### Play audio group and low white pressure
+#### Audio buses and ducking
 
 Import `GameAudioMix`, `AudioBus` and `AudioDuck` from `xrack/ui/audio_mix.xr`. Group in `buses` to declare belts `id`, `volume` and `muted`. You can configure the volume and silence of the environment, the sound and the white, respectively, and adjust the whole mix with the `master-volume` and `muted`. Tie `gain(id: string) -> float` results to `SoundEffect.volume` or `MediaPlayer.volume`. Unknown group returns 0.
 
@@ -8697,7 +8734,7 @@ Call `advance(delta)` in `GameClock.step`. `half-life` Defines the number of sec
 bazel run --config=vsix //examples/sound_effect:play_beacon_rooms
 ```
 
-#### 3D Stereoposition
+#### Spatial audio in 3D
 
 Set in `SoundEffect` `spatial: true` to press the listener 's position and point-to-play source. `position` and `listener-position` are the coordinates of the world `point3d`. `listener-right: vector3d` Specifies the right of the listener, defaulting to the world +X. You can bind them to `Scene3D.map-position` and `Scene3D.map-direction` so that the sound follows the camera, role or organ in the scene.
 
@@ -8714,7 +8751,7 @@ Space acoustic sources fold WAV into a mono-channel, and mix it with power to th
 
 Run `bazel run --config=media //examples/sound_effect -- --spatial`, click "Play" and then move the orange sound source, the blue listener or the transcriber. [Space Audio Example](../examples/sound_effect/sound_effect.xr)
 
-#### 2D Stereoposition and Blocking
+#### Spatial audio and occlusion in 2D
 
 Set `spatial: true` and `spatial-mode: "2d"` on `SoundEffect`. The sound source and listener position is used `position-2d` and `listener-position-2d` of type `point2d`. Specifies the plane orientation with `listener-right-2d` and `emitter-forward-2d` type `vector2d`. `reference-distance-2d` and `distance-cutoff-2d` use logical pixels by default `100px` and `3200px` respectively.
 
@@ -8737,7 +8774,7 @@ Import from `xrack/ui/game2d.xr` `AcousticOcclusion2D`. Settings `source-positio
 
 Run `bazel run --config=media //examples/sound_effect:play_planar_acoustics`, or open an example in VS Code. Move beacons, transient listeners or place walls that can be compared to distance, left or right, and shielded. [Example: Planar Acoustics](../examples/sound_effect/planar-acoustics.xr)
 
-#### 3D Sound Shape
+#### Acoustic occlusion in 3D
 
 Import from `xrack/ui/game3d.xr` `AcousticOcclusion3D`. Tie it to the physical world `world`, the sound source `source-position` and the listener `listener-position`. It searchs for collisions along straight-to-sonic paths, and uses `group-mask` to select the layers involved in the mask. If a listener or acoustic source has a collision, they can be excluded by `listener-body` and `source-body` respectively. The query range is controlled by `max-distance`.
 
@@ -8780,15 +8817,15 @@ Both HLS on-demand and live support dynamic code rates. Multicode rate sources s
 
 ## Focus scopes
 
-`FocusScope` Packable composite controls. Use `initial-focus: editor;` to specify the offspring that are to be given priority at the first entry. The active subcontrol `restore-focus: false;` of the field by default remembers the final focus, allowing the initial target to be used for every entry. Tab and Shift+Tab can leave the field. `focus-on-tab-navigation` and `focus-on-click` whether or not the control domain itself takes over both entry points, and the sub-control retains the respective input behaviour.
+`FocusScope` Packable composite controls. Use `initial-focus: editor;` to specify the offspring that are to be given priority at the first entry. The active child control `restore-focus: false;` of the field by default remembers the final focus, allowing the initial target to be used for every entry. Tab and Shift+Tab can leave the field. `focus-on-tab-navigation` and `focus-on-click` whether or not the control domain itself takes over both entry points, and the sub-control retains the respective input behaviour.
 
-iOS will have access to subcontrollers `FocusScope` as UIKit accessible containers. Assistive technologies can focus, edit or activate controls on a case-by-case basis.
+iOS will have access to child controls `FocusScope` as UIKit accessible containers. Assistive technologies can focus, edit or activate controls on a case-by-case basis.
 
-The event processor can be called `scope.focus()` or `scope.clear-focus()`. Window uses the current layout processing command after callback. Targets that are hidden, disabled or blocked by a model bomb layer do not receive focus. Each component example maintains an independent request identity and focus record. Run `bazel run //examples/layout:layout -- --focus-scopes`, jump between two edit areas and click Escape to clear the focus of the current area.
+The event processor can be called `scope.focus()` or `scope.clear-focus()`. Window uses the current layout processing command after callback. Targets that are hidden, disabled or blocked by a model popup do not receive focus. Each component example maintains an independent request identity and focus record. Run `bazel run //examples/layout:layout -- --focus-scopes`, jump between two edit areas and click Escape to clear the focus of the current area.
 
-`has-focus` indicates that the current control holds the keyboard focus directly. `FocusScope` `focus-within` is true when the action area or its subcontrol is focused. Switches subcontrols within the same area, and relies on `focus-within` styles to remain valid. Window failure clears these two reading values and restores a valid logical focus after re-activation. `focus-gained(reason)`, `focus-lost(reason)`, `focus-changed-event(reason)` and `focus-within-changed(focused, reason)` can read types `FocusReason`. Reads on both sides of the loss of focus and focus were published during the back-up run.
+`has-focus` indicates that the current control holds the keyboard focus directly. `FocusScope` `focus-within` is true when the action area or its child control is focused. Switches child controls within the same area, and relies on `focus-within` styles to remain valid. Window failure clears these two reading values and restores a valid logical focus after re-activation. `focus-gained(reason)`, `focus-lost(reason)`, `focus-changed-event(reason)` and `focus-within-changed(focused, reason)` can read types `FocusReason`. Reads on both sides of the loss of focus and focus were published during the back-up run.
 
-`capture-key-pressed(event)` and `capture-key-released(event)` run from the outside to the inside along the current focus path. When the window and control are processed, the remaining key is passed `key-pressed(event)` and `key-released(event)` from the inside to the outside. Returns `EventResult.accept` stop passing and returns `EventResult.reject` continue. `KeyEvent` provides `key`, `text`, `repeat` and `modifiers`. Logical keynames can be used `"F2"`, `"Escape"` or `"ArrowLeft"`, `modifiers.primary` for Comand on MacOS, and other desktop platforms for Ctrl.
+`capture-key-pressed(event)` and `capture-key-released(event)` run from the outside to the inside along the current focus path. When the window and control are processed, the remaining key is passed `key-pressed(event)` and `key-released(event)` from the inside to the outside. Returns `EventResult.accept` stop passing and returns `EventResult.reject` continue. `KeyEvent` provides `key`, `text`, `repeat` and `modifiers`. Logical keynames can be used `"F2"`, `"Escape"` or `"ArrowLeft"`, `modifiers.primary` for Comand on macOS, and other desktop platforms for Ctrl.
 
 #### Keyboard Action
 
@@ -8798,11 +8835,11 @@ Reads `input.action-pressed("east")` in `GameClock.step` to hold down. `input.ac
 
 Only the innermost and enabled game action field of the current focus path receives keyboard input. When entering a text edit or menu, a window loses focus, loses focus of the game, or changes the map, the action that is pressed will be released. `game-enabled` and `game-key-capture` are both defaults `true`. Map keys are defaulted to be processed before the normal keyboard is returned, `game-key-capture: false` allowing them to continue to pass. Keep pressing shortcuts with Ctrl, Alt or Command events. [Beacon Relay's orientation axis and short by example](../examples/beacon-relay/relay.xr)
 
-Keyboard route is based on the focus at the beginning of the event. When you change the focus, the new control starts receiving from the next event. Model bomb layers and menus limit distribution, and IME pre-editing follows the original input path. Run `bazel run //examples/layout:layout -- --key-routing`, focus input box after comparison `x` stopped, `a` normal input and `F2` bubble.
+Keyboard route is based on the focus at the beginning of the event. When you change the focus, the new control starts receiving from the next event. Model popups and menus limit distribution, and IME pre-editing follows the original input path. Run `bazel run //examples/layout:layout -- --key-routing`, focus input box after comparison `x` stopped, `a` normal input and `F2` bubble.
 
-[Android Focus Fields Example](../examples/android/guide.zh-CN.md#焦点作用域与按键路由回归) Enter the area with an embedded package to demonstrate the Tab navigation, key capture and bubble, and the focus retreat after the original input box has been disabled.
+[Android Focus Fields Example](../examples/android/guide.md#focus-scopes-and-key-routing) Enter the area with an embedded package to demonstrate the Tab navigation, key capture and bubble, and the focus retreat after the original input box has been disabled.
 
-#### Keyboard Changer and Unified Input Configuration
+#### Key remapping and shared input configuration
 
 Import `GameKeyboardMapper`, `GameKeyBinding` and `GameControlsCodec` from `xrack/ui/game_controls.xr`. Provides `default-bindings` on the mapr, binding the output `bindings` to `FocusScope.game-actions`. Use `capture-key-pressed(event) => { keys.capture(event) }` to hand keyboard events over to the maper and close the field `game-enabled` when `rebind-action` is not empty.
 
@@ -8818,7 +8855,7 @@ bazel run //examples/beacon-relay:play_control_deck -- --profile-file ./controls
 
 ## Drag and drop within a window
 
-`DragArea` Bind the string load through `data` and mark the use through `drag-key`. The mouse or touch moves 6 logical pixels and starts to drag and freeze the load, and the short distance is still able to click on the subcontrol. `allow-copy`, `allow-move`, and `allow-link` declare an operation allowed by the source. Press Ctrl to copy, press Shift to move and press two keys to request a link. The source can be used `drag-finished(DragAction)` to update the model based on the final results. The result at cancellation is `none`.
+`DragArea` Bind the string load through `data` and mark the use through `drag-key`. The mouse or touch moves 6 logical pixels and starts to drag and freeze the load, and the short distance is still able to click on the child control. `allow-copy`, `allow-move`, and `allow-link` declare an operation allowed by the source. Press Ctrl to copy, press Shift to move and press two keys to request a link. The source can be used `drag-finished(DragAction)` to update the model based on the final results. The result at cancellation is `none`.
 
 Touching devices can be `DragArea` settings `touch-drag-delay: 420;` in milliseconds. The finger shall be kept close to the press position before moving to the drag-and-drop threshold. Waiting for the threshold to be completed will abandon this drag and drop and allow the outer list to continue to process the scroll. Default `0`, negative values are also processed by `0`, and the mouse is still activated by moving distance. iOS uses this attribute for the normal list reordering example.
 
@@ -8826,15 +8863,15 @@ Touching devices can be `DragArea` settings `touch-drag-delay: 420;` in millisec
 
 The virtual list identifies the same entry point according to the record identifier. The existing suspension is valid when the record is changed to the new displayed slot. `exited()` clears the record's landing state even if it is rolled out of the window when the record is still in the model. When released successfully, the target is still through `dropped(...)` to complete the operation and clean up the preview.
 
-`DropArea` Filters drag sources with `keys` and can also limit operations with `drop-action`. Embedded target priority matches the deepest acceptable area. `entered(string, DragAction)`, `position-changed(length, length)`, `exited()` and `dropped(string, DragAction)` provide a type of event with coordinates relative to the target area. Call the target `dropped` when released successfully and then notify the source. Drags the cropping, laminate range and virtual line marking of the reuse window. Sets `enabled: false;` the drag-and-drop behaviour for any area only and the subcontrol remains interactive.
+`DropArea` Filters drag sources with `keys` and can also limit operations with `drop-action`. Embedded target priority matches the deepest acceptable area. `entered(string, DragAction)`, `position-changed(length, length)`, `exited()` and `dropped(string, DragAction)` provide a type of event with coordinates relative to the target area. Call the target `dropped` when released successfully and then notify the source. Drags the cropping, laminate range and virtual line marking of the reuse window. Sets `enabled: false;` the drag-and-drop behaviour for any area only and the child control remains interactive.
 
-[Android applied drag-and-drop-back](../examples/android/guide.zh-CN.md#应用内拖放回归) Covers real contacts, refuses to retreat with external targets, copys and moves, and cancels unsubmitted drops when applying to the background.
+[Android applied drag-and-drop-back](../examples/android/guide.md#in-app-drag-and-drop) Covers real contacts, refuses to retreat with external targets, copys and moves, and cancels unsubmitted drops when applying to the background.
 
 Run `bazel run //examples/form:form -- --drag`, drag numbering to the right. Move the left number behind and keep the number by dragging Ctrl. The current load is a string in the window that applies to the operation between the card, entry and the same window control.
 
-MacOS, `DropArea { accept-files: true; }` can also receive a local file that is towed by Finder or another application. `file-extensions: ["png", "jpg"];` Filters extensions, matches the ignore case, and takes the lead point. The entire instalment must conform to the rules. `files-entered([string])` and `files-dropped([string])` received an orderly list of UTF-8 paths. The external file operation is done by copying and is self-readable by the path received. Run `bazel run //examples/form:form -- --drop-files`, drag one or more files into the picture and document areas, respectively.
+macOS, `DropArea { accept-files: true; }` can also receive a local file that is towed by Finder or another application. `file-extensions: ["png", "jpg"];` Filters extensions, matches the ignore case, and takes the lead point. The entire instalment must conform to the rules. `files-entered([string])` and `files-dropped([string])` received an orderly list of UTF-8 paths. The external file operation is done by copying and is self-readable by the path received. Run `bazel run //examples/form:form -- --drop-files`, drag one or more files into the picture and document areas, respectively.
 
-iOS uses the same set `DropArea` tow and drop files from the receiver system. You can use `position-changed` and `exited` to provide feedback when you drag. The extension given by the system is used for prejudicing, and the actual file is used when the extension is missing. After release, the host steps in order to copy the entire file and review the original target. Successful copying triggers `files-entered` and `files-dropped` in order of success, and provides the path to the sandbox copy in the original order. window closes. Documents whose application requires long-term preservation should be copied to their own storage directory. [iPad file drag-and-drop example](../examples/ios/guide.zh-CN.md#文件拖放)
+iOS uses the same set `DropArea` tow and drop files from the receiver system. You can use `position-changed` and `exited` to provide feedback when you drag. The extension given by the system is used for prejudicing, and the actual file is used when the extension is missing. After release, the host steps in order to copy the entire file and review the original target. Successful copying triggers `files-entered` and `files-dropped` in order of success, and provides the path to the sandbox copy in the original order. window closes. Documents whose application requires long-term preservation should be copied to their own storage directory. [iPad file drag-and-drop example](../examples/ios/guide.md#file-drag-and-drop)
 
 The independent Android application `XRackActivity` also supports system file drag-and-drop. The source application in the screen grants temporary URI access through system drag-and-drop events. XRack selects the target based on the loose position and reviews the target and file extension after copying it in the background. A maximum of 32 files per batch and a maximum of 64 MiB. A copy of the received message will be saved to the application shut-down component. [Android Subscreen Drag and Drop Example](../examples/mobile-file-drop/README.md)
 
@@ -8848,16 +8885,16 @@ If iOS accepts release and subsequently fails to read or save the file, the orig
 
 The timer is activated or revoked as the component in possession enters or leaves the active layout. Replays the UI thread, and the interval changes are recalculated, and repeats the period missed by the timer and merges it into a one-turn. Run `bazel run //examples/controls:controls -- --timer` experience countdown, pause and single trigger.
 
-[Android sample example](../examples/android/guide.zh-CN.md#计时与进度回归) The timer drives the progress bar and round progress and displays busy indicators while waiting for the report. Closing the panel will cancel the schedule of the single report and, when it is reopened, the still active timer will wait at a new interval.
+[Android sample example](../examples/android/guide.md#timers-and-progress) The timer drives the progress bar and round progress and displays busy indicators while waiting for the report. Closing the panel will cancel the schedule of the single report and, when it is reopened, the still active timer will wait at a new interval.
 
 ## Initial implementation limits
 
 The current state rotation functions as a visual attribute and as a layout attribute for the component example. The standard controls are still being expanded. The file extension has been agreed `.xr` and the syntax takes the Slint style subset.
 
-Desktop hosts publish accessible trees for visible controls, current focus and activity mode windows via AccessKit. `accessible-name` and `accessible-description` may supplement the syntax of controls, such as the name of a pure icon button. Supports focus, click, text value replacement and numerical step. `ComboBox` and the visible options in the open bomb layer of the menu, the submenu follows the current extension level. Rolling packagings are publicly offset and range, by item, by page or by specified offset.
+Desktop hosts publish accessible trees for visible controls, current focus and activity mode windows via AccessKit. `accessible-name` and `accessible-description` may supplement the syntax of controls, such as the name of a pure icon button. Supports focus, click, text value replacement and numerical step. `ComboBox` and the visible options in the open popup of the menu, the submenu follows the current extension level. Rolling packagings are publicly offset and range, by item, by page or by specified offset.
 
 Single-line and multi-line text boxes and editable `ComboBox` publicly submitted text, cursor and selection. Auxiliary techniques can read text ranges and set electoral selections to operate the Unicode font boundary and visual line breaks that follow the editor. See text to split ranges by direction and to publish character coordinates. The IME pre-editing retains the submitted text and the selection operation resumes after the pre-editing.
 
 `xrack-layout` Calculates linear layouts, absolute coordinates and ancestral tailors. Hidden elements do not occupy layout space. Mouse clicks need to be pressed and released within the same target, and the controls that are disabled or cut do not trigger the click. Winit hands down the mouse, Tab / Shift+Tab and Enter / Space events to the status machine. The binding changes, window scaling and DPI changes trigger redrawing.
 
-Original GPU path is currently validated in MacOS / Metal. The graphic adapter and the system fonts that support the Chinese language that will be applied to the offscreen GPU test need to be visible. Single-line text input has access to IME pre-editing and submission.
+Original GPU path is currently validated in macOS / Metal. The graphic adapter and the system fonts that support the Chinese language that will be applied to the offscreen GPU test need to be visible. Single-line text input has access to IME pre-editing and submission.

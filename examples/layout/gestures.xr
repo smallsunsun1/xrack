@@ -1,0 +1,145 @@
+import { RangeGestureHandler } from "../../crates/xrack/ui/range_gesture.xr";
+
+component GestureCard inherits Button {
+    in property <string> rank;
+    in property <int> position;
+    in property <bool> chosen;
+    in property <bool> tracking;
+    in property <length> offset;
+    signal tapped();
+    private property <bool> red <- root.rank == "4" || root.rank == "6" || root.rank == "8"
+        || root.rank == "10" || root.rank == "Q";
+    private property <color> ink <- root.red ? #b83247 : #17384a;
+    private property <string> suit <- root.red ? "♥" : "♠";
+    x <- root.position * 68px;
+    y <- root.chosen ? 64px - root.offset : 88px;
+    width: 94px; height: 130px;
+    background <- root.chosen ? #ffde91 : #fffaf0;
+    accessible-name <- root.rank + root.suit + (root.chosen ? " selected" : "");
+    padding: 0px;
+    animate x { duration: 180ms; }
+    animate y { duration: 100ms; enabled: !root.tracking; }
+    clicked => { root.tapped.emit(); }
+    ButtonContent {
+        Rectangle {
+            width: 94px; height: 130px;
+            border-width: 1px; border-radius: 7px; border-color: #17384a44;
+            Text { x: 11px; y: 9px; font-size: 23px; font-weight: 700; text <- root.rank; color <- root.ink; }
+            Text { x: 11px; y: 36px; font-size: 19px; text <- root.suit; color <- root.ink; }
+            Text { x: 27px; y: 66px; font-size: 38px; text <- root.suit; color <- root.ink; }
+        }
+    }
+}
+
+export component HandGesturesDemo inherits Window {
+    title: "XRack · Gesture table";
+    width: 790px; height: 486px;
+    background: #0c3534;
+    private property <[string]> ranks: ["3", "4", "5", "6", "7", "8", "9", "10", "J", "Q"];
+    private property <[int]> picks;
+    out property <string> played;
+    out property <int> remaining <- Model.count(root.ranks);
+    out property <int> selected-count <- Model.count(root.picks);
+    out property <bool> tracking <- strip.active;
+    out property <bool> armed <- strip.armed;
+    out property <int> first <- strip.first;
+    out property <int> last <- strip.last;
+    out property <int> cancelled;
+    out property <int> submissions;
+    out property <int> taps;
+    private property <int> revision;
+
+    public pure function selected(index: int) -> bool {
+        for position in root.picks { if position == index { return true; } }
+        false
+    }
+    public pure function preview(index: int) -> bool { strip.preview(index) }
+    private pure function preview-count() -> int {
+        let mut total = 0;
+        for i in root.remaining { if strip.preview(i) { total += 1; } }
+        total
+    }
+    public function cancel-drag() { strip.cancel(); }
+    private function toggle(index: int) {
+        root.taps += 1;
+        root.revision += 1;
+        let mut next: [int] = [];
+        for i in root.remaining {
+            if (i == index) != root.selected(i) { Model.append(next, i); }
+        }
+        root.picks = next;
+    }
+    private function play(indices: [int]) {
+        let count = Model.count(indices);
+        if count == 0 { return; }
+        let mut text = "";
+        for i in indices {
+            text += (text == "" ? "" : "    ") + Model.at(root.ranks, i, "");
+        }
+        root.played = text;
+        root.submissions += 1;
+        root.revision += 1;
+        // Delete from the right so unplayed cards keep their row keys.
+        for i in count {
+            Model.remove(root.ranks, Model.at(indices, count - i - 1, -1));
+        }
+        root.picks = [];
+    }
+    public function reset() {
+        root.revision += 1;
+        root.ranks = ["3", "4", "5", "6", "7", "8", "9", "10", "J", "Q"];
+        root.picks = [];
+        root.played = "";
+    }
+
+    Text { x: 42px; y: 27px; color: #fff6dc; font-size: 28px; font-weight: 700; text: "Pick a hand"; }
+    Text { x: 42px; y: 69px; color: #b6d7ca; text: "Tap to toggle. Sweep across cards and back to adjust. Drag up to play."; }
+    Rectangle {
+        x: 42px; y: 111px; width: 706px; height: 70px; border-radius: 14px;
+        background <- root.armed ? #ffdc98 : #164943;
+        Text {
+            width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+            color <- root.armed ? #113730 : #ffdc98; font-weight: 600; font-size: 19px;
+            text <- root.armed ? "Release to play" : root.played == "" ? "Drag cards here" : root.played;
+        }
+    }
+    strip := RangeGestureHandler {
+        // Leave headroom for dragging without accepting presses in empty space.
+        x: 42px; y: 152px; height: 218px;
+        width <- root.remaining == 0 ? 0px : 26px + root.remaining * 68px;
+        item-count <- root.remaining;
+        stride: 68px; item-width: 94px; activation-distance: 62px;
+        revision <- root.revision;
+        accepts-press(index, x, y) => {
+            let top = root.selected(index) ? 64px : 88px;
+            y >= top && y < top + 130px
+        }
+        is-selected(index) => { root.selected(index) }
+        applied(indices) => { root.picks = indices; }
+        activated(indices) => { root.play(indices); }
+        cancelled => { root.cancelled += 1; }
+        for card[index] in root.ranks : GestureCard {
+            rank <- card;
+            position <- index;
+            chosen <- strip.preview(index);
+            tracking <- strip.active;
+            offset <- Math.min(52px, strip.lift);
+            tapped => { root.toggle(index); }
+        }
+    }
+    Text {
+        x: 42px; y: 420px; font-size: 16px; color: #d4ebe1;
+        text <- root.remaining + " cards    /    " + (strip.active ? root.preview-count() : root.selected-count) + " selected";
+    }
+    reset-hand := Button {
+        x: 420px; y: 405px; width: 150px; height: 46px;
+        text: "Reset"; background: #205953; color: #e1f5ea;
+        clicked => { root.reset(); }
+    }
+    play-hand := Button {
+        x: 586px; y: 405px; width: 162px; height: 46px;
+        text: "Play selected"; background: #ffda94; color: #153331;
+        enabled <- root.selected-count > 0 && !root.tracking;
+        clicked => { root.play(root.picks); }
+    }
+}

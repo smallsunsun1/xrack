@@ -648,7 +648,11 @@ impl<'a> Generator<'a> {
         scope: &VisualScope<'_>,
         receiver: &TokenStream,
     ) -> Result<TokenStream, String> {
-        let value = self.visual_expr_in(self.operand(binding, 0)?, scope, receiver)?;
+        let value = if let Some(call) = self.root_call(binding, receiver) {
+            call
+        } else {
+            self.visual_expr_in(self.operand(binding, 0)?, scope, receiver)?
+        };
         let key = self.visual_cache_key(binding);
         let cache = if key.uses_component_scope() {
             &self.visuals

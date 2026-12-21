@@ -1,0 +1,974 @@
+//! World-space top-level BVH and cached mesh-space leaves. All traversal
+//! runs in the shader. Native and portable paths share instance and face IDs.
+use super::{native, skin};
+use std::{collections::HashMap, rc::Rc};
+use wgpu::{self as w, util::DeviceExt};
+use xrack_runtime::scene3d::{SceneCamera, SceneObject};
+
+type V = [f32; 3];
+type Rows = [[f32; 4]; 3];
+type Face = ([V; 3], [f32; 4]);
+const MAX_FACES: usize = 800_000;
+const MAX_OBJECTS: usize = 32768;
+fn dot(a: V, b: V) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn inverse(m: Rows) -> Option<Rows> {
+    let [a, b, c] = m.map(|[x, y, z, _]| [x, y, z]);
+    let det = dot(a, cross(b, c));
+    if !det.is_finite() || det.abs() < 1e-16 {
+        return None;
+    }
+    let cols = [cross(b, c), cross(c, a), cross(a, b)];
+    let t = m.map(|r| r[3]);
+    let rows: Rows = std::array::from_fn(|i| {
+        let q = cols.map(|v| v[i] / det);
+        [q[0], q[1], q[2], -dot(q, t)]
+    });
+    rows.iter().flatten().all(|x| x.is_finite()).then_some(rows)
+}
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    lo: V,
+    hi: V,
+}
+impl Bounds {
+    fn empty() -> Self {
+        Self {
+            lo: [f32::INFINITY; 3],
+            hi: [f32::NEG_INFINITY; 3],
+        }
+    }
+    fn add(&mut self, p: V) {
+        for (i, x) in p.into_iter().enumerate() {
+            self.lo[i] = self.lo[i].min(x);
+            self.hi[i] = self.hi[i].max(x);
+        }
+    }
+    fn center(self, axis: usize) -> f32 {
+        (self.lo[axis] + self.hi[axis]) * 0.5
+    }
+}
+trait Bounded {
+    fn bounds(&self) -> Bounds;
+}
+impl Bounded for Face {
+    fn bounds(&self) -> Bounds {
+        let mut b = Bounds::empty();
+        for p in self.0 {
+            b.add(p);
+        }
+        b
+    }
+}
+#[derive(Clone, Copy)]
+struct Node {
+    bounds: Bounds,
+    start: u32,
+    count: u32,
+}
+// Preorder with escape links. A miss skips the entire subtree without a GPU stack.
+fn build<T: Bounded>(items: &mut [T], base: u32, nodes: &mut Vec<Node>) {
+    let mut all = Bounds::empty();
+    for item in items.iter() {
+        let b = item.bounds();
+        all.add(b.lo);
+        all.add(b.hi);
+    }
+    let index = nodes.len();
+    nodes.push(Node {
+        bounds: all,
+        start: base,
+        count: items.len() as u32,
+    });
+    if items.len() <= 4 {
+        return;
+    }
+    let span = |i: usize| all.hi[i] - all.lo[i];
+    let mut axis = 0;
+    for i in 1..3 {
+        if span(i) > span(axis) {
+            axis = i;
+        }
+    }
+    let mid = items.len() / 2;
+    items.select_nth_unstable_by(mid, |a, b| {
+        a.bounds().center(axis).total_cmp(&b.bounds().center(axis))
+    });
+    let (left, right) = items.split_at_mut(mid);
+    build(left, base, nodes);
+    build(right, base + mid as u32, nodes);
+    nodes[index].start = nodes.len() as u32;
+    nodes[index].count = 0;
+}
+impl Bounded for (usize, Bounds) {
+    fn bounds(&self) -> Bounds {
+        self.1
+    }
+}
+#[derive(Default, Clone)]
+struct Hierarchy {
+    order: Vec<usize>,
+    nodes: Vec<Node>,
+    age: u8,
+}
+impl Hierarchy {
+    // Keep leaf membership while the triangle or instance count is stable.
+    // A periodic rebuild limits degradation after large pose changes.
+    fn arrange<T: Bounded + Clone>(&mut self, items: &mut [T], allow: bool) -> bool {
+        if items.is_empty() {
+            *self = Self::default();
+            return false;
+        }
+        let reuse = allow && self.order.len() == items.len() && self.age < 32;
+        if !reuse {
+            let mut keyed: Vec<_> = items
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (i, v.bounds()))
+                .collect();
+            self.nodes.clear();
+            build(&mut keyed, 0, &mut self.nodes);
+            self.order = keyed.into_iter().map(|(i, _)| i).collect();
+            self.age = 0;
+        }
+        let source = items.to_vec();
+        for (v, &idx) in items.iter_mut().zip(&self.order) {
+            v.clone_from(&source[idx]);
+        }
+        if reuse {
+            self.age += 1;
+            // Both children have already been refitted in reverse preorder.
+            for i in (0..self.nodes.len()).rev() {
+                let node = self.nodes[i];
+                let mut b = Bounds::empty();
+                if node.count != 0 {
+                    for v in &items[node.start as usize..(node.start + node.count) as usize] {
+                        let a = v.bounds();
+                        b.add(a.lo);
+                        b.add(a.hi);
+                    }
+                } else {
+                    let left = self.nodes[i + 1];
+                    let right = self.nodes[if left.count == 0 {
+                        left.start as usize
+                    } else {
+                        i + 2
+                    }];
+                    b = left.bounds;
+                    b.add(right.bounds.lo);
+                    b.add(right.bounds.hi);
+                }
+                self.nodes[i].bounds = b;
+            }
+        }
+        reuse
+    }
+}
+fn words(out: &mut Vec<u8>, v: impl IntoIterator<Item = u32>) {
+    out.extend(v.into_iter().flat_map(u32::to_le_bytes));
+}
+pub(super) fn floats(out: &mut Vec<u8>, v: impl IntoIterator<Item = f32>) {
+    words(out, v.into_iter().map(f32::to_bits));
+}
+fn append_nodes(out: &mut Vec<u8>, nodes: &[Node], base: u32, leaves: u32) {
+    for n in nodes {
+        floats(out, n.bounds.lo);
+        words(out, [n.start + if n.count == 0 { base } else { leaves }]);
+        floats(out, n.bounds.hi);
+        words(out, [n.count]);
+    }
+}
+pub(super) fn storage(d: &w::Device, label: &'static str, data: &[u8]) -> w::Buffer {
+    d.create_buffer_init(&w::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: data,
+        usage: w::BufferUsages::STORAGE,
+    })
+}
+struct Mesh {
+    source: SceneObject,
+    // Cache a ready-to-upload surface table so one changed pose does not
+    // re-encode the geometry of every static mesh in the world.
+    packed: Option<w::Buffer>,
+    pose: Option<skin::Pose>,
+    count: usize,
+    hierarchy: Hierarchy,
+    blas: Option<w::Blas>,
+}
+impl Mesh {
+    fn matches(&self, o: &SceneObject) -> bool {
+        self.source.mesh == o.mesh
+            && self.source.skin_palette() == o.skin_palette()
+            && self.source.morph_weights() == o.morph_weights()
+    }
+    fn new(
+        d: &w::Device,
+        e: &mut w::CommandEncoder,
+        o: &SceneObject,
+        query: bool,
+        previous: Option<&Mesh>,
+    ) -> Self {
+        let mut faces: Vec<_> = o
+            .ray_triangles()
+            .filter(|(p, c)| p.iter().flatten().chain(c).all(|v| v.is_finite()))
+            .collect();
+        let mut hierarchy = previous.map(|m| m.hierarchy.clone()).unwrap_or_default();
+        let blas = if faces.is_empty() {
+            None
+        } else if query {
+            let mut bytes = Vec::with_capacity(faces.len() * 36);
+            for (points, _) in &faces {
+                floats(&mut bytes, points.iter().flatten().copied());
+            }
+            Some(native::triangles(d, e, &bytes))
+        } else {
+            hierarchy.arrange(&mut faces, super::settings().refit);
+            None
+        };
+        let count = faces.len();
+        let mut packed = Vec::with_capacity(count * 64);
+        for (tri, c) in faces {
+            for [x, y, z] in tri {
+                floats(&mut packed, [x, y, z, 0.]);
+            }
+            floats(&mut packed, c);
+        }
+        Self {
+            source: o.clone(),
+            packed: (!packed.is_empty()).then(|| {
+                d.create_buffer_init(&w::util::BufferInitDescriptor {
+                    label: Some("Ray rigid faces"),
+                    contents: &packed,
+                    usage: w::BufferUsages::COPY_SRC,
+                })
+            }),
+            pose: None,
+            count,
+            hierarchy,
+            blas,
+        }
+    }
+}
+#[derive(Clone, PartialEq)]
+struct Instance {
+    mesh: usize,
+    world: Rows,
+    local: Rows,
+    lo: V,
+    hi: V,
+    color: V,
+    mask: u8,
+}
+fn world_bounds(object: &SceneObject) -> Bounds {
+    let mut b = Bounds::empty();
+    for corner in object.bounds_corners() {
+        b.add(corner);
+    }
+    b
+}
+impl Bounded for Instance {
+    fn bounds(&self) -> Bounds {
+        Bounds {
+            lo: self.lo,
+            hi: self.hi,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Scene {
+    meshes: Vec<Rc<Mesh>>,
+    // A masked slot must retain its original BLAS. Keeping the pose here
+    // also lets a new character with the same rig reclaim it safely.
+    idle: Vec<(Rc<Mesh>, u8)>,
+    pub top_slots: usize,
+    instances: Vec<Instance>,
+    pub gpu: Option<Buffers>,
+    pub rebuilt: usize,
+    pub changed: bool,
+    pub triangles: usize,
+    pub dropped: usize,
+    pub skinned: usize,
+    pub refits: usize,
+    pub top_refit: bool,
+    hierarchy: Hierarchy,
+    skin: skin::Pipeline,
+    #[cfg(target_vendor = "apple")]
+    metal: super::metal::Refits,
+}
+pub(super) struct Buffers {
+    pub top: Option<w::Tlas>,
+    top_deps: Vec<w::Blas>,
+    pub faces: w::Buffer,
+    pub rows: w::Buffer,
+    pub tree: w::Buffer,
+    pub roots: u32,
+}
+fn instance_slots<T: Eq + std::hash::Hash>(old: &[T], new: &[T]) -> Option<Vec<usize>> {
+    if old.len() < new.len() {
+        return None;
+    }
+    if old == new {
+        return Some((0..new.len()).collect());
+    }
+    let mut indices = HashMap::<&T, Vec<usize>>::new();
+    for (slot, item) in old.iter().enumerate().rev() {
+        indices.entry(item).or_default().push(slot);
+    }
+    new.iter().map(|key| indices.get_mut(key)?.pop()).collect()
+}
+// Preserve high-water marks per BLAS, including duplicates. A refit is
+// legal only when the whole physical table retains its original handles.
+fn plan_slots<T: Clone + Eq + std::hash::Hash>(
+    old: &[T],
+    current: &[T],
+    dormant: &[T],
+    capacity: usize,
+) -> (Vec<T>, Vec<usize>, bool) {
+    let limit = capacity.min(current.len() + current.len().div_ceil(2).min(256));
+    let mut counts = HashMap::new();
+    for key in current {
+        *counts.entry(key).or_insert(0usize) += 1;
+    }
+    let mut deps = current.to_vec();
+    for key in dormant {
+        if deps.len() == limit {
+            break;
+        }
+        if !counts.contains_key(key) {
+            deps.push(key.clone());
+            counts.insert(key, 1);
+        }
+    }
+    if old.len() <= limit
+        && old.iter().all(|key| counts.contains_key(key))
+        && let Some(map) = instance_slots(old, current)
+    {
+        return (old.to_vec(), map, true);
+    }
+    // Keep enough room for bursts without reserving a second copy of
+    // every single-use BLAS. Never evict a live slot to make space.
+    for key in old {
+        if deps.len() == limit {
+            break;
+        }
+        if let Some(count) = counts.get_mut(key) {
+            if *count == 0 {
+                deps.push(key.clone());
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+    (deps, (0..current.len()).collect(), false)
+}
+pub(super) fn masked(blas: &w::Blas) -> w::TlasInstance {
+    w::TlasInstance::new(blas, [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.], 0, 0)
+}
+
+impl Scene {
+    pub fn count(&self) -> usize {
+        self.instances.len()
+    }
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
+    }
+    pub fn sync(
+        &mut self,
+        d: &w::Device,
+        queue: &w::Queue,
+        objects: &[SceneObject],
+        camera: SceneCamera,
+        range: f32,
+    ) -> bool {
+        let query = d.features().contains(w::Features::EXPERIMENTAL_RAY_QUERY);
+        let limits = d.limits();
+        let max_instances = if query {
+            MAX_OBJECTS.min(limits.max_tlas_instance_count as usize)
+        } else {
+            MAX_OBJECTS
+        };
+        let max_faces = MAX_FACES.min(limits.max_storage_buffer_binding_size as usize / 64);
+        self.rebuilt = 0;
+        self.skinned = 0;
+        self.refits = 0;
+        self.top_refit = false;
+        let mut prep = None;
+        let mut jobs = Vec::<skin::Job>::new();
+        self.changed = true;
+        self.triangles = 0;
+        self.dropped = 0;
+        let mut meshes: Vec<Rc<Mesh>> = Vec::new();
+        let mut instances = Vec::new();
+        let mut cache: HashMap<usize, Vec<Rc<Mesh>>> = HashMap::new();
+        let key = |o: &SceneObject| o.mesh.vertices().as_ptr() as usize;
+        for m in self.meshes.iter().chain(self.idle.iter().map(|(m, _)| m)) {
+            cache.entry(key(&m.source)).or_default().push(m.clone());
+        }
+        let mut slots = HashMap::new();
+        let eye = camera.eye_position();
+        let mut candidates = Vec::new();
+        for o in objects {
+            if o.layers & camera.layer_mask() == 0
+                || o.opacity() < 0.999
+                || !o.mesh.has_opaque_parts()
+            {
+                continue;
+            }
+            let Bounds { lo, hi } = world_bounds(o);
+            if !lo.iter().chain(&hi).all(|v| v.is_finite()) || (0..3).any(|i| lo[i] > hi[i]) {
+                continue;
+            }
+            let delta: V = std::array::from_fn(|i| eye[i] - eye[i].clamp(lo[i], hi[i]));
+            let distance = dot(delta, delta);
+            if distance > range * range {
+                self.dropped += 1;
+                continue;
+            }
+            candidates.push((o, lo, hi, distance));
+        }
+        if candidates.len() > max_instances
+            || candidates
+                .iter()
+                .map(|(o, ..)| o.mesh.vertices().len() / 3)
+                .sum::<usize>()
+                > max_faces
+        {
+            candidates.sort_by(|a, b| a.3.total_cmp(&b.3));
+        }
+        // Never update a slot still needed by an unchanged instance later in the frame.
+        let mut reserved = std::collections::HashSet::new();
+        for (o, ..) in &candidates {
+            if let Some(m) = cache
+                .get(&key(o))
+                .and_then(|v| v.iter().find(|m| m.matches(o)))
+            {
+                reserved.insert(Rc::as_ptr(m));
+            }
+        }
+        let mut spares: HashMap<usize, Vec<_>> = HashMap::new();
+        for old in self.meshes.iter().chain(self.idle.iter().map(|(m, _)| m)) {
+            if old.pose.is_some() && !reserved.contains(&Rc::as_ptr(old)) {
+                spares
+                    .entry(key(&old.source))
+                    .or_default()
+                    .push(old.clone());
+            }
+        }
+        let e = || {
+            d.create_command_encoder(&w::CommandEncoderDescriptor {
+                label: Some("Ray geometry preparation"),
+            })
+        };
+        for (o, lo, hi, _) in candidates {
+            if instances.len() >= max_instances {
+                self.dropped += 1;
+                continue;
+            }
+            let world = o.transform_rows();
+            let Some(local) = inverse(world) else {
+                continue;
+            };
+            let list = cache.entry(key(o)).or_default();
+            let mesh = if let Some(m) = list.iter().find(|m| m.matches(o)) {
+                m.clone()
+            } else {
+                let len = o.mesh.vertices().len() / 3;
+                if self.triangles + len > max_faces
+                    || query && len > limits.max_blas_primitive_count as usize
+                {
+                    self.dropped += 1;
+                    continue;
+                }
+                let job = if query
+                    && o.skin_palette().is_some()
+                    && o.morph_weights().is_none()
+                    && o.mesh.model_blend().is_none()
+                    && super::settings().gpu_skin
+                {
+                    let input = list
+                        .iter()
+                        .find(|m| m.source.mesh == o.mesh && m.pose.is_some())
+                        .and_then(|m| m.pose.as_ref())
+                        .map(|p| p.input.clone())
+                        .or_else(|| skin::BindPose::new(d, o));
+                    input.and_then(|input| {
+                        let prior = spares.get_mut(&key(o)).and_then(|pool| {
+                            let idx = pool.iter().position(|m| m.source.mesh == o.mesh)?;
+                            pool.swap_remove(idx).pose.clone()
+                        });
+                        skin::Job::new(d, input, o, prior.as_ref())
+                    })
+                } else {
+                    None
+                };
+                let m = if let Some(job) = job {
+                    let pose = job.pose.clone();
+                    self.skinned += 1;
+                    jobs.push(job);
+                    Rc::new(Mesh {
+                        source: o.clone(),
+                        count: pose.input.count,
+                        packed: Some(pose.surface.clone()),
+                        blas: Some(pose.blas.clone()),
+                        hierarchy: Default::default(),
+                        pose: Some(pose),
+                    })
+                } else {
+                    let old = if query {
+                        None
+                    } else {
+                        list.iter()
+                            .find(|m| m.source.mesh == o.mesh)
+                            .map(Rc::as_ref)
+                    };
+                    let next = Mesh::new(d, prep.get_or_insert_with(e), o, query, old);
+                    if next.hierarchy.age != 0 {
+                        self.refits += 1;
+                    } else {
+                        self.rebuilt += 1;
+                    }
+                    Rc::new(next)
+                };
+                list.push(m.clone());
+                m
+            };
+            if mesh.count == 0 {
+                continue;
+            }
+            let ptr = Rc::as_ptr(&mesh);
+            let slot = if let Some(&slot) = slots.get(&ptr) {
+                slot
+            } else {
+                if self.triangles + mesh.count > max_faces {
+                    self.dropped += 1;
+                    continue;
+                }
+                self.triangles += mesh.count;
+                slots.insert(ptr, meshes.len());
+                meshes.push(mesh);
+                meshes.len() - 1
+            };
+            let mask = u8::from(o.casts_shadow) | (u8::from(o.casts_reflections) << 1) | 4;
+            instances.push(Instance {
+                mesh: slot,
+                world,
+                local,
+                lo,
+                hi,
+                mask,
+                color: std::array::from_fn(|i| {
+                    (o.color.0.to_be_bytes()[i] as f32 / 255.).powf(2.2)
+                }),
+            });
+        }
+        let same = meshes.len() == self.meshes.len()
+            && self
+                .meshes
+                .iter()
+                .zip(&meshes)
+                .all(|(a, b)| Rc::ptr_eq(a, b));
+        if instances.is_empty() {
+            self.instances.clear();
+            self.meshes.clear();
+            self.idle.clear();
+            self.top_slots = 0;
+            self.gpu = None;
+            return false;
+        }
+        let unchanged = same && self.instances == instances;
+        if unchanged && self.idle.iter().all(|(_, age)| *age < 32) {
+            for (_, age) in &mut self.idle {
+                *age += 1;
+            }
+            self.changed = false;
+            return true;
+        }
+        self.changed = !unchanged;
+        let mut ordered = instances.clone();
+        if !query {
+            self.top_refit = self
+                .hierarchy
+                .arrange(&mut ordered, super::settings().refit);
+        }
+        let mut tree = Vec::new();
+        append_nodes(&mut tree, &self.hierarchy.nodes, 0, 0);
+        let roots = self.hierarchy.nodes.len() as u32;
+        let mut offsets = Vec::new();
+        let mut base = 0;
+        for m in &meshes {
+            let start = (tree.len() / 32) as u32;
+            append_nodes(&mut tree, &m.hierarchy.nodes, start, base);
+            offsets.push([base, start, (tree.len() / 32) as u32]);
+            base += m.count as u32;
+        }
+        // Reordering the host list must not change the referenced BLAS of
+        // any live TLAS slot. The custom index still addresses the new row.
+        let current: Vec<_> = ordered
+            .iter()
+            .filter_map(|o| meshes[o.mesh].blas.clone())
+            .collect();
+        let pool = query
+            && cfg!(target_vendor = "apple")
+            && super::settings().refit
+            && super::settings().stable_slots;
+        let mut idle = Vec::new();
+        let mut dormant = Vec::new();
+        if pool {
+            let mut occupied: std::collections::HashSet<_> = current.iter().cloned().collect();
+            let mut budget = max_faces.saturating_sub(self.triangles).min(96_000);
+            let previous = self
+                .meshes
+                .iter()
+                .map(|m| (m, 0u8))
+                .chain(self.idle.iter().map(|(m, n)| (m, *n)));
+            for (mesh, age) in previous {
+                let Some(blas) = mesh.blas.as_ref() else {
+                    continue;
+                };
+                if age >= 32 || mesh.count > budget || !occupied.insert(blas.clone()) {
+                    continue;
+                }
+                budget -= mesh.count;
+                dormant.push(blas.clone());
+                idle.push((mesh.clone(), age + 1));
+                if idle.len() >= 48.min(current.len().div_ceil(2)) {
+                    break;
+                }
+            }
+        }
+        let old = self.gpu.as_ref().map_or(&[][..], |b| b.top_deps.as_slice());
+        let (top_deps, slots, reuse) = if pool {
+            plan_slots(old, &current, &dormant, max_instances)
+        } else if query
+            && super::settings().refit
+            && old.len() == current.len()
+            && let Some(order) = instance_slots(old, &current)
+        {
+            (old.to_vec(), order, true)
+        } else {
+            let map = (0..current.len()).collect();
+            (current, map, false)
+        };
+        self.top_slots = top_deps.len();
+        let mut top = if reuse {
+            self.gpu.as_mut().and_then(|b| b.top.take())
+        } else {
+            None
+        };
+        let reuse = top.is_some();
+        if query && !reuse {
+            top = Some(native::instances(d, top_deps.len() as u32));
+        }
+        if pool && let Some(t) = &mut top {
+            // Refit keeps each vacant slot at its last transform. Moving it
+            // to the origin would expand parent bounds even with a zero mask.
+            for (i, blas) in top_deps.iter().enumerate() {
+                if let Some(instance) = &mut t[i] {
+                    instance.mask = 0;
+                    instance.custom_data = 0;
+                } else {
+                    t[i] = Some(masked(blas));
+                }
+            }
+        }
+        self.idle = idle;
+        if !jobs.is_empty() {
+            let cmd = prep.get_or_insert_with(e);
+            self.skin.record(d, cmd, &jobs);
+            for job in jobs.iter().filter(|j| !j.update) {
+                native::build_dynamic(
+                    cmd,
+                    &job.pose.blas,
+                    &job.pose.vertices,
+                    job.pose.input.count as u32 * 3,
+                );
+            }
+        }
+        // Metal updates must follow GPU skinning and precede the TLAS build.
+        // Dedicated buffers keep raw commands out of the viewport encoder.
+        if let Some(cmd) = prep.take() {
+            queue.submit([cmd.finish()]);
+        }
+        if jobs.iter().any(|j| j.update) {
+            #[cfg(target_vendor = "apple")]
+            if super::settings().refit && self.metal.update(d, queue, &jobs) {
+                self.refits = jobs.iter().filter(|j| j.update).count();
+            }
+            if self.refits == 0 {
+                let cmd = prep.get_or_insert_with(e);
+                for job in jobs.iter().filter(|j| j.update) {
+                    native::build_dynamic(
+                        cmd,
+                        &job.pose.blas,
+                        &job.pose.vertices,
+                        job.pose.input.count as u32 * 3,
+                    );
+                }
+            }
+        }
+        if query {
+            self.rebuilt += self.skinned - self.refits;
+        }
+        let mut rows = Vec::new();
+        for (i, o) in ordered.iter().enumerate() {
+            floats(&mut rows, o.local.into_iter().flatten());
+            floats(&mut rows, o.color);
+            words(&mut rows, [0]);
+            words(&mut rows, offsets[o.mesh]);
+            words(&mut rows, [o.mask as u32]);
+            if let (Some(t), Some(b)) = (&mut top, &meshes[o.mesh].blas) {
+                let slot = slots[i];
+                t[slot] = Some(w::TlasInstance::new(
+                    b,
+                    std::array::from_fn(|j| o.world[j / 4][j % 4]),
+                    i as u32,
+                    o.mask,
+                ));
+            }
+        }
+        if let Some(t) = &mut top {
+            #[cfg(target_vendor = "apple")]
+            if reuse && prep.is_none() && super::settings().refit {
+                self.top_refit = self.metal.top(d, queue, t, &top_deps);
+            }
+            if !self.top_refit {
+                prep.get_or_insert_with(e)
+                    .build_acceleration_structures([], [&*t]);
+            }
+        }
+        let reuse_faces = self
+            .gpu
+            .as_ref()
+            .is_some_and(|b| b.faces.size() == base as u64 * 64);
+        let faces = self.gpu.as_ref().filter(|_| reuse_faces).map_or_else(
+            || {
+                d.create_buffer(&w::BufferDescriptor {
+                    label: Some("Ray triangles"),
+                    size: base as u64 * 64,
+                    usage: w::BufferUsages::COPY_DST | w::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            },
+            |b| b.faces.clone(),
+        );
+        let mut old_offset = 0;
+        for (slot, m) in meshes.iter().enumerate() {
+            let offset = offsets[slot][0];
+            let old = self.meshes.get(slot);
+            if !(reuse_faces && old_offset == offset && old.is_some_and(|o| Rc::ptr_eq(o, m)))
+                && let Some(data) = &m.packed
+            {
+                prep.get_or_insert_with(e).copy_buffer_to_buffer(
+                    data,
+                    0,
+                    &faces,
+                    offset as u64 * 64,
+                    m.count as u64 * 64,
+                );
+            }
+            old_offset += old.map_or(0, |mesh| mesh.count as u32);
+        }
+        if let Some(cmd) = prep {
+            queue.submit([cmd.finish()]);
+        }
+        let tree = if query {
+            faces.clone()
+        } else {
+            storage(d, "Ray BVH", &tree)
+        };
+        self.gpu = Some(Buffers {
+            top,
+            top_deps,
+            faces,
+            tree,
+            roots,
+            rows: storage(d, "Ray instances", &rows),
+        });
+        if super::settings().verify_skin && self.skinned > 0 {
+            if let Err(err) = verify_poses(d, queue, &meshes) {
+                eprintln!("Ray pose verification failed: {err}");
+            }
+        }
+        self.meshes = meshes;
+        self.instances = instances;
+        true
+    }
+}
+
+// Diagnostics only. This intentionally waits for the queue and must be
+// excluded from any benchmark. Compare positions before ray traversal.
+fn verify_poses(
+    d: &w::Device,
+    q: &w::Queue,
+    meshes: &[Rc<Mesh>],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let size: u64 = meshes
+        .iter()
+        .filter_map(|m| m.pose.as_ref())
+        .map(|p| p.vertices.size())
+        .sum();
+    if size == 0 {
+        return Ok(());
+    }
+    let dst = d.create_buffer(&w::BufferDescriptor {
+        label: Some("Ray pose verification"),
+        size,
+        usage: w::BufferUsages::MAP_READ | w::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut cmd = d.create_command_encoder(&Default::default());
+    let mut offset = 0;
+    for pose in meshes.iter().filter_map(|m| m.pose.as_ref()) {
+        let bytes = pose.vertices.size();
+        cmd.copy_buffer_to_buffer(&pose.vertices, 0, &dst, offset, bytes);
+        offset += bytes;
+    }
+    q.submit([cmd.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    dst.slice(..).map_async(w::MapMode::Read, move |result| {
+        let _ = tx.send(result);
+    });
+    d.poll(w::PollType::wait_indefinitely())?;
+    rx.recv()??;
+    let data = dst.slice(..).get_mapped_range()?;
+    let mut vertices = data.as_chunks::<16>().0.iter();
+    let mut worst = 0f32;
+    let mut outside = 0;
+    for m in meshes.iter().filter(|m| m.pose.is_some()) {
+        for (points, _) in m.source.ray_triangles() {
+            for point in points {
+                let vertex = vertices.next().ok_or("Missing skinned vertex")?;
+                for (bytes, x) in vertex.as_chunks::<4>().0.iter().zip(point) {
+                    let error = (f32::from_le_bytes(*bytes) - x).abs();
+                    if !error.is_finite() {
+                        return Err("Non-finite vertex".into());
+                    }
+                    worst = worst.max(error);
+                    outside += usize::from(error > 1e-4 * (1. + x.abs()));
+                }
+            }
+        }
+    }
+    if vertices.next().is_some() {
+        return Err("Unexpected skinned vertex".into());
+    }
+    eprintln!(
+        "XRack ray pose audit vertices={} max_error={worst} outside_tolerance={outside}",
+        size / 16
+    );
+    if outside != 0 {
+        return Err("GPU pose differs from CPU".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tlas_preserves_blas_references_across_reordering() {
+        assert_eq!(instance_slots(&[1, 2, 1], &[2, 1, 1]), Some(vec![1, 0, 2]));
+        assert_eq!(instance_slots(&[1, 2, 1], &[2, 2, 1]), None);
+        assert_eq!(instance_slots(&[1, 1], &[1]), Some(vec![0]));
+    }
+
+    #[test]
+    fn slots_survive_deletion_reinsertion_and_expiry() {
+        let old = [1, 2, 3, 3];
+        let (deps, order, reuse) = plan_slots(&old, &[3, 1, 3], &[2], 8);
+        assert!(reuse);
+        assert_eq!(deps, old);
+        assert_eq!(order, vec![2, 0, 3]);
+        assert!(plan_slots(&deps, &[2, 3, 1, 3], &[], 8).2);
+        assert!(!plan_slots(&deps, &[1, 3, 3], &[], 8).2);
+        let (deps, slots, reused) = plan_slots(&old, &[4, 1, 3], &[2], 3);
+        assert!(!reused);
+        assert_eq!(deps, [4, 1, 3]);
+        assert_eq!(slots, [0, 1, 2]);
+    }
+
+    #[test]
+    fn tlas_bounds_follow_translated_geometry() {
+        let object = SceneObject::cuboid(
+            "translated",
+            [41., -7., 13.],
+            [1., 2., 4.],
+            [0., 45., 0.],
+            xrack_runtime::Color(0xffffffff),
+        )
+        .unwrap();
+        let b = world_bounds(&object);
+        assert!(b.lo[0] > 35. && b.hi[1] < 0.);
+        for (tri, _) in object.ray_triangles() {
+            for v in tri {
+                for (i, [a, b1, c, t]) in object.transform_rows().into_iter().enumerate() {
+                    let x = dot([a, b1, c], v) + t;
+                    assert!(x >= b.lo[i] - 1e-4 && x <= b.hi[i] + 1e-4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nonuniform_mirrored_inverse() {
+        let w = [[0., 0., 2., 7.], [0., 3., 0., -5.], [4., 0., 0., 9.]];
+        let local = inverse(w).unwrap();
+        let p = [1., 2., -3.];
+        let transform = |m: Rows, p: V| m.map(|[a, b, c, t]| dot([a, b, c], p) + t);
+        assert_eq!(transform(local, transform(w, p)), p);
+        assert!(inverse([[0.; 4]; 3]).is_none());
+    }
+    #[test]
+    fn refit_preserves_escape_links_and_follows_moving_leaves() {
+        let mut h = Hierarchy::default();
+        let mut objects: Vec<Face> = (0..47)
+            .rev()
+            .map(|i| ([[i as f32; 3]; 3], [0.; 4]))
+            .collect();
+        let mut moved = objects.clone();
+        assert!(!h.arrange(&mut objects, true));
+        let links: Vec<_> = h.nodes.iter().map(|n| (n.count, n.start)).collect();
+        moved[5].0[1] = [-86., 37., 101.];
+        assert!(h.arrange(&mut moved, true));
+        assert_eq!(h.nodes[0].bounds.lo[0], -86.);
+        assert_eq!(h.nodes[0].bounds.hi[2], 101.);
+        assert_eq!(
+            links,
+            h.nodes
+                .iter()
+                .map(|n| (n.count, n.start))
+                .collect::<Vec<_>>()
+        );
+        moved.pop();
+        assert!(!h.arrange(&mut moved, true));
+    }
+    #[test]
+    fn escapes_and_leaf_coverage() {
+        let mut items: Vec<Face> = (0..51)
+            .rev()
+            .map(|i| ([[i as f32; 3]; 3], [0.; 4]))
+            .collect();
+        let mut nodes = vec![];
+        build(&mut items, 0, &mut nodes);
+        let mut n = 0;
+        for (i, node) in nodes.iter().enumerate() {
+            if node.count == 0 {
+                assert!(node.start as usize > i && node.start as usize <= nodes.len());
+            } else {
+                assert_eq!(node.start, n);
+                n += node.count;
+            }
+        }
+        assert_eq!(n, 51);
+        assert_eq!(nodes[0].start as usize, nodes.len());
+    }
+}

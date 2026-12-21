@@ -46,7 +46,11 @@ struct ComponentParts {
     once_initializers: TokenStream,
 }
 impl<'a> Generator<'a> {
-    pub(super) fn component(&self, component: OperationRef<'a>) -> Result<TokenStream, String> {
+    pub(super) fn component(
+        &self,
+        component: OperationRef<'a>,
+        api: &mut TokenStream,
+    ) -> Result<TokenStream, String> {
         if component.kind() != OperationKind::Component {
             return Err(format!(
                 "unexpected top-level operation {}",
@@ -212,6 +216,19 @@ impl<'a> Generator<'a> {
                 }
             }
         });
+        let mut input_decl = quote! {
+            #[allow(non_camel_case_types)]
+            #[derive(::core::default::Default)]
+            #link struct #inputs { #input_fields }
+        };
+        let panel = if self
+            .panel_plan
+            .is_some_and(|p| p.boundaries.contains(component_name))
+        {
+            self.panel_contract(component, ::std::mem::take(&mut input_decl), api)?
+        } else {
+            TokenStream::new()
+        };
         let runtime_impl = implementation::runtime_impl(&name, &init_handle, hooks, table_routes);
         Ok(quote! {
             #visual_declarations
@@ -225,9 +242,8 @@ impl<'a> Generator<'a> {
             #[allow(non_camel_case_types, non_snake_case)]
             #link struct #state { #fields }
 
-            #[allow(non_camel_case_types)]
-            #[derive(::core::default::Default)]
-            #link struct #inputs { #input_fields }
+            #input_decl
+            #panel
 
             #default
 

@@ -286,7 +286,7 @@ bazel run //bazel:run_ios -- //tools:ios_profile_live --live --device "$udid" --
 
 The fixture watches `templates/mobile/profile.xr.in`. For an existing project, see the [generated BUILD file](../templates/mobile/BUILD.bazel.in) and the [Rust entry point](../templates/mobile/profile.rs.in) for the development-only initialization and shared Rust callbacks.
 
-For regression testing, use a dedicated emulator or simulator. These checks install the development package, reject an incompatible interface, change the active form twice, continue typing and check the original callback with the same process ID. They also change and delete the test profile from outside the editor, check both conflict actions and read back the final file. Finally they reject a breaking change, restart the app from its accepted bundle, verify a new process ID and remove the extra property without another restart. Use the [Simulator input driver](../examples/ios/guide.zh-CN.md) for the iOS test.
+For regression testing, use a dedicated emulator or simulator. These checks install the development package, reject an incompatible interface, change the active form twice, continue typing and check the original callback with the same process ID. They also change and delete the test profile from outside the editor, check both conflict actions and read back the final file. Finally they reject a breaking change, restart the app from its accepted bundle, verify a new process ID and remove the extra property without another restart. Use the [Simulator input driver](../examples/ios/guide.md) for the iOS test.
 
 ```sh
 bazel test //tools:profile_flow_test //tools:mobile_live_test //bazel:mobile_runner_test
@@ -326,7 +326,7 @@ bazel build --config=ios-sim //:ios_app
 ipa="$(cd bazel-bin && pwd -P)/ios_app.ipa"
 ```
 
-To test an actual generated profile build, use a dedicated emulator or simulator with no existing installation. Run these targets from the XRack checkout using absolute artifact paths. Pass the same app ID used at generation time for Android. The iOS test uses the [Simulator input driver](../examples/ios/guide.zh-CN.md) with fb-idb.
+To test an actual generated profile build, use a dedicated emulator or simulator with no existing installation. Run these targets from the XRack checkout using absolute artifact paths. Pass the same app ID used at generation time for Android. The iOS test uses the [Simulator input driver](../examples/ios/guide.md) with fb-idb.
 
 ```sh
 bazel test --nocache_test_results //tools:android_profile_test \
@@ -557,7 +557,7 @@ Use back in interface when opening the system panel or requesting authorization 
 | Receive documents from the system Open Method | [Example of document received](../examples/mobile-documents/README.md) |
 | Drag files into or out of apps in split-screen mode | [System file drag and drop](../examples/mobile-file-drop/README.md) |
 | Read files, remember directories, export or share files | [File & Sharing Interface](desktop.md#ios-files-and-photos) |
-| Import project directories and relative path resources from `.xr` `FileDialog` | [Android Directory Import](../examples/android/guide.zh-CN.md#声明式目录导入) · [iOS Directory Import](../examples/ios/guide.zh-CN.md#声明式目录导入) |
+| Import project directories and relative path resources from `.xr` `FileDialog` | [Android Directory Import](../examples/android/guide.md#declarative-directory-imports) · [iOS Directory Import](../examples/ios/guide.md#declarative-directory-imports) |
 | Play clicks, confirmations and beeps | [Move SoundEffect Example](../examples/sound_effect/MOBILE.md) |
 | Play local videos and HTTPS HLS, pause and drag progress | [Move MediaPlayer Example](../examples/video/MOBILE.md) |
 | Request microphone access, access voice input | [Mobile voice input](desktop.md#mobile-voice-input) · [Example of competence](../examples/mobile-permissions/README.md) |

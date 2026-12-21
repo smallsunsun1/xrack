@@ -3740,6 +3740,142 @@ fn state_exit_retargets_from_the_current_frame_and_restores_the_live_base() {
 }
 
 #[test]
+fn moving_hand_draws_and_picks_the_same_card_in_both_backends() {
+    use std::time::Duration;
+    use xrack_runtime::{Component, SceneTransition};
+
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let input = Interaction::default();
+    let mut exercise = |ui: &mut dyn Component, backend: &str| {
+        let start = ui.render_shared();
+        assert!(ui.dispatch("play", "clicked"));
+        let end = ui.render_shared();
+        let transition = SceneTransition::between(&start, &end);
+        let half = transition.frame(&end, Duration::from_millis(150));
+        let image = renderer.snapshot(&half, 612, 322, 1.0, &input).unwrap();
+        let destination = renderer.snapshot(&end, 612, 322, 1.0, &input).unwrap();
+        if let Ok(path) = std::env::var("TEST_UNDECLARED_OUTPUTS_DIR") {
+            image
+                .save_png(std::path::Path::new(&path).join(format!("hand-{backend}.png")))
+                .unwrap();
+        }
+        // Halfway through closing the gap, card 4 covers this point. At
+        // rest the same point belongs to card 5.
+        let point = Point { x: 120., y: 156. };
+        let hit = input.target_at(&half, &image.layout, point).unwrap();
+        assert_eq!(half.at_path(&hit.path).unwrap().text("text"), Some("4"));
+        let settled = input.target_at(&end, &destination.layout, point).unwrap();
+        assert_eq!(end.at_path(&settled.path).unwrap().text("text"), Some("5"));
+        assert_ne!(image.pixel(50, 156), destination.pixel(50, 156));
+        assert!(ui.dispatch_at(&half, &hit.path, "clicked"));
+        assert!(ui.dispatch("cut", "clicked"));
+        let cut = ui.render_shared();
+        let hand = cut.find("hand").unwrap();
+        let last = hand.children[0].children.last().unwrap();
+        assert_eq!(last.text("text"), Some("4"));
+        assert_eq!(last.length("y"), Some(0.));
+    };
+    exercise(&mut layout_ui::HandDemo::new(), "aot");
+    let program = interpret_example("examples/layout/layout.xr");
+    exercise(&mut program.create("HandDemo").unwrap(), "interpreter");
+}
+
+#[test]
+#[ignore = "Manual 60 fps frame export for the deal example"]
+fn deal_sequence_record_forward_and_reverse() {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let output = std::path::PathBuf::from(std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR").unwrap());
+    let mut app = deal_ui::DealDemo::new();
+    app.set_automatic(false);
+    let input = Interaction::default();
+    for (pass, command) in ["restart", "backwards"].into_iter().enumerate() {
+        assert!(app.dispatch(command, "clicked"));
+        for frame in 0..200 {
+            if frame > 0 && app.get_running() {
+                assert!(app.invoke_advance(1. / 60.));
+            }
+            renderer
+                .snapshot(&app.render(), 768, 444, 1., &input)
+                .unwrap()
+                .save_png(output.join(format!("deal-{:03}.png", pass * 200 + frame)))
+                .unwrap();
+        }
+        assert!(!app.get_running());
+        assert_eq!(
+            app.get_status(),
+            if pass == 0 { "Complete" } else { "Ready" }
+        );
+    }
+}
+
+#[test]
+fn deal_sequence_matches_pixels_while_dealing_and_flipping() {
+    use xrack_runtime::Component;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut live = interpret_example("examples/layout/deal.xr")
+        .create("DealDemo")
+        .unwrap();
+    let mut aot = deal_ui::DealDemo::new();
+    assert!(aot.dispatch("restart", "clicked"));
+    assert!(live.dispatch("restart", "clicked"));
+    let input = Interaction::default();
+    let mut previous = 0.;
+    let mut samples = Vec::new();
+    for (time, status) in [
+        (0.125, "Lifting"),
+        (1.125, "Dealing"),
+        (2.25, "Revealing"),
+        (3., "Complete"),
+    ] {
+        let step = time - previous;
+        previous = time;
+        assert!(aot.invoke_advance(step));
+        assert_eq!(
+            live.invoke("advance", &[step.into()]).unwrap(),
+            Some(true.into())
+        );
+        assert_eq!(aot.get_status(), status);
+        let frame = renderer
+            .snapshot(&aot.render_shared(), 768, 444, 1., &input)
+            .unwrap();
+        let other = renderer
+            .snapshot(&live.try_render().unwrap(), 768, 444, 1., &input)
+            .unwrap();
+        assert!(
+            frame.rgba == other.rgba,
+            "AOT and interpreter differ at {time}s"
+        );
+        if let Ok(output) = std::env::var("TEST_UNDECLARED_OUTPUTS_DIR") {
+            frame
+                .save_png(std::path::Path::new(&output).join(format!("deal-{status}.png")))
+                .unwrap();
+        }
+        samples.push([frame.pixel(60, 235), frame.pixel(660, 235)]);
+    }
+    // Sample the left and right ends of the hand, away from text and borders.
+    let [empty, _] = samples[0];
+    let [back, pending] = samples[1];
+    let [face, last] = samples[2];
+    assert_eq!(pending, empty);
+    assert_ne!(back, empty);
+    assert_ne!(face, back);
+    assert_eq!(last, back);
+    assert_eq!(samples[3], [face, face]);
+}
+
+#[test]
 fn easing_delay_and_independent_updates_render_on_one_scene_clock() {
     use std::time::Duration;
     use xrack_runtime::SceneTransition;
@@ -22386,6 +22522,95 @@ fn table_cell_positioning_draws_the_last_virtual_row_beside_a_frozen_column() {
             .save_png(std::path::Path::new(&path).join("table-position-cell.png"))
             .unwrap();
     }
+}
+
+#[test]
+fn preview_range_gesture_mouse_and_touch_match_in_both_backends() {
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
+    use xrack_runtime::{PointerEvent, Value};
+
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut exercise = |mut preview: PreviewScene| {
+        let mut frames = Vec::new();
+        // Deliver queued gestures on the preview clock before comparing
+        // the settled pictures independently of the wall-clock frame rate.
+        let mut capture = |preview: &mut PreviewScene| {
+            preview.advance(&mut renderer);
+            frames.push(preview.render(&mut renderer).unwrap().to_vec());
+        };
+        let mouse = PointerContact {
+            id: 1,
+            primary: true,
+            event: PointerEvent::default(),
+        };
+        let touch = PointerContact {
+            event: PointerEvent {
+                is_touch: true,
+                ..Default::default()
+            },
+            ..mouse
+        };
+        let start = Point { x: 125., y: 294. };
+        let end = Point { x: 471., y: 294. };
+        let back = Point { x: 332., y: 294. };
+        let up = Point { x: 254., y: 174. };
+        capture(&mut preview);
+        assert!(preview.press_contact(mouse, start, false));
+        assert!(preview.move_contact(mouse, end));
+        capture(&mut preview);
+        assert!(preview.move_contact(mouse, back));
+        assert!(preview.finish_contact(mouse, back, true, false));
+        capture(&mut preview);
+        let selected = Point { x: 254., y: 280. };
+        assert!(preview.press_contact(touch, selected, false));
+        assert!(preview.move_contact(touch, up));
+        capture(&mut preview);
+        assert!(preview.finish_contact(touch, up, false, false));
+        capture(&mut preview);
+        frames
+    };
+    let hand = gestures_ui::HandGesturesDemo::new();
+    let aot = exercise(PreviewScene::new(Box::new(
+        hand.as_weak().upgrade().unwrap(),
+    )));
+    let live = interpret_example("examples/layout/gestures.xr")
+        .create("HandGesturesDemo")
+        .unwrap();
+    let interpreted = exercise(PreviewScene::new(Box::new(live.clone())));
+    for (index, name) in ["initial", "sweep", "selected", "armed", "played"]
+        .iter()
+        .enumerate()
+    {
+        if let Ok(output) = std::env::var("TEST_UNDECLARED_OUTPUTS_DIR") {
+            std::fs::write(
+                std::path::Path::new(&output).join(format!("gesture-{name}.png")),
+                &aot[index],
+            )
+            .unwrap();
+        }
+        assert!(aot[index] == interpreted[index], "preview mismatch: {name}");
+        if index > 0 {
+            assert!(aot[index] != aot[index - 1], "unchanged preview: {name}");
+        }
+    }
+    // The top of an armed card must remain visible above its resting strip.
+    let armed = xrack_assets::decode_png(&aot[3]).unwrap();
+    let corner = (armed.size[0] as usize * 192 + 150) * 4;
+    assert_eq!(&armed.rgba[corner..corner + 4], &[0xff, 0xde, 0x91, 0xff]);
+    assert_eq!(hand.get_played(), "4    5    6    7");
+    assert_eq!(hand.get_submissions(), 1);
+    assert_eq!(hand.get_taps(), 0);
+    assert_eq!(
+        live.get("played").unwrap(),
+        Value::String(hand.get_played())
+    );
+    assert_eq!(live.get("submissions").unwrap(), Value::Int(1));
+    assert_eq!(live.get("taps").unwrap(), Value::Int(0));
+    assert_eq!(live.take_error(), None);
 }
 
 #[test]

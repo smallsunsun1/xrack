@@ -17,7 +17,7 @@ pub(super) fn repeat_scope<'a, 'scope>(
     owner: &str,
     repeat: &ast::Repeat,
     template_kind: RepeatKind,
-    lowered: &mut Vec<LoweredMember<'a>>,
+    lowered: &mut Vec<LoweredMember>,
 ) -> Result<Scope<'scope>> {
     if matches!(template_kind, RepeatKind::VirtualDelegate) {
         if id.is_some()

@@ -39,7 +39,7 @@ enum Target {
     RustMeshes,
 }
 
-fn run(args: Args) -> Result<(), CompilerError> {
+fn run(args: Args, session: Option<&mut rust_emit::BuildSession>) -> Result<(), CompilerError> {
     if args.units.enabled() && !matches!(args.emit, Target::Rust) {
         return Err(CompilerError::Resources(
             "AOT units require --emit rust".into(),
@@ -53,7 +53,7 @@ fn run(args: Args) -> Result<(), CompilerError> {
         Target::RustLive => Mode::Live,
         Target::RustMeshes => Mode::Meshes,
     };
-    Job {
+    let job = Job {
         mode,
         input: &args.input,
         output: Some(args.output),
@@ -64,12 +64,34 @@ fn run(args: Args) -> Result<(), CompilerError> {
             .then_some(args.sources.as_slice()),
         pack: args.rust_asset_pack,
         split: args.split_meshes,
+    };
+    match session {
+        Some(session) => job.generate_in(session),
+        None => job.generate(),
     }
-    .generate()
 }
 
+mod worker;
+
 fn main() -> ExitCode {
-    match run(Args::parse()) {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--persistent_worker") {
+        return worker::serve();
+    }
+    let args = match args.as_slice() {
+        [file] if file.starts_with('@') => match std::fs::read_to_string(&file[1..]) {
+            Ok(text) => text.lines().map(str::to_owned).collect(),
+            Err(err) => {
+                eprintln!("{file}: {err}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => args,
+    };
+    match run(
+        Args::parse_from(std::iter::once("xrack-codegen".to_owned()).chain(args)),
+        None,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

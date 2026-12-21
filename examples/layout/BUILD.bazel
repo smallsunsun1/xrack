@@ -1,5 +1,85 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
+
+_GESTURE_SOURCES = ["//crates/xrack:ui/range_gesture.xr"]
+
+xr_ui_library(
+    name = "gestures_ui",
+    src = "gestures.xr",
+    sources = _GESTURE_SOURCES,
+    visibility = ["//tests:__pkg__"],
+)
+
+filegroup(
+    name = "gesture_sources",
+    srcs = ["gestures.xr"] + _GESTURE_SOURCES,
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "gesture_probe_ui",
+    src = "gesture-probe.xr",
+    sources = _GESTURE_SOURCES,
+)
+
+rust_test(
+    name = "gesture_test",
+    srcs = ["gesture_test.rs"],
+    compile_data = ["gestures.xr", "gesture-probe.xr"],
+    data = _GESTURE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":gesture_probe_ui",
+        ":gestures_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+_SEQUENCE_SOURCES = [
+    "//crates/xrack:ui/animation_sequence.xr",
+    "//crates/xrack:ui/animation_timeline.xr",
+    "//crates/xrack:ui/property_animation.xr",
+]
+
+xr_ui_library(
+    name = "deal_ui",
+    src = "deal.xr",
+    sources = _SEQUENCE_SOURCES,
+    visibility = ["//tests:__pkg__"],
+)
+
+filegroup(
+    name = "deal_sources",
+    srcs = ["deal.xr"] + _SEQUENCE_SOURCES,
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "sequence_probe_ui",
+    src = "sequence-probe.xr",
+    sources = _SEQUENCE_SOURCES,
+)
+
+rust_test(
+    name = "animation_sequence_test",
+    srcs = ["animation_sequence_test.rs"],
+    compile_data = ["deal.xr", "sequence-probe.xr"],
+    data = _SEQUENCE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":deal_ui",
+        ":sequence_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
 
 xr_ui_library(
     name = "layout_ui",
@@ -50,6 +130,8 @@ rust_binary(
     edition = "2024",
     deps = [
         ":bundled_ui",
+        ":deal_ui",
+        ":gestures_ui",
         ":layout_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",

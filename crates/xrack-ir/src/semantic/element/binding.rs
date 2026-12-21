@@ -16,7 +16,7 @@ impl<'a> MemberContext<'a, '_> {
         b: &'a ast::Binding,
         scope: &Scope<'_>,
         targets: &mut BindingTargets<'a>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<()> {
         let caller = scope.for_caller(self.owner, &b.name);
         let scope = caller.as_ref().unwrap_or(scope);
@@ -149,7 +149,7 @@ impl<'a> MemberContext<'a, '_> {
         self,
         b: &'a ast::Binding,
         scope: &Scope<'_>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<bool> {
         let Self {
             kind, owner, combo, ..
@@ -201,7 +201,7 @@ impl<'a> MemberContext<'a, '_> {
         self,
         b: &'a ast::Binding,
         scope: &Scope<'_>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<bool> {
         let Self {
             kind,
@@ -357,7 +357,7 @@ impl<'a> MemberContext<'a, '_> {
         self,
         b: &'a ast::Binding,
         scope: &Scope<'_>,
-        lowered: &mut Vec<LoweredMember<'a>>,
+        lowered: &mut Vec<LoweredMember>,
     ) -> Result<()> {
         let Self {
             source_kind,

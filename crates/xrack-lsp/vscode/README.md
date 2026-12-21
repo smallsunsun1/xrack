@@ -1,5 +1,13 @@
 # XRack for VS Code
 
+## In this release
+
+Use **XRack: Open Live Preview** on the [card animation](https://github.com/smallsunsun1/xrack/blob/main/examples/layout/deal.xr) or the [selection demo](https://github.com/smallsunsun1/xrack/blob/main/examples/layout/gestures.xr). Try `AnimationStep::Stagger` for a row of items. Type `motion.item-progress(` on an `AnimationSequence` instance for parameter help. Follow an imported alias with **Go to Definition** to inspect the standard module.
+
+For a horizontal strip, import `RangeGestureHandler` from `xrack/ui/range_gesture.xr`. Type `activation-` for the upward activation threshold. On a nested `SwipeGestureHandler`, `swipe-priority` breaks ties and `gesture-revision` discards a stale interaction after a model change.
+
+## Editing and navigation
+
 The extension adds definition navigation, semantic highlighting, context-sensitive completions, diagnostics, a component outline, and live previews for `.xr` files. The Rust server reuses the XRack parser and semantic analyzer.
 
 Use **Go to Definition** (F12 or Ctrl/Cmd-click) on properties, component IDs, callbacks, signals, parameters, repeat bindings, record fields, and imported types. Hover for symbol information, or place the cursor on a symbol to highlight its occurrences in the current file. Semantic highlighting distinguishes declared components, records, built-in types, enum variants, properties, callbacks, and local bindings. The TextMate grammar provides highlighting while the server starts.
@@ -254,7 +262,7 @@ bazel test --config=vsix //tools:vscode_js_test //tools:vscode_vsix_test
 ### Configure Trusted Publishing
 
 1. Sign in to [Visual Studio Marketplace publisher management](https://marketplace.visualstudio.com/manage/publishers/) and create or select the publisher. Its ID must match `publisher` in this extension's `package.json`, currently `SunJiahe`.
-2. In [the GitHub repository's Environments settings](https://github.com/smallsunsun1/xrack/settings/environments), create `vscode-marketplace`. If you restrict deployments to selected branches and tags, allow release tags such as `v0.14.0`.
+2. In [the GitHub repository's Environments settings](https://github.com/smallsunsun1/xrack/settings/environments), create `vscode-marketplace`. If you restrict deployments to selected branches and tags, allow release tags such as `v0.15.0`.
 3. In the Marketplace publisher, open **Trusted Publishing** and create the following policy.
 
    | Field | Value |
@@ -273,8 +281,8 @@ Set the extension version in `package.json` and `package-lock.json` to match the
 
 ```sh
 git fetch origin
-git tag -a v0.14.0 origin/main -m "XRack 0.14.0"
-git push origin v0.14.0
+git tag -a v0.15.0 origin/main -m "XRack 0.15.0"
+git push origin v0.15.0
 ```
 
 **Release XRack** checks the tag and downloads the verified artifacts from the successful native matrix on that exact commit. If an upload fails after some targets have been published, rerun the failed jobs to finish the release.
