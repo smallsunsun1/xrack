@@ -1460,3 +1460,14 @@ load-mi = Load preset
 save-mi = Save preset
 mi-files = Material instances (*.xrmi)
 hub-source-created = Project created. Open { $entry } to continue.
+
+road-grade = Grade road
+road-grade-limit = Grade { $percent }%
+road-grade-help = Drag to grade the road and clear vegetation on new pavement. Hardness sets the road width.
+
+clip-layers = Layers · { $count }
+clip-layer-pick = Select a joint and clip to mask a looping layer.
+clip-layer-solo = { $joint } · { $clip } over { $base }
+clip-layer-add = Additive
+clip-layer-mix = Blend
+clip-layer-replace = Override

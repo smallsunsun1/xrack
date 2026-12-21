@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Report paths which pull execution and UI tests into normal code generation."""
+"""Check Rust module layout and dependencies between engine layers."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -53,6 +54,36 @@ FORBIDDEN = {
 }
 
 
+def module_layout(sources: set[Path]) -> list[str]:
+    """Check source paths only. Asset directories and standalone leaves are fine."""
+    parents = {p.parent for p in sources}
+    parents.update(p.parent.parent for p in sources if p.name == "mod.rs")
+    return [
+        f"Move {source.as_posix()} to {source.with_suffix('').as_posix()}/mod.rs"
+        for source in sorted(sources)
+        if source.name not in ("main.rs", "lib.rs", "build.rs", "mod.rs")
+        and source.with_suffix("") in parents
+    ]
+
+
+def rust_sources() -> set[Path]:
+    paths = subprocess.check_output(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "*.rs",
+        ],
+        cwd=ROOT,
+    )
+    files = (Path(os.fsdecode(name)) for name in paths.split(b"\0") if name)
+    return {path for path in files if (ROOT / path).is_file()}
+
+
 def violations() -> list[str]:
     query = " union ".join(
         f"(deps({source}) intersect set({' '.join(blocked)}))"
@@ -81,7 +112,7 @@ def violations() -> list[str]:
             "--noimplicit_deps",
             'filter("^//crates/xrack-(ecs|game|macros|game-editor):", deps(//crates/xrack:xrack))'
             ' union filter("^//crates/xrack-game-editor:(desktop|studio_ui|connected_ui)$",'
-            f' deps({GAME_EDITOR}) union deps(//examples/ironwood:game_host))',
+            f" deps({GAME_EDITOR}) union deps(//examples/ironwood:game_host))",
         ],
         text=True,
         cwd=ROOT,
@@ -109,10 +140,15 @@ def violations() -> list[str]:
 
 
 if __name__ == "__main__":
+    layout = module_layout(rust_sources())
+    if layout:
+        sys.exit("\n".join(layout))
     bad = violations()
     if bad:
         sys.exit(
             "Forbidden dependency in core, runtime, game or generation driver: "
             + ", ".join(bad)
         )
-    print("Checked core, runtime, game and code generation dependencies")
+    print(
+        "Checked Rust module layout and core, runtime, game and code generation dependencies"
+    )

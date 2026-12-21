@@ -577,10 +577,28 @@ impl Editor {
                     }
                     if marker.selected {
                         data.joint = marker.label.clone();
+                        data.layer_root = marker.selector.clone();
                     }
                 }
+                let layers = play::read::<xrack_game::animation::AnimationLayers>(
+                    map,
+                    id,
+                    "AnimationLayers",
+                )
+                .unwrap_or_default();
+                data.layer_count = layers.tracks.len() as i64;
+                if let Some(idx) = super::motion::loop_track(&layers, &data.clip, &data.layer_root)
+                {
+                    let track = &layers.tracks[idx];
+                    data.layer_mode = track.mode.name().into();
+                    data.layer_weight = track.weight.into();
+                }
+                data.layer_base = data.clip.clone();
                 ui.set_work_seconds(ui.get_work_seconds().clamp(0., data.duration));
                 if let Some(anim) = play::read::<Animator>(map, id, "Animator") {
+                    if data.model.animation_duration(&anim.idle) > 0. {
+                        data.layer_base = anim.idle.clone();
+                    }
                     data.binding = format!(
                         "Idle  {}    Move  {}    Cast  {}    Hit  {}    Downed  {}",
                         anim.idle, anim.travel, anim.cast, anim.hurt, anim.fallen

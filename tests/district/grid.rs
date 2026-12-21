@@ -304,6 +304,13 @@ impl Demo {
         Ok((bytes, visible, indices))
     }
     fn frame(&mut self, ui: &mut CityProbe) -> Result<(), String> {
+        // The window may close before the final callback is submitted.
+        // Wait for every shard to acknowledge that draw on the next pulse.
+        if self.complete {
+            self.observe()?;
+            ui.set_finished(true);
+            return Ok(());
+        }
         let now = Instant::now();
         let (elapsed, dt) = match (self.first, self.last.replace(now)) {
             (Some(first), Some(last)) => (now - first, now - last),
@@ -453,7 +460,6 @@ impl Demo {
                 self.rebases, g.instances, g.detail, sample.time.tick, self.report.frames
             );
             self.complete = true;
-            ui.set_finished(true);
         }
         Ok(())
     }

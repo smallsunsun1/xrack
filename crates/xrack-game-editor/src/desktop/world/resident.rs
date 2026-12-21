@@ -13,9 +13,7 @@ use xrack::{
 };
 use xrack_assets::AssetPool;
 use xrack_ecs::{Entity, World};
-use xrack_game::{
-    FixedTime, authoring::GeometryBudget, content::Cache, transform::GlobalTransform,
-};
+use xrack_game::{FixedTime, authoring::GeometryBudget, transform::GlobalTransform};
 use xrack_runtime::{
     MeshAsset3D, Quaternion3D, SceneScope,
     scene3d::{MeshAsset, Point3D, Transform3D, Vector3D},
@@ -44,7 +42,7 @@ impl Pending {
                 ..Default::default()
             };
             let prepared = PreparedMesh::import_surfaces(
-                &Cache::new(dir.path()),
+                &crate::desktop::derived::worker_cache(dir.path()),
                 "studio-geometry",
                 mesh,
                 policy,

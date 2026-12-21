@@ -27,7 +27,7 @@ impl WallOptions {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct WallMotion {
     options: WallOptions,
     pub normal: Option<Vector>,

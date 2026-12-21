@@ -175,7 +175,7 @@ _GRAPHICS = [
 
 rust_library(
     name = "xrack_game_editor",
-    srcs = glob(["src/**/*.rs"], exclude = ["src/desktop.rs", "src/desktop/**"]),
+    srcs = glob(["src/**/*.rs"], exclude = ["src/desktop/**"]),
     compile_data = ["src/logic/actor.xr"],
     crate_root = "src/lib.rs",
     edition = "2024",
@@ -281,7 +281,7 @@ rust_test(
 rust_library(
     name = "headless",
     crate_name = "xrack_game_editor",
-    srcs = glob(["src/**/*.rs"], exclude = ["src/desktop.rs", "src/desktop/**", "src/ipc/frames.rs", "src/ipc/frames/**"]),
+    srcs = glob(["src/**/*.rs"], exclude = ["src/desktop/**", "src/ipc/frames/**"]),
     compile_data = ["src/logic/actor.xr"],
     crate_root = "src/lib.rs",
     edition = "2024",
@@ -348,7 +348,7 @@ rust_test(
         crate_name = "studio_app",
         crate_features = ["studio_live"] if suffix == "_live" else [],
         version = "0.15.0",
-        srcs = ["app/lib.rs", "app/connected.rs", "app/resources.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs"]),
+        srcs = ["app/lib.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs"]),
         crate_root = "app/lib.rs",
         edition = "2024",
         deps = [

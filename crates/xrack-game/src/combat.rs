@@ -144,6 +144,8 @@ impl Vitals {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {
     MissingActor,
+    InvalidSkillSource,
+    Busy,
     InvalidTarget,
     OutOfRange,
     Defeated,
@@ -268,6 +270,7 @@ impl SkillEffect {
                 .get::<StatSheet>(source)
                 .and_then(|s| s.get(&self.stat))
                 .ok_or(Rejected::InvalidTarget)?;
+            let value = modified(world, source, Attribute::Stat, &self.stat, value);
             ((u64::from(value) * u64::from(self.percent) / 100).min(u64::from(u32::MAX))) as u32
         };
         let strength = self.strength.saturating_add(extra);
@@ -286,9 +289,228 @@ impl SkillEffect {
         ))
     }
 }
+/// Reuse the Skill and optional EffectChain of a scene placement. The
+/// caster always owns targeting, mana, cooldown, vitals and event identity.
+/// Each enabled override reads the corresponding field on its local Skill.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+pub struct SkillLink {
+    pub source: EntityRef,
+    pub local_strength: bool,
+    pub local_cost: bool,
+    pub local_cooldown: bool,
+    pub local_range: bool,
+    pub local_duration: bool,
+}
+
+#[derive(Component, Clone, Copy)]
+struct BoundSource(Entity);
+
+/// Bind all references in one pass. Only stable placement IDs are serialized.
+/// A missing or chained source invalidates the whole binding operation.
+pub fn bind_skills(world: &mut World) -> Result<(), Rejected> {
+    use crate::map::Placement;
+    if world.query::<SkillLink>().next().is_none() {
+        return Ok(());
+    }
+    let mut placements = std::collections::BTreeMap::new();
+    for (e, placement) in world.query::<Placement>() {
+        if placements.insert(placement.id, e).is_some() {
+            return Err(Rejected::InvalidSkillSource);
+        }
+    }
+    let mut changed = Vec::new();
+    for (actor, link) in world.query::<SkillLink>() {
+        let source = link
+            .source
+            .id()
+            .and_then(|k| placements.get(&k).copied())
+            .filter(|&e| {
+                world.has::<Skill>(actor) && world.has::<Skill>(e) && !world.has::<SkillLink>(e)
+            })
+            .ok_or(Rejected::InvalidSkillSource)?;
+        if world
+            .get::<BoundSource>(actor)
+            .is_none_or(|old| old.0 != source)
+        {
+            changed.push((actor, source));
+        }
+    }
+    for (actor, source) in changed {
+        world
+            .insert(actor, BoundSource(source))
+            .map_err(|_| Rejected::InvalidSkillSource)?;
+    }
+    Ok(())
+}
+
+fn resolve_skill(
+    world: &World,
+    actor: Entity,
+    local: Skill,
+) -> Result<(Skill, Option<&EffectChain>), Rejected> {
+    let chain = world.get::<EffectChain>(actor);
+    let Some(link) = world.get::<SkillLink>(actor) else {
+        return Ok((local, chain));
+    };
+    let source = world
+        .get::<BoundSource>(actor)
+        .map(|b| b.0)
+        .filter(|&e| {
+            !world.has::<SkillLink>(e)
+                && world
+                    .get::<crate::map::Placement>(e)
+                    .is_some_and(|p| Some(p.id) == link.source.id())
+        })
+        .ok_or(Rejected::InvalidSkillSource)?;
+    let base = world
+        .get::<Skill>(source)
+        .ok_or(Rejected::InvalidSkillSource)?;
+    let skill = Skill {
+        target: local.target,
+        kind: base.kind,
+        strength: if link.local_strength {
+            local.strength
+        } else {
+            base.strength
+        },
+        cost: if link.local_cost {
+            local.cost
+        } else {
+            base.cost
+        },
+        cooldown: if link.local_cooldown {
+            local.cooldown
+        } else {
+            base.cooldown
+        },
+        range: if link.local_range {
+            local.range
+        } else {
+            base.range
+        },
+        duration: if link.local_duration {
+            local.duration
+        } else {
+            base.duration
+        },
+    };
+    Ok((skill, chain.or_else(|| world.get::<EffectChain>(source))))
+}
+
+pub fn equipped_skill(world: &World, actor: Entity) -> Result<Skill, Rejected> {
+    let local = world
+        .get::<Skill>(actor)
+        .copied()
+        .ok_or(Rejected::MissingActor)?;
+    resolve_skill(world, actor, local).map(|(skill, _)| skill)
+}
+
+#[derive(Reflect, Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Attribute {
+    #[default]
+    Power,
+    Armor,
+    Cost,
+    Cooldown,
+    Strength,
+    Stat,
+}
+
+#[derive(Reflect, Clone, Default, Debug)]
+pub struct Modifier {
+    pub attribute: Attribute,
+    /// Required for a named stat, otherwise left empty.
+    pub stat: String,
+    /// An optional tag grants one contribution per active stack.
+    pub tag: Option<crate::rules::Tag>,
+    /// Zero is unconditional. Other IDs require the item to be equipped.
+    pub equipped: u32,
+    pub flat: i32,
+    #[inspect(min=-100,max=10000)]
+    pub percent: i32,
+}
+#[derive(Component, Reflect, Clone, Default, Debug)]
+pub struct Modifiers {
+    pub entries: Vec<Modifier>,
+}
+impl Modifiers {
+    pub fn valid(&self) -> bool {
+        self.entries.len() <= 64
+            && self.entries.iter().all(|e| {
+                (e.attribute == Attribute::Stat) == !e.stat.trim().is_empty()
+                    && (-100..=10000).contains(&e.percent)
+            })
+    }
+}
+
+/// Combine all additive bonuses first, then apply one signed percentage.
+/// Reading an effective value never mutates the saved base attributes.
+pub fn modified(world: &World, actor: Entity, attribute: Attribute, key: &str, base: u32) -> u32 {
+    let Some(mods) = world.get::<Modifiers>(actor) else {
+        return base;
+    };
+    let now = world.resource::<FixedTime>().map_or(0, |t| t.tick);
+    let mut total = i128::from(base);
+    let mut scale = 100i128;
+    for m in &mods.entries {
+        if m.attribute != attribute || (attribute == Attribute::Stat && m.stat != key) {
+            continue;
+        }
+        if m.equipped != 0
+            && !world
+                .get::<crate::inventory::Inventory>(actor)
+                .is_some_and(|bag| {
+                    bag.stacks
+                        .iter()
+                        .any(|s| s.item.id == m.equipped && s.equipped)
+                })
+        {
+            continue;
+        }
+        let n = m.tag.as_ref().map_or(1, |tag| {
+            world
+                .get::<crate::rules::Tags>(actor)
+                .map_or(0, |tags| tags.count(tag, now))
+        }) as i128;
+        total += i128::from(m.flat) * n;
+        scale += i128::from(m.percent) * n;
+    }
+    (total.max(0).saturating_mul(scale.max(0)) / 100).min(i128::from(u32::MAX)) as u32
+}
+
+struct CastPlan {
+    skill: Skill,
+    extra: Vec<(Entity, Skill)>,
+    tags: Option<crate::rules::Tags>,
+}
+fn current_tick(world: &World) -> u64 {
+    world.resource::<FixedTime>().map_or(0, |t| t.tick)
+}
+
 /// Validate both actors before consuming any mana or changing the cooldown.
 pub fn check(world: &World, source: Entity, target: Entity, skill: &Skill) -> Result<(), Rejected> {
+    plan_cast(world, source, target, skill, None, current_tick(world)).map(drop)
+}
+fn plan_cast(
+    world: &World,
+    source: Entity,
+    target: Entity,
+    skill: &Skill,
+    policy: Option<&crate::rules::AbilityPolicy>,
+    now: u64,
+) -> Result<CastPlan, Rejected> {
+    if world.has::<crate::brain::PendingCast>(source) || world.has::<crate::physics::Rider>(source)
+    {
+        return Err(Rejected::Busy);
+    }
+    let (mut skill, chain) = resolve_skill(world, source, *skill)?;
+    skill.cost = modified(world, source, Attribute::Cost, "", skill.cost);
+    skill.cooldown = modified(world, source, Attribute::Cooldown, "", skill.cooldown);
+    skill.strength = modified(world, source, Attribute::Strength, "", skill.strength);
     let actor = world.get::<Vitals>(source).ok_or(Rejected::MissingActor)?;
+    if actor.casting > 0 && world.has::<crate::brain::CastTiming>(source) {
+        return Err(Rejected::Busy);
+    }
     let other = world.get::<Vitals>(target).ok_or(Rejected::InvalidTarget)?;
     if !actor.alive() || !other.alive() {
         return Err(Rejected::Defeated);
@@ -306,17 +528,28 @@ pub fn check(world: &World, source: Entity, target: Entity, skill: &Skill) -> Re
     {
         return Err(Rejected::OutOfRange);
     }
-    if let Some(chain) = world.get::<EffectChain>(source) {
-        for extra in &chain.effects {
-            extra.resolve(world, source, target)?;
-        }
-    }
+    let policy = policy
+        .or_else(|| world.get::<crate::rules::AbilityPolicy>(source))
+        .or_else(|| {
+            world.get::<SkillLink>(source)?;
+            world.get::<crate::rules::AbilityPolicy>(world.get::<BoundSource>(source)?.0)
+        });
+    let tags = policy
+        .map(|p| p.prepare(world, source, target, now))
+        .transpose()?
+        .flatten();
+    let extra = chain
+        .into_iter()
+        .flat_map(|c| &c.effects)
+        .map(|effect| effect.resolve(world, source, target))
+        .collect::<Result<Vec<_>, _>>()?;
     Ability {
         cost: skill.cost,
         cooldown: skill.cooldown,
     }
     .check(actor.mana, actor.cooldown, true)
-    .map_err(Rejected::Gate)
+    .map_err(Rejected::Gate)?;
+    Ok(CastPlan { skill, extra, tags })
 }
 pub fn cast(
     world: &mut World,
@@ -324,13 +557,17 @@ pub fn cast(
     target: Entity,
     skill: &Skill,
 ) -> Result<CombatEvent, Rejected> {
-    check(world, source, target, skill)?;
-    let extra = world
-        .get::<EffectChain>(source)
-        .into_iter()
-        .flat_map(|c| &c.effects)
-        .map(|effect| effect.resolve(world, source, target))
-        .collect::<Result<Vec<_>, _>>()?;
+    cast_at(world, source, target, skill, None, current_tick(world))
+}
+pub(crate) fn cast_at(
+    world: &mut World,
+    source: Entity,
+    target: Entity,
+    skill: &Skill,
+    policy: Option<&crate::rules::AbilityPolicy>,
+    now: u64,
+) -> Result<CombatEvent, Rejected> {
+    let CastPlan { skill, extra, tags } = plan_cast(world, source, target, skill, policy, now)?;
     let actor = world
         .get_mut::<Vitals>(source)
         .ok_or(Rejected::MissingActor)?;
@@ -341,12 +578,15 @@ pub fn cast(
     .commit(&mut actor.mana, &mut actor.cooldown, true)
     .map_err(Rejected::Gate)?;
     actor.casting = 12;
-    let first = apply_effect(world, source, target, skill)?;
+    let first = apply_effect(world, source, target, &skill)?;
     world.send(SkillActivation { source, target });
     for (to, effect) in extra {
         if world.get::<Vitals>(to).is_some_and(Vitals::alive) {
             apply_effect(world, source, to, &effect)?;
         }
+    }
+    if let Some(tags) = tags {
+        let _ = world.insert(target, tags);
     }
     Ok(first)
 }
@@ -363,23 +603,28 @@ fn apply_effect(
         .get::<Attributes>(source)
         .ok_or(Rejected::MissingActor)?
         .power;
-    let attack = power.saturating_add(
+    let equipped = |id| {
+        world
+            .get::<crate::inventory::Inventory>(id)
+            .map_or((0, 0), |bag| bag.bonuses())
+    };
+    let armor = defense.armor.saturating_add(equipped(target).1);
+    let attack = power.saturating_add(equipped(source).0).saturating_add(
         world
             .get::<Vitals>(source)
             .ok_or(Rejected::MissingActor)?
             .power
             .amount,
     );
+    let attack = modified(world, source, Attribute::Power, "", attack);
+    let armor = modified(world, target, Attribute::Armor, "", armor);
     let other = world
         .get_mut::<Vitals>(target)
         .ok_or(Rejected::InvalidTarget)?;
     let mut absorbed = 0;
     let amount = match skill.kind {
         SkillKind::Damage => {
-            let raw = skill
-                .strength
-                .saturating_add(attack)
-                .saturating_sub(defense.armor);
+            let raw = skill.strength.saturating_add(attack).saturating_sub(armor);
             absorbed = raw.min(other.shield.amount);
             other.shield.amount -= absorbed;
             let n = (raw - absorbed).min(other.health);
@@ -414,6 +659,15 @@ fn apply_effect(
         }
     };
     let defeated = !other.alive();
+    if skill.kind == SkillKind::Damage
+        && amount > 0
+        && (defeated
+            || world
+                .get::<crate::brain::CastTiming>(target)
+                .is_some_and(|t| t.interrupt_on_damage))
+    {
+        crate::brain::cancel_cast(world, target);
+    }
     let event = CombatEvent::Cast {
         source,
         target,
@@ -424,6 +678,7 @@ fn apply_effect(
     world.send(event);
     if defeated {
         world.send(CombatEvent::Defeated { source, target });
+        crate::inventory::on_defeat(world, source, target);
     }
     Ok(event)
 }
@@ -438,11 +693,14 @@ impl Plugin for CombatPlugin {
             &[],
             System::write(|world, _| {
                 initialize(world);
-                let Some(delta) = world.resource::<FixedTime>().map(|t| t.delta) else {
+                let Some(time) = world.resource::<FixedTime>().copied() else {
                     return;
                 };
+                for (_, tags) in world.query_mut::<crate::rules::Tags>() {
+                    tags.expire(time.tick);
+                }
                 for (_, current, stats) in world.join_mut::<Vitals, Attributes>() {
-                    current.advance(*stats, delta);
+                    current.advance(*stats, time.delta);
                 }
             })
             .in_stage(Stage::PreUpdate),
@@ -450,6 +708,9 @@ impl Plugin for CombatPlugin {
     }
 }
 pub fn initialize(w: &mut World) {
+    // Dynamic rosters may be missing a definition until the next spawn.
+    // Unresolved casts fail without consuming mana or advancing cooldown.
+    let _ = bind_skills(w);
     let missing: Vec<_> = w
         .without::<Attributes, Vitals>()
         .map(|(id, &stats)| (id, stats))

@@ -123,3 +123,72 @@ impl Assets {
         })
     }
 }
+
+/// Immutable project files from the last accepted publication.
+pub type PublishedFiles = BTreeMap<String, std::sync::Arc<[u8]>>;
+
+/// Return only new or modified assets (including shared sidecars). Resolve
+/// the full manifest separately when deciding which old keys to retire.
+pub fn changed_sources(
+    previous: &PublishedFiles,
+    next: &PublishedFiles,
+) -> io::Result<xrack_assets::AssetDatabase> {
+    let manifest = |files: &PublishedFiles| {
+        let data = files
+            .get("assets.json")
+            .ok_or_else(|| invalid("Missing asset manifest"))?;
+        if data.len() > 16 * 1024 * 1024 {
+            return Err(invalid("Invalid asset manifest"));
+        }
+        xrack_assets::AssetDatabase::from_manifest(data)
+    };
+    let before = manifest(previous)?;
+    let current = manifest(next)?;
+    let mut dirty = xrack_assets::AssetDatabase::default();
+    for (key, entry) in current.iter() {
+        if before.source(key) != Some(entry)
+            || entry.inputs.iter().any(|p| {
+                let path = p.to_string_lossy().replace('\\', "/");
+                match (previous.get(&path), next.get(&path)) {
+                    (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b) && a != b,
+                    _ => true,
+                }
+            })
+        {
+            dirty.register(key, entry.file.clone(), entry.inputs.clone())?;
+        }
+    }
+    Ok(dirty)
+}
+
+#[test]
+fn publication_reimports_shared_dependencies_and_new_keys_only() -> io::Result<()> {
+    let mut db = AssetDatabase::default();
+    let mut old = PublishedFiles::new();
+    for name in ["oak", "pine", "rock"] {
+        let path = format!("assets/{name}.gltf");
+        let mut inputs = std::collections::BTreeSet::new();
+        if name != "rock" {
+            inputs.insert("assets/bark.png".into());
+        }
+        db.register(name, path.clone().into(), inputs)?;
+        old.insert(path, vec![1].into());
+    }
+    old.insert("assets.json".into(), db.manifest()?.into());
+    old.insert("assets/bark.png".into(), vec![2].into());
+    let mut next = old.clone();
+    next.insert("assets/bark.png".into(), vec![2].into());
+    assert_eq!(changed_sources(&old, &next)?.iter().count(), 0);
+    next.insert("assets/bark.png".into(), vec![3].into());
+    let delta = changed_sources(&old, &next)?;
+    assert_eq!(
+        delta.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+        ["oak", "pine"]
+    );
+    next.insert("assets.json".into(), vec![0].into());
+    assert!(changed_sources(&old, &next).is_err());
+    db.register("granite", "assets/rock.gltf".into(), Default::default())?;
+    next.insert("assets.json".into(), db.manifest()?.into());
+    assert_eq!(changed_sources(&old, &next)?.iter().count(), 3);
+    Ok(())
+}

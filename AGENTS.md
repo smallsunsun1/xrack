@@ -25,10 +25,10 @@ These conventions apply throughout the repository. Start with `git status --shor
 | Area | Source |
 | --- | --- |
 | Grammar, AST and built-ins | `grammar/Xrack.g4`, `crates/xrack-parser/src/antlr.rs`, `crates/xrack-syntax/src/{ast,builtins}.rs` |
-| Type checking, HIR and compiler CLI | `crates/xrack-ir/src/{semantic,debug_hir}.rs`, `crates/xrack-compiler/src/{lib,main}.rs` |
+| Type checking, HIR and compiler CLI | `crates/xrack-ir/src/semantic/mod.rs`, `crates/xrack-ir/src/debug_hir.rs`, `crates/xrack-compiler/src/{lib,main}.rs` |
 | MLIR lowering and verification | `crates/xrack-mlir/src/lowering.rs`, `mlir/include/xrack/Dialect/XR/IR/Xrack.td`, `mlir/lib/Dialect/XR/IR/XrackDialect.cc` |
 | MLIR optimization | `mlir/include/xrack/Dialect/XR/Transforms/Passes.td`, `mlir/lib/Pass/XrackPipeline.cc`, `mlir/lib/Dialect/XR/Transforms/VisualCache.cc`, `mlir/lib/Dialect/XR/Transforms/ScenePlan.cc` |
-| Rust AOT and interpreter | `crates/xrack-codegen/src/lib.rs`, `crates/xrack-interpreter/src/{load,evaluate}.rs` |
+| Rust AOT and interpreter | `crates/xrack-codegen/src/lib.rs`, `crates/xrack-interpreter/src/{load,evaluate}/mod.rs` |
 | State, layout, drawing and native hosting | `xrack-runtime`, `xrack-layout`, `xrack-renderer-wgpu`, `xrack-platform-winit` |
 | Native platforms, bindings and SDKs | [Platform hosts](platforms/README.md), [bindings and shared C ABI](bindings/README.md), [SDK assembly and releases](bindings/sdk/README.md), [consumer projects](tests/mobile/README.md) |
 | Language server, preview and MLIR LSP | `crates/xrack-lsp/`, `crates/xrack-preview/`, `mlir/tools/xrack-mlir-lsp-server/Document.cc`, `.vscode/` |
@@ -47,7 +47,7 @@ These conventions apply throughout the repository. Start with `git status --shor
 - Format Python through the Aspect rules_lint Ruff target with `bazel run //bindings/python:format -- <files>`.
 - Use the Bazel LLVM module for MLIR, TableGen, clang/libclang and SDKs. Both target and execution configurations use `@llvm//toolchain:all`. Check framework and re-export dependencies in `MODULE.bazel` when adding macOS frameworks.
 - Edit source definitions for ANTLR, ODS and C API changes. Bazel generates the Rust parser, TableGen output and C bindings. Rust targets depend on `//grammar:xrack_antlr_rust` and `//mlir:xrack_mlir_bindings`. Preserve source locations in diagnostics. Use `clap` derive for CLI arguments and `thiserror` for compiler errors.
-- Organize handwritten Rust with `mod` and public crate-root APIs. Do not use `#[path]` or `include!` for handwritten modules. Generated code may use build-system entry points. Keep Bazel `srcs` aligned with modules. Use absolute standard library and runtime paths in generated code to handle DSL declarations that shadow Rust types.
+- Organize handwritten Rust with `mod` and public crate-root APIs. Use `name/mod.rs` for modules with Rust submodules and `name.rs` for leaf modules. Keep crate entry points in place. Do not use `#[path]` or `include!` for handwritten modules. Generated code may use build-system entry points. Keep Bazel `srcs` aligned with modules. Use absolute standard library and runtime paths in generated code to handle DSL declarations that shadow Rust types.
 - Expose MLIR to Rust through the C ABI in `mlir/include/xrack-c/Xrack.h`. Operation and SSA references stay within the lifetime of the module owning the context. Compare `--emit mlir-raw` and `--emit mlir`. Use `--emit hir` for frontend output. Declare application `sources` and `assets` through `xr_ui_library`.
 - Layout, hit testing, rendering and accessibility consume the same prepared scene. Layout uses logical pixels. Keep component state and rendering on the UI thread. Applications may use Tokio for asynchronous I/O, then await results through `spawn_local` or post them with `invoke_from_event_loop`.
 - Preserve the disk cache in `.bazelrc`. Locate outputs with `bazel info bazel-bin`. Use `.tools/cargo-build/` for Cargo dependency management, packaging or static analysis. Avoid a repository-root `target/`. If Bazel reports an isolation mismatch in the module lock, inspect it and use `--repo_env=CARGO_BAZEL_ISOLATED=false` as needed.

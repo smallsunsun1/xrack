@@ -16,7 +16,7 @@ const ABSENT = 0xffffffffu;
 @group(0) @binding(8) var<uniform> prediction:vec4f;
 
 fn cluster_radius(a:Actor,n:Node)->f32{
-    return select(a.tint.w,n.sphere.w,(frame.work.w&16u)!=0u)*a.root.w;
+    return (select(a.tint.w,n.sphere.w,(frame.work.w&16u)!=0u)+frame.actor_offset.w)*a.root.w;
 }
 fn position(a:Actor, n:Node)->vec3f{
     if (frame.work.w&16u)==0u {return a.root.xyz+frame.actor_offset.xyz;}

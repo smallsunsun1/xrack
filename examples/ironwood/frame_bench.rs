@@ -661,6 +661,9 @@ fn main() -> Result<()> {
 }
 
 fn geometry_stats(gpu: &Renderer, args: &Args) {
+    if std::env::var("XRACK_GPU_REPORT").as_deref() == Ok("1") {
+        eprintln!("XRACK_GPU_REPORT {}", gpu.gpu_report());
+    }
     let stats = gpu.scene_draw_stats();
     eprintln!("direct_underlays={}", stats.direct_underlays);
     let atlas = gpu.opacity_atlas_stats();

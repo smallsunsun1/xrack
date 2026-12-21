@@ -72,7 +72,7 @@ impl ReplayTape {
                 }
                 input.apply(&mut session, map)?;
             }
-            session.step().map_err(io::Error::other)?;
+            xrack_game::GameSession::step_checked(&mut session).map_err(io::Error::other)?;
             let digest = session.checkpoint(map)?.state_digest()?;
             if verify && self.checks[i] != digest {
                 return Err(invalid(&format!(

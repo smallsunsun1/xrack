@@ -1,0 +1,13 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+    callback set-velocity(velocity: vector3d);
+    callback read-velocity() -> vector3d;
+
+    public function tick(frame: int, hp: int) {
+        root.set-velocity(Vector3D.new(2.0, 0.0, -1.0));
+        let actual = root.read-velocity();
+        root.set-velocity(actual);
+    }
+}

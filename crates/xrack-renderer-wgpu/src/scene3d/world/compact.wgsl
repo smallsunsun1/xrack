@@ -20,15 +20,19 @@ fn compact(@builtin(workgroup_id) gid:vec3u,@builtin(local_invocation_index) lan
     for(var i=first;i<end;i++){
         if (flags[i]&0x7fffffffu)==level+1u {size++;}
     }
-    offsets[lane]=size;
+    // Inclusive scan in shared memory, followed by a per-lane exclusive
+    // offset. Every lane participates even when its chunk is empty.
+    var prefix=size;
+    offsets[lane]=prefix;
     workgroupBarrier();
-    if lane==0u{
-        var total=0u;
-        for(var j=0u;j<LANES;j++){
-            let count=offsets[j];
-            offsets[j]=total;
-            total+=count;
-        }
+    for(var stride=1u;stride<LANES;stride*=2u){
+        if lane>=stride {prefix+=offsets[lane-stride];}
+        workgroupBarrier();
+        offsets[lane]=prefix;
+        workgroupBarrier();
+    }
+    if lane==LANES-1u{
+        let total=prefix;
         visible[frame.scene.x*frame.scene.y+level]=total;
         let range=ranges[level];
         let args=vec4u(range.count,total,range.first,0u);
@@ -41,8 +45,7 @@ fn compact(@builtin(workgroup_id) gid:vec3u,@builtin(local_invocation_index) lan
         atomicAdd(&summary.visible,total);
         if range.threshold<3.4e38{atomicAdd(&summary.coarse,total);}
     }
-    workgroupBarrier();
-    var dest=level*frame.scene.x+offsets[lane];
+    var dest=level*frame.scene.x+prefix-size;
     for(var i=first;i<end;i++){
         if (flags[i]&0x7fffffffu)==level+1u {visible[dest]=i;dest++;}
     }

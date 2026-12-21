@@ -20,7 +20,7 @@ The regular Rust renderer does not rely on XRG. Both experimental planners are e
 
 [The special-effect route is…](../../crates/xrack-runtime/src/scene3d/effect.rs) has already resolved the name to a specific producer. If no input is specified, it will read the previous result stated in the declaration. For inputs that have not been resolved, they will be returned to their original form. Outputs with the same name will have different version IDs. Even after optimization, input values can still be found using the previous build number.
 
-[renderer adaptation layer](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph.rs) converts these inputs for [RenderGraph::plan_images](../bindings/rust/graph/images.rs). Each `Op::Raster` denotes an immutable image version. The graph retains input order and repeated operands. Full equality of the primary input source, shader source, intensity, parameter bit patterns, buffer presence and sampler state defines one group. Dimensions and the actual device format define another. The attachments here are single-sample 2D textures with one mip and identical usage flags.
+[renderer adaptation layer](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph/mod.rs) converts these inputs for [RenderGraph::plan_images](../bindings/rust/graph/images.rs). Each `Op::Raster` denotes an immutable image version. The graph retains input order and repeated operands. Full equality of the primary input source, shader source, intensity, parameter bit patterns, buffer presence and sampler state defines one group. Dimensions and the actual device format define another. The attachments here are single-sample 2D textures with one mip and identical usage flags.
 
 ```rust
 use xrg_plans::graph::{Backend, Op, RenderGraph, images::ImageDesc};
@@ -55,7 +55,7 @@ The graph-level API requires that the caller ensures that the same non-zero kern
 
 Each Effects instance can retain up to 16 plans. The keys contain ordered dependencies and equivalent groups. Similar parameters that change together, as well as dimensions that remain the same within the same group, can reuse the plans. If only one branch changes, causing a change in the equivalent relationship, the plans need to be reselected or generated. Each execution uses the same Shader, actual parameters, and dimensions as before.
 
-[Actual execution entry point](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect.rs) first tries to reuse textures from the attachment pool. It excludes current inputs, draw targets and textures still used by retained frames. Matching external capture targets receive the output directly and stay outside the temporary pool. All required device pipelines are checked before drawing. A failure preserves the previous output and the existing invalid-effect handling.
+[Actual execution entry point](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/mod.rs) first tries to reuse textures from the attachment pool. It excludes current inputs, draw targets and textures still used by retained frames. Matching external capture targets receive the output directly and stay outside the temporary pool. All required device pipelines are checked before drawing. A failure preserves the previous output and the existing invalid-effect handling.
 
 The first batch supports per-pixel texture effects, original images, previous results, named inputs, and additional buffers for the current frame. Historical frames, clocks, cameras, depth data, surface data, custom vertices, external textures, and named uniforms are retained in their original paths. Fusion across shaders is only applicable to the supported per-pixel subsets within the frame. There is no allocation for cross-frame aliases.
 
@@ -93,4 +93,4 @@ for n in 0 1 2 3 4 5 6 7; do
 done
 ```
 
-[Regression and baseline code](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph/tests.rs) also covers cases where the width and height are not fixed, runtime parameters change, invalid Shader codes, asynchronous generation plans, external targets, and using the last output as the original input again.
+[Regression and baseline code](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph/tests/mod.rs) also covers cases where the width and height are not fixed, runtime parameters change, invalid Shader codes, asynchronous generation plans, external targets, and using the last output as the original input again.

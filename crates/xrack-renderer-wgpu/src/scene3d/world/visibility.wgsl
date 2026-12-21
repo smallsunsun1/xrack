@@ -58,7 +58,7 @@ fn blocked_receiver(p:vec3f,owner:u32)->bool{
     let origin=grid_point(p,0u)+0.5;
     if any(origin<vec3f(0.))||any(origin>=vec3f(frame.dims.xyz)){return false;}
     let d=abs(fract(origin)-0.5);
-    let margin=frame.collision.w*1.1e-6/frame.grids[0].w+0.0001;
+    let margin=(frame.collision.w+frame.response.z)*1.1e-6/frame.grids[0].w+0.0001;
     if any(d>=vec3f(0.5-margin)){return false;}
     let hit=occupancy[index3(vec3u(origin))];
     return hit!=0u && hit!=owner;
@@ -79,11 +79,14 @@ fn voxel_shadow(p:vec3f,ray:vec3f,owner:u32)->bool{
         || any(min(origin,finish)<vec3f(guard)) || any(max(origin,finish)>vec3f(frame.dims.xyz)-guard){
         return trace_shadow(p,ray,owner);
     }
+    return interior_blocked(origin,dir,owner,vec3i(1,i32(frame.dims.x),i32(frame.dims.x*frame.dims.y)));
+}
+
+fn interior_blocked(origin:vec3f,dir:vec3f,owner:u32,stride:vec3i)->bool{
     let safe=select(dir,vec3f(1.e-7),abs(dir)<vec3f(1.e-7));
     let delta=abs(1./safe);
     let cell=floor(origin+dir*1.e-6);
     var t=(cell+select(vec3f(0.),vec3f(1.),safe>vec3f(0.))-origin)/safe;
-    let stride=vec3i(1,i32(frame.dims.x),i32(frame.dims.x*frame.dims.y));
     let step=select(-stride,stride,safe>vec3f(0.));
     var index=i32(index3(vec3u(cell)));
     let first=occupancy[u32(index)];
@@ -99,4 +102,24 @@ fn voxel_shadow(p:vec3f,ray:vec3f,owner:u32)->bool{
         if hit!=0u && hit!=owner{return true;}
     }
     return false;
+}
+// Check the entire emitter once. Every sample still traverses its own
+// cells, including edge and corner ties. A negative result delegates to
+// the clipped walk for rays straddling grids or spanning additional levels.
+fn fast_disk(p:vec3f,ray:vec3f,owner:u32)->f32 {
+    let origin=grid_point(p,0u)+0.5;
+    let end=origin+ray/frame.grids[0].w;
+    let guard=select(0.002,1.011,frame.cache.x>1u);
+    let ext=guard+frame.response.z/frame.grids[0].w;
+    let size=vec3f(frame.dims.xyz);
+    if frame.cache.x>2u || frame.cache.y!=0u || any(abs(frame.grids[0].xyz)>vec3f(4096.*frame.grids[0].w))
+        || any(min(origin-guard,end-ext)<vec3f(0.))||any(max(origin+guard,end+ext)>size){return -1.;}
+    let basis=disk_axes(ray);
+    let u=basis[0];
+    let v=basis[1];
+    let stride=vec3i(1,i32(frame.dims.x),i32(frame.dims.x*frame.dims.y));
+    return 0.25*(select(1.,0.,interior_blocked(origin,(ray+u)/frame.grids[0].w,owner,stride))
+        +select(1.,0.,interior_blocked(origin,(ray-u)/frame.grids[0].w,owner,stride))
+        +select(1.,0.,interior_blocked(origin,(ray+v)/frame.grids[0].w,owner,stride))
+        +select(1.,0.,interior_blocked(origin,(ray-v)/frame.grids[0].w,owner,stride)));
 }

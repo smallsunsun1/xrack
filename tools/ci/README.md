@@ -9,6 +9,8 @@ python3 tools/ci/host_types.py
 python3 -m unittest discover -s tools/ci
 ```
 
+The boundary check also scans tracked and new Rust sources. Keep a leaf in `name.rs`. When adding child modules, move the entry point to `name/mod.rs` and update relative includes, Bazel lists and documentation links. Asset-only directories can share the name of a Rust file.
+
 The inventory queries actual Bazel rules including generated and manual targets. Assign every new test to exactly one explicit suite in [the registry](../../tests/ci_suites.bzl). A new suite also needs an invocation in CI or a documented platform exception. Run a group with `bazel test //tests:ci_regression`. A manual tag on a suite leaves the ordinary wildcard behavior of individual rules intact.
 
 | Stage | Selection |

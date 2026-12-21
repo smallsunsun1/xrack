@@ -349,22 +349,23 @@ impl Editor {
         };
         match verb {
             "layer-reserve" | "layer-release" => {
-                let pos = if verb == "layer-reserve" {
-                    Some(
+                let mut cells = Vec::new();
+                if verb == "layer-reserve" {
+                    let ids: std::collections::BTreeSet<_> = selected.iter().copied().collect();
+                    cells.extend(
                         map.objects
                             .iter()
-                            .find(|p| Some(p.id) == self.selected)
-                            .ok_or_else(|| invalid("Select an object first"))?
-                            .at
-                            .map(|v| v / 128),
-                    )
-                } else {
-                    None
-                };
+                            .filter(|p| ids.contains(&p.id))
+                            .map(|p| p.at.map(|v| v / 128)),
+                    );
+                    if cells.is_empty() || cells.len() != ids.len() {
+                        return Err(invalid("Select existing objects first"));
+                    }
+                }
                 self.peer
                     .as_mut()
                     .ok_or_else(|| invalid("Connect to collaboration"))?
-                    .reserve_cell(pos)?;
+                    .reserve_cells(cells)?;
                 return Ok("Cell reservation change requested");
             }
             "layer-pick" => {

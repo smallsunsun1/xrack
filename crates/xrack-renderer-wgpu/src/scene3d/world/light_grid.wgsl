@@ -65,10 +65,11 @@ fn cache_light_shadows(@builtin(global_invocation_id) gid:vec3u){
     let i=index3(gid);
     let x=frame.volume.xyz+vec3f(gid)*frame.volume.w;
     let owner=occupancy[i];
-    var mask=vec4u(0u);
+    let samples=select(1u,4u,frame.response.z>0.);
     let cell=light_cell(x,output_grid.origin.xyz,output_grid.scale.xyz);
     let offset=light_index(cell)*4u;
     for(var k=0u;k<4u;k++){
+        var masks=vec4u(0u);
         var candidates=atomicLoad(&output_grid.words[offset+k]);
         while candidates!=0u{
             let bit=firstTrailingBit(candidates);
@@ -77,10 +78,16 @@ fn cache_light_shadows(@builtin(global_invocation_id) gid:vec3u){
             let ray=light.xyz-x;
             let reach=light.w+frame.volume.w*0.867;
             if dot(ray,ray)>reach*reach{continue;}
-            if !voxel_shadow(x,ray,select(owner,0x7fffffffu,owner==0u)){
-                mask[k]|=1u<<bit;
+            for(var tap=0u;tap<samples;tap++){
+                var direction=ray;
+                if samples>1u {direction=disk_ray(ray,tap);}
+                if !voxel_shadow(x,direction,select(owner,0x7fffffffu,owner==0u)){
+                    masks[tap]|=1u<<bit;
+                }
             }
         }
-        atomicStore(&output_grid.words[(8192u+i)*4u+k],mask[k]);
+        for(var tap=0u;tap<samples;tap++){
+            atomicStore(&output_grid.words[(8192u+i+tap*frame.cache.z)*4u+k],masks[tap]);
+        }
     }
 }

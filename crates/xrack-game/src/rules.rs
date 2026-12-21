@@ -2,8 +2,8 @@
 //! Graph edges refer to an earlier node. Only the final write mutates the ECS.
 use crate::combat::{self, CombatEvent, Rejected, Skill};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use xrack_ecs::{Component, Entity, FieldKind, Registry, World};
+use std::collections::BTreeSet;
+use xrack_ecs::{Component, EditError, Entity, FieldKind, PropertyValue, Reflect, Registry, World};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -29,6 +29,21 @@ impl From<Tag> for String {
         t.0
     }
 }
+impl Default for Tag {
+    fn default() -> Self {
+        Self("state.active".into())
+    }
+}
+impl std::fmt::Display for Tag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl PropertyValue for Tag {
+    fn parse_field(text: &str) -> Result<Self, EditError> {
+        Self::new(text).map_err(|_| EditError::InvalidValue)
+    }
+}
 impl Tag {
     pub fn new(s: &str) -> Result<Self, &'static str> {
         s.to_owned().try_into()
@@ -41,29 +56,62 @@ impl Tag {
                 .is_some_and(|tail| tail.starts_with('.'))
     }
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Reflect, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Stack {
     Replace,
+    #[default]
     Refresh,
-    Accumulate(u8),
+    Accumulate(#[inspect(min = 1, max = 64)] u8),
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Reflect, Serialize, Deserialize)]
 pub struct Grant {
     pub tag: Tag,
+    #[inspect(min = 1)]
     pub ticks: u32,
     pub stacking: Stack,
 }
-#[derive(Clone, Default, Debug, PartialEq, Eq, Component, Serialize, Deserialize)]
+impl Default for Grant {
+    fn default() -> Self {
+        Self {
+            tag: Tag::default(),
+            ticks: 50,
+            stacking: Stack::Refresh,
+        }
+    }
+}
+#[derive(Clone, Default, Debug, PartialEq, Eq, Reflect, Serialize, Deserialize)]
+struct TimedTag {
+    key: Tag,
+    expires: Vec<u64>,
+}
+#[derive(Clone, Default, Debug, PartialEq, Eq, Component, Reflect, Serialize, Deserialize)]
 pub struct Tags {
-    permanent: BTreeSet<Tag>,
-    until: BTreeMap<Tag, Vec<u64>>,
+    permanent: Vec<Tag>,
+    until: Vec<TimedTag>,
 }
 impl Tags {
+    pub fn validate(&self) -> bool {
+        self.permanent.len() <= 64
+            && self.until.len() <= 64
+            && self.permanent.iter().collect::<BTreeSet<_>>().len() == self.permanent.len()
+            && self
+                .until
+                .iter()
+                .map(|t| &t.key)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == self.until.len()
+            && self.until.iter().all(|t| {
+                (1..=64).contains(&t.expires.len())
+                    && t.expires.is_sorted()
+                    && !t.expires.contains(&0)
+            })
+    }
     pub fn set(&mut self, tag: Tag, on: bool) {
-        if on {
-            self.permanent.insert(tag);
-        } else {
-            self.permanent.remove(&tag);
+        if !on {
+            self.permanent.retain(|key| key != &tag);
+        } else if !self.permanent.contains(&tag) {
+            self.permanent.push(tag);
         }
     }
     pub fn count(&self, key: &Tag, tick: u64) -> usize {
@@ -71,29 +119,42 @@ impl Tags {
             + self
                 .until
                 .iter()
-                .filter(|(k, _)| k.matches(key))
-                .flat_map(|(_, v)| v)
+                .filter(|entry| entry.key.matches(key))
+                .flat_map(|entry| &entry.expires)
                 .filter(|&&end| end > tick)
                 .count()
     }
     pub fn expire(&mut self, tick: u64) {
-        self.until.retain(|_, v| {
-            v.retain(|&x| x > tick);
-            !v.is_empty()
+        self.until.retain_mut(|entry| {
+            entry.expires.retain(|&x| x > tick);
+            !entry.expires.is_empty()
         });
     }
     pub fn dispel(&mut self, query: &Tag) {
-        self.until.retain(|k, _| !k.matches(query))
+        self.until.retain(|entry| !entry.key.matches(query))
     }
     pub fn grant(&mut self, g: &Grant, now: u64) -> Result<(), &'static str> {
-        if g.ticks == 0 || g.stacking == Stack::Accumulate(0) {
+        if g.ticks == 0 || matches!(g.stacking, Stack::Accumulate(0 | 65..)) {
             return Err("invalid duration or stack cap");
         }
         let end = now
             .checked_add(u64::from(g.ticks))
             .ok_or("effect clock overflow")?;
         self.expire(now);
-        let stacks = self.until.entry(g.tag.clone()).or_default();
+        let slot = match self.until.iter().position(|s| s.key == g.tag) {
+            Some(i) => i,
+            None => {
+                if self.until.len() >= 64 {
+                    return Err("Too many active status tags");
+                }
+                self.until.push(TimedTag {
+                    key: g.tag.clone(),
+                    expires: vec![],
+                });
+                self.until.len() - 1
+            }
+        };
+        let stacks = &mut self.until[slot].expires;
         match g.stacking {
             Stack::Replace => {
                 stacks.clear();
@@ -115,7 +176,7 @@ impl Tags {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Component, Reflect, Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AbilityPolicy {
     pub required: Vec<Tag>,
     pub blocked: Vec<Tag>,
@@ -132,12 +193,30 @@ impl AbilityPolicy {
         skill: &Skill,
         now: u64,
     ) -> Result<CombatEvent, Rejected> {
+        combat::cast_at(w, source, target, skill, Some(self), now)
+    }
+    pub fn valid(&self) -> bool {
+        self.apply
+            .iter()
+            .all(|g| g.ticks > 0 && !matches!(g.stacking, Stack::Accumulate(0 | 65..)))
+    }
+    /// Build status changes on a private copy before charging the caster.
+    pub(crate) fn prepare(
+        &self,
+        w: &World,
+        source: Entity,
+        target: Entity,
+        now: u64,
+    ) -> Result<Option<Tags>, Rejected> {
         let can = |e, key: &Tag| w.get::<Tags>(e).is_some_and(|t| t.count(key, now) > 0);
         if self.required.iter().any(|k| !can(source, k))
             || self.blocked.iter().any(|k| can(source, k))
             || self.immune.iter().any(|k| can(target, k))
         {
             return Err(Rejected::Gate(crate::gameplay::CastError::Disabled));
+        }
+        if self.apply.is_empty() && self.dispel.is_empty() {
+            return Ok(None);
         }
         let mut after = w.get::<Tags>(target).cloned().unwrap_or_default();
         for key in &self.dispel {
@@ -148,11 +227,7 @@ impl AbilityPolicy {
                 .grant(grant, now)
                 .map_err(|_| Rejected::InvalidTarget)?;
         }
-        let event = combat::cast(w, source, target, skill)?;
-        if !self.apply.is_empty() || !self.dispel.is_empty() {
-            let _ = w.insert(target, after);
-        }
-        Ok(event)
+        Ok(Some(after))
     }
 }
 

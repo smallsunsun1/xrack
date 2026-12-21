@@ -6,7 +6,7 @@ use xrack_ecs::{FieldEdit, ListEdit};
 use xrack_game::{
     animation::{Animator, Player},
     brain::{Brain, Condition, Decision, Task},
-    combat::{Attributes, Skill, Vitals},
+    combat::{Attributes, Vitals},
     map::WorldMap,
 };
 
@@ -28,6 +28,8 @@ pub(super) struct Panels {
 pub(super) fn condition(c: Condition) -> String {
     match c {
         Condition::Always => "Always".into(),
+        Condition::Remembered(n) => format!("Flag {n} is set"),
+        Condition::HasItem(n) => format!("Has item {n}"),
         Condition::Ready => "Ability ready".into(),
         Condition::InRange => "Target in range".into(),
         Condition::LowHealth(n) => format!("Health below {n}%"),
@@ -384,7 +386,7 @@ impl Editor {
         let world = runtime.map(|s| &s.runtime.app.world);
         let player = runtime.and_then(|s| s.hero());
         let hero = world.zip(player);
-        let skill = hero.and_then(|(world, id)| world.get::<Skill>(id));
+        let skill = hero.and_then(|(world, id)| xrack_game::combat::equipped_skill(world, id).ok());
         let vitals = hero.and_then(|(world, id)| world.get::<Vitals>(id));
         ui.set_has_skill(skill.is_some());
         ui.set_hero_down(skill.is_some() && vitals.is_some_and(|v| !v.alive()));

@@ -76,7 +76,7 @@ fn pick_actor(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index
     let center=(a.root.xyz + frame.actor_offset.xyz)-ray.start.xyz;
     let to_ray=center-clamp(dot(center,ray.dir.xyz),ray.start.w,ray.dir.w)*ray.dir.xyz;
     var hit=Hit();
-    if visible!=0u&&(ignore[id/32u]&(1u<<(id%32u)))==0u&&length(to_ray)<=a.root.w*a.tint.w+1.e-5{
+    if visible!=0u&&(ignore[id/32u]&(1u<<(id%32u)))==0u&&length(to_ray)<=a.root.w*(a.tint.w+frame.actor_offset.w)+1.e-5{
         for(var k=lane;k<ranges[visible-1u].count/3u;k+=64u){
             hit=nearest(hit,intersect(id,visible-1u,k,ranges[visible-1u].first+3u*k));
         }

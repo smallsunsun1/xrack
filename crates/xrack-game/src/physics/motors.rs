@@ -9,15 +9,45 @@ pub struct CharacterMotor {
     pub radius: f64,
     pub segment: f64,
     pub velocity: [f64; 3],
+    /// None follows the capsule. Zero keeps collisions but skips stair sweeps.
+    pub step_height: Option<f64>,
+    /// Only start a stair sweep from a supporting rigid body, never from
+    /// another character, mid-jump or immediately after a teleport. In a
+    /// world of fixed boxes, test only where a higher box is within reach.
+    pub step_requires_support: bool,
     /// Positive speed queues one jump, consumed on the next step.
     pub jump: f64,
 }
+impl CharacterMotor {
+    fn can_step(
+        &self,
+        at: Point3D,
+        support: &Bound,
+        surfaces: Option<&[(Point3D, Vector3D)]>,
+        dt: f64,
+    ) -> bool {
+        let (Some(boxes), Shape::Box(size)) = (surfaces, support.spec.shape) else {
+            return true;
+        };
+        let top = support.pose.origin().y + size.y * 0.5;
+        // Pad the swept footprint for skin, forward probe and redirected motion.
+        let reach = self.radius * 2.25 + dt * self.velocity[0].hypot(self.velocity[2]);
+        boxes.iter().any(|(p, extent)| {
+            p.y + extent.y * 0.5 > top
+                && (p.z - at.z).abs() <= extent.z * 0.5 + reach
+                && (p.x - at.x).abs() <= extent.x * 0.5 + reach
+        })
+    }
+}
+
 impl Default for CharacterMotor {
     fn default() -> Self {
         Self {
             radius: 0.32,
             segment: 1.12,
             velocity: [0.; 3],
+            step_height: None,
+            step_requires_support: false,
             jump: 0.,
         }
     }
@@ -29,9 +59,10 @@ pub struct Grounding {
     pub support: Option<Entity>,
 }
 pub(super) struct CharacterBinding {
-    handle: i64,
+    pub(super) handle: i64,
     position: Point3D,
     shape: [f64; 2],
+    step_height: Option<f64>,
 }
 #[derive(Clone, Debug, Reflect, Default)]
 pub struct Wheel {
@@ -280,7 +311,7 @@ impl PhysicsBridge {
     pub(super) fn motors(&mut self, w: &mut World) -> Result<(), GameError> {
         let p = &self.physics;
         self.characters.retain(|&e, c| {
-            if w.has::<CharacterMotor>(e) && w.has::<LocalTransform>(e) {
+            if w.has::<CharacterMotor>(e) && w.has::<LocalTransform>(e) && !w.has::<Rider>(e) {
                 true
             } else {
                 p.remove(c.handle);
@@ -301,6 +332,7 @@ impl PhysicsBridge {
         for e in stale {
             w.remove::<WheelState>(e);
         }
+        Self::park_disabled_drivers(w);
         let mut outputs = Vec::new();
         let tuning = w
             .ordered::<Tires>()
@@ -317,8 +349,33 @@ impl PhysicsBridge {
         for (e, v) in outputs {
             let _ = w.insert(e, v);
         }
+        // In compact box-only levels a crowd on a flat floor can produce
+        // thousands of character contacts that cannot lead to a higher step.
+        // Keep the general controller for moving, sloped or complex geometry.
+        let surfaces = if self.bodies.len() > 64
+            || !w
+                .query::<CharacterMotor>()
+                .any(|(_, m)| m.step_requires_support)
+        {
+            None
+        } else {
+            self.bodies
+                .values()
+                .map(|body| match body.spec.shape {
+                    Shape::Box(size)
+                        if body.spec.mode == BodyMode::Fixed && body.custom.is_none() =>
+                    {
+                        Some((body.pose.origin(), size))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        };
         let mut clear = Vec::new();
         for (e, m) in w.ordered::<CharacterMotor>() {
+            if w.has::<Rider>(e) {
+                continue;
+            }
             if self.bodies.contains_key(&e) || w.parent(e).is_some() {
                 return Err(error("motor needs a root without Body"));
             }
@@ -327,6 +384,11 @@ impl PhysicsBridge {
                 .ok_or_else(|| error("motor needs pose"))?
                 .0
                 .origin();
+            if m.step_height
+                .is_some_and(|h| h < 0. || !(h as f32).is_finite())
+            {
+                return Err(error("Invalid character step height"));
+            }
             let shape = [m.radius, m.segment];
             if let std::collections::btree_map::Entry::Vacant(entry) = self.characters.entry(e) {
                 let handle = p.add_character(at, m.radius, m.segment);
@@ -337,16 +399,41 @@ impl PhysicsBridge {
                     handle,
                     position: at,
                     shape,
+                    step_height: None,
                 });
             }
             let Some(c) = self.characters.get_mut(&e) else {
                 return Err(error("character binding lost"));
             };
-            if c.shape != shape {
+            let resized = c.shape != shape;
+            if resized {
                 if !p.set_character_shape(c.handle, m.radius, m.segment) {
                     return Err(error("invalid character resize"));
                 }
                 c.shape = shape;
+            }
+            let support = || {
+                w.get::<Grounding>(e)
+                    .filter(|g| g.grounded)
+                    .and_then(|g| g.support)
+                    .and_then(|id| self.bodies.get(&id))
+            };
+            let step_height = if m.step_requires_support
+                && (m.jump > 0.
+                    || m.velocity[1] > 0.
+                    || c.position != at
+                    || !support().is_some_and(|body| {
+                        m.can_step(at, body, surfaces.as_deref(), self.step.as_secs_f64())
+                    })) {
+                Some(0.)
+            } else {
+                m.step_height
+            };
+            if resized || c.step_height != step_height {
+                if !p.set_character_step_height(c.handle, step_height) {
+                    return Err(error("Invalid character step height"));
+                }
+                c.step_height = step_height;
             }
             let [x, y, z] = m.velocity;
             if (c.position != at && !p.teleport_character(c.handle, at))
@@ -404,6 +491,54 @@ mod tests {
     use super::*;
     use crate::GameApp;
     use std::time::Duration;
+    #[test]
+    fn supported_steps_reactivate_on_landing_and_clear_on_jump() -> Result<(), GameError> {
+        let dt = Duration::from_millis(10);
+        let mut app =
+            GameApp::with_host(dt, PhysicsBridge::new(Vector3D::new(0., -9.81, 0.), dt)?)?;
+        app.world.spawn((
+            LocalTransform::at(0., -0.5, 0.),
+            Body::new(BodyMode::Fixed, Shape::Box(Vector3D::new(10., 1., 10.))),
+        ));
+        let stair = app.world.spawn((
+            LocalTransform::at(2., 0.125, 0.),
+            Body::new(BodyMode::Fixed, Shape::Box(Vector3D::new(2., 0.25, 3.))),
+        ));
+        let runner = app.world.spawn((
+            LocalTransform::at(0., 1., 0.),
+            CharacterMotor {
+                velocity: [2., 0., 0.],
+                step_requires_support: true,
+                step_height: Some(0.35),
+                ..Default::default()
+            },
+        ));
+        app.step()?;
+        assert_eq!(app.host.characters[&runner].step_height, Some(0.));
+        let mut active = 0;
+        for _ in 0..95 {
+            app.step()?;
+            active += usize::from(app.host.characters[&runner].step_height == Some(0.35));
+        }
+        assert!((1..95).contains(&active));
+        let pose = app.world.get::<LocalTransform>(runner).unwrap().0.origin();
+        assert!(pose.x > 1.3 && pose.y > 1.1, "{pose:?}");
+        assert_eq!(
+            app.world.get::<Grounding>(runner).unwrap().support,
+            Some(stair)
+        );
+        assert_eq!(app.host.characters[&runner].step_height, Some(0.));
+        app.world.get_mut::<CharacterMotor>(runner).unwrap().jump = 4.;
+        app.step()?;
+        assert_eq!(app.host.characters[&runner].step_height, Some(0.));
+        app.world
+            .get_mut::<CharacterMotor>(runner)
+            .unwrap()
+            .step_height = Some(-0.1);
+        assert!(app.step().is_err());
+        Ok(())
+    }
+
     #[test]
     fn suspension_character_and_compound_share_one_world() -> Result<(), GameError> {
         let dt = Duration::from_millis(10);

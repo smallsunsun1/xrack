@@ -36,7 +36,7 @@ fn depth_extent()->vec2u{return frame.screen.xy;}
 // This retains the z/w correlation even for a very small near plane.
 fn coarse(actor:Actor)->u32{
     let p=project((actor.root.xyz + frame.actor_offset.xyz));
-    let r=actor.root.w*actor.tint.w;
+    let r=actor.root.w*(actor.tint.w+frame.actor_offset.w);
     let w=frame.clip[3].xyz;
     let near_w=p.w-length(w)*r;
     if near_w<=1.e-6{return 0u;}

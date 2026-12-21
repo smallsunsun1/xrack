@@ -1,9 +1,40 @@
 //! Content-addressed immutable objects and a derived data cache. The
 //! tool version and platform are part of the recipe, not filenames.
 use super::*;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedAccess {
+    ReadOnly,
+    Publish,
+}
+#[derive(Clone)]
+struct Shared {
+    root: PathBuf,
+    access: SharedAccess,
+}
+#[derive(Default)]
+struct Counters {
+    local_hits: AtomicU64,
+    shared_hits: AtomicU64,
+    transferred_bytes: AtomicU64,
+    builds: AtomicU64,
+    publish_errors: AtomicU64,
+}
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+pub struct CacheStats {
+    pub local_hits: u64,
+    pub shared_hits: u64,
+    pub transferred_bytes: u64,
+    pub builds: u64,
+    pub publish_errors: u64,
+}
+
 #[derive(Clone)]
 pub struct Cache {
     pub(super) root: PathBuf,
+    shared: Option<Shared>,
+    stats: Arc<Counters>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Artifact {
@@ -14,19 +45,69 @@ impl Cache {
     pub fn new(root: impl AsRef<Path>) -> Self {
         Self {
             root: root.as_ref().to_owned(),
+            shared: None,
+            stats: Default::default(),
         }
     }
-    pub fn read(&self, blob: &Blob) -> io::Result<Vec<u8>> {
+
+    /// Trust the recipe mappings in a team-managed directory. Each payload
+    /// must still match its recorded length and digest before local promotion.
+    pub fn with_shared(mut self, root: impl AsRef<Path>, access: SharedAccess) -> Self {
+        self.shared = Some(Shared {
+            root: root.as_ref().to_owned(),
+            access,
+        });
+        self
+    }
+
+    pub fn stats(&self) -> CacheStats {
+        let c = &self.stats;
+        CacheStats {
+            local_hits: c.local_hits.load(Ordering::Relaxed),
+            shared_hits: c.shared_hits.load(Ordering::Relaxed),
+            transferred_bytes: c.transferred_bytes.load(Ordering::Relaxed),
+            builds: c.builds.load(Ordering::Relaxed),
+            publish_errors: c.publish_errors.load(Ordering::Relaxed),
+        }
+    }
+
+    fn publisher(&self) -> Option<&Path> {
+        self.shared
+            .as_ref()
+            .filter(|s| s.access == SharedAccess::Publish)
+            .map(|s| s.root.as_path())
+    }
+
+    fn object(root: &Path, blob: &Blob) -> io::Result<Vec<u8>> {
         blob.check()?;
-        let raw = limited(
-            &self.root.join("objects").join(&blob.hash),
-            blob.bytes as usize,
-        )?;
+        let raw = limited(&root.join("objects").join(&blob.hash), blob.bytes as usize)?;
         if raw.len() as u64 != blob.bytes || digest(&raw) != blob.hash {
             return Err(bad("content hash mismatch"));
         }
         Ok(raw)
     }
+    pub fn read(&self, blob: &Blob) -> io::Result<Vec<u8>> {
+        let local = Self::object(&self.root, blob);
+        if local.is_ok() {
+            return local;
+        }
+        let Some(shared) = &self.shared else {
+            return local;
+        };
+        let raw = Self::object(&shared.root, blob)?;
+        replace(&self.root.join("objects").join(&blob.hash), &raw)?;
+        self.stats
+            .transferred_bytes
+            .fetch_add(blob.bytes, Ordering::Relaxed);
+        Ok(raw)
+    }
+
+    fn publish(&self, path: &Path, bytes: &[u8]) {
+        if replace(path, bytes).is_err() {
+            self.stats.publish_errors.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn store(&self, bytes: &[u8]) -> io::Result<Blob> {
         let blob = Blob {
             hash: digest(bytes),
@@ -34,8 +115,13 @@ impl Cache {
         };
         blob.check()?;
         let path = self.root.join("objects").join(&blob.hash);
-        if !path.exists() || self.read(&blob).is_err() {
+        if !path.exists() || Self::object(&self.root, &blob).is_err() {
             replace(&path, bytes)?;
+        }
+        if let Some(root) = self.publisher()
+            && Self::object(root, &blob).is_err()
+        {
+            self.publish(&root.join("objects").join(&blob.hash), bytes);
         }
         Ok(blob)
     }
@@ -62,15 +148,36 @@ impl Cache {
             hash.update((value.len() as u64).to_le_bytes());
             hash.update(value);
         }
-        let path = self.root.join("recipes").join(hex(&hash.finalize()));
-        if let Ok(raw) = limited(&path, 512)
-            && let Ok(blob) = serde_json::from_slice::<Blob>(&raw)
-            && self.read(&blob).is_ok()
-        {
+        let key = hex(&hash.finalize());
+        let path = self.root.join("recipes").join(&key);
+        let lookup = |file: &Path| -> Option<Blob> {
+            let blob = serde_json::from_slice(&limited(file, 512).ok()?).ok()?;
+            self.read(&blob).ok()?;
+            Some(blob)
+        };
+        if let Some(blob) = lookup(&path) {
+            self.stats.local_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Artifact { blob, hit: true });
         }
+        if let Some(shared) = &self.shared
+            && let Some(blob) = lookup(&shared.root.join("recipes").join(&key))
+        {
+            replace(&path, &serde_json::to_vec(&blob)?)?;
+            self.stats.shared_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(Artifact { blob, hit: true });
+        }
+        let failures = self.stats.publish_errors.load(Ordering::Relaxed);
         let blob = self.store(&build()?)?;
-        replace(&path, &serde_json::to_vec(&blob)?)?;
+        let recipe = serde_json::to_vec(&blob)?;
+        replace(&path, &recipe)?;
+        self.stats.builds.fetch_add(1, Ordering::Relaxed);
+        // The builder may have stored dependent geometry pages. Publish
+        // the recipe last, only if every shared write succeeded.
+        if let Some(root) = self.publisher()
+            && self.stats.publish_errors.load(Ordering::Relaxed) == failures
+        {
+            self.publish(&root.join("recipes").join(&key), &recipe);
+        }
         Ok(Artifact { blob, hit: false })
     }
     pub fn texture(

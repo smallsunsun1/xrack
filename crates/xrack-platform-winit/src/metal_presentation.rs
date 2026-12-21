@@ -312,6 +312,7 @@ impl Frame {
             let anchor = capture.time_at(Instant::now());
             (capture, anchor, stream)
         });
+        let profile_anchor = timeline.as_ref().map(|(_, anchor, _)| *anchor);
         let input = input.map(|input| now - input.elapsed().as_secs_f64());
         let timer =
             timer.map(|stamp| (stamp.sequence, now - stamp.started.elapsed().as_secs_f64()));
@@ -444,7 +445,16 @@ impl Frame {
         });
         if let Some(frame) = gpu_frame {
             let host = (unsafe { CACurrentMediaTime() } * 1_000_000.0) as u64;
-            eprintln!("xrack_metal event=submit frame={frame} time_us={host}");
+            // Map the GPU completion marker to the profile clock without
+            // treating the end of queue submission as the start of GPU work.
+            if let Some(anchor) = profile_anchor {
+                let media = (now * 1_000_000.0) as u64;
+                eprintln!(
+                    "xrack_metal event=submit frame={frame} time_us={host} media_us={media} profile_us={anchor}"
+                );
+            } else {
+                eprintln!("xrack_metal event=submit frame={frame} time_us={host}");
+            }
         }
         queue.submit(marker.into_iter().chain([encoder.finish()]));
         Ok(())

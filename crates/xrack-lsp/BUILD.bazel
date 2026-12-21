@@ -5,9 +5,8 @@ rust_binary(
     srcs = [
         "src/analysis.rs",
         "src/catalog.rs",
-        "src/completion.rs",
+        "src/completion/mod.rs",
         "src/completion/builtin.rs",
-        "src/completion/imports.rs",
         "src/completion/index_cache.rs",
         "src/completion/stack_routes.rs",
         "src/completion/state_machine.rs",
@@ -20,7 +19,6 @@ rust_binary(
         "src/protocol.rs",
         "src/server_events.rs",
         "src/stage.rs",
-        "src/tests.rs",
     ] + glob([
         "src/completion/imports/*.rs",
         "src/tests/*.rs",

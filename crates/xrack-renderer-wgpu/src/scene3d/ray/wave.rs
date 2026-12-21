@@ -33,6 +33,9 @@ fn allocation(size: [u32; 2], limit: u64, max_groups: u32) -> Option<[u64; 3]> {
 }
 
 impl Queues {
+    pub(super) fn bytes(&self) -> u64 {
+        self.streams.size() + self.packets.size() + self.contacts.size() + self.args.size()
+    }
     // Only for explicit diagnostics. This readback never drives dispatch.
     pub fn read_counts(&self, d: &w::Device, e: &mut w::CommandEncoder, frame: u32) {
         let buffer = d.create_buffer(&w::BufferDescriptor {

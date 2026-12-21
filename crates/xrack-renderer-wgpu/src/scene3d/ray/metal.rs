@@ -244,7 +244,7 @@ fn refit_moves_instance_and_geometry() -> Result<(), Box<dyn std::error::Error>>
     top[0] = place(0.);
     encoder.build_acceleration_structures([], [&top]);
     queue.submit([encoder.finish()]);
-    let probe = |top: &w::Tlas| native::tests::probe(&device, &queue, top);
+    let probe = |top: &w::Tlas| native::probe(&device, &queue, top);
     assert_eq!(probe(&top)?, [7, 0]);
     let mut refits = Refits::default();
     top[0] = Some(super::scene::masked(&blas));

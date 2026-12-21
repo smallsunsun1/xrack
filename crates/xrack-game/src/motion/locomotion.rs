@@ -97,6 +97,138 @@ impl Gait {
         self.contacts((phase * n as f64).floor() as usize)
     }
 }
+/// Serializable choice and normalized phase. The search tree itself is a
+/// transient ECS cache, rebuilt lazily on restore or after a library edit.
+#[derive(Clone, Debug, Default, Component, Reflect, PartialEq)]
+pub struct MotionCursor {
+    pub clip: String,
+    pub time: f64,
+    pub phase: f64,
+    pub tick: u64,
+    pub planted: u8,
+}
+#[derive(Component)]
+struct Search {
+    source: MotionMatching,
+    db: PoseDatabase<6>,
+}
+/// Advance once per fixed step, independently of display refresh. Predict the
+/// next speed from motor intent, while matching the actual post-collision pose.
+pub fn update_matching(
+    world: &mut xrack_ecs::World,
+    entity: xrack_ecs::Entity,
+    clock: crate::FixedTime,
+    yaw: f64,
+) -> Result<(), &'static str> {
+    use crate::{
+        animation::{Player, Pose},
+        physics::{CharacterMotor, Grounding},
+        transform::GlobalTransform,
+    };
+    let Some(library) = world.get::<MotionMatching>(entity) else {
+        return Ok(());
+    };
+    if world
+        .get::<Player>(entity)
+        .is_some_and(|p| !matches!(p.state, Pose::Idle | Pose::Travel))
+    {
+        world.remove::<MotionCursor>(entity);
+        return Ok(());
+    }
+    let delta = clock.delta.as_secs_f64();
+    if !yaw.is_finite() || delta == 0. {
+        return Err("Invalid matching clock or heading");
+    }
+    if world
+        .get::<Search>(entity)
+        .is_none_or(|index| index.source != *library)
+    {
+        let index = Search {
+            source: library.clone(),
+            db: library.database()?,
+        };
+        world
+            .insert(entity, index)
+            .map_err(|_| "Missing motion actor")?;
+    }
+    let index = world.get::<Search>(entity).ok_or("Missing motion index")?;
+    let mut cursor = world
+        .get::<MotionCursor>(entity)
+        .filter(|state| {
+            state.tick <= clock.tick && index.source.clips.iter().any(|g| g.clip == state.clip)
+        })
+        .cloned()
+        .unwrap_or_default();
+    if !cursor.clip.is_empty() && cursor.tick == clock.tick {
+        return Ok(());
+    }
+    let Some(pose) = world.get::<GlobalTransform>(entity) else {
+        return Ok(());
+    };
+    let a = pose.current.origin();
+    let b = pose.sample(clock.tick, 0.).origin();
+    let (x, z) = ((a.x - b.x) / delta, (a.z - b.z) / delta);
+    let (s, c) = yaw.to_radians().sin_cos();
+    let speed = x.hypot(z);
+    let upcoming = world
+        .get::<CharacterMotor>(entity)
+        .map_or(speed, |m| m.velocity[0].hypot(m.velocity[2]));
+    let angle = cursor.phase * std::f64::consts::TAU;
+    let desired = [
+        speed,
+        upcoming,
+        c * x - s * z,
+        c * z + s * x,
+        angle.sin(),
+        angle.cos(),
+    ];
+    let old = cursor.time + clock.tick.saturating_sub(cursor.tick) as f64 * delta;
+    let airborne = world.get::<Grounding>(entity).is_some_and(|g| !g.grounded);
+    let support = if airborne {
+        0
+    } else {
+        index.source.support_at(&cursor.clip, old)
+    };
+    let lookup = |mask| {
+        index.db.find(
+            desired,
+            [1., 0.65, 0.18, 0.18, 0.22, 0.22],
+            mask,
+            &cursor.clip,
+            0.15,
+        )
+    };
+    let (target, _) = lookup(support)
+        .or_else(|| lookup(0))
+        .ok_or("No matching motion pose")?;
+    let gait = index
+        .source
+        .clips
+        .iter()
+        .find(|g| g.clip == target.clip)
+        .ok_or("Missing selected gait")?;
+    let period = f64::from(gait.duration_ms) * 0.001;
+    let wrapped = old.rem_euclid(period);
+    let distance = (wrapped - target.time).abs();
+    cursor.time = if cursor.clip == target.clip && distance.min(period - distance) < period * 0.1 {
+        wrapped
+    } else {
+        target.time
+    };
+    cursor.phase = (cursor.time + delta).rem_euclid(period) / period;
+    cursor.clip.clone_from(&target.clip);
+    cursor.tick = clock.tick;
+    cursor.planted = if airborne {
+        0
+    } else {
+        gait.contacts_at(cursor.time)
+    };
+    world
+        .insert(entity, cursor)
+        .map_err(|_| "Missing motion actor")?;
+    Ok(())
+}
+
 impl MotionMatching {
     pub fn support_at(&self, name: &str, seconds: f64) -> u8 {
         self.clips

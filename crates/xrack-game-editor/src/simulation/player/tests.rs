@@ -332,3 +332,95 @@ fn spatial_cells_follow_the_observer_without_losing_gameplay_or_saves() -> io::R
     assert_eq!(restored.cell_usage().active, 3);
     Ok(())
 }
+
+#[test]
+fn upgrade_stages_all_levels_and_switches_content_and_saves_together() -> io::Result<()> {
+    use xrack_assets::{AssetDatabase, cook::CookIndex};
+    let source = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let saves = tempfile::tempdir()?;
+    let root = source.path();
+    write(root)?;
+    let mut db = AssetDatabase::default();
+    for name in [
+        "assets.json",
+        "scenes.json",
+        "scene.xrscene",
+        "arena.xrscene",
+    ] {
+        db.register(name, name.into(), Default::default())?;
+    }
+    let index = || CookIndex::build(&db, root, "portable-1");
+    let file = |path: &Path, _| fs::File::open(root.join(path));
+    let open = || {
+        PlayerStore::new(
+            dir.path(),
+            saves.path(),
+            GameProfile::new()?.allow::<Custom>()?,
+        )
+    };
+    let store = open()?;
+    let old = store.install(&index()?, 1 << 20, file)?;
+    for level in 0..2 {
+        let mut s = old.start(level, saves.path())?;
+        s.advance(level as u32 + 3)?;
+        s.simulation
+            .session
+            .runtime
+            .app
+            .world
+            .insert_resource(Progress { score: 58 });
+        s.save()?;
+    }
+    let original = fs::read(saves.path().join("arena.xrsave"))?;
+    let initial_slots = fs::read(dir.path().join("slots.json"))?;
+    let mut changed = WorldMap::new([36, 24], [100, 100])?;
+    changed.place("spawn", [1200, 500])?;
+    changed.place("camp", [1550, 700])?;
+    fs::write(root.join("scene.xrscene"), changed.to_scene()?)?;
+    let missing = WorldMap::new([36, 24], [100, 100])?;
+    fs::write(root.join("arena.xrscene"), missing.to_scene()?)?;
+    let failed = store.install_upgrading(&index()?, 1 << 20, file);
+    assert!(
+        failed
+            .err()
+            .is_some_and(|e| e.to_string().contains("repurposed"))
+    );
+    assert_eq!(fs::read(dir.path().join("slots.json"))?, initial_slots);
+    assert_eq!(fs::read_dir(saves.path())?.count(), 3);
+    fs::write(root.join("arena.xrscene"), changed.to_scene()?)?;
+    assert!(store.install(&index()?, 1 << 20, file).is_err());
+    let next = store.install_upgrading(&index()?, 1 << 20, file)?;
+    assert_eq!(next.last_level(saves.path())?, 1);
+    let mut s = next.start(1, saves.path())?;
+    assert!(s.simulation.session.entity(2).is_some());
+    assert_eq!(s.simulation.tick(), 4);
+    assert_eq!(
+        s.simulation
+            .session
+            .runtime
+            .app
+            .world
+            .resource::<Progress>()
+            .unwrap()
+            .score,
+        58
+    );
+    s.advance(5)?;
+    s.save()?;
+    assert_eq!(fs::read(saves.path().join("arena.xrsave"))?, original);
+    assert_eq!(
+        open()?.current()?.start(1, saves.path())?.simulation.tick(),
+        9
+    );
+    let prior = open()?.rollback()?.start(1, saves.path())?;
+    assert_eq!(prior.simulation.tick(), 4);
+    assert!(prior.simulation.session.entity(2).is_none());
+    assert_eq!(
+        store.rollback()?.start(1, saves.path())?.simulation.tick(),
+        9
+    );
+    assert_eq!(old.start(0, saves.path())?.simulation.tick(), 3);
+    assert!(next.start(1, dir.path()).is_err());
+    Ok(())
+}

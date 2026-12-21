@@ -12,6 +12,7 @@ pub fn kind(ty: &Type) -> Option<ScalarType> {
         Type::Int => Some(ScalarType::Int),
         Type::Bool => Some(ScalarType::Bool),
         Type::Float => Some(ScalarType::Float),
+        Type::Vector3D => Some(ScalarType::Vector3D),
         _ => None,
     }
 }
@@ -19,6 +20,7 @@ pub fn spelling(k: ScalarType) -> &'static str {
     match k {
         ScalarType::Int => "int",
         ScalarType::Float => "float",
+        ScalarType::Vector3D => "vector3d",
         ScalarType::Bool => "bool",
     }
 }
@@ -26,6 +28,7 @@ pub fn default(k: ScalarType) -> &'static str {
     match k {
         ScalarType::Int => "1",
         ScalarType::Float => "1.0",
+        ScalarType::Vector3D => "Vector3D.new(0.0, 0.0, 0.0)",
         ScalarType::Bool => "true",
     }
 }
@@ -34,6 +37,7 @@ pub fn from_host(s: Scalar) -> Value {
         Scalar::Int(x) => Value::Int(x),
         Scalar::Float(x) => Value::Float(x),
         Scalar::Bool(x) => Value::Bool(x),
+        Scalar::Vector3D([x, y, z]) => Value::Vector3D(xrack_runtime::Vector3D::new(x, y, z)),
     }
 }
 pub fn to_host(v: &Value) -> Result<Scalar, String> {
@@ -41,7 +45,10 @@ pub fn to_host(v: &Value) -> Result<Scalar, String> {
         Value::Int(x) => Ok(Scalar::Int(*x)),
         Value::Float(x) if x.is_finite() => Ok(Scalar::Float(*x)),
         Value::Bool(x) => Ok(Scalar::Bool(*x)),
-        _ => Err("Method requires integer, finite float or boolean".into()),
+        Value::Vector3D(v) if [v.x, v.y, v.z].into_iter().all(f64::is_finite) => {
+            Ok(Scalar::Vector3D([v.x, v.y, v.z]))
+        }
+        _ => Err("Method requires an integer, finite float, vector3d or boolean".into()),
     }
 }
 fn identifier(s: &str) -> bool {
@@ -81,7 +88,7 @@ impl Port {
     pub fn parse(cb: &Callback) -> io::Result<Self> {
         let bad = || {
             io::Error::other(format!(
-                "L{} · {} Use up to two scalar parameters and an optional scalar return value",
+                "L{} · {} Use up to two typed parameters and an optional return value",
                 cb.span.line, cb.name
             ))
         };
@@ -165,6 +172,17 @@ impl Port {
                         .filter(|x| x.is_finite())
                         .map(Value::Float),
                     ScalarType::Bool => s.parse().ok().map(Value::Bool),
+                    ScalarType::Vector3D => {
+                        use crate::ipc::objects::{Kind, Value as Wire};
+                        let text = s
+                            .strip_prefix("Vector3D.new(")
+                            .and_then(|v| v.strip_suffix(')'))
+                            .unwrap_or(s);
+                        match Wire::parse(Kind::Vector3D, text) {
+                            Some(Wire::Vector3D(v)) => Some(from_host(Scalar::Vector3D(v))),
+                            _ => None,
+                        }
+                    }
                 }
                 .ok_or_else(|| {
                     io::Error::other(format!("{name} Requires {} preview value", spelling(*ty)))

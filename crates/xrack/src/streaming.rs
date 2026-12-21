@@ -50,6 +50,7 @@ pub struct WorldStream<T, H> {
     loading: BTreeMap<Cell, SceneScope>,
     cache: AssetPool<Cell, T>,
     group_size: usize,
+    prefetch: Vec<Cell>,
     bytes: usize,
 }
 impl<T: Send + 'static, H> WorldStream<T, H> {
@@ -58,6 +59,7 @@ impl<T: Send + 'static, H> WorldStream<T, H> {
         Self {
             cache: AssetPool::new(bytes, workers),
             group_size: 1,
+            prefetch: Vec::new(),
             bytes,
             live: BTreeMap::new(),
             loading: BTreeMap::new(),
@@ -67,6 +69,21 @@ impl<T: Send + 'static, H> WorldStream<T, H> {
     /// The global launch/mount limits are always counted in cells.
     pub fn set_group_size(&mut self, size: usize) {
         self.group_size = size.clamp(1, 32);
+    }
+    /// A priority-ordered, bounded lookahead. Speculative cells never
+    /// mount handles, activate ECS rows, or evict the visible working set.
+    pub fn set_prefetch(&mut self, cells: &[Cell]) -> io::Result<()> {
+        if cells.len() > 128 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Too many predicted cells",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        self.prefetch.clear();
+        self.prefetch
+            .extend(cells.iter().copied().filter(|c| seen.insert(*c)));
+        Ok(())
     }
     pub fn get(&self, cell: Cell) -> Option<&H> {
         self.live.get(&cell).map(|v| &v.handle)
@@ -80,6 +97,7 @@ impl<T: Send + 'static, H> WorldStream<T, H> {
     /// Cancel all scopes and drop owner-thread handles. In-flight loaders
     /// retain their reservations until the final completion is collected.
     pub fn clear(&mut self) {
+        self.prefetch.clear();
         self.live.clear();
         self.loading.clear();
         self.cache.poll();
@@ -167,7 +185,8 @@ impl<T: Send + 'static, H> WorldStream<T, H> {
             });
         };
         release(&mut self.live, partition);
-        self.loading.retain(|cell, _| plan.tier(*cell).is_some());
+        self.loading
+            .retain(|cell, _| plan.tier(*cell).is_some() || self.prefetch.contains(cell));
         let mut failures = self.cache.poll();
         self.loading.retain(|cell, _| self.cache.pending(cell));
         let mut mounted = vec![];
@@ -207,6 +226,24 @@ impl<T: Send + 'static, H> WorldStream<T, H> {
             let mut remaining = self
                 .bytes
                 .saturating_sub(usage.loading_bytes + usage.pinned_bytes);
+            let speculative = !self.prefetch.is_empty()
+                && plan.cells().iter().all(|cell| self.live.contains_key(cell));
+            if speculative {
+                // A speculative task only consumes spare capacity. In
+                // particular, a cell loaded but awaiting a mount is protected.
+                remaining = self
+                    .bytes
+                    .saturating_sub(usage.resident_bytes.saturating_add(usage.loading_bytes));
+                for &cell in &self.prefetch {
+                    if !self.live.contains_key(&cell)
+                        && !self.loading.contains_key(&cell)
+                        && !failures.iter().any(|(c, _)| *c == cell)
+                        && self.cache.get(&cell).is_none()
+                    {
+                        candidates.push(cell);
+                    }
+                }
+            }
             let mut jobs = vec![];
             for cell in candidates {
                 if jobs.len() >= wanted {
@@ -217,7 +254,9 @@ impl<T: Send + 'static, H> WorldStream<T, H> {
                 }
                 let bytes = estimate(cell);
                 if bytes == 0 || bytes > self.bytes {
-                    failures.push((cell, "cell exceeds stream budget".into()));
+                    if !speculative {
+                        failures.push((cell, "cell exceeds stream budget".into()));
+                    }
                     continue;
                 }
                 if bytes > remaining {
@@ -285,6 +324,49 @@ mod tests {
             retain: 0,
         }
     }
+    #[test]
+    fn lookahead_warms_without_mounting_and_is_consumed_on_entry() -> io::Result<()> {
+        let mut partition = WorldPartition::new("prefetch");
+        let mut world = World::default();
+        let registry = Registry::default();
+        partition.seal()?;
+        let mut stream = WorldStream::<i64, i64>::new(16, 1);
+        stream.set_prefetch(&[[1, 0], [1, 0]])?;
+        assert!(stream.set_prefetch(&[[9, 9]; 129]).is_err());
+        let mut tick = 0;
+        let mut update = |stream: &mut WorldStream<i64, i64>, x, launches| {
+            tick += 1;
+            stream.advance(
+                (&mut partition, &mut world, &registry),
+                (tick, &[source(x)]),
+                StreamBudget {
+                    launches,
+                    ..Default::default()
+                },
+                |_| 8,
+                |[x, _], _| Ok(x),
+                |_, &data, _| Ok(data),
+            )
+        };
+        for _ in 0..200 {
+            let r = update(&mut stream, 0, 1)?;
+            assert!(r.failures.is_empty());
+            if r.usage.resident_bytes == 16 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(stream.usage().resident_bytes, 16);
+        assert_eq!(stream.get([0, 0]), Some(&0));
+        assert!(stream.token([1, 0]).is_none());
+        stream.set_prefetch(&[])?;
+        let report = update(&mut stream, 1, 0)?;
+        assert_eq!(report.mounted, [[1, 0]]);
+        assert_eq!(stream.get([1, 0]), Some(&1));
+        assert_eq!(report.waiting_cells, 0);
+        Ok(())
+    }
+
     #[test]
     fn residency_follows_mount_and_final_sleep() -> io::Result<()> {
         let mut p = WorldPartition::new("stream");

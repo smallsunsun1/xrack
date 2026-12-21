@@ -18,12 +18,19 @@ def intervals(times: list[int]) -> dict[str, float | int | None]:
     gaps = [b - a for a, b in zip(times, times[1:])]
     if min(gaps) < 0:
         raise ValueError("out-of-order frames")
+    # Metal stamps are integer microseconds. Keep the old strict count
+    # but account for the last fractional microsecond in the deadline test.
+    late = [gap for gap in gaps if gap > 16667]
     return {
+        "samples": len(gaps),
+        "missed_deadlines": len(late),
+        "worst_frame_offset": 1 + gaps.index(max(gaps)),
         "hz": len(gaps) * 1e6 / (times[-1] - times[0]),
         "p50_ms": median(gaps) / 1000,
         "p95_ms": percentile(gaps, 0.95),
         "p99_ms": percentile(gaps, 0.99),
         "worst_ms": max(gaps) / 1000,
+        "over_60hz": sum(gap * 60 > 1_000_000 for gap in gaps),
         "over_33ms": sum(gap > 33_333 for gap in gaps),
     }
 
@@ -50,12 +57,187 @@ def markers(path: Path, frames: list[Row]) -> dict[str, object] | None:
     return intervals([finished[i] for i in ids])
 
 
+def completion_clock(path: Path) -> dict[int, int]:
+    log = path / "run.log"
+    if not log.is_file():
+        return {}
+    text = log.read_text()
+    offsets = {
+        int(frame): int(host) - int(media)
+        for frame, media, host in re.findall(
+            r"xrack_metal event=submit frame=(\d+) time_us=\d+ media_us=(\d+) profile_us=(\d+)",
+            text,
+        )
+    }
+    if not offsets:
+        return {}
+    return {
+        int(frame): int(end) + offsets[int(frame)]
+        for frame, end in re.findall(
+            r"xrack_metal event=gpu_marker frame=(\d+) start_us=\d+ end_us=(\d+)", text
+        )
+        if int(frame) in offsets
+    }
+
+
+def route_clock(
+    path: Path, kept: list[int], samples: list[Row]
+) -> dict[str, object] | None:
+    """Use the raw Metal clock across the entire tour, beyond the CSV ring."""
+    log = path / "run.log"
+    if not log.exists():
+        return None
+    text = log.read_text()
+    ids = [i + 1 for i in kept]
+
+    def stamps(pattern: str) -> dict[int, int]:
+        rows: dict[int, int] = {}
+        for key, value in re.findall(pattern, text):
+            if int(key) in rows:
+                raise ValueError(f"Duplicate Metal sample for frame {key}")
+            rows[int(key)] = int(value)
+        return rows
+
+    display = stamps(r"xrack_metal event=presented frame=(\d+) time_us=(\d+)")
+    completed = stamps(
+        r"xrack_metal event=gpu_marker frame=(\d+) start_us=\d+ end_us=(\d+)"
+    )
+    if not display and not completed:
+        return None
+    offsets = {
+        int(frame): int(profile) - int(media)
+        for frame, media, profile in re.findall(
+            r"xrack_metal event=submit frame=(\d+) time_us=\d+ media_us=(\d+) profile_us=(\d+)",
+            text,
+        )
+    }
+
+    def measure(clock: dict[int, int]) -> dict[str, object]:
+        times = [clock[key] for key in ids if key in clock]
+        result: dict[str, object] = {
+            "recorded": len(times),
+            "missing": len(ids) - len(times),
+        }
+        if len(times) != len(ids):
+            return result
+        # The interval must use the original clock. Anchor conversions are
+        # for input latency only and would add rounding noise between frames.
+        cadence = intervals(times)
+        result["cadence"] = cadence
+        result["worst_frame"] = ids[
+            1 + max(range(len(times) - 1), key=lambda i: times[i + 1] - times[i])
+        ]
+        result["repeated_timestamps"] = len(times) - len(set(times))
+        if samples[0].get("input_hz") and all(key in offsets for key in ids):
+            latencies = [
+                clock[k] + offsets[k] - samples[k - 1]["camera_input_us"] for k in ids
+            ]
+            if min(latencies) < 0:
+                raise ValueError("Metal event precedes its input")
+            result["camera_p95_ms"] = percentile(latencies, 0.95)
+        return result
+
+    return {
+        "first": ids[0],
+        "last": ids[-1],
+        "gpu": measure(completed),
+        "display": measure(display),
+    }
+
+
+def check_deadlines(sample: dict[str, object]) -> None:
+    route = sample.get("route_clock")
+    if sample.get("raster") != [(3840, 2160, 1)] or not isinstance(route, dict):
+        raise ValueError("Expected a 3840x2160 driving route with Metal timestamps")
+    for name in ("gpu", "display"):
+        clock = route[name]
+        if clock["missing"] or clock["repeated_timestamps"]:
+            raise ValueError(f"Incomplete or repeated {name} timestamps")
+        timing = clock["cadence"]
+        if timing["missed_deadlines"] or timing["hz"] < 60:
+            raise ValueError(
+                f"{name} missed 60 Hz at frame {clock['worst_frame']}, worst interval {timing['worst_ms']} ms"
+            )
+
+
+def input_latency(
+    path: Path, frames: list[Row], samples: list[Row]
+) -> dict[str, object] | None:
+    """Compare scripted camera timestamps with the same native frame's clock."""
+    hz = samples[0].get("input_hz", 0)
+    if not hz:
+        return None
+    submitted: list[int] = []
+    presented: list[int] = []
+    markers = completion_clock(path)
+    completed: list[int] = []
+    updates: list[int] = []
+    for frame in frames:
+        sample = samples[frame["frame"] - 1]
+        start, event, sampled = (
+            sample[k]
+            for k in ("simulation_start_us", "camera_input_us", "camera_sample_us")
+        )
+        end = frame["at_us"]
+        if (
+            sample["input_hz"] != hz
+            or not (start <= sampled <= end and event <= sampled)
+            or (sampled - event - 1) * hz >= 1_000_000
+        ):
+            raise ValueError(
+                f"Invalid simulation or camera clock at frame {frame['frame']}"
+            )
+        if frame["frame"] in markers:
+            done = markers[frame["frame"]]
+            if done < event:
+                raise ValueError("Completion marker precedes camera input")
+            completed.append(done - event)
+        submitted.append(end - event)
+        updates.append(end - start)
+        if "presented_us" in frame:
+            if frame["presented_us"] < event:
+                raise ValueError("Presentation precedes its input")
+            presented.append(frame["presented_us"] - event)
+    return {
+        "source": "synthetic_camera",
+        "gpu_samples": len(completed),
+        "input_to_gpu_p50_ms": percentile(completed, 0.5)
+        if len(completed) == len(frames)
+        else None,
+        "input_to_gpu_p95_ms": percentile(completed, 0.95)
+        if len(completed) == len(frames)
+        else None,
+        "hz": hz,
+        "samples": len(submitted),
+        "update_to_submit_p95_ms": percentile(updates, 0.95),
+        "input_to_submit_p50_ms": percentile(submitted, 0.5),
+        "input_to_submit_p95_ms": percentile(submitted, 0.95),
+        "input_to_submit_p99_ms": percentile(submitted, 0.99),
+        "input_to_display_p95_ms": percentile(presented, 0.95)
+        if len(presented) == len(frames)
+        else None,
+    }
+
+
 def drive(
     path: Path, render: list[Row], samples: list[Row], trim: float
 ) -> dict[str, object]:
     """Check every simulation and upload, even beyond the native frame ring."""
-    if not render or len(render) != min(4096, len(samples)):
+    # Some window backends submit a final unchanged frame during close.
+    # Require explicit confirmation that every batch completed the route.
+    closing = bool(render) and render[-1]["frame"] == len(samples) + 1
+    if closing:
+        log = path / "run.log"
+        if (
+            not log.exists()
+            or f"road_complete frames={len(samples)}"
+            not in log.read_text().splitlines()
+        ):
+            raise ValueError("unconfirmed extra native frame")
+    if not render or len(render) != min(4096, len(samples) + int(closing)):
         raise ValueError("missing native frame records")
+    if closing:
+        render = render[:-1]
     first = len(samples) - len(render)
     if any(r["frame"] != first + i + 1 or not r["draws"] for i, r in enumerate(render)):
         raise ValueError("native draws skipped or out of order")
@@ -67,6 +249,7 @@ def drive(
     commits: list[dict[str, int | float]] = []
     pending: list[int] = []
     residents = samples[0]["visible_slots"]
+    tiles = samples[0].get("terrain_tiles", 0)
     for i, s in enumerate(samples):
         if (
             s["draws"] != i
@@ -74,7 +257,12 @@ def drive(
             or (i and s["tick"] != samples[i - 1]["tick"] + s["steps"])
         ):
             raise ValueError(f"skipped draw, residency or clock reset at {i + 1}")
-        if s["tick"] and s["bodies"] != (130 if residents == 113126 else 10):
+        if s.get("terrain_tiles", 0) != tiles:
+            raise ValueError("Terrain residency changed along the route")
+        if (
+            s["tick"]
+            and s["bodies"] != (130 if residents - tiles == 113126 else 10) + tiles
+        ):
             raise ValueError("lost physical body")
         if s["applied"]:
             if i <= kept[0] or i + 2 > kept[-1]:
@@ -136,6 +324,11 @@ def drive(
     displayed = sorted(set(times))
     return {
         "drive_frames": len(samples),
+        "closing_frame": closing,
+        "route_clock": route_clock(path, kept, samples),
+        "terrain_tiles": tiles,
+        "presentation_samples": len(times),
+        "camera": input_latency(path, frames, samples),
         "duration_s": samples[-1]["at_us"] / 1e6,
         "resident_slots": residents,
         "tick": samples[-1]["tick"],
@@ -465,9 +658,41 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directories", nargs="+", type=Path)
     parser.add_argument("--trim", type=float, default=1.0)
+    parser.add_argument(
+        "--require-display",
+        action="store_true",
+        help="Fail if any capture lacks complete presentation timestamps.",
+    )
+    parser.add_argument(
+        "--require-4k60",
+        action="store_true",
+        help="Require 4K raster, complete GPU and display traces, and 60 Hz deadlines throughout the trimmed driving route.",
+    )
     options = parser.parse_args()
     result = {str(p): summarize(p, options.trim) for p in options.directories}
     print(json.dumps(result, indent=2))
+    if options.require_4k60:
+        for sample in result.values():
+            try:
+                check_deadlines(sample)
+            except ValueError as error:
+                raise SystemExit(str(error)) from error
+
+    def has_display(sample: dict[str, object]) -> bool:
+        route = sample.get("route_clock")
+        if isinstance(route, dict):
+            return (
+                "cadence" in route["display"]
+                and not route["display"]["repeated_timestamps"]
+            )
+        return bool(sample.get("display"))
+
+    if options.require_display and not all(
+        has_display(sample) for sample in result.values()
+    ):
+        raise SystemExit(
+            "No complete display trace. Check that the display is unlocked and the window is visible."
+        )
 
 
 if __name__ == "__main__":

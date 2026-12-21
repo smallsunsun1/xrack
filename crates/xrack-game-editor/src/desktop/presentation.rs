@@ -773,7 +773,8 @@ impl Editor {
                         f64::from(v.health) / f64::from(a.health.max(1))
                     });
                     let section = track.and_then(|(track, at)| track.animation(at));
-                    let mix = actor.filter(|_| section.is_none()).and_then(|(w, e)| {
+                    let allow_layers = section.is_none();
+                    let mix = actor.filter(|_| allow_layers).and_then(|(w, e)| {
                         let clock = self.session.as_ref()?.runtime.app.time();
                         workbench::blend::playback(
                             &mut self.mix_grids,
@@ -796,6 +797,43 @@ impl Editor {
                             ))
                         })
                     });
+                    let overlays = actor
+                        .filter(|_| allow_layers)
+                        .and_then(|(world, e)| {
+                            let layers = world.get::<xrack_game::animation::AnimationLayers>(e)?;
+                            let player = world.get::<xrack_game::animation::Player>(e)?;
+                            Some(layers.sample(player, self.session.as_ref()?.runtime.app.time()))
+                        })
+                        .unwrap_or_default();
+                    let mut pose_layers = mix
+                        .as_ref()
+                        .map(|m| m.layers.snapshot_untracked())
+                        .unwrap_or_default();
+                    if pose_layers.is_empty()
+                        && let Some(m) = mix.as_ref().filter(|m| m.vertical_weight > 0.)
+                    {
+                        pose_layers.push(crate::studio_ui::SpaceLayer {
+                            clip: m.vertical.clone(),
+                            time: m.vertical_time,
+                            looping: true,
+                            weight: m.vertical_weight,
+                            mode: "blend".into(),
+                            root_node: String::new(),
+                        });
+                    }
+                    for layer in overlays
+                        .into_iter()
+                        .take(16usize.saturating_sub(pose_layers.len()))
+                    {
+                        pose_layers.push(crate::studio_ui::SpaceLayer {
+                            clip: layer.clip,
+                            time: layer.time,
+                            looping: layer.looping,
+                            weight: layer.weight,
+                            mode: layer.mode.name().into(),
+                            root_node: layer.root,
+                        });
+                    }
                     let tint = if vitals.is_some_and(|v| v.hurt > 4) {
                         0xff483dff
                     } else {
@@ -846,9 +884,25 @@ impl Editor {
                                 rotation,
                                 scale: factor,
                             };
+                            // Do not pin feet to terrain in mid-air or inside a
+                            // vehicle. Hand targets and upper-body controls stay live.
+                            let free = world.has::<xrack_game::physics::Rider>(e)
+                                || world
+                                    .get::<xrack_game::physics::Grounding>(e)
+                                    .is_some_and(|g| !g.grounded);
+                            let mut partial;
+                            let controls = if free {
+                                self.foot_locks.remove(&p.id);
+                                partial = controls.clone();
+                                partial.contacts.retain(|c| !c.ground);
+                                partial.balance_cm = 0;
+                                &partial
+                            } else {
+                                controls
+                            };
                             let contact = world
                                 .get::<xrack_game::motion::MotionMatching>(e)
-                                .filter(|lib| !lib.feet.is_empty())
+                                .filter(|lib| !free && !lib.feet.is_empty())
                                 .map(|lib| {
                                     (
                                         self.foot_locks.entry(p.id).or_default(),
@@ -863,6 +917,7 @@ impl Editor {
                                 &model,
                                 sample.as_ref()?,
                                 mix.as_ref(),
+                                &pose_layers,
                                 space,
                                 contact,
                             )
@@ -925,15 +980,15 @@ impl Editor {
                             || sample.as_ref().map_or(0., |p| p.blend),
                             |m| m.side_weight,
                         ),
-                        mix: mix.map_or_else(
-                            || self.empty_mix.clone(),
-                            |mut value| {
-                                if value.layers.is_empty() {
-                                    value.layers = self.empty_mix.layers.clone();
-                                }
-                                value
-                            },
-                        ),
+                        mix: {
+                            let mut value = mix.unwrap_or_else(|| self.empty_mix.clone());
+                            value.layers = if pose_layers.is_empty() {
+                                self.empty_mix.layers.clone()
+                            } else {
+                                pose_layers.into()
+                            };
+                            value
+                        },
                         class_id: match p.kind.as_str() {
                             _ if model.is_loaded() => 0,
                             "oak" | "wood" => 1,

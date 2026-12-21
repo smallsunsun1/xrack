@@ -6,6 +6,30 @@ use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 enum Task {
+    /// Generate density-adaptive visual proxies for static world cells.
+    BakeHlod {
+        #[arg(long)]
+        world: PathBuf,
+        /// Only these static asset keys can be grouped. Other rows are protected.
+        #[arg(long, required = true, value_delimiter = ',')]
+        assets: Vec<u32>,
+        #[arg(long, default_value_t = 192)]
+        medium_rows: usize,
+        #[arg(long, default_value_t = 48)]
+        far_rows: usize,
+        #[arg(long, default_value_t = 2.5)]
+        max_scale: f64,
+    },
+    /// Prepare GPU geometry pages and texture mip chains for another workstation.
+    PrepareAssets {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        cache: PathBuf,
+        /// Read verified pages from this trusted directory before building locally.
+        #[arg(long)]
+        shared: Option<PathBuf>,
+    },
     /// List embedded project templates.
     Templates {
         #[arg(long)]
@@ -53,6 +77,12 @@ enum Task {
         z: i64,
         #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=16))]
         radius: u8,
+        /// Print dependent cells, object count and encoded size without opening the editor.
+        #[arg(long)]
+        plan: bool,
+        /// Include the dependency closure in the page payload budget.
+        #[arg(long)]
+        max_page_bytes: Option<usize>,
     },
     /// Read the directory or one signed 128-meter cell from an indexed scene.
     Cells {
@@ -73,6 +103,15 @@ enum Task {
         /// Simulation steps per level. Connected games also return a rendered frame.
         #[arg(long,default_value_t=60,value_parser=clap::value_parser!(u32).range(1..=7200))]
         ticks: u32,
+        /// Render each installed Studio level into an offscreen GPU frame.
+        #[arg(long)]
+        render: bool,
+        /// Require an isolated game-host trial with snapshot rewind and frame replay.
+        #[arg(long, requires = "game_host")]
+        verify_trial: bool,
+        /// Replay these JSON input batches twice during the isolated trial.
+        #[arg(long, requires = "verify_trial")]
+        trial_input: Option<PathBuf>,
         /// Explicitly trusted executable, required only for game.json.
         #[arg(long)]
         game_host: Option<PathBuf>,
@@ -111,6 +150,9 @@ struct Options {
     /// Trust rebuilds at --game-host and reconnect while idle at tick zero.
     #[arg(long, requires = "game_host", conflicts_with = "check")]
     watch_host: bool,
+    /// Record acknowledged input batches from the first isolated trial.
+    #[arg(long, requires="game_host", conflicts_with_all=["export","cook","install","watch_host"])]
+    record_trial: Option<PathBuf>,
     /// Choose a level from the game manifest.
     #[arg(long, requires = "game_host")]
     level: Option<String>,
@@ -336,6 +378,47 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         }))
         .map_err(|e| e.to_string())?;
     match &options.task {
+        Some(Task::BakeHlod {
+            world,
+            assets,
+            medium_rows,
+            far_rows,
+            max_scale,
+        }) => {
+            use xrack_game::content::{
+                Snapshot,
+                hlod::{AutoHlod, Hlod},
+            };
+            let snapshot = Snapshot::open(world).map_err(|e| e.to_string())?;
+            let (_, stats) = Hlod::bake_auto(
+                &snapshot,
+                &AutoHlod {
+                    groupable: assets.iter().copied().collect(),
+                    medium_rows: *medium_rows,
+                    far_rows: *far_rows,
+                    max_scale: *max_scale,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::PrepareAssets {
+            project,
+            cache,
+            shared,
+        }) => {
+            let report = studio::prepare_assets(project, cache, shared.as_deref())
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
         Some(Task::Templates { json }) => {
             println!(
                 "{}",
@@ -407,6 +490,8 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         x,
         z,
         radius,
+        plan,
+        max_page_bytes,
     }) = &options.task
     {
         let mut cells = Vec::new();
@@ -419,8 +504,26 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
                 ]);
             }
         }
-        let (mut ui, mut scope) =
-            studio::open_cells(scene, &cells, profile).map_err(|e| e.to_string())?;
+        if *plan {
+            let report = xrack_game::map::SceneArchive::open(scene)
+                .and_then(|archive| archive.plan_edit(&cells))
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            if max_page_bytes.is_some_and(|limit| report.page_bytes > limit) {
+                return Err("Cell selection exceeds the page budget".into());
+            }
+            return Ok(());
+        }
+        let (mut ui, mut scope) = studio::open_cells_bounded(
+            scene,
+            &cells,
+            profile,
+            max_page_bytes.unwrap_or(usize::MAX),
+        )
+        .map_err(|e| e.to_string())?;
         studio::configure_desktop_language(&mut ui);
         configure_hub(&mut ui, &mut scope);
         return xrack_platform_winit::run(ui);
@@ -437,6 +540,9 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         project,
         target,
         ticks,
+        render,
+        verify_trial,
+        trial_input,
         game_host,
         export,
         previous,
@@ -450,8 +556,42 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             output: export.as_deref(),
             patch: previous.as_deref().zip(base.as_deref()),
         };
-        let report =
-            studio::preflight_project(&project, profile, request, connected::check_release);
+        let mut gpu = None;
+        let mut check_frame = |ui: studio::Studio| -> std::io::Result<()> {
+            if gpu.is_none() {
+                let instance = wgpu::Instance::new(
+                    wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+                );
+                gpu = Some(
+                    pollster::block_on(xrack_renderer_wgpu::Renderer::new(instance, None))
+                        .map_err(std::io::Error::other)?,
+                );
+            }
+            let renderer = gpu
+                .as_mut()
+                .ok_or_else(|| std::io::Error::other("Missing GPU renderer"))?;
+            let mut preview = xrack_renderer_wgpu::preview::PreviewScene::new(Box::new(ui));
+            let png = preview.render(renderer).map_err(std::io::Error::other)?;
+            let image = xrack_assets::decode_png(png).map_err(std::io::Error::other)?;
+            if image.size.contains(&0) || image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+                return Err(std::io::Error::other(
+                    "Invalid or fully transparent Studio frame",
+                ));
+            }
+            Ok(())
+        };
+        let report = studio::preflight_with_frames(
+            &project,
+            profile,
+            request,
+            connected::check_release,
+            if render { Some(&mut check_frame) } else { None },
+            if verify_trial {
+                Some((connected::check_trial, trial_input.as_deref()))
+            } else {
+                None
+            },
+        );
         println!("{}", report.json().map_err(|e| e.to_string())?);
         return if report.ready() {
             Ok(())
@@ -531,7 +671,14 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             &exe,
             options.transport.unwrap_or_default(),
             connected::Launch {
-                surface: options.surface.unwrap_or_default(),
+                surface: options.surface.unwrap_or_else(|| {
+                    if options.record_trial.is_some() {
+                        connected::Surface::Trial
+                    } else {
+                        Default::default()
+                    }
+                }),
+                record: options.record_trial,
                 check: options.check,
                 watch: options.watch_host,
             },

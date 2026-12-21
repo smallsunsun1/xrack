@@ -517,3 +517,15 @@ py_binary(
         "@rules_python//python/runfiles",
     ],
 )
+
+py_test(
+    name = "gpu_bench_test",
+    size = "small",
+    srcs = [
+        "profiling/gpu_bench.py",
+        "profiling/gpu_bench_test.py",
+    ],
+    imports = ["profiling"],
+    main = "profiling/gpu_bench_test.py",
+    python_version = "3.11",
+)

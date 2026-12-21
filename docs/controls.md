@@ -472,7 +472,7 @@ Generated Rust components that declare named containers and interpreted
 `Instance` values expose `dynamic_container(id)`. An unknown ID returns
 `None`. The returned UI-thread handle uses the same child ordering, input
 routing and removal as the DSL. Retain the child's signal connections while
-it is mounted. A full player example is in `examples/ironwood/viewport.rs`.
+it is mounted. A full player example is in `examples/ironwood/viewport/mod.rs`.
 
 ```rust
 if let Some(slot) = editor.dynamic_container("player-slot") {
@@ -7833,7 +7833,7 @@ Depot Patrol encodes the movement control, switching entity doors and moving box
 
 The [Rust widget guide](cargo.md#use-advanced-controls-from-rust) describes selective generation for SDK components and globals. The generator derives setters, input bindings, callbacks, public methods and slot methods from the SDK definitions. `AdaptiveListDetail::builder().viewport_width(px(820)).build()` creates a persistent handle. Place it in a Rust view with `panels.view().list(menu).detail(chart)`. The [flight telemetry example](../examples/rust-widgets/src/lib.rs) connects `GameHealth`, `GameRandom` and a reactive `LineChart` without an application XR file.
 
-The [Rust API guide](cargo.md#reuse-game-and-graphics-logic-from-rust) lists the functions behind the bundled XR components. The AOT compiler, interpreter and editor use the same [native call catalog](../crates/xrack-syntax/src/native.rs). For example, `GameRandom.seeded-state(seed)` delegates to `Native.seed(seed, root.stream)`, which calls `xrack::native::game::seed`.
+The [Rust API guide](cargo.md#reuse-game-and-graphics-logic-from-rust) lists the functions behind the bundled XR components. The AOT compiler, interpreter and editor use the same [native call catalog](../crates/xrack-syntax/src/native/mod.rs). For example, `GameRandom.seeded-state(seed)` delegates to `Native.seed(seed, root.stream)`, which calls `xrack::native::game::seed`.
 
 Use the component's public functions for recording and playback. Each replay component owns its Rust recording and cursor. The component publishes status and emits signals after the operation completes. Calls that change a recording are only available in effectful functions and handlers. Record and enum arguments are checked structurally, including the variant order and each payload type, so imports can be renamed without changing their layout.
 

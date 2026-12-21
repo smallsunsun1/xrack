@@ -233,20 +233,7 @@ impl Panel {
     pub fn invoke(&self, method: String, text: &str) -> Option<Request> {
         let a = self.active.as_ref()?;
         let sig = a.calls.iter().find(|c| !c.signal && c.name == method)?;
-        let params: Vec<_> = if text.trim().is_empty() {
-            Vec::new()
-        } else {
-            text.split(',').map(str::trim).collect()
-        };
-        if sig.args.len() != params.len() {
-            return None;
-        }
-        let args = sig
-            .args
-            .iter()
-            .zip(params)
-            .map(|((_, kind), text)| Value::parse(*kind, text))
-            .collect::<Option<_>>()?;
+        let args = sig.parse_arguments(text)?;
         Some(Request::Invoke {
             target: a.target.clone(),
             revision: a.revision,

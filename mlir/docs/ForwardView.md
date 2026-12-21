@@ -19,7 +19,7 @@ The ordinary `xrack_renderer_wgpu` has been planned using Rust and is specialize
 | `joint` | MLIR | On | On |
 | `rust` | Rust Reference Implementation | On | On |
 
-The image is constructed after the visibility of [Scene3D](../../crates/xrack-renderer-wgpu/src/scene3d/mod.rs), material properties, shadows requests, and AO dirty flags are determined. [View Planner](../../crates/xrack-renderer-wgpu/src/scene3d/render_world.rs) caches up to 32 structure keys per device instance. External extensions and capture views do not enter this path. The same structure is only reconstructed when encountered for the first time during playback. `XRACK_XRG_DUMP=1` is used to check the actual input, optimized SSA, selected sampling numbers, and image compilation time.
+The image is constructed after the visibility of [Scene3D](../../crates/xrack-renderer-wgpu/src/scene3d/mod.rs), material properties, shadows requests, and AO dirty flags are determined. [View Planner](../../crates/xrack-renderer-wgpu/src/scene3d/render_world/mod.rs) caches up to 32 structure keys per device instance. External extensions and capture views do not enter this path. The same structure is only reconstructed when encountered for the first time during playback. `XRACK_XRG_DUMP=1` is used to check the actual input, optimized SSA, selected sampling numbers, and image compilation time.
 
 ## How the graph and shaders interact
 

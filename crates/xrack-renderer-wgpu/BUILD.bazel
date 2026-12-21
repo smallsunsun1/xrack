@@ -85,6 +85,7 @@ filegroup(
         "src/scene3d/volumetric_fog_profile.wgsl",
         "src/scene3d/volumetric_fog_noise.wgsl",
         "src/scene3d/world/caster.wgsl",
+        "src/scene3d/world/cloth.wgsl",
         "src/scene3d/world/compact.wgsl",
         "src/scene3d/world/draw.wgsl",
         "src/scene3d/world/geometry.wgsl",
@@ -123,17 +124,14 @@ rust_library(
     name = "xrack_renderer_wgpu",
     srcs = glob(["src/**/*.rs"], exclude = [
         "src/bin/**",
-        "src/scene3d/bloom/tiles.rs",
         "src/scene3d/bloom/tiles/**",
         "src/scene3d/xrs_compile.rs",
         "src/scene3d/xrs_profile.rs",
         "src/scene3d/xrg_view.rs",
         "src/scene3d/xrg_frame.rs",
-        "src/scene3d/occlusion/windows.rs",
         "src/scene3d/occlusion/windows/**",
-        "src/scene3d/custom_effect/**",
+        "src/scene3d/custom_effect/graph/**",
         "src/scene3d/world/graph/live.rs",
-        "src/scene3d/world/gpu/xrg.rs",
         "src/scene3d/world/gpu/xrg/**",
     ]),
     aliases = aliases(),
@@ -272,13 +270,14 @@ rust_test(
 
 rust_test(
     name = "ray_query_test",
-    srcs = ["src/scene3d/ray/native.rs"],
-    crate_root = "src/scene3d/ray/native.rs",
+    srcs = ["src/gpu_test.rs","src/gpu.rs","src/scene3d/ray/native.rs"],
+    crate_root = "src/gpu_test.rs",
     compile_data = glob(["src/scene3d/ray/*.wgsl"]),
     edition = "2024",
     tags = ["manual", "local"],
     deps = [
         "@crates//:pollster",
+        "@crates//:serde_json",
         "@crates//:wgpu",
     ],
 )

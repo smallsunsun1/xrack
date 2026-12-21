@@ -154,3 +154,111 @@ fn spatial_import_uses_signed_world_cells_and_preserves_the_basis() -> io::Resul
     }
     Ok(())
 }
+
+#[test]
+fn shared_cache_promotes_verified_pages_and_survives_disconnects() -> io::Result<()> {
+    let dir = Scratch::new();
+    let shared = dir.0.join("team");
+    let writer = Cache::new(dir.0.join("worker-a")).with_shared(&shared, SharedAccess::Publish);
+    let local = dir.0.join("worker-b");
+    let reader = Cache::new(&local).with_shared(&shared, SharedAccess::ReadOnly);
+    let expected = writer.derive("desktop", "model", &[b"data"], || Ok(vec![1, 2, 3]))?;
+    let result = reader.derive("desktop", "model", &[b"data"], || {
+        panic!("unexpected rebuild")
+    })?;
+    assert_eq!(expected.blob, result.blob);
+    assert!(result.hit);
+    assert_eq!(reader.stats().shared_hits, 1);
+    assert_eq!(reader.stats().transferred_bytes, 3);
+    assert!(
+        !reader
+            .derive("mobile", "model", &[b"data"], || Ok(vec![8]))?
+            .hit
+    );
+    assert_eq!(fs::read_dir(shared.join("recipes"))?.count(), 1);
+    let object = shared.join("objects").join(&expected.blob.hash);
+    fs::write(&object, [7, 7, 7])?;
+    let third = Cache::new(dir.0.join("worker-c")).with_shared(&shared, SharedAccess::ReadOnly);
+    assert!(
+        !third
+            .derive("desktop", "model", &[b"data"], || Ok(vec![1, 2, 3]))?
+            .hit
+    );
+    assert_eq!(fs::read(&object)?, [7, 7, 7]);
+    fs::rename(&shared, dir.0.join("unmounted"))?;
+    assert!(
+        reader
+            .derive("desktop", "model", &[b"data"], || panic!())?
+            .hit
+    );
+    assert_eq!(reader.stats().local_hits, 1);
+    fs::write(&shared, b"unavailable")?;
+    let fallback = writer.derive("desktop", "another", &[b"data"], || Ok(vec![4]))?;
+    assert_eq!(writer.read(&fallback.blob)?, [4]);
+    assert_eq!(writer.stats().publish_errors, 1);
+    Ok(())
+}
+
+#[test]
+fn automatic_hlod_reuses_only_unchanged_cells_and_preserves_protected_rows() -> io::Result<()> {
+    use super::hlod::{AutoHlod, Hlod};
+    use crate::partition::SimulationTier;
+    let dir = Scratch::new();
+    let base = Snapshot::open(&dir.0)?;
+    let mut edit = base.edit();
+    for i in 0..2 {
+        let mut rows = (0..48)
+            .map(|n| {
+                Object::new(
+                    PersistentId::authored(i + 1, n + 1),
+                    1,
+                    [f64::from(n) * 2., 0., 3.],
+                )
+            })
+            .collect::<Vec<_>>();
+        rows[0].collision = Some([1.; 3]);
+        rows[1].asset = 2;
+        rows[2].layers = 2;
+        edit.set([i64::from(i), 0], rows)?;
+    }
+    let map = edit.commit()?;
+    let settings = AutoHlod {
+        groupable: [1].into(),
+        medium_rows: 14,
+        far_rows: 5,
+        max_scale: 2.,
+    };
+    let (_, report) = Hlod::bake_auto(&map, &settings)?;
+    assert_eq!(report.reused_levels, 0);
+    assert!(
+        report.far_rows <= 10 && report.medium_rows <= 28 && report.medium_rows > report.far_rows
+    );
+    let (baked, report) = Hlod::bake_auto(&map, &settings)?;
+    assert_eq!(report.reused_levels, 4);
+    let proxies = baked.read(&map, [0, 0], SimulationTier::Background)?;
+    assert!(proxies.iter().all(|r| r.collision.is_none()));
+    for n in 1..=3 {
+        assert!(proxies.iter().any(|r| r.id == PersistentId::authored(1, n)));
+    }
+    assert!(
+        Hlod::bake_auto(
+            &map,
+            &AutoHlod {
+                far_rows: 1,
+                ..settings.clone()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        Hlod::open(&map)?.read(&map, [0, 0], SimulationTier::Background)?,
+        proxies
+    );
+    let mut change = map.edit();
+    let mut moved = map.read([0, 0])?;
+    moved[3].position[2] += 11.;
+    change.set([0, 0], moved)?;
+    let next = change.commit()?;
+    assert_eq!(Hlod::bake_auto(&next, &settings)?.1.reused_levels, 2);
+    Ok(())
+}

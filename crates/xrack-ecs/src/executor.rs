@@ -113,3 +113,22 @@ pub(crate) fn execute<T: Send + 'static>(
     }
     (local.work, local.failure)
 }
+
+/// Run owned independent simulation jobs on the schedule's Tokio pool.
+/// The caller participates and gets the original order back after all jobs
+/// finish. A panic propagates only after all borrowed worker slots are joined.
+pub fn run_batch<T: Send + 'static>(mut items: Vec<T>, job: fn(&mut T)) -> Vec<T> {
+    if items.len() > 1
+        && let Some(handle) = runtime(None)
+    {
+        let (items, failure) = execute(&handle, items, job);
+        if let Some(failure) = failure {
+            std::panic::resume_unwind(failure);
+        }
+        return items;
+    }
+    for item in &mut items {
+        job(item);
+    }
+    items
+}

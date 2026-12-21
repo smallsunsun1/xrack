@@ -25,6 +25,12 @@ xr_ui_library(
 )
 
 xr_ui_library(
+    name = "motor_ui",
+    src = "samples/motor.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
     name = "events_ui",
     src = "samples/events.xr",
     component = "ActorLogic",
@@ -100,7 +106,7 @@ rust_test(
     data = _TRANSLATIONS + ["//crates/xrack-game-editor:studio_sources",":lift_plugin"],
     env = {"XRACK_TEST_LIFT":"$(rootpath :lift_plugin)"},
     srcs = ["studio_test.rs", "projects.rs"],
-    compile_data = _PROJECT_FILES + ["samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
+    compile_data = _PROJECT_FILES + ["samples/motor.xr", "samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
     edition = "2024",
     deps = [
         "//crates/xrack-assets:xrack_assets",
@@ -111,6 +117,7 @@ rust_test(
         ":linked_ui",
         ":routed_ui",
         ":events_ui",
+        ":motor_ui",
         "//crates/xrack-game-editor:desktop",
         "//crates/xrack-game-editor:studio_ui",
         "//crates/xrack-compiler:xrack_compiler",

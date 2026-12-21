@@ -26,6 +26,7 @@ const SIDE: i64 = 1;
 const UP: i64 = 2;
 const DOWN: i64 = 4;
 
+#[derive(Clone)]
 struct BufferedJump {
     speed: f32,
     seconds: f64,
@@ -50,7 +51,7 @@ impl AirJumpOptions {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AirJumps {
     options: AirJumpOptions,
     used: i64,
@@ -124,6 +125,7 @@ impl super::BodyObservation {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Character {
     size: CapsuleSize,
     controller: KinematicCharacterController,
@@ -152,6 +154,132 @@ pub(super) struct Character {
     hits: Vec<CharacterCollision>,
     report_hits: bool,
     reports: Vec<PhysicsContact3D>,
+}
+
+/// Host dispatches owned jobs. The shared scene copy contains no UI handles.
+pub type CharacterExecutor = fn(Vec<CharacterJob>, fn(&mut CharacterJob)) -> Vec<CharacterJob>;
+
+struct QuerySnapshot {
+    bodies: super::RigidBodySet,
+    colliders: super::ColliderSet,
+    bvh: super::Bvh,
+    step: f64,
+}
+
+pub struct CharacterJob {
+    data: std::sync::Arc<QuerySnapshot>,
+    actors: Vec<Sweep>,
+}
+struct Sweep {
+    id: i64,
+    body: super::RigidBodyHandle,
+    collider: ColliderHandle,
+    character: Character,
+    next: Option<Pose>,
+}
+impl CharacterJob {
+    fn run(&mut self) {
+        let data = &self.data;
+        for actor in &mut self.actors {
+            let collider = &data.colliders[actor.collider];
+            let queries = QueryPipeline {
+                dispatcher: &rapier3d::parry::query::DefaultQueryDispatcher,
+                bvh: &data.bvh,
+                bodies: &data.bodies,
+                colliders: &data.colliders,
+                filter: QueryFilter::default()
+                    .exclude_sensors()
+                    .exclude_rigid_body(actor.body)
+                    .groups(collider.collision_groups()),
+            };
+            actor.next = Some(
+                actor
+                    .character
+                    .sweep(
+                        queries,
+                        collider.shape(),
+                        *data.bodies[actor.body].position(),
+                        data.step,
+                    )
+                    .0,
+            );
+        }
+    }
+}
+
+impl Simulation {
+    fn concurrent_sweeps(&mut self, dispatch: CharacterExecutor) -> bool {
+        if self.characters.len() < 128 || self.characters.values().any(|c| c.report_hits) {
+            return false;
+        }
+        let world = &mut self.world;
+        if world.bodies.len() > self.characters.len() + 256
+            || world.bodies.iter().filter(|(_, b)| !b.is_fixed()).count() != self.characters.len()
+            || world.bodies.iter().any(|(_, b)| b.is_dynamic())
+        {
+            return false;
+        }
+        let query = world.broad_phase.as_query_pipeline(
+            world.narrow_phase.query_dispatcher(),
+            &world.bodies,
+            &world.colliders,
+            QueryFilter::default(),
+        );
+        let data = std::sync::Arc::new(QuerySnapshot {
+            bodies: world.bodies.clone(),
+            colliders: world.colliders.clone(),
+            bvh: self.query_bvh.as_ref().unwrap_or(query.bvh).clone(),
+            step: self.clock.timestep(),
+        });
+        let groups = self.characters.len().div_ceil(24).min(32);
+        let mut jobs: Vec<_> = (0..groups)
+            .map(|_| CharacterJob {
+                data: data.clone(),
+                actors: Vec::with_capacity(self.characters.len().div_ceil(groups)),
+            })
+            .collect();
+        // Stripe placement order across chunks. Actors near one another
+        // often have similar contact density and expensive slide paths.
+        for (i, (&id, c)) in self.characters.iter().enumerate() {
+            let Some(&body) = self.bodies.get(&id) else {
+                return false;
+            };
+            let Some(rigid) = world
+                .bodies
+                .get(body)
+                .filter(|b| b.is_enabled() && b.is_kinematic())
+            else {
+                return false;
+            };
+            let Some(&collider) = rigid.colliders().first() else {
+                return false;
+            };
+            jobs[i % groups].actors.push(Sweep {
+                id,
+                body,
+                collider,
+                character: c.clone(),
+                next: None,
+            });
+        }
+        let results = dispatch(jobs, CharacterJob::run);
+        if results.len() != groups
+            || results.iter().any(|j| {
+                !std::sync::Arc::ptr_eq(&data, &j.data) || j.actors.iter().any(|a| a.next.is_none())
+            })
+        {
+            return false;
+        }
+        for job in results {
+            for actor in job.actors {
+                if let Some(next) = actor.next {
+                    world.bodies[actor.body].set_next_kinematic_position(next);
+                    self.characters.insert(actor.id, actor.character);
+                }
+            }
+        }
+        true
+    }
 }
 
 impl PhysicsWorld3D {
@@ -235,6 +363,21 @@ impl PhysicsWorld3D {
             Some(((), changed))
         })
         .is_some()
+    }
+
+    /// Override only the stair sweep. Zero disables stepping, while None
+    /// restores the standard quarter-height step for the current capsule.
+    pub fn set_character_step_height(&self, body: i64, height: Option<f64>) -> bool {
+        if height.is_some_and(|h| h < 0. || !(h as f32).is_finite()) {
+            return false;
+        }
+        self.update_character(body, |character| {
+            let capsule = character.size;
+            let step = height.map_or((capsule.segment_height + 2. * capsule.radius) * 0.25, |h| {
+                h as f32
+            });
+            character.controller.autostep = autostep(step, character.min_step_width);
+        })
     }
 
     /// Set stair and ground-snap distances, slope limit in degrees, and pushing mass.
@@ -636,11 +779,16 @@ impl Simulation {
         }
     }
 
-    pub(super) fn prepare_character_step(&mut self) {
+    pub(super) fn prepare_character_step(&mut self, executor: Option<CharacterExecutor>) {
         if self.characters.is_empty() {
             return;
         }
         self.prepare_query_bvh();
+        if let Some(executor) = executor
+            && self.concurrent_sweeps(executor)
+        {
+            return;
+        }
         let world = &mut self.world;
         let timestep = self.clock.timestep();
         for (id, character) in &mut self.characters {
@@ -931,8 +1079,40 @@ impl Character {
         pose: Pose,
         timestep: f64,
     ) -> Pose {
+        let (next, landing) = self.sweep(queries.as_ref(), shape, pose, timestep);
         let dt = timestep as f32;
-        let wall = self.wall_contact(&queries.as_ref(), shape, pose, self.movement);
+        let solve_impulses = self.push_mass > 0.0
+            && self.hits.iter().any(|hit| {
+                queries
+                    .colliders
+                    .get(hit.handle)
+                    .and_then(|collider| collider.parent())
+                    .and_then(|handle| queries.bodies.get(handle))
+                    .is_some_and(|body| body.is_dynamic())
+            });
+        if self.report_hits {
+            self.report_movement(queries, shape, dt, landing, solve_impulses);
+        } else if solve_impulses {
+            self.controller.solve_character_collision_impulses(
+                dt,
+                queries,
+                shape,
+                self.push_mass,
+                &self.hits,
+            );
+        }
+        next
+    }
+
+    fn sweep(
+        &mut self,
+        queries: QueryPipeline<'_>,
+        shape: &dyn Shape,
+        pose: Pose,
+        timestep: f64,
+    ) -> (Pose, Option<(ColliderHandle, ShapeCastHit)>) {
+        let dt = timestep as f32;
+        let wall = self.wall_contact(&queries, shape, pose, self.movement);
         self.advance_jump_windows(timestep, wall);
         self.air.launched_since_step = false;
         let was_grounded = self.flags & DOWN != 0;
@@ -967,7 +1147,7 @@ impl Character {
             self.gravity_velocity = Vector::ZERO;
             self.departure_velocity = Vector::ZERO;
             self.jump_release_open = false;
-            return pose;
+            return (pose, None);
         }
         let controller = if self.climbing {
             KinematicCharacterController {
@@ -981,7 +1161,6 @@ impl Character {
         let mut stair_landing = None;
         let mut carried = Vector3D::default();
         let mut next = {
-            let queries = queries.as_ref();
             // Long horizontal sweeps on a triangulated grade can redirect an
             // entire stride along a single edge normal. Bound the distance over
             // which any one contact can lift the capsule, with a fixed work cap.
@@ -1169,26 +1348,6 @@ impl Character {
         if self.flags & (UP | DOWN) != 0 || self.gravity_velocity.y <= 0.0 {
             self.jump_release_open = false;
         }
-        let solve_impulses = self.push_mass > 0.0
-            && self.hits.iter().any(|hit| {
-                queries
-                    .colliders
-                    .get(hit.handle)
-                    .and_then(|collider| collider.parent())
-                    .and_then(|handle| queries.bodies.get(handle))
-                    .is_some_and(|body| body.is_dynamic())
-            });
-        if self.report_hits {
-            self.report_movement(queries, shape, dt, stair_landing, solve_impulses);
-        } else if solve_impulses {
-            self.controller.solve_character_collision_impulses(
-                dt,
-                queries,
-                shape,
-                self.push_mass,
-                &self.hits,
-            );
-        }
         if !next.translation.is_finite() {
             next.translation = pose.translation;
         } else {
@@ -1201,9 +1360,9 @@ impl Character {
         if self.flags & (SIDE | DOWN) != 0 {
             self.wall.stop_push();
         }
-        self.wall.normal = self.wall_contact(&queries.as_ref(), shape, next, input);
+        self.wall.normal = self.wall_contact(&queries, shape, next, input);
         self.wall.sliding &= self.wall.normal.is_some();
-        next
+        (next, stair_landing)
     }
 
     fn report_movement(

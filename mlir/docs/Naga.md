@@ -32,7 +32,7 @@ In Bloom, the `split` or `tile` can be used to fix the calculation path. `auto` 
 
 | Subgraph | Implementation |
 | --- | --- |
-| [PBR](../bindings/rust/graph/naga_ir.rs) | Fresnel and GGX have been reduced to `func.func`, `arith`, `math`, and `func.return`. In the parsed mesh modules, the function bodies are replaced by their names and signatures, while the original handle and call relationships remain unchanged. |
+| [PBR](../bindings/rust/graph/naga_ir/mod.rs) | Fresnel and GGX have been reduced to `func.func`, `arith`, `math`, and `func.return`. In the parsed mesh modules, the function bodies are replaced by their names and signatures, while the original handle and call relationships remain unchanged. |
 | [Tone mapping](../bindings/rust/graph/naga_ir/pixel.rs) | Calculate the required operations in reverse from the boundary of each retained image, construct tile entry points, and retain the host vertex entry points. Offset sampling has explicit edge clamping. |
 | [Bloom](../bindings/rust/graph/naga_ir/tile.rs) | Construct a phased entry based on the workgroup, shared windows, and sampling offset. [workgroup Pass](Workgroup.md) generates a standard MLIR loop, memory access, and synchronization for the fusion entry, and then Rust accesses the structured command to generate Naga. |
 | [GI](../bindings/rust/graph/naga_ir/probe.rs) | The 15 compute entry points share lighting and material lookup functions. Six-neighbor diffusion preserves the accumulation order. All lanes, including those outside the valid region, participate in shared-memory barriers. History writes stay within the submitted bounds. |

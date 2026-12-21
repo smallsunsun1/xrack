@@ -4,9 +4,32 @@ Use the [headless workload](../crates/xrack-game/world_bench.rs) for a complete 
 
 For GPU-driven virtual textures, light volumes and crowds use [hardware world batches](gpu-world.md). For networked simulation, revisioned shared scenes and conflict recovery see [live sessions](live-sessions.md).
 
+## Plan an edit and build distant instances
+
+`edit-cell --plan` reads the indexed scene directory, expands dependencies in both directions and reports selected cells, required neighbors, page count, object count and encoded page bytes. The same selection logic enforces `--max-page-bytes` before loading page objects. The limit excludes shared metadata, decoded model memory and GPU allocations.
+
+```sh
+studio="$(bazel info bazel-bin)/crates/xrack-game-editor/xrack-studio"
+"$studio" edit-cell "$scene" --x 1 --z 0 --radius 1 --plan
+"$studio" edit-cell "$scene" --x 1 --z 0 --radius 1 --max-page-bytes 8388608
+```
+
+For a compiled world snapshot, `bake-hlod` computes separate medium and far proxy sets for each cell. Explicitly list only decor that may be grouped. The baker leaves other assets and collision-bearing placements separate, strips gameplay collisions from presentation proxies, and keeps material asset and layer identities apart. Each tier chooses the finest power-of-two grid that fits its budget. If even the coarsest grouping is too large, publication fails without replacing the existing catalog. A successful bake publishes a new HLOD catalog for that snapshot revision.
+
+```sh
+bazel build --config=fast-ui //:studio //tests:city_window
+work="$(mktemp -d)"
+city="$(bazel info bazel-bin)/tests/city_window"
+"$city" --grid --world "$work/grid" --cook
+"$studio" bake-hlod --world "$work/grid" --assets 2,3 --medium-rows 192 --far-rows 48
+"$city" --grid --world "$work/grid" --predict --4k
+```
+
+Run the baker again to check `reused_levels`. The cached recipe includes the cell payload, eligible assets, row limit and scale cap. Changing a single cell invalidates that cell's levels. The two-observer benchmark verifies the return trip and waits for acknowledgement of its final draw before closing.
+
 ## Unified native game runtime
 
-Enable the `game` Cargo feature or depend on `//crates/xrack:xrack_with_game`. [GameRuntime](../crates/xrack/src/engine.rs) owns the fixed-step app, an optional streaming stage and the owner-thread [RenderWorld](../crates/xrack/src/engine/render.rs). It is available on native targets. A simulation server can still use `GameApp` alone.
+Enable the `game` Cargo feature or depend on `//crates/xrack:xrack_with_game`. [GameRuntime](../crates/xrack/src/engine/mod.rs) owns the fixed-step app, an optional streaming stage and the owner-thread [RenderWorld](../crates/xrack/src/engine/render/mod.rs). It is available on native targets. A simulation server can still use `GameApp` alone.
 
 ```rust
 use std::time::Duration;
@@ -32,7 +55,7 @@ let (image, sample) = runtime.render_frame(elapsed, &mut renderer, &component, N
 
 Pass `Some("main_view")` to select a viewport when several are present. The callback receives a snapshot with the resident assets attached. It can draw to a render target or, as above, capture an image. Use the original component on every frame. The runtime updates the texture budget and GPU statistics, and retires empty batches. The component keeps its authored objects and extensions. For a host that already runs `advance`, use `runtime.render.scene(&root, target)?` to prepare the snapshot without advancing twice. Low-level hosts can still use `frame` and manage the extension list themselves. See the [AOT and interpreter integration test](../tests/engine_test.rs).
 
-For larger scenes use `runtime.render.add_asset(key, RenderAsset::mesh(mesh)?.capacity(4096))?`. [RenderAsset](../crates/xrack/src/engine/native.rs) also accepts geometry LODs, occluders, a streaming texture source, lighting volumes and a particle system. `RenderAsset::animated` imports a skinned node and clip with an explicit animation radius. Supply textures separately. The [unified scene guide](../mlir/docs/UnifiedScene.md) describes selection, resource requirements and optional compilation.
+For larger scenes use `runtime.render.add_asset(key, RenderAsset::mesh(mesh)?.capacity(4096))?`. [RenderAsset](../crates/xrack/src/engine/native/mod.rs) also accepts geometry LODs, occluders, a streaming texture source, lighting volumes and a particle system. `RenderAsset::animated` imports a skinned node and clip with an explicit animation radius. Supply textures separately. The [unified scene guide](../mlir/docs/UnifiedScene.md) describes selection, resource requirements and optional compilation.
 
 ### Lifetime and extraction
 
@@ -99,7 +122,7 @@ Use a permanent namespace for each authored map. `PersistentId::authored(namespa
 
 ## Run one step
 
-1. Construct a [WorldPartition](../crates/xrack-game/src/partition.rs) with a content revision string. Insert authored roots and their component records. Call `seal` once. Subsequent insertions and deletions are runtime changes. Register every persistent gameplay component with the same `Registry` used on restore.
+1. Construct a [WorldPartition](../crates/xrack-game/src/partition/mod.rs) with a content revision string. Insert authored roots and their component records. Call `seal` once. Subsequent insertions and deletions are runtime changes. Register every persistent gameplay component with the same `Registry` used on restore.
 2. Before each unpaused fixed step, call `collect` to read back root transforms. Use `collect_ready` instead when a move may cross an unready physics or navigation boundary. Its predicate can check all crossed cells. A rejected handoff restores the previous pose and clears body velocity. Collect before saving or changing the origin.
 3. Pass all simulation sources to `plan`. Radii are Chebyshev distances in cells, ordered from full rate through reduced, background and retention. The smallest tier wins. Retention only applies to cells that already have live actors. `pin` adds the pinned actor's cell as a full-rate source.
 4. Map the ordered cells to [TerrainCell](../crates/xrack-assets/src/terrain.rs) keys. The benchmark uses synchronous fixture data for repeatability. For real I/O use `TerrainStream::update_async` with a byte estimate and a launch budget. Poll it even when the launch budget is zero. Keep activation on the owner thread. A cancelled request must never publish its result.
@@ -129,6 +152,12 @@ The byte estimate is the reservation for a payload. Include decoded storage in t
 
 Use `StreamBudget` to bound new jobs, owner-thread mounts and ECS activity separately. `StreamReport` includes blocked IDs, failures, pending cells, releases, byte usage and the simulation report. Failed cells can retry. The cell scope cancels stale callbacks before dropping its handle. A cell remains pinned while any of its roots is still awaiting retirement. Idle CPU data stays reusable until eviction or `trim()`. Canceled jobs remain charged until they finish.
 
+### Route lookahead
+
+Use `WorldStream::set_prefetch(&cells)` or `Regions::set_prefetch(&cells)` with up to 128 predicted cells in priority order. A route planner can replace this list each tick or clear it with an empty slice. Once all requested cells are mounted, extra launch slots and unused cache bytes can load predicted CPU payloads. The normal mount budget and entry checks still apply when a predicted cell becomes active. Lookahead alone never mounts a collider, allocates a render slot or wakes an entity.
+
+A persistent entity with `Blackboard.interval = 0` uses the current partition's `SimStep` grant for AI decisions. A deferred agent can keep steering but cannot repeat a cast without a new decision. Independent actors default to deciding every tick.
+
 ## Checkpoints and replication
 
 Use `capture_resource::<T>` for global resources immediately before `checkpoint` or `write`. The [world journal](../crates/xrack-game/src/partition/archive.rs) carries the origin, tick, pins, tombstones, changed actor records, affine bases, body velocities and captured resources. `write` stages the journal and refuses a destination from another world. The 64 MiB limit applies to this journal. Use a unique content revision string for each distinct baseline.
@@ -143,8 +172,8 @@ Create one [InterestSet](../crates/xrack-game/src/partition/interest.rs) per pee
 | --- | --- |
 | [Physical motion](../crates/xrack-game/src/physics/motors.rs) | Attach `CharacterMotor` to an independent root with a local transform. Read `Grounding` after physics. For a vehicle, attach `Vehicle` to a dynamic `Body` and read `WheelState`. Local forward is +Z. Steering and throttle are signed normalized inputs. Use `Colliders` for a shared slice of prepared compound or mesh shapes. |
 | [Routes and agents](../crates/xrack-game/src/transit.rs) | Author static `Junction` roots and outgoing `Lane` records. Bake the graph after assigning poses, insert it as a resource and add `TransitPlugin`. `Traveler` chooses road or foot links, observes schedules, closures, signal phases, conflict groups and parking capacity. The graph uses straight links, fixed-tick movement and at most one junction crossing per update. It owns the transform of a kinematic agent. |
-| [Interactions and missions](../crates/xrack-game/src/activity.rs) | `ControlDeck` grants exclusive, generation-checked slots for seats, interactions and temporary camera control. `ActivityPlugin` prunes expired leases and advances `Sequence` components. `Facts` and the cursor survive saves. Consumers of `Started` events supply actual dialogue, animation or camera assets. Skip preserves conditions and rewards. |
-| [Animation](../crates/xrack-game/src/motion.rs) | Search precomputed motion features with contact constraints, align a root to a contact, blend physical bone overrides and sample additive expression clips. `Fabric` solves pinned distance constraints on strands and cloth grids. The host supplies rig bindings, anchors and rendering. |
+| [Interactions and missions](../crates/xrack-game/src/activity/mod.rs) | `ControlDeck` grants exclusive, generation-checked slots for seats, interactions and temporary camera control. `ActivityPlugin` prunes expired leases and advances `Sequence` components. `Facts` and the cursor survive saves. Consumers of `Started` events supply actual dialogue, animation or camera assets. Skip preserves conditions and rewards. |
+| [Animation](../crates/xrack-game/src/motion/mod.rs) | Search precomputed motion features with contact constraints, align a root to a contact, blend physical bone overrides and sample additive expression clips. `Fabric` solves pinned distance constraints on strands and cloth grids. The host supplies rig bindings, anchors and rendering. |
 | [Presentation](../crates/xrack-game/src/presentation.rs) | Supply disjoint HLOD proxy groups and a readiness predicate. Use the projected frame with `SceneBridge`. Select lights before the Forward+ mask. Use `Atmosphere` and `audible` to drive environment channels and active voices. Keep virtual voice clocks outside the mixer. |
 | [Surfaces](../crates/xrack-game/src/surfaces.rs) | `WavePatch` advances a height field and produces a mesh asset. `Probes` distributes injected energy across a CPU lattice. `scatter` places a repeatable vegetation subset on grass. These are local reference solvers. Refresh meshes at a bounded rate. |
 | [Virtual pages](../crates/xrack-assets/src/pages.rs) | Submit prioritized, versioned tile requests. `PageTable` caps physical slots and successfully uploaded bytes, returning resident mip fallbacks while pages load. Supply an atlas uploader and sample the resulting mappings in the host material. |

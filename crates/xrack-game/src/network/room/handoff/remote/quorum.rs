@@ -46,10 +46,18 @@ impl<T: PartialEq> Image<T> {
         image
     }
 }
+// Explicit release also covers an early failure while checking the member
+// identity. Closing the last descriptor can be delayed across a process spawn.
+struct ReplicaLock(File);
+impl Drop for ReplicaLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 pub(super) struct Member<T> {
     pub key: (u64, u8),
     pub check: fn(Option<&T>, &T) -> io::Result<()>,
-    _guard: File,
+    _guard: ReplicaLock,
 }
 
 /// One independent checkpoint server. Give members 1, 2 and 3 their own
@@ -75,7 +83,8 @@ impl<T: Component + Clone + PartialEq + Serialize + DeserializeOwned> Replica<T>
             .create(true)
             .truncate(false)
             .open(dir.join("replica.lock"))?;
-        guard.try_lock().map_err(io::Error::other)?;
+        guard.try_lock().map_err(io::Error::from)?;
+        let guard = ReplicaLock(guard);
         let key = (cluster, ordinal);
         let marker = dir.join("replica.json");
         if marker.try_exists()? {

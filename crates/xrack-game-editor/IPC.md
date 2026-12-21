@@ -88,7 +88,9 @@ object in the scene tree and choose a component in the inspector.
 The host names the objects and components. Studio obtains field types, labels,
 bounds, steps, read-only flags, choices and call signatures from the host.
 Pause before editing. Boolean and enum buttons cycle values. Method inputs
-accept positional scalar values separated by commas. The status bar shows
+accept positional values separated by commas. A vector occupies three
+coordinates. For a vector followed by a boolean enter `1, 0, -2, true`.
+The status bar shows
 the most recent result or signal. Signal observation never executes code on
 behalf of a remote client.
 
@@ -138,8 +140,8 @@ the inspector or the last applied delta. Preserve 64-bit integers exactly.
 
 ### Adding a game host
 
-Use [xrack_game_editor::ipc](src/ipc.rs) for framing and [objects](src/ipc/objects.rs) for
-wire types. The player controls access through the [reflection adapter](src/ipc/reflect.rs).
+Use [xrack_game_editor::ipc](src/ipc/mod.rs) for framing and [objects](src/ipc/objects.rs) for
+wire types. The player controls access through the [reflection adapter](src/ipc/reflect/mod.rs).
 Build an explicit `xrack_ecs::Registry` for the remote session. Register
 the components, methods and projected ECS events that may be exposed.
 Use `#[inspect(read_only)]` or `#[inspect(skip)]` for sensitive fields.
@@ -154,7 +156,7 @@ Use `#[inspect(read_only)]` or `#[inspect(skip)]` for sensitive fields.
    replace the player only after loading succeeds. On `Update::Live`,
    refresh the game's presentation and return the inspector. Registered
    methods must confine side effects to the detached receiver. Method and
-   signal signatures use XRack ECS scalar types (i64, f64 and bool).
+   signal signatures use XRack ECS types (`i64`, `f64`, `bool` and finite `[f64; 3]`).
 
 See the [Ironwood host](../../examples/ironwood/game_host.rs) and its
 [explicit registrations](../../examples/ironwood/battle.rs). The generic

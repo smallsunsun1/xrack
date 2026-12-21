@@ -113,19 +113,8 @@ fn tree_mix(
     out.layers = layers.into();
     Some(out)
 }
-struct PoseIndex {
-    library: xrack_game::motion::MotionMatching,
-    db: xrack_game::motion::PoseDatabase<6>,
-    last: String,
-    tick: u64,
-    phase: f64,
-    time: f64,
-}
 #[derive(Default)]
-pub(crate) struct Grids(
-    std::collections::BTreeMap<u32, Triangulation>,
-    std::collections::BTreeMap<u32, PoseIndex>,
-);
+pub(crate) struct Grids(std::collections::BTreeMap<u32, Triangulation>);
 
 pub(crate) fn playback(
     grids: &mut Grids,
@@ -149,75 +138,11 @@ pub(crate) fn playback(
     }
     if moving
         && states.and_then(|s| s.get(player.node)).is_none()
-        && let Some(lib) = world.get::<xrack_game::motion::MotionMatching>(e)
+        && let Some(cursor) = world.get::<xrack_game::motion::MotionCursor>(e)
     {
-        let g = world.get::<GlobalTransform>(e)?;
-        let a = g.current.origin();
-        let b = g.sample(clock.tick, 0.).origin();
-        let dt = clock.delta.as_secs_f64();
-        let (x, z) = ((a.x - b.x) / dt, (a.z - b.z) / dt);
-        let (s, c) = world
-            .get::<play::Appearance>(e)
-            .map_or(0., |v| f64::from(v.yaw))
-            .to_radians()
-            .sin_cos();
-        let speed = x.hypot(z);
-        if !grids
-            .1
-            .get(&id)
-            .is_some_and(|p| p.library == *lib && p.tick <= clock.tick)
-        {
-            grids.1.insert(
-                id,
-                PoseIndex {
-                    db: lib.database().ok()?,
-                    library: lib.clone(),
-                    last: String::new(),
-                    tick: clock.tick,
-                    phase: 0.,
-                    time: 0.,
-                },
-            );
-        }
-        let index = grids.1.get_mut(&id)?;
-        if index.last.is_empty() || index.tick != clock.tick {
-            let theta = index.phase * std::f64::consts::TAU;
-            let desired = [
-                speed,
-                speed,
-                c * x - s * z,
-                c * z + s * x,
-                theta.sin(),
-                theta.cos(),
-            ];
-            let old = index.time + clock.tick.saturating_sub(index.tick) as f64 * dt;
-            let support = lib.support_at(&index.last, old);
-            let lookup = |mask| {
-                index.db.find(
-                    desired,
-                    [1., 0.65, 0.18, 0.18, 0.22, 0.22],
-                    mask,
-                    &index.last,
-                    0.15,
-                )
-            };
-            let (target, _) = lookup(support).or_else(|| lookup(0))?;
-            let period = mesh.animation_duration(&target.clip).max(0.001);
-            let time = if index.last == target.clip
-                && (old.rem_euclid(period) - target.time).abs() < period * 0.1
-            {
-                old.rem_euclid(period)
-            } else {
-                target.time
-            };
-            index.phase = (time + dt).rem_euclid(period) / period;
-            index.last.clone_from(&target.clip);
-            index.tick = clock.tick;
-            index.time = time;
-        }
         return Some(SpaceMix {
-            center: index.last.clone(),
-            base_time: index.time,
+            center: cursor.clip.clone(),
+            base_time: cursor.time,
             ..Default::default()
         });
     }

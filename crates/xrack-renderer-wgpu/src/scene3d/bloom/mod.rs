@@ -1,0 +1,477 @@
+//! A linear HDR bloom pyramid. The source has already resolved depth, MSAA and transparency.
+use std::collections::VecDeque;
+use xrack_painter::renderer::programs::DevicePrograms as _;
+
+use xrack_runtime::{Node, Value};
+
+use super::{
+    HDR_FORMAT, append_floats, attachment_view, buffer,
+    postprocess::{DisplayLeases, RETAINED_VIEW_SIZES},
+};
+
+#[cfg(xrg_experiment)]
+mod tiles;
+
+const MAX_LEVELS: usize = 7;
+const DEFAULT_HDR_MAX: f32 = 65_504.0;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Default)]
+pub(super) enum BloomBlend {
+    #[default]
+    Additive,
+    Screen,
+    SoftLight,
+    Replace,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BloomSettings {
+    pub strength: f32,
+    pub blend: BloomBlend,
+    pub bicubic: bool,
+    pub source: HighlightSettings,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct HighlightSettings {
+    extract: [f32; 4],
+    bleed: f32,
+    per_channel: bool,
+    mask: u8,
+    quality: bool,
+}
+
+impl HighlightSettings {
+    pub fn new(threshold: f32, levels: usize) -> Self {
+        Self {
+            extract: [threshold, threshold * 0.5, DEFAULT_HDR_MAX, 1.0],
+            bleed: 0.0,
+            per_channel: false,
+            mask: (1 << levels) - 1,
+            quality: false,
+        }
+    }
+
+    pub fn color_bias(bias: f32, scale: f32, levels: usize) -> Self {
+        Self {
+            extract: [bias, 0.0, DEFAULT_HDR_MAX, scale],
+            per_channel: true,
+            ..Self::new(bias, levels)
+        }
+    }
+
+    pub fn with_gain(mut self, scale: f32) -> Self {
+        self.extract[3] = scale;
+        self
+    }
+
+    fn uniforms(self) -> [[f32; 4]; 2] {
+        [
+            self.extract,
+            [self.bleed, f32::from(u8::from(self.per_channel)), 0.0, 0.0],
+        ]
+    }
+
+    fn levels(self) -> usize {
+        (u8::BITS - self.mask.leading_zeros()) as usize
+    }
+}
+
+impl BloomSettings {
+    pub fn from_node(node: &Node) -> Option<Self> {
+        if !node.boolean("bloom", false) {
+            return None;
+        }
+        let finite = |name, default| {
+            node.float(name)
+                .filter(|value| value.is_finite())
+                .unwrap_or(default)
+        };
+        let strength = Self::strength(node);
+        let threshold = finite("bloom-threshold", 1.0).clamp(0.0, DEFAULT_HDR_MAX);
+        let levels = node.int("bloom-levels").unwrap_or(5).clamp(1, 6) as usize;
+        let mut source = HighlightSettings::new(threshold, levels);
+        if let Some(mask) = node.int("bloom-level-mask").filter(|mask| *mask >= 0) {
+            source.mask = mask.clamp(0, (1 << MAX_LEVELS) - 1) as u8;
+        }
+        let maximum = finite("bloom-hdr-max", DEFAULT_HDR_MAX).clamp(0.0, DEFAULT_HDR_MAX);
+        let scale = finite("bloom-hdr-scale", 1.0).clamp(0.0, 8.0);
+        let knee = finite("bloom-soft-knee", 0.5).clamp(0.0, 1.0);
+        source.extract = [threshold, threshold * knee, maximum, scale];
+        source.bleed = finite("bloom-bleed", 0.0).clamp(0.0, 1.0);
+        source.quality = node.boolean("bloom-high-quality", false);
+        (strength > 0.0 && source.mask != 0 && maximum > 0.0 && scale > 0.0).then_some(Self {
+            strength,
+            source,
+            bicubic: node.boolean("bloom-bicubic-upscale", false),
+            blend: match node.properties.get("bloom-blend-mode") {
+                Some(Value::String(mode)) if mode == "screen" => BloomBlend::Screen,
+                Some(Value::String(mode)) if mode == "soft-light" => BloomBlend::SoftLight,
+                Some(Value::String(mode)) if mode == "replace" => BloomBlend::Replace,
+                _ => BloomBlend::Additive,
+            },
+        })
+    }
+
+    fn strength(node: &Node) -> f32 {
+        node.float("bloom-strength")
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.45)
+            .clamp(0.0, 4.0)
+    }
+}
+
+pub(super) struct BloomOutput {
+    pub view: wgpu::TextureView,
+    pub passes: u64,
+    pub pixels: u64,
+    pub allocations: u64,
+}
+
+struct Level {
+    size: [u32; 2],
+    view: wgpu::TextureView,
+    reduce_input: wgpu::BindGroup,
+    expand_input: wgpu::BindGroup,
+    high_reduce_input: Option<wgpu::BindGroup>,
+    replace_input: Option<wgpu::BindGroup>,
+}
+
+struct Pyramid {
+    size: [u32; 2],
+    levels: Vec<Level>,
+    #[cfg(xrg_experiment)]
+    tile_bindings: [Option<tiles::Bindings>; 2],
+    source_binding: Option<(wgpu::TextureView, [[f32; 4]; 2], wgpu::BindGroup)>,
+}
+
+pub(super) struct Bloom {
+    #[cfg(xrg_experiment)]
+    tiles: Option<tiles::Tiles>,
+    pyramids: VecDeque<Pyramid>,
+    sampler: wgpu::Sampler,
+    extract: Filter,
+    reduce: Filter,
+    expand: Filter,
+    shader: wgpu::ShaderModule,
+    reduce_high: Option<Filter>,
+    replace: Option<Filter>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn precompile(device: &wgpu::Device) {
+    let _ = Bloom::filters(device);
+}
+
+impl Bloom {
+    fn filters(device: &wgpu::Device) -> (wgpu::ShaderModule, Filter, Filter, Filter) {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("XRack 3D bloom"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../bloom.wgsl").into()),
+        });
+        let extract = Filter::new(device, &shader, "extract", false, "XRack 3D bloom filter");
+        let reduce = Filter::new(device, &shader, "reduce", false, "XRack 3D bloom filter");
+        let expand = Filter::new(device, &shader, "expand", true, "XRack 3D bloom filter");
+        (shader, extract, reduce, expand)
+    }
+
+    pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
+        let (shader, extract, reduce, expand) = Self::filters(device);
+        Self {
+            #[cfg(xrg_experiment)]
+            tiles: tiles::Tiles::selected(device, _queue),
+            pyramids: VecDeque::new(),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("XRack 3D bloom sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            extract,
+            reduce,
+            expand,
+            shader,
+            reduce_high: None,
+            replace: None,
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        size: [u32; 2],
+        settings: HighlightSettings,
+        (leases, protected): (&DisplayLeases, Option<&wgpu::TextureView>),
+    ) -> Option<BloomOutput> {
+        let index = self.pyramids.iter().position(|entry| {
+            entry.size == size
+                && entry.levels.first().is_none_or(|first| {
+                    !leases.contains(&first.view) && protected != Some(&first.view)
+                })
+        });
+        let cached = index
+            .and_then(|index| self.pyramids.remove(index))
+            .unwrap_or_else(|| Pyramid {
+                size,
+                levels: Vec::new(),
+                #[cfg(xrg_experiment)]
+                tile_bindings: [None, None],
+                source_binding: None,
+            });
+        self.pyramids.truncate(RETAINED_VIEW_SIZES - 1);
+        self.pyramids.push_front(cached);
+        let pyramid = self.pyramids.front_mut()?;
+        let original_levels = pyramid.levels.len();
+        let requested_levels = settings.levels();
+        while pyramid.levels.len() < requested_levels {
+            let previous = pyramid.levels.last().map_or(size, |level| level.size);
+            if !pyramid.levels.is_empty() && previous == [1, 1] {
+                break;
+            }
+            let size = previous.map(|side| side.div_ceil(2));
+            let usage =
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            #[cfg(xrg_experiment)]
+            let usage = if self
+                .tiles
+                .as_ref()
+                .is_some_and(|t| t.needs_storage(pyramid.size, pyramid.levels.len()))
+            {
+                usage | wgpu::TextureUsages::STORAGE_BINDING
+            } else {
+                usage
+            };
+            let view = attachment_view(device, size, HDR_FORMAT, 1, usage, "XRack 3D bloom level");
+            pyramid.levels.push(Level {
+                size,
+                reduce_input: self.reduce.bind(device, &view, &self.sampler, None),
+                expand_input: self.expand.bind(device, &view, &self.sampler, None),
+                high_reduce_input: None,
+                replace_input: None,
+                view,
+            });
+        }
+        #[cfg(xrg_experiment)]
+        let prefix = self.tiles.as_mut().and_then(|tiles| {
+            tiles.encode(device, encoder, source, &self.sampler, settings, pyramid)
+        });
+        #[cfg(xrg_experiment)]
+        let (compute_passes, blend_mask, start) =
+            prefix.as_ref().map_or((0, settings.mask, 1), |p| {
+                (p.compute, p.blend_mask, p.depth)
+            });
+        #[cfg(not(xrg_experiment))]
+        let (compute_passes, blend_mask, start) = (0usize, settings.mask, 1usize);
+        if compute_passes == 0 {
+            let uniforms = settings.uniforms();
+            if pyramid
+                .source_binding
+                .as_ref()
+                .is_none_or(|(view, cached, _)| view != source || *cached != uniforms)
+            {
+                let mut bytes = Vec::with_capacity(32);
+                for row in uniforms {
+                    append_floats(&mut bytes, row);
+                }
+                let threshold = buffer(
+                    device,
+                    "XRack 3D bloom highlight settings",
+                    &bytes,
+                    wgpu::BufferUsages::UNIFORM,
+                );
+                let inputs = self
+                    .extract
+                    .bind(device, source, &self.sampler, Some(&threshold));
+                pyramid.source_binding = Some((source.clone(), uniforms, inputs));
+            }
+            let (_, _, inputs) = pyramid.source_binding.as_ref()?;
+            self.extract
+                .draw(encoder, &pyramid.levels.first()?.view, inputs);
+        }
+        let allocations = (pyramid.levels.len() - original_levels) as u64;
+        let active_levels = pyramid.levels.len().min(requested_levels);
+        let active = &mut pyramid.levels[..active_levels];
+        let high = (settings.quality && start < active.len()).then(|| {
+            self.reduce_high.get_or_insert_with(|| {
+                Filter::new(
+                    device,
+                    &self.shader,
+                    "reduce_high",
+                    false,
+                    "XRack 3D bloom filter",
+                )
+            })
+        });
+        for index in start..active.len() {
+            let (larger, smaller) = active.split_at_mut(index);
+            let previous = &mut larger[index - 1];
+            let (filter, input) = if let Some(filter) = high.as_deref() {
+                let input = previous.high_reduce_input.get_or_insert_with(|| {
+                    filter.bind(device, &previous.view, &self.sampler, None)
+                });
+                (filter, &*input)
+            } else {
+                (&self.reduce, &previous.reduce_input)
+            };
+            filter.draw(encoder, &smaller[0].view, input);
+        }
+        #[cfg(xrg_experiment)]
+        if let Some(probe) = prefix.and_then(|p| p.probe) {
+            probe.finish(encoder);
+        }
+        for index in (1..active.len()).rev() {
+            let (larger, smaller) = active.split_at_mut(index);
+            let next = &mut smaller[0];
+            let (filter, input) = if blend_mask & (1 << (index - 1)) != 0 {
+                (&self.expand, &next.expand_input)
+            } else {
+                let filter = self.replace.get_or_insert_with(|| {
+                    Filter::new(
+                        device,
+                        &self.shader,
+                        "expand_only",
+                        true,
+                        "XRack 3D bloom filter",
+                    )
+                });
+                let input = next
+                    .replace_input
+                    .get_or_insert_with(|| filter.bind(device, &next.view, &self.sampler, None));
+                (&*filter, &*input)
+            };
+            filter.draw(encoder, &larger[index - 1].view, input);
+        }
+        let area = |level: &Level| level.size.into_iter().map(u64::from).product::<u64>();
+        Some(BloomOutput {
+            view: active.first()?.view.clone(),
+            passes: (2 * active.len() - 1 - (start - compute_passes.max(1))) as u64,
+            allocations,
+            pixels: active.iter().map(area).sum::<u64>()
+                + active.iter().rev().skip(1).map(area).sum::<u64>()
+                - if compute_passes == 1 {
+                    active
+                        .iter()
+                        .take(start - 1)
+                        .enumerate()
+                        .filter(|(level, _)| blend_mask & (1 << level) == 0)
+                        .map(|(_, level)| area(level))
+                        .sum::<u64>()
+                } else {
+                    0
+                },
+        })
+    }
+}
+
+pub(super) struct Filter {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    expand: bool,
+    label: &'static str,
+}
+
+impl Filter {
+    pub fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        entry: &str,
+        expand: bool,
+        label: &'static str,
+    ) -> Self {
+        let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: expand.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            layout: pipeline.get_bind_group_layout(0),
+            pipeline,
+            expand,
+            label,
+        }
+    }
+
+    pub fn bind(
+        &self,
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        uniform: Option<&wgpu::Buffer>,
+    ) -> wgpu::BindGroup {
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(source),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ];
+        if let Some(uniform) = uniform {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 2,
+                resource: uniform.as_entire_binding(),
+            });
+        }
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(self.label),
+            layout: &self.layout,
+            entries: &entries,
+        })
+    }
+
+    pub fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        input: &wgpu::BindGroup,
+    ) {
+        let mut pass = crate::viewport_gpu_timing::render_pass(
+            encoder,
+            &wgpu::RenderPassDescriptor {
+                label: Some(self.label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if self.expand {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, input, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}

@@ -343,7 +343,7 @@ rust_test(
     rust_library(
         name = "ironwood_studio_game" + suffix,
         compile_data = ["Hero.xr"],
-        srcs = _GAME_SOURCES + ["viewport.rs","viewport/authoring.rs","viewport/network.rs"],
+        srcs = _GAME_SOURCES + ["viewport/mod.rs","viewport/authoring.rs","viewport/network.rs"],
         crate_features = ["studio"] + (["live-ui"] if suffix else []),
         crate_name = "ironwood_game",
         crate_root = "lib.rs",

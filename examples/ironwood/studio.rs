@@ -146,6 +146,7 @@ fn run(options: Options) -> io::Result<()> {
             xrack_platform_winit::GameWindowOptions {
                 max_frames_in_flight: 2,
                 frame_rate_limit: 60,
+                ..Default::default()
             },
             Default::default(),
         )

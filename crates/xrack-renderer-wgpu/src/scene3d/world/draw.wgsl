@@ -41,7 +41,14 @@ fn transform_vertex(id:u32,v:Vertex,vi:u32)->Pixel{
     let b=skin[1].xyz;
     let c=skin[2].xyz;
     let cof=mat3x3f(cross(b,c),cross(c,a),cross(a,b));
-    let n=rotate_by(actor.orientation,(cof*v.normal.xyz)*select(-1.,1.,dot(a,cof[0])>=0.));
+    var local_normal=(cof*v.normal.xyz)*select(-1.,1.,dot(a,cof[0])>=0.);
+    if frame.actor_offset.w>0. {
+        let y=(skin*v.p).y;
+        if y>0. && y<frame.wind.z {
+            local_normal.y-=dot(local_normal.xz,gust(actor))*(2.*y/(frame.wind.z*frame.wind.z));
+        }
+    }
+    let n=rotate_by(actor.orientation,local_normal);
     var tint=actor.tint.rgb;
     var emission=actor.material.rgb;
     var pbr=vec2f(-1.,1.);
@@ -120,6 +127,41 @@ fn shade_surface(input:Pixel)->vec4f{
 fn view_vector(p:vec3f)->vec3f{
     return unit(select((frame.viewer.xyz-p)*frame.viewer.w,-frame.viewer.xyz,frame.viewer.w==0.));
 }
+fn visible_light(p:vec3f,ray:vec3f,owner:u32,cached:bool)->f32{
+    if !cached && voxel_shadow(p,ray,owner) {return 0.;}
+    for(var b=0u;b<frame.counts.w;b++){
+        if occludes(boxes[b],p,ray){return 0.;}
+    }
+    return 1.;
+}
+fn light_visibility(p:vec3f,ray:vec3f,owner:u32,cached:bool,cell:u32,i:u32)->f32{
+    // Outside the high-detail cache use one center ray. The uncached
+    // reference always integrates all four samples at every distance.
+    if frame.response.z==0. || (!cached && (frame.work.w&32u)!=0u) {
+        return visible_light(p,ray,owner,cached);
+    }
+    if cached && frame.counts.w==0u {
+        let start=8192u+cell;
+        let stride=frame.cache.z;
+        let lane=i/32u;
+        let masks=vec4u(lighting.cells[start][lane],lighting.cells[start+stride][lane],
+            lighting.cells[start+stride*2u][lane],lighting.cells[start+stride*3u][lane]);
+        return dot(vec4f((masks>>vec4u(i%32u))&vec4u(1u)),vec4f(0.25));
+    }
+    if !cached && frame.counts.w==0u && frame.scene.z!=0u && (frame.work.w&8u)!=0u {
+        let visibility=fast_disk(p,ray,owner);
+        if visibility>=0.{return visibility;}
+    }
+    var sum=0.;
+    for(var tap=0u;tap<4u;tap++){
+        if cached {
+            let bits=lighting.cells[8192u+cell+tap*frame.cache.z][i/32u];
+            if (bits & (1u<<(i%32u)))==0u {continue;}
+        }
+        sum+=visible_light(p,disk_ray(ray,tap),owner,cached);
+    }
+    return sum*0.25;
+}
 fn shade(input:Pixel,base:vec3f,n:vec3f,mr:vec2f,ao:f32,reflection:vec3f,coat:vec2f)->vec4f{
     let x=input.world+n*0.001;
     var illumination=(frame.sky.rgb+indirect(x+n*frame.volume.w*0.35)*frame.params.w)*ao;
@@ -142,8 +184,16 @@ fn shade(input:Pixel,base:vec3f,n:vec3f,mr:vec2f,ao:f32,reflection:vec3f,coat:ve
     }
     let sample_grid=grid_point(x,0u);
     let cached=(frame.work.w&32u)!=0u && inside_volume(sample_grid);
+    var probe=0u;
     if cached {
-        bits&=lighting.cells[8192u+index3(cell_of(sample_grid))];
+        probe=index3(cell_of(sample_grid));
+        let start=8192u+probe;
+        var visible_taps=lighting.cells[start];
+        if frame.response.z>0. {
+            let stride=frame.cache.z;
+            visible_taps |= lighting.cells[start+stride] | lighting.cells[start+2u*stride] | lighting.cells[start+3u*stride];
+        }
+        bits&=visible_taps;
     }
     var group=0u;
     while any(bits!=vec4u(0u)) && group*32u<frame.counts.z {
@@ -156,14 +206,22 @@ fn shade(input:Pixel,base:vec3f,n:vec3f,mr:vec2f,ao:f32,reflection:vec3f,coat:ve
             let light=lighting.lamps[i];
             let ray=light.center.xyz-x;
             let alignment=dot(n,ray);
-            if alignment<=0.||dot(ray,ray)>=light.center.w*light.center.w{continue;}
-            var shadow=!cached && voxel_shadow(x,ray,input.owner);
-            for(var b=0u;b<frame.counts.w;b++){
-                if occludes(boxes[b],x,ray){shadow=true;break;}
-            }
-            if !shadow{
+            if (alignment<=0. && frame.response.x==0.)||dot(ray,ray)>=light.center.w*light.center.w{continue;}
+            let visibility=light_visibility(x,ray,input.owner,cached,probe,i);
+            if visibility>0.{
                 let cosine=alignment*inverseSqrt(max(dot(ray,ray),1e-8));
-                let energy=cosine*attenuate(light,x);
+                let incident=visibility*attenuate(light,x);
+                if cosine<=0. {
+                    let transmitted=incident*(-cosine)*frame.response.x/3.14159265;
+                    if mr.x>=0. {color+=transmitted*base*(1.-mr.x);}
+                    else {illumination+=transmitted;}
+                    continue;
+                }
+                let energy=cosine*incident;
+                if frame.response.y>0. && mr.x>=0. {
+                    let grazing=pow(1.-clamp(dot(v,unit(v+unit(ray))),0.,1.),5.);
+                    color+=energy*frame.response.y*grazing*(1.-mr.x)*mr.y*sqrt(base);
+                }
                 if mr.x>=0. {color+=energy*reflectance(base,mr,n,v,unit(ray),cosine);}
                 else {illumination+=energy;}
                 if coat.x>0. {

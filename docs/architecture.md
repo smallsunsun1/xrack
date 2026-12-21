@@ -39,7 +39,7 @@ The [swipe router](../crates/xrack-layout/src/input/swipe_routing.rs) collects e
 
 A default desktop application uses `xrack` without pulling in `xrack-ecs`, `xrack-game` or the derive crate. Feature `game` enables `ecs`. The runtime still contains the native algorithms used by standard XR components, scene data and physics. The optional crates provide a simulation API and adapters. Headless Ironwood excludes the UI, renderer and window host. [Dependency checks](../tools/ci/check_boundaries.py) enforce these edges.
 
-The [Native operation catalog](../crates/xrack-syntax/src/native.rs) supplies signatures for semantic checks, the editor and lowering. Generated Rust calls typed native functions. The interpreter validates and converts dynamic records before calling the shared runtime. Test both adapters against the same observable outputs with `//examples/beacon-relay:planner_parity_test`.
+The [Native operation catalog](../crates/xrack-syntax/src/native/mod.rs) supplies signatures for semantic checks, the editor and lowering. Generated Rust calls typed native functions. The interpreter validates and converts dynamic records before calling the shared runtime. Test both adapters against the same observable outputs with `//examples/beacon-relay:planner_parity_test`.
 
 `xrack-core` contains GPU layouts and primitive values. The adapter in `xrack-syntax/src/uniforms.rs` maps source types to shader fields. Code generation depends on parts of the runtime for shared projections, while normal Bazel UI generation excludes the interpreter, test driver, window host and renderer. `tools/ci/check_boundaries.py` checks these edges.
 
@@ -53,7 +53,7 @@ Construct a dynamic value with `Value::from(node)`. AOT getters continue to retu
 
 ### Update plans and cache ownership
 
-The [item schema](../crates/xrack-syntax/src/item_schema.rs) declares the strongest allowed effect of each intrinsic property. The native MLIR verifier tables are generated from those declarations, including the parent kinds that measure fixed-size children independently of their contents.
+The [item schema](../crates/xrack-syntax/src/item_schema/mod.rs) declares the strongest allowed effect of each intrinsic property. The native MLIR verifier tables are generated from those declarations, including the parent kinds that measure fixed-size children independently of their contents.
 
 | Layer | Responsibility |
 | --- | --- |
@@ -83,11 +83,11 @@ A change to an element binding usually crosses three stages. The following entry
 
 | Stage | Where to make a change |
 | --- | --- |
-| Source validation | `xrack-ir/src/semantic/element.rs` sets up the element scope. The `element/` modules check handlers, links, templates, and scene records. |
+| Source validation | `xrack-ir/src/semantic/element/mod.rs` sets up the element scope. The `element/` modules check handlers, links, templates, and scene records. |
 | MLIR verification | `mlir/lib/Dialect/XR/IR/Verify/Element.cc` verifies placement and visits members in declaration order. `ElementBindings.cc` and `ElementControls.cc` validate individual bindings. Counts and conflicting targets belong to the current element. |
-| Execution | `xrack-codegen/src/component.rs` assembles the Rust component. `expressions/` emits operations. The interpreter decodes the same operations in `xrack-interpreter/src/load/`, with one cache for shared expression values. |
+| Execution | `xrack-codegen/src/component/mod.rs` assembles the Rust component. `expressions/` emits operations. The interpreter decodes the same operations in `xrack-interpreter/src/load/`, with one cache for shared expression values. |
 
-For editor support, `xrack-lsp/src/completion/imports.rs` owns the workspace and module lookup. The modules in `imports/` share token context and row parsing. Use the workspace when resolving another file so unsaved buffers take precedence.
+For editor support, `xrack-lsp/src/completion/imports/mod.rs` owns the workspace and module lookup. The modules in `imports/` share token context and row parsing. Use the workspace when resolving another file so unsaved buffers take precedence.
 
 Scene and physics code stays in `xrack-runtime/src/scene3d/`. The hierarchy owns placement and inverse transforms. `physics/authored/records.rs` converts host records, then `physics/authored/reconcile.rs` validates a complete batch with shared access to the simulation before applying changes. The simulation queues transitions. `physics/transitions/routes.rs` resolves mounted listeners and releases the simulation borrow before calling application code.
 

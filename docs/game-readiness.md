@@ -34,7 +34,13 @@ The default target is `desktop`. An explicit OS name such as `macos`, `windows` 
 
 Use 1 to 7,200 steps per level. The default is 60. Omit `--export` for a disposable rehearsal. The command outputs a JSON report on stdout. Check both the exit code and `ready`. A failed stage includes an error and, when available, the level name. A failure loading shared input can prevent per-level checks. `published` distinguishes a verified build from a dry run. A recovery draft is reported separately. Save pending changes before testing a release.
 
-For Studio scenes the check resolves required module versions, checks scene files, cooks assets and linked scripts, and opens the installation. Each scene runs in a fresh world. Its checkpoint is serialized, decoded and restored, the fixed clock and registered module resources are compared, and the restored world advances another tick. These checks do not assume arbitrary gameplay or physics is bitwise deterministic across machines.
+For Studio scenes the check resolves required module versions, checks scene files, cooks assets and linked scripts, and opens the installation. Each scene runs in a fresh world. The verifier restores one session from the in-memory checkpoint and a second from the encoded and decoded bytes. It checks the clock and registered resources, then compares serialized scene state at restoration and after each of up to eight additional steps. The JSON `replay` array records the level, checkpoint size, restored tick and compared step count. This checks a same-build save round trip. An uninterrupted physics solver can retain contact caches that a restored world rebuilds.
+
+For a graphics check on a machine with an adapter, pass `--render`. Studio opens the installed levels in player mode, reads back an offscreen PNG per level and rejects a missing, malformed or fully transparent image before publishing. A passing `studio_frame` check does not measure presentation, visual quality or mobile performance.
+
+```sh
+"$editor" preflight --project "$work/Quest.xrgame" --target desktop --ticks 120 --render
+```
 
 For an independent game, provide a trusted executable explicitly. A project cannot choose the command to run. The host is responsible for its own private save format. It must accept export of each level and return a valid simulation tick, frame lease and PNG header/extent for installed content. In desktop mode this frame check runs the staged copy of the trusted host. In content mode it runs the executable supplied on the command line. This path needs the host's graphics backend. It does not validate image fidelity.
 
@@ -43,6 +49,42 @@ bazel build --config=fast-ui //examples/ironwood:game_host
 host="$(bazel info bazel-bin)/examples/ironwood/game_host"
 "$studio" preflight --project "$PWD/examples/ironwood/samples/linked-project" --game-host "$host" --ticks 3
 ```
+
+Add `--verify-trial` for a host that supports workspace checkout and isolated trial controls. After the normal installed frame check, Studio starts a separate trial, advances the complete requested duration in batches of at most 120 ticks, seeks to the initial checkpoint, and repeats every batch. The check requires matching world identity, host and simulation clocks, visible count, selection, reported actor sample, breakpoint state and fingerprints of decoded RGBA bytes. Only the current image needs to be decoded at a time. It runs before publication. Hosts without trial support can still use the normal frame check. This compares same-build behavior and leaves private disk-save migration to the game.
+
+```sh
+"$studio" preflight --project "$PWD/examples/ironwood/samples/linked-project" --game-host "$host" --ticks 12 --verify-trial
+```
+
+To replay actual host inputs, add `--trial-input orders.json` alongside `--verify-trial`. This example matches `--ticks 12`. Each batch delivers its events before advancing that number of ticks.
+
+```json
+[
+  {"steps":4,"events":[{"type":"order","x":585,"y":320,"queued":false}]},
+  {"steps":4,"events":[{"type":"order","x":740,"y":410,"queued":true}]},
+  {"steps":4,"events":[]}
+]
+```
+
+The input file holds at most 1 MiB and 14,400 batches totaling exactly `--ticks` (1 to 7,200). Each batch accepts 0 to 120 steps and up to 96 [IPC input events](../crates/xrack-game-editor/src/ipc/mod.rs). A zero-step batch requires input. This preserves commands made while paused. All installed levels use the same input file. Studio compares the observed state and image at each batch boundary, reports the first mismatching boundary and withholds the export on failure.
+
+To record the first isolated trial, run the following command, give orders, then stop the trial or close the window normally. The terminal reports the recorded tick count. Use that value as `--ticks` in the preflight command. Capture includes only acknowledged steps. Seeking, reconfiguring or disconnecting invalidates the current recording. Existing files are never overwritten. The file contains input events, including keys and pointer positions, so review it before sharing it.
+
+```sh
+"$studio" --project "$PWD/examples/ironwood/samples/linked-project" --game-host "$host" --record-trial "$work/inputs.json"
+```
+
+### Prepare shared GPU assets
+
+Choose a trusted shared directory on a mounted filesystem. The build machine prepares the geometry pages and mip chains. A second checkout promotes verified objects into a separate writable cache. The recipe key includes the target, versioned operation and ordered inputs. Hash and size checks detect damaged bytes. Access permissions on the shared directory control whose recipes clients accept.
+
+```sh
+"$studio" prepare-assets --project "$project" --cache "$team"
+"$studio" prepare-assets --project "$project" --cache "$local" --shared "$team"
+XRACK_STUDIO_CACHE="$local" XRACK_STUDIO_SHARED_CACHE="$team" "$studio" --project "$project"
+```
+
+The geometry workbench and viewport workers use the same recipes. Each command prints local and shared recipe hits, build count, downloaded bytes and skipped models. Check the skipped list for animated assets and unsupported surface layouts. Project parsing and mesh source validation still run. A local hit remains usable after the shared directory is disconnected. For a Rust integration, `Cache::with_shared` accepts `ReadOnly` or `Publish`. Publication failures leave local builds usable and increment `publish_errors`.
 
 ### Rehearse an update
 
@@ -136,7 +178,9 @@ For a booted simulator use the simulator IPA and `--simulator "$UDID"`. Each run
     --previous "$PWD/arena_mobile/bundle" --base "$work/base" --export "$work/patch"
 ```
 
-Keep `bundle.json` and the relative paths under `payload/`. The host authenticates the manifest and payloads and supplies a reader to [PlayerStore::install](../crates/xrack-game-editor/src/simulation/player/releases.rs) during a loading screen. Set a byte budget for the entire new installation. Only changed files require the callback. Local fingerprints detect corruption and cannot authenticate a publisher. The store verifies the reconstructed content and tests every scene against installed saves before switching the active pointer. `rollback()` also checks the previous release and its compatibility with current saves. An existing save is tied to its authored scene revision. Updating a saved level requires a compatible migration or a new level name. A running session retains its version until the host switches sessions. Bootstrap preserves an installed update on restart. Delivery transport, signing, update scheduling and retirement of unreferenced version directories remain host responsibilities.
+Keep `bundle.json` and the relative paths under `payload/`. The host authenticates the manifest and payloads and supplies a reader to [PlayerStore::install](../crates/xrack-game-editor/src/simulation/player/releases.rs) during a loading screen. Set a byte budget for the entire new installation. Only changed files require the callback. Local fingerprints detect corruption and cannot authenticate a publisher. The store verifies the reconstructed content and tests every scene against installed saves before switching the active pointer. The default `install` requires a matching scene revision. Use `install_upgrading` to opt into migration after pausing gameplay and flushing saves. It stages a private save directory for the candidate release and switches content and progress in the same slots file. `rollback()` checks the preceding release with its own save branch. A running session retains its version until the host switches sessions. Bootstrap preserves an installed update on restart. Delivery transport, signing, update scheduling and retirement of unreferenced version directories remain host responsibilities.
+
+For an upgrade, pass the same base save directory to `start` and `last_level` as before. Matching level names and placement IDs preserve progress. New placements get their authored defaults. Changed component inputs use the same rules as Studio hot reload. Changing level dimensions, removing or repurposing a saved placement, or trying to migrate a modified runtime roster requires a game-specific migration. A failure leaves the old release and save files untouched. Once an upgrade succeeds, progress written in the new version stays on its branch across rollback and reactivation. Retain both branches until the old version can be retired.
 
 ### Check GPU limits
 
@@ -184,7 +228,7 @@ Keep cache handles, active network connections and entity allocator handles out 
 
 ## Controls across gameplay modes
 
-[PlayerControls](../crates/xrack-game/src/activity/input.rs) consumes the runtime's existing `GameInputSource` frames. Create one router per live player and submit its assigned devices. Call `consume` once per fixed step, after pruning the [ControlDeck](../crates/xrack-game/src/activity.rs). When the active lease changes, dispatch the optional cancellation to its old owner before processing the current frame.
+[PlayerControls](../crates/xrack-game/src/activity/input.rs) consumes the runtime's existing `GameInputSource` frames. Create one router per live player and submit its assigned devices. Call `consume` once per fixed step, after pruning the [ControlDeck](../crates/xrack-game/src/activity/mod.rs). When the active lease changes, dispatch the optional cancellation to its old owner before processing the current frame.
 
 ```rust
 use xrack_game::activity::{ActionMap, InputContext, PlayerControls};
@@ -202,6 +246,27 @@ Each pair maps one source bit to one action bit. An unmapped context such as a c
 
 `route` retains center and midpoint waypoints. `route_smoothed` uses the same corridor solver as XRack navigation, preserves portal elevations and stops smoothing across explicit traversal links. Radius narrows openings. A path still requires collision checks and locomotion or steering when followed.
 
+## Repeatable desktop rehearsal
+
+Run [game_acceptance.py](../tools/profiling/game_acceptance.py) from a checkout with a working desktop GPU and system fonts. The script builds the Bazel targets and writes reports in a new directory. Keep the reports and CSV files with the build under test.
+
+```sh
+work="$(mktemp -d)"
+python3 tools/profiling/game_acceptance.py --output "$work/acceptance" --frames 600 --agents 1024 --compare-stairs
+```
+
+The script creates an Arena project, checks both installed scenes with GPU readback, launches the exported player for 120 ticks, and checks mobile content suspension and restart on the host. It checks Ironwood in a separate game process with `--verify-trial`. A separate TCP loopback run checks 16 clients with 6 ms artificial latency and 3 ms jitter. The script also starts a dedicated server process, verifies late joins and replacement, and checks the shared cache from two project directories. Read `arena.json`, `mobile.json`, `ironwood.json`, and `room.log` for the individual outcomes. These checks require no changes to an existing project.
+
+[The mixed city benchmark](gpu-world.md) reports native 4K offscreen completion intervals and individual frame latency separately. Each run discards 36 warmup frames. The comparison order is renderer only, automatic stairs, flat, support required, support required, flat, automatic stairs. The default street simulation has capsule collisions and no rigid terrain. Add `--terrain` for a rigid road, gravity and twenty raised crossings. The report counts supported frames across all actors and ascents from the road. Add `--parallel-characters` to opt into simultaneous character simulation on the ECS Tokio pool. For independent AI workloads, add `--overlap-simulation --immediate-input` to start one simulation step after submission and sample the camera as soon as that result is ready. Omit `--immediate-input` to compare the additional pacing wait. The renderer-only baseline keeps late input sampling in both cases. The engine tests exercise actual step climbing and jumping on rigid bodies. The renderer-only run keeps the city's existing animations.
+
+`timings.json` includes P50, P95, P99, maximum, sample count and intervals over 1/60 second. Missing GPU timestamps are excluded. Use `--max-slow-frames N` to fail the rehearsal if either flat run exceeds a local budget. With `--terrain`, the budget applies to the runs that require support. Each measured interval spans consecutive offscreen completions. Input is simulated at 120 Hz and output stops at GPU completion. For display latency, use a separate presented-frame measurement on the target device.
+
+### Add a native window to the rehearsal
+
+Choose `--window-quality standard`, `enhanced` or `cached` for the [GPU surface model](gpu-world.md#optional-gpu-surface-response). Enhanced uses per-pixel area shadow taps. Cached uses GPU probe masks in the nearest coverage region and single-ray visibility outside. The selected mode is recorded in `window/settings.json`.
+
+Append `--window-span 3` for a short drive or `--window-span 41` for the full route. This opens a native game window, drives through streamed terrain with physics and traffic, then closes the window automatically. The harness checks raster dimensions, resident terrain, completed crossings and dropped simulation time. The [native window profile](engine-production.md#native-4k-terrain-and-camera-latency) is saved under `window/`. Use `--require-display` with an unlocked, visible Metal window to require complete presentation feedback. A locked display can still yield submission and GPU completion measurements.
+
 ## Production acceptance
 
 | Workflow | What a release rehearsal can catch | Additional evidence to collect |
@@ -212,3 +277,9 @@ Each pair maps one source bit to one action bit. An unmapped context such as a c
 | Multiplayer | A connected game host loads the project and produces a frame | Actual peer joins, disconnects, latency, host migration, backpressure and deployment in separate networks |
 | Rendering and audio | Validation on installed scene data | [GPU timeline](testing.md#frame-profiling), quality presets, audio routes and frame-time budgets on each supported device |
 | Delivery | Local content or host desktop payload, including a staged patch | Platform signing, native entitlements, distribution service, downloadable content and rollback on target devices |
+
+### Strict native performance check
+
+Run `tools/profiling/game_acceptance.py` with `--window-span 41 --window-quality enhanced --require-4k60` on a visible Metal desktop. The enhanced route uses the full per-pixel disk taps. The check requires 3840 × 2160 scene rasterization and both GPU completion and presentation timestamps across the entire trimmed route. The window surface can have a different size. The raw log keeps coverage beyond the 4,096-row diagnostic ring.
+
+The check fails for missing or repeated timestamps, average rates below 60 Hz or any interval above 16,667 microseconds. The ceiling accounts for integer microsecond stamps. The original `over_60hz` count remains available for historical comparisons. The report records the worst frame, missed deadlines and scripted camera latency for each clock. A closing frame is excluded only after all batches have acknowledged the final simulation draw.

@@ -185,6 +185,11 @@ fn references(expr: &Expr, scope: &Names, out: &mut Vec<(usize, usize)>) -> io::
                 out.push(source);
             }
         }
+        ExprKind::Call(call) if call.callee == "Vector3D.new" && call.arguments.len() == 3 => {
+            for arg in &call.arguments {
+                references(arg, scope, out)?;
+            }
+        }
         ExprKind::Unary { value, .. } => references(value, scope, out)?,
         ExprKind::Binary { left, right, .. } => {
             references(left, scope, out)?;
@@ -192,7 +197,7 @@ fn references(expr: &Expr, scope: &Names, out: &mut Vec<(usize, usize)>) -> io::
         }
         _ => {
             return Err(invalid(
-                "Use numbers, booleans, variables or unary and binary expressions.",
+                "Use numbers, booleans, vectors, variables or unary and binary expressions.",
             ));
         }
     }
@@ -242,13 +247,20 @@ impl Ranges<'_> {
         references(expr, scope, &mut links)?;
         let start = self.next()?;
         let mut prev = start.clone();
+        let mut depth = usize::from(&self.source[start.clone()] == "(");
         loop {
             let t = self.next()?;
-            if &self.source[t.clone()] == end {
+            let text = &self.source[t.clone()];
+            if text == end && (end != "," || depth == 0) {
                 return Ok(Input {
                     text: start.start..prev.end,
                     links,
                 });
+            }
+            match text {
+                "(" => depth += 1,
+                ")" => depth = depth.saturating_sub(1),
+                _ => {}
             }
             prev = t;
         }
@@ -329,7 +341,9 @@ impl Ranges<'_> {
                 } => {
                     binding = Some(self.until(local)?);
                     self.until("=")?;
-                    let label = if let ExprKind::Call(call) = &value.kind {
+                    let label = if let ExprKind::Call(call) = &value.kind
+                        && call.callee != "Vector3D.new"
+                    {
                         if !self.method_declared(call) {
                             let read = Access::parse(call, false)?;
                             let label = format!("Load  ·  {}", read.path);

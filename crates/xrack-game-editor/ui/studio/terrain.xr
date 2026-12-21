@@ -135,12 +135,14 @@ export component LandscapeTools inherits Rectangle {
     Text {x:58px; y:372px; width:112px; horizontal-alignment:center; text <- (@tr("radius") + "  ")+root.brush-radius+(" " + @tr("cells-3")); color:#d4dce8; font-size:13px;}
     brush-more := Tool { x:177px; y:364px; width:38px; title:"＋"; run => {root.brush-radius=Math.min(12,root.brush-radius+1);} }
     lift-less := Tool { x:12px; y:406px; width:38px; title:"−"; run => {root.brush-strength=Math.max(5,root.brush-strength - 5);} }
-    Text {x:58px; y:414px; width:112px; horizontal-alignment:center; text <- (@tr("height") + "  ")+root.brush-strength+" cm"; color:#d4dce8; font-size:13px;}
+    Text {x:58px; y:414px; width:112px; horizontal-alignment:center; text <- root.ground-tool==13 ? @tr("road-grade-limit", percent:root.brush-strength) : (@tr("height") + "  ")+root.brush-strength+" cm"; color:#d4dce8; font-size:13px;}
     lift-more := Tool { x:177px; y:406px; width:38px; title:"＋"; run => {root.brush-strength=Math.min(100,root.brush-strength+5);} }
     brush-mirror := Tool { x:12px; y:452px; width:203px; active <- root.mirror-brush;
         title <- root.mirror-brush ? @tr("symmetry-on") : @tr("symmetry-off"); run => {root.mirror-brush=!root.mirror-brush;} }
-    Text { x:14px; y:510px; width:198px; height:76px; wrap:word-wrap; font-size:12px; color:#9aaec5;
-        text <- root.has-terrain ? @tr("sculpt-help") : @tr("terrain-help"); }
+    grade-road := Tool { x:12px; y:493px; width:203px; active <- root.ground-tool==13;
+        title <- @tr("road-grade"); run => {root.ground-tool=13;} }
+    Text { x:14px; y:536px; width:198px; height:52px; wrap:word-wrap; font-size:12px; color:#9aaec5;
+        text <- root.ground-tool==13 ? @tr("road-grade-help") : root.has-terrain ? @tr("sculpt-help") : @tr("terrain-help"); }
     }
     Rectangle {visible <- root.ground-mode==1; width:100%;height:100%;background:#00000000;
         Text {x:12px;y:58px;color:#c9d8eb;font-weight:650;font-size:14px;text <- @tr("foliage-brush");}

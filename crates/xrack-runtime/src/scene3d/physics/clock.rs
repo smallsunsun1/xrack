@@ -92,11 +92,17 @@ impl PhysicsClock {
 impl PhysicsWorld3D {
     /// Step once and expose the exact committed pose, including while the clock is paused.
     pub fn step(&self) -> bool {
+        self.step_with(None)
+    }
+
+    /// Opt into simultaneous capsule sweeps against one start-of-step
+    /// snapshot. Dynamic interactions and per-hit callbacks stay sequential.
+    pub fn step_with(&self, executor: Option<super::CharacterExecutor>) -> bool {
         self.update(|simulation| {
             simulation.clock.last_tick = None;
             simulation.clock.fraction = 0.0;
             simulation.clock.alpha = 1.0;
-            simulation.step_batch(1);
+            simulation.step_batch(1, executor);
             simulation.snapshot_pose_history();
             Some(())
         })
@@ -147,7 +153,7 @@ impl PhysicsWorld3D {
             };
             let steps = simulation.clock.plan(elapsed, max_steps as u32)?;
             if steps > 0 {
-                simulation.step_batch(steps);
+                simulation.step_batch(steps, None);
             }
             Some((i64::from(steps), steps > 0))
         })
@@ -287,7 +293,7 @@ impl Simulation {
         ))
     }
 
-    fn step_batch(&mut self, steps: u32) {
+    fn step_batch(&mut self, steps: u32, executor: Option<super::CharacterExecutor>) {
         self.triggers.begin_batch();
         self.contact_events.begin_batch(&mut self.transitions);
         self.broken_joints.clear();
@@ -296,7 +302,7 @@ impl Simulation {
         let mut report_offset = 0;
         for _ in 0..steps {
             self.snapshot_pose_history();
-            self.prepare_character_step();
+            self.prepare_character_step(executor);
             self.align_distance_joints();
             self.queue_field_loads();
             self.apply_queued_loads();

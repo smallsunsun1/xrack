@@ -11,7 +11,7 @@ export XRACK_XRG_AO=predicate
 export XRACK_XRG_COMPILE=async
 ```
 
-`XRACK_XRG_AO` is disabled by default. The scene also requires enabling ambient occlusion and setting a positive blur strength. Sampling only occurs when blur dispatch is actually used. [Renderer](../../crates/xrack-renderer-wgpu/src/scene3d/occlusion.rs) retains the number of bindings and Dispatch calls. The fixed strategy follows the 8×8 workgroup structure. There is one MLIR optimization program for radius 1 and another for radius 2. The blur strength is a dynamic uniform value. [Tokio Backend Compilation](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_compile.rs) shares the compilation threads with Bloom. Preferential reuse is applied to existing variants. Otherwise, the original shader is used.
+`XRACK_XRG_AO` is disabled by default. The scene also requires enabling ambient occlusion and setting a positive blur strength. Sampling only occurs when blur dispatch is actually used. [Renderer](../../crates/xrack-renderer-wgpu/src/scene3d/occlusion/mod.rs) retains the number of bindings and Dispatch calls. The fixed strategy follows the 8×8 workgroup structure. There is one MLIR optimization program for radius 1 and another for radius 2. The blur strength is a dynamic uniform value. [Tokio Backend Compilation](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_compile.rs) shares the compilation threads with Bloom. Preferential reuse is applied to existing variants. Otherwise, the original shader is used.
 
 Enable [Workgroup dynamic optimization](DynamicWindows.md) based on `predicate`, using `XRACK_XRG_AO=tune`. Supports independent real-time calibration and cross-process decision caching.
 

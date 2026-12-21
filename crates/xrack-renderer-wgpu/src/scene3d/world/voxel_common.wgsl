@@ -53,6 +53,16 @@ fn mark(cell:vec3u,owner:u32,level:u32){
 fn cover_level(p:vec3f,q:vec3f,r:vec3f,owner:u32,level:u32){
     let cross_product=cross(q-p,r-p);
     let magnitude=abs(cross_product);
+    // Reject sub-cell triangles before dynamic axis permutation. Match
+    // the general path's degeneracy threshold and unclipped bounds.
+    let low=ceil(min(p,min(q,r))-0.50001);
+    let high=floor(max(p,max(q,r))+0.50001);
+    if all(low==high) {
+        if all(low>=vec3f(0.)) && all(low<vec3f(frame.dims.xyz)) && any(magnitude>=vec3f(1.e-10)){
+            mark(vec3u(low),owner,level);
+        }
+        return;
+    }
     let axis=select(select(2u,1u,magnitude.y>magnitude.z),0u,magnitude.x>max(magnitude.y,magnitude.z));
     if magnitude[axis]<1.e-10{return;}
     let a=permute(p,axis);
@@ -62,8 +72,8 @@ fn cover_level(p:vec3f,q:vec3f,r:vec3f,owner:u32,level:u32){
     let orientation=sign(n.z);
     let half_width=0.5*(1.+(abs(n.x)+abs(n.y))/abs(n.z))+1.e-5;
     let max_cell=permute(vec3f(frame.dims.xyz-1u),axis);
-    let first_cell=ceil(min(a,min(b,c))-0.50001);
-    let last_cell=floor(max(a,max(b,c))+0.50001);
+    let first_cell=permute(low,axis);
+    let last_cell=permute(high,axis);
     let lo=vec3i(max(first_cell,vec3f(0.)));
     let hi=vec3i(min(last_cell,max_cell));
     if any(hi<lo){return;}
@@ -74,15 +84,6 @@ fn cover_level(p:vec3f,q:vec3f,r:vec3f,owner:u32,level:u32){
         if axis==1u{lower=lower.yzx;upper=upper.yzx;}
         let tile=lower>>brick_shift();
         if all(tile==(upper>>brick_shift()))&&!dirty_tile(tile,level){return;}
-    }
-    // Only skip the overlap tests if the *unclipped* bounds fit one
-    // voxel. A large triangle outside a grid corner can clip to one cell.
-    if all(first_cell==last_cell){
-        var cell=vec3u(lo);
-        if axis==0u{cell=cell.zxy;}
-        if axis==1u{cell=cell.yzx;}
-        mark(cell,owner,level);
-        return;
     }
     for(var y=lo.y;y<=hi.y;y++){
         for(var x=lo.x;x<=hi.x;x++){

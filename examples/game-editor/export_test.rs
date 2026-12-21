@@ -484,6 +484,13 @@ fn preflight_checks_every_scene_then_publishes_without_overwrite() -> io::Result
     assert!(root.join("portable/payload/arena.xrscene").is_file());
     let dry = check(&["--target", "content"], true)?;
     assert_eq!(dry["published"], false);
+    let replay = dry["replay"].as_array().unwrap();
+    assert_eq!(replay.len(), 2);
+    for level in replay {
+        assert_eq!(level["restored_tick"], 3);
+        assert_eq!(level["compared_steps"], 3);
+        assert!(level["checkpoint_bytes"].as_u64().unwrap() > 0);
+    }
     assert_eq!(
         dry["checks"]
             .as_array()

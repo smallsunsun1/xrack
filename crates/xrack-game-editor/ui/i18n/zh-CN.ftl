@@ -1457,3 +1457,14 @@ load-mi = 载入预设
 save-mi = 保存预设
 mi-files = 材质实例 (*.xrmi)
 hub-source-created = 工程已创建。打开 { $entry } 继续编辑。
+
+road-grade = 铺设道路
+road-grade-limit = 坡度上限 { $percent }%
+road-grade-help = 拖动以整平道路并清除新路面上的植被。硬度调节路面宽度。
+
+clip-layers = 动画层 · { $count }
+clip-layer-pick = 选择关节和片段，为关节子树设置循环动画层。
+clip-layer-solo = { $joint } · { $clip } 叠加到 { $base }
+clip-layer-add = 叠加
+clip-layer-mix = 混合
+clip-layer-replace = 覆盖

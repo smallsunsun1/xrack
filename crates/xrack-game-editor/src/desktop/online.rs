@@ -226,9 +226,35 @@ fn prepare_upload(
     }))
 }
 
+use crate::assets::{PublishedFiles as Files, changed_sources};
+
+struct AssetDelta {
+    files: Files,
+    changed: Imported,
+    images: project::Images,
+}
+
+fn import_delta(previous: &Files, files: Files) -> io::Result<AssetDelta> {
+    let dirty = changed_sources(previous, &files)?;
+    let tmp = stage_files(files.iter().map(|(p, bytes)| (p.as_str(), bytes.as_ref())))?;
+    let root = tmp.path().canonicalize()?;
+    let db = xrack_assets::AssetDatabase::from_manifest(&files["assets.json"])?.resolve(&root)?;
+    let dirty = dirty.resolve(&root)?;
+    let models = project::models(&dirty)?;
+    let images = project::images(&dirty)?;
+    Ok(AssetDelta {
+        files,
+        changed: (tmp, db, models),
+        images,
+    })
+}
+
 pub(super) struct Reload {
     handle: tokio::runtime::Handle,
-    pending: Option<std::sync::mpsc::Receiver<io::Result<Imported>>>,
+    // Compare with the last successfully installed revision, including after
+    // a failed decode or validation. The transport retains immutable buffers.
+    published: Files,
+    pending: Option<std::sync::mpsc::Receiver<io::Result<AssetDelta>>>,
 }
 /// Validate the same registered data as a local preview.
 pub struct Authority {
@@ -515,6 +541,7 @@ pub async fn join_scene_with_profile(
     editor.inspector.validate(editor.doc.current())?;
     editor.asset_cache = cache;
     editor.reload = Some(Reload {
+        published: peer.asset_files().clone(),
         handle: tokio::runtime::Handle::current(),
         pending: None,
     });
@@ -817,8 +844,18 @@ impl Editor {
                 return Ok(None);
             }
             reload.pending = None;
-            let (tmp, db, assets) = result.map_err(io::Error::other)??;
-            let images = project::images(&db)?;
+            let AssetDelta {
+                files,
+                changed: (tmp, db, changed),
+                images: textures,
+            } = result.map_err(io::Error::other)??;
+            let mut assets = self.assets.clone();
+            let mut images = self.images.clone();
+            assets.retain(|key, _| db.source(key).is_some());
+            images.retain(|key, _| db.source(key).is_some());
+            assets.extend(changed);
+            images.extend(textures);
+            super::workbench::motion::validate(peer.document(), &assets)?;
             peer.document()
                 .validate_assets(self.inspector.registry(), |key| {
                     key.is_empty() || assets.contains_key(key) || images.contains_key(key)
@@ -837,6 +874,9 @@ impl Editor {
             self.sources = db;
             self.assets = assets;
             self.asset_cache = Some(tmp);
+            self.edited_models = Default::default();
+            self.forest = Default::default();
+            reload.published = files;
             self.brush = None;
             if self.doc.current() == peer.document() {
                 self.doc.mark_saved();
@@ -876,10 +916,9 @@ impl Editor {
                 let files = peer.asset_files().clone();
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 reload.pending = Some(rx);
+                let previous = reload.published.clone();
                 reload.handle.spawn_blocking(move || {
-                    let _ = tx.send(materialize(
-                        files.iter().map(|(p, bytes)| (p.as_str(), bytes.as_ref())),
-                    ));
+                    let _ = tx.send(import_delta(&previous, files));
                 });
                 Ok(None)
             }

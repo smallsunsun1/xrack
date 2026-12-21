@@ -3,8 +3,8 @@
 XRack exposes two game packages. [xrack-game](../xrack-game/) owns world
 data, the ECS application, native module declarations and scene reconciliation.
 This package supplies the authored runtime, [IPC](IPC.md) and the optional
-[Studio desktop library](src/desktop.rs). The [application](app/lib.rs)
-and [independent game client](app/connected.rs) live here. The launchers use the
+[Studio desktop library](src/desktop/mod.rs). The [application](app/lib.rs)
+and [independent game client](app/connected/mod.rs) live here. The launchers use the
 [shared template catalog](../../templates/). The [example host](../../examples/game-editor/)
 demonstrates custom project factories and game-specific modules.
 
@@ -173,7 +173,7 @@ not upgrade older project directories. A standalone Tiled map can still be
 opened explicitly for point-based games. A game host keeps control of its own
 file format and exchanges its projection through the host protocol.
 
-The [scene codec](../xrack-game/src/map/document.rs) stores each stable ID,
+The [scene codec](../xrack-game/src/map/document/mod.rs) stores each stable ID,
 label, parent, components and exactly one spatial representation. A
 `space.local` record holds XYZ translation in scene units, Euler angles in
 degrees and three positive scale factors. A `space.point` record holds XY
@@ -209,7 +209,7 @@ JSON pages. Cells are signed 128 m squares on the XZ plane. A dense cell
 can span multiple pages. Each page holds at most 256 objects and 4 MiB.
 Use `WorldMap::from_scene` for either representation.
 
-The [archive reader](../xrack-game/src/map/document/pages.rs) can seek to a
+The [archive reader](../xrack-game/src/map/document/pages/mod.rs) can seek to a
 cell directly. A node whose parent belongs to another cell carries a cached
 world transform. Full loading reconstructs the original object order,
 resolves local transforms and checks the cached results. A normal open retains the whole authoring document. A cell checkout keeps
@@ -509,7 +509,7 @@ manifest authorizes a native executable.
 
 ## Shared runtime
 
-- [play.rs](src/play.rs) defines the registered components, session, fixed-step
+- [play/mod.rs](src/play/mod.rs) defines the registered components, session, fixed-step
   schedule, physics, joints, animation, checkpointing and logic reloads.
 - [logic](src/logic/) contains typed bindings, source projections, AST field
   access checks, signal dispatch and debugger capture. Only local tools
@@ -517,7 +517,7 @@ manifest authorizes a native executable.
 - [assets.rs](src/assets.rs), [materials.rs](src/materials.rs), [motion.rs](src/motion.rs)
   and [transfer.rs](src/transfer.rs) load declared inputs, validate materials
   and resolve edited or retargeted mesh clips.
-- [simulation.rs](src/simulation.rs) adapts a session to a native host clock.
+- [simulation/mod.rs](src/simulation/mod.rs) adapts a session to a native host clock.
   Advance to an absolute duration, inspect the committed breakpoint and
   project poses by stable placement ID. Horizontal displacements and
   effective radii are in map pixels. Vertical displacements are in scene

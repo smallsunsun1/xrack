@@ -253,3 +253,174 @@ fn particle_modules_are_ordered_bounded_and_bypassable() {
     fx.layers[0].modules.resize(13, EmitterModule::default());
     assert!(fx.validate().is_err());
 }
+
+/// Resource numbers belong to the game. Zero disables that output.
+#[derive(Clone, Copy, Debug, Default, Reflect, PartialEq, Eq)]
+pub enum Trigger {
+    #[default]
+    Step,
+    Cast,
+    ActionMarker,
+    CastStart,
+    Interrupt,
+    Impact,
+    Defeat,
+}
+#[derive(Clone, Copy, Debug, Default, Reflect)]
+pub struct Cue {
+    pub trigger: Trigger,
+    pub sound: u32,
+    pub particles: u32,
+}
+/// A fixed-step marker relative to the active pose. A zero period fires once
+/// per state entry. Node zero matches every animation graph node of this pose.
+#[derive(Clone, Copy, Debug, Default, Reflect)]
+pub struct MotionCue {
+    pub pose: crate::animation::Pose,
+    pub node: u32,
+    pub frame: u32,
+    pub period: u32,
+    pub sound: u32,
+    pub particles: u32,
+}
+#[derive(Component, Clone, Debug, Default, Reflect)]
+pub struct CueTrack {
+    pub markers: Vec<MotionCue>,
+}
+impl CueTrack {
+    pub fn valid(&self) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        self.markers.len() <= 256
+            && self.markers.iter().all(|m| {
+                (m.sound != 0 || m.particles != 0)
+                    && seen.insert((
+                        m.pose as u8,
+                        m.node,
+                        m.frame,
+                        m.period,
+                        m.sound,
+                        m.particles,
+                    ))
+            })
+    }
+}
+#[derive(Component, Clone, Default, Debug, Reflect)]
+pub struct Feedback {
+    pub cues: Vec<Cue>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct FeedbackEvent {
+    pub entity: xrack_ecs::Entity,
+    pub tick: u64,
+    pub position: [f64; 3],
+    pub cue: Cue,
+}
+/// Route post-physics animation markers and combat events once per fixed tick.
+/// Audio and GPU consumers can share the same event without consuming it.
+pub struct FeedbackPlugin;
+impl crate::Plugin for FeedbackPlugin {
+    fn build(self, _: &mut xrack_ecs::World, s: &mut xrack_ecs::Schedule) {
+        use crate::{
+            animation::AnimationEvent,
+            combat::{CombatEvent, SkillKind},
+            transform::GlobalTransform,
+        };
+        use xrack_ecs::{Stage, System};
+        s.system(
+            "feedback.extract",
+            &[],
+            System::write(|world, out| {
+                let Some(time) = world.resource::<crate::FixedTime>() else {
+                    return;
+                };
+                for (entity, track) in world.ordered::<CueTrack>() {
+                    let Some(player) = world.get::<crate::animation::Player>(entity) else {
+                        continue;
+                    };
+                    let Some(t) = world.get::<GlobalTransform>(entity) else {
+                        continue;
+                    };
+                    let p = t.current.origin();
+                    for m in track.markers.iter().take(256) {
+                        if m.pose != player.state
+                            || (m.node != 0 && m.node != player.node)
+                            || (m.sound == 0 && m.particles == 0)
+                        {
+                            continue;
+                        }
+                        let Some(elapsed) = player.ticks.checked_sub(m.frame) else {
+                            continue;
+                        };
+                        if elapsed != 0 && (m.period == 0 || !elapsed.is_multiple_of(m.period)) {
+                            continue;
+                        }
+                        out.send(FeedbackEvent {
+                            entity,
+                            tick: time.tick,
+                            position: [p.x, p.y, p.z],
+                            cue: Cue {
+                                trigger: Trigger::ActionMarker,
+                                sound: m.sound,
+                                particles: m.particles,
+                            },
+                        });
+                    }
+                }
+                let mut publish = |entity, trigger| {
+                    let Some(config) = world.get::<Feedback>(entity) else {
+                        return;
+                    };
+                    let Some(t) = world.get::<GlobalTransform>(entity) else {
+                        return;
+                    };
+                    let p = t.current.origin();
+                    for &cue in &config.cues {
+                        if cue.trigger == trigger && (cue.sound != 0 || cue.particles != 0) {
+                            out.send(FeedbackEvent {
+                                entity,
+                                tick: time.tick,
+                                position: [p.x, p.y, p.z],
+                                cue,
+                            });
+                        }
+                    }
+                };
+                for event in world.current_events::<AnimationEvent>() {
+                    match *event {
+                        AnimationEvent::Step(id) => publish(id, Trigger::Step),
+                        AnimationEvent::Cue { entity, .. } => {
+                            publish(entity, Trigger::ActionMarker)
+                        }
+                        _ => {}
+                    }
+                }
+                for event in world.current_events::<CombatEvent>() {
+                    match *event {
+                        CombatEvent::Cast {
+                            target,
+                            kind,
+                            amount,
+                            ..
+                        } => {
+                            if kind == SkillKind::Damage && amount > 0 {
+                                publish(target, Trigger::Impact);
+                            }
+                        }
+                        CombatEvent::Defeated { target, .. } => publish(target, Trigger::Defeat),
+                        _ => {}
+                    }
+                }
+                for event in world.current_events::<crate::brain::CastStarted>() {
+                    publish(event.0, Trigger::CastStart);
+                }
+                for event in world.current_events::<crate::brain::CastInterrupted>() {
+                    publish(event.0, Trigger::Interrupt);
+                }
+                for event in world.current_events::<crate::combat::SkillActivation>() {
+                    publish(event.source, Trigger::Cast);
+                }
+            })
+            .in_stage(Stage::Extract),
+        );
+    }
+}

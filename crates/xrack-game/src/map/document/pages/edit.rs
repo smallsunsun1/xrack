@@ -133,6 +133,64 @@ impl<R: Read + Seek> SceneArchive<R> {
     }
 }
 
+/// Directory-only checkout estimate. Page bytes exclude shared metadata and assets.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct CellEditPlan {
+    pub selected: Vec<Cell>,
+    pub dependencies: Vec<Cell>,
+    pub pages: usize,
+    pub objects: usize,
+    pub page_bytes: usize,
+}
+impl<R: Read + Seek> SceneArchive<R> {
+    pub fn plan_edit(&self, requested: &[Cell]) -> io::Result<CellEditPlan> {
+        if requested.is_empty() {
+            return Err(invalid("Select a cell to edit"));
+        }
+        let mut edges = BTreeMap::<Cell, BTreeSet<Cell>>::new();
+        for page in self.pages() {
+            for key in &page.related {
+                edges.entry(page.cell).or_default().insert(*key);
+                edges.entry(*key).or_default().insert(page.cell);
+            }
+        }
+        let mut cells = BTreeSet::new();
+        let mut pending = requested.to_vec();
+        while let Some(key) = pending.pop() {
+            if cells.insert(key)
+                && let Some(neighbors) = edges.get(&key)
+            {
+                pending.extend(neighbors);
+            }
+        }
+
+        let selected: BTreeSet<_> = requested.iter().copied().collect();
+        let mut plan = CellEditPlan {
+            selected: selected.iter().copied().collect(),
+            dependencies: cells.difference(&selected).copied().collect(),
+            pages: 0,
+            objects: 0,
+            page_bytes: 0,
+        };
+        for page in self
+            .pages()
+            .iter()
+            .filter(|page| cells.contains(&page.cell))
+        {
+            plan.pages += 1;
+            plan.objects = plan
+                .objects
+                .checked_add(page.count)
+                .ok_or_else(|| invalid("Too many cell objects"))?;
+            plan.page_bytes = plan
+                .page_bytes
+                .checked_add(page.bytes())
+                .ok_or_else(|| invalid("Cell page size overflow"))?;
+        }
+        Ok(plan)
+    }
+}
+
 /// A bounded checkout includes the requested cells and any cells needed
 /// by the parent hierarchy. A commit can move rows across cell boundaries.
 pub struct CellSession {
@@ -160,10 +218,25 @@ impl CellSession {
         self.pages.len()
     }
     pub fn open(path: &Path, requested: &[Cell]) -> io::Result<(Self, WorldMap)> {
-        if requested.is_empty() {
-            return Err(invalid("Select a cell to edit"));
-        }
+        Self::open_bounded(path, requested, usize::MAX)
+    }
+    pub fn open_bounded(
+        path: &Path,
+        requested: &[Cell],
+        max_page_bytes: usize,
+    ) -> io::Result<(Self, WorldMap)> {
         let mut archive = SceneArchive::open(path)?;
+        let plan = archive.plan_edit(requested)?;
+        if plan.page_bytes > max_page_bytes {
+            return Err(io::Error::other(format!(
+                "Checkout needs {} bytes in {} pages including {} dependent cells, exceeding the {} byte budget",
+                plan.page_bytes,
+                plan.pages,
+                plan.dependencies.len(),
+                max_page_bytes
+            )));
+        }
+        let cells: BTreeSet<_> = plan.selected.into_iter().chain(plan.dependencies).collect();
         let observed = stamp(archive.source.get_ref())?;
         let bytes = archive.block(archive.metadata, archive.index.metadata)?;
         let mut doc: Document = serde_json::from_slice(&bytes)?;
@@ -172,22 +245,6 @@ impl CellSession {
         }
         if let Some(next) = archive.next_id {
             doc.next_id = next;
-        }
-        let mut edges = BTreeMap::<Cell, BTreeSet<Cell>>::new();
-        for page in archive.pages() {
-            for key in &page.related {
-                edges.entry(page.cell).or_default().insert(*key);
-                edges.entry(*key).or_default().insert(page.cell);
-            }
-        }
-        let mut cells = BTreeSet::new();
-        let mut pending = requested.to_vec();
-        while let Some(key) = pending.pop() {
-            if cells.insert(key)
-                && let Some(neighbors) = edges.get(&key)
-            {
-                pending.extend(neighbors);
-            }
         }
         let mut rows = vec![];
         let mut pages = BTreeMap::new();
@@ -431,7 +488,12 @@ mod tests {
             .members
             .extend([b, remote[1]]);
         std::fs::write(&path, encode(&map, map.document()?)?)?;
-        let (mut file, mut local) = MapFile::open_cells(&path, &[[1, 0]])?;
+        let plan = SceneArchive::open(&path)?.plan_edit(&[[1, 0], [1, 0]])?;
+        assert_eq!(plan.selected, vec![[1, 0]]);
+        assert_eq!(plan.dependencies, vec![[0, 0]]);
+        assert_eq!((plan.pages, plan.objects), (2, 2));
+        assert!(CellSession::open_bounded(&path, &[[1, 0]], plan.page_bytes - 1).is_err());
+        let (mut file, mut local) = MapFile::open_cells_bounded(&path, &[[1, 0]], plan.page_bytes)?;
         assert_eq!(local.objects.len(), 2);
         assert_eq!(local.scene.instances().len(), 1);
         assert_eq!(local.scene.layers["Gates"].members, BTreeSet::from([b]));

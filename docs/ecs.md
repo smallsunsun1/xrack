@@ -111,7 +111,7 @@ Use `advance` with elapsed time or `step` once per fixed clock event. Avoid feed
 
 The [transform graph](../crates/xrack-game/src/transform.rs) propagates parent changes to descendants, including through grouping nodes without a local transform. Use `reparent_preserving_world` to keep the world pose. A singular destination parent is rejected. `SceneFrame::interpolated` samples the last pair of committed poses. Rotation uses quaternion interpolation for decomposable transforms. Sheared matrices use coefficient interpolation.
 
-[PhysicsBridge](../crates/xrack-game/src/physics.rs) owns the host-local physics world. Attach `Body` and `LocalTransform` to the entity. Physics runs after the Physics stage and before PostUpdate. Dynamic bodies must be roots. Keep unit scale on rigid bodies and use visual children for model scale. The bridge supports spheres, boxes, fixed and spherical joints, kinematic targets, velocity writeback and contact enter/exit events. Removing a body or a referenced entity frees its bindings on the next step. Use `AnimationPlugin` with `Playback` and `AnimationState` to advance clips in PostUpdate.
+[PhysicsBridge](../crates/xrack-game/src/physics/mod.rs) owns the host-local physics world. Attach `Body` and `LocalTransform` to the entity. Physics runs after the Physics stage and before PostUpdate. Dynamic bodies must be roots. Keep unit scale on rigid bodies and use visual children for model scale. The bridge supports spheres, boxes, fixed and spherical joints, kinematic targets, velocity writeback and contact enter/exit events. Removing a body or a referenced entity frees its bindings on the next step. Use `AnimationPlugin` with `Playback` and `AnimationState` to advance clips in PostUpdate.
 
 ### Checked component fields
 
@@ -140,7 +140,7 @@ Use `#[derive(Component)]` for automatic field descriptions. Add `#[derive(Refle
 
 Use `#[inspect(label = "Yaw", min = -360, max = 360, step = 15)]` to describe an integer field. `Registry::inspect_fields` reads a component document or starts at its defaults. `FieldEdit::Set` parses a string, while `FieldEdit::Adjust` invokes the type's checked adjustment. Both return the visible values and the replacement document together. Commit the replacement through the same undo history as a transform edit. Custom types default to a text editor and can implement `PropertyValue::adjusted` to support increments.
 
-`Registry::apply` decodes all listed components from defaults before publishing changes. Unlisted components are retained. A failed decode leaves the world untouched. `WorldMap::set_components` and `WorldMap::instantiate_world` use the same keyed data for Tiled points. See [the editor preview](../crates/xrack-game-editor/src/play.rs) for an example of converting authored world positions into local transforms.
+`Registry::apply` decodes all listed components from defaults before publishing changes. Unlisted components are retained. A failed decode leaves the world untouched. `WorldMap::set_components` and `WorldMap::instantiate_world` use the same keyed data for Tiled points. See [the editor preview](../crates/xrack-game-editor/src/play/mod.rs) for an example of converting authored world positions into local transforms.
 
 ### Nested values, lists and component versions
 
@@ -328,7 +328,7 @@ fn main() -> Result<(), xrack_ecs::ScheduleError> {
 
 ## Scheduling and events
 
-The [scheduler](../crates/xrack-ecs/src/schedule.rs) validates names, dependencies, cycles and query access before invoking a system. Adding a system or changing execution mode invalidates the plan. `batches()` shows system names in execution order, grouped by zero-based wave number and eligibility for parallel execution.
+The [scheduler](../crates/xrack-ecs/src/schedule/mod.rs) validates names, dependencies, cycles and query access before invoking a system. Adding a system or changing execution mode invalidates the plan. `batches()` shows system names in execution order, grouped by zero-based wave number and eligibility for parallel execution.
 
 - Dependencies separate waves. Within a wave, direct writes are visible to later conflicting systems. Commands publish **only at the end of the wave**, in registration and then submission order. Use an explicit dependency to observe deferred changes.
 - Serial execution is the default. Parallel mode can run consecutive whole-world readers together. It can also run adjacent typed queries together when they share only read access. A writer excludes other accesses to its columns, including filters. A conflict starts a new batch in the same wave. The implementation borrows disjoint columns using safe Rust. Tokio workers handle parallel batches and the host participates in execution.
@@ -478,7 +478,7 @@ Frames use a little-endian byte length followed by versioned JSON. Each payload 
 
 ## Server inputs and client correction
 
-[AuthoritativeServer](../crates/xrack-game/src/network.rs) wraps a `GameApp`. Bind peer IDs to connections in the host. Submit at most one validated input batch per registered peer per tick. The server rejects old, duplicate, out-of-window and wrong-stream batches. Leaving clears that peer's future inputs. Each step makes `Inputs<I>` available in peer ID order, including an empty map on idle ticks. Select visible payloads with `snapshot` and send `StateFrame` packets over the host transport.
+[AuthoritativeServer](../crates/xrack-game/src/network/mod.rs) wraps a `GameApp`. Bind peer IDs to connections in the host. Submit at most one validated input batch per registered peer per tick. The server rejects old, duplicate, out-of-window and wrong-stream batches. Leaving clears that peer's future inputs. Each step makes `Inputs<I>` available in peer ID order, including an empty map on idle ticks. Select visible payloads with `snapshot` and send `StateFrame` packets over the host transport.
 
 `Prediction<S, I>` keeps a bounded history for one selected `NetId`. Use a complete frame to initialize, `predict` to save local steps and `reconcile` for an authoritative correction. A mismatch replaces the confirmed state and replays only newer inputs. On `HistoryExpired`, request a fresh authoritative snapshot and recreate the predictor. Keep the replay callback deterministic and free of external side effects. Include all state that affects the predicted object in `S`. The existing Ironwood room continues to use its own command protocol.
 
@@ -498,7 +498,7 @@ Removing a projected entity, switching its prefab key or filtering it out retire
 
 ## Persistence and replay
 
-[SceneSave](../crates/xrack-game/src/save.rs) persists one fixed-step boundary of a map-backed world. Call `SceneSave::capture` with the unchanged authored map, object layer, live world, registry and `app.time()`. The document records a schema version, the authored source, fixed-step duration, tick, checked registered records, local transforms, linear and angular velocities. The encoded file is limited to 16 MiB. `read` and `restore` validate it before handing back an isolated world and layer. Use `GameApp::resume_world` with the restored time, then reinstall host services and systems.
+[SceneSave](../crates/xrack-game/src/save/mod.rs) persists one fixed-step boundary of a map-backed world. Call `SceneSave::capture` with the unchanged authored map, object layer, live world, registry and `app.time()`. The document records a schema version, the authored source, fixed-step duration, tick, checked registered records, local transforms, linear and angular velocities. The encoded file is limited to 16 MiB. `read` and `restore` validate it before handing back an isolated world and layer. Use `GameApp::resume_world` with the restored time, then reinstall host services and systems.
 
 For a changing roster use `SceneSave::capture_live`. The version 2 format stores both a source document for revision checks and the current scene layout with its own next object ID. The loader also accepts version 1 saves. `capture_resource` and `RestoredScene::restore_resource` opt named Rust resources into persistence. They require `Resource + Reflect + Default`. Restore those resources before scheduling the new world. The studio uses this for simulation counters.
 

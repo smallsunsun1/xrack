@@ -195,3 +195,31 @@ fn terrain_filter_rejects_steep_slopes_and_masked_cells() -> io::Result<()> {
     assert!(trees.plants().unwrap().iter().all(|p| p.0[0] < 256));
     Ok(())
 }
+
+#[test]
+fn a_new_road_clears_only_its_footprint_and_rebuilds_canopies() -> io::Result<()> {
+    let before = Terrain::sample([16, 16], 100, |_| 0, |_| Surface::Grass)?;
+    let mut after = before.clone();
+    after.stroke_path(
+        &[[-4., 0.], [4., 0.]],
+        2.,
+        crate::terrain::Brush::GradeRoad { max_percent: 12 },
+        false,
+        1.,
+    )?;
+    let extent = [512, 256];
+    let kept = Plant([256, 230], Species::Oak, 95, 2);
+    let mut source = Foliage(Arc::new(Data::Inline(vec![
+        Plant([256, 128], Species::Fir, 110, 1),
+        kept,
+    ])));
+    let old = source.clone();
+    let (mut pages, _) = source.pack(extent)?;
+    assert!(pages.clear_new_corridors(extent, &before, &after).is_err());
+    assert_eq!(source.clear_new_corridors(extent, &before, &after)?, 1);
+    assert_eq!(source.plants().unwrap(), &[kept]);
+    let (pages, _) = source.pack(extent)?;
+    assert_eq!(pages.pages().unwrap()[0].proxies[0].center, kept.0);
+    assert_eq!(old.len(), 2);
+    Ok(())
+}

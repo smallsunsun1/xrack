@@ -15,7 +15,9 @@ struct Frame {
     collision: vec4f, // restitution, expired, caster LOD, maximum local light range
     cache:vec4u, // layer count, current compute layer, probes per layer, dirty levels and partial brick levels (bits 8..11)
     grids:array<vec4f,4>,
-    actor_offset:vec4f, // storage to current floating origin
+    actor_offset:vec4f, // storage to current floating origin, wind radius
+    wind:vec4f, // model-space XZ amplitude, reference height and Hz
+    response:vec4f, // transmission, sheen, light radius and history rejection
     commit_low:vec4u, // history write box and packed dispatch offset
     commit_high:vec4u,
     viewer:vec4f, // eye and sign, or a forward vector with w=0
@@ -79,4 +81,17 @@ fn light_cell(p:vec3f,origin:vec3f,scale:vec3f)->vec3u{
 }
 fn light_index(p:vec3u)->u32{
     return p.x+LIGHT_DIMS.x*(p.y+LIGHT_DIMS.y*p.z);
+}
+
+// A stable orthogonal cross on the emitter disk, shared by direct and cached paths.
+fn disk_axes(ray:vec3f)->mat2x3f {
+    let axis=ray*inverseSqrt(max(dot(ray,ray),1e-10));
+    let tangent=cross(axis,select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(axis.y)>0.95));
+    let u=tangent*inverseSqrt(max(dot(tangent,tangent),1e-10))*(frame.response.z*0.65);
+    return mat2x3f(u,cross(axis,u));
+}
+fn disk_ray(ray:vec3f, tap:u32)->vec3f {
+    let axes=disk_axes(ray);
+    let d=select(axes[0],axes[1],tap>=2u);
+    return ray+select(d,-d,(tap&1u)!=0u);
 }

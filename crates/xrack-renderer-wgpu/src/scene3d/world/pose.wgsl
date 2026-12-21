@@ -99,7 +99,7 @@ fn sample_local(actor:Actor,j:u32,seconds:f32)->mat4x4f{
 }
 fn cull(actor:Actor)->bool{
     let p=vec4f((actor.root.xyz + frame.actor_offset.xyz),1.);
-    let r=actor.tint.w*actor.root.w;
+    let r=(actor.tint.w+frame.actor_offset.w)*actor.root.w;
     let w=frame.clip[3];
     return outside(w+frame.clip[0],p,r)||outside(w-frame.clip[0],p,r)
         || outside(w+frame.clip[1],p,r)||outside(w-frame.clip[1],p,r)
@@ -109,7 +109,7 @@ fn cull(actor:Actor)->bool{
 // contributor, including objects outside the main camera's frustum.
 fn desired_level(id:u32)->u32{
     let a=actors[id];
-    let r=a.root.w*a.tint.w;
+    let r=a.root.w*(a.tint.w+frame.actor_offset.w);
     let previous=flags[id]&0x7fffffffu;
     var flag=0u;
     if !cull(a){

@@ -17,6 +17,8 @@ export component Workbench inherits Rectangle {
     in property <[Entry]> documents;
     in property <[BoneMarker]> bones;
     private property <bool> show-bones:true;
+    private property <bool> layer-tools:false;
+    private property <bool> layer-preview <- root.mode==5 && root.layer-tools && root.data.layer-mode!="";
     private property <meshasset3d> no-mesh;
     in property <[Entry]> rows;
     in property <[Entry]> links;
@@ -81,11 +83,11 @@ export component Workbench inherits Rectangle {
     private property <bool> show-mesh <- root.data.has-mesh && ((root.mode!=4 && root.mode!=10) || root.geometry==2);
     private property <float> collider-scale <- root.data.radius * 0.02 * 2.2 / Math.max(0.01,root.data.visual-size);
     function tab(index:int){root.tree-open=false;root.swapping=false;
-        root.playing=false;root.code=false;root.geometry=0;root.orbiting=false;root.show-rig=false;
+        root.playing=false;root.code=false;root.geometry=0;root.orbiting=false;root.show-rig=false;root.layer-tools=false;
         root.command.emit("wb-tab",index);
         work-list.scroll-to(0px,0px);
     }
-    public function reset-view(){root.tree-open=false;root.swapping=false;root.doc-menu=false;root.playing=false;root.code=false;root.orbiting=false;root.geometry=0;root.show-rig=false;}
+    public function reset-view(){root.tree-open=false;root.swapping=false;root.doc-menu=false;root.playing=false;root.code=false;root.orbiting=false;root.geometry=0;root.show-rig=false;root.layer-tools=false;}
     public function search(){search-work.focus();}
     function scrub(x:length){root.playing=false;root.edit-text="";root.seconds=Math.max(0,Math.min(1,(x - 4px)/432px))*root.data.duration;}
     function tick(){
@@ -162,10 +164,13 @@ export component Workbench inherits Rectangle {
                     position <- root.show-mesh ? Point3D.new(root.data.ox,root.data.oy,root.data.oz) : Point3D.new(0,0,0);
                     scale <- root.show-mesh ? Vector3D.new(root.data.k,root.data.k,root.data.k) : (root.mode==4 || root.mode==10) && root.geometry==0 ? Vector3D.new(1.26,1.26,1.26) : Vector3D.new(1.72,1.72,1.72);
                     color <- root.data.finish.valid || root.show-mesh ? #ffffff : #799ccc;material <- root.data.finish;
-                    animation <- root.data.clip;animation-time <- root.mode==7 ? root.phase*root.data.mix.base-length : root.seconds;animation-loop <- root.mode==7;
+                    animation <- root.layer-preview ? root.data.layer-base : root.data.clip;animation-time <- root.mode==7 ? root.phase*root.data.mix.base-length : root.seconds;animation-loop <- root.mode==7 || root.layer-preview;
                     animation-to <- root.data.mix.side;animation-to-time <- root.phase*root.data.mix.side-length;
                     animation-to-loop:true;animation-blend <- root.data.mix.side-weight;
-                    animation-layers <- root.mode==7 && root.data.tree ? root.tree-layers : root.mode==7 && root.data.mix.vertical-weight>0 ? [SpaceLayer {
+                    animation-layers <- root.layer-preview ? [SpaceLayer {
+                        clip:root.data.clip,time:root.seconds,looping:true,weight:root.data.layer-weight/100.0,
+                        mode:root.data.layer-mode,root-node:root.data.layer-root
+                    }] : root.mode==7 && root.data.tree ? root.tree-layers : root.mode==7 && root.data.mix.vertical-weight>0 ? [SpaceLayer {
                         clip:root.data.mix.vertical,time:root.phase*root.data.mix.vertical-length,looping:true,
                         weight:root.data.mix.vertical-weight,mode:"blend",root-node:""
                     }] : root.no-layers;}
@@ -195,14 +200,17 @@ export component Workbench inherits Rectangle {
             }
             Rectangle {visible <- root.mode==5 && Model.count(root.bones)>0;x:10px;y:44px;width:430px;height:30px;background:#00000000;
                 rig-orbit := Tool {width:55px;height:28px;title <- @tr("orbit");active <- !root.posing;run=>{root.command.emit("wb-rig-mode",0);}}
-                rig-fk := Tool {x:60px;width:49px;height:28px;title:"FK";active <- root.data.rig-mode==1;run=>{root.playing=false;root.orbiting=false;root.show-bones=true;root.command.emit("wb-rig-mode",1);}}
-                rig-ik := Tool {x:114px;width:49px;height:28px;title:"IK";active <- root.data.rig-mode==2;run=>{root.playing=false;root.orbiting=false;root.show-bones=true;root.command.emit("wb-rig-mode",2);}}
+                rig-fk := Tool {x:60px;width:49px;height:28px;title:"FK";active <- root.data.rig-mode==1;run=>{root.playing=false;root.orbiting=false;root.show-bones=true;root.layer-tools=false;root.command.emit("wb-rig-mode",1);}}
+                rig-ik := Tool {x:114px;width:49px;height:28px;title:"IK";active <- root.data.rig-mode==2;run=>{root.playing=false;root.orbiting=false;root.show-bones=true;root.layer-tools=false;root.command.emit("wb-rig-mode",2);}}
                 for i in 3 : Tool {visible <- root.data.rig-mode==1;x <- 185px+i*49px;width:44px;height:28px;active <- root.data.rig-axis==i;title <- i==0 ? "X": i==1 ? "Y":"Z";run=>{root.command.emit("wb-rig-axis",i);}}
                 chain-down := Tool {visible <- root.data.rig-mode==2;x:178px;width:36px;height:28px;title:"−";run=>{root.command.emit("wb-rig-length",root.data.rig-links - 1);}}
                 Text {visible <- root.data.rig-mode==2;x:222px;y:7px;width:67px;color:#cfdef2;font-size:12px;text <- (@tr("chain") + " ")+root.data.rig-links;}
                 chain-up := Tool {visible <- root.data.rig-mode==2;x:278px;width:36px;height:28px;title:"+";run=>{root.command.emit("wb-rig-length",root.data.rig-links+1);}}
                 flip-pole := Tool {visible <- root.data.rig-mode==2 && root.data.rig-links==2;x:320px;width:106px;height:28px;title <- @tr("flip-bend");active <- root.data.rig-flip;run=>{root.command.emit("wb-rig-pole",0);}}
             }
+            layer-tools-toggle := Tool {visible <- root.mode==5 && !root.posing;x:10px;y:256px;width:128px;height:30px;
+                active <- root.layer-tools;title <- @tr("clip-layers", count:root.data.layer-count);
+                run=>{root.layer-tools=!root.layer-tools;root.playing=false;}}
             map-open := Tool {visible <- root.mode==5;x:146px;y:256px;width:86px;height:30px;title <- @tr("retarget");run=>{root.tab(8);}}
             open-space := Tool {visible <- root.mode==5;x:238px;y:256px;width:102px;height:30px;title <- @tr("blend-space");run=>{root.tab(7);}}
             return-clips := Tool {visible <- root.mode==7 || root.mode==8;x:329px;y:256px;width:110px;height:30px;title <- @tr("edit-tracks");run=>{root.tab(5);}}
@@ -211,7 +219,7 @@ export component Workbench inherits Rectangle {
             Text {x:13px;y:12px;width:224px;color:#a7c5ed;font-size:12px;text <- root.mode==9 ? @tr("particle-system-gpu-preview") : root.mode==10 ? (root.data.comparing ? @tr("parent-material-gpu-preview") : @tr("material-instance-gpu-preview")) : root.data.asset-name;}
             pin-asset := Tool {visible <- root.mode>=4 && root.mode<=7 && root.data.has-mesh;x:246px;y:10px;width:94px;height:29px;title <- @tr("new-window");run=>{root.command.emit("wb-pin",0);}}
             bench-turntable := Tool {x:348px;y:10px;width:90px;height:29px;active <- root.orbiting;title <- @tr("auto-orbit");run=>{root.orbiting=!root.orbiting;}}
-            Text {visible <- root.mode!=7 || (!root.data.tree && !root.data.has-states);x:13px;y:270px;color:#7797bd;font-size:12px;width <- root.mode==5 ? 128px : 320px;text <- !root.posing ? @tr("drag-to-rotate-gpu-preview") : root.data.joint=="" ? @tr("select-a-joint-then-drag-in-the-preview") : root.data.joint+(root.data.rig-mode==1 ? "   /   FK" : "   /   IK");}
+            Text {visible <- (root.mode!=5 || root.posing) && (root.mode!=7 || (!root.data.tree && !root.data.has-states));x:13px;y:270px;color:#7797bd;font-size:12px;width <- root.mode==5 ? 128px : 320px;text <- !root.posing ? @tr("drag-to-rotate-gpu-preview") : root.data.joint=="" ? @tr("select-a-joint-then-drag-in-the-preview") : root.data.joint+(root.data.rig-mode==1 ? "   /   FK" : "   /   IK");}
             toggle-shape := Tool {visible <- root.mode==6;x:335px;y:256px;width:103px;height:30px;title <- @tr("collider");active <- root.show-shape;run=>{root.show-shape=!root.show-shape;}}
             wgsl-source := TextArea {visible <- root.code;x:2px;y:2px;width:446px;height:296px;read-only:true;font-family:"monospace";font-size:12px;wrap:char-wrap;color:#c9e2ff;background:#0e151f;text <- root.data.code;}
         }
@@ -410,7 +418,17 @@ export component Workbench inherits Rectangle {
             bench-edit-material := Tool {x:568px;y:60px;width:158px;title <- @tr("material-graph");accent:true;run=>{root.command.emit("wb-material",0);}}
         }
         Rectangle {visible <- root.mode==5;x:286px;y:439px;width:744px;height:118px;background:#202735;border-radius:6px;
-            Rectangle {x:6px;y:5px;width:440px;height:64px;background:#111926;border-radius:4px;
+            Rectangle {visible <- root.layer-tools;x:6px;y:5px;width:440px;height:68px;background:#111926;border-radius:4px;
+                Text {x:6px;y:7px;width:424px;font-size:12px;color:#aadddf;text <- root.data.layer-root=="" ? @tr("clip-layer-pick") : @tr("clip-layer-solo", joint:root.data.joint, clip:root.data.clip, base:root.data.layer-base);}
+                layer-add := Tool {x:5px;y:31px;width:85px;height:30px;title <- @tr("clip-layer-add");active <- root.data.layer-mode=="additive";run=>{root.command.emit("wb-layer-add",0);}}
+                layer-mix := Tool {x:94px;y:31px;width:69px;height:30px;title <- @tr("clip-layer-mix");active <- root.data.layer-mode=="blend";run=>{root.command.emit("wb-layer-mix",0);}}
+                layer-replace := Tool {x:167px;y:31px;width:78px;height:30px;title <- @tr("clip-layer-replace");active <- root.data.layer-mode=="override";run=>{root.command.emit("wb-layer-replace",0);}}
+                layer-minus := Tool {x:249px;y:31px;width:31px;height:30px;title:"−";run=>{root.command.emit("wb-layer-weight",-10);}}
+                Text {x:281px;y:39px;width:48px;font-size:12px;horizontal-alignment:center;color:#81d7b5;text <- root.data.layer-weight+"%";}
+                layer-plus := Tool {x:330px;y:31px;width:31px;height:30px;title:"+";run=>{root.command.emit("wb-layer-weight",10);}}
+                layer-remove := Tool {x:365px;y:31px;width:70px;height:30px;danger:true;title <- @tr("delete-2");run=>{root.command.emit("wb-layer-remove",0);}}
+            }
+            Rectangle {visible <- !root.layer-tools;x:6px;y:5px;width:440px;height:64px;background:#111926;border-radius:4px;
                 Path {width:440px;height:62px;viewbox-width:440;viewbox-height:62;stroke:#57d5b3;stroke-width:2px;fill:#00000000;commands <- root.data.curve;visible <- root.data.curve!="";}
                 Path {width:440px;height:62px;viewbox-width:440;viewbox-height:62;stroke:#d2fff2;stroke-width:4px;fill:#00000000;commands <- root.data.dots;visible <- root.data.dots!="";}
                 Rectangle {x <- 4px + root.seconds / Math.max(0.001,root.data.duration)*432px;width:2px;height:64px;background:#ffbf6c;}

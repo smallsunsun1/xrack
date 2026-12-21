@@ -83,6 +83,7 @@ export struct BenchData {
     gpu-kib:int,voxel:bool,study-rows:[Entry],study-open:bool,study-pending:bool,shortcuts:[Entry],transfer-root:bool,input-clip:string,mapping-weight:int,
     object:int,scene:int,object-yaw:int,object-scale:int,
     review-import:bool,mix:SpaceMix, tree:bool,tree-leaf:bool,tree-fixed:bool,free-space:bool,auto-speed:bool, full-speed:int,
+    layer-root:string,layer-base:string,layer-mode:string,layer-weight:int,layer-count:int,
     driving:bool,foot-count:int,gait-count:int,gait-member:bool,live-rig:bool,balance-cm:int,pole-axis:int, limit:int, axis:int, axes:int, rig:string, rig-mode:int, rig-axis:int, rig-links:int, rig-flip:bool, joint:string,
     title:string, stats:string, info:string, warning:bool, variant:bool, binding:string,
     asset-name:string, model:meshasset3d, has-mesh:bool, k:float, ox:float, oy:float, oz:float,

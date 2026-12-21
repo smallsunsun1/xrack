@@ -227,6 +227,19 @@ impl Play {
                 imported,
                 asset,
                 surface: data.map(|v| v.material.clone()).unwrap_or_default(),
+                layers: data
+                    .into_iter()
+                    .flat_map(|pose| &pose.layers)
+                    .map(|layer| player_ui::PlayerLayer {
+                        clip: layer.clip.clone(),
+                        time: layer.time,
+                        looping: layer.looping,
+                        weight: layer.weight,
+                        mode: layer.mode.name().into(),
+                        root_node: layer.root.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
                 clip: clip.source,
                 seconds: clip.time,
                 looping: clip.looping,

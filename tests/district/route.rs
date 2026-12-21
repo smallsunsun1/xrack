@@ -31,10 +31,34 @@ fn bad(err: impl ToString) -> String {
     err.to_string()
 }
 
-pub fn cook(path: &Path) -> std::io::Result<Snapshot> {
-    cook_sections(path, SEGMENTS)
+const FIRST_TILE: u32 = 8;
+use xrack::game::terrain::{Surface, Terrain};
+pub fn cook(path: &Path, relief: bool) -> std::io::Result<Snapshot> {
+    cook_sections(path, SEGMENTS, relief)
 }
-fn cook_sections(path: &Path, segments: u32) -> std::io::Result<Snapshot> {
+fn elevation_tile(index: u32) -> std::io::Result<Terrain> {
+    Terrain::sample(
+        [64, 64],
+        200,
+        |[x, z]| {
+            let bank = ((x.abs() - 36.) / 24.).clamp(0., 1.);
+            let border = ((64. - z.abs()) / 24.).clamp(0., 1.);
+            let hill = (z * 0.09 + index as f64).cos() * (x * 0.15).sin();
+            (bank * bank * border * border * (520. + 330. * hill) - 8.).round() as i16
+        },
+        |[x, _]| {
+            if x.abs() < 24. {
+                Surface::Road
+            } else {
+                Surface::Grass
+            }
+        },
+    )
+}
+fn tile_pose(segment: u32) -> Transform3D {
+    pose([0., 0., -(segment as f64 + 0.5) * CELL_METERS], 0., 1.)
+}
+fn cook_sections(path: &Path, segments: u32, relief: bool) -> std::io::Result<Snapshot> {
     let base = Snapshot::open(path)?;
     if base.revision().is_some() {
         return Err(std::io::Error::new(
@@ -67,6 +91,15 @@ fn cook_sections(path: &Path, segments: u32) -> std::io::Result<Snapshot> {
         }
     }
     for segment in 0..segments {
+        let terrain = if relief {
+            let tile = elevation_tile(segment % LIVE)?;
+            if segment < LIVE {
+                tile.publish(base.cache(), &mut edit, FIRST_TILE + segment)?;
+            }
+            Some(tile)
+        } else {
+            None
+        };
         let mut groups: BTreeMap<Cell, Vec<Object>> = BTreeMap::new();
         for mut row in cast.iter().cloned() {
             let pos = WorldPosition::new([0, 0], row.position)?;
@@ -90,10 +123,14 @@ fn cook_sections(path: &Path, segments: u32) -> std::io::Result<Snapshot> {
                     ((u64::from(index) * 7919 + u64::from(segment) * 131) % u64::from(count)) as f64
                         / f64::from(count)
                 };
-                let p = WorldPosition::new(
-                    [0, -1 - i64::from(segment)],
-                    [x, 0., fraction * CELL_METERS],
-                )?;
+                let z = fraction * CELL_METERS;
+                let y = terrain
+                    .as_ref()
+                    .filter(|_| x.abs() <= CELL_METERS * 0.5)
+                    .map_or(0., |tile| {
+                        tile.elevation([x, z - CELL_METERS * 0.5]).max(0.)
+                    });
+                let p = WorldPosition::new([0, -1 - i64::from(segment)], [x, y, z])?;
                 id += 1;
                 let mut row = Object::new(
                     PersistentId::authored(segment + 1, id),
@@ -238,6 +275,7 @@ struct Pending {
 }
 pub struct Travel {
     resident: BTreeMap<u32, Vec<StaticPage>>,
+    terrain: Vec<Entity>,
     pending: Option<Pending>,
     pub center: u32,
     watch: Vec<(Entity, Authored, RenderSlot)>,
@@ -269,6 +307,59 @@ impl Travel {
         }
         let mut app = GameApp::new(STEP).map_err(bad)?;
         let mut drivers = Drivers::default();
+        let mut terrain = vec![];
+        if snapshot.asset(FIRST_TILE).is_some() {
+            use xrack::game::physics::Colliders;
+            let tiles = (0..LIVE)
+                .map(|n| Terrain::load(snapshot, FIRST_TILE + n))
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(bad)?;
+            let meshes = tiles
+                .iter()
+                .map(Terrain::rigid_mesh)
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(bad)?;
+            render.add_asset(
+                FIRST_TILE,
+                xrack::engine::RenderAsset::rigid_set(meshes)?.capacity(LIVE),
+            )?;
+            render.set_lighting(
+                FIRST_TILE,
+                Frame {
+                    lights: city_load::lights(0.),
+                    ambient: [0.43, 0.52, 0.68],
+                    ..Default::default()
+                },
+            )?;
+            for (i, tile) in tiles.iter().enumerate() {
+                if tile.extent() != [CELL_METERS; 2]
+                    || !tile.joins(&tiles[(i + 1) % tiles.len()], [0, -1])
+                {
+                    return Err("Mismatched terrain edge or cell dimensions".into());
+                }
+                terrain.push(app.world.spawn((
+                    Model {
+                        prefab: FIRST_TILE,
+                        transform: Transform3D::default(),
+                    },
+                    RenderStyle {
+                        radius: 96.,
+                        binding: xrack::renderer::gpu_world::Instance {
+                            mesh: i as u32,
+                            ..Default::default()
+                        },
+                        tint: [0.32, 0.46, 0.24],
+                        ..Default::default()
+                    },
+                    LocalTransform(tile_pose(i as u32)),
+                    Body::new(
+                        BodyMode::Fixed,
+                        Shape::Box(Vector3D::new(CELL_METERS, 1., CELL_METERS)),
+                    ),
+                    Colliders(vec![tile.collision_shape(tile.extent()).map_err(bad)?].into()),
+                )));
+            }
+        }
         let schema = render.schema();
         let mut resident = BTreeMap::new();
         for i in 0..LIVE {
@@ -343,7 +434,9 @@ impl Travel {
         ));
         app.propagate();
         let stats = render.extract(&app.world, app.time(), 0., Default::default())?;
-        if stats.visible != course.active() || stats.batches != 7 {
+        if stats.visible != course.active() + terrain.len()
+            || stats.batches != 7 + usize::from(!terrain.is_empty())
+        {
             return Err(format!("invalid starting layout: {stats:?}"));
         }
         let mut watch = vec![];
@@ -367,6 +460,7 @@ impl Travel {
             runtime,
             Self {
                 resident,
+                terrain,
                 pending: None,
                 watch,
                 lead,
@@ -384,6 +478,9 @@ impl Travel {
                 moving_bodies: 0,
             },
         ))
+    }
+    pub fn terrain_count(&self) -> usize {
+        self.terrain.len()
     }
     /// One in-flight section. Predict the next request but do not evict until
     /// the actual vehicle has crossed a cell boundary. No waiting on the UI.
@@ -477,6 +574,15 @@ impl Travel {
                 .remove(&job.outgoing)
                 .ok_or("missing section")?;
             self.resident.insert(job.incoming, pages);
+            if let Some(&id) = self.terrain.get((job.outgoing % LIVE) as usize) {
+                let next = tile_pose(job.incoming);
+                let w = &mut runtime.app.world;
+                w.get_mut::<LocalTransform>(id)
+                    .ok_or("Missing terrain transform")?
+                    .0 = next;
+                *w.get_mut::<GlobalTransform>(id)
+                    .ok_or("Missing terrain world pose")? = GlobalTransform::stationary(next);
+            }
             self.center = if job.incoming > job.outgoing {
                 self.center + 1
             } else {
@@ -517,7 +623,8 @@ impl Travel {
                 self.moving_bodies += 1;
             }
             if !w.has::<GlobalTransform>(self.walker)
-                || rt.app.host.physics.body_count() != self.course.dynamic() + 2
+                || rt.app.host.physics.body_count()
+                    != self.course.dynamic() + 2 + self.terrain.len()
             {
                 return Err("traffic or physics disconnected".into());
             }
@@ -545,6 +652,13 @@ impl Travel {
                 self.completed, self.wheels_seen
             ));
         }
+        for (i, &id) in self.terrain.iter().enumerate() {
+            if rt.app.world.get::<LocalTransform>(id).map(|p| p.0) != Some(tile_pose(i as u32))
+                || rt.render.slot(id).is_none()
+            {
+                return Err("Terrain failed to return with the original section".into());
+            }
+        }
         for (&segment, pages) in &self.resident {
             for &(id, owner) in pages.iter().flat_map(StaticPage::members) {
                 if owner.key.0 >> 32 != u64::from(segment + 1)
@@ -563,7 +677,7 @@ impl Travel {
 fn continuous_drive_keeps_actor_and_physics_state_round_trip()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let data = Arc::new(cook_sections(dir.path(), LIVE + 1)?);
+    let data = Arc::new(cook_sections(dir.path(), LIVE + 1, true)?);
     let workers = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
         .build()?;
@@ -598,9 +712,9 @@ fn continuous_drive_keeps_actor_and_physics_state_round_trip()
         }
         let frame = runtime.step()?;
         assert_eq!(frame.time.tick, tick);
-        assert_eq!(frame.render.visible, ACTIVE);
+        assert_eq!(frame.render.visible, ACTIVE + LIVE as usize);
         assert!(!frame.render.reconciled);
-        assert!(frame.render.inspected <= 1524);
+        assert!(frame.render.inspected <= 1524 + LIVE as usize);
         assert_eq!(runtime.render.slot(retained.0), address);
         route.check(&runtime, 1.)?;
     }

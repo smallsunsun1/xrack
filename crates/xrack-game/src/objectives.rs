@@ -99,3 +99,134 @@ impl Campaign {
         !plan.is_empty() && plan.len() == self.progress.len() && self.current(plan).is_none()
     }
 }
+
+use xrack_ecs::{Entity, Reflect, Schedule, Stage, System};
+
+/// An ordered chain credited from committed ECS events. Only the objective
+/// that was current at the start of a tick receives credit that tick.
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Objective {
+    #[default]
+    Defeat,
+    Cast,
+    Collect(#[inspect(min = 1)] u32),
+}
+
+#[derive(Reflect, Clone, Debug)]
+pub struct QuestStage {
+    pub objective: Objective,
+    #[inspect(min = 1)]
+    pub target: u32,
+    /// Empty means no reward. Named facts can advance dialogue or a cutscene.
+    pub fact: String,
+    pub award: i64,
+}
+impl Default for QuestStage {
+    fn default() -> Self {
+        Self {
+            objective: Objective::Defeat,
+            target: 1,
+            fact: String::new(),
+            award: 0,
+        }
+    }
+}
+
+#[derive(Component, Reflect, Clone, Debug, Default)]
+pub struct QuestLog {
+    pub stages: Vec<QuestStage>,
+    pub stage: u32,
+    pub progress: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuestAdvanced {
+    pub actor: Entity,
+    pub completed: u32,
+    pub finished: bool,
+}
+
+impl QuestLog {
+    pub fn valid(&self) -> bool {
+        self.stages.len() <= 256
+            && self.stages.iter().all(|s| {
+                s.target > 0
+                    && s.objective != Objective::Collect(0)
+                    && (s.award == 0 || !s.fact.trim().is_empty())
+            })
+            && (self.stage as usize) <= self.stages.len()
+            && self
+                .stages
+                .get(self.stage as usize)
+                .map_or(self.progress == 0, |s| self.progress < s.target)
+    }
+}
+
+pub(crate) fn install_quests(schedule: &mut Schedule) {
+    use crate::{
+        activity::Facts,
+        combat::{CombatEvent, SkillActivation},
+        inventory::LootEvent,
+    };
+    schedule.system(
+        "activity.quests",
+        &[],
+        System::write(|world, out| {
+            if world.query::<QuestLog>().next().is_none() {
+                return;
+            }
+            let mut credits = Vec::new();
+            for &event in world.current_events::<CombatEvent>() {
+                if let CombatEvent::Defeated { source, .. } = event {
+                    credits.push((source, Objective::Defeat, 1u32));
+                }
+            }
+            for event in world.current_events::<SkillActivation>() {
+                credits.push((event.source, Objective::Cast, 1));
+            }
+            for drop in world
+                .current_events::<LootEvent>()
+                .iter()
+                .filter(|e| e.result.is_ok())
+            {
+                credits.push((drop.recipient, Objective::Collect(drop.item.id), drop.count));
+            }
+            let mut rewarded = std::collections::BTreeSet::new();
+            for (actor, objective, amount) in credits {
+                if rewarded.contains(&actor) {
+                    continue;
+                }
+                let Some(log) = world.get_mut::<QuestLog>(actor) else {
+                    continue;
+                };
+                let Some(stage) = log.stages.get(log.stage as usize) else {
+                    continue;
+                };
+                if stage.objective != objective || !log.valid() {
+                    continue;
+                }
+                log.progress = log.progress.saturating_add(amount).min(stage.target);
+                if log.progress != stage.target {
+                    continue;
+                }
+                let (name, amount) = (stage.fact.clone(), stage.award);
+                let completed = log.stage;
+                log.stage += 1;
+                log.progress = 0;
+                let finished = log.stage as usize == log.stages.len();
+                if amount != 0
+                    && let Some(facts) = world.resource_mut::<Facts>()
+                {
+                    facts.set(&name, facts.value(&name).saturating_add(amount));
+                }
+                rewarded.insert(actor);
+                out.send(QuestAdvanced {
+                    actor,
+                    completed,
+                    finished,
+                });
+            }
+        })
+        .in_stage(Stage::PostUpdate),
+    );
+}

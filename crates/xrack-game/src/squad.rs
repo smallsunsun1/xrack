@@ -22,8 +22,24 @@ pub struct SquadGoal {
     pub target: [f64; 2],
     path: Vec<[f64; 2]>,
     next: usize,
+    waiting: u32,
+    retry: u32,
+    stalled: u32,
+    distance: Option<f64>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct RouteStats {
+    pub attempted: usize,
+    pub blocked: usize,
+    pub waiting: usize,
+    pub oldest_wait: u32,
+    pub stalled: usize,
+}
+
 pub struct SquadNavigation {
+    replans: usize,
+    stats: RouteStats,
     mesh: NavigationMesh,
     solver: CrowdSolver,
     obstacles: Vec<NavigationMeshObstacle3D>,
@@ -76,6 +92,8 @@ impl SquadNavigation {
             mesh,
             solver: Default::default(),
             obstacles: vec![],
+            replans: 8,
+            stats: RouteStats::default(),
         })
     }
     fn refresh(&mut self, w: &World, members: &[Entity]) -> Result<bool, &'static str> {
@@ -133,7 +151,7 @@ impl SquadNavigation {
         Some(SquadGoal {
             target,
             path,
-            next: 0,
+            ..Default::default()
         })
     }
     /// All members or none. Preserve user assignment order when laying out slots.
@@ -173,10 +191,65 @@ impl SquadNavigation {
         }
         Ok(())
     }
+    /// Limit follow-up path searches. New formations still validate every slot
+    /// before committing the initial order.
+    pub fn set_replan_budget(&mut self, count: usize) -> Result<(), &'static str> {
+        if !(1..=64).contains(&count) {
+            return Err("expected 1 to 64 replans per step");
+        }
+        self.replans = count;
+        Ok(())
+    }
+    pub fn stats(&self) -> RouteStats {
+        self.stats
+    }
+    fn replan(&mut self, w: &mut World, ids: &[Entity], changed: bool) -> Result<(), &'static str> {
+        let mut queue = Vec::new();
+        for &id in ids {
+            if w.get::<Vitals>(id).is_some_and(|v| !v.alive()) {
+                continue;
+            }
+            let route = w.get_mut::<SquadGoal>(id).ok_or("missing route")?;
+            if changed || route.stalled >= 30 {
+                self.stats.stalled += usize::from(route.stalled >= 30);
+                route.stalled = 0;
+                route.waiting = route.waiting.max(1);
+                route.retry = 0;
+            }
+            if route.waiting > 0 {
+                route.waiting = route.waiting.saturating_add(1);
+                route.retry = route.retry.saturating_sub(1);
+                if route.retry == 0 {
+                    queue.push((std::cmp::Reverse(route.waiting), id, route.target));
+                }
+            }
+        }
+        // Stable order on equal ages prevents a frequently changing obstacle
+        // from starving the end of the formation.
+        queue.sort_by_key(|v| v.0);
+        for (_, id, target) in queue.into_iter().take(self.replans) {
+            self.stats.attempted += 1;
+            if let Some(path) = self.route(w, id, target) {
+                w.insert(id, path).map_err(|_| "missing actor")?;
+            } else {
+                let route = w.get_mut::<SquadGoal>(id).ok_or("missing route")?;
+                route.retry = 15;
+                route.path.clear();
+                route.next = 0;
+                self.stats.blocked += 1;
+            }
+        }
+        for (_, route) in w.query::<SquadGoal>() {
+            self.stats.waiting += usize::from(route.waiting > 0);
+            self.stats.oldest_wait = self.stats.oldest_wait.max(route.waiting.saturating_sub(1));
+        }
+        Ok(())
+    }
     pub fn step(&mut self, w: &mut World, seconds: f64) -> Result<(), &'static str> {
         if !seconds.is_finite() || seconds <= 0. {
             return Err("invalid step");
         }
+        self.stats = RouteStats::default();
         let ids: Vec<_> = w.ordered::<SquadGoal>().map(|(id, _)| id).collect();
         if ids.is_empty() {
             return Ok(());
@@ -185,27 +258,31 @@ impl SquadNavigation {
             return Err("squad limit exceeded");
         }
         let changed = self.refresh(w, &ids)?;
+        self.replan(w, &ids, changed)?;
         let mut actors = Vec::new();
         for (i, &id) in ids.iter().enumerate() {
             let pos = current(w, id).ok_or("missing pose")?;
-            let goal = w.get::<SquadGoal>(id).ok_or("missing route")?.target;
-            if changed {
-                let updated = self.route(w, id, goal).unwrap_or_else(|| SquadGoal {
-                    target: goal,
-                    ..Default::default()
-                });
-                let _ = w.insert(id, updated);
-            }
             let alive = w.get::<Vitals>(id).is_none_or(Vitals::alive);
             let route = w.get_mut::<SquadGoal>(id).ok_or("missing route")?;
             let mut preferred = Vector3D::default();
-            while alive && let Some(&[x, z]) = route.path.get(route.next) {
+            while alive
+                && route.waiting == 0
+                && let Some(&[x, z]) = route.path.get(route.next)
+            {
                 let dx = x - pos.x;
                 let dz = z - pos.z;
                 let d = dx.hypot(dz);
                 if d < 0.06 {
                     route.next += 1;
+                    route.distance = None;
+                    route.stalled = 0;
                     continue;
+                }
+                if route.distance.is_some_and(|last| d >= last - 1e-5) {
+                    route.stalled = route.stalled.saturating_add(1);
+                } else {
+                    route.distance = Some(d);
+                    route.stalled = 0;
                 }
                 let f = 6_f64.min(d / seconds) / d;
                 preferred = Vector3D::new(dx * f, 0., dz * f);
@@ -265,4 +342,39 @@ fn formation_stays_separated_and_goes_around_a_barrier() {
         let p = current(&w, id).unwrap();
         assert!(p.x > 3.8, "{p:?}");
     }
+}
+
+#[test]
+fn queued_routes_are_fair_and_blocked_members_retry() {
+    let mut nav = SquadNavigation::bake([20., 16.], |_| true).unwrap();
+    assert!(nav.set_replan_budget(0).is_err());
+    nav.set_replan_budget(1).unwrap();
+    let mut world = World::new();
+    let ids = [-2., 0., 2.].map(|z| world.spawn((LocalTransform::at(-5., 0., z),)));
+    nav.order(&mut world, &ids, [4., 0.]).unwrap();
+    for expected in [2u32, 1, 0] {
+        nav.stats = RouteStats::default();
+        nav.replan(&mut world, &ids, true).unwrap();
+        assert_eq!(nav.stats().attempted, 1);
+        assert_eq!(
+            nav.stats().oldest_wait,
+            if expected == 0 { 2 } else { 3 - expected }
+        );
+    }
+    assert_eq!(world.get::<SquadGoal>(ids[2]).unwrap().waiting, 0);
+    nav.set_replan_budget(3).unwrap();
+    let goal = world.get_mut::<SquadGoal>(ids[0]).unwrap();
+    goal.target = [999., 999.];
+    goal.stalled = 30;
+    nav.step(&mut world, 0.02).unwrap();
+    assert_eq!(nav.stats().blocked, 1);
+    let goal = world.get_mut::<SquadGoal>(ids[0]).unwrap();
+    goal.target = [4., 0.];
+    for _ in 0..14 {
+        nav.step(&mut world, 0.02).unwrap();
+        assert_eq!(nav.stats().attempted, 0);
+    }
+    nav.step(&mut world, 0.02).unwrap();
+    assert_eq!(nav.stats().attempted, 1);
+    assert_eq!(nav.stats().waiting, 0);
 }

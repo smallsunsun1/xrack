@@ -556,6 +556,22 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         )
         .unwrap();
     });
+    a.click("layer-tools-toggle");
+    b.click("layer-tools-toggle");
+    for (button, command) in [
+        ("layer-add", "wb-layer-add"),
+        ("layer-mix", "wb-layer-mix"),
+        ("layer-minus", "wb-layer-weight"),
+        ("layer-replace", "wb-layer-replace"),
+        ("layer-remove", "wb-layer-remove"),
+    ] {
+        a.click(button);
+        b.click(button);
+        assert_eq!(a.component().get_command(), command);
+        assert_eq!(live.get("command")?, Value::String(command.into()));
+    }
+    a.click("layer-tools-toggle");
+    b.click("layer-tools-toggle");
     for (button, command) in [
         ("insert-key", "wb-key-set"),
         ("prev-key", "wb-key-step"),
@@ -847,6 +863,10 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     }
     assert_eq!(a.component().get_ground_tool(), 10);
     assert_eq!(live.get("ground-tool")?, Value::Int(10));
+    a.click("grade-road");
+    b.click("grade-road");
+    assert_eq!(a.component().get_ground_tool(), 13);
+    assert_eq!(live.get("ground-tool")?, Value::Int(13));
     assert_eq!(a.component().get_hardness(), 10);
     assert_eq!(live.get("hardness")?, Value::Int(10));
     for (id, verb) in [
@@ -4026,6 +4046,23 @@ fn terrain_strokes_use_screen_hits_and_undo_as_one_operation()
     ui.click("undo");
     assert!(!ui.component().get_has_terrain());
     assert!(!ui.component().get_dirty());
+    ui.click("grade-road");
+    ui.update(|app| app.set_brush_strength(12));
+    drag(&mut ui, [560., 370.], [641., 370.])?;
+    assert!(
+        ui.component().get_has_terrain(),
+        "{}",
+        ui.component().get_notice()
+    );
+    ui.click("undo");
+    assert!(!ui.component().get_has_terrain());
+    // Restore the raised ground for the existing material stroke assertions.
+    ui.update(|app| {
+        app.set_ground_tool(0);
+        app.set_brush_strength(40);
+    });
+    drag(&mut ui, [560., 370.], [641., 370.])?;
+    ui.click("undo");
     ui.click("redo");
     ui.update(|app| app.set_ground_tool(8));
     drag(&mut ui, [560., 370.], [641., 370.])?;
@@ -6955,6 +6992,25 @@ fn workbench_edits_bone_pose_and_keeps_independent_document_cursors()
     assert!(ui.component().get_work_bones()[right].selected);
     field(&mut ui, left, "bone-pick");
     assert!(ui.component().get_work_bones()[left].selected);
+    ui.click("layer-tools-toggle");
+    ui.click("layer-add");
+    assert_eq!(
+        ui.component().get_work_data().layer_count,
+        1,
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(ui.component().get_work_data().layer_mode, "additive");
+    ui.click("layer-minus");
+    ui.click("layer-mix");
+    assert_eq!(ui.component().get_work_data().layer_weight, 90);
+    assert_eq!(ui.component().get_work_data().layer_mode, "blend");
+    ui.click("layer-remove");
+    assert_eq!(ui.component().get_work_data().layer_count, 0);
+    ui.click("clip-undo");
+    assert_eq!(ui.component().get_work_data().layer_weight, 90);
+    ui.click("clip-redo");
+    ui.click("layer-tools-toggle");
     let track = ui
         .component()
         .get_work_lines()
@@ -9538,21 +9594,23 @@ fn two_collaborators_respect_authoritative_cell_locks() -> Result<(), Box<dyn st
             }
             assert!(connect.is_finished());
             let (mut owner, mut other) = connect.await??;
-            owner.reserve_cell(Some([0, 0]))?;
+            assert!(owner.reserve_cells((0..65).map(|x| [x, 0])).is_err());
+            owner.reserve_cells([[0, 0], [1, 0], [1, 0]])?;
             for _ in 0..100 {
                 host.poll(&reg, |_| Ok(()))?;
                 owner.sync(&map, &reg)?;
                 other.sync(&map, &reg)?;
-                if other.reserved_cells().next().is_some() {
+                if other.reserved_cells().count() == 2 && owner.reserved_cells().count() == 2 {
                     break;
                 }
                 wait().await;
             }
             assert!(owner.reserved_cells().any(|(_, _, own)| own));
             assert!(other.reserved_cells().any(|(_, _, own)| !own));
-            other.reserve_cell(Some([0, 0]))?;
+            assert_eq!(other.reserved_cells().count(), 2);
+            other.reserve_cells([[1, 0], [2, 0]])?;
             let mut edit = map.clone();
-            edit.get_mut(b).unwrap().at = [40, 35];
+            edit.get_mut(b).unwrap().at = [140, 35];
             for _ in 0..100 {
                 other.sync(&edit, &reg)?;
                 host.poll(&reg, |_| Ok(()))?;
@@ -9562,6 +9620,8 @@ fn two_collaborators_respect_authoritative_cell_locks() -> Result<(), Box<dyn st
                 wait().await;
             }
             assert!(other.conflicted());
+            assert_eq!(other.reserved_cells().count(), 2);
+            assert!(!other.reserved_cells().any(|(_, _, own)| own));
             assert_eq!(host.document(), &map);
             let mut unlocked = other.accept_remote()?;
             owner.reserve_cell(None)?;
@@ -12556,5 +12616,130 @@ fn clip_curves_reach_pose_queries_and_scene_history() -> Result<(), Box<dyn std:
     );
     app.invoke_action("redo".into());
     assert_eq!(save(&mut app)?, map);
+    Ok(())
+}
+
+#[test]
+fn failed_frame_readback_blocks_publication_for_the_whole_project() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("arena.xrgame");
+    let output = temp.path().join("release");
+    projects::create(&project, "arena")?;
+    let report = studio::preflight_with_frames(
+        &project,
+        studio::GameProfile::new()?,
+        studio::Preflight {
+            target: "content",
+            ticks: 2,
+            host: None,
+            output: Some(&output),
+            patch: None,
+        },
+        |_, _, _| panic!("An authored project should not launch a connected host"),
+        Some(&mut |_| Err(std::io::Error::other("GPU unavailable"))),
+        None,
+    );
+    assert!(!report.ready());
+    assert!(!output.exists());
+    let result: serde_json::Value = serde_json::from_str(&report.json()?)?;
+    assert_eq!(result["published"], false);
+    assert_eq!(result["replay"].as_array().unwrap().len(), 2);
+    for name in result["levels"].as_array().unwrap() {
+        assert!(
+            result["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|check| check["level"] == *name
+                    && check["stage"] == "studio_frame"
+                    && check["error"] == "GPU unavailable"),
+            "{result}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn vector_motor_ports_match_native_callbacks_and_restore() -> std::io::Result<()> {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+    use xrack_ecs::Inspection;
+    use xrack_game::{map::WorldMap, physics::CharacterMotor};
+    use xrack_runtime::Vector3D;
+
+    let mut native = motor_ui::ActorLogic::new();
+    let velocity = Rc::new(Cell::new(Vector3D::default()));
+    let output = velocity.clone();
+    native.on_set_velocity(move |v| output.set(v));
+    let input = velocity.clone();
+    native.on_read_velocity(move || input.get());
+    native.invoke_tick(0, 100);
+    let v = velocity.get();
+    assert_eq!(v, Vector3D::new(2., 0., -1.));
+
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let id = map.place("actor", [1500, 1200])?;
+    let actor = studio::logic::ActorSource {
+        source: include_str!("samples/motor.xr").into(),
+        ..Default::default()
+    };
+    map.set_components(
+        id,
+        [
+            (
+                studio::logic::NAME.into(),
+                Inspection::collect(&actor).stored,
+            ),
+            (
+                "CharacterMotor".into(),
+                Inspection::collect(&CharacterMotor::default()).stored,
+            ),
+        ]
+        .into(),
+    )?;
+    let mut simulation = studio::Simulation::new(map, Default::default(), false)?;
+    simulation.advance_to(Duration::from_millis(40))?;
+    let loaded = simulation.restored(&simulation.checkpoint()?)?;
+    for game in [&simulation, &loaded] {
+        let entity = game.session.entity(id).unwrap();
+        let motor = game
+            .session
+            .runtime
+            .app
+            .world
+            .get::<CharacterMotor>(entity)
+            .unwrap();
+        assert_eq!(motor.velocity, [v.x, v.y, v.z]);
+    }
+    Ok(())
+}
+
+#[test]
+fn trial_input_checks_the_entire_clock_and_every_event() -> std::io::Result<()> {
+    use std::fs;
+    use studio::TrialBatch;
+    let file = tempfile::NamedTempFile::new()?;
+    let path = file.path();
+    fs::write(
+        path,
+        r#"[{"steps":3,"events":[{"type":"order","x":90,"y":30,"queued":false}]}]"#,
+    )?;
+    assert_eq!(TrialBatch::read(Some(path), 3)?[0].events.len(), 1);
+    assert!(TrialBatch::read(Some(path), 4).is_err());
+    for contents in [
+        r#"[]"#,
+        r#"[{"steps":3,"events":[{"type":"pointer","phase":4,"x":1,"y":0}]}]"#,
+        r#"[{"steps":3,"events":[]},{"steps":0,"events":[]}]"#,
+        r#"[{"steps":4294967295,"events":[]},{"steps":4,"events":[]}]"#,
+    ] {
+        fs::write(path, contents)?;
+        assert!(TrialBatch::read(Some(path), 3).is_err());
+    }
+    let full = TrialBatch::read(None, 7200)?;
+    assert_eq!(full.len(), 60);
+    assert_eq!(full.iter().map(|b| b.steps).sum::<u32>(), 7200);
+    let tail = TrialBatch::read(None, 123)?;
+    assert_eq!(tail[1].steps, 3);
+    assert!(TrialBatch::write_new(path, &tail, 123).is_err());
+    assert!(TrialBatch::read(None, 7201).is_err());
     Ok(())
 }

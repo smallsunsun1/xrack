@@ -216,16 +216,47 @@ impl JointMap {
 }
 impl Fabric {
     pub fn collide_sphere(&mut self, center: Position, radius: f64) -> Option<usize> {
-        if !valid(center) || !radius.is_finite() || radius <= 0. {
+        self.collide_capsule(center, center, radius)
+    }
+    /// A collapsed segment behaves as a sphere. Project along a stable
+    /// perpendicular when a simulated point lies exactly on the centerline.
+    pub fn collide_capsule(
+        &mut self,
+        start: Position,
+        end: Position,
+        radius: f64,
+    ) -> Option<usize> {
+        if !valid(start) || !valid(end) || !radius.is_finite() || radius <= 0. {
             return None;
         }
+        let segment = sub(end, start);
+        let square = dot(segment, segment);
+        if !square.is_finite() {
+            return None;
+        }
+        let fallback = if square < 1e-18 {
+            [0., 1., 0.]
+        } else {
+            let [x, y, z] = segment;
+            unit(if x.abs() > z.abs() {
+                [-y, x, 0.]
+            } else {
+                [0., -z, y]
+            })?
+        };
         let mut hits = 0;
         for (i, p) in self.points.iter_mut().enumerate() {
+            let t = if square < 1e-18 {
+                0.
+            } else {
+                (dot(sub(*p, start), segment) / square).clamp(0., 1.)
+            };
+            let center = add(start, mul(segment, t));
             let delta = sub(*p, center);
             if self.weights[i] == 0. || norm(delta) >= radius {
                 continue;
             }
-            let n = unit(delta).unwrap_or([0., 1., 0.]);
+            let n = unit(delta).unwrap_or(fallback);
             let velocity = sub(*p, self.previous[i]);
             *p = add(center, mul(n, radius));
             // Remove inward normal speed without injecting projection energy.

@@ -18,6 +18,7 @@ pub use paging::{
     PAGE_VERTICES,
 };
 pub(super) mod gpu;
+pub use gpu::cloth::{ClothCapsule, ClothGrid, ClothStep};
 pub(crate) use gpu::lighting::{Participant, finish_lighting};
 pub(crate) use gpu::meshlet::{DepthBatch, ScenePyramid, ViewDepth, finish_depth};
 pub use gpu::pick::{WorldHit, WorldPick};
@@ -25,7 +26,9 @@ pub use gpu::resolve;
 pub(crate) use gpu::shadow::ShadowBatch;
 mod graph;
 mod materials;
-pub use materials::{MaterialLayers, MaterialRange, MetallicRoughness, WorldMaterial};
+pub use materials::{
+    MaterialLayers, MaterialRange, MetallicRoughness, SurfaceResponse, WorldMaterial,
+};
 mod forces;
 mod scene;
 pub use forces::{Force, ParticleProgram};
@@ -232,6 +235,7 @@ pub struct Statistics {
     pub atlas_slots: u32,
     pub upload_deferrals: u64,
     pub last_error: Option<String>,
+    pub cloth_steps: u64,
     pub probe_updates: u64,
     /// Number of final irradiance cells written, excluding scratch halos.
     pub updated_probe_cells: u64,
@@ -433,6 +437,8 @@ impl State {
                 let a = self.frame.lights.get(i);
                 let b = lights.get(i);
                 if a != b {
+                    self.changes.light_bounds |=
+                        a.map(|l| (l.position, l.radius)) != b.map(|l| (l.position, l.radius));
                     for light in a.into_iter().chain(b) {
                         area = Some(scene::Footprint::include(area, light));
                     }
@@ -498,6 +504,7 @@ impl WorldReservation {
             s.vertex_capacity() as u64 * VERTEX_BYTES + tables + ordered
         });
         let buffers = geometry
+            + cat.cloth.map_or(0, ClothGrid::bytes)
             + pool
             + if cat.indexed && !cat.scene.meshlets {
                 cat.vertices as u64 * 4
@@ -526,7 +533,7 @@ impl WorldReservation {
             } else {
                 0
             }
-            + if cat.cache_shadows { grids * 16 } else { 0 }
+            + grids * 16 * cat.shadow_planes()
             + gpu::LIGHT_GRID_BYTES
             + 24 * 1024
             + if cat.scene.voxelize { 70 * 1024 } else { 0 };
@@ -809,6 +816,55 @@ impl GpuWorld {
         }
         Ok(())
     }
+    /// Accumulate indirect illumination across frames. Reset to zero for a cut.
+    pub fn set_indirect_history(&self, previous_weight: f32) -> Result<(), String> {
+        if !(0.0..1.).contains(&previous_weight) {
+            return Err("Invalid irradiance history weight".into());
+        }
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "recursive light history edit")?;
+        if state.frame.history != previous_weight {
+            state.frame.history = previous_weight;
+            state.changes.integrate = true;
+            drop(state);
+            self.registration.invalidate();
+        }
+        Ok(())
+    }
+    /// Change shading and bend without rebuilding meshes or actor buffers.
+    /// A linked cached shadow grid reserves one or four mask planes on mount.
+    /// Choose the sample count before allocating its device buffers.
+    pub fn set_surface_response(&self, value: SurfaceResponse) -> Result<(), String> {
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "recursive surface edit")?;
+        let prior = state.catalog.response;
+        if !value.valid() {
+            return Err("Invalid surface response".into());
+        }
+        if state.gpu.is_some()
+            && state.catalog.cache_shadows
+            && (value.light_radius > 0.) != (prior.light_radius > 0.)
+        {
+            return Err("Configure the shadow sample count before allocation".into());
+        }
+        if value == prior {
+            return Ok(());
+        }
+        state.changes.disk_radius |= prior.light_radius != value.light_radius;
+        state.catalog.response = value;
+        state.changes.geometry |= prior.wind_xz != value.wind_xz
+            || prior.bend_height != value.bend_height
+            || prior.wind_hz != value.wind_hz;
+        state.changes.integrate |= prior.indirect_response != value.indirect_response
+            || (state.catalog.cache_shadows && prior.light_radius != value.light_radius);
+        drop(state);
+        self.registration.invalidate();
+        Ok(())
+    }
     /// Approximate local point-light visibility at probe centers within
     /// the innermost linked volume. The native shadow atlas is unaffected.
     pub fn set_probe_shadows(&self, enabled: bool) -> Result<(), String> {
@@ -832,6 +888,7 @@ impl GpuWorld {
             s.catalog.light_grid = enabled;
             s.changes.integrate = true;
             s.changes.lights = true;
+            s.changes.light_bounds = true;
             drop(s);
             self.registration.invalidate();
         }
@@ -1113,6 +1170,7 @@ impl GpuWorld {
             s.changes.mark(0..n);
         }
         s.changes.lights = true;
+        s.changes.light_bounds = true;
         s.changes.geometry = true;
         s.changes.integrate = true;
         s.changes.damage.invalidate();
@@ -1127,38 +1185,72 @@ impl GpuWorld {
         actor: Actor,
         binding: Instance,
     ) -> Result<(), String> {
+        self.update_actors(&[(index, actor, binding)]).map(|_| ())
+    }
+
+    /// Atomically apply a sorted, sparse set of resident actor updates. All
+    /// indices, mesh references and transforms are checked before mutation.
+    /// Each changed slot contributes both its old and new lighting bounds,
+    /// but the renderer is invalidated just once for the whole batch.
+    pub fn update_actors(&self, edits: &[(usize, Actor, Instance)]) -> Result<usize, String> {
+        if edits.is_empty() {
+            return Ok(0);
+        }
         let mut s = self
             .state
             .try_borrow_mut()
             .map_err(|_| "recursive GPU update")?;
-        if index >= s.bindings.len()
-            || binding.mesh as usize >= s.catalog.roots.len()
-            || !energy(binding.emission)
-        {
-            return Err("invalid actor slot".into());
+        let mut previous = None;
+        for &(index, ref actor, ref binding) in edits {
+            if previous.is_some_and(|last| last >= index) {
+                return Err("Actor updates require increasing, unique slots".into());
+            }
+            if index >= s.bindings.len()
+                || binding.mesh as usize >= s.catalog.roots.len()
+                || !energy(binding.emission)
+            {
+                return Err("invalid actor slot".into());
+            }
+            s.batch.validate_actor(actor, s.frame.seconds)?;
+            previous = Some(index);
         }
-        s.batch.validate_actor(&actor, s.frame.seconds)?;
-        if s.frame.actors[index] == actor && s.bindings[index] == binding {
-            return Ok(());
+        let mut count = 0;
+        let mut span = 0..0;
+        for &(index, actor, binding) in edits {
+            if s.frame.actors[index] == actor && s.bindings[index] == binding {
+                continue;
+            }
+            let was_moving = s.batch.moving(&s.frame.actors[index]);
+            let moving = s.batch.moving(&actor);
+            let previous = s.bindings[index];
+            s.changes.emitters -= usize::from(previous.voxelize && previous.emission != [0.; 3]);
+            s.changes.emitters += usize::from(binding.voxelize && binding.emission != [0.; 3]);
+            s.changes.animated -= usize::from(was_moving);
+            s.changes.animated += usize::from(moving);
+            s.changes.animated_voxels -= usize::from(was_moving && previous.voxelize);
+            s.changes.animated_voxels += usize::from(moving && binding.voxelize);
+            let old = s.frame.actors[index];
+            s.changes.damage.actor(old, previous);
+            s.changes.damage.actor(actor, binding);
+            s.frame.actors[index] = actor;
+            s.bindings[index] = binding;
+            if span.end != index {
+                if !span.is_empty() {
+                    s.changes.mark(span);
+                }
+                span = index..index;
+            }
+            span.end = index + 1;
+            count += 1;
         }
-        let was_moving = s.batch.moving(&s.frame.actors[index]);
-        let moving = s.batch.moving(&actor);
-        let previous = s.bindings[index];
-        s.changes.emitters -= usize::from(previous.voxelize && previous.emission != [0.; 3]);
-        s.changes.emitters += usize::from(binding.voxelize && binding.emission != [0.; 3]);
-        s.changes.animated -= usize::from(was_moving);
-        s.changes.animated += usize::from(moving);
-        s.changes.animated_voxels -= usize::from(was_moving && previous.voxelize);
-        s.changes.animated_voxels += usize::from(moving && binding.voxelize);
-        let old = s.frame.actors[index];
-        s.changes.damage.actor(old, previous);
-        s.changes.damage.actor(actor, binding);
-        s.frame.actors[index] = actor;
-        s.bindings[index] = binding;
-        s.changes.mark(index..index + 1);
+        if !span.is_empty() {
+            s.changes.mark(span);
+        }
         drop(s);
-        self.registration.invalidate();
-        Ok(())
+        if count != 0 {
+            self.registration.invalidate();
+        }
+        Ok(count)
     }
     /// Quantize playback for distant LODs that do not contribute to occupancy.
     /// Zero keeps continuous playback. The camera's nearest LOD always runs at
@@ -1205,7 +1297,9 @@ impl GpuWorld {
         if state.frame.seconds == seconds {
             return Ok(());
         }
-        let refresh = state.changes.animated > 0 || state.catalog.scene.particles.is_some();
+        let refresh = state.changes.animated > 0
+            || state.catalog.response.windy()
+            || state.catalog.scene.particles.is_some();
         state.frame.seconds = seconds;
         if !refresh {
             return Ok(());

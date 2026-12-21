@@ -329,14 +329,14 @@ VOICE_SRCS = [
     "src/audio_device.rs",
     "src/lib.rs",
     "src/sound.rs",
-    "src/voice.rs",
+    "src/voice/mod.rs",
     "src/voice/jitter.rs",
     "src/voice/recording.rs",
 ]
 
 FFMPEG_SRCS = [
     "src/decoder.rs",
-    "src/native.rs",
+    "src/native/mod.rs",
     "src/player.rs",
     "src/subtitles.rs",
 ]
@@ -354,7 +354,7 @@ rust_library(
         ":mobile_target": [],
         "//conditions:default": FFMPEG_SRCS + ["src/native/desktop.rs"],
     }) + select({
-        ":mobile_video_config": FFMPEG_SRCS + ["src/native/mobile.rs"],
+        ":mobile_video_config": FFMPEG_SRCS + ["src/native/mobile/mod.rs"],
         "//conditions:default": [],
     }) + select({
         ":android_video_config": ["src/native/mobile/android.rs"],

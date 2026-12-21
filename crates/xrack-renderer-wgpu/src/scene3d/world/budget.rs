@@ -8,6 +8,10 @@ pub struct DeviceUsage {
     pub limit: u64,
     pub reserved_bytes: u64,
     pub peak_bytes: u64,
+    /// Persistent probe history, light bins, visibility masks and occupancy.
+    /// This is a subset of reserved_bytes. Scratch is shared separately.
+    pub lighting_bytes: u64,
+    pub lighting_limit: u64,
     pub scratch_bytes: u64,
     pub scratch_saved_bytes: u64,
     /// Bytes in shared immutable vertex streams and duplicate uploads avoided.
@@ -23,6 +27,8 @@ impl Default for DeviceUsage {
             limit: u64::MAX,
             reserved_bytes: 0,
             peak_bytes: 0,
+            lighting_bytes: 0,
+            lighting_limit: u64::MAX,
             scratch_bytes: 0,
             scratch_saved_bytes: 0,
             geometry_bytes: 0,
@@ -127,6 +133,7 @@ pub(super) struct Lease {
     owner: u64,
     bytes: u64,
     pub slots: u32,
+    lighting: u64,
     reserved: [u64; 3],
     geometry: Option<Rc<SharedGeometry>>,
     #[cfg(not(xrg_experiment))]
@@ -173,6 +180,14 @@ impl Pool {
             return Err("device limit is below active world reservations".into());
         }
         b.memory.limit = bytes;
+        Ok(())
+    }
+    pub fn set_lighting_limit(&self, bytes: u64) -> Result<(), String> {
+        let mut book = self.0.borrow_mut();
+        if bytes < book.memory.lighting_bytes {
+            return Err("Lighting budget is below active world allocations".into());
+        }
+        book.memory.lighting_limit = bytes;
         Ok(())
     }
     pub fn memory(&self) -> DeviceUsage {
@@ -231,6 +246,7 @@ impl Pool {
             owner,
             bytes,
             slots,
+            lighting: 0,
             reserved: [0; 3],
             geometry: None,
             #[cfg(not(xrg_experiment))]
@@ -381,6 +397,20 @@ impl Lease {
         self.geometry = Some(shared);
         Ok(buffer)
     }
+    pub(super) fn admit_lighting(&mut self, bytes: u64) -> Result<(), String> {
+        let mut b = self.pool.0.borrow_mut();
+        let remaining = b.memory.lighting_bytes - self.lighting;
+        if bytes > b.memory.lighting_limit.saturating_sub(remaining) {
+            b.memory.rejected += 1;
+            return Err(format!(
+                "World lighting requires {bytes} bytes with {remaining} in use, limit {}",
+                b.memory.lighting_limit
+            ));
+        }
+        b.memory.lighting_bytes = remaining + bytes;
+        self.lighting = bytes;
+        Ok(())
+    }
     pub(super) fn grow_batch(&mut self, bytes: u64) -> Result<(), String> {
         let bytes = bytes
             .checked_sub(self.geometry.as_ref().map_or(0, |g| g.data.len() as u64))
@@ -448,6 +478,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut b = self.pool.0.borrow_mut();
+        b.memory.lighting_bytes -= self.lighting;
         b.memory.reserved_bytes -= self.size() + self.reserved.iter().sum::<u64>();
         #[cfg(not(xrg_experiment))]
         if let Some(block) = &self.scratch {

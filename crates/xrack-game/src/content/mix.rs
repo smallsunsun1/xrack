@@ -36,6 +36,7 @@ struct Playing {
 pub struct Mixer {
     rate: u32,
     cursor: u64,
+    paused: bool,
     capacity: usize,
     voices: BTreeMap<u64, Playing>,
     buses: Vec<Bus>,
@@ -53,6 +54,7 @@ impl Mixer {
         Ok(Self {
             rate: sample_rate,
             cursor: 0,
+            paused: false,
             capacity,
             voices: Default::default(),
             buses: vec![Bus::default(); buses],
@@ -95,6 +97,28 @@ impl Mixer {
     pub fn stop(&mut self, id: u64) -> bool {
         self.voices.remove(&id).is_some()
     }
+    /// Keep output buffers silent while the game clock is suspended.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+    /// Drop voices and delay tails when a checkpoint restores the clock.
+    pub fn rewind(&mut self, tick: u64, step: std::time::Duration) -> io::Result<()> {
+        self.cursor = self.sample_at(tick, step)?;
+        self.voices.clear();
+        self.delay.fill([0.; 2]);
+        self.tap = 0;
+        Ok(())
+    }
+    fn sample_at(&self, tick: u64, step: std::time::Duration) -> io::Result<u64> {
+        if step.is_zero() {
+            return Err(bad("Invalid audio timestep"));
+        }
+        step.as_nanos()
+            .checked_mul(u128::from(tick))
+            .and_then(|ns| ns.checked_mul(u128::from(self.rate)))
+            .and_then(|n| u64::try_from(n / 1_000_000_000).ok())
+            .ok_or_else(|| bad("Audio cue time overflow"))
+    }
     pub fn sample_rate(&self) -> u32 {
         self.rate
     }
@@ -112,6 +136,10 @@ impl Mixer {
             || (right.into_iter().map(|x| x * x).sum::<f32>() - 1.).abs() > 0.001
         {
             return Err(bad("invalid listener"));
+        }
+        if self.paused {
+            out.fill([0.; 2]);
+            return Ok(());
         }
         let end = self
             .cursor
@@ -258,6 +286,38 @@ mod tests {
         mix.render([0.; 3], dir, &mut out)?;
         assert!(out[0][1] > 0.1 && out[1][1] < 0. && out[2] == [0.; 2]);
         assert_eq!(mix.wave(&out)?.len(), 56);
+        Ok(())
+    }
+}
+
+impl Mixer {
+    /// Start a positional voice on the first sample of the event tick. The
+    /// caller supplies the voice ID and resolves its own sound asset number.
+    pub fn enqueue_feedback(
+        &mut self,
+        id: u64,
+        event: &crate::effects::FeedbackEvent,
+        step: std::time::Duration,
+        mut voice: Voice,
+    ) -> io::Result<()> {
+        if event.cue.sound == 0 || step.is_zero() || event.tick == 0 {
+            return Err(bad("Expected a sound cue with a positive tick and step"));
+        }
+        let start = self.sample_at(event.tick - 1, step)?;
+        voice.position = event.position.map(|v| v as f32);
+        self.enqueue(id, start.max(self.cursor), voice)
+    }
+    pub fn move_voice(&mut self, id: u64, position: [f32; 3], obstruction: f32) -> io::Result<()> {
+        if !position.into_iter().all(f32::is_finite) || !(0.0..=1.).contains(&obstruction) {
+            return Err(bad("Invalid positional voice update"));
+        }
+        let voice = &mut self
+            .voices
+            .get_mut(&id)
+            .ok_or_else(|| bad("Unknown audio voice"))?
+            .voice;
+        voice.position = position;
+        voice.obstruction = obstruction;
         Ok(())
     }
 }

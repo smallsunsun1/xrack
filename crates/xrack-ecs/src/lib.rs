@@ -5,6 +5,7 @@
 extern crate self as xrack_ecs;
 mod events;
 mod executor;
+pub use executor::run_batch;
 mod hierarchy;
 mod query;
 mod reflect;

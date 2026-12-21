@@ -3,6 +3,40 @@
 use super::*;
 use std::ops::Range;
 
+/// Optional linear-light surface response and analytic vegetation bending.
+/// Wind displacement is measured in model units at the specified height.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct SurfaceResponse {
+    pub wind_xz: [f32; 2],
+    pub bend_height: f32,
+    pub wind_hz: f32,
+    /// Fraction of diffuse illumination transmitted through a thin surface.
+    pub transmission: f32,
+    /// Grazing-angle highlight on rough nonmetallic surfaces.
+    pub sheen: f32,
+    /// Radius in world units for filtered point-light visibility.
+    pub light_radius: f32,
+    /// Reject stale indirect light when incident energy changes rapidly.
+    pub indirect_response: f32,
+}
+impl SurfaceResponse {
+    pub(super) fn windy(self) -> bool {
+        self.wind_xz != [0.; 2]
+    }
+    pub(super) fn valid(self) -> bool {
+        self.wind_xz
+            .iter()
+            .all(|x| x.is_finite() && x.abs() <= 100.)
+            && (0.0..=1000.).contains(&self.bend_height)
+            && (!self.windy() || self.bend_height >= 0.001)
+            && (0.0..=100.).contains(&self.wind_hz)
+            && (0.0..=1.).contains(&self.transmission)
+            && (0.0..=1.).contains(&self.sheen)
+            && (0.0..=100.).contains(&self.light_radius)
+            && (0.0..=1.).contains(&self.indirect_response)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MetallicRoughness {
     pub metallic: f32,

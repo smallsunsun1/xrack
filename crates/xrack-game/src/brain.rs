@@ -24,6 +24,10 @@ pub enum Condition {
     LowHealth(#[inspect(label = "Percent", max = 100)] u32),
     #[inspect(label = "Time elapsed")]
     After(#[inspect(label = "Frames", step = 10)] u32),
+    #[inspect(label = "Remembered flag")]
+    Remembered(#[inspect(max = 31)] u32),
+    #[inspect(label = "Has item")]
+    HasItem(#[inspect(min = 1)] u32),
 }
 #[derive(Clone, Copy, Debug, Reflect, PartialEq, Eq, Default)]
 pub enum Task {
@@ -77,9 +81,50 @@ impl Default for Brain {
         }
     }
 }
+/// Durable per-agent facts and a staggered decision cadence. The movement
+/// motor still integrates every tick. A cast is never replayed while waiting.
+#[derive(Component, Clone, Debug, Reflect)]
+pub struct Blackboard {
+    pub flags: u32,
+    /// Zero follows the current WorldPartition grant. Standalone agents
+    /// keep the default of one decision per tick.
+    #[inspect(max = 600)]
+    pub interval: u32,
+}
+impl Default for Blackboard {
+    fn default() -> Self {
+        Self {
+            flags: 0,
+            interval: 1,
+        }
+    }
+}
+impl Blackboard {
+    pub fn set(&mut self, index: u32, value: bool) -> bool {
+        let Some(mask) = 1u32.checked_shl(index) else {
+            return false;
+        };
+        if value {
+            self.flags |= mask;
+        } else {
+            self.flags &= !mask;
+        }
+        true
+    }
+    pub fn has(&self, index: u32) -> bool {
+        1u32.checked_shl(index)
+            .is_some_and(|mask| self.flags & mask != 0)
+    }
+    fn due(&self, tick: u64, placement: u32) -> bool {
+        let period = u64::from(self.interval.clamp(1, 600));
+        tick % period == u64::from(placement) % period
+    }
+}
+
 #[derive(Component, Clone, Default, Debug, Reflect)]
 pub struct Decision {
     pub active: Option<usize>,
+    pub last: Task,
     pub ticks: u32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +137,49 @@ pub struct RuleChanged {
 pub struct CastOrder {
     pub target: EntityRef,
 }
+/// Optional anticipation and recovery for manual and AI cast orders.
+/// The release step rechecks range, status and resource requirements.
+#[derive(Component, Clone, Copy, Reflect, Debug)]
+pub struct CastTiming {
+    #[inspect(max = 3600)]
+    pub windup: u32,
+    #[inspect(max = 3600)]
+    pub recovery: u32,
+    pub interrupt_on_damage: bool,
+}
+impl Default for CastTiming {
+    fn default() -> Self {
+        Self {
+            windup: 0,
+            recovery: 12,
+            interrupt_on_damage: true,
+        }
+    }
+}
+
+#[derive(Component, Clone, Copy, Default, Reflect, Debug)]
+pub struct PendingCast {
+    target: EntityRef,
+    remaining: u32,
+    health: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CastStarted(pub Entity);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CastInterrupted(pub Entity);
+
+pub fn cancel_cast(world: &mut World, actor: Entity) -> bool {
+    if world.remove::<PendingCast>(actor).is_none() {
+        return false;
+    }
+    if let Some(v) = world.get_mut::<Vitals>(actor) {
+        v.casting = 0;
+    }
+    world.send(CastInterrupted(actor));
+    true
+}
+
 #[derive(Clone, Copy)]
 enum Leaf {
     Check(usize),
@@ -145,6 +233,10 @@ fn choose(
         active && combat::distance(world, id, target).is_some_and(|r| r <= f64::from(skill.range));
     let check = |c| match c {
         Condition::Always => true,
+        Condition::Remembered(index) => world.get::<Blackboard>(id).is_some_and(|b| b.has(index)),
+        Condition::HasItem(item) => world
+            .get::<crate::inventory::Inventory>(id)
+            .is_some_and(|i| i.count(item) > 0),
         Condition::InRange => in_range,
         Condition::Ready => combat::check(world, id, target, skill).is_ok(),
         Condition::After(n) => time.tick >= u64::from(n),
@@ -192,24 +284,88 @@ fn decide(world: &mut World, _: &mut xrack_ecs::Commands) {
     let Some(time) = world.resource::<FixedTime>().copied() else {
         return;
     };
-    if world.query::<Brain>().next().is_none() && world.query::<CastOrder>().next().is_none() {
+    if world.query::<Brain>().next().is_none()
+        && world.query::<CastOrder>().next().is_none()
+        && world.query::<PendingCast>().next().is_none()
+    {
         return;
     }
     let keys: BTreeMap<_, _> = world.query::<Placement>().map(|(e, p)| (p.id, e)).collect();
     let actors: Vec<_> = world
         .entities()
-        .filter(|&id| world.has::<Brain>(id) || world.has::<CastOrder>(id))
+        .filter(|&id| {
+            world.has::<Brain>(id) || world.has::<CastOrder>(id) || world.has::<PendingCast>(id)
+        })
         .collect();
     for id in actors {
+        if world.has::<Brain>(id)
+            && let Some(motor) = world.get_mut::<crate::physics::CharacterMotor>(id)
+        {
+            motor.velocity[0] = 0.;
+            motor.velocity[2] = 0.;
+        }
         let manual = world.remove::<CastOrder>(id);
-        let Some(skill) = world.get::<Skill>(id).copied() else {
+        if world.has::<crate::physics::Rider>(id) {
+            cancel_cast(world, id);
             if manual.is_some() {
                 world.send(CombatEvent::Rejected {
                     source: id,
-                    reason: Rejected::MissingActor,
+                    reason: Rejected::Busy,
                 });
             }
             continue;
+        }
+        let timing = world.get::<CastTiming>(id).copied().unwrap_or_default();
+        if let Some(mut cast) = world.get::<PendingCast>(id).copied() {
+            if manual.is_some() {
+                world.send(CombatEvent::Rejected {
+                    source: id,
+                    reason: Rejected::Busy,
+                });
+            }
+            let actor = world.get::<Vitals>(id);
+            let target = match cast.target.id() {
+                Some(key) => keys.get(&key).copied(),
+                None => Some(id),
+            };
+            if actor.is_none_or(|v| {
+                !v.alive() || (timing.interrupt_on_damage && v.health < cast.health)
+            }) || target
+                .and_then(|e| world.get::<Vitals>(e))
+                .is_none_or(|v| !v.alive())
+            {
+                cancel_cast(world, id);
+                continue;
+            }
+            if cast.remaining > 1 {
+                cast.remaining -= 1;
+                let _ = world.insert(id, cast);
+                continue;
+            }
+            world.remove::<PendingCast>(id);
+            if let Some(v) = world.get_mut::<Vitals>(id) {
+                v.casting = 0;
+            }
+            let result = combat::equipped_skill(world, id).and_then(|skill| {
+                combat::cast(world, id, target.ok_or(Rejected::InvalidTarget)?, &skill)
+            });
+            if let Some(v) = world.get_mut::<Vitals>(id) {
+                v.casting = if result.is_ok() { timing.recovery } else { 0 };
+            }
+            if let Err(reason) = result {
+                world.send(CastInterrupted(id));
+                world.send(CombatEvent::Rejected { source: id, reason });
+            }
+            continue;
+        }
+        let skill = match combat::equipped_skill(world, id) {
+            Ok(skill) => skill,
+            Err(reason) => {
+                if manual.is_some() {
+                    world.send(CombatEvent::Rejected { source: id, reason });
+                }
+                continue;
+            }
         };
         let key = manual.as_ref().map_or(skill.target, |order| order.target);
         let target = match key.id() {
@@ -249,9 +405,27 @@ fn decide(world: &mut World, _: &mut xrack_ecs::Commands) {
                 let plan = Compiled::new(&brain.rules);
                 let _ = world.insert(id, plan);
             }
-            let selected = choose(world, id, target, &skill, time);
-            let active = selected.map(|(i, _)| i);
             let mut decision = world.get::<Decision>(id).cloned().unwrap_or_default();
+            let deferred = world.get::<Brain>(id).is_some_and(|b| b.enabled)
+                && world.get::<Vitals>(id).is_some_and(Vitals::alive)
+                && world.get::<Vitals>(target).is_some_and(Vitals::alive)
+                && world.get::<Blackboard>(id).is_some_and(|b| {
+                    if b.interval == 0 && world.has::<crate::partition::PersistentId>(id) {
+                        world
+                            .get::<crate::partition::SimStep>(id)
+                            .is_none_or(|grant| grant.tick != time.tick)
+                    } else {
+                        decision.ticks != 0
+                            && !b.due(time.tick, world.get::<Placement>(id).map_or(0, |p| p.id))
+                    }
+                });
+            let selected = if deferred {
+                decision.active.map(|i| (i, decision.last))
+            } else {
+                choose(world, id, target, &skill, time)
+            };
+            let active = selected.map(|(i, _)| i);
+            decision.last = selected.map_or(Task::Wait, |(_, task)| task);
             if decision.active != active {
                 world.send(RuleChanged {
                     entity: id,
@@ -263,12 +437,16 @@ fn decide(world: &mut World, _: &mut xrack_ecs::Commands) {
             }
             decision.ticks = decision.ticks.saturating_add(1);
             let _ = world.insert(id, decision);
-            action = selected.map(|(_, a)| a);
+            action = selected
+                .map(|(_, a)| a)
+                .filter(|task| !deferred || *task != Task::Cast);
             if matches!(action, Some(Task::Seek | Task::Withdraw))
                 && let Some(to) = world
                     .get::<GlobalTransform>(target)
                     .map(|g| g.current.origin())
-                && let Some(at) = world.get_mut::<LocalTransform>(id)
+                && id != target
+                && world.parent(id).is_none()
+                && let Some(at) = world.get::<LocalTransform>(id)
             {
                 let p = at.0.origin();
                 let dx = to.x - p.x;
@@ -281,17 +459,45 @@ fn decide(world: &mut World, _: &mut xrack_ecs::Commands) {
                     } else {
                         step.min((distance - 0.5).max(0.))
                     };
-                    let mut matrix = at.0.coefficients();
-                    matrix[9] += amount * dx / distance;
-                    matrix[11] += amount * dz / distance;
-                    at.0 = xrack_runtime::scene3d::Transform3D::from_coefficients(matrix);
+                    let (x, z) = (amount * dx / distance, amount * dz / distance);
+                    if let Some(motor) = world.get_mut::<crate::physics::CharacterMotor>(id) {
+                        let dt = time.delta.as_secs_f64();
+                        motor.velocity[0] = x / dt;
+                        motor.velocity[2] = z / dt;
+                    } else if let Some(at) = world.get_mut::<LocalTransform>(id) {
+                        let mut matrix = at.0.coefficients();
+                        matrix[9] += x;
+                        matrix[11] += z;
+                        at.0 = xrack_runtime::scene3d::Transform3D::from_coefficients(matrix);
+                    }
                 }
             }
         }
-        if action == Some(Task::Cast)
-            && let Err(reason) = combat::cast(world, id, target, &skill)
-        {
-            world.send(CombatEvent::Rejected { source: id, reason });
+        if action == Some(Task::Cast) {
+            if timing.windup == 0 {
+                match combat::cast(world, id, target, &skill) {
+                    Ok(_) => {
+                        if let Some(v) = world.get_mut::<Vitals>(id) {
+                            v.casting = timing.recovery;
+                        }
+                    }
+                    Err(reason) => world.send(CombatEvent::Rejected { source: id, reason }),
+                }
+            } else if let Err(reason) = combat::check(world, id, target, &skill) {
+                world.send(CombatEvent::Rejected { source: id, reason });
+            } else if let Some(v) = world.get_mut::<Vitals>(id) {
+                v.casting = timing.windup;
+                let health = v.health;
+                let _ = world.insert(
+                    id,
+                    PendingCast {
+                        target: key,
+                        remaining: timing.windup,
+                        health,
+                    },
+                );
+                world.send(CastStarted(id));
+            }
         }
     }
 }

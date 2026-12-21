@@ -325,6 +325,30 @@ pub(super) fn needs_surface() -> bool {
     cfg.gbuffer && cfg.debug != 5 && cfg.flags & 32 == 0 && cfg.flags != 0
 }
 impl View {
+    /// Logical owned queue/history bytes, excluding driver acceleration structures.
+    pub(super) fn working_bytes(&self) -> (u64, u64) {
+        let Some(h) = &self.history else {
+            return (0, 0);
+        };
+        let queues = h.queues.as_ref().map_or(0, wave::Queues::bytes);
+        let textures = h
+            .signal
+            .iter()
+            .chain(&h.guide)
+            .chain(&h.reservoir)
+            .map(|v| {
+                let t = v.texture();
+                u64::from(t.width()) * u64::from(t.height()) * 8
+            })
+            .sum::<u64>();
+        let buffers = h
+            .radiance
+            .iter()
+            .chain(h.indirect.iter().flatten())
+            .map(w::Buffer::size)
+            .sum::<u64>();
+        (queues, textures + buffers)
+    }
     pub fn begin_frame(&mut self) {
         self.recorded = false;
     }

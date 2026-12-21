@@ -34,6 +34,7 @@ pub(crate) use transitions::PhysicsTransitionRoute;
 pub(in crate::scene3d) use transitions::TransitionListener;
 use transitions::{Transition, TransitionEvents};
 mod character;
+pub use character::{CharacterExecutor, CharacterJob};
 mod character_wall;
 mod clock;
 mod contact_events;

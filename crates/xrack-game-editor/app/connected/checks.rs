@@ -1839,7 +1839,7 @@ fn preflight_checks_real_relocated_game_host_frames() -> io::Result<()> {
     let host = exe();
     let request = |host| studio::Preflight {
         target: "desktop",
-        ticks: 2,
+        ticks: 12,
         host,
         output: Some(&out),
         patch: None,
@@ -1852,13 +1852,84 @@ fn preflight_checks_real_relocated_game_host_frames() -> io::Result<()> {
     );
     assert!(!refused.ready());
     assert!(!out.exists());
-    let report = studio::preflight_project(
+    // The moving route uses translucent guide dots. Replaying after a
+    // seek must produce the same pixels even with a warm opacity atlas.
+    let inputs = dest.path().join("trial.json");
+    fs::write(
+        &inputs,
+        r#"[
+        {"steps":4,"events":[{"type":"order","x":585,"y":320,"queued":false}]},
+        {"steps":4,"events":[{"type":"order","x":740,"y":410,"queued":true}]},
+        {"steps":4,"events":[]}
+    ]"#,
+    )?;
+    let report = studio::preflight_with_frames(
         root,
         studio::GameProfile::new()?,
         request(Some(&host)),
         check_release,
+        None,
+        Some((check_trial, Some(&inputs))),
     );
     assert!(report.ready(), "{}", report.json()?);
+    let proof: serde_json::Value = serde_json::from_str(&report.json()?)?;
+    assert_eq!(proof["trial_batches"], 3);
+    assert_eq!(proof["trial_events"], 2);
     assert!(out.join("content.xrgame/Duskridge.tmj").is_file());
+    Ok(())
+}
+
+#[test]
+fn capture_real_trial_inputs_and_replay_across_a_packet_boundary() -> io::Result<()> {
+    use super::recording::Capture;
+    let temp = fixture();
+    let doc = Document::load(temp.path(), None)?;
+    let path = temp.path().join("accepted.json");
+    let capture = Rc::new(RefCell::new(Capture::new(path.clone())?));
+    let mut state = Workspace::new(doc.clone(), &exe(), Transport::Png);
+    state.capture = Some(capture.clone());
+    let mut ui = ConnectedPlayer::new();
+    state.connect(&mut ui)?;
+    until_idle(&mut state, &mut ui)?;
+    state.command(&mut ui, "workbench")?;
+    until_idle(&mut state, &mut ui)?;
+    state.command(&mut ui, "run-trial")?;
+    ui.set_paused(true);
+    drain(&mut state, &mut ui)?;
+    ui.set_paused(true);
+    let start = ui.get_tick();
+    for (steps, command) in [(0, true), (120, false), (3, true)] {
+        if command {
+            state.events.push(Input::Order {
+                x: 585,
+                y: 320,
+                queued: steps > 0,
+            });
+        }
+        assert!(state.send_frame(steps)?);
+        state.receive(&mut ui, true)?;
+    }
+    assert_eq!(ui.get_tick(), start + 123);
+    state.command(&mut ui, "stop-trial")?;
+    until_idle(&mut state, &mut ui)?;
+    state.client.as_mut().unwrap().close()?;
+    assert!(path.is_file());
+    assert!(Capture::new(path.clone()).is_err());
+    let batches = studio::TrialBatch::read(Some(&path), (start + 123) as u32)?;
+    assert_eq!(batches.iter().map(|b| b.events.len()).sum::<usize>(), 2);
+    assert!(batches.iter().any(|b| b.steps == 0 && !b.events.is_empty()));
+    check_trial(&doc, &exe(), &batches)?;
+    let rejected = temp.path().join("truncated.json");
+    let mut capture = Capture::new(rejected.clone())?;
+    capture.start(0);
+    capture.accept(
+        studio::TrialBatch {
+            steps: 2,
+            events: vec![],
+        },
+        1,
+    );
+    assert!(capture.finish().is_err());
+    assert!(!rejected.exists());
     Ok(())
 }

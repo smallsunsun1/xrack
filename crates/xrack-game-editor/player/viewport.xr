@@ -9,7 +9,9 @@ export struct FxLayer {
 
 export struct TerrainBatch { model: meshasset3d, table: instancetable3d }
 export struct PointLamp { x: float, y: float, z: float, rgb: color, power: float, radius: float }
+export struct PlayerLayer { clip:string, time:float, looping:bool, weight:float, root-node:string, mode:string }
 export struct Piece {
+    layers: [PlayerLayer],
     x: float, y: float, z: float, sx: float, sy: float, sz: float, pitch: float, yaw: float, roll: float,
     hero: bool, tint: color, imported: bool, asset: meshasset3d, surface: meshmaterial3d,
     clip: string, seconds: float, looping: bool, target: string, target-time: float, target-loop: bool, blend: float
@@ -109,6 +111,7 @@ export component StudioPlayer inherits Window {
             for p in root.pieces: Model3D {
                 mesh <- p.imported ? "" : p.hero ? "primitive:sphere" : "primitive:box";
                 mesh-asset <- p.asset; material <- p.surface;
+                animation-layers <- p.layers;
                 animation <- p.clip; animation-time <- p.seconds; animation-loop <- p.looping;
                 animation-to <- p.target; animation-to-time <- p.target-time; animation-to-loop <- p.target-loop; animation-blend <- p.blend;
                 color <- p.surface.valid ? #ffffff : p.tint;

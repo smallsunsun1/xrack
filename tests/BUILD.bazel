@@ -1984,10 +1984,13 @@ rust_test(
 
 rust_binary(
     name = "city_gpu_bench",
-    srcs = ["city_gpu_bench.rs"],
+    srcs = ["city_gpu_bench.rs", "city_simulation.rs"],
+    crate_root = "city_gpu_bench.rs",
     edition = "2024",
     tags = ["manual"],
     deps = [
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
         ":city_load",
         ":city_ui",
         "//crates/xrack-layout:xrack_layout",
@@ -1995,6 +1998,30 @@ rust_binary(
         "//crates/xrack-runtime:xrack_runtime",
         "@crates//:clap",
         "@crates//:pollster",
+        "@crates//:tokio",
+        "@crates//:wgpu",
+    ],
+)
+
+# Shared headless fixtures, runnable on desktop Metal, DX12 and Vulkan.
+rust_binary(
+    name = "gpu_bench",
+    testonly = True,
+    srcs = ["gpu_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":gpu_readback",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//examples/puzzle3d:lod_fade_ui",
+        "//examples/puzzle3d:screen_indirect_ui",
+        "//examples/puzzle3d:screen_reflections_ui",
+        "//examples/puzzle3d:shadow_atlas_ui",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:serde_json",
         "@crates//:wgpu",
     ],
 )

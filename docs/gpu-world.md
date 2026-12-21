@@ -150,7 +150,7 @@ The [shared pass compiler](../crates/xrack-painter/src/renderer/graph.rs) lives 
 | --- | --- |
 | Frame | Window, embedded, preview and snapshot paths submit their command buffers through the same ordered stages. Uploads and rounded masks precede opacity layers. Native scene work and coverage precede the painter. Surface transfers precede readback. Explicit flushes remain where a later operation needs the result immediately. |
 | SceneView3D | Capture dependencies and item textures share the iterative traversal. The built-in capture planner still detects strongly connected components and removes feedback reads before drawing. Its material, shadow and post-processing pipelines retain their own state. |
-| World | The [world plan](../crates/xrack-renderer-wgpu/src/scene3d/world/graph.rs) uses the same compiler. It resolves compute work before the open color pass and caches plans by active dependencies and dirty light levels. Inspect `statistics().passes` to see the executed stages. |
+| World | The [world plan](../crates/xrack-renderer-wgpu/src/scene3d/world/graph/mod.rs) uses the same compiler. It resolves compute work before the open color pass and caches plans by active dependencies and dirty light levels. Inspect `statistics().passes` to see the executed stages. |
 | Transient resources | Canvas, layer rendering and Hi-Z use one renderer-owned [attachment pool](../crates/xrack-renderer-wgpu/src/frame/transient_textures.rs). Reuse requires matching dimensions and format plus queue completion. Persistent atlases, skin buffers and light history stay with their owners. |
 
 - **Geometry**. Classification uses projected sphere radius in physical pixels and a configurable hysteresis band. The [compaction pass](../crates/xrack-renderer-wgpu/src/scene3d/world/compact.wgsl) preserves actor order inside each mesh and LOD bin. Bins are drawn in catalog order. There are up to 32 ranges, including the full-resolution meshes. Provide a conservative bound that encloses every animated pose.
@@ -178,6 +178,22 @@ Read `refined_meshlets / tested_meshlets` for the fraction needing exact bounds 
 The classify pass elects an active representative for each clip hash. Equal sample ranges, playback speed, phase and sampling policy share GPU joint matrices across instances. Distinct keys that hash to the same slot compute separate poses. All geometry consumers including depth, color, meshlet tests and voxelization read the same indirection. `sampled_poses` and `shared_poses` arrive through asynchronous feedback. Sharing reduces computation, while matrix storage remains provisioned for worst-case capacity.
 
 `world.set_coarse_animation_hz(12)?` opts distant geometry LODs into stepped animation. The valid range is 0–240. Zero preserves continuous playback and is the default. Full-detail meshes and active voxel contributors always sample continuously.
+
+## Optional GPU surface response
+
+`GpuWorld::set_surface_response` selects effects per resident batch. A default `SurfaceResponse` disables all four. Positions, shadow vertices, meshlet bounds and GPU picking use the same height-dependent bend. Wind does not require per-instance CPU uploads. The indirect occupancy grid retains the rest pose so decorative leaf motion does not force a volume rebuild every frame.
+
+| Setting | Behavior |
+| --- | --- |
+| `wind_xz`, `bend_height`, `wind_hz` | Horizontal displacement in mesh units at the reference height. The root stays fixed. The normal follows the bend. |
+| `transmission` | Thin-surface diffuse response to lights on the opposite side. Use a two-sided batch for leaves viewed from either side. |
+| `sheen` | Grazing highlight weighted by surface roughness and the nonmetallic fraction. |
+| `light_radius` | Four visibility samples on the disk of a local light. Zero keeps a single center ray. Native directional shadow cascades remain independent. |
+| `indirect_response` | Adapt temporal accumulation to sudden changes in indirect energy. Start with `set_indirect_history(0.65)` and an indirect response near one. Clear the history weight on a camera cut. |
+
+Enable `set_probe_shadows(true)` on a linked lighting group before GPU allocation to cache the four visibility masks per receiver cell. Cached filtering is local to the high-detail volume. Receivers outside that volume use one center ray. This trades fine penumbra detail for throughput. Toggling between one and four mask planes requires releasing the GPU allocation first. The renderer includes those planes in its reservation estimate.
+
+Use the [native terrain route](engine-production.md#native-4k-terrain-and-camera-latency) to compare the default settings with `--enhanced`, then with `--enhanced --cached-soft-shadows`. To isolate costs, select a subset with `--effects wind,transmission,indirect,sheen,soft-shadows`. All these options use the same asset bundle, actor count and camera.
 
 ## Multi-level world lighting
 
@@ -239,7 +255,15 @@ For zero-history submissions with unchanged geometry and blockers, the renderer 
 
 ## Mixed city benchmark
 
-The [city workload](../tests/city_gpu_bench.rs) is a render test with a moving camera in [one viewport](../tests/city/viewport.xr). All geometry is generated locally. The fixture has no gameplay or network simulation.
+The [city workload](../tests/city_gpu_bench.rs) is a render test with a moving camera in [one viewport](../tests/city/viewport.xr). All geometry is generated locally. The default run isolates rendering. To measure a mixed load, add `--gameplay-agents N` for up to 1,024 existing pedestrian slots. The [simulation](../tests/city_simulation.rs) runs one fixed step per submitted frame and sends the resulting actor poses through the in-memory motion codec before updating the GPU batches. It runs AI with distance tiers, capsule physics, animation events and a positional audio submix. No network socket or audio device is involved. The synthetic flat streets disable stair sweeps for those agents. Use `--stair-sweeps` for the default character behavior or `--supported-stairs` for sweeps that require a supporting rigid body. The street test uses zero gravity and capsule collisions without a rigid support surface. Use the [desktop rehearsal](game-readiness.md#repeatable-desktop-rehearsal) for repeated comparisons.
+
+```sh
+bazel run --config=fast-ui //tests:city_gpu_bench -- --frames 600 --warmup 36 --in-flight 2 --late-input --input-hz 120 --gameplay-agents 1024 --drop-every 7
+```
+
+`--drop-every 7` discards each seventh local datagram. `gameplay_ns` is included in `update_ns`. Frame intervals describe offscreen throughput. `completed_ns` measures the individual frame to GPU retirement, and `input_to_done_ns` includes simulated input age. Neither measures monitor presentation.
+
+Use `GpuWorld::update_actors` for sorted sparse changes to an existing batch. It validates all slots before writing, merges contiguous runs, accounts for previous and new voxel bounds, and invalidates the batch once. Repeated or out-of-order indices are rejected.
 
 | Group | Instances | Geometry |
 | --- | ---: | --- |
@@ -261,6 +285,18 @@ bazel run --config=fast-ui //tests:city_gpu_bench -- --in-flight 2 --warmup 36 -
 All three commands produce 3840 × 2160 output. The second and third use coarser caster geometry where available and cache point shadow visibility at probe centers for buildings and vegetation. Pedestrians retain per-pixel point visibility. The third also biases supporting geometry toward its cheaper levels. `--no-shadows`, `--lights`, `--omit` and `--shadow-size` are diagnostic overrides. Use new file names for every run. Capturing a PNG renders one extra frame with the last pose after timing.
 
 `OffscreenQueue` bounds the number of in-flight submissions to one, two or three. Retiring waits for the original queue submission of the oldest frame and keeps its output leased until the consumer returns. A full ring applies backpressure before writing any frame data. A timeout retains the entry for retry. The benchmark measures from the last warm-up completion, without emptying the queue between warm-up and measurement. It drains outstanding submissions at the end. More overlap can improve throughput while increasing frame latency.
+
+### Grounded crowd workload
+
+Use `--terrain` to add gravity, one fixed road and twenty raised crossings to the capsule simulation while keeping the same rendering assets. Physics uses the capsule center and rendering uses its foot. `ground_contacts` counts supported actors across all steps. `crossing_ascents` counts changes from the road to a raised surface. Both counters include warmup. This is a collision stress test, with no additional rendered terrain.
+
+```sh
+bazel run --config=fast-ui //tests:city_gpu_bench -- --frames 600 --warmup 36 --in-flight 2 --late-input --input-hz 120 --gameplay-agents 1024 --drop-every 7 --terrain --supported-stairs --parallel-characters
+```
+
+Add `--overlap-simulation` to run a dedicated simulation task on Tokio. The worker owns the game and returns at most one pending pose batch. Render state stays on the main thread. `input_to_done_ns` measures the most recent synthetic camera input through observed GPU completion. `simulation_to_done_ns` starts at the command requesting the matching physics step. In overlap mode `gameplay_ns` measures the worker computation plus the pose upload, outside the synchronous update interval. Neither timestamp includes screen presentation. Omit `--late-input` when running the benchmark directly to measure the same overlap policy without the extra pacing wait. In the acceptance script this option is called `--immediate-input` and applies to gameplay runs only.
+
+Omit `--parallel-characters` for sequential character queries. With the option enabled, the ECS Tokio pool sweeps large groups against a shared snapshot at the beginning of each physical step. Only the simulation owner writes poses back. Dynamic bodies and per-hit reporting retain the sequential controller. A crowd in which characters carry one another may have different trajectories with simultaneous motion. Compare ground contacts, ascents and pose counts alongside timings. Keep the same resolution, shadow settings, input cadence and warmup across runs.
 
 ### Sample input close to submission
 
@@ -328,3 +364,17 @@ The reference command uses the 32-triangle distance proxy. Add `--distant --dist
 The [benchmark](../tests/world_gpu_bench.rs) uses 16 warm-up frames followed by the requested sample count. The default batch has 64 joints and 384 triangle vertex references per instance. Use `--gltf /absolute/path/mesh.glb --clip 0` to measure a different workload. `--relight` submits a new frame with varying emission. Identical actor data stays resident. `--lod` enables a 96-vertex alternative for the synthetic workload below eight pixels. `--voxelize` enables triangle occupancy and `--particles` accepts up to 65,535 seeds. Without it the scene advances only the animation clock. `--scale 10` requests 960 × 800 physical pixels. Use fresh paths for `--csv` and `--png`.
 
 For a matched visibility comparison add `--cover` to the baseline, then use `--cover --meshlets` and `--cover --meshlets --hiz` with the same frame and actor counts. The occluding mesh adds one actor. Supply `--levels 3` to test three light grids. Geometry, occlusion and lighting contribute separate timing columns. GPU columns require hardware timestamp queries. They sum recorded pass intervals and can exclude copies and gaps. Blank cells indicate unavailable query results. `host_snapshot_us` includes encoding, submission and waiting for the offscreen image. Neither metric measures presentation rate. The [renderer tests](../tests/custom_render_test.rs) compare actual pixels, page replacement and fallback, occlusion, MSAA, animated glTF geometry and the generated and interpreted hosts.
+
+### Exact local lighting and memory limits
+
+Surface shading and probe injection use the same conservative point-light bins, in source order. For a disk entirely inside the finest grid, the four fragment rays share the grid test and disk axes. Each ray still walks its own voxel boundaries. Cross-grid rays, additional grid levels and box occluders use the general path. Disable the light grid to compare against an exhaustive traversal. Neither path requires the optional probe shadow approximation.
+
+Changing only light energy refreshes irradiance and preserves light bins and probe visibility masks. Moving or resizing a light rebuilds the bins. Changing disk radius, grid origin or occupancy in a linked batch refreshes affected visibility caches. The directional atlas has independent invalidation.
+
+Use `Renderer::set_world_lighting_limit(bytes)` to bound persistent probe histories, light bins, visibility planes and occupancy buffers across GPU worlds on a device. `world_memory_usage().lighting_bytes` is part of `reserved_bytes`. The separate scratch pool and viewport shadow attachments are outside this sublimit. A rejected reservation leaves existing batches intact. Release or resize them before reducing the limit.
+
+### GPU cloth panels
+
+Register a panel with `GpuWorld::register_cloth`. Supply a `ClothGrid` with at least two points per axis and up to 256 points, the same volume, virtual texture and tile loader as a regular batch, and submit a single actor with bounds covering the entire motion. The rest sheet lies in the local XY plane. Pin its upper edge to two animated joint positions, transformed to actor space.
+
+Call `step_cloth` once per rendered update. A step contains local acceleration, a floor height, up to four capsule contacts and an interval of 10 microseconds to 100 milliseconds. Combine fixed ticks before submission. The solver subdivides the interval at 120 Hz and projects structural, shear and contact constraints in workgroup memory. The mutable triangle stream feeds native shadows, picking, voxelization and color. The solver retains velocity across frames and returns to the rest pose after GPU release. Use the CPU cloth panel for gameplay that needs direct access to particle positions.

@@ -122,6 +122,10 @@ impl<L: RegionSource> Regions<L> {
     pub(super) fn resident_roots(&self) -> &BTreeMap<Cell, Vec<Entity>> {
         &self.static_roots
     }
+    /// Warm the next route cells without making them visible or simulated.
+    pub fn set_prefetch(&mut self, cells: &[Cell]) -> Result<(), GameError> {
+        self.cache.set_prefetch(cells).map_err(error)
+    }
     pub fn cell(&self, key: Cell) -> Option<&CellContent> {
         self.cache.get(key)
     }

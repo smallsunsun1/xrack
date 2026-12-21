@@ -439,6 +439,7 @@ fn main() -> io::Result<()> {
             xrack_platform_winit::GameWindowOptions {
                 max_frames_in_flight: 2,
                 frame_rate_limit: 60,
+                ..Default::default()
             },
             Default::default(),
         )
@@ -658,7 +659,12 @@ fn serve(
         if !blob.is_empty() {
             return Err(invalid("Unexpected control payload"));
         }
-        return Ok((game.control(world, revision, action)?, Vec::new()));
+        let seek = matches!(&action, wire::objects::Control::Seek { .. });
+        let reply = game.control(world, revision, action)?;
+        if seek {
+            gpu.reset_frame_history();
+        }
+        return Ok((reply, Vec::new()));
     }
     if let Request::Reconfigure {
         world,
@@ -746,6 +752,7 @@ fn serve(
         next.capture_initial()?;
         let view = next.remote_view()?;
         if trial {
+            gpu.reset_frame_history();
             *retained = Some(std::mem::replace(game, next));
             return Ok((Reply::TrialStarted { view }, Vec::new()));
         }

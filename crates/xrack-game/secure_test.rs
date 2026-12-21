@@ -581,6 +581,19 @@ fn replicated_rooms_fail_over_repair_and_stop_without_a_majority()
                 ))
             }
             let (x, one) = serve(any, root, 1).await?;
+            // Directory ownership and replica identity are independent
+            // failures. A busy directory must never pass the identity test.
+            let duplicate = Replica::<Position>::bind(
+                any,
+                4,
+                &root.join("node-1"),
+                identity("server")?,
+                Accounts::load(&rooms)?,
+                72,
+                1,
+            )
+            .await;
+            assert!(matches!(duplicate,Err(ref e) if e.kind()==io::ErrorKind::WouldBlock));
             let (y, two) = serve(any, root, 2).await?;
             let (z, three) = serve(any, root, 3).await?;
             let endpoints = [x, y, z];
@@ -641,19 +654,17 @@ fn replicated_rooms_fail_over_repair_and_stop_without_a_majority()
                 client.poll().await?;
             }
             assert_eq!(client.state().unwrap().get(id), Some(&Position([1, -1])));
-            assert!(
-                Replica::<Position>::bind(
-                    x,
-                    4,
-                    &root.join("node-1"),
-                    identity("server")?,
-                    Accounts::load(&rooms)?,
-                    72,
-                    2
-                )
-                .await
-                .is_err()
-            );
+            let wrong = Replica::<Position>::bind(
+                x,
+                4,
+                &root.join("node-1"),
+                identity("server")?,
+                Accounts::load(&rooms)?,
+                72,
+                2,
+            )
+            .await;
+            assert!(matches!(wrong,Err(ref e) if e.kind()==io::ErrorKind::InvalidData));
             let (_, one) = serve(x, root, 1).await?;
             let copy = |n: u8| std::fs::read(root.join(format!("node-{n}/41.json")));
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -775,4 +786,251 @@ fn replicated_rooms_fail_over_repair_and_stop_without_a_majority()
             Ok::<_, io::Error>(())
         })?;
     Ok(())
+}
+
+/// This fixture owns only processes it started. Drop also handles failed assertions.
+struct ServerProcess(std::process::Child, std::net::SocketAddr);
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+impl ServerProcess {
+    fn launch(root: &Path, args: &[&str]) -> io::Result<Self> {
+        use std::io::BufRead;
+        let bin = std::env::var_os("XRACK_ROOM_SERVER")
+            .ok_or_else(|| io::Error::other("Missing server runfile"))?;
+        let child = Command::new(Path::new(&bin).canonicalize()?)
+            .current_dir(root)
+            .args([
+                "--listen",
+                "127.0.0.1:0",
+                "--tls-dir",
+                "server",
+                "--players",
+                "4",
+                "--cluster-id",
+                "72",
+                "--hz",
+                "30",
+            ])
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let mut service = Self(child, ([127, 0, 0, 1], 0).into());
+        let out = service
+            .0
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("Missing server output"))?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = tx.send(
+                std::io::BufReader::new(out)
+                    .read_line(&mut line)
+                    .map(|_| line),
+            );
+        });
+        let ready = rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(io::Error::other)??;
+        service.1 = ready
+            .split_whitespace()
+            .last()
+            .ok_or_else(|| io::Error::other("Server exited before readiness"))?
+            .parse()
+            .map_err(io::Error::other)?;
+        if !service.1.ip().is_loopback() || service.1.port() == 0 {
+            return Err(io::Error::other("Expected a bound loopback endpoint"));
+        }
+        Ok(service)
+    }
+}
+
+#[test]
+fn standalone_servers_resume_after_region_crossing_and_process_loss() -> io::Result<()> {
+    use xrack_game::network::room::{FailoverClient, RoomRegion, RoomRoutes, RoomUpdate};
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    generate(root)?;
+    std::fs::write(
+        root.join("players.json"),
+        r#"[{"id":41,"role":"player","certificate":"client/cert.pem"},{"id":42,"role":"player","certificate":"observer/cert.pem"}]"#,
+    )?;
+    std::fs::write(
+        root.join("rooms.json"),
+        r#"[{"id":1,"role":"room","certificate":"east/cert.pem"},{"id":2,"role":"room","certificate":"west/cert.pem"}]"#,
+    )?;
+    let replica = |number: &str| {
+        ServerProcess::launch(
+            root,
+            &[
+                "--coordinator",
+                "--accounts",
+                "rooms.json",
+                "--replica-id",
+                number,
+                "--handoff-dir",
+                &format!("replica-{number}"),
+            ],
+        )
+    };
+    let first = replica("1")?;
+    let second = replica("2")?;
+    let third = replica("3")?;
+    let nodes = [first.1, second.1, third.1].map(|a| a.to_string());
+    let room = |name: &str| {
+        ServerProcess::launch(
+            root,
+            &[
+                "--accounts",
+                "players.json",
+                "--room-identity",
+                name,
+                "--upstream",
+                &nodes[0],
+                "--upstream",
+                &nodes[1],
+                "--upstream",
+                &nodes[2],
+            ],
+        )
+    };
+    let a = room("east")?;
+    let b = room("west")?;
+    let endpoints = [a.1, b.1];
+    let ids = root.join("players");
+    std::fs::create_dir_all(ids.join("0"))?;
+    std::fs::create_dir_all(ids.join("1"))?;
+    for file in ["ca.pem", "cert.pem", "key.pem"] {
+        std::fs::copy(root.join("observer").join(file), ids.join("0").join(file))?;
+        std::fs::copy(root.join("client").join(file), ids.join("1").join(file))?;
+    }
+    let report = root.join("migrations.csv");
+    let bench = std::env::var_os("XRACK_ROOM_BENCH")
+        .ok_or_else(|| io::Error::other("Missing room benchmark"))?;
+    let run = Command::new(bench)
+        .args([
+            "--connect",
+            &a.1.to_string(),
+            "--handoff-to",
+            &b.1.to_string(),
+            "--clients",
+            "2",
+            "--round-trips",
+            "3",
+            "--latency-ms",
+            "8",
+            "--jitter-ms",
+            "4",
+            "--ticks",
+            "8",
+            "--identities",
+        ])
+        .arg(&ids)
+        .arg("--csv")
+        .arg(&report)
+        .output()?;
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(String::from_utf8_lossy(&run.stdout).contains("returned_to_origin=true"));
+    let report = std::fs::read_to_string(report)?;
+    assert_eq!(report.lines().count(), 13);
+    for (idx, row) in report.lines().skip(1).enumerate() {
+        let columns = row.split(',').collect::<Vec<_>>();
+        assert_eq!(columns.len(), 9);
+        assert_eq!(columns[0].parse::<usize>().unwrap(), idx / 6);
+        assert_eq!(columns[1].parse::<usize>().unwrap(), (idx % 6) / 2);
+        assert_eq!(columns[7], if idx % 2 == 0 { "4" } else { "0" });
+    }
+    println!("{}", String::from_utf8_lossy(&run.stdout));
+    println!("{report}");
+    let routes = RoomRoutes::new(
+        vec![
+            RoomRegion {
+                low: [-10, -10],
+                high: [1, 10],
+                address: a.1,
+            },
+            RoomRegion {
+                low: [1, -10],
+                high: [10, 10],
+                address: b.1,
+            },
+        ],
+        0,
+    )?;
+    let client = Identity::load(&root.join("client"))?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async move {
+            async fn move_one(c: &mut FailoverClient<Position>, to: Position) -> io::Result<()> {
+                let tick = c.state().unwrap().tick() + 6;
+                c.submit(tick, &[1i16, 0])?;
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        c.poll().await?;
+                        if let Some((_, reason)) = c.rejection() {
+                            return Err(io::Error::other(reason));
+                        }
+                        if let Some(state) = c.state().filter(|s| s.tick() >= tick) {
+                            assert_eq!(state.get(c.id()), Some(&to));
+                            return Ok(());
+                        }
+                        tokio::time::sleep(Duration::from_millis(3)).await;
+                    }
+                })
+                .await?
+            }
+            let mut c = FailoverClient::<Position>::connect_tls(
+                &endpoints,
+                client,
+                None,
+                Duration::from_secs(2),
+            )
+            .await?;
+            let id = c.id();
+            let stream = c.state().unwrap().stream();
+            assert_eq!(c.address(), Some(endpoints[0]));
+            move_one(&mut c, Position([1, 0])).await?;
+            let crossed = std::time::Instant::now();
+            let changed = c.route(&routes, |p| p.0).await?;
+            assert!(
+                matches!(changed,Some(RoomUpdate::Reconnected{current,..}) if current==endpoints[1])
+            );
+            let migration = crossed.elapsed();
+            assert_eq!(c.state().unwrap().get(id), Some(&Position([1, 0])));
+            assert_ne!(c.state().unwrap().stream(), stream);
+            drop(first);
+            move_one(&mut c, Position([2, 0])).await?;
+            let stopped = std::time::Instant::now();
+            drop(b);
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    if let RoomUpdate::Reconnected { previous, current } = c.poll().await? {
+                        assert_eq!([current, previous], endpoints);
+                        return Ok::<_, io::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(4)).await;
+                }
+            })
+            .await??;
+            let recovery = stopped.elapsed();
+            assert_eq!(c.id(), id);
+            assert_eq!(c.state().unwrap().get(id), Some(&Position([2, 0])));
+            move_one(&mut c, Position([3, 0])).await?;
+            println!(
+                "processes=5 crossing_ms={} recovery_ms={} confirmed_position=3",
+                migration.as_millis(),
+                recovery.as_millis()
+            );
+            drop((a, second, third));
+            Ok(())
+        })
 }

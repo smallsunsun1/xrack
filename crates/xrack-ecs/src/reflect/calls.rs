@@ -8,12 +8,14 @@ pub enum ScalarType {
     Int,
     Float,
     Bool,
+    Vector3D,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scalar {
     Int(i64),
     Float(f64),
     Bool(bool),
+    Vector3D([f64; 3]),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
@@ -70,9 +72,14 @@ macro_rules! atom {
 atom!(i64, Int);
 atom!(f64, Float);
 atom!(bool, Bool);
+atom!([f64; 3], Vector3D);
 impl Scalar {
-    fn valid(self) -> bool {
-        !matches!(self,Self::Float(v) if !v.is_finite())
+    pub fn valid(self) -> bool {
+        match self {
+            Self::Float(v) => v.is_finite(),
+            Self::Vector3D(v) => v.into_iter().all(f64::is_finite),
+            _ => true,
+        }
     }
 }
 impl ArgumentList for () {

@@ -332,18 +332,48 @@ impl PreparedMesh {
         mesh: Mesh3D,
         policy: GeometryPolicy,
     ) -> Result<Vec<Self>, String> {
+        Self::prepare_surfaces(cache, target, mesh, policy, false)
+    }
+
+    /// Build the paging recipes even if the current viewport can keep the
+    /// complete mesh resident. Smaller clients can then reuse these pages.
+    pub fn warm_surfaces(cache: &Cache, target: &str, mesh: Mesh3D) -> Result<(), String> {
+        Self::prepare_surfaces(cache, target, mesh, GeometryPolicy::default(), true).map(drop)
+    }
+
+    fn prepare_surfaces(
+        cache: &Cache,
+        target: &str,
+        mesh: Mesh3D,
+        policy: GeometryPolicy,
+        warm: bool,
+    ) -> Result<Vec<Self>, String> {
         use crate::game::content::PixelFormat;
         use crate::runtime::scene3d::{MeshTexture, TextureWrap};
         let limit = policy.limit()?;
         let has_texture = mesh
             .triangle_sections()
             .any(|(_, m)| m.is_some_and(|m| m.base_texture.is_some()));
-        if !has_texture
+        if !warm
+            && !has_texture
             && (mesh.vertices().len() <= limit || mesh.triangle_sections().take(2).count() < 2)
         {
             return Self::import(cache, target, mesh, policy).map(|p| vec![p]);
         }
         let input = RenderAsset::convert(&mesh, true)?;
+        if warm && !has_texture && mesh.triangle_sections().take(2).count() < 2 {
+            let vertices = mesh
+                .vertices()
+                .iter()
+                .map(|v| Source {
+                    position: v.position,
+                    normal: v.normal,
+                    uv: v.uv,
+                })
+                .collect::<Vec<_>>();
+            Geometry::compile_streamable(cache, target, &vertices).map_err(|e| e.to_string())?;
+            return Ok(Vec::new());
+        }
         let mut groups: Vec<(WorldMaterial, Option<&MeshTexture>, Vec<Source>)> = vec![];
         let mut consumed = 0;
         for (i, (range, mat)) in mesh.triangle_sections().enumerate() {

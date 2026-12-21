@@ -104,6 +104,7 @@ impl Default for GpuScene {
     }
 }
 pub(super) struct Catalog {
+    pub cloth: Option<ClothGrid>,
     pub stream: Option<GeometryStream>,
     pub arena: Option<paging::arena::Member>,
     pub program: ParticleProgram,
@@ -117,6 +118,7 @@ pub(super) struct Catalog {
     pub indexed: bool,
     pub light_grid: bool,
     pub cache_shadows: bool,
+    pub response: SurfaceResponse,
     pub rigid: bool,
     pub reuse_lighting: bool,
     pub single_sided: bool,
@@ -133,6 +135,15 @@ pub(super) struct Catalog {
     pub shadow_lod: u8,
 }
 impl Catalog {
+    pub fn shadow_planes(&self) -> u64 {
+        if !self.cache_shadows {
+            0
+        } else if self.response.light_radius > 0. {
+            4
+        } else {
+            1
+        }
+    }
     pub fn use_light_grid(&self, lights: &[PointLight]) -> bool {
         self.light_grid
             && lights.len() > 8
@@ -206,6 +217,7 @@ impl Catalog {
             scene,
             palette: Default::default(),
             uniform_stream_material: false,
+            cloth: None,
             stream: None,
             arena: None,
             program: Default::default(),
@@ -217,6 +229,7 @@ impl Catalog {
             light_grid: true,
             rigid,
             cache_shadows: false,
+            response: Default::default(),
             reuse_lighting: true,
             single_sided: false,
             lod_scale: 1.,
@@ -248,6 +261,7 @@ impl Catalog {
 }
 #[derive(Default)]
 pub(super) struct Changes {
+    pub cloth: Option<ClothStep>,
     // Persistent translation, not a dirty bit. committed() leaves this intact.
     pub actor_offset: Float3,
     pub actors: Vec<std::ops::Range<usize>>,
@@ -261,6 +275,8 @@ pub(super) struct Changes {
     pub integrate: bool,
     pub footprint: Option<Footprint>,
     pub lights: bool,
+    pub light_bounds: bool,
+    pub disk_radius: bool,
     pub geometry: bool,
     pub material_span: Option<std::ops::Range<usize>>,
     pub material_layout: bool,
@@ -302,9 +318,12 @@ impl Changes {
         }
     }
     pub fn committed(&mut self) {
+        self.cloth = None;
         self.fragmented.clear();
         self.actors.clear();
         self.lights = false;
+        self.light_bounds = false;
+        self.disk_radius = false;
         self.integrate = false;
         self.footprint = None;
         self.damage = Default::default();

@@ -29,7 +29,7 @@ impl Study {
         let mut pool = AssetPool::new(1, 1);
         pool.preload(0, 1, scope.token(), move |token| {
             let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-            let cache = xrack_game::content::Cache::new(tmp.path());
+            let cache = crate::desktop::derived::worker_cache(tmp.path());
             let mut rows = vec![];
             for kib in GeometryBudget::PRESETS {
                 if !token.is_alive() {

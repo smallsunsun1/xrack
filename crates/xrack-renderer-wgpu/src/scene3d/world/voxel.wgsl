@@ -2,7 +2,8 @@
 @group(0) @binding(5) var<storage,read> flags:array<u32>;
 fn posed_point(actor:Actor,id:u32,vertex:u32)->vec3f{
     let v=mesh[vertex];
-    return world_point(actor,v,skin_matrix(id,v));
+    // Keep indirect occupancy stable under small, high-frequency leaf motion.
+    return rest_point(actor,v,skin_matrix(id,v));
 }
 // Skip skinning a distant actor before reading its triangle data.
 // Large boxes use the clipped triangle path instead of scanning many tiles.

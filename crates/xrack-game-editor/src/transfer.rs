@@ -31,6 +31,9 @@ pub struct Mapping {
     #[inspect(min = 0, max = 100)]
     pub weight: i32,
     pub transfer_root: bool,
+    /// Optional explicit target/source distance ratio. Automatic scaling uses
+    /// the median length ratio of mapped bones, falling back to mesh extents.
+    pub root_scale: Option<f64>,
     pub pairs: Vec<Pair>,
 }
 
@@ -89,6 +92,28 @@ pub fn slot(mesh: &MeshAsset3D, clip: &str) -> io::Result<usize> {
         .position(|v| v == clip)
         .ok_or_else(|| invalid("Retarget clip not found"))
 }
+fn root_ratio(values: &mut [f32]) -> Option<f32> {
+    if values.is_empty() || values.iter().any(|v| !v.is_finite() || *v <= 0.) {
+        return None;
+    }
+    values.sort_by(f32::total_cmp);
+    let middle = values.len() / 2;
+    let ratio = if values.len().is_multiple_of(2) {
+        values[middle - 1] * 0.5 + values[middle] * 0.5
+    } else {
+        values[middle]
+    };
+    Some(ratio.clamp(0.01, 100.))
+}
+
+#[test]
+fn retarget_distance_rejects_invalid_bones_and_ignores_outliers() {
+    assert_eq!(root_ratio(&mut [0.5, 20., 0.5]), Some(0.5));
+    assert_eq!(root_ratio(&mut [2., 1., 3., 4.]), Some(2.5));
+    assert_eq!(root_ratio(&mut [f32::NAN]), None);
+    assert_eq!(root_ratio(&mut []), None);
+}
+
 impl Mapping {
     pub fn automatic(&mut self, src: &MeshAsset3D, dst: &MeshAsset3D) {
         let a = joints(src);
@@ -154,7 +179,36 @@ impl Mapping {
                 let s = mesh.bounds().size();
                 s.x.max(s.y).max(s.z).max(0.0001) as f32
             };
-            let ratio = span(dst) / span(src);
+            let ratio = if let Some(scale) = self.root_scale {
+                if !(0.01..=100.).contains(&scale) {
+                    return Err(invalid("Root translation scale must be within 0.01 to 100"));
+                }
+                scale as f32
+            } else {
+                let mut ratios = Vec::new();
+                let length = |skeleton: &AnimatedMesh, node: usize| -> Option<f32> {
+                    let node = &skeleton.nodes()[node];
+                    node.parent?;
+                    let MeshNodeTransform::Trs {
+                        translation: [x, y, z],
+                        ..
+                    } = node.transform
+                    else {
+                        return None;
+                    };
+                    let len = x.hypot(y).hypot(z);
+                    (len.is_finite() && len > 0.0001).then_some(len)
+                };
+                for pair in self.pairs.iter().filter(|p| p.influence != 0) {
+                    if let (Some(from), Some(to)) = (
+                        length(a, joint(a, pair.from)?),
+                        length(b, joint(b, pair.to)?),
+                    ) {
+                        ratios.push(to / from);
+                    }
+                }
+                root_ratio(&mut ratios).unwrap_or_else(|| span(dst) / span(src))
+            };
             let n = ((end * 30.).ceil() as usize).clamp(1, 2048);
             let mut times = (0..=n)
                 .map(|f| f as f32 / n as f32 * end)
@@ -323,6 +377,7 @@ pub fn initial(assets: &BTreeMap<String, MeshAsset3D>, name: &str) -> Mapping {
     };
     let mut mapping = Mapping {
         transfer_root: false,
+        root_scale: None,
         target: name.to_owned(),
         source: AssetRef::new(key).unwrap_or_default(),
         weight: 100,

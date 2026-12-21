@@ -24,6 +24,19 @@ fn skin_matrix(id:u32,v:Vertex)->mat4x4f{
     }
     return skin;
 }
-fn world_point(actor:Actor,v:Vertex,skin:mat4x4f)->vec3f{
+fn rest_point(actor:Actor,v:Vertex,skin:mat4x4f)->vec3f{
     return (actor.root.xyz + frame.actor_offset.xyz)+rotate_by(actor.orientation,(skin*v.p).xyz)*actor.root.w;
+}
+
+// Use the persistent root, so a floating-origin rebase preserves wind phase.
+fn gust(actor:Actor)->vec2f{
+    let phase=dot(actor.root.xz,vec2f(0.31,0.17))+frame.params.x*frame.wind.w*6.2831853;
+    return frame.wind.xy*(0.72*sin(phase)+0.28*sin(phase*1.67+1.4));
+}
+fn world_point(actor:Actor,v:Vertex,skin:mat4x4f)->vec3f{
+    if frame.actor_offset.w==0. {return rest_point(actor,v,skin);}
+    let q=(skin*v.p).xyz;
+    let h=clamp(q.y/frame.wind.z,0.,1.);
+    let bend=gust(actor)*h*h;
+    return (actor.root.xyz+frame.actor_offset.xyz)+rotate_by(actor.orientation,q+vec3f(bend.x,0.,bend.y))*actor.root.w;
 }

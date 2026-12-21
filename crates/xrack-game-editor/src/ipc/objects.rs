@@ -38,6 +38,8 @@ pub enum Kind {
     Int,
     Uint,
     Float,
+    #[serde(rename = "vector3d")]
+    Vector3D,
     Bool,
     Text,
     Choice,
@@ -53,6 +55,8 @@ pub enum Value {
     Int(i64),
     Uint(u64),
     Float(f64),
+    #[serde(rename = "vector3d")]
+    Vector3D([f64; 3]),
     Bool(bool),
     Text(String),
     Choice(String),
@@ -67,6 +71,7 @@ impl Value {
             Self::Int(_) => Kind::Int,
             Self::Uint(_) => Kind::Uint,
             Self::Float(_) => Kind::Float,
+            Self::Vector3D(_) => Kind::Vector3D,
             Self::Bool(_) => Kind::Bool,
             Self::Text(_) => Kind::Text,
             Self::Choice(_) => Kind::Choice,
@@ -81,11 +86,23 @@ impl Value {
             Self::Int(n) => n.to_string(),
             Self::Uint(n) => n.to_string(),
             Self::Float(n) => n.to_string(),
+            Self::Vector3D([x, y, z]) => format!("{x}, {y}, {z}"),
             Self::Bool(v) | Self::Optional(v) => v.to_string(),
             Self::Text(s) | Self::Choice(s) | Self::Asset(s) => s.clone(),
             Self::Entity(id) | Self::Length(id) => id.to_string(),
         }
     }
+    fn coordinates<'a>(parts: &mut impl Iterator<Item = &'a str>) -> Option<Self> {
+        let mut next = || {
+            let value = parts.next()?.trim();
+            if value.len() > MAX_TEXT {
+                return None;
+            }
+            value.parse::<f64>().ok().filter(|v| v.is_finite())
+        };
+        Some(Self::Vector3D([next()?, next()?, next()?]))
+    }
+
     pub fn parse(kind: Kind, text: &str) -> Option<Self> {
         if text.len() > MAX_TEXT {
             return None;
@@ -95,6 +112,14 @@ impl Value {
             Kind::Uint => Self::Uint(text.parse().ok()?),
             Kind::Float => Self::Float(text.parse::<f64>().ok().filter(|v| v.is_finite())?),
             Kind::Bool => Self::Bool(text.parse().ok()?),
+            Kind::Vector3D => {
+                let mut parts = text.split(',');
+                let xyz = Self::coordinates(&mut parts)?;
+                if parts.next().is_some() {
+                    return None;
+                }
+                xyz
+            }
             Kind::Text => Self::Text(text.to_owned()),
             Kind::Choice => Self::Choice(text.to_owned()),
             Kind::Asset => Self::Asset(text.to_owned()),
@@ -131,6 +156,50 @@ pub struct Signature {
     pub signal: bool,
     pub args: Vec<(String, Kind)>,
     pub result: Option<Kind>,
+}
+
+impl Signature {
+    /// The remote inspector has one comma-separated input for the whole call.
+    /// A vector occupies three coordinates but one wire argument.
+    pub fn parse_arguments(&self, text: &str) -> Option<Vec<Value>> {
+        if text.trim().is_empty() {
+            return self.args.is_empty().then(Vec::new);
+        }
+        let mut fields = text.split(',').map(str::trim);
+        let mut values = Vec::new();
+        for (_, kind) in &self.args {
+            values.push(match kind {
+                Kind::Vector3D => Value::coordinates(&mut fields)?,
+                _ => Value::parse(*kind, fields.next()?)?,
+            });
+        }
+        fields.next().is_none().then_some(values)
+    }
+}
+
+#[test]
+fn remote_arguments_follow_the_typed_signature() {
+    let mut sig = Signature {
+        name: "move".into(),
+        signal: false,
+        args: vec![
+            ("velocity".into(), Kind::Vector3D),
+            ("snap".into(), Kind::Bool),
+        ],
+        result: None,
+    };
+    let values = sig.parse_arguments("1, 2.5, -3, true").unwrap();
+    assert_eq!(values, [Value::Vector3D([1., 2.5, -3.]), Value::Bool(true)]);
+    assert_eq!(
+        Value::parse(Kind::Vector3D, &values[0].text()),
+        Some(values[0].clone())
+    );
+    for text in ["", "0, 1, true", "1, 2, NaN, false", "1, 2, 3, true,"] {
+        assert!(sig.parse_arguments(text).is_none());
+    }
+    sig.args.clear();
+    assert_eq!(sig.parse_arguments(" "), Some(vec![]));
+    assert!(sig.parse_arguments("1").is_none());
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

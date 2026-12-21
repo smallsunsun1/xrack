@@ -134,3 +134,40 @@ mod tests {
         }
     }
 }
+
+// Report categories separately. World, texture, atlas and transient budgets
+// can refer to overlapping allocations. Driver totals are optional.
+impl Renderer {
+    pub fn gpu_report(&self) -> serde_json::Value {
+        use serde_json::json;
+        let usage = self.game_gpu_usage();
+        let stats = self.scene_draw_stats();
+        let (queues, history) = self.scene3d.ray_working_bytes();
+        let native = self
+            .device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let active = if stats.ray_frames == 0 {
+            "off"
+        } else if native {
+            "query"
+        } else {
+            "compute"
+        };
+        let profile = self.gpu_capabilities();
+        let scene = self.scene_capabilities();
+        json!({
+            "adapter":profile.json(),
+            "scene":{"max_side":scene.max_side,"gpu_light_grid":scene.gpu_light_grid,"shader_textures":scene.shader_textures,
+                "raster":stats.last_raster_size,"samples":stats.last_sample_count,"color_draws":stats.color_draws},
+            "rays":{"active":active,"frames":stats.ray_frames,"skipped":stats.ray_budget_skips,"instances":stats.ray_instances,
+                "triangles":stats.ray_triangles,"gpu_poses":stats.ray_gpu_poses,"mesh_builds":stats.ray_mesh_builds,
+                "blas_refits":stats.ray_blas_refits,"tlas_refits":stats.ray_tlas_refits,"wave":queues>0},
+            "memory":{"world_reserved":usage.world.reserved_bytes,"world_resident_textures":usage.textures.resident_bytes,
+                "scene_meshes":usage.scene_mesh_bytes,"scene_textures":usage.scene_texture_bytes,
+                "viewport_cache":usage.viewport_cache_bytes,"shadow_atlas":usage.shadow_atlas_bytes,
+                "transient_peak":usage.transient.peak_bytes,"ray_queues":queues,"ray_history":history,
+                "allocator_allocated":self.device.generate_allocator_report().map(|a|a.total_allocated_bytes)}
+        })
+    }
+}

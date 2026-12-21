@@ -1222,3 +1222,683 @@ fn spawn_pool_recycles_storage_and_restores_the_live_roster()
     );
     Ok(())
 }
+
+#[test]
+fn equipment_loot_and_feedback_share_the_combat_tick() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        combat::*,
+        effects::{Cue, Feedback, FeedbackEvent, FeedbackPlugin, Trigger},
+        inventory::*,
+        transform::LocalTransform,
+    };
+    let dt = std::time::Duration::from_millis(20);
+    let mut app = GameApp::new(dt)?;
+    let mut bag = Inventory::default();
+    bag.grant(
+        Item {
+            slot: 1,
+            power: 10,
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    bag.equip(1, true).unwrap();
+    let actor = app
+        .world
+        .spawn((LocalTransform::default(), Attributes::default(), bag));
+    let target = app.world.spawn((
+        LocalTransform::at(1., 0., 0.),
+        Attributes {
+            health: 25,
+            ..Default::default()
+        },
+        LootTable {
+            seed: 77,
+            entries: vec![DropEntry {
+                item: Item {
+                    id: 7,
+                    limit: 3,
+                    ..Default::default()
+                },
+                count: 2,
+                weight: 1,
+            }],
+        },
+        Feedback {
+            cues: vec![Cue {
+                trigger: Trigger::Defeat,
+                sound: 4,
+                particles: 8,
+            }],
+        },
+    ));
+    use crate::{
+        activity::{ActivityPlugin, Facts},
+        objectives::{Objective, QuestAdvanced, QuestLog, QuestStage},
+    };
+    app.world
+        .insert(
+            actor,
+            QuestLog {
+                stages: vec![
+                    QuestStage {
+                        objective: Objective::Collect(7),
+                        target: 2,
+                        fact: "gate".into(),
+                        award: 1,
+                    },
+                    QuestStage {
+                        objective: Objective::Defeat,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    app.add_plugin(ActivityPlugin)?;
+    app.add_plugin(CombatPlugin)?.add_plugin(FeedbackPlugin)?;
+    app.propagate();
+    app.schedule.system(
+        "test.cast",
+        &[],
+        xrack_ecs::System::write(move |world, _| {
+            let _ = cast(world, actor, target, &Skill::default());
+        }),
+    );
+    app.step()?;
+    assert_eq!(app.world.get::<Vitals>(target).unwrap().health, 0);
+    assert_eq!(app.world.get::<Inventory>(actor).unwrap().count(7), 2);
+    assert_eq!(app.world.current_events::<LootEvent>().len(), 1);
+    let cues = app.world.current_events::<FeedbackEvent>();
+    assert_eq!(app.world.resource::<Facts>().unwrap().value("gate"), 1);
+    assert_eq!(app.world.current_events::<QuestAdvanced>().len(), 1);
+    assert_eq!(app.world.get::<QuestLog>(actor).unwrap().stage, 1);
+    assert_eq!(cues.len(), 1);
+    assert_eq!(cues[0].position, [1., 0., 0.]);
+    assert_eq!(cues[0].cue.particles, 8);
+    assert_eq!(cues[0].tick, 1);
+    app.step()?;
+    assert!(app.world.current_events::<FeedbackEvent>().is_empty());
+    assert!(app.world.current_events::<LootEvent>().is_empty());
+    assert!(app.world.current_events::<QuestAdvanced>().is_empty());
+    assert_eq!(app.world.resource::<Facts>().unwrap().value("gate"), 1);
+    Ok(())
+}
+
+#[test]
+fn camera_sweep_retracts_and_recovers_without_clipping_the_owner() -> Result<(), GameError> {
+    use crate::{physics::*, transform::LocalTransform};
+    let dt = std::time::Duration::from_millis(20);
+    let mut app = GameApp::with_host(dt, PhysicsBridge::new(Vector3D::default(), dt)?)?;
+    let target = app.world.spawn((
+        LocalTransform::default(),
+        Body::new(BodyMode::Fixed, Shape::Sphere(0.4)),
+        FollowCamera {
+            focus_height: 0.,
+            offset: [0., 0., -4.],
+            ..Default::default()
+        },
+    ));
+    let wall = app.world.spawn((
+        LocalTransform::at(0., 0., -2.),
+        Body::new(BodyMode::Fixed, Shape::Box(Vector3D::new(5., 5., 0.2))),
+    ));
+    app.step()?;
+    let blocked = app
+        .host
+        .follow_camera(&app.world, target, Some(4.), dt)
+        .unwrap();
+    assert!(
+        blocked.blocked && (1.5..2.).contains(&blocked.distance),
+        "{blocked:?}"
+    );
+    app.world.despawn(wall);
+    app.step()?;
+    let clear = app
+        .host
+        .follow_camera(&app.world, target, Some(blocked.distance), dt)
+        .unwrap();
+    assert!(!clear.blocked && clear.distance > blocked.distance && clear.distance < 4.);
+    Ok(())
+}
+
+#[test]
+fn deferred_agent_keeps_moving_but_never_replays_a_cast() -> Result<(), GameError> {
+    use crate::{brain::*, combat::*, map::Placement, transform::LocalTransform};
+    let dt = std::time::Duration::from_millis(20);
+    let mut app = GameApp::new(dt)?;
+    let target = app.world.spawn((
+        Placement {
+            id: 2,
+            kind: "target".into(),
+            at: [0, 0],
+        },
+        LocalTransform::at(3., 0., 0.),
+        Attributes::default(),
+    ));
+    let actor = app.world.spawn((
+        Placement {
+            id: 1,
+            kind: "actor".into(),
+            at: [0, 0],
+        },
+        LocalTransform::default(),
+        Attributes::default(),
+        Blackboard {
+            flags: 1,
+            interval: 3,
+        },
+        Brain {
+            rules: vec![
+                Rule::new(Condition::Remembered(0), Task::Cast),
+                Rule::new(Condition::Always, Task::Seek),
+            ],
+            ..Default::default()
+        },
+        Skill {
+            cooldown: 0,
+            cost: 0,
+            target: xrack_ecs::EntityRef::new(2),
+            ..Default::default()
+        },
+    ));
+    app.add_plugin(CombatPlugin)?.add_plugin(BrainPlugin)?;
+    app.step()?;
+    let health = app.world.get::<Vitals>(target).unwrap().health;
+    assert!(health < 100);
+    assert!(
+        app.world
+            .get_mut::<Blackboard>(actor)
+            .unwrap()
+            .set(0, false)
+    );
+    for _ in 0..2 {
+        app.step()?;
+    }
+    assert_eq!(app.world.get::<Vitals>(target).unwrap().health, health);
+    app.step()?;
+    let x = app.world.get::<LocalTransform>(actor).unwrap().0.origin().x;
+    app.step()?;
+    assert!(x > 0. && app.world.get::<LocalTransform>(actor).unwrap().0.origin().x > x);
+    Ok(())
+}
+
+#[test]
+fn partitioned_brain_casts_only_on_a_granted_step() -> Result<(), GameError> {
+    use crate::{
+        brain::*,
+        combat::*,
+        partition::{PersistentId, SimStep, SimulationTier},
+        transform::LocalTransform,
+    };
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    let actor = app.world.spawn((
+        PersistentId(9),
+        LocalTransform::default(),
+        Attributes::default(),
+        Blackboard {
+            flags: 0,
+            interval: 0,
+        },
+        Brain {
+            rules: vec![Rule::new(Condition::Always, Task::Cast)],
+            ..Default::default()
+        },
+        Skill {
+            kind: SkillKind::Heal,
+            cooldown: 0,
+            cost: 1,
+            ..Default::default()
+        },
+    ));
+    app.add_plugin(CombatPlugin)?.add_plugin(BrainPlugin)?;
+    app.step()?;
+    assert!(app.world.current_events::<SkillActivation>().is_empty());
+    app.world
+        .insert(
+            actor,
+            SimStep {
+                tier: SimulationTier::Reduced,
+                tick: 2,
+                elapsed: 2,
+            },
+        )
+        .unwrap();
+    app.step()?;
+    assert_eq!(app.world.current_events::<SkillActivation>().len(), 1);
+    app.step()?;
+    assert!(app.world.current_events::<SkillActivation>().is_empty());
+    Ok(())
+}
+
+#[test]
+fn shared_skills_keep_local_target_and_cost_and_invalidate_stale_owners() -> Result<(), GameError> {
+    use crate::{combat::*, map::Placement, transform::LocalTransform};
+    use xrack_ecs::EntityRef;
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    let def = app.world.spawn((
+        Placement {
+            id: 1,
+            kind: "source".into(),
+            at: [0, 0],
+        },
+        Skill {
+            cost: 90,
+            strength: 12,
+            cooldown: 10,
+            ..Default::default()
+        },
+        EffectChain {
+            effects: vec![SkillEffect::default()],
+        },
+    ));
+    let actor = app.world.spawn((
+        Attributes::default(),
+        LocalTransform::at(0., 0., 0.),
+        Skill {
+            target: EntityRef::new(7),
+            cost: 3,
+            ..Default::default()
+        },
+        SkillLink {
+            source: EntityRef::new(1),
+            local_cost: true,
+            ..Default::default()
+        },
+    ));
+    let other = app.world.spawn((
+        Attributes::default(),
+        LocalTransform::at(1., 0., 0.),
+        Skill::default(),
+        SkillLink {
+            source: EntityRef::new(1),
+            ..Default::default()
+        },
+    ));
+    app.add_plugin(CombatPlugin)?;
+    app.propagate();
+    let world = &mut app.world;
+    assert_eq!(equipped_skill(world, other).unwrap().cost, 90);
+    world.get_mut::<Skill>(def).unwrap().strength = 21;
+    let resolved = equipped_skill(world, actor).unwrap();
+    assert_eq!((resolved.strength, resolved.target.id()), (21, Some(7)));
+    let local = *world.get::<Skill>(actor).unwrap();
+    cast(world, actor, other, &local).unwrap();
+    let v = world.get::<Vitals>(actor).unwrap();
+    assert_eq!((v.mana, v.cooldown, v.shield.amount), (97, 10, 5));
+    assert_eq!(world.get::<Vitals>(other).unwrap().health, 76);
+    world.despawn(def);
+    assert_eq!(
+        check(world, actor, other, &local),
+        Err(Rejected::InvalidSkillSource)
+    );
+    assert_eq!(world.get::<Vitals>(actor).unwrap().mana, 97);
+    Ok(())
+}
+
+#[test]
+fn timed_feedback_and_mixer_rewind_follow_simulation_time() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::{
+        animation::{Animator, AnimatorPlugin},
+        content::mix::{Mixer, Voice},
+        effects::*,
+        transform::LocalTransform,
+    };
+    use std::time::Duration;
+    let step = Duration::from_millis(20);
+    let mut app = GameApp::new(step)?;
+    app.world.spawn((
+        LocalTransform::at(0., 0., 0.),
+        Animator::default(),
+        CueTrack {
+            markers: vec![
+                MotionCue {
+                    frame: 2,
+                    period: 3,
+                    sound: 4,
+                    particles: 9,
+                    ..Default::default()
+                },
+                MotionCue {
+                    frame: 3,
+                    sound: 5,
+                    ..Default::default()
+                },
+            ],
+        },
+    ));
+    app.add_plugin(AnimatorPlugin)?.add_plugin(FeedbackPlugin)?;
+    let mut mixer = Mixer::new(48000, 1, 8)?;
+    let mut cues = vec![];
+    for _ in 0..7 {
+        app.step()?;
+        for event in app.world.current_events::<FeedbackEvent>() {
+            cues.push((event.tick, event.cue.sound));
+            mixer.enqueue_feedback(
+                event.tick,
+                event,
+                step,
+                Voice {
+                    mono: vec![0.5; 800].into(),
+                    position: [0.; 3],
+                    gain: 1.,
+                    radius: 3.,
+                    obstruction: 0.,
+                    bus: 0,
+                    repeat: true,
+                },
+            )?;
+        }
+    }
+    assert_eq!(cues, [(2, 4), (3, 5), (5, 4)]);
+    let mut audio = vec![[1.; 2]; 4096];
+    mixer.set_paused(true);
+    mixer.render([0.; 3], [1., 0., 0.], &mut audio)?;
+    assert!(audio.iter().all(|p| *p == [0.; 2]));
+    assert_eq!(mixer.cursor(), 0);
+    mixer.set_paused(false);
+    mixer.render([0.; 3], [1., 0., 0.], &mut audio)?;
+    assert!(audio.iter().any(|p| p[0] > 0.));
+    assert!(mixer.rewind(2, Duration::ZERO).is_err());
+    assert_eq!(mixer.cursor(), 4096);
+    mixer.rewind(2, step)?;
+    assert_eq!(mixer.cursor(), 1920);
+    mixer.render([0.; 3], [1., 0., 0.], &mut audio)?;
+    assert!(audio.iter().all(|p| *p == [0.; 2]));
+    Ok(())
+}
+
+#[test]
+fn simultaneous_character_snapshot_matches_serial_and_falls_back_for_dynamics() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use xrack_runtime::{CharacterJob, PhysicsWorld3D, Point3D, Vector3D};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn dispatch(jobs: Vec<CharacterJob>, run: fn(&mut CharacterJob)) -> Vec<CharacterJob> {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        xrack_ecs::run_batch(jobs, run)
+    }
+    let make = || {
+        let w = PhysicsWorld3D::new(Vector3D::new(0., -9.81, 0.), 0.02);
+        assert!(
+            w.add_box(
+                Point3D::new(0., -0.5, 0.),
+                Vector3D::new(48., 1., 48.),
+                0.,
+                0.5,
+                0.
+            ) > 0
+        );
+        let ids = (0..128)
+            .map(|i| {
+                let id = w.add_character(
+                    Point3D::new((i % 16) as f64 * 2. - 15., 1., (i / 16) as f64 * 2. - 8.),
+                    0.32,
+                    1.12,
+                );
+                assert!(id > 0);
+                assert!(w.set_character_movement(id, Vector3D::new(1., 0., 0.)));
+                id
+            })
+            .collect::<Vec<_>>();
+        (w, ids)
+    };
+    let (a, ids) = make();
+    let (b, other) = make();
+    for frame in 0..20 {
+        if frame == 11 {
+            assert!(a.jump_character(ids[5], 4.));
+            assert!(b.jump_character(other[5], 4.));
+        }
+        assert!(a.step());
+        assert!(b.step_with(Some(dispatch)));
+        for (&x, &y) in ids.iter().zip(&other) {
+            assert_eq!(a.position(x), b.position(y));
+            assert_eq!(a.character_grounded(x), b.character_grounded(y));
+        }
+    }
+    assert_eq!(CALLS.load(Ordering::Relaxed), 20);
+    assert!(b.set_character_hit_reports(other[0], true));
+    assert!(b.step_with(Some(dispatch)));
+    assert!(b.set_character_hit_reports(other[0], false));
+    assert!(b.add_sphere(Point3D::new(0., 3., 0.), 0.15, 1., 0.5, 0.) > 0);
+    assert!(b.step_with(Some(dispatch)));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 20);
+}
+
+#[test]
+fn policies_equipment_and_status_stacks_preflight_as_one_cast()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        combat::*,
+        inventory::*,
+        rules::{AbilityPolicy, Grant, Stack as Mode, Tag, Tags},
+        transform::LocalTransform,
+    };
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    let mut tags = Tags::default();
+    let power = Tag::new("power")?;
+    let aura = Tag::new("power.fire")?;
+    for _ in 0..2 {
+        tags.grant(
+            &Grant {
+                tag: aura.clone(),
+                ticks: 2,
+                stacking: Mode::Accumulate(2),
+            },
+            0,
+        )?;
+    }
+    let mut bag = Inventory::default();
+    bag.grant(
+        Item {
+            id: 7,
+            slot: 1,
+            power: 4,
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    bag.equip(7, true).unwrap();
+    let actor = app.world.spawn((
+        Attributes::default(),
+        LocalTransform::at(0., 0., 0.),
+        bag,
+        tags,
+        Modifiers {
+            entries: vec![
+                Modifier {
+                    attribute: Attribute::Power,
+                    tag: Some(power.clone()),
+                    equipped: 7,
+                    flat: 3,
+                    percent: 10,
+                    ..Default::default()
+                },
+                Modifier {
+                    attribute: Attribute::Cost,
+                    flat: -5,
+                    ..Default::default()
+                },
+            ],
+        },
+        AbilityPolicy {
+            required: vec![power.clone()],
+            immune: vec![Tag::new("immune")?],
+            apply: vec![Grant {
+                tag: Tag::new("debuff.chill")?,
+                ticks: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ));
+    let mut guard = Tags::default();
+    guard.set(Tag::new("immune.ice")?, true);
+    let target = app
+        .world
+        .spawn((Attributes::default(), guard, LocalTransform::at(1., 0., 0.)));
+    app.add_plugin(CombatPlugin)?;
+    app.propagate();
+    let skill = Skill {
+        cost: 9,
+        strength: 10,
+        cooldown: 0,
+        ..Default::default()
+    };
+    let before = app.world.revision();
+    assert!(cast(&mut app.world, actor, target, &skill).is_err());
+    assert_eq!(before, app.world.revision());
+    app.world
+        .get_mut::<Tags>(target)
+        .unwrap()
+        .set(Tag::new("immune.ice")?, false);
+    cast(&mut app.world, actor, target, &skill).unwrap();
+    // ((5 base + 4 item + 2 * 3 bonus) * 120%) + 10 strength - 2 armor.
+    assert_eq!(app.world.get::<Vitals>(target).unwrap().health, 74);
+    assert_eq!(app.world.get::<Vitals>(actor).unwrap().mana, 96);
+    assert_eq!(
+        app.world
+            .get::<Tags>(target)
+            .unwrap()
+            .count(&Tag::new("debuff")?, 1),
+        1
+    );
+    app.world
+        .get_mut::<Inventory>(actor)
+        .unwrap()
+        .equip(7, false)
+        .unwrap();
+    assert_eq!(modified(&app.world, actor, Attribute::Power, "", 5), 5);
+    app.step()?;
+    app.step()?;
+    assert!(check(&app.world, actor, target, &skill).is_err());
+    assert_eq!(app.world.get::<Tags>(actor).unwrap().count(&power, 2), 0);
+    Ok(())
+}
+
+#[test]
+fn windup_can_be_interrupted_and_rechecks_target_before_spending() -> Result<(), GameError> {
+    use crate::{brain::*, combat::*, map::Placement, transform::LocalTransform};
+    use xrack_ecs::EntityRef;
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    let caster = app.world.spawn((
+        Attributes::default(),
+        LocalTransform::at(0., 0., 0.),
+        Skill {
+            cost: 8,
+            ..Default::default()
+        },
+        CastTiming {
+            windup: 2,
+            ..Default::default()
+        },
+    ));
+    let target = app.world.spawn((
+        Placement {
+            id: 9,
+            at: [0, 0],
+            kind: "enemy".into(),
+        },
+        Attributes::default(),
+        LocalTransform::at(1., 0., 0.),
+    ));
+    app.add_plugin(CombatPlugin)?.add_plugin(BrainPlugin)?;
+    app.propagate();
+    let order = CastOrder {
+        target: EntityRef::new(9),
+    };
+    assert!(app.world.insert(caster, order.clone()).is_ok());
+    app.step()?;
+    assert!(app.world.has::<PendingCast>(caster));
+    assert_eq!(app.world.current_events::<CastStarted>().len(), 1);
+    app.world.get_mut::<Vitals>(caster).unwrap().health -= 1;
+    app.step()?;
+    assert_eq!(app.world.current_events::<CastInterrupted>().len(), 1);
+    assert_eq!(app.world.get::<Vitals>(caster).unwrap().mana, 100);
+    assert!(app.world.insert(caster, order).is_ok());
+    app.step()?;
+    app.step()?;
+    app.world.despawn(target);
+    app.step()?;
+    assert!(!app.world.has::<PendingCast>(caster));
+    assert_eq!(app.world.get::<Vitals>(caster).unwrap().cooldown, 0);
+    assert!(app.world.current_events::<SkillActivation>().is_empty());
+    Ok(())
+}
+
+#[test]
+fn boarding_and_blocked_exit_preserve_the_reserved_seat() -> Result<(), GameError> {
+    use crate::{map::Placement, physics::*, transform::LocalTransform};
+    use xrack_runtime::Vector3D;
+    let step = std::time::Duration::from_millis(20);
+    let mut app = GameApp::with_host(step, PhysicsBridge::new(Vector3D::default(), step)?)?;
+    let car = app.world.spawn((
+        Placement {
+            id: 3,
+            at: [0, 0],
+            kind: "truck".into(),
+        },
+        LocalTransform::at(0., 1., 0.),
+        Body::new(
+            BodyMode::Dynamic { mass: 1000. },
+            Shape::Box(Vector3D::new(2., 0.5, 4.)),
+        ),
+        Vehicle::default(),
+        Cabin {
+            seats: vec![
+                Seat::default(),
+                Seat {
+                    center: [0.5, 0.6, 0.],
+                    ..Default::default()
+                },
+            ],
+        },
+    ));
+    let driver = app
+        .world
+        .spawn((LocalTransform::at(-2., 1., 0.), CharacterMotor::default()));
+    let passenger = app
+        .world
+        .spawn((LocalTransform::at(-3., 1., 0.), CharacterMotor::default()));
+    let wall = app.world.spawn((
+        LocalTransform::at(1.8, 1.7, 0.),
+        Body::new(BodyMode::Fixed, Shape::Box(Vector3D::new(0.5, 3., 2.))),
+    ));
+    app.step()?;
+    assert!(app.host.board(&mut app.world, driver, car, 0, 0.1).is_err());
+    app.host.board(&mut app.world, driver, car, 0, 4.)?;
+    assert!(
+        app.host
+            .board(&mut app.world, passenger, car, 0, 4.)
+            .is_err()
+    );
+    app.step()?;
+    assert_eq!(app.host.body_count(), 3);
+    app.host.board(&mut app.world, passenger, car, 1, 5.)?;
+    assert!(PhysicsBridge::drive(&mut app.world, passenger, 1., 0., 0.).is_err());
+    assert!(PhysicsBridge::drive(&mut app.world, driver, 1., f64::NAN, 0.).is_err());
+    PhysicsBridge::drive(&mut app.world, driver, 0.6, 0.2, 0.)?;
+    assert_eq!(app.world.get::<Vehicle>(car).unwrap().throttle, 0.6);
+    assert!(app.host.dismount(&mut app.world, driver).is_err());
+    assert!(app.world.has::<Rider>(driver));
+    app.world.despawn(wall);
+    app.step()?;
+    app.host.dismount(&mut app.world, driver)?;
+    app.step()?;
+    assert!(!app.world.has::<Rider>(driver));
+    assert!(app.world.has::<Grounding>(driver));
+    assert_eq!(app.host.body_count(), 2);
+    let vehicle = app.world.get::<Vehicle>(car).unwrap();
+    assert_eq!((vehicle.throttle, vehicle.brake), (0., 1.));
+    assert!(PhysicsBridge::drive(&mut app.world, driver, 0.5, 0., 0.).is_err());
+    app.world.despawn(car);
+    app.step()?;
+    assert!(!app.world.has::<Rider>(passenger));
+    app.step()?;
+    assert!(app.world.has::<Grounding>(passenger));
+    Ok(())
+}

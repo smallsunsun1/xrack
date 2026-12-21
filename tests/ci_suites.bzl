@@ -473,6 +473,7 @@ def xrack_test_suites():
             "//tests:dsl_features_test",
             "//tests:signals_test",
             "//tests:slots_test",
+            "//tools:gpu_bench_test",
             "//tools:mobile_live_test",
             "//tools:mobile_starter_test",
             "//tools:new_mobile_app_test",

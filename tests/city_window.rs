@@ -3,6 +3,14 @@ mod district;
 use clap::Parser;
 use std::{path::PathBuf, time::Instant};
 
+#[derive(Clone, Copy, clap::ValueEnum, PartialEq)]
+enum Effect {
+    Wind,
+    Transmission,
+    Sheen,
+    Indirect,
+    SoftShadows,
+}
 #[derive(Parser)]
 struct Options {
     /// Fresh directory for --cook, existing city package otherwise.
@@ -13,6 +21,9 @@ struct Options {
     /// Persistent drive on a contiguous map (also specify when cooking).
     #[arg(long,conflicts_with_all=["synchronous","cuts","interval"])]
     travel: bool,
+    /// Publish a ring of height fields with matching rigid collision.
+    #[arg(long,requires_all=["travel","cook"])]
+    relief: bool,
     /// Two independent observers in an irregular-density 2D world.
     #[arg(long, conflicts_with_all=["travel","cuts","interval","synchronous"])]
     grid: bool,
@@ -70,6 +81,27 @@ struct Options {
     /// Predict the scripted sources 200 ms ahead. Never activates them early.
     #[arg(long, requires = "grid", conflicts_with = "cook")]
     predict: bool,
+    /// GPU wind, leaf transmission, fabric sheen, filtered local shadows and responsive indirect light.
+    #[arg(long, requires = "travel", conflicts_with = "cook")]
+    enhanced: bool,
+    /// Reuse four GPU visibility masks per receiver cell for local soft shadows.
+    #[arg(long, requires = "travel", conflicts_with = "cook")]
+    cached_soft_shadows: bool,
+    /// Select enhanced passes independently for quality and cost comparisons.
+    #[arg(long, requires="travel", conflicts_with_all=["cook","enhanced"],value_enum,value_delimiter=',')]
+    effects: Vec<Effect>,
+    /// Number of outstanding native frames on the driving route.
+    #[arg(long,requires="travel",conflicts_with="cook",default_value_t=2,value_parser=clap::value_parser!(u8).range(1..=2))]
+    in_flight: u8,
+    /// Wait for a GPU slot before preparing the next frame.
+    #[arg(long, requires = "travel", conflicts_with = "cook")]
+    late_prepare: bool,
+    /// Optional window frame-rate cap. Zero follows display cadence.
+    #[arg(long,requires="travel",conflicts_with="cook",default_value_t=0,value_parser=clap::value_parser!(u16).range(0..=1000))]
+    limit_hz: u16,
+    /// Sample the scripted camera from a periodic input clock just before drawing.
+    #[arg(long,requires="travel",conflicts_with="cook",value_parser=clap::value_parser!(u32).range(1..=1000))]
+    input_hz: Option<u32>,
     /// Add 3,072 runtime pedestrians and simulate suspension on 128 vehicles.
     #[arg(long, requires = "travel", conflicts_with = "cook")]
     stress: bool,
@@ -116,7 +148,7 @@ fn main() -> Result<(), String> {
         } else if opt.grid {
             district::grid::cook(&opt.world)
         } else if opt.travel {
-            route::cook(&opt.world)
+            route::cook(&opt.world, opt.relief)
         } else {
             district::bake(&opt.world, district::DISTRICTS)
         }
@@ -221,6 +253,7 @@ impl Recording {
 
 type Loading = mpsc::Receiver<Result<Ready, String>>;
 struct Session {
+    origin: Instant,
     start: Option<Instant>,
     last: Option<Instant>,
     current: u32,
@@ -296,14 +329,29 @@ impl Session {
             runtime.render.batches().count(),
             runtime.render.reservation()
         );
+        if opt.cached_soft_shadows {
+            if !opt.enhanced && !opt.effects.contains(&Effect::SoftShadows) {
+                return Err("Enable soft shadows before selecting the shadow cache".into());
+            }
+            for (asset, _, gpu) in runtime.render.batches() {
+                if matches!(asset, 1 | 2 | 7) {
+                    gpu.set_surface_response(xrack::renderer::gpu_world::SurfaceResponse {
+                        light_radius: if asset == 7 { 0.15 } else { 0.2 },
+                        ..Default::default()
+                    })?;
+                    gpu.set_probe_shadows(true)?;
+                }
+            }
+        }
         let columns = concat!(
             "at_us,district,elapsed_us,switch_us,admit_us,late_us,tick,steps,dropped_us,",
             "simulation_us,extract_us,visible_slots,inspected,updated,bodies,grounded,",
             "draws,visible,poses,casters,buffer_bytes,callback_us,",
-            "position_mm,center,applied,waiting_frames,prepare_us,prior_actor_bytes,prior_actor_writes,reconciled,prior_static_bytes"
+            "position_mm,center,applied,waiting_frames,prepare_us,prior_actor_bytes,prior_actor_writes,reconciled,prior_static_bytes,simulation_start_us,camera_input_us,camera_sample_us,input_hz,terrain_tiles"
         );
         let report = Recording::start(&pool, opt.report.as_deref(), columns)?;
         Ok(Self {
+            origin: Instant::now(),
             start: None,
             last: None,
             current: 0,
@@ -409,6 +457,19 @@ impl Session {
     }
 
     fn frame(&mut self, ui: &mut CityProbe) -> Result<(), String> {
+        if self.finished {
+            for (_, _, stats) in self.runtime.render.statistics() {
+                if let Some(reason) = stats.last_error {
+                    return Err(reason);
+                }
+                if self.travel.is_some() && stats.draws != self.report.frames {
+                    return Err("Road simulation ended without its last GPU submission".into());
+                }
+            }
+            println!("road_complete frames={}", self.report.frames);
+            ui.set_finished(true);
+            return Ok(());
+        }
         let now = Instant::now();
         // The first draw can synchronously create driver pipelines. Keep it
         // in the raw window trace, but start the simulation clock afterwards.
@@ -447,6 +508,7 @@ impl Session {
         let mut loaded = 0;
         let mut count = city_load::POPULATION;
         let mut bodies = 9;
+        let mut tiles = 0;
         let finished = if let Some(route) = &mut self.travel {
             route.check(&self.runtime, frame.step.alpha)?;
             distance = route.distance;
@@ -454,8 +516,9 @@ impl Session {
             applied = route.applied;
             waiting = route.waited;
             loaded = route.loaded_us;
-            bodies = route.course.dynamic() + 2;
-            count = route.course.active();
+            tiles = route.terrain_count();
+            bodies = route.course.dynamic() + 2 + tiles;
+            count = route.course.active() + tiles;
             ui.set_travel(distance);
             if frame.render.reconciled && !self.opt.rebuild {
                 return Err("unexpected full projection on road".into());
@@ -470,14 +533,51 @@ impl Session {
         for light in &mut lights {
             light.position[2] -= distance as f32;
         }
-        for (_, _, gpu) in self.runtime.render.batches() {
+        for (asset, _, gpu) in self.runtime.render.batches() {
+            if self.opt.enhanced || !self.opt.effects.is_empty() {
+                use xrack::renderer::gpu_world::SurfaceResponse;
+                let enabled = |effect| self.opt.enhanced || self.opt.effects.contains(&effect);
+                let mut settings = SurfaceResponse::default();
+                if enabled(Effect::Indirect) {
+                    settings.indirect_response = 0.95;
+                    gpu.set_indirect_history(0.65)?;
+                }
+                if matches!(asset, 1 | 2) && enabled(Effect::Sheen) {
+                    settings.sheen = 0.35;
+                }
+                if matches!(asset, 1 | 2 | 7) && enabled(Effect::SoftShadows) {
+                    settings.light_radius = if asset == 7 { 0.15 } else { 0.2 };
+                }
+                if matches!(asset, 4..=6) {
+                    if enabled(Effect::Wind) {
+                        let tree = asset == 4;
+                        settings.wind_xz = if tree { [0.12, 0.06] } else { [0.06, 0.03] };
+                        settings.bend_height = if tree { 6. } else { 0.4 };
+                        settings.wind_hz = 0.45;
+                        gpu.set_time(t)?;
+                    }
+                    if enabled(Effect::Transmission) {
+                        settings.transmission = 0.42;
+                    }
+                }
+                gpu.set_surface_response(settings)?;
+            }
             if self.travel.is_some() {
                 gpu.focus_lighting(Some([0., 11.5, -25. - distance as f32]))?;
             }
             gpu.set_lights(&lights)?;
         }
         ui.set_track(f64::from((0.49 * t).sin() * 1.65));
-        ui.set_pan(f64::from((0.68 * t).sin() * 3.7));
+        let sample = self.origin.elapsed();
+        let input = self.opt.input_hz.map(|hz| camera_input_time(sample, hz));
+        let camera_time = input.map_or(t, |stamp| {
+            let epoch = self
+                .start
+                .map(|s| s.duration_since(self.origin))
+                .unwrap_or(sample);
+            stamp.saturating_sub(epoch).as_secs_f32()
+        });
+        ui.set_pan(f64::from((0.68 * camera_time).sin() * 3.7));
         let mut visible = 0;
         let mut poses = 0;
         let mut casters = 0;
@@ -509,14 +609,16 @@ impl Session {
         }
         let host = &self.runtime.app.host;
         self.contacts = self.contacts.max(host.grounded);
-        if frame.render.visible != count || frame.render.batches != 7 || frame.entities != count + 1
+        if frame.render.visible != count
+            || frame.render.batches != 7 + usize::from(tiles != 0)
+            || frame.entities != count + 1
         {
             return Err(format!("incomplete city: {:?}", frame.render));
         }
         self.report.push(format!(
             concat!(
                 "{},{},{},{},{},{},{},{},{},{},{},{},",
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}"
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}"
             ),
             elapsed.as_micros(),
             self.current,
@@ -548,7 +650,12 @@ impl Session {
             bytes.saturating_sub(self.previous_bytes),
             writes.saturating_sub(self.previous_writes),
             u8::from(frame.render.reconciled),
-            static_bytes.saturating_sub(self.previous_static)
+            static_bytes.saturating_sub(self.previous_static),
+            now.duration_since(self.origin).as_micros(),
+            input.unwrap_or_default().as_micros(),
+            sample.as_micros(),
+            self.opt.input_hz.unwrap_or_default(),
+            tiles
         ))?;
         self.previous_static = static_bytes;
         self.previous_bytes = bytes;
@@ -562,6 +669,7 @@ impl Session {
                 );
             }
             let stats = self.runtime.render.statistics();
+            let mut terrain_triangles = 0;
             for (key, _, s) in stats {
                 println!(
                     "asset={key} device={} draws={} visible={} poses={} triangles={} shadows={} grid_updates={}",
@@ -573,16 +681,21 @@ impl Session {
                     s.native_shadow_casters,
                     s.light_grid_updates
                 );
+                // Terrain is a ring of individual tiles. A resident tile
+                // behind the camera can have zero visible triangles.
+                let tile = key >= 8;
+                if tile {
+                    terrain_triangles += s.color_triangles;
+                }
                 if s.draws < 2
-                    || s.visible == 0
-                    || s.light_peers != 6
-                    || s.color_triangles == 0
                     || s.light_grid_updates == 0
+                    || (!tile && (s.visible == 0 || s.light_peers != 6 || s.color_triangles == 0))
                 {
                     return Err(format!("missing city GPU activity on {key}"));
                 }
             }
-            if poses == 0
+            if (tiles > 0 && terrain_triangles == 0)
+                || poses == 0
                 || casters == 0
                 || self.contacts != if self.opt.stress { 128 } else { 8 }
                 || host.physics.body_count() != bodies
@@ -593,11 +706,34 @@ impl Session {
                     self.contacts
                 ));
             }
+            // A close request can cancel the draw for this callback.
+            // Verify its counters on the following animation pulse.
             self.finished = true;
-            ui.set_finished(true);
+            if self.travel.is_none() {
+                ui.set_finished(true);
+            }
         }
         self.last_draw = draws;
         Ok(())
+    }
+}
+
+// Keep only the most recent sample, even if simulation missed several periods.
+fn camera_input_time(elapsed: Duration, hz: u32) -> Duration {
+    let hz = u128::from(hz);
+    let tick = elapsed.as_nanos() * hz / 1_000_000_000;
+    Duration::from_nanos((tick * 1_000_000_000).div_ceil(hz) as u64)
+}
+
+#[test]
+fn camera_samples_never_lead_the_input_clock() {
+    for hz in [1, 60, 120, 144, 1000] {
+        for ns in [0, 1, 8_333_333, 8_333_334, 99_999_999_999, 100_000_000_000] {
+            let now = Duration::from_nanos(ns);
+            let sample = camera_input_time(now, hz);
+            assert!(sample <= now);
+            assert!((now - sample).as_nanos() * u128::from(hz) < 1_000_000_000);
+        }
     }
 }
 
@@ -616,7 +752,12 @@ fn run(opt: Options) -> Result<(), String> {
     ui.set_playing(true);
     ui.set_uhd(opt.uhd);
     ui.set_corridor(opt.travel);
-    let profile = FrameProfileOptions {
+    let window = GameWindowOptions {
+        max_frames_in_flight: opt.in_flight,
+        prepare_ahead: !opt.late_prepare,
+        frame_rate_limit: opt.limit_hz,
+    };
+    let mut profile = FrameProfileOptions {
         output: opt.report.clone(),
         presentation: if opt.gpu {
             PresentationProfile::PresentedAndGpu
@@ -626,6 +767,7 @@ fn run(opt: Options) -> Result<(), String> {
         ..Default::default()
     };
     let session = Session::open(opt, workers.handle().clone())?;
+    profile.origin = Some(session.origin);
     ui.set_extensions(session.runtime.render.extensions());
     let data = Rc::new(RefCell::new(session));
     let state = data.clone();
@@ -636,7 +778,7 @@ fn run(opt: Options) -> Result<(), String> {
             ui.set_finished(true);
         }
     });
-    run_game_window(ui, GameWindowOptions::default(), profile)?;
+    run_game_window(ui, window, profile)?;
     let mut s = data.borrow_mut();
     s.report.finish(&workers)?;
     s.runtime.shutdown().map_err(|e| e.to_string())?;

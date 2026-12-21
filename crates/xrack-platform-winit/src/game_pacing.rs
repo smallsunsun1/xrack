@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 pub struct GameWindowOptions {
     /// 1 minimizes queueing. 2 lets the CPU prepare a frame while the GPU draws.
     pub max_frames_in_flight: u8,
+    /// On macOS, allow CPU preparation while both GPU slots are occupied.
+    /// Disable to sample control input closer to submission without reducing
+    /// the number of outstanding GPU frames.
+    pub prepare_ahead: bool,
     /// Zero runs at display cadence. The simulation clock remains independent.
     pub frame_rate_limit: u16,
 }
@@ -16,6 +20,7 @@ impl Default for GameWindowOptions {
     fn default() -> Self {
         Self {
             max_frames_in_flight: 2,
+            prepare_ahead: true,
             frame_rate_limit: 0,
         }
     }
@@ -48,8 +53,9 @@ impl Pacer {
         #[cfg(target_os = "macos")]
         let pipelined = options.max_frames_in_flight == 2 && options.frame_rate_limit == 0;
         #[cfg(target_os = "macos")]
-        let prepare_ahead =
-            pipelined && std::env::var_os("XRACK_GAME_PREPARE_AHEAD").is_none_or(|v| v != "0");
+        let prepare_ahead = pipelined
+            && options.prepare_ahead
+            && std::env::var_os("XRACK_GAME_PREPARE_AHEAD").is_none_or(|v| v != "0");
         #[cfg(target_os = "macos")]
         let mode = std::env::var("XRACK_GAME_PIPELINE").ok();
         #[cfg(target_os = "macos")]

@@ -212,10 +212,10 @@ Keep long-lived state in your game or a view's captured state. A command handler
 | [replay](../crates/xrack-runtime/src/native/replay.rs) | Input runs, command playback, branches, command text and checkpoint fields |
 | [audit](../crates/xrack-runtime/src/native/audit.rs) | Replay comparison, versioned archives and validation against `ArchiveLimits::STANDARD` |
 | [archive](../crates/xrack-runtime/src/native/archive.rs) | Chunk and spawn saves with version and section checks |
-| [racing](../crates/xrack-runtime/src/native/racing.rs) | Race recordings, gate comparisons, exact finish poses, binary search and archive validation |
+| [racing](../crates/xrack-runtime/src/native/racing/mod.rs) | Race recordings, gate comparisons, exact finish poses, binary search and archive validation |
 | [transition](../crates/xrack-runtime/src/native/transition.rs) | Phase changes and timing for scene and room switches |
 | [history](../crates/xrack-runtime/src/native/history.rs) | Bounded undo and redo with a cursor that moves only after the host accepts the restore |
-| [mesh](../crates/xrack-runtime/src/native/mesh.rs) | Triangle adjacency, spatial indexing, obstacle masks, ground probes and weighted route planning |
+| [mesh](../crates/xrack-runtime/src/native/mesh/mod.rs) | Triangle adjacency, spatial indexing, obstacle masks, ground probes and weighted route planning |
 | [navigation](../crates/xrack-runtime/src/native/navigation.rs) | Formation assignment, grid reservations, crowd separation and tile sweeps |
 | [platform](../crates/xrack-runtime/src/native/platform.rs) | Candidate pairs, motion trial costs and paths for a platform character |
 | [machine](../crates/xrack-runtime/src/native/machine.rs) | Hierarchical states, timers, transition selection and snapshot validation |

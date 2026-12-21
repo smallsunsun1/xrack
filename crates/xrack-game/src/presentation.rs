@@ -18,6 +18,7 @@ pub struct AuthoredPose {
     pub material: xrack_runtime::MeshMaterial3D,
     pub tint: Option<xrack_runtime::Color>,
     pub animation: Option<ClipSample>,
+    pub layers: Vec<crate::animation::LayerSample>,
 }
 #[derive(Clone, Default)]
 pub struct ClipSample {

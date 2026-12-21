@@ -30,7 +30,7 @@ assert_eq!(program.dispatch([480, 270]), [30, 34]);
 
 XRS constructs computing entry points, memory barriers, and binding tables using [Naga IR backend](Naga.md).
 
-[Renderer access](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/tiles.rs) only exists in `xrg_renderer`, and requires `--define=xrg_live=true`. The environment variables are read when the Bloom pipeline is created. It is independent of the tone mapping switch `XRACK_XRG_POST` and the GI switch `XRACK_XRG`.
+[Renderer access](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/tiles/mod.rs) only exists in `xrg_renderer`, and requires `--define=xrg_live=true`. The environment variables are read when the Bloom pipeline is created. It is independent of the tone mapping switch `XRACK_XRG_POST` and the GI switch `XRACK_XRG`.
 
 | `XRACK_XRG_BLOOM` | The execution methods for the first two levels |
 | --- | --- |

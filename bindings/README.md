@@ -4,7 +4,7 @@ Use [host_probe.xr](host_probe.xr) to follow an exported record, enum, property,
 
 | Host | Typed interface | Entry point at runtime |
 | --- | --- | --- |
-| [Python](python/README.md) | [stubgen.py](python/xrack/stubgen.py) reads the compiler interface. PyO3 generates the native extension stubs. | [PyO3 component](python/src/lib.rs) and [value conversions](python/src/values.rs) |
+| [Python](python/README.md) | [stubgen.py](python/xrack/stubgen.py) reads the compiler interface. PyO3 generates the native extension stubs. | [PyO3 component](python/src/lib.rs) and [value conversions](python/src/values/mod.rs) |
 | [C++](cpp/README.md) | [generate.py](cpp/generate.py) generates C++20 wrappers over [host.h](c/include/xrack/host.h). | [C ABI](c/mod.rs), [values](c/values.rs), [record models](c/models.rs) and [embedded views](c/embedded.rs) |
 | [Android](../docs/mobile-sdk.md) | The [compiler](../crates/xrack-compiler/src/mobile_bindings.rs) emits Kotlin. | [XRackSurfaceView](../platforms/android/embedded/XRackSurfaceView.kt) calls the [JNI bridge](mobile/android/view/mod.rs). |
 | [iOS](../docs/mobile-sdk.md) | The same compiler emits Swift. | [XRackComponent](../platforms/ios/embedded/XRackComponent.swift) and [XRackView](../platforms/ios/embedded/XRackView.swift) use the shared C ABI and [iOS entry points](mobile/ios/mod.rs) in XRackMobileCore. |

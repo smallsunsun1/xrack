@@ -1,13 +1,45 @@
 """Offline failures that must be detected before a green CI run."""
 
 import json
+from pathlib import Path
 import unittest
 
+from check_boundaries import module_layout
 import performance
 from test_inventory import audit
 
 
 class PolicyTests(unittest.TestCase):
+    def test_parent_modules_use_directory_entry_points(self) -> None:
+        sources = {
+            Path(p)
+            for p in [
+                "src/lib.rs",
+                "src/ui/mod.rs",
+                "src/ui/form.rs",
+                "src/ui/theme/mod.rs",
+                "src/ui/theme/colors.rs",
+                "tools/benchmark.rs",
+            ]
+        }
+        self.assertEqual(module_layout(sources), [])
+        sources.update(
+            {
+                Path("src/ui.rs"),
+                Path("src/ui/theme.rs"),
+                Path("src/render.rs"),
+                Path("src/render/batch/mod.rs"),
+            }
+        )
+        self.assertEqual(
+            module_layout(sources),
+            [
+                "Move src/render.rs to src/render/mod.rs",
+                "Move src/ui/theme.rs to src/ui/theme/mod.rs",
+                "Move src/ui.rs to src/ui/mod.rs",
+            ],
+        )
+
     def test_inventory_requires_a_single_explicit_owner(self) -> None:
         test = '<rule class="rust_test" name="//demo:test"/>'
 

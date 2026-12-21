@@ -2,7 +2,7 @@
 //! Never feed merged data back into the sparse source grids.
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-pub(super) const PARAMS: usize = 416;
+pub(super) const PARAMS: usize = 448;
 pub(crate) struct Participant(
     pub(in crate::scene3d::world) String,
     pub(in crate::scene3d::world) Rc<RefCell<State>>,
@@ -16,6 +16,7 @@ pub(super) struct Link {
     seen: Signature,
     params: Option<Buffer>,
     relight: bool,
+    refresh_masks: bool,
     shifted: u8,
     shadow_grid: Option<Compute>,
     history: Option<Rc<()>>,
@@ -37,12 +38,21 @@ impl Link {
             seen: Rc::default(),
             params: None,
             relight: true,
+            refresh_masks: true,
             shifted: 0,
             shadow_grid: None,
             history: None,
         }
     }
-    pub fn stage(&mut self, params: Buffer, relight: bool, repaired: bool, shifted: u8) {
+    pub fn stage(
+        &mut self,
+        params: Buffer,
+        relight: bool,
+        repaired: bool,
+        shifted: u8,
+        refresh_masks: bool,
+    ) {
+        self.refresh_masks = refresh_masks;
         self.shifted = shifted;
         if repaired {
             self.version.1 = self.version.1.wrapping_add(1);
@@ -87,6 +97,7 @@ fn equivalent(members: &[Member], changed: bool) -> bool {
             && s.frame.solids == leader.frame.solids
             && s.batch.volume.bounces == leader.batch.volume.bounces
             && s.batch.volume.reflectance == leader.batch.volume.reflectance
+            && s.catalog.response.indirect_response == leader.catalog.response.indirect_response
             && s.frame.history == leader.frame.history
             && (s.frame.history == 0. || first.shifted == link.shifted)
             && (s.frame.history == 0.
@@ -170,7 +181,12 @@ pub(crate) fn finish_lighting(enc: &mut wgpu::CommandEncoder, participants: Vec<
                 stats.light_merges += 1;
                 stats.passes.push(MergeVoxels);
             }
-            if catalog.cache_shadows && catalog.use_light_grid(&frame.lights) {
+            // Color, intensity and GI history updates do not move blockers.
+            // Every occupancy change in the linked group still invalidates masks.
+            if (changed || link.refresh_masks)
+                && catalog.cache_shadows
+                && catalog.use_light_grid(&frame.lights)
+            {
                 let mask = link.shadow_grid.get_or_insert_with(|| {
                     Compute::new(
                         &gpu.device,

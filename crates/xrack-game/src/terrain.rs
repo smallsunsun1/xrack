@@ -24,6 +24,11 @@ pub enum Brush<'a> {
     Restore(&'a Terrain),
     Raise(i16),
     Ramp,
+    /// Cut and fill a road along the complete stroke. The slope cap is
+    /// rise per 100 horizontal units along the centerline.
+    GradeRoad {
+        max_percent: u16,
+    },
     Terrace(u16),
     Noise {
         amplitude: u16,
@@ -492,7 +497,7 @@ impl Terrain {
                 )
             })
             .collect::<Vec<_>>();
-        let (start_height, end_height) = if matches!(brush, Brush::Ramp) {
+        let (start_height, end_height) = if matches!(brush, Brush::Ramp | Brush::GradeRoad { .. }) {
             if total <= 1e-8 {
                 return Err(invalid("A ramp requires distinct endpoints"));
             }
@@ -502,6 +507,24 @@ impl Terrain {
             )
         } else {
             (0., 0.)
+        };
+        let hardness = if let Brush::GradeRoad { max_percent } = brush {
+            if !(1..=100).contains(&max_percent)
+                || (start_height - end_height).abs() > total * f64::from(max_percent) + 1e-6
+            {
+                return Err(invalid("Road slope exceeds the selected grade"));
+            }
+            if path.iter().any(|p| {
+                self.extent()
+                    .into_iter()
+                    .zip(p)
+                    .any(|(span, axis)| 2. * axis.abs() > span + 1e-6)
+            }) {
+                return Err(invalid("Road path outside the terrain"));
+            }
+            hardness.clamp(0.5, 0.95)
+        } else {
+            hardness
         };
         let nearest = |p: Point| {
             let mut best = radius * radius;
@@ -564,6 +587,17 @@ impl Terrain {
             }
             return Ok(());
         }
+        if matches!(brush, Brush::GradeRoad { .. }) {
+            // Only the level core receives the road material. The shoulder
+            // blends into existing heights without overwriting its surface.
+            for z in 0..h {
+                for x in 0..w {
+                    if nearest(self.world(x as f64 + 0.5, z as f64 + 0.5)).0 >= 1. {
+                        self.0.surfaces[z * w + x] = Surface::Road;
+                    }
+                }
+            }
+        }
         let source = self.0.heights.clone();
         for z in 0..=h {
             for x in 0..=w {
@@ -578,7 +612,9 @@ impl Terrain {
                     Brush::Restore(base) => f64::from(base.heights()[i]),
                     Brush::Raise(delta) => old + f64::from(delta),
                     Brush::Flatten(level) => f64::from(level),
-                    Brush::Ramp => start_height + (end_height - start_height) * along / total,
+                    Brush::Ramp | Brush::GradeRoad { .. } => {
+                        start_height + (end_height - start_height) * along / total
+                    }
                     Brush::Terrace(step) => (old / f64::from(step)).round() * f64::from(step),
                     Brush::Noise { amplitude, seed } => {
                         let index = if mirror {
@@ -778,9 +814,41 @@ impl Terrain {
     fn build_mesh(
         &self,
         [x0, z0, x1, z1]: [usize; 4],
-        mut paint: impl FnMut(Point, Surface) -> [f32; 3],
+        paint: impl FnMut(Point, Surface) -> [f32; 3],
         texture: Option<xrack_runtime::scene3d::MeshTexture>,
     ) -> io::Result<MeshAsset3D> {
+        surface_mesh(self.patch_vertices([x0, z0, x1, z1], paint)?, texture)
+    }
+    /// A rigid GPU batch uses a uniform material with per-instance tint.
+    /// Preserve the exact tessellation and normals used by painted terrain.
+    pub fn rigid_mesh(&self) -> io::Result<Mesh3D> {
+        let vertices = self.patch_vertices(self.full_patch(), |_, _| [1.; 3])?;
+        surface_geometry(vertices, None, false)
+    }
+
+    /// Compare all heights on the edge shared with a neighboring equal-resolution tile.
+    pub fn joins(&self, other: &Self, direction: [i32; 2]) -> bool {
+        let [w, h] = self.size();
+        if other.size() != self.size() || other.0.spacing != self.0.spacing {
+            return false;
+        }
+        match direction {
+            [1, 0] => (0..=h).all(|z| self.vertex(w, z) == other.vertex(0, z)),
+            [0, 1] => (0..=w).all(|x| self.vertex(x, h) == other.vertex(x, 0)),
+            [-1, 0] => other.joins(self, [1, 0]),
+            [0, -1] => other.joins(self, [0, 1]),
+            _ => false,
+        }
+    }
+    pub fn extent(&self) -> [f64; 2] {
+        self.size().map(|n| n as f64 * self.spacing())
+    }
+
+    fn patch_vertices(
+        &self,
+        [x0, z0, x1, z1]: [usize; 4],
+        mut paint: impl FnMut(Point, Surface) -> [f32; 3],
+    ) -> io::Result<Vec<MeshVertex>> {
         let [w, h] = self.size();
         if x0 >= x1 || z0 >= z1 || x1 > w || z1 > h {
             return Err(invalid("invalid terrain tile bounds"));
@@ -812,13 +880,22 @@ impl Terrain {
                 vertices.extend([0, 2, 1, 1, 2, 3].map(|i| corners[i]));
             }
         }
-        surface_mesh(vertices, texture)
+        Ok(vertices)
     }
 }
 pub(crate) fn surface_mesh(
     vertices: Vec<MeshVertex>,
     texture: Option<xrack_runtime::scene3d::MeshTexture>,
 ) -> io::Result<MeshAsset3D> {
+    Ok(MeshAsset3D::new(MeshAsset::Static(surface_geometry(
+        vertices, texture, true,
+    )?)))
+}
+fn surface_geometry(
+    vertices: Vec<MeshVertex>,
+    texture: Option<xrack_runtime::scene3d::MeshTexture>,
+    vertex_colors: bool,
+) -> io::Result<Mesh3D> {
     let part = MeshPart {
         lighting: Default::default(),
         topology: MeshTopology::Triangles,
@@ -834,7 +911,7 @@ pub(crate) fn surface_mesh(
         invert_opacity_map_value: false,
         shader: None,
         channels: Default::default(),
-        vertex_colors: true,
+        vertex_colors,
         vertex_masks: Default::default(),
         cull_mode: Default::default(),
         depth_draw_mode: Default::default(),
@@ -845,9 +922,7 @@ pub(crate) fn surface_mesh(
         base_item: None,
         pbr: None,
     };
-    let mesh =
-        Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material]).map_err(invalid)?;
-    Ok(MeshAsset3D::new(MeshAsset::Static(mesh)))
+    Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material]).map_err(invalid)
 }
 
 #[test]
@@ -1002,5 +1077,97 @@ fn editing_terrain_from_two_seats_preserves_independent_changes() -> io::Result<
         &chosen.scene.terrain.as_ref().unwrap().0.heights[..2],
         &[65, 99]
     );
+    Ok(())
+}
+
+/// Store a checked height grid alongside partition data for both GPU and physics consumers.
+#[cfg(not(target_arch = "wasm32"))]
+impl Terrain {
+    pub fn publish(
+        &self,
+        cache: &crate::content::Cache,
+        edit: &mut crate::content::Edit,
+        asset: u32,
+    ) -> io::Result<()> {
+        let blob = cache.store(&serde_json::to_vec(self)?)?;
+        edit.bind(asset, Some(blob))
+    }
+    pub fn load(snapshot: &crate::content::Snapshot, asset: u32) -> io::Result<Self> {
+        let blob = snapshot
+            .asset(asset)
+            .ok_or_else(|| invalid("Missing terrain asset"))?;
+        serde_json::from_slice(&snapshot.cache().read(blob)?).map_err(io::Error::other)
+    }
+}
+
+#[test]
+fn rigid_terrain_checks_every_border_sample_and_preserves_triangles() -> io::Result<()> {
+    let tile = |base: f64| {
+        Terrain::sample(
+            [8, 8],
+            100,
+            |[x, z]| ((base + x) * 100. + z * 20.) as i16,
+            |_| Surface::Grass,
+        )
+    };
+    let first = tile(0.)?;
+    let right = tile(8.)?;
+    assert!(first.joins(&right, [1, 0]));
+    assert!(right.joins(&first, [-1, 0]));
+    assert!(!first.joins(&tile(9.)?, [1, 0]));
+    assert!(!first.joins(&right, [0, 0]));
+    assert_eq!(first.extent(), [8., 8.]);
+    let mesh = first.rigid_mesh()?;
+    assert_eq!(mesh.vertices().len(), 8 * 8 * 6);
+    for v in mesh.vertices() {
+        let [x, y, z] = v.position.map(f64::from);
+        assert!((first.elevation([x, z]) - y).abs() < 1e-5);
+    }
+    first.collision_shape(first.extent())?;
+    Ok(())
+}
+
+#[test]
+fn road_grade_uses_arc_length_and_rejects_steep_or_outside_strokes_atomically() -> io::Result<()> {
+    let mut terrain = Terrain::sample(
+        [20, 20],
+        100,
+        |[x, z]| {
+            if z >= 4. {
+                120
+            } else if x == 0. {
+                350
+            } else {
+                0
+            }
+        },
+        |_| Surface::Grass,
+    )?;
+    let path = [[-4., -4.], [4., -4.], [4., 4.]];
+    let before = terrain.clone();
+    assert!(
+        terrain
+            .stroke_path(&path, 2., Brush::GradeRoad { max_percent: 5 }, false, 0.5)
+            .is_err()
+    );
+    assert_eq!(terrain, before);
+    assert!(
+        terrain
+            .stroke_path(
+                &[[-11., 0.], [1., 0.]],
+                2.,
+                Brush::GradeRoad { max_percent: 100 },
+                false,
+                0.5
+            )
+            .is_err()
+    );
+    assert_eq!(terrain, before);
+    terrain.stroke_path(&path, 2., Brush::GradeRoad { max_percent: 10 }, false, 0.5)?;
+    assert!((terrain.elevation([0., -4.]) - 0.3).abs() < 1e-6);
+    assert!((terrain.elevation([4., -4.]) - 0.6).abs() < 1e-6);
+    assert_eq!(terrain.surface([1., -4.]), Surface::Road);
+    assert_eq!(terrain.surface([0., 0.]), Surface::Grass);
+    assert_eq!(terrain.elevation([0., 0.]), 3.5);
     Ok(())
 }

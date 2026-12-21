@@ -14,7 +14,7 @@ fn caster_level(id:u32)->u32{
     let actor=actors[id];
     if actor.material.w<=0. {return 32u;}
     let p=vec4f((actor.root.xyz + frame.actor_offset.xyz),1.);
-    let r=actor.root.w*actor.tint.w;
+    let r=actor.root.w*(actor.tint.w+frame.actor_offset.w);
     let w=light_rows[3];
     if shadow_outside(w+light_rows[0],p,r)||shadow_outside(w-light_rows[0],p,r)
         ||shadow_outside(w+light_rows[1],p,r)||shadow_outside(w-light_rows[1],p,r)
@@ -81,7 +81,7 @@ fn cull_light_cut(@builtin(workgroup_id) g:vec3u,@builtin(local_invocation_index
         }
         if !valid {continue;}
         let p=vec4f(a.root.xyz+frame.actor_offset.xyz+rotate_by(a.orientation,n.sphere.xyz*a.root.w),1.);
-        let r=n.sphere.w*a.root.w;
+        let r=(n.sphere.w+frame.actor_offset.w)*a.root.w;
         let w=light_rows[3];
         if (frame.work.w&16u)!=0u && (shadow_outside(w+light_rows[0],p,r)||shadow_outside(w-light_rows[0],p,r)
             ||shadow_outside(w+light_rows[1],p,r)||shadow_outside(w-light_rows[1],p,r)

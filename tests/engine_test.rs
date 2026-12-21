@@ -1246,6 +1246,25 @@ fn city_layers_share_one_camera_and_three_shadow_cascades() -> TestResult {
         renderer.snapshot(&app.render_shared(), 960, 540, 1., &Interaction::default())?;
     assert!(reference.rgba == old);
     for g in &city.groups {
+        g.gpu.set_surface_response(SurfaceResponse {
+            light_radius: 0.2,
+            ..Default::default()
+        })?;
+    }
+    let disk_reference =
+        renderer.snapshot(&app.render_shared(), 960, 540, 1., &Interaction::default())?;
+    assert!(disk_reference.rgba != old);
+    for g in &city.groups {
+        g.gpu.set_light_grid(true)?;
+    }
+    let accelerated =
+        renderer.snapshot(&live.render_shared(), 960, 540, 1., &Interaction::default())?;
+    assert!(
+        accelerated.rgba == disk_reference.rgba,
+        "grid or disk visibility changed pixels"
+    );
+    for g in &city.groups {
+        g.gpu.set_surface_response(Default::default())?;
         g.gpu.release_gpu();
         g.gpu.set_light_grid(true)?;
         if !matches!(g.name, "pedestrians" | "crowd") {
@@ -1267,6 +1286,61 @@ fn city_layers_share_one_camera_and_three_shadow_cascades() -> TestResult {
             .iter()
             .filter(|g| g.gpu.statistics().rigid)
             .all(|g| g.gpu.statistics().shadow_grid_updates > 0)
+    );
+    for g in &city.groups {
+        if !g.gpu.statistics().rigid {
+            continue;
+        }
+        let filtered = SurfaceResponse {
+            light_radius: 0.25,
+            ..Default::default()
+        };
+        assert!(g.gpu.set_surface_response(filtered).is_err());
+        g.gpu.release_gpu();
+        g.gpu.set_surface_response(filtered)?;
+    }
+    let filtered =
+        renderer.snapshot(&app.render_shared(), 960, 540, 1., &Interaction::default())?;
+    assert!(
+        filtered.rgba
+            == renderer
+                .snapshot(&live.render_shared(), 960, 540, 1., &Interaction::default())?
+                .rgba
+    );
+    assert!(
+        city.groups
+            .iter()
+            .all(|g| g.gpu.statistics().last_error.is_none())
+    );
+    let member = &city
+        .groups
+        .iter()
+        .find(|g| g.gpu.statistics().rigid)
+        .ok_or("No rigid batch")?
+        .gpu;
+    let initial = member.statistics();
+    let mut lamps = city_load::lights(1.7);
+    lamps[0].power[0] *= 0.5;
+    member.set_lights(&lamps)?;
+    renderer.snapshot(&app.render_shared(), 960, 540, 1., &Interaction::default())?;
+    let dim = member.statistics();
+    assert!(dim.probe_updates > initial.probe_updates);
+    assert_eq!(dim.shadow_grid_updates, initial.shadow_grid_updates);
+    assert_eq!(dim.light_grid_updates, initial.light_grid_updates);
+    lamps[0].position[0] += 1.;
+    member.set_lights(&lamps)?;
+    renderer.snapshot(&app.render_shared(), 960, 540, 1., &Interaction::default())?;
+    let moved = member.statistics();
+    assert_eq!(moved.shadow_grid_updates, dim.shadow_grid_updates + 1);
+    assert_eq!(moved.light_grid_updates, dim.light_grid_updates + 1);
+    member.set_surface_response(SurfaceResponse {
+        light_radius: 0.125,
+        ..Default::default()
+    })?;
+    renderer.snapshot(&app.render_shared(), 960, 540, 1., &Interaction::default())?;
+    assert_eq!(
+        member.statistics().shadow_grid_updates,
+        moved.shadow_grid_updates + 1
     );
     app.set_cast(false);
     let unlit = renderer.snapshot(&app.render_shared(), 960, 540, 1., &Interaction::default())?;
@@ -1774,10 +1848,28 @@ fn fragmented_gpu_writes_match_full_submission_and_deduplicate_slots() -> TestRe
     app.set_extensions(vec![a.name().into()]);
     let empty = draw(&mut renderer, &app)?;
     let before = a.statistics();
-    for i in (0..260).step_by(2).rev() {
-        frame.actors[i].position[0] = 125. + i as f32;
-        a.update_actor(i, frame.actors[i], Instance::default())?;
+    let original = frame.actors[0];
+    let mut visible = original;
+    visible.position[0] = 0.75;
+    for invalid_slot in [0, 260] {
+        assert!(
+            a.update_actors(&[
+                (0, visible, Instance::default()),
+                (invalid_slot, original, Instance::default())
+            ])
+            .is_err()
+        );
+        assert_eq!(a.update_actors(&[(0, original, Instance::default())])?, 0);
     }
+    let edits = (0..260)
+        .step_by(2)
+        .map(|i| {
+            frame.actors[i].position[0] = 125. + i as f32;
+            (i, frame.actors[i], Instance::default())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(a.update_actors(&edits)?, 130);
+    assert_eq!(a.update_actors(&edits)?, 0);
     frame.actors[40].position[0] = 0.75;
     a.update_actor(40, frame.actors[40], Instance::default())?;
     let ticket = a.pick(ray(0.75), &[])?;
@@ -3194,5 +3286,218 @@ fn cluster_arena_lends_pages_without_aliasing_or_charging_twice() -> TestResult 
     assert_ne!(renderer.world_memory_usage().cluster_pool_bytes, 0);
     b.release_gpu();
     assert_eq!(renderer.world_memory_usage().cluster_pool_bytes, 0);
+    Ok(())
+}
+
+#[test]
+fn rigid_mesh_sets_share_one_batch_and_reject_out_of_range_bindings() -> TestResult {
+    use xrack::{engine::RenderAsset, scene3d::Mesh3D};
+    assert!(RenderAsset::rigid_set([]).is_err());
+    let mut rt = GameRuntime::new(GameApp::new(DT)?);
+    rt.render.add_asset(
+        7,
+        RenderAsset::rigid_set([Mesh3D::Box, Mesh3D::Sphere])?.capacity(2),
+    )?;
+    let a = rt.app.world.spawn((model(), RenderStyle::default()));
+    let b = rt.app.world.spawn((
+        model(),
+        RenderStyle {
+            binding: Instance {
+                mesh: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ));
+    let sample = rt.step()?;
+    assert_eq!((sample.render.visible, sample.render.batches), (2, 1));
+    let slots = [a, b].map(|e| rt.render.slot(e).unwrap());
+    assert_eq!(slots[0].batch, slots[1].batch);
+    rt.app.world.get_mut::<RenderStyle>(b).unwrap().binding.mesh = 2;
+    assert!(rt.step().is_err());
+    assert_eq!([a, b].map(|e| rt.render.slot(e).unwrap()), slots);
+    rt.app.world.get_mut::<RenderStyle>(b).unwrap().binding.mesh = 0;
+    assert_eq!(rt.step()?.render.visible, 2);
+    Ok(())
+}
+
+#[test]
+fn foliage_moves_without_actor_uploads_and_backlighting_is_opt_in() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let world = fixture("engine/foliage-response", 4)?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    app.set_extensions(vec![world.name().into()]);
+    let mut draw = || {
+        renderer
+            .snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())
+            .map(|s| s.rgba)
+    };
+    world.submit(Frame {
+        actors: vec![Actor {
+            position: [0., 0., 1.25],
+            scale: 0.58,
+            radius: 1.5,
+            ..Default::default()
+        }],
+        lights: vec![PointLight {
+            position: [0., 0., 0.],
+            radius: 4.,
+            power: [1.; 3],
+        }],
+        ambient: [0.15; 3],
+        ..Default::default()
+    })?;
+    let baseline = draw()?;
+    let response = SurfaceResponse {
+        transmission: 0.8,
+        ..Default::default()
+    };
+    world.set_surface_response(response)?;
+    let lit = draw()?;
+    assert!(
+        world.statistics().last_error.is_none(),
+        "{:?}",
+        world.statistics()
+    );
+    assert!(
+        baseline != lit,
+        "No leaf transmission. Center pixels {:?} and {:?}, stats {:?}",
+        &baseline[15552..15556],
+        &lit[15552..15556],
+        world.statistics()
+    );
+    assert!(
+        world
+            .set_surface_response(SurfaceResponse {
+                wind_xz: [1., 0.],
+                ..response
+            })
+            .is_err()
+    );
+    assert_eq!(lit, draw()?);
+    assert!(world.set_indirect_history(f32::NAN).is_err());
+    let windy = SurfaceResponse {
+        wind_xz: [0.45, 0.],
+        bend_height: 1.,
+        wind_hz: 1.,
+        light_radius: 0.2,
+        sheen: 0.4,
+        indirect_response: 0.8,
+        ..response
+    };
+    world.set_surface_response(windy)?;
+    let start = draw()?;
+    let before = world.statistics().actor_bytes;
+    world.set_time(0.25)?;
+    let moved = draw()?;
+    assert!(start != moved, "No wind movement");
+    assert_eq!(world.statistics().actor_bytes, before);
+    world.set_surface_response(Default::default())?;
+    assert_eq!(baseline, draw()?);
+    assert!(world.statistics().last_error.is_none());
+    Ok(())
+}
+
+#[test]
+fn gpu_cloth_deforms_the_draw_and_pick_stream_once_and_releases_its_budget() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let base = renderer.world_memory_usage().reserved_bytes;
+    let make = |name: &str, size| {
+        GpuWorld::register_cloth(
+            name,
+            ClothGrid {
+                size,
+                width: 2.,
+                length: 2.,
+            },
+            Volume {
+                origin: [-4.; 3],
+                spacing: 1.,
+                size: [9; 3],
+                bounces: 2,
+                reflectance: 0.7,
+            },
+            VirtualTexture {
+                side: 1,
+                edge: 1,
+                slots: 2,
+                uploads_per_frame: 1,
+                root: vec![255; 4],
+            },
+            |_| Ok(None),
+        )
+    };
+    assert!(make("engine/invalid-cloth", [16, 17]).is_err());
+    let panel = make("engine/cloth", [11, 9])?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_extensions(vec![panel.name().into()]);
+    app.set_world_shadows(true);
+    panel.set_native_shadows(true)?;
+    panel.submit(Frame {
+        actors: vec![Actor {
+            position: [0., 0., 1.25],
+            scale: 0.6,
+            radius: 4.,
+            ..Default::default()
+        }],
+        ambient: [1.; 3],
+        ..Default::default()
+    })?;
+    let shot = |renderer: &mut Renderer| {
+        renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())
+    };
+    renderer.set_world_lighting_limit(0)?;
+    shot(&mut renderer)?;
+    assert!(
+        panel
+            .statistics()
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("World lighting requires"))
+    );
+    assert_eq!(renderer.world_memory_usage().reserved_bytes, base);
+    assert_eq!(renderer.world_memory_usage().lighting_bytes, 0);
+    renderer.set_world_lighting_limit(1 << 20)?;
+    panel.release_gpu();
+    let start = shot(&mut renderer)?;
+    assert!(renderer.world_memory_usage().lighting_bytes > 0);
+    assert!(renderer.set_world_lighting_limit(0).is_err());
+    let step = ClothStep {
+        anchors: [[-1., 1., 0.], [1., 1., 0.]],
+        acceleration: [1., -9.8, 8.],
+        floor: -2.,
+        seconds: 1. / 30.,
+        contacts: vec![ClothCapsule {
+            start: [0., -0.55, -0.15],
+            end: [0., 0.6, -0.15],
+            radius: 0.6,
+        }],
+    };
+    let ticket = panel.pick(ray(0.), &[])?;
+    let mut invalid = step.clone();
+    invalid.contacts[0].radius = f32::NAN;
+    assert!(panel.step_cloth(invalid).is_err());
+    panel.step_cloth(step.clone())?;
+    assert!(panel.step_cloth(step).is_err());
+    let solved = shot(&mut renderer)?;
+    let Poll::Ready(Ok(Some(hit))) = ticket.poll() else {
+        return Err("Missing cloth pick".into());
+    };
+    assert!(hit.distance < 3.6, "{hit:?}");
+    assert!(solved.rgba != start.rgba);
+    assert!(shot(&mut renderer)?.rgba == solved.rgba);
+    assert_eq!(panel.statistics().cloth_steps, 1);
+    assert_eq!(panel.statistics().native_shadow_casters, 1);
+    assert!(renderer.world_memory_usage().reserved_bytes > base);
+    panel.release_gpu();
+    assert_eq!(renderer.world_memory_usage().reserved_bytes, base);
+    assert!(shot(&mut renderer)?.rgba == start.rgba);
     Ok(())
 }

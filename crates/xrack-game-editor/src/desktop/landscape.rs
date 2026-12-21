@@ -50,6 +50,11 @@ impl Editor {
             return Err(invalid("Open a local 3D Terrain mode"));
         }
         let (w, h, k) = dimensions(self.doc.current());
+        let extent = self
+            .doc
+            .current()
+            .extent()
+            .ok_or_else(|| invalid("Invalid terrain extent"))?;
         let screen = self.world_view.take_path(first, last);
         ui.set_paint_trail(String::new());
         let path = screen
@@ -102,6 +107,9 @@ impl Editor {
                     8 => Brush::Paint(Surface::Water),
                     9 => Brush::Paint(Surface::Bridge),
                     10 => Brush::Ramp,
+                    13 => Brush::GradeRoad {
+                        max_percent: strength as u16,
+                    },
                     11 => Brush::Terrace(strength as u16),
                     12 => Brush::Noise {
                         amplitude: strength as u16,
@@ -111,7 +119,16 @@ impl Editor {
                 }
             };
             let path = path.iter().copied().map(convert).collect::<Vec<_>>();
+            let previous = matches!(
+                brush,
+                Brush::GradeRoad { .. }
+                    | Brush::Paint(Surface::Road | Surface::Water | Surface::Bridge)
+            )
+            .then(|| t.clone());
             t.stroke_path(&path, size * t.spacing(), brush, mirror, hardness)?;
+            if let Some(before) = previous {
+                map.scene.foliage.clear_new_corridors(extent, &before, t)?;
+            }
             map.to_scene()?;
             prepared = Some(terrain_mesh(map)?);
             Ok::<_, io::Error>(())

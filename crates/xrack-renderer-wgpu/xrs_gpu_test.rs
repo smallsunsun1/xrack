@@ -39,16 +39,16 @@ fn generated_stencil_preserves_fp32_order() -> Result<(), Box<dyn std::error::Er
             })
         };
         // Odd extents and a non-power-of-two albedo expose reassociation.
-        let mut frame = [0u32; 104];
+        let mut frame = [0u32; 112];
         frame[19] = 1;
         frame[27] = 1f32.to_bits();
         frame[28..31].copy_from_slice(&[9, 7, 5]);
         frame[33] = 0.15f32.to_bits();
         frame[34] = 0.84f32.to_bits();
-        // actor_offset occupies words 84..88. commit_high follows commit_low.
-        frame[92..95].copy_from_slice(&[9, 7, 5]);
+        // The clip box follows actor_offset, wind and surface response.
+        frame[100..103].copy_from_slice(&[9, 7, 5]);
         frame[42] = 1;
-        let dummy = init(&[0; 128], Usage::STORAGE);
+        let dummy = init(&[0; 128 * 8 + 12], Usage::STORAGE);
         let params = init(&frame, Usage::UNIFORM);
         let tint = [0.9f32, 0.5, 0.4];
         let boxes = init(
@@ -247,7 +247,7 @@ fn fine_grid_walk_matches_clipped_point_shadows() -> Result<(), Box<dyn std::err
         include_str!("src/scene3d/world/shared.wgsl"),
         include_str!("src/scene3d/world/visibility.wgsl"),
         r#"
-@group(0) @binding(1) var<storage,read_write> tally:array<atomic<u32>,3>;
+@group(0) @binding(1) var<storage,read_write> tally:array<atomic<u32>,5>;
 @compute @workgroup_size(64)
 fn compare(@builtin(global_invocation_id) id:vec3u){
     let p=vec3f(id%24u)*0.5-2.;
@@ -259,6 +259,15 @@ fn compare(@builtin(global_invocation_id) id:vec3u){
         let b=trace_shadow(p,ray,owner);
         atomicAdd(&tally[select(0u,1u,b)],1u);
         if a!=b {atomicAdd(&tally[2],1u);}
+        let bundled=fast_disk(p,ray,owner);
+        if bundled>=0. {
+            var reference=0.;
+            for(var j=0u;j<4u;j++){
+                if !trace_shadow(p,disk_ray(ray,j),owner){reference+=0.25;}
+            }
+            atomicAdd(&tally[3],1u);
+            if bundled!=reference {atomicAdd(&tally[4],1u);}
+        }
     }
 }
 "#,
@@ -286,11 +295,12 @@ fn compare(@builtin(global_invocation_id) id:vec3u){
                 .collect::<Vec<_>>(),
         })
     };
-    let mut frame = [0u32; 104];
+    let mut frame = [0u32; 112];
     frame[28..31].fill(8);
     frame[42] = 1;
     frame[64..67].copy_from_slice(&[2, 0, 512]);
     frame[71] = 1f32.to_bits();
+    frame[94] = 0.2f32.to_bits();
     frame[72..76].copy_from_slice(&[-3.5f32, -3.5, -3.5, 2.].map(f32::to_bits));
     let params = init(&frame, Usage::UNIFORM);
     let cells = init(
@@ -299,7 +309,7 @@ fn compare(@builtin(global_invocation_id) id:vec3u){
             .collect::<Vec<_>>(),
         Usage::STORAGE,
     );
-    let tally = init(&[0; 3], Usage::STORAGE | Usage::COPY_SRC);
+    let tally = init(&[0; 5], Usage::STORAGE | Usage::COPY_SRC);
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
@@ -334,5 +344,7 @@ fn compare(@builtin(global_invocation_id) id:vec3u){
     assert!(counts[0] > 0 && counts[1] > 0);
     assert_eq!(counts[0] + counts[1], 64 * 24 * 24 * 16);
     assert_eq!(counts[2], 0, "divergent shadow results");
+    assert!(counts[3] > 1000);
+    assert_eq!(counts[4], 0, "divergent disk visibility");
     Ok(())
 }

@@ -317,6 +317,10 @@ Switch **Blend space → Free samples** to copy the five directional slots into 
 
 The grid supports up to 64 distinct integer locations in the range −100 to +100 on each axis. The editor draws the same Delaunay triangles used during Play. A point outside the convex hull samples its closest edge. A line of samples interpolates between adjacent points. A single sample is constant. All clips use the original center clip as the shared phase reference. The runtime caches triangulation by sample positions.
 
+### Masked action layers
+
+Add **AnimationLayers** to a character with an Animator from the component inspector. Add a track, enter a clip selector and choose a joint name or source index such as `#3` to limit its root. For a gesture during casting choose the Cast pose, set duration and fades in simulation ticks, and use Override. For a breathing offset leave the trigger empty and choose Additive. The independent player and Studio sample the same overlay times. Rig constraints use the layered pose when solving hand and foot targets.
+
 ### Layered animation blending
 
 Select **#1 spawn → Workbench → Animation → Blend space → Blend tree** in the arena. The initial branch blends idle and travel by speed. Select a clip leaf, choose **Split leaf**, then assign a different clip to one child using the clip list. The left hierarchy and the strip under the preview display each node's share of the final pose. A tree can contain up to 15 nodes, including up to eight clip leaves.
@@ -337,7 +341,7 @@ Use **Undo** and **Redo** in the node canvas to review the last 32 graph edits f
 
 ### Character retargeting
 
-Enable **Root translation** to transfer root translation as well as rotations. The source and target each need a single root translation track. Displacement relative to the first sample is scaled by the model bounds ratio and blended at normalized clip time with the selected weight. The target root origin and source files are preserved.
+Enable **Root translation** to transfer root translation as well as rotations. The source and target each need a single root translation track. Displacement relative to the first sample uses the median target-to-source length ratio of active mapped non-root bones. The model extent ratio is the fallback if no usable pairs exist. The optional Retarget field `root_scale` sets a fixed ratio between 0.01 and 100. The result blends at normalized clip time with the selected weight. The target root origin and source files are preserved.
 
 Select the destination character, then **Workbench → Animation → Retarget**. Choose a source model on the left, cycle the two clip selectors and preview the result. The **Match joints** command pairs unique exact names first, then handles common exporter prefixes, namespaces and side aliases such as LeftArm and upperarm_l. Ambiguous joints stay unassigned. In the right column select a target joint and use **‹ Source** or **Source ›** to choose its source, including an unassigned slot. Adjust the blend weight and click **Apply mapping**. The source and destination files remain unchanged.
 
@@ -394,7 +398,7 @@ Under **Transform**, choose world or local axes, enable 0.2× precision dragging
 
 Choose **Tools → Object properties**. Search by component name, property path or label. Star individual paths to retain them in the local favorites list. The window follows the selected object and also shows live component fields during Play. Editing runtime values requires pausing and enabling live debugging. A multi-selection edit checks every target and commits the group together. A missing component, read-only field or invalid value aborts the transaction.
 
-A Rust `EditorPlugin` can override `property_editors` to return a static list of `PropertyEditor` descriptors. Each targets a registered component and field and selects a `PropertyControl::Slider`, `Presets`, `Meter` or `Text` widget. Registration rejects conflicting paths and incompatible numeric controls. See the built-in yaw slider and scale presets in [plugins.rs](../../crates/xrack-game-editor/src/desktop/plugins.rs). The host retains validation, undo and permissions.
+A Rust `EditorPlugin` can override `property_editors` to return a static list of `PropertyEditor` descriptors. Each targets a registered component and field and selects a `PropertyControl::Slider`, `Presets`, `Meter` or `Text` widget. Registration rejects conflicting paths and incompatible numeric controls. See the built-in yaw slider and scale presets in [plugins/mod.rs](../../crates/xrack-game-editor/src/desktop/plugins/mod.rs). The host retains validation, undo and permissions.
 
 ### Viewport and details
 
@@ -476,6 +480,10 @@ Choose **World → Terrain** in the level toolbar. The first click on a flat map
 Use the right panel to set the radius in terrain cells, the vertical change in centimeters or the optional half-turn symmetry. A drag previews a freehand path. Release inside the level to apply it. Overlapping segments in a single stroke affect a vertex only once. Release outside to cancel. One stroke corresponds to one undo step. The ring shows the approximate footprint at the camera center scale. Placement and brush endpoints intersect the actual height triangles, including their internal diagonal. Stop Play or leave a shared session to edit terrain.
 
 The tools above the viewport share the same path. **Ramp** interpolates between the two endpoint heights by distance along the path. **Steps** quantizes the terrain using the height step. **Noise** uses the displayed seed. Raise **Hardness** to widen the area receiving full strength before the edge falloff.
+
+### Grade a road
+
+Open **Terrain → Grade road**. Drag a route with two distinct endpoints. The brush grades the core along the total path length between the original endpoint heights. The radius includes the shoulders. Hardness sets the paved fraction between 50 and 95 percent. The grade control limits rise per 100 horizontal units. An excessive grade rejects the complete stroke before painting. Undo restores both heights and surface types. Add Junction lanes separately to control vehicle routes and right of way.
 
 ### Foliage and world partitions
 
@@ -686,14 +694,21 @@ The [events example](samples/events.xr) calls `turn-by` every fixed step and sub
 |---|---|---|
 | Appearance | turn-by, resize, orient, reset-pose | ready, second |
 | Attributes | | damaged, defeated |
-| Skill | | cast |
+| Skill | | cast-started, cast-interrupted, cast |
 | Brain | | rule-changed |
+| Blackboard | remember-flag | |
+| Inventory | item-count, equip-item | loot-received |
+| CharacterMotor | read-velocity, set-velocity | |
+| QuestLog | | quest-advanced |
+| Feedback | | play-cue |
 
 The **ready** event carries the placement ID at world start or on the first step after spawning. **second** carries elapsed whole simulation seconds. Restoring a checkpoint or reloading logic does not replay old events. Events match full ECS handles, including generation. The registry observes current-step events without consuming them. Event types dispatch in name order and messages within one event type follow the producer's order.
 
+The [motor example](samples/motor.xr) reads and writes a reflected three-dimensional velocity. Add a CharacterMotor to a root actor with no Body, then use this source as its XRack component. The Studio test runs the same source through AOT callbacks, the live actor and a checkpoint restore.
+
 #### Registering a plugin interface
 
-After registering the component, expose methods and map ECS payloads to a target entity. Names are unique within a registry. Use XRack-compatible identifiers. Signatures support zero to two `i64`, `f64` or `bool` parameters and either a single scalar result or `()`.
+After registering the component, expose methods and map ECS payloads to a target entity. Names are unique within a registry. Use XRack-compatible identifiers. Signatures support zero to two parameters and a single result or `()`. Use `i64`, `f64`, `bool` or `[f64; 3]`. Vectors use the existing `vector3d` DSL type. In a preview value box enter three finite coordinates separated by commas. In source use `Vector3D.new(2.0, 0.0, -1.0)`.
 
 ```rust
 registry.register_method::<Meter, (i64,), i64>(
@@ -778,7 +793,7 @@ In addition to the surface properties, the instance can override RGB channels, p
 
 ## Host extensions
 
-Use [EditorPlugin](../../crates/xrack-game-editor/src/desktop/plugins.rs) and `studio::open_project_with_plugins` to supply a set of trusted Rust extensions. The host can register reflected components, describe a tool panel, convert a dropped source into an importable file and modify a candidate map. The editor validates the result before recording a single undo step. Keep external side effects out of the map-edit callback. A stock player does not load arbitrary Rust extensions. Use a player with the same registry for custom components.
+Use [EditorPlugin](../../crates/xrack-game-editor/src/desktop/plugins/mod.rs) and `studio::open_project_with_plugins` to supply a set of trusted Rust extensions. The host can register reflected components, describe a tool panel, convert a dropped source into an importable file and modify a candidate map. The editor validates the result before recording a single undo step. Keep external side effects out of the map-edit callback. A stock player does not load arbitrary Rust extensions. Use a player with the same registry for custom components.
 
 The built-in **Files → Extensions → Align to object center** tool aligns selected root objects along X. The first selected key in the ordered selection supplies the coordinate. Extensions run only in local edit mode. Projects cannot load native code by filename.
 
@@ -794,19 +809,19 @@ Updates must increase the version. Up to four prior versions are retained. Disab
 
 `EditorPlugin::commands` returns stable command keys, titles and optional bounded integer inputs. Implement `run` to dispatch them. Existing single-action plugins continue to use `apply`. The editor rejects duplicate command keys and inconsistent ranges on registration. **Preview** executes the command against a private copy. **Run tool** revalidates and commits the staged copy in one history entry without repeating the command. Direct execution without a preview is supported. **Cancel preview** discards the candidate.
 
-The `validate` hook checks draft edits, saves, Play and project export. `on_event` provides read-only access to the current map and selection for project open, scene and selection changes, tool commits, undo, redo, saves, and Play transitions. See the built-in alignment and X/Z offset commands in [plugins.rs](../../crates/xrack-game-editor/src/desktop/plugins.rs). Keep preview code free of external side effects. A scene transaction can undo map edits only. Hosts register trusted Rust plugins at startup. No native library is loaded from a project file.
+The `validate` hook checks draft edits, saves, Play and project export. `on_event` provides read-only access to the current map and selection for project open, scene and selection changes, tool commits, undo, redo, saves, and Play transitions. See the built-in alignment and X/Z offset commands in [plugins/mod.rs](../../crates/xrack-game-editor/src/desktop/plugins/mod.rs). Keep preview code free of external side effects. A scene transaction can undo map edits only. Hosts register trusted Rust plugins at startup. No native library is loaded from a project file.
 
 ### Named parameters and local presets
 
 Use **Files → Extensions** to search across registered plugins by title, tool ID or command key. Select **Planar offset · X / Z** to try the built-in two-parameter command. Choose a parameter row to adjust its value. **Save preset** stores one local set per plugin ID and command. **Load preset** validates every field against the current schema. **Defaults** restores the declared defaults. Parameter changes invalidate a staged preview. Apply after preview to commit the already validated candidate in one undo step.
 
-For a trusted Rust extension, implement `EditorPlugin::id` with a stable ID, leave `PluginCommand::input` empty, and return up to sixteen named `PluginParameter` values from `parameters`. Each parameter has a unique key and a bounded `PluginInput`. Implement `run_with` to consume the checked `BTreeMap<String, i32>` and edit the candidate. The single-input `run` API remains available. The editor rejects mixed schemas, duplicate identifiers and invalid defaults at registration. See the [built-in Align implementation](../../crates/xrack-game-editor/src/desktop/plugins.rs) for both styles.
+For a trusted Rust extension, implement `EditorPlugin::id` with a stable ID, leave `PluginCommand::input` empty, and return up to sixteen named `PluginParameter` values from `parameters`. Each parameter has a unique key and a bounded `PluginInput`. Implement `run_with` to consume the checked `BTreeMap<String, i32>` and edit the candidate. The single-input `run` API remains available. The editor rejects mixed schemas, duplicate identifiers and invalid defaults at registration. See the [built-in Align implementation](../../crates/xrack-game-editor/src/desktop/plugins/mod.rs) for both styles.
 
 ### Contributing native tool panels
 
 Open **Tools → Extensions**. The built-in selection panel follows the main scene and links to the alignment and offset commands. Switch to **Scene composition** for component coverage and foliage counts.
 
-A trusted Rust plugin implements `EditorPlugin::panels` to return up to 32 `PluginPanel` descriptors. Each key must be unique within that plugin. Implement `panel_items` to project the current read-only `WorldMap` and selected IDs into `PanelItem::Heading`, `Value`, `Meter` and `Command` rows. The host displays up to 256 rows per panel. Meters clamp to their visual range and invalid values are displayed as unavailable. The editor verifies command ownership against the active panel. Buttons open the existing command configuration and preview workflow. The UI is rendered by [studio.xr](../../crates/xrack-game-editor/ui/studio.xr). See the [built-in Align panels](../../crates/xrack-game-editor/src/desktop/plugins.rs) for a working implementation.
+A trusted Rust plugin implements `EditorPlugin::panels` to return up to 32 `PluginPanel` descriptors. Each key must be unique within that plugin. Implement `panel_items` to project the current read-only `WorldMap` and selected IDs into `PanelItem::Heading`, `Value`, `Meter` and `Command` rows. The host displays up to 256 rows per panel. Meters clamp to their visual range and invalid values are displayed as unavailable. The editor verifies command ownership against the active panel. Buttons open the existing command configuration and preview workflow. The UI is rendered by [studio.xr](../../crates/xrack-game-editor/ui/studio.xr). See the [built-in Align panels](../../crates/xrack-game-editor/src/desktop/plugins/mod.rs) for a working implementation.
 
 ## Asset reservations
 
@@ -861,6 +876,15 @@ editor="$(bazel info bazel-bin)/examples/game-editor/editor"
 Click the scene name at the top left. ★ marks the startup scene and a dot marks a modified document. Create a new scene or duplicate the current one, then select a row to switch. Each scene retains its selection and independent undo history. Save writes the active scene, new scene files, the entry point and new asset dependencies. Save changes in other existing scenes separately. **Export project** and **Build desktop game** include all open drafts. A standalone map has no catalog on disk until you export a project.
 
 Drop trusted local models into the import area. Use the arrows to preview models and see source dependencies, animation clips and scene usage. Apply a model to the selected objects through `Visual`. For an opened project, saving copies new dependencies inside a fresh subdirectory, checks re-import and updates the manifest. In standalone map mode, export the project to keep the asset list. A new source with the same basename receives a distinct persisted key. Dropping the same path twice is rejected. Keep textures and material files under the model directory.
+
+### Share a skill between actors
+
+1. Give the source actor Attributes and Skill. Optionally add EffectChain for shared secondary effects.
+2. On a different actor add Skill and SkillLink. Set the source field to the first actor. Keep the cast target on the second actor.
+3. Enable Local cost on SkillLink to use the second actor's cost. Other unchecked fields follow the source. A local EffectChain takes precedence, including an empty chain.
+4. Start Play. A source without an independent Skill prevents startup. Checkpoint restore rebinds the source by placement ID.
+
+To time feedback independently of casting, add CueTrack and fill in its markers. Pick a pose and a frame, use a positive period for repeating cues and leave node at zero to match every state with that pose. Feedback and Animator supply the event endpoint and state clock. See [shared skills and feedback](../../docs/game-development.md#share-skills-and-synchronize-feedback).
 
 ### Skill trial
 
@@ -1047,3 +1071,9 @@ bazel run //examples/game-editor:editor -- --ancestor /tmp/base.xrscene --map /t
 The merge accepts independent position and component edits on a shared roster. Conflicts identify the affected object. Topology changes and changes to unsupported incoming Tiled metadata need manual review. The editor validates the merged map by starting a private simulation before writing it.
 
 See [streaming and simulation](../../docs/open-world.md) for engine APIs and the headless workload.
+
+### Masked clip layers and roads
+
+In the animation workbench, select a clip and joint, then open **Layers** in the viewport. Choose Additive, Blend or Override and adjust weight in ten-point steps. The preview isolates the selected loop over the actor's idle clip when available. The layer is stored on the actor's Animator through the reflected AnimationLayers component. The quick editor changes only the first continuous normal-speed loop for that joint and clip. Pose triggers, envelopes and timed layers remain available in the component inspector. Use Undo or Redo to review the edit.
+
+Grading a road or painting a road, bridge or water surface clears decorative instances from newly covered cells in the same undo transaction. Existing pavement and the remaining vegetation are preserved. Saving and publishing regenerates the affected foliage proxy data from the retained source instances.

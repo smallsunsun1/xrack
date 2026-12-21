@@ -1,5 +1,6 @@
 //! A mixed 4K workload. Treat missing GPU timestamps as missing data.
 //! No screenshot download or trace file IO in the measurement interval.
+mod city_simulation;
 use city_load::City;
 use city_ui::CityProbe;
 use clap::Parser;
@@ -17,6 +18,27 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Options {
     #[arg(long,default_value_t=120,value_parser=clap::value_parser!(u32).range(1..=36000))]
     frames: u32,
+    /// Drive these existing pedestrian slots with ECS, AI, Rapier, audio and replicated motion.
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u32).range(0..=1024))]
+    gameplay_agents: u32,
+    /// Include automatic stair sweeps for comparison with the flat-ground preset.
+    #[arg(long)]
+    stair_sweeps: bool,
+    /// Allow stairs only for characters supported by a rigid body.
+    #[arg(long, conflicts_with = "stair_sweeps")]
+    supported_stairs: bool,
+    /// Add gravity, a rigid road and twenty raised crossings to the physics world.
+    #[arg(long)]
+    terrain: bool,
+    /// Run character sweeps against a common snapshot on the ECS Tokio pool.
+    #[arg(long)]
+    parallel_characters: bool,
+    /// Begin the next independent fixed step after submission, before waiting for GPU output.
+    #[arg(long)]
+    overlap_simulation: bool,
+    /// Drop each Nth local snapshot datagram. Zero disables loss.
+    #[arg(long, default_value_t = 0)]
+    drop_every: u32,
     #[arg(long,default_value_t=24,value_parser=clap::value_parser!(u32).range(4..=240))]
     warmup: u32,
     #[arg(long)]
@@ -67,6 +89,9 @@ struct Options {
 struct Sample {
     frame: u32,
     update: u64,
+    gameplay: u64,
+    simulation_start: Option<Instant>,
+    simulation_to_done: Option<u64>,
     encode: u64,
     wait: u64,
     completed: u64,
@@ -130,6 +155,37 @@ fn main() -> Result {
     for g in &city.groups {
         g.gpu.set_lod_scale(opt.lod_scale)?;
     }
+    if opt.gameplay_agents == 0
+        && (opt.stair_sweeps || opt.supported_stairs || opt.terrain || opt.parallel_characters)
+    {
+        return Err("Terrain and stair options require gameplay agents".into());
+    }
+    if opt.gameplay_agents == 0 && opt.drop_every != 0 {
+        return Err("--drop-every requires gameplay agents".into());
+    }
+    if opt.overlap_simulation && opt.gameplay_agents == 0 {
+        return Err("--overlap-simulation requires gameplay agents".into());
+    }
+    let runtime = opt
+        .overlap_simulation
+        .then(|| tokio::runtime::Builder::new_current_thread().build())
+        .transpose()?;
+    let mut game = (opt.gameplay_agents != 0)
+        .then(|| {
+            city_simulation::Driver::new(
+                &city,
+                city_simulation::Config {
+                    count: opt.gameplay_agents as usize,
+                    lost_every: opt.drop_every,
+                    stair_sweeps: opt.stair_sweeps || opt.supported_stairs,
+                    step_requires_support: opt.supported_stairs,
+                    terrain: opt.terrain,
+                    parallel: opt.parallel_characters,
+                },
+                runtime.as_ref().map(|r| r.handle()),
+            )
+        })
+        .transpose()?;
     app.set_extensions(city.names());
     app.set_cast(!opt.no_shadows);
     app.set_atlas(opt.shadow_size.into());
@@ -159,7 +215,10 @@ fn main() -> Result {
                 std::thread::sleep(left * 2 / 3);
             }
         }
-        let start = if opt.late_input {
+        if let Some(simulation) = game.as_mut() {
+            simulation.collect()?;
+        }
+        let start = if opt.late_input || opt.overlap_simulation {
             Instant::now()
         } else {
             ready
@@ -178,6 +237,12 @@ fn main() -> Result {
             _ => (0, 0.),
         };
         let t = opt.offset + i as f32 / 60.;
+        let (gameplay, simulation_start) = if let Some(simulation) = game.as_mut() {
+            let (elapsed, at) = simulation.apply(&mut city)?;
+            (elapsed, Some(at))
+        } else {
+            (0, None)
+        };
         let (track, pan) = city.update_lit(t, opt.lights as usize)?;
         app.set_track(track);
         app.set_pan(pan + motion);
@@ -213,11 +278,16 @@ fn main() -> Result {
             input_tick: tick,
             input_age,
             update: ns(updated - start),
+            gameplay,
+            simulation_start,
             encode: ns(submitted - updated),
             cascades: renderer.scene_shadow_passes() - before,
             ..Default::default()
         });
         let drain = i + 1 == opt.warmup + opt.frames;
+        if !drain && let Some(simulation) = game.as_mut() {
+            simulation.advance()?;
+        }
         while !pipeline.is_empty() && (drain || pipeline.is_full()) {
             let wait = Instant::now();
             let ((index, started), size) = pipeline
@@ -240,6 +310,7 @@ fn main() -> Result {
             let row = &mut rows[index];
             row.wait = ns(done - wait);
             row.completed = ns(done - started);
+            row.simulation_to_done = row.simulation_start.map(|at| ns(done - at));
             row.interval = ns(done - last_done);
             last_done = done;
             if !opt.no_timing {
@@ -364,7 +435,7 @@ fn main() -> Result {
     if let Some(out) = &mut file {
         writeln!(
             out,
-            "frame,update_ns,encode_ns,wait_ns,completed_ns,shadow_passes,gpu_frame,gpu_ns,viewport_ns,shadow_ns,pose_ns,voxel_ns,gi_ns,interval_ns,pacing_ns,input_tick,input_age_ns,input_to_done_ns"
+            "frame,update_ns,encode_ns,wait_ns,completed_ns,shadow_passes,gpu_frame,gpu_ns,viewport_ns,shadow_ns,pose_ns,voxel_ns,gi_ns,interval_ns,pacing_ns,input_tick,input_age_ns,input_to_done_ns,gameplay_ns,simulation_to_done_ns"
         )?;
         for r in rows {
             write!(
@@ -382,14 +453,40 @@ fn main() -> Result {
             }
             write!(out, ",{},{}", r.interval, r.pacing)?;
             if let Some(tick) = r.input_tick {
-                writeln!(out, ",{tick},{},{}", r.input_age, r.input_age + r.completed)?;
+                writeln!(
+                    out,
+                    ",{tick},{},{},{},{}",
+                    r.input_age,
+                    r.input_age + r.completed,
+                    r.gameplay,
+                    r.simulation_to_done
+                        .map(|n| n.to_string())
+                        .unwrap_or_default()
+                )?;
             } else {
-                writeln!(out, ",,,")?;
+                writeln!(
+                    out,
+                    ",,,,{},{}",
+                    r.gameplay,
+                    r.simulation_to_done
+                        .map(|n| n.to_string())
+                        .unwrap_or_default()
+                )?;
             }
         }
         out.flush()?;
     }
+    if let Some(simulation) = &game {
+        simulation.report();
+    }
     for (key, mut v) in [
+        (
+            "gameplay",
+            rows.iter()
+                .filter(|r| r.gameplay > 0)
+                .map(|r| r.gameplay)
+                .collect::<Vec<_>>(),
+        ),
         (
             "interval",
             rows.iter().map(|r| r.interval).collect::<Vec<_>>(),

@@ -2,6 +2,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compilation;
 mod frame;
+mod gpu;
+pub use gpu::{GpuCapabilities, GpuRequirement, GpuSelection};
 mod quality;
 use frame::encoding;
 #[doc(hidden)]
@@ -492,6 +494,16 @@ fn canvas_renderer(
     }
 }
 
+impl Renderer {
+    pub fn gpu_capabilities(&self) -> GpuCapabilities {
+        GpuCapabilities::read(&self.adapter, Some(&self.device))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub fn verify_ray_query(&self) -> Result<(), String> {
+        scene3d::ray::native::verify(&self.device, &self.queue).map_err(|e| e.to_string())
+    }
+}
+
 /// GPU resources that can back more than one independent renderer.
 #[derive(Clone)]
 pub struct RenderDevice {
@@ -505,6 +517,9 @@ pub struct RenderDevice {
 }
 
 impl RenderDevice {
+    pub fn gpu_capabilities(&self) -> GpuCapabilities {
+        GpuCapabilities::read(&self.adapter, Some(&self.device))
+    }
     /// The adapter selected for this device.
     pub fn adapter_info(&self) -> wgpu::AdapterInfo {
         self.adapter.get_info()
@@ -514,15 +529,15 @@ impl RenderDevice {
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, String> {
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: surface,
-                force_fallback_adapter: false,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("no compatible GPU adapter: {e}"))?;
+        Self::request_with_selection(instance, surface, GpuSelection::from_env()?).await
+    }
+    /// An explicit policy takes precedence over XRACK_GPU_* selection variables.
+    pub async fn request_with_selection(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        selection: GpuSelection,
+    ) -> Result<Self, String> {
+        let adapter = selection.select(&instance, surface).await?;
         let supported_limits = adapter.limits();
         let browser_gl = cfg!(all(target_arch = "wasm32", target_os = "unknown"))
             && adapter.get_info().backend == wgpu::Backend::Gl;
@@ -618,6 +633,7 @@ impl RenderDevice {
             ..Default::default()
         };
         let (device, queue) = scene3d::ray::device(&adapter, standard).await?;
+        selection.validate_device(&device, &queue)?;
         if std::env::var_os("XRACK_GPU_CAPABILITIES").is_some_and(|value| value == "1") {
             eprintln!(
                 "XRack GPU {} {:?} {:?}",
@@ -936,6 +952,15 @@ impl Renderer {
         items::canvas_images::trim_retained_images();
     }
 
+    /// Start a new presentation timeline between frames, for example after
+    /// restoring a simulation checkpoint. Discard adaptive opacity decisions
+    /// and previously composited pixels. Keep meshes, images and fonts warm.
+    pub fn reset_frame_history(&mut self) {
+        self.submit_opacity_atlas();
+        self.retained_layers.clear_images(&mut self.canvas);
+        self.window_damage.trim();
+    }
+
     /// Release render resources that can be regenerated on the next draw.
     /// Call between frames, on the thread that owns this renderer. In-flight
     /// submissions keep GPU resources alive until the device completes them.
@@ -1187,6 +1212,11 @@ impl Renderer {
     /// Shared by all GPU worlds using this render device on the owner thread.
     pub fn set_world_memory_limit(&mut self, bytes: u64) -> Result<(), String> {
         self.scene3d.world_textures.set_memory_limit(bytes)
+    }
+    /// Limit persistent GPU world lighting independently of the total
+    /// device budget. Existing worlds are never evicted by this call.
+    pub fn set_world_lighting_limit(&mut self, bytes: u64) -> Result<(), String> {
+        self.scene3d.world_textures.set_lighting_limit(bytes)
     }
     pub fn world_memory_usage(&self) -> gpu_world::DeviceUsage {
         self.scene3d.world_textures.memory()

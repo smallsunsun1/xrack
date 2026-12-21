@@ -387,6 +387,7 @@ pub(crate) fn live(
     mesh: &MeshAsset3D,
     sample: &xrack_game::animation::ClipSample<'_>,
     mix: Option<&crate::studio_ui::SpaceMix>,
+    layers: &[crate::studio_ui::SpaceLayer],
     space: Space<'_>,
     contact: Option<(&mut FootLocks, &xrack_game::motion::MotionMatching, u64)>,
 ) -> io::Result<(Vec<crate::studio_ui::JointEdit>, f64)> {
@@ -395,18 +396,23 @@ pub(crate) fn live(
         time,
         looping,
     };
+    let layers = layers
+        .iter()
+        .filter_map(|l| {
+            MeshAnimationLayer::new(
+                play(&l.clip, l.time, l.looping),
+                l.root_node.clone(),
+                l.weight,
+                &l.mode,
+            )
+        })
+        .collect();
     let motion = if let Some(m) = mix {
-        let layer = MeshAnimationLayer::new(
-            play(&m.vertical, m.vertical_time, true),
-            String::new(),
-            m.vertical_weight,
-            "blend",
-        );
         MeshAnimationBlend {
             from: play(&m.center, m.base_time, true),
             to: play(&m.side, m.side_time, true),
             weight: m.side_weight,
-            layers: layer.into_iter().collect(),
+            layers,
             ..Default::default()
         }
     } else {
@@ -414,6 +420,7 @@ pub(crate) fn live(
             from: play(sample.source, sample.source_time, sample.source_loop),
             to: play(sample.target, sample.target_time, sample.target_loop),
             weight: sample.blend,
+            layers,
             ..Default::default()
         }
     };
