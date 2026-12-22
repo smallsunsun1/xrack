@@ -243,6 +243,8 @@ rust_test(
 rust_test(
     name = "workbench_parity_test",
     size = "small",
+    # The full AOT and interpreter suite can exceed one minute on shared runners.
+    timeout = "moderate",
     srcs = ["workbench_test.rs"],
     data = ["workbench.xr"] + WORKBENCH_SOURCES + WORKBENCH_TRANSLATIONS,
     edition = "2024",

@@ -2120,6 +2120,8 @@ genrule(
 
 rust_test(
     name = "step_deck_playthrough_test",
+    # The playthrough advances both character rigs for every simulation tick.
+    timeout = "long",
     srcs = [":step_deck_playthrough_source"],
     crate_root = "step_deck_playthrough.rs",
     edition = "2024",

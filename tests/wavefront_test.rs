@@ -196,10 +196,36 @@ fn host_loaded_mesh_round_trips_and_reuses_gpu_geometry_in_both_backends() -> Te
     Ok(())
 }
 
+// A preview render polls loaders for both components. Wait for matching
+// states before taking either snapshot so a slow GPU cannot leave the
+// comparison holding a loading frame after both meshes are ready.
+fn wait_for_mesh(
+    expected: &str,
+    compiled: impl Fn() -> String,
+    interpreted: &xrack_interpreter::Instance,
+) -> TestResult {
+    use std::time::{Duration, Instant};
+    let timeout = Instant::now() + Duration::from_secs(5);
+    let target = Value::String(expected.into());
+    loop {
+        xrack_runtime::poll_mesh_loaders();
+        let aot = compiled();
+        let live = interpreted.get("status")?;
+        if aot == expected && live == target {
+            return Ok(());
+        }
+        if Instant::now() >= timeout {
+            return Err(
+                format!("expected {expected}, got AOT {aot:?}, interpreter {live:?}").into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
 #[test]
 fn declarative_loader_updates_the_scene_and_ignores_replaced_requests() -> TestResult {
     use declarative_mesh_ui::DeclarativeMeshDemo;
-    use std::time::{Duration, Instant};
 
     const SOURCE: &str = "examples/puzzle3d/declarative_mesh.xr";
     let module = xrack_compiler::prepare_preview(
@@ -224,26 +250,13 @@ fn declarative_loader_updates_the_scene_and_ignores_replaced_requests() -> TestR
     let app = weak.upgrade().ok_or("missing declarative mesh demo")?;
 
     let mut frame = |status: &str| -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
-        let timeout = Instant::now() + Duration::from_secs(5);
-        loop {
-            let compiled = aot.render(&mut aot_gpu)?.to_vec();
-            let compiled_status = app.get_status();
-            let dynamic = preview.render(&mut preview_gpu)?.to_vec();
-            if compiled_status == status
-                && interpreted.get("status")? == Value::String(status.into())
-            {
-                return Ok((compiled, dynamic));
-            }
-            if Instant::now() >= timeout {
-                return Err(format!(
-                    "expected {status}, got AOT {:?}, interpreter {:?}",
-                    app.get_status(),
-                    interpreted.get("status")?
-                )
-                .into());
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        let _ = app.render();
+        interpreted.try_render()?;
+        wait_for_mesh(status, || app.get_status(), &interpreted)?;
+        Ok((
+            aot.render(&mut aot_gpu)?.to_vec(),
+            preview.render(&mut preview_gpu)?.to_vec(),
+        ))
     };
     let (empty, dynamic) = frame("empty")?;
     assert_eq!(empty, dynamic);
@@ -558,7 +571,6 @@ fn runtime_assets_mount_twice_and_update_instances_without_reimporting() -> Test
 #[test]
 fn gltf_node_queries_preserve_names_indices_and_transforms_in_both_backends() -> TestResult {
     use mesh_nodes_ui::MeshNodeDemo;
-    use std::time::{Duration, Instant};
     use xrack_runtime::Point3D;
 
     const PATH: &str = "examples/puzzle3d/mesh_nodes.xr";
@@ -585,24 +597,12 @@ fn gltf_node_queries_preserve_names_indices_and_transforms_in_both_backends() ->
                 first: &mut Renderer,
                 second: &mut Renderer|
      -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        let timeout = Instant::now() + Duration::from_secs(5);
-        loop {
-            let aot = compiled.render(first)?.to_vec();
-            let status = app.get_status();
-            let interpreted = preview.render(second)?;
-            if status == "ready" && dynamic.get("status")? == Value::String("ready".into()) {
-                assert!(aot == interpreted);
-                return Ok(aot);
-            }
-            if Instant::now() >= timeout {
-                return Err(format!(
-                    "unable to load node query demo: {:?}",
-                    dynamic.get("status")?
-                )
-                .into());
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        let _ = app.render();
+        dynamic.try_render()?;
+        wait_for_mesh("ready", || app.get_status(), &dynamic)?;
+        let aot = compiled.render(first)?.to_vec();
+        assert!(aot == preview.render(second)?);
+        Ok(aot)
     };
 
     let first_pose = wait(&app, &mut compiled, &mut preview, &mut first, &mut second)?;
