@@ -569,6 +569,31 @@ fn read_device_viewport(
     if columns.is_empty() || rows.is_empty() {
         return allocate_readback(region.size);
     }
+    // A padded export must rasterize the same viewport as get-image-data.
+    // Changing the target dimensions can round fractional edge coverage
+    // differently even when the drawing and device scale are identical.
+    if region.origin == [0, 0]
+        && region.size != viewport
+        && region.size[0] >= viewport[0]
+        && region.size[1] >= viewport[1]
+    {
+        let pixels = read_snapshot_tiles(
+            CanvasSnapshotRegion {
+                size: viewport,
+                ..region
+            },
+            side,
+            read,
+        )?;
+        let mut padded = allocate_readback(region.size)?;
+        for (src, dst) in pixels
+            .chunks_exact(viewport[0] as usize * 4)
+            .zip(padded.chunks_exact_mut(region.size[0] as usize * 4))
+        {
+            dst[..src.len()].copy_from_slice(src);
+        }
+        return Ok(padded);
+    }
     // Preserve the crop and tile origins used to rasterize shadows and paths.
     // A larger target can cover the fractional edge beyond the rounded bitmap.
     let mut rgba = read_snapshot_tiles(region, side, read)?;

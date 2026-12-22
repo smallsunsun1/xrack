@@ -459,5 +459,11 @@ jobs:
         env:
           SUITES: ${{ matrix.suite }}
         run: |
+          # Keep concurrent test functions from starting multiple renderers
+          # and game hosts on the same software Vulkan device.
+          test_env=()
+          if [[ "$SUITES" == //tests:ci_gpu_examples ]]; then
+            test_env+=(--test_env=RUST_TEST_THREADS=1)
+          fi
           bazel test --lockfile_mode=update --jobs=4 --keep_going --test_output=errors \
-            --test_env=WGPU_BACKEND --nocache_test_results --local_test_jobs=1 $SUITES
+            --test_env=WGPU_BACKEND "${test_env[@]}" --nocache_test_results --local_test_jobs=1 $SUITES

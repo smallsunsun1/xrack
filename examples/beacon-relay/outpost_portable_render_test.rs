@@ -16,16 +16,21 @@ fn await_streaming(
     scene: &mut PreviewScene,
     renderer: &mut Renderer,
 ) -> TestResult {
+    // Start the streaming deadline after the first frame has submitted the
+    // requests. Cold software shader compilation can take longer than the I/O.
+    scene.render_animated(renderer)?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        scene.render_animated(renderer)?;
+    loop {
         assert_eq!(ui.get_import_errors(), 0, "{}", ui.get_load_error());
         if ui.get_waiting() == 0 && ui.get_player_ready() {
             return Ok(());
         }
+        if Instant::now() >= deadline {
+            return Err("portable terrain did not finish streaming".into());
+        }
         thread::sleep(Duration::from_millis(4));
+        scene.render_animated(renderer)?;
     }
-    Err("portable terrain did not finish streaming".into())
 }
 
 fn check_player_pixels(png: &[u8], ui: &OutpostTraverse) -> TestResult {

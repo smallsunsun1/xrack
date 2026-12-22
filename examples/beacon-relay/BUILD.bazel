@@ -2050,6 +2050,7 @@ rust_test(
 rust_test(
     name = "twin_run_gpu_test",
     size = "medium",
+    timeout = "long",
     srcs = ["twin_run_gpu_test.rs"],
     compile_data = ["twin-run.xr"],
     data = _TWIN_RUN_SOURCES + _TWIN_RUN_ASSETS,
@@ -2134,6 +2135,7 @@ rust_test(
 rust_test(
     name = "step_deck_gpu_test",
     size = "medium",
+    timeout = "long",
     srcs = ["step_deck_gpu_test.rs"],
     compile_data = ["step-deck.xr"],
     data = _STEP_DECK_SOURCES + _TWIN_RUN_ASSETS,

@@ -114,7 +114,9 @@ fn bounce_cell(p:vec3u,albedo:vec3f)->vec4f{
         if p[axis]>0u {sum+=source[index3(p-step)].rgb;}
         if p[axis]+1u<frame.dims[axis]{sum+=source[index3(p+step)].rgb;}
     }
-    return vec4f(initial.rgb+initial.a*albedo*sum*(frame.params.z/6.),initial.a);
+    // Match the coefficient and final FMA in the XRS stencil contract.
+    let coefficient=initial.a*albedo*(frame.params.z/6.);
+    return vec4f(fma(sum,coefficient,initial.rgb),initial.a);
 }
 
 @compute @workgroup_size(4,4,4)
