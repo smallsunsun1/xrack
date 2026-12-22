@@ -920,7 +920,7 @@ impl PreviewScene {
             return false;
         };
         let (scene, layout) = frame.parts();
-        let changed = self.sync_hover(scene, layout);
+        let changed = self.sync_hover(scene, layout) || self.component.scene_dirty();
         self.frame = Some(frame);
         changed
     }
@@ -932,18 +932,20 @@ impl PreviewScene {
     fn sync_hover(&mut self, scene: &Node, layout: &LayoutNode) -> bool {
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
+        let dirty_on_entry = self.component.scene_dirty();
         let previous = self.hover_observers.cursor_shape();
         let pointer = self.hover_pointer.filter(|_| self.window_status.active);
         let events = self
             .hover_observers
             .sync(&self.input, scene, layout, pointer);
+        let has_events = !events.is_empty();
         let mut delivered = false;
         for event in events {
             delivered |= event.apply(&mut self.component, scene);
         }
         delivered
             || previous != self.cursor_shape()
-            || self.component.scene_dirty()
+            || ((!dirty_on_entry || has_events) && self.component.scene_dirty())
             || !self.scroll.is_empty()
             || !self.focus.is_empty()
     }
@@ -4657,6 +4659,8 @@ impl PreviewScene {
         mut frame: PreparedFrame,
     ) -> PreparedFrame {
         for _ in 0..8 {
+            let dirty_on_entry = self.component.scene_dirty();
+            let had_requests = !self.focus.is_empty();
             if self.scene_touches.reconcile(
                 &mut self.input,
                 &mut self.component,
@@ -4698,13 +4702,21 @@ impl PreviewScene {
                     }
                 }
             }
-            self.focus_observers.publish_frame(
+            let delivered = self.focus_observers.publish_frame_events(
                 &mut self.input,
                 &mut self.component,
                 &frame,
                 self.window_status.active,
             );
-            if !self.component.scene_dirty() && self.focus.is_empty() && self.scroll.is_empty() {
+            // A continuously invalidated scene has already been through
+            // settle_frame. Do not multiply its retry budget by the focus
+            // loop when no focus command or event could have changed it.
+            let stale =
+                dirty_on_entry && !had_requests && !delivered && !self.session.has_pending_commit();
+            if (stale || !self.component.scene_dirty())
+                && self.focus.is_empty()
+                && self.scroll.is_empty()
+            {
                 break;
             }
             frame = self.settle_frame(renderer, animated);

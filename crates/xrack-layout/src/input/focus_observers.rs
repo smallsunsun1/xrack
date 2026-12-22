@@ -92,10 +92,26 @@ impl FocusObservers {
         frame: &crate::PreparedFrame,
         active: bool,
     ) {
+        self.publish_frame_events(input, component, frame, active);
+    }
+
+    /// Report focus deliveries so preview can distinguish them from an
+    /// unrelated scene invalidation that already exhausted layout retries.
+    #[doc(hidden)]
+    pub fn publish_frame_events(
+        &mut self,
+        input: &mut Interaction,
+        component: &mut impl Component,
+        frame: &crate::PreparedFrame,
+        active: bool,
+    ) -> bool {
         input.sync_editor(frame.scene());
-        for event in self.sync(input, frame.scene(), frame.layout(), active) {
+        let events = self.sync(input, frame.scene(), frame.layout(), active);
+        let changed = !events.is_empty();
+        for event in events {
             event.apply_in(component, frame.scene(), Some(frame));
         }
+        changed
     }
 
     pub fn sync(

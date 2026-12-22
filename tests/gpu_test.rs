@@ -1313,6 +1313,43 @@ fn focus_observation_repaints_the_active_scope_and_clears_on_window_blur() {
 }
 
 #[test]
+fn idle_focus_does_not_repeat_the_layout_retry_budget() {
+    use std::{cell::Cell, rc::Rc};
+    use xrack_renderer_wgpu::preview::PreviewScene;
+    use xrack_runtime::Component;
+
+    struct DirtyWindow(Rc<Cell<usize>>);
+    impl Component for DirtyWindow {
+        fn render(&self) -> Node {
+            self.0.set(self.0.get() + 1);
+            let mut window = Node::new("Window", None);
+            window.properties.insert("width", Length(160.0).into());
+            window.properties.insert("height", Length(100.0).into());
+            window
+        }
+        fn scene_dirty(&self) -> bool {
+            true
+        }
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let calls = Rc::new(Cell::new(0));
+    let mut preview = PreviewScene::new(Box::new(DirtyWindow(calls.clone())));
+    preview.advance(&mut renderer);
+    calls.set(0);
+    preview.advance(&mut renderer);
+    // Eight layout retries plus the initial scene and callback snapshots.
+    assert!((1..=16).contains(&calls.get()), "{} renders", calls.get());
+}
+
+#[test]
 fn preview_window_commands_update_bindings_and_restore_a_minimized_window() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Component, WindowCommand, WindowLifecycle, WindowMetric, WindowStatus};
