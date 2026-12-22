@@ -1,5 +1,29 @@
 //! Structured 2-D filters. The pipeline derives the workgroup shape and
 //! sample window from SSA. Specialize only the filters, never the viewport.
+
+pub(super) const TRUNCATE_STORE: &str = "XRS_TRUNCATE_STORE";
+pub(super) const METAL_SAMPLE: &str = "XRS_METAL_SAMPLE";
+
+/// Match RGBA16Float intermediate images when a fused stage uses shared
+/// memory. Mesa llvmpipe truncates image stores but samples in full precision.
+pub fn half_constants(backend: &str, driver: &str) -> [(&'static str, f64); 2] {
+    let metal = backend == "metal";
+    let truncate = metal || (backend == "vulkan" && driver == "llvmpipe");
+    [
+        (TRUNCATE_STORE, f64::from(truncate)),
+        (METAL_SAMPLE, f64::from(metal)),
+    ]
+}
+
+#[test]
+fn storage_and_filtering_precision_are_independent() {
+    let modes = |backend, driver| half_constants(backend, driver).map(|(_, v)| v);
+    assert_eq!(modes("metal", ""), [1., 1.]);
+    assert_eq!(modes("vulkan", "llvmpipe"), [1., 0.]);
+    assert_eq!(modes("vulkan", "radv"), [0., 0.]);
+    assert_eq!(modes("dx12", ""), [0., 0.]);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
     Extract,

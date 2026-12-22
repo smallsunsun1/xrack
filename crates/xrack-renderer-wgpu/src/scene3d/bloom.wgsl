@@ -38,6 +38,17 @@ fn highlight(color: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn extract(vertex: VertexOut) -> @location(0) vec4<f32> {
+    // An exact 2:1 reduction samples four texel centers. Interpolated UVs
+    // can drift across a center and blend a neighbor before thresholding.
+    // Odd extents still need the normalized sampling path below.
+    if all((textureDimensions(source) & vec2u(1)) == vec2u(0)) {
+        let p = vec2i(vertex.position.xy) * 2;
+        let color = highlight(textureLoad(source, p, 0).rgb)
+            + highlight(textureLoad(source, p + vec2i(1, 1), 0).rgb)
+            + highlight(textureLoad(source, p + vec2i(1, 0), 0).rgb)
+            + highlight(textureLoad(source, p + vec2i(0, 1), 0).rgb);
+        return vec4<f32>(color * 0.25, 1.0);
+    }
     let d = 0.5 / vec2<f32>(textureDimensions(source));
     let uv = vertex.uv;
     let color = highlight(radiance(uv - d)) + highlight(radiance(uv + d))

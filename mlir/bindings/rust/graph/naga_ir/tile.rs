@@ -2,7 +2,7 @@
 //! Arguments, storage, memory accesses, branches, barriers and writes are
 //! Naga objects. The stock bloom library supplies highlight and radiance.
 use super::{Builder, Code, Inst, Val, ffi, lower, operand, validate};
-use crate::graph::tiles::{Chain, Program};
+use crate::graph::tiles::{Chain, METAL_SAMPLE, Program, TRUNCATE_STORE};
 use naga::{
     AddressSpace, BinaryOperator as Op, BuiltIn, EntryPoint, Expression as E, Function,
     FunctionResult, GlobalVariable, Handle, ImageClass, ImageDimension, MathFunction as Math,
@@ -168,15 +168,17 @@ impl Layout {
         let init = m
             .global_expressions
             .append(E::Literal(naga::Literal::Bool(false)), SPAN);
-        let setting = m.overrides.append(
-            naga::Override {
-                name: Some("XRS_METAL_HALF".into()),
-                id: None,
-                ty: boolean,
-                init: Some(init),
-            },
-            SPAN,
-        );
+        let [store, sample] = [TRUNCATE_STORE, METAL_SAMPLE].map(|name| {
+            m.overrides.append(
+                naga::Override {
+                    name: Some(name.into()),
+                    id: None,
+                    ty: boolean,
+                    init: Some(init),
+                },
+                SPAN,
+            )
+        });
         Ok(Self {
             group: c.group,
             uint3,
@@ -190,8 +192,8 @@ impl Layout {
 
             highlight,
             radiance,
-            store_half: precision(m, float3, setting, false),
-            sample_half: precision(m, float3, setting, true),
+            store_half: precision(m, float3, store, false),
+            sample_half: precision(m, float3, sample, true),
         })
     }
     fn pair(&self, b: &Builder, x: i32, y: i32) -> Val {

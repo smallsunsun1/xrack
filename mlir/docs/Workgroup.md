@@ -9,6 +9,21 @@ The sampling semantics of the existing [Rust filter declaration](../bindings/rus
 3. [Exporter](../lib/Target/Naga/Schedule.cc) checks the order of allocation and reading after the standard CSE. It requires that each shared array be covered by a loop, and written using the corresponding induction variables. All threads are allowed to read only after passing through the same workgroup barrier. Rejection conditions include barriers, duplicate writes, unknown operations, or inconsistent total shared memory. This applies to the structured filtering subset of this project.
 4. [Schedule.td](../include/xrack/Target/Naga/Schedule.td) describes the operation number, SSA reference, and immediate numbers. [TableGen backend](../tools/rust-op-tblgen/main.cc) generates C++ enumeration and Rust's `Step<V>` reader. [Rust backend](../bindings/rust/graph/naga_ir/schedule.rs) accesses instructions and establishes Naga scope, clearing local values and loop variables after leaving the region. The Naga verification module is followed by reflection binding.
 
+## Intermediate image precision
+
+A fused tile keeps values in shared memory where separate passes would write
+and sample an RGBA16Float texture. The [pipeline constants](../bindings/rust/graph/tiles.rs)
+control those two conversions independently. Metal applies both conversions.
+On Mesa llvmpipe, Vulkan image stores truncate toward zero and the filtered
+sample stays in full precision. Other Vulkan devices retain the default
+half-float conversion.
+
+For exact 2:1 bloom extraction, the fragment and compute paths both load
+four texel centers by integer coordinates before applying the brightness
+threshold. Odd image sizes still use normalized coordinates. The pixel
+tests compare the first image, the final output and the split passes, with
+an exact match required for the blur-only chains.
+
 ## Use multi-stage fusion
 
 `naga_ir::tiles` provides an existing two-tier phased approach and fusion interface. `naga_ir::cascade` generates a fusion interface that only writes the final image. It takes into account the parsed Bloom library, thread budget, and shared memory budget. The input texture must be divisible by the cumulative step size, and the output texture size must match the cumulative downsampling factor.

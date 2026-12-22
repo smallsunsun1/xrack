@@ -2,7 +2,7 @@
 //! original fragment entries and two independent RGBA16Float attachments.
 use super::{Draw, Format, Gpu, Result, Run, Usage, gpu, measure_three};
 use gpu::util::DeviceExt;
-use xrg_plans::graph::tiles::{Chain, Filter, Program};
+use xrg_plans::graph::tiles::{Chain, Filter, Program, half_constants};
 
 const BLOOM: &str = include_str!("src/scene3d/bloom.wgsl");
 
@@ -216,6 +216,7 @@ impl Inputs {
 }
 
 fn compute(gpu: &Gpu, module: &gpu::ShaderModule, entry: &str) -> gpu::ComputePipeline {
+    let info = gpu.device.adapter_info();
     let pipeline = gpu
         .device
         .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
@@ -226,12 +227,7 @@ fn compute(gpu: &Gpu, module: &gpu::ShaderModule, entry: &str) -> gpu::ComputePi
             compilation_options: gpu::PipelineCompilationOptions {
                 // Each slot is written by exactly one lane before the barrier.
                 zero_initialize_workgroup_memory: false,
-                constants: &[(
-                    "XRS_METAL_HALF",
-                    f64::from(u8::from(
-                        gpu.device.adapter_info().backend == gpu::Backend::Metal,
-                    )),
-                )],
+                constants: &half_constants(info.backend.to_str(), &info.driver),
                 ..Default::default()
             },
             cache: None,
@@ -592,7 +588,9 @@ fn dump_naga_msl() -> Result<()> {
     let chain = Chain::bloom(true, true);
     let native = xrg_plans::graph::naga_ir::tiles(chain, 128, 16384, &library, false)?;
     let mut constants = PipelineConstants::default();
-    constants.insert("XRS_METAL_HALF".to_owned(), 1.);
+    for (name, value) in half_constants("metal", "") {
+        constants.insert(name.to_owned(), value);
+    }
     let mut unnamed = native.shader.clone();
     for (_, f) in unnamed.functions.iter_mut() {
         if matches!(f.name.as_deref(), Some("xrs_a" | "xrs_b")) {

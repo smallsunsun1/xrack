@@ -65,7 +65,6 @@ pub(super) struct Tiles {
     background: bool,
     lanes: u32,
     bytes: u32,
-    metal: bool,
     max_groups: u32,
     period: Option<f32>,
     trace: bool,
@@ -117,7 +116,6 @@ impl Tiles {
 
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, mode: Mode) -> Option<Self> {
         let limits = device.limits();
-        let metal = device.adapter_info().backend == wgpu::Backend::Metal;
         if !Backend::Mlir.available()
             || limits.max_compute_workgroup_size_x < 16
             || limits.max_compute_workgroup_size_y < 8
@@ -137,7 +135,6 @@ impl Tiles {
         Some(Self {
             mode,
             device_profile: crate::scene3d::xrg_view::profile(device),
-            metal,
             period,
             background: false,
             lanes: limits.max_compute_invocations_per_workgroup.min(192),
@@ -260,7 +257,6 @@ impl Tiles {
     }
 
     fn build(
-        metal: bool,
         device: &wgpu::Device,
         shader: &wgpu::naga::Module,
         group: [u32; 2],
@@ -270,6 +266,9 @@ impl Tiles {
             label: Some("XRS bloom"),
             source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(shader.clone())),
         });
+        let info = device.adapter_info();
+        let constants =
+            xrg_plans::graph::tiles::half_constants(info.backend.to_str(), &info.driver);
         let mut stages = Vec::new();
         for &(entry, mask) in entries {
             let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -278,7 +277,7 @@ impl Tiles {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("XRS_METAL_HALF", f64::from(u8::from(metal)))],
+                    constants: &constants,
                     zero_initialize_workgroup_memory: false,
                     ..Default::default()
                 },
@@ -328,8 +327,7 @@ impl Tiles {
             per_channel: settings.per_channel,
         };
         let variant = usize::from(key.high) * 2 + usize::from(key.keep);
-        let (lanes, bytes, metal, background) =
-            (self.lanes, self.bytes, self.metal, self.background);
+        let (lanes, bytes, background) = (self.lanes, self.bytes, self.background);
         let compile = |shape: Shape| move || Self::program(chain, lanes.min(shape.lanes()), bytes);
         let base = self.programs[variant].request(background, || compile(Shape::Wide))?;
         if base
@@ -453,7 +451,6 @@ impl Tiles {
                                 false,
                             )?;
                             Ok(Self::build(
-                                metal,
                                 &device,
                                 &c.shader,
                                 c.group,
@@ -490,7 +487,6 @@ impl Tiles {
                         let split = [("xrs_first", a), ("xrs_second", b)];
                         let joined = [("xrs_fused", tile)];
                         Ok(Self::build(
-                            metal,
                             &device,
                             &program.shader,
                             program.group,
