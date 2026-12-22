@@ -38,6 +38,53 @@ struct Destination {
     source: String,
     state: Mutex<State>,
 }
+// Tokio can discard a blocking job that has not started at shutdown. Own
+// the notification guard before scheduling, including that cancellation path.
+struct Writer {
+    target: Arc<Destination>,
+    armed: bool,
+}
+impl Writer {
+    fn drain(mut self) {
+        loop {
+            let job = {
+                let Ok(mut queue) = self.target.state.lock() else {
+                    return;
+                };
+                let Some(job) = queue.pending.take() else {
+                    queue.running = false;
+                    self.armed = false;
+                    return;
+                };
+                job
+            };
+            let result =
+                job.journal
+                    .write(&self.target.path, true)
+                    .map(|bytes| SaveResult::Published {
+                        tick: job.journal.tick,
+                        bytes,
+                    });
+            let _ = job.reply.send(result);
+        }
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut queue = self
+                .target
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            queue.running = false;
+            let pending = queue.pending.take();
+            drop(queue);
+            // Dropping the sender also completes a waiter on another runtime.
+            drop(pending);
+        }
+    }
+}
 /// Retain one queue per save slot. Clones share ordering and backpressure.
 #[derive(Clone)]
 pub struct JournalQueue {
@@ -91,29 +138,12 @@ impl JournalQueue {
         }
         if !queue.running {
             queue.running = true;
-            let target = Arc::clone(&self.target);
-            self.runtime.spawn_blocking(move || {
-                loop {
-                    let job = {
-                        let Ok(mut queue) = target.state.lock() else {
-                            return;
-                        };
-                        let Some(job) = queue.pending.take() else {
-                            queue.running = false;
-                            return;
-                        };
-                        job
-                    };
-                    let result =
-                        job.journal
-                            .write(&target.path, true)
-                            .map(|bytes| SaveResult::Published {
-                                tick: job.journal.tick,
-                                bytes,
-                            });
-                    let _ = job.reply.send(result);
-                }
-            });
+            drop(queue);
+            let writer = Writer {
+                target: Arc::clone(&self.target),
+                armed: true,
+            };
+            self.runtime.spawn_blocking(move || writer.drain());
         }
         Ok(PendingSave(done))
     }

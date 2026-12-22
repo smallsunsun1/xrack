@@ -277,7 +277,13 @@ The session methods accept stable placement IDs. [PhysicsBridge](../crates/xrack
 
 ### Connected decisions, skill effects and formation movement
 
-Use [the graph API](../crates/xrack-game/src/graph/mod.rs) to validate node identities, endpoints and ordering. `Graph::from_rules` and `Graph::from_animator` convert the built-in presets. The two graph components take precedence over their presets. Behavior plans evaluate subtrees in reverse topological order without recursive traversal. Animation machines may loop. When using a motion graph, sample its clip names and blending through `Player::sample_graph`. The editor offers a [node canvas](../examples/game-editor/README.md#connected-behavior-and-animation-graphs).
+Use [the graph API](../crates/xrack-game/src/graph/mod.rs) to validate node identities, endpoints and ordering. `Graph::from_rules` and `Graph::from_animator` convert the built-in presets. The two graph components take precedence over their presets. When using a motion graph, sample its clip names and blending through `Player::sample_graph`. The editor offers a [node canvas](../examples/game-editor/README.md#connected-behavior-and-animation-graphs).
+
+Behavior evaluation starts at the entry node. Selectors and sequences stop as soon as the result is known. A shared node runs at most once per decision. Condition and action availability predicates must be pure. Put gameplay effects in the selected action. Skill eligibility and range checks are reused only within the current decision.
+
+The animation system indexes reachable transitions in authored order, including cycles. A later edge with the same pose test or a weaker priority and a later timer can be skipped when an earlier edge always wins. The editor retains all authored edges. A restored player in a disconnected state can still follow its original transitions.
+
+Both native systems use [schedule-local plans](../crates/xrack-game/src/graph/cache.rs) keyed by entity. The ECS change cursor refreshes edited graphs and discards stale plans after removal or world replacement. For `.xr` callback and enum optimizations see [game decisions and queries](architecture.md#game-decisions-and-queries).
 
 Attach `StatSheet` and `EffectChain` to the caster for composable skills. Named values use the base plus bonus, scaled by one plus the percentage modifier. A lookup must resolve to a unique entry. All secondary effects are resolved before any resource debit. One `SkillActivation` event records the cast. The effect stream reports each outcome separately. Effects targeting an already defeated actor are skipped.
 

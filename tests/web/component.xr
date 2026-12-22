@@ -1,0 +1,51 @@
+import "../../examples/layout/fonts/demo.ttc";
+
+export struct Position {
+    long-name: string,
+    position: point2d,
+    height: length,
+    code: int,
+    active: bool,
+    weights: [int],
+    when: Date,
+    at: Time,
+    theme: ColorScheme,
+    pos: point3d,
+    tint: color,
+    fraction: float,
+}
+export enum Notice { Idle, Item(Position), Fault { fields: int, out-code: string } }
+export global Settings {
+    in-out property <string> locale-name: "en";
+}
+export component Sample inherits Window {
+    width: 320px;
+    height: 180px;
+    in-out property <Notice> notice: Notice::Idle;
+    in-out property <[Position]> markers: [];
+    out property <int> total <- Model.count(root.markers);
+    in-out property <Time> alarm: Time { hour: 15, minute: 30, second: 0 };
+    in-out property <Date> selected-date: Date { year: 2024, month: 1, day: 31 };
+    in-out property <ColorScheme> theme: ColorScheme.system;
+    in-out property <length> distance: 3px;
+    in-out property <color> surface-tint: #ef302aff;
+    pure callback echo(Position) -> Position;
+    echo(p) => { p }
+    signal seen(p: Position);
+    public function show-it(p: Position) { root.seen.emit(p); }
+
+    in-out property <bool> allow: false;
+    in-out property <int> presses: 0;
+    in-out property <float> amount: 10;
+    VerticalLayout {
+        CheckBox { text: "Allow changes"; checked <-> root.allow; }
+        apply := Button {
+            text: "Apply";
+            enabled <- root.allow;
+            clicked => { root.presses += 1; }
+        }
+        Slider { accessible-name: "Level"; value <-> root.amount; maximum: 100; }
+        Label { text <- "Applied " + root.presses; accessible-live: polite; }
+        LineEdit { accessible-name: "Passcode"; text: "not-for-dom"; input-type: password; }
+    }
+}

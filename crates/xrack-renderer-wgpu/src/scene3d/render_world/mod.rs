@@ -8,6 +8,7 @@ use crate::render_graph::PassGraph;
 use std::collections::VecDeque;
 use xrack_runtime::scene3d::{SceneLight, ShadowRadius, ShadowSamplePattern};
 pub(super) mod draws;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown", not(feature = "web-3d"))))]
 pub(super) mod receiver;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]

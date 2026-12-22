@@ -1,5 +1,10 @@
 //! Browser host for Rust views and ahead-of-time compiled XRack components.
 //! Keep the returned handle alive. Dropping it disconnects the canvas.
+mod accessibility;
+#[doc(hidden)]
+pub mod bindings;
+pub mod services;
+
 use crate::{
     Component, KeyEvent, KeyModifiers, Length, WheelEvent,
     layout::Point,
@@ -7,8 +12,12 @@ use crate::{
         EmbeddedPointer, EmbeddedPresent, EmbeddedTouchPhase, EmbeddedView, Renderer, TextSystem,
     },
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 use wasm_bindgen::prelude::*;
-use web_sys::HtmlCanvasElement;
+use web_sys::{HtmlCanvasElement, OffscreenCanvas};
 
 #[wasm_bindgen(module = "/src/web/host.js")]
 extern "C" {
@@ -40,6 +49,16 @@ pub enum Backend {
     WebGl2,
 }
 
+impl Backend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::WebGpu => "webgpu",
+            Self::WebGl2 => "webgl2",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 // Reserve before the first await so competing mounts cannot reconfigure an
 // existing surface. A failed or cancelled future releases its own reservation.
 struct Reservation(HtmlCanvasElement);
@@ -64,12 +83,7 @@ impl WebApp {
     }
 
     pub fn backend(&self) -> String {
-        match self.backend {
-            Backend::WebGpu => "webgpu",
-            Backend::WebGl2 => "webgl2",
-            Backend::Auto => unreachable!(),
-        }
-        .into()
+        self.backend.name().into()
     }
 }
 
@@ -89,6 +103,45 @@ pub async fn mount(
         return Err("This canvas already hosts an XRack application".into());
     }
     let reservation = Reservation(canvas.clone());
+    let session = create_session(
+        wgpu::SurfaceTarget::Canvas(canvas.clone()),
+        [canvas.width().max(1), canvas.height().max(1)],
+        component,
+        options,
+    )
+    .await?;
+    let backend = session.backend;
+    let controller = attach(&canvas, session)?;
+    Ok(WebApp {
+        controller,
+        _canvas: reservation,
+        backend,
+    })
+}
+
+/// Create the session on the dedicated worker that owns the transferred canvas.
+/// Both application state and GPU resources stay on that worker.
+pub async fn offscreen(
+    canvas: OffscreenCanvas,
+    component: impl Component + 'static,
+    options: Options,
+) -> Result<CanvasSession, JsValue> {
+    let pixels = [canvas.width().max(1), canvas.height().max(1)];
+    create_session(
+        wgpu::SurfaceTarget::OffscreenCanvas(canvas),
+        pixels,
+        component,
+        options,
+    )
+    .await
+}
+
+async fn create_session(
+    target: wgpu::SurfaceTarget<'static>,
+    pixels: [u32; 2],
+    component: impl Component + 'static,
+    options: Options,
+) -> Result<CanvasSession, JsValue> {
     let text = if options.fonts.is_empty() {
         TextSystem::bundled_only()
     } else {
@@ -114,7 +167,7 @@ pub async fn mount(
         wgpu::Instance::new(descriptor)
     };
     let surface = instance
-        .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+        .create_surface(target)
         .map_err(|e| JsValue::from_str(&format!("XRack canvas creation failed: {e}")))?;
     let renderer = Renderer::with_text(instance, Some(&surface), text).await?;
     let backend = match renderer.gpu_capabilities().info.backend {
@@ -125,35 +178,27 @@ pub async fn mount(
     if options.backend != Backend::Auto && backend != options.backend {
         return Err("requested browser backend is not available".into());
     }
-    let mut view = EmbeddedView::new(
-        component,
-        renderer,
-        [canvas.width().max(1), canvas.height().max(1)],
-        1.,
-    )?;
+    let mut view = EmbeddedView::new(component, renderer, pixels, 1.)?;
     view.set_display_synchronized_scroll(true);
-    let controller = attach(
-        &canvas,
-        CanvasSession {
-            surface,
-            view,
-            configured: false,
-        },
-    )?;
-    Ok(WebApp {
-        controller,
-        _canvas: reservation,
+    Ok(CanvasSession {
+        surface,
+        view,
         backend,
+        outstanding: Arc::default(),
+        configured: false,
+        semantics: accessibility::Tree::default(),
     })
 }
 
-/// Internal bridge owned by the DOM listeners in host.js.
-#[doc(hidden)]
+/// An embedded view driven by the browser host or its dedicated rendering worker.
 #[wasm_bindgen]
 pub struct CanvasSession {
     surface: wgpu::Surface<'static>,
     view: EmbeddedView,
     configured: bool,
+    backend: Backend,
+    outstanding: Arc<AtomicU32>,
+    semantics: accessibility::Tree,
 }
 
 fn modifiers(bits: u8) -> KeyModifiers {
@@ -168,6 +213,20 @@ fn modifiers(bits: u8) -> KeyModifiers {
 
 #[wasm_bindgen]
 impl CanvasSession {
+    pub fn backend(&self) -> String {
+        self.backend.name().into()
+    }
+
+    /// WebGPU submissions still awaiting queue completion. This is independent
+    /// of when the compositor presents the canvas.
+    pub fn pending_frames(&self) -> u32 {
+        self.outstanding.load(Ordering::Relaxed)
+    }
+
+    pub fn submitted_frames(&self) -> u64 {
+        self.view.submitted_frame_count()
+    }
+
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<(), JsValue> {
         if !self.configured
             || self.view.pixel_size() != [width, height]
@@ -183,7 +242,24 @@ impl CanvasSession {
     /// Delay until the next timer or animation, in milliseconds. A negative
     /// value leaves a static canvas idle until the next host notification.
     pub fn frame(&mut self) -> Result<f64, JsValue> {
-        match self.view.present_display_frame(&self.surface, false)? {
+        // Worker animation callbacks can outrun the GPU. Keep the latest UI
+        // state and retry at the next refresh rather than queuing stale frames.
+        if self.pending_frames() >= 2 {
+            return Ok(0.);
+        }
+        let before = self.view.submitted_frame_count();
+        let result = self.view.present_display_frame(&self.surface, false)?;
+        if self.backend == Backend::WebGpu
+            && self.view.submitted_frame_count() != before
+            && let Some((_, _, renderer)) = self.view.frame_context()
+        {
+            let outstanding = Arc::clone(&self.outstanding);
+            outstanding.fetch_add(1, Ordering::Relaxed);
+            renderer.queue.on_submitted_work_done(move || {
+                outstanding.fetch_sub(1, Ordering::Relaxed);
+            });
+        }
+        match result {
             Some(EmbeddedPresent::Lost) => return Err("XRack lost its canvas surface".into()),
             Some(EmbeddedPresent::Retry) => return Ok(0.),
             Some(EmbeddedPresent::Occluded) => return Ok(100.),
@@ -193,6 +269,15 @@ impl CanvasSession {
             .view
             .next_display_frame_delay()
             .map_or(-1., |d| d.as_secs_f64() * 1000.))
+    }
+
+    pub fn semantics(&mut self) -> Result<JsValue, JsValue> {
+        self.semantics.update(&self.view)
+    }
+
+    pub fn access(&mut self, revision: u32, index: u32, action: &str, value: &str) -> bool {
+        self.semantics
+            .dispatch(&mut self.view, revision, index, action, value)
     }
 
     pub fn focus(&mut self, focused: bool) {
@@ -208,7 +293,7 @@ impl CanvasSession {
         self.view.pause_frame_animations();
     }
 
-    pub fn pointer(&mut self, kind: &str, id: i32, touch: bool, x: f32, y: f32) {
+    pub fn pointer(&mut self, kind: &str, id: i32, touch: bool, x: f32, y: f32, mask: u8) {
         let p = Point { x, y };
         if touch {
             let phase = match kind {
@@ -218,16 +303,26 @@ impl CanvasSession {
                 "pointercancel" => EmbeddedTouchPhase::Cancel,
                 _ => return,
             };
-            self.view.touch(id as u64, phase, p);
+            self.view.touch_with_modifiers_at(
+                id as u64,
+                phase,
+                p,
+                web_time::Instant::now(),
+                modifiers(mask),
+            );
         } else {
-            self.view.pointer(match kind {
-                "pointerdown" => EmbeddedPointer::Down(p),
-                "pointermove" => EmbeddedPointer::Move(p),
-                "pointerup" => EmbeddedPointer::Up(p),
-                "pointerleave" => EmbeddedPointer::Leave,
-                "pointercancel" => EmbeddedPointer::Cancel,
-                _ => return,
-            });
+            self.view.mouse_contact(
+                id as u64,
+                match kind {
+                    "pointerdown" => EmbeddedPointer::Down(p),
+                    "pointermove" => EmbeddedPointer::Move(p),
+                    "pointerup" => EmbeddedPointer::Up(p),
+                    "pointerleave" => EmbeddedPointer::Leave,
+                    "pointercancel" => EmbeddedPointer::Cancel,
+                    _ => return,
+                },
+                modifiers(mask),
+            );
         }
     }
 
@@ -265,6 +360,48 @@ impl CanvasSession {
             "compositionend" => self.view.commit_composition(1, text),
             _ => self.view.cancel_composition(1),
         };
+    }
+
+    /// Forward only the clipboard data provided by a user gesture. A cut is
+    /// committed after the browser has accepted the selected text.
+    pub fn clipboard(
+        &mut self,
+        command: &str,
+        transfer: &web_sys::DataTransfer,
+    ) -> Result<bool, JsValue> {
+        let key = match command {
+            "copy" => "c",
+            "cut" => "x",
+            "paste" => "v",
+            _ => return Ok(false),
+        };
+        let event = KeyEvent {
+            key: key.into(),
+            modifiers: KeyModifiers {
+                control: true,
+                primary: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let handled = self.view.keyboard(&event, true);
+        self.view.keyboard(&event, false);
+        let Some(request) = self.view.take_clipboard_request() else {
+            return Ok(handled);
+        };
+        let result = if let Some(text) = request.text {
+            transfer
+                .set_data("text/plain", &text)
+                .map(|()| String::new())
+        } else {
+            transfer.get_data("text/plain")
+        };
+        self.view.finish_clipboard(
+            request.id,
+            result.is_ok(),
+            result.as_deref().unwrap_or_default(),
+        );
+        result.map(|_| true)
     }
 
     pub fn insert(&mut self, text: &str) {

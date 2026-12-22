@@ -1,0 +1,93 @@
+// RAW: "xr.model_index_of"{{.*}}value = "tag.id"
+// RAW: "xr.model_at"
+// CHECK: "xr.model_find"{{.*}}value = "tag.id"
+// CHECK: "xr.model_index_of"{{.*}}xr.indexed = "true"
+// CHECK: "xr.callback"{{.*}}name = "distance"
+// CHECK-NOT: "xr.point3d_field"
+// CHECK: "xr.spatial_norm"{{.*}}value = "xyz"
+// CHECK: "xr.callback"{{.*}}name = "finite"
+// CHECK: "xr.spatial_finite"{{.*}}value = "xyz"
+// CHECK: "xr.binary"{{.*}}value = "&&"
+// CHECK: "xr.callback"{{.*}}name = "mixed"
+// CHECK-NOT: "xr.spatial_norm"
+// CHECK: "xr.math_function"{{.*}}value = "hypot"
+// CHECK: "xr.callback"{{.*}}name = "other-list"
+// CHECK-NOT: "xr.model_find"
+// CHECK: "xr.model_at"
+// CHECK: "xr.callback"{{.*}}name = "patrol"
+// CHECK: "xr.model_find"{{.*}}value = "tag.id"
+// CHECK: "xr.callback"{{.*}}name = "scan"
+// CHECK-NOT: "xr.model_at"
+// CHECK: "xr.model_find"{{.*}}value = "tag.id"
+// CHECK: "xr.callback"{{.*}}name = "speed"
+// CHECK: "xr.spatial_norm"{{.*}}value = "xz"
+
+struct UnitTag { id: string }
+struct UnitStats { tag: UnitTag, hp: int }
+
+export component GameQueries inherits Window {
+    private property <[UnitStats]> roster;
+    private property <[UnitStats]> other;
+    in-out property <string> target: "boss";
+    in-out property <int> divisor: 1;
+    private property <UnitStats> current <- Model.at(root.roster,
+        Model.index-of(root.roster, "tag.id", root.target),
+        UnitStats { tag: UnitTag { id: "" }, hp: -100 / root.divisor });
+    out property <int> hp <- root.current.hp;
+    out property <int> slot <- Model.index-of(root.roster, "tag.id", root.target);
+    callback spawn(int);
+    spawn(count) => {
+        for i in count {
+            Model.append(root.roster, UnitStats { tag: UnitTag { id: "unit-" + i }, hp: i });
+        }
+        Model.append(root.roster, UnitStats { tag: UnitTag { id: "boss" }, hp: 90 });
+        Model.append(root.roster, UnitStats { tag: UnitTag { id: "boss" }, hp: 40 });
+    }
+    callback damage(int);
+    damage(index) => {
+        Model.set(root.roster, index, UnitStats { tag: UnitTag { id: "boss" }, hp: 25 });
+    }
+    callback despawn(int);
+    despawn(index) => { Model.remove(root.roster, index); }
+    callback reinforce();
+    reinforce() => {
+        Model.insert(root.roster, 0, UnitStats { tag: UnitTag { id: "boss" }, hp: 70 });
+    }
+    callback other-list() -> int;
+    other-list() => {
+        let row = Model.at(root.other, Model.index-of(root.roster, "tag.id", root.target),
+            UnitStats { tag: UnitTag { id: "" }, hp: 77 });
+        row.hp
+    }
+    callback scan(int) -> int;
+    scan(count) => {
+        let mut total = 0;
+        for i in count {
+            let row = Model.at(root.roster, Model.index-of(root.roster, "tag.id", root.target),
+                UnitStats { tag: UnitTag { id: "" }, hp: -1 });
+            total = total + row.hp;
+        }
+        total
+    }
+    callback patrol(int, string) -> int;
+    patrol(count, alternate) => {
+        let mut total = 0;
+        for i in count {
+            let id = i % 2 == 0 ? root.target : alternate;
+            let row = Model.at(root.roster, Model.index-of(root.roster, "tag.id", id),
+                UnitStats { tag: UnitTag { id: "" }, hp: -1 });
+            total = total + row.hp;
+        }
+        total
+    }
+    callback distance(point3d, point3d) -> float;
+    distance(a, b) => { Math.hypot(Math.hypot(a.x - b.x, a.y - b.y), a.z - b.z) }
+    callback mixed(point3d, point3d) -> float;
+    mixed(a, b) => { Math.hypot(a.x, b.y) }
+    callback speed(vector3d) -> float;
+    speed(v) => { Math.hypot(v.x, v.z) }
+    callback finite(bool, vector3d) -> bool;
+    finite(enabled, v) => {
+        enabled && Math.is-finite(v.x) && Math.is-finite(v.y) && Math.is-finite(v.z)
+    }
+}

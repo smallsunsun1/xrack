@@ -326,6 +326,7 @@ pub(super) fn needs_surface() -> bool {
 }
 impl View {
     /// Logical owned queue/history bytes, excluding driver acceleration structures.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn working_bytes(&self) -> (u64, u64) {
         let Some(h) = &self.history else {
             return (0, 0);

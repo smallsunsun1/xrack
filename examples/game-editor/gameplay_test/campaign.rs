@@ -103,8 +103,13 @@ fn custom_hud_loads_scopes_and_moves_a_player_between_different_actors()
     ui.click("save-campaign");
     assert_eq!(capture.with_play(state)?, ("board".into(), 25, 1, 4));
     ui.click("hide-bag");
+    for _ in 0..4 {
+        ui.advance_frame(Duration::from_millis(20));
+    }
     ui.click("pause-button");
     assert!(ui.component().get_paused());
+    let suspended = capture.with_play(|s| Ok(s.runtime.app.time().tick))?;
+    assert!(suspended > 0);
     ui.click("travel");
     advance(&mut ui);
     assert_eq!(capture.with_play(state)?, ("arena".into(), 25, 1, 4));
@@ -112,6 +117,10 @@ fn custom_hud_loads_scopes_and_moves_a_player_between_different_actors()
     ui.click("return-level");
     advance(&mut ui);
     assert_eq!(capture.with_play(state)?, ("board".into(), 25, 1, 4));
+    assert_eq!(
+        capture.with_play(|s| Ok(s.runtime.app.time().tick))?,
+        suspended
+    );
     ui.update(|w| w.emit_issue("stop".into(), 0., 0., 0., 0.));
     assert!(!ui.component().get_project_hud());
     assert!(ui.find_path("begin").is_err());
@@ -479,6 +488,13 @@ fn asset_batches_preserve_logical_ids_validate_sidecars_and_repair_external_move
     assert_eq!(read()?, original);
     assert!(!root.join("models").exists());
     let plan = [action("assets", "models", false)];
+    let lock = fs::File::open(root.join("assets.json"))?;
+    lock.try_lock().map_err(io::Error::other)?;
+    assert!(relocate_assets(&root, &plan, true).is_err());
+    drop(lock);
+    assert_eq!(read()?, original);
+    assert!(root.join("assets/beacon.obj").exists());
+    assert!(!root.join("models").exists());
     assert_eq!(
         relocate_assets(&root, &plan, false)?.affected,
         ["beacon.obj"]
@@ -605,6 +621,11 @@ fn reuse_asset_pack_with_a_namespace_and_preserve_the_project_on_conflict() -> i
     let check = studio::import_asset_pack(&dest, &export, Some("shared"), false)?;
     assert!(!check.published);
     assert_eq!(check.keys, ["shared.beacon.obj"]);
+    assert_eq!(fs::read(&path)?, original);
+    let lock = fs::File::open(&path)?;
+    lock.try_lock().map_err(io::Error::other)?;
+    assert!(studio::import_asset_pack(&dest, &export, Some("shared"), true).is_err());
+    drop(lock);
     assert_eq!(fs::read(&path)?, original);
     let installed = studio::import_asset_pack(&dest, &export, Some("shared"), true)?;
     assert!(installed.published);
@@ -734,5 +755,104 @@ fn actor_trace_uses_source_breakpoints_and_never_publishes_invalid_watches()
     }));
     assert!(run("Attributes.health", None).is_err());
     assert_eq!(fs::read_to_string(trace)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn setup_assigns_players_across_levels_and_rebuilds_the_same_two_cameras()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("co-op");
+    setup(&root, false)?;
+    let read = || -> io::Result<xrack_game::campaign::GameSettings> {
+        let catalog = SceneCatalog::decode(&fs::read(root.join("scenes.json"))?)?;
+        xrack_game::campaign::GameSettings::decode(&fs::read(root.join("play.json"))?, &catalog)
+    };
+    let before = read()?;
+    {
+        let (app, _scope) = studio::open_project(&root, false)?;
+        let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+        ui.click("project-tab");
+        ui.click("configure-play");
+        assert!(ui.component().get_play_setup().opened);
+        ui.click("setup-next-scene");
+        let board = ui.component().get_play_setup();
+        assert_eq!(board.scene, "board");
+        assert!(board.can_add && board.keyboard && board.touch);
+        assert!(board.candidate.starts_with("#2"));
+        ui.click("setup-add");
+        let added = ui.component().get_play_setup();
+        assert_eq!(added.seats, 2);
+        assert_eq!(added.player_id, "player-1");
+        assert!(added.gamepad && !added.keyboard && !added.touch && added.last_binding);
+        ui.click("setup-keyboard");
+        ui.click("setup-next-scene");
+        assert_eq!(ui.component().get_play_setup().scene, "arena");
+        ui.click("setup-assign");
+        assert!(!ui.component().get_play_setup().last_binding);
+        ui.click("setup-clear");
+        assert!(ui.component().get_play_setup().actor.is_empty());
+        ui.click("setup-assign");
+        ui.click("setup-vertical");
+        assert_eq!(read()?, before);
+        ui.click("setup-apply");
+        assert!(
+            !ui.component().get_failed(),
+            "{}",
+            ui.component().get_notice()
+        );
+        assert!(!ui.component().get_play_setup().opened);
+    }
+    let saved = read()?;
+    assert_eq!(
+        (saved.shop, saved.globals, saved.hud),
+        (before.shop, before.globals, before.hud)
+    );
+    assert_eq!(saved.players[0].carry, before.players[0].carry);
+    assert!(!saved.players[0].keyboard && saved.players[1].keyboard);
+    assert!(saved.players[0].touch && !saved.players[1].touch);
+    assert_eq!(saved.players[1].actors["board"], 2);
+    assert_eq!(saved.players[1].actors["arena"], 1);
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_send("open-scene".into(), 1., 0., 0., 0.);
+    app.invoke_action("play".into());
+    let views = app.get_player_views();
+    assert_eq!(views.len(), 2, "{}", app.get_notice());
+    assert_eq!((views[0].actor, views[1].actor), (1, 2));
+    Ok(())
+}
+
+#[test]
+fn setup_creates_a_game_document_only_when_the_draft_is_applied()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("unconfigured");
+    setup(&root, false)?;
+    let settings = root.join("play.json");
+    fs::remove_file(&settings)?;
+    let (app, _scope) = studio::open_project(&root, false)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("project-tab");
+    ui.click("configure-play");
+    assert!(ui.component().get_play_setup().can_hud);
+    ui.click("setup-hud");
+    ui.click("setup-fade-more");
+    ui.click("close-panel");
+    assert!(ui.component().get_play_setup().dirty && ui.component().get_failed());
+    assert!(!settings.exists());
+    ui.click("setup-apply");
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert!(settings.exists());
+    ui.click("close-panel");
+    ui.update(|app| app.invoke_action("play".into()));
+    assert!(
+        ui.component().get_project_hud(),
+        "{}",
+        ui.component().get_notice()
+    );
     Ok(())
 }

@@ -170,7 +170,7 @@ impl Mesh {
         let mut best = None;
         for mesh in self.mesh.asset()?.geometry_meshes() {
             for (range, _) in mesh.triangle_sections() {
-                for tri in mesh.vertices()[range].chunks_exact(3) {
+                for tri in mesh.vertices()[range].as_chunks::<3>().0 {
                     let p = |i: usize| tri[i].position.map(f64::from);
                     if let Some(t) = intersect(o, d, p(0), p(1), p(2))
                         && best.is_none_or(|b| t < b)

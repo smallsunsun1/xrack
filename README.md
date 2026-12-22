@@ -107,6 +107,7 @@ bazel run //examples/counter:counter
 | Host | Integration |
 | --- | --- |
 | Rust | Generate typed components with `xrack-build` or load compiled MLIR at runtime. [Cargo quickstart](#add-xrack-to-a-cargo-project) |
+| JavaScript and TypeScript | [Generate typed JS bindings](bindings/web/README.md) and run on a [Chrome canvas or dedicated worker](examples/web/README.md). |
 | Python | Load `.xr` with `xrack.load_file()`, handle callbacks with `asyncio`, or generate typed wrappers with `xrack.stubgen`. [Python bindings](bindings/python/README.md) |
 | C++20 | Use the CMake SDK to compile `.xr` and generate typed C++ headers. [C++ SDK](bindings/cpp/README.md) |
 | Android and iOS | Use the Android AAR from Gradle or the iOS XCFramework from Swift Package Manager. [Mobile SDK](docs/mobile-sdk.md) |

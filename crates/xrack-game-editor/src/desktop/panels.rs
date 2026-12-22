@@ -12,6 +12,7 @@ use xrack_game::{
 
 #[derive(Default)]
 pub(super) struct Panels {
+    pub setup: Option<super::play_settings::Draft>,
     pub review: super::review::Review,
     pub mode: u8,
     pub detached: bool,
@@ -258,6 +259,11 @@ impl Editor {
     }
 
     pub(super) fn draw_panel(&mut self, ui: &mut Studio) {
+        if self.panels.mode == 1 {
+            ui.set_play_setup(self.play_setup());
+        } else {
+            self.panels.setup = None;
+        }
         let state = &mut self.panels;
         let levels = &self.levels;
         let count = levels.catalog.names().len();

@@ -16,10 +16,12 @@ use xrack_layout::{
     SearchGeometry, SplitHandleRange, Target, TextPosition, swipe_view_selection, tooltip_text,
 };
 use xrack_renderer_wgpu::TextSystem;
+#[cfg(test)]
+use xrack_runtime::InputType;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     AccessibleLive, CalendarAction, CalendarState, CheckState, ControlAction, DecimalSpinRange,
-    DialogRole, IndicatorState, InputType, ListMetrics, Node, Orientation, RangeAction, RowKey,
+    DialogRole, IndicatorState, ListMetrics, Node, Orientation, RangeAction, RowKey,
     ScrollBarRange, SliderInterval, SliderRange, SpinAction, SpinRange, StandardButtonKind,
     SwipeSide, TextCommand, Tumbler, Value, ViewportHandle, button_text, choice_identity,
     combo_editable, combo_text, decimal_spin_value_after, group_index, indicator_state,
@@ -3092,80 +3094,45 @@ fn visible_tree_label<'a>(node: &'a Node, item: &LayoutNode) -> Option<&'a str> 
 }
 
 fn role(node: &Node, view: Option<ItemKind>) -> Role {
-    if xrack_runtime::is_exclusive_push_option(node) {
-        return Role::RadioButton;
-    }
-    match node.kind {
-        ItemKind::CustomItem => match node
-            .custom_item()
-            .map(|item| item.role(node.custom_item_data()))
-        {
-            Some(xrack_runtime::CustomItemRole::Button) => Role::Button,
-            Some(xrack_runtime::CustomItemRole::Image) => Role::Image,
-            _ => Role::Group,
-        },
-        ItemKind::Button
-        | ItemKind::ToolButton
-        | ItemKind::RoundButton
-        | ItemKind::DelayButton
-        | ItemKind::DialogButton
-        | ItemKind::TouchArea
-        | ItemKind::SwipeDelegate => Role::Button,
-        ItemKind::CheckBox => Role::CheckBox,
-        ItemKind::Switch => Role::Switch,
-        ItemKind::RadioButton => Role::RadioButton,
-        ItemKind::RadioGroup => Role::RadioGroup,
-        ItemKind::StyledText if node.selectable_styled_text() => Role::MultilineTextInput,
-        ItemKind::StyledText
-            if node
-                .styled_text("text")
-                .is_some_and(|text| !text.links().is_empty()) =>
-        {
-            Role::Group
-        }
-        ItemKind::Text | ItemKind::Label | ItemKind::StyledText => Role::Label,
-        ItemKind::Image | ItemKind::Sprite2D | ItemKind::AnimatedImage | ItemKind::MediaPlayer
-            if ["accessible-name", "accessible-description"]
-                .iter()
-                .any(|name| node.text(name).is_some_and(|value| !value.is_empty())) =>
-        {
-            Role::Image
-        }
-        ItemKind::TextInput | ItemKind::LineEdit if node.is_password() => Role::PasswordInput,
-        ItemKind::TextInput | ItemKind::LineEdit if node.input_type() == InputType::Search => {
-            Role::SearchInput
-        }
-        ItemKind::TextInput | ItemKind::LineEdit => Role::TextInput,
-        ItemKind::SearchField => Role::SearchInput,
-        ItemKind::TextEdit | ItemKind::TextArea => Role::MultilineTextInput,
-        ItemKind::ComboBox if combo_editable(node) => Role::EditableComboBox,
-        ItemKind::ComboBox => Role::ComboBox,
-        ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb => Role::Slider,
+    use xrack_layout::semantics::{self, Role as ItemRole};
+    match semantics::role(node, view) {
         // AccessKit's Windows range provider treats Splitter as read-only.
-        ItemKind::SplitHandle if cfg!(target_os = "windows") => Role::Slider,
-        ItemKind::SplitHandle => Role::Splitter,
-        ItemKind::SpinBox | ItemKind::DoubleSpinBox => Role::SpinButton,
-        ItemKind::ProgressIndicator | ItemKind::Spinner | ItemKind::BusyIndicator => {
-            Role::ProgressIndicator
-        }
-        ItemKind::MenuBar => Role::MenuBar,
-        ItemKind::Menu => Role::MenuItem,
-        ItemKind::ToolBar => Role::Toolbar,
-        ItemKind::Dialog | ItemKind::Drawer | ItemKind::PopupWindow => Role::Dialog,
-        ItemKind::TabWidget | ItemKind::TabBar => Role::TabList,
-        ItemKind::Tab | ItemKind::TabButton => Role::Tab,
-        ItemKind::Tumbler | ItemKind::PathView | ItemKind::StandardListView => Role::ListBox,
-        ItemKind::ListView | ItemKind::GridView => Role::List,
-        ItemKind::ScrollView | ItemKind::Flickable => Role::ScrollView,
-        ItemKind::ScrollBar => Role::ScrollBar,
-        ItemKind::TableView => Role::Table,
-        ItemKind::TreeView => Role::Tree,
-        ItemKind::ListRow if view == Some(ItemKind::TableView) => Role::Row,
-        ItemKind::ListRow if view == Some(ItemKind::TreeView) => Role::TreeItem,
-        ItemKind::ListRow if view == Some(ItemKind::StandardListView) => Role::ListBoxOption,
-        ItemKind::ListRow => Role::ListItem,
-        ItemKind::TableCell | ItemKind::TreeCell => Role::Cell,
-        _ => Role::Group,
+        ItemRole::Splitter if cfg!(target_os = "windows") => Role::Slider,
+        ItemRole::Button => Role::Button,
+        ItemRole::Cell => Role::Cell,
+        ItemRole::CheckBox => Role::CheckBox,
+        ItemRole::ComboBox => Role::ComboBox,
+        ItemRole::Dialog => Role::Dialog,
+        ItemRole::EditableComboBox => Role::EditableComboBox,
+        ItemRole::Group => Role::Group,
+        ItemRole::Image => Role::Image,
+        ItemRole::Label => Role::Label,
+        ItemRole::List => Role::List,
+        ItemRole::ListBox => Role::ListBox,
+        ItemRole::ListBoxOption => Role::ListBoxOption,
+        ItemRole::ListItem => Role::ListItem,
+        ItemRole::MenuBar => Role::MenuBar,
+        ItemRole::MenuItem => Role::MenuItem,
+        ItemRole::MultilineTextInput => Role::MultilineTextInput,
+        ItemRole::PasswordInput => Role::PasswordInput,
+        ItemRole::ProgressIndicator => Role::ProgressIndicator,
+        ItemRole::RadioButton => Role::RadioButton,
+        ItemRole::RadioGroup => Role::RadioGroup,
+        ItemRole::Row => Role::Row,
+        ItemRole::ScrollBar => Role::ScrollBar,
+        ItemRole::ScrollView => Role::ScrollView,
+        ItemRole::SearchInput => Role::SearchInput,
+        ItemRole::Slider => Role::Slider,
+        ItemRole::SpinButton => Role::SpinButton,
+        ItemRole::Splitter => Role::Splitter,
+        ItemRole::Switch => Role::Switch,
+        ItemRole::Tab => Role::Tab,
+        ItemRole::TabList => Role::TabList,
+        ItemRole::Table => Role::Table,
+        ItemRole::TextInput => Role::TextInput,
+        ItemRole::Toolbar => Role::Toolbar,
+        ItemRole::Tree => Role::Tree,
+        ItemRole::TreeItem => Role::TreeItem,
     }
 }
 
@@ -3355,33 +3322,7 @@ pub(crate) fn requested_standalone_scroll(
     }
 }
 
-pub(crate) fn supports_click(node: &Node) -> bool {
-    if node.kind == ItemKind::CustomItem {
-        return node.custom_item().is_some_and(|item| {
-            item.role(node.custom_item_data()) == xrack_runtime::CustomItemRole::Button
-        });
-    }
-    matches!(
-        node.kind,
-        ItemKind::Button
-            | ItemKind::ToolButton
-            | ItemKind::RoundButton
-            | ItemKind::DelayButton
-            | ItemKind::GroupBox
-            | ItemKind::Expander
-            | ItemKind::DialogButton
-            | ItemKind::TouchArea
-            | ItemKind::SwipeDelegate
-            | ItemKind::CheckBox
-            | ItemKind::Switch
-            | ItemKind::RadioButton
-            | ItemKind::ComboBox
-            | ItemKind::Menu
-            | ItemKind::Tab
-            | ItemKind::TabButton
-            | ItemKind::ListRow
-    )
-}
+pub(crate) use xrack_layout::semantics::supports_click;
 
 pub(crate) fn supports_ios_edit_activation(node: &Node) -> bool {
     (xrack_runtime::is_text_input(node.kind) && !node.text_read_only()) || spin_editable(node)

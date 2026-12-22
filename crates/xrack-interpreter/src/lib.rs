@@ -657,6 +657,8 @@ enum Expression {
     Cast(Expr),
     Round(Expr),
     MathFunction(xrack_syntax::builtins::MathFunction, Vec<Expr>),
+    SpatialNorm(&'static [usize], Expr, Option<Expr>),
+    SpatialFinite(&'static [usize], Expr),
     GeometryFunction(xrack_syntax::builtins::GeometryFunction, Vec<Expr>),
     PhysicsFunction(xrack_syntax::builtins::PhysicsFunction, Vec<Expr>),
     StringFunction(xrack_syntax::builtins::StringFunction, Vec<Expr>),
@@ -677,7 +679,13 @@ enum Expression {
         upper: Expr,
     },
     ModelNearestIndex(Expr, ModelNumberField, Expr),
-    ModelIndexOf(Expr, Vec<String>, Expr),
+    ModelIndexOf {
+        model: Expr,
+        field: Rc<[String]>,
+        indexed_path: Option<String>,
+        key: Expr,
+        fallback: Option<Expr>,
+    },
     ModelAt(Expr, Expr, Expr),
     ModelSumPrefix {
         model: Expr,

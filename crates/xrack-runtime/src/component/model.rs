@@ -364,6 +364,15 @@ impl<T> TextColumn<T> {
     }
 }
 
+// A repeated target (e.g. the current opponent) only needs a single hint.
+#[derive(Default)]
+struct LookupHint {
+    path: String,
+    revision: u64,
+    position: Option<usize>,
+    scanned: usize,
+}
+
 struct ModelData<T> {
     id: u64,
     origin: Option<VecModel<T>>,
@@ -380,6 +389,7 @@ struct ModelData<T> {
     projections: RefCell<Vec<RowProjection<T>>>,
     row_observers: RefCell<Vec<ModelRowObserver<T>>>,
     text_columns: RefCell<BTreeMap<String, TextColumn<T>>>,
+    lookup_hint: Cell<Option<Box<LookupHint>>>,
 }
 
 /// A shared UI-thread model with separately tracked row and length reads.
@@ -473,6 +483,7 @@ impl<T> VecModel<T> {
                 projections: RefCell::default(),
                 row_observers: RefCell::default(),
                 text_columns: RefCell::default(),
+                lookup_hint: Cell::default(),
             }),
             None,
         )
@@ -1191,6 +1202,7 @@ impl<T: Clone> VecModel<T> {
                 projections: RefCell::default(),
                 row_observers: RefCell::default(),
                 text_columns: RefCell::default(),
+                lookup_hint: Cell::default(),
             }),
             self.1,
         )
@@ -1411,6 +1423,78 @@ impl<T: Clone> VecModel<T> {
             })
             .min_by(|left, right| left.1.total_cmp(&right.1))
             .map_or(-1, |(index, _)| index as i64)
+    }
+
+    /// First exact match for a compiled field path. Reuse the same column as
+    /// lookup_text without creating a projection or collecting duplicate rows.
+    #[doc(hidden)]
+    pub fn first_text_index(
+        &self,
+        field: &str,
+        key: &str,
+        read: impl Fn(&T) -> Option<&str> + 'static,
+    ) -> i64 {
+        let matches = |row: &T| read(row) == Some(key);
+        if self.is_read_only() {
+            return self.first_index(matches);
+        }
+        let len = self.0.rows.borrow().len();
+        let tracking = ChangeSignal::is_tracking();
+        let scan = || {
+            if tracking {
+                self.first_index(matches)
+            } else {
+                self.position_untracked(0..len, matches)
+                    .map_or(-1, |i| i as i64)
+            }
+        };
+        if len < 32 || !self.is_shared() {
+            return scan();
+        }
+        let mut columns = self.0.text_columns.borrow_mut();
+        let column = if let Some(column) = columns.get(field) {
+            column
+        } else {
+            let mut hint = self.0.lookup_hint.take().unwrap_or_default();
+            let revision = self.0.edit_revision.get();
+            if hint.path != field {
+                field.clone_into(&mut hint.path);
+                hint.position = None;
+                hint.scanned = 0;
+            }
+            // Reactive readers must observe the whole prefix, including
+            // earlier rows that could become the new first match.
+            if !tracking
+                && revision == hint.revision
+                && let Some(i) = hint.position
+                && self.position_untracked(i..i + 1, matches).is_some()
+            {
+                self.0.lookup_hint.set(Some(hint));
+                return i as i64;
+            }
+            // Charge actual visited rows, not calls. A one-off scan or an
+            // inexpensive match near the front should not build a column.
+            if hint.scanned < len.saturating_mul(64) {
+                drop(columns);
+                let index = scan();
+                hint.revision = revision;
+                hint.position = usize::try_from(index).ok();
+                let visited = hint.position.map_or(len, |i| i + 1);
+                hint.scanned = hint.scanned.saturating_add(visited);
+                self.0.lookup_hint.set(Some(hint));
+                return index;
+            }
+            columns
+                .entry(field.to_owned())
+                .or_insert_with(|| TextColumn::new(read, &self.0.rows.borrow()))
+        };
+        let Some(bucket) = column.buckets.get(key) else {
+            // Misses can be unbounded (e.g. despawned IDs). Don't retain them.
+            self.0.values.track();
+            return -1;
+        };
+        bucket.changed.track();
+        bucket.indices.first().map_or(-1, |&index| index as i64)
     }
 
     /// Find the first row matching a projection.
@@ -1773,6 +1857,57 @@ mod tests {
     use super::*;
     use crate::Property;
     use std::cell::Cell;
+
+    #[test]
+    fn repeated_key_queries_share_the_live_column_and_preserve_model_order() {
+        let roster = VecModel::from((0..128).map(|i| (i.to_string(), i)).collect::<Vec<_>>());
+        let reads = Rc::new(Cell::new(0));
+        let find = |id: &str| {
+            let reads = Rc::clone(&reads);
+            roster.clone().first_text_index("id", id, move |row| {
+                reads.set(reads.get() + 1);
+                Some(&row.0)
+            })
+        };
+        for _ in 0..128 {
+            assert_eq!(find("127"), 127);
+        }
+        assert!(roster.0.text_columns.borrow().is_empty());
+        assert!(reads.get() <= 256);
+        assert!(roster.set_row(1, ("127".into(), 22)));
+        assert_eq!(find("127"), 1);
+        assert!(roster.set_row(1, ("1".into(), 1)));
+        assert_eq!(find("127"), 127);
+        for _ in 0..64 {
+            assert_eq!(find("126"), 126);
+            assert_eq!(find("127"), 127);
+        }
+        assert_eq!(find("127"), 127);
+        assert_eq!(roster.0.text_columns.borrow().len(), 1);
+        let after_build = reads.get();
+        for id in 0..256 {
+            assert_eq!(find(&id.to_string()), if id < 128 { id } else { -1 });
+        }
+        assert_eq!(reads.get(), after_build);
+        assert_eq!(roster.0.text_columns.borrow()["id"].buckets.len(), 128);
+
+        let selected = Property::default();
+        let lookup = || roster.row_at(find("127"));
+        assert_eq!(selected.get(lookup), Some(("127".into(), 127)));
+        assert!(roster.set_row(1, ("127".into(), 22)));
+        assert!(selected.is_dirty());
+        assert_eq!(selected.get(lookup), Some(("127".into(), 22)));
+        assert!(roster.move_row(127, 0));
+        assert_eq!(selected.get(lookup), Some(("127".into(), 127)));
+        assert_eq!(roster.lookup_text("id", "127", |row| Some(&row.0)).len(), 2);
+        assert_eq!(roster.0.text_columns.borrow().len(), 1);
+        roster.remove(0);
+        assert_eq!(selected.get(lookup), Some(("127".into(), 22)));
+        assert!(roster.set_row(1, ("gone".into(), 22)));
+        assert_eq!(selected.get(lookup), None);
+        roster.push(("127".into(), 33));
+        assert_eq!(selected.get(lookup), Some(("127".into(), 33)));
+    }
 
     #[test]
     fn consuming_dsl_queries_observe_the_source_and_skip_temporary_rows() {

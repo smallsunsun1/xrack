@@ -46,6 +46,34 @@ rust_test(
 )
 
 xr_ui_library(
+    name = "game_dispatch_ui",
+    src = "pass_cases/game_dispatch.xr",
+)
+
+xr_ui_library(
+    name = "game_queries_ui",
+    src = "pass_cases/game_queries.xr",
+)
+
+rust_test(
+    name = "game_queries_test",
+    size = "small",
+    srcs = ["game_queries_test.rs"],
+    compile_data = [
+        "pass_cases/game_dispatch.xr",
+        "pass_cases/game_queries.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":game_dispatch_ui",
+        ":game_queries_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
     name = "spatial_repeat_ui",
     src = "spatial_repeat.xr",
 )

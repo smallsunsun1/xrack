@@ -1,9 +1,10 @@
 # XRack host bindings
 
-Use [host_probe.xr](host_probe.xr) to follow an exported record, enum, property, or callback from the UI into a host. [parity_test.rs](parity_test.rs) exercises the Rust AOT and interpreter paths with this component. The C++ and Python tests consume the same source.
+Use [host_probe.xr](host_probe.xr) to follow an exported record, enum, property, or callback from the UI into a host. [parity_test.rs](parity_test.rs) exercises the Rust AOT and interpreter paths with this component. The C++, Python and Chrome tests consume the same source.
 
 | Host | Typed interface | Entry point at runtime |
 | --- | --- | --- |
+| [JavaScript and TypeScript](web/README.md) | Generate a wasm-bindgen API from compiled .xr definitions with `xrack_build::compile_web`. | [Chrome host](../crates/xrack/src/web/mod.rs) and [playground](../examples/web/README.md) |
 | [Python](python/README.md) | [stubgen.py](python/xrack/stubgen.py) reads the compiler interface. PyO3 generates the native extension stubs. | [PyO3 component](python/src/lib.rs) and [value conversions](python/src/values/mod.rs) |
 | [C++](cpp/README.md) | [generate.py](cpp/generate.py) generates C++20 wrappers over [host.h](c/include/xrack/host.h). | [C ABI](c/mod.rs), [values](c/values.rs), [record models](c/models.rs) and [embedded views](c/embedded.rs) |
 | [Android](../docs/mobile-sdk.md) | The [compiler](../crates/xrack-compiler/src/mobile_bindings.rs) emits Kotlin. | [XRackSurfaceView](../platforms/android/embedded/XRackSurfaceView.kt) calls the [JNI bridge](mobile/android/view/mod.rs). |

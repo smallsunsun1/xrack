@@ -281,13 +281,23 @@ impl Compiler {
                 "\n",
                 include_str!("../visibility.wgsl")
             );
-            let module = super::super::render_world::receiver::parse_wgsl(source)
-                .inspect_err(|error| tracing::warn!(%error,"XRG culling shader unavailable"))
-                .ok()?;
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown", not(feature = "web-3d")))]
+            let source = wgpu::ShaderSource::Wgsl(source.into());
+            #[cfg(not(all(
+                target_arch = "wasm32",
+                target_os = "unknown",
+                not(feature = "web-3d")
+            )))]
+            let source = {
+                let module = super::super::render_world::receiver::parse_wgsl(source)
+                    .inspect_err(|error| tracing::warn!(%error,"XRG culling shader unavailable"))
+                    .ok()?;
+                wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module))
+            };
             let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRG split instance culling"),
-                source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+                source,
             });
             let wide = limits.max_compute_workgroup_size_x >= 128
                 && limits.max_compute_invocations_per_workgroup >= 128

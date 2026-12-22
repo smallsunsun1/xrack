@@ -8,6 +8,26 @@ def XrFoldConstants : Pass<"xr-fold-constants", "::mlir::ModuleOp"> {
   let summary = "Fold XR expressions and propagate immutable private scalar properties";
 }
 
+def XrSpecializeGameDispatch : Pass<"xr-specialize-game-dispatch", "::mlir::ModuleOp"> {
+  let summary = "Select known enum arms and share immutable decision results";
+}
+
+def XrPruneStaticActions : Pass<"xr-prune-static-actions", "::mlir::ModuleOp"> {
+  let summary = "Remove untaken callback branches and zero-trip game loops";
+}
+
+def XrFuseGameLookups : Pass<"xr-fuse-game-lookups", "::mlir::ModuleOp"> {
+  let summary = "Fuse first-match entity lookups and plan reusable string indexes";
+}
+
+def XrFuseSpatialNorms : Pass<"xr-fuse-spatial-norms", "::mlir::ModuleOp"> {
+  let summary = "Evaluate each stable spatial operand once for a magnitude or distance";
+}
+
+def XrFuseSpatialGuards : Pass<"xr-fuse-spatial-guards", "::mlir::ModuleOp"> {
+  let summary = "Combine adjacent finiteness checks of the same spatial value";
+}
+
 def XrFoldRecordProjections : Pass<"xr-fold-record-projections", "::mlir::ModuleOp"> {
   let summary = "Replace reads of fields in constant XR records with literals";
 }

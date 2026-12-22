@@ -1,0 +1,24 @@
+[package]
+name = "xrack-browser-consumer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+xrack = { path = "../../crates/xrack", default-features = false }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+
+[build-dependencies]
+xrack-build = { path = "../../crates/xrack-build", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

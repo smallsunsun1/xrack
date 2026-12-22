@@ -29,6 +29,27 @@
 
 The [native MLIR implementation](../mlir/README.md) separates dialect definitions, transformations, pass pipelines and code generation. `xrack-mlir` owns the module and context. References to operations and SSA values remain valid for the lifetime of the module.
 
+## Browser ownership
+
+The [WebAssembly host](../examples/web/README.md) uses `EmbeddedView` in place
+of the native event loop. The same renderer and UI thread own a given scene.
+A page can run each application in a separate worker by transferring the
+canvas before creating the drawing context. Each worker creates its own
+Wasm instance. Input crosses a private message port. A changed semantic
+projection travels back to the document. The canvas image is presented by
+the browser without a CPU readback.
+
+Native accessibility and the DOM adapter share [item roles and click support](../crates/xrack-layout/src/semantics.rs).
+The DOM adapter traverses the materialized children of the prepared frame,
+keeps identity-aware targets, and validates an action against the latest route
+revision. An animation can change pixels without changing the revision or
+publishing a new accessibility tree.
+
+[Web bindings](../bindings/web/README.md) use the portable compiler interface.
+Wasm holds the component. The exported JS object keeps a weak handle for typed
+access and owns the canvas controller. Dropping the controller removes event
+handlers, observers, animation callbacks and the associated semantic nodes.
+
 ## Motion and gesture ownership
 
 The list model owns row identities. When a row moves, the shared [transition engine](../crates/xrack-runtime/src/component/animation.rs) resolves the old and new paths within the same parent. It samples an interrupted animation at its current visual value. Both the desktop host and live preview use this path. [Animation sequences](controls.md#animationsequence-and-springcurve) build on the frame clock and timeline.
@@ -140,7 +161,10 @@ Generated Rust Live bindings retain the compiled host interface for the lifetime
     → semantic analysis → TableGen builders → xr dialect (UI IR)
     → MLIR verify + XR schema checks
     → xr-collapse-private-aliases → xr-fold-constants → xr-simplify-expressions
-    → xr-fold-record-projections → xr-simplify-visuals → canonicalize → CSE
+    → xr-fold-record-projections → xr-specialize-game-dispatch
+    → xr-prune-static-actions → xr-fuse-game-lookups
+    → xr-fuse-spatial-norms → xr-fuse-spatial-guards
+    → xr-specialize-rotation-tracks → xr-simplify-visuals → canonicalize → CSE
     → xr-prune-constant-states → xr-simplify-state-transitions
     → xr-merge-state-cases → xr-materialize-static-states
     → xr-prune-expressions → xr-remove-unused-properties
@@ -169,9 +193,67 @@ Both backends use signed 64-bit wrapping addition, subtraction, multiplication a
 | `xr-fold-constants` | Evaluate constant arithmetic, comparisons, conversions, concatenations and supported value projections. Leave invalid integer division and non-finite results for execution. |
 | `xr-simplify-expressions` | Reduce identities such as `x + 0` and `!!x`. Preserve short-circuit evaluation when rewriting `condition ? value : false` as `condition && value`. |
 | `xr-fold-record-projections` | Replace a field read on a known record with the corresponding value when the remaining expressions can be discarded safely. |
+| `xr-specialize-game-dispatch` | Select a known enum arm, recognize exact event equality and expose immutable results to MLIR common subexpression elimination. |
+| `xr-prune-static-actions` | Inline the selected branch of a constant `if` and remove loops over zero or empty literal arrays. |
+| `xr-fuse-game-lookups` | Replace a first-match lookup on the same stored model with `xr.model_find`. Mark eligible standalone index queries with `xr.indexed`. |
+| `xr-fuse-spatial-norms` | Combine repeated projections of stable points and vectors into `xr.spatial_norm`. Preserve the subtraction order and left-associated `hypot` calls. |
+| `xr-fuse-spatial-guards` | Combine adjacent coordinate checks into `xr.spatial_finite` while retaining any preceding short-circuit condition. |
 | `xr-collapse-private-aliases` | Collapse eligible alias chains within one component while preserving the target of writes. |
 | `xr-remove-unused-properties` | Remove unread private properties after checking writes and links. |
 | `canonicalize`, `CSE` and `xr-prune-expressions` | Simplify constant branches, share equivalent computations and discard unused pure expressions. Preserve observable calls and their ordering. |
+
+### Game decisions and queries
+
+The [dispatch fixture](../tests/pass_cases/game_dispatch.xr) exercises named
+payloads in a different order from their declaration, nested captures, and
+callbacks with visible effects. Static dispatch requires an immutable value.
+For a dynamic match, equal constant results can share one SSA definition.
+Generated Rust combines fieldless alternatives that use the same result.
+The interpreter prepares immutable decision records during loading.
+Calls, mutable handles and dynamic fields remain in their original arms.
+
+The animation event comparison in [GameAnimationGraph](../crates/xrack/ui/animation_graph.xr)
+compares two parameters with exhaustive nested matches. The pass recognizes
+equality only when every off-diagonal result is false and each diagonal checks
+its complete payload. Supported variants have zero fields or one string,
+integer or boolean field. A test that deliberately ignores a signal name
+keeps its original matches.
+
+Both AOT and the interpreter consume the optimized XR module. These passes
+apply to ordinary expressions, including callbacks and fixed-step loops.
+They do not rewrite the host's Rust ECS schedule or compile render graphs.
+
+```xr
+let unit = Model.at(root.roster,
+    Model.index-of(root.roster, "tag.id", root.target), root.missing);
+let range = Math.hypot(Math.hypot(a.x - b.x, a.y - b.y), a.z - b.z);
+let valid = enabled && Math.is-finite(v.x) && Math.is-finite(v.y) && Math.is-finite(v.z);
+```
+
+The compiler checks the storage behind both operands. A shared SSA value
+alone is insufficient because XR expressions can execute at each use.
+Calls, fresh model projections and computed properties keep their original
+evaluation. A matching row is selected in current model order. Only a miss
+evaluates the fallback. A model edit between separate instructions remains
+visible to the next lookup.
+
+The runtime shares exact text columns with model projections. Small models
+and cold queries use linear scans. Without a reactive observer, an unchanged
+model can reuse the last matching position after rechecking its key. Repeated
+scans on a shared mutable model can build an index. Column maintenance costs
+memory and work on edits, especially inserts near the start of a long list.
+
+Compare `--emit mlir-raw` with `--emit mlir` on
+[`game_queries.xr`](../tests/pass_cases/game_queries.xr). Run
+`bazel test //tests:mlir_filecheck_test //tests:game_queries_test` for
+the rewrite checks, raw and optimized interpretation, and generated Rust.
+
+For a CPU microbenchmark run
+`bazel test //tests:game_queries_test --test_arg=--ignored --test_arg=benchmark_game_queries --test_output=all`.
+Use the default optimized build for AOT measurements. The benchmark checks
+the sum of hit points for a fixed target and two alternating targets. It
+reports the first 16 lookups, the next 256 (including possible index
+construction), and a warm median separately. These times exclude rendering.
 
 ### Visual planning
 

@@ -17,6 +17,7 @@ use xrack_runtime::Component;
 #[derive(Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
 enum View {
     Play,
+    PlaySettings,
     Replay,
     Scene,
     Flat,
@@ -352,6 +353,15 @@ impl Options {
                 }
                 ui.invoke_action("content-search".into());
                 check(&ui)?;
+            }
+            View::PlaySettings => {
+                ui.invoke_send("panel".into(), 1., 0., 0., 0.);
+                check(&ui)?;
+                ui.invoke_action("play-config-open".into());
+                check(&ui)?;
+                if !ui.get_play_setup().opened {
+                    return Err(io::Error::other("Play settings did not open"));
+                }
             }
             View::Flat | View::Scene => {}
         }

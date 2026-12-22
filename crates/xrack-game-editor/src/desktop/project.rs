@@ -449,6 +449,63 @@ fn copy_assets(output: &Path, copies: BTreeMap<PathBuf, &PathBuf>) -> io::Result
 
     Ok(())
 }
+// Atomic replacement can leave a handle pointing to an old file. Track
+// both file identity and content revisions for edits to existing files.
+#[derive(PartialEq)]
+pub(super) struct FileStamp {
+    bytes: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+impl FileStamp {
+    pub(super) fn read(path: &std::path::Path) -> io::Result<Self> {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() {
+            return Err(invalid("Expected a regular project file"));
+        }
+        Self::from_meta(&meta)
+    }
+    fn from_meta(meta: &fs::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            bytes: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
+        })
+    }
+}
+
+pub(super) struct ManifestLock {
+    file: fs::File,
+    stamp: FileStamp,
+}
+impl ManifestLock {
+    pub(super) fn acquire(path: &Path, expected: &[u8]) -> io::Result<Self> {
+        let file = fs::File::open(path)?;
+        file.try_lock()
+            .map_err(|_| invalid("Another process is updating the project manifest"))?;
+        let stamp = FileStamp::from_meta(&file.metadata()?)?;
+        let mut guard = Self { file, stamp };
+        guard.verify(path, expected)?;
+        Ok(guard)
+    }
+    pub(super) fn verify(&mut self, path: &Path, expected: &[u8]) -> io::Result<()> {
+        use std::io::{Read, Seek};
+        let mut bytes = Vec::new();
+        self.file.rewind()?;
+        (&mut self.file)
+            .take(expected.len() as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes != expected || FileStamp::read(path)? != self.stamp {
+            return Err(invalid("Another process changed the project manifest"));
+        }
+        Ok(())
+    }
+}
+
 /// New imports live in a fresh directory until every referenced file can
 /// be decoded. Never replace a project manifest changed by another editor.
 pub(super) fn save_imports(
@@ -459,6 +516,7 @@ pub(super) fn save_imports(
 ) -> io::Result<AssetDatabase> {
     use io::Write;
     let path = root.join("assets.json");
+    let mut guard = ManifestLock::acquire(&path, original)?;
     let mut db = AssetDatabase::from_manifest(original)?;
     let folder = destination(&root.join("import"), "models")?;
     let rel = folder.strip_prefix(root).map_err(io::Error::other)?;
@@ -476,9 +534,7 @@ pub(super) fn save_imports(
         file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
-        if fs::read(&path)? != *original {
-            return Err(invalid("Another process changed the asset manifest"));
-        }
+        guard.verify(&path, original)?;
         fs::rename(tmp, &path)?;
         *original = bytes;
         Ok(resolved)

@@ -734,6 +734,14 @@ def XR_CastOp : XR_ExpressionOp<"cast", (ins XR_Int:$input), XR_Float>;
 def XR_MathOperand : AnyTypeOf<[XR_Int, XR_Float, XR_Length, XR_Percent]>;
 def XR_MathFunctionOp : XR_ExpressionOp<"math_function", (ins Variadic<XR_MathOperand>:$inputs),
     AnyTypeOf<[XR_MathOperand, XR_Bool]>, [Pure]> { let hasVerifier = 1; }
+// A projected magnitude (one input) or distance (two inputs). Axis order
+// records the original left-associated hypot operations.
+def XR_SpatialNormOp : XR_ExpressionOp<"spatial_norm",
+    (ins Variadic<AnyTypeOf<[XR_Point3D, XR_Vector3D]>>:$inputs),
+    XR_Float, [Pure]> { let hasVerifier = 1; }
+def XR_SpatialFiniteOp : XR_ExpressionOp<"spatial_finite",
+    (ins AnyTypeOf<[XR_Point3D, XR_Vector3D]>:$input),
+    XR_Bool, [Pure]> { let hasVerifier = 1; }
 def XR_GeometryValue : AnyTypeOf<[XR_Point2D, XR_Vector2D, XR_Transform2D, XR_Transform3D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_Hit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_Bounds3D, XR_MeshNode3D, XR_MeshMaterial3D]>;
 def XR_GeometryFunctionOp : XR_ExpressionOp<"geometry_function",
     (ins Variadic<AnyTypeOf<[XR_GeometryValue, XR_Float, XR_Length, XR_Record, XR_RecordList, XR_SceneModel3D, XR_InstanceTable3D, XR_PhysicsWorld3D, XR_PhysicsContact3D, XR_MeshAsset3D, XR_String, XR_Int, XR_IntList, XR_Font, XR_Image, XR_Bool, XR_StringList, XR_TextureData2D, XR_Brush, XR_Color]>>:$inputs),
@@ -880,6 +888,12 @@ def XR_ModelNearestIndexOp : XR_ExpressionOp<"model_nearest_index",
 def XR_ModelIndexOfOp : XR_ExpressionOp<"model_index_of",
     (ins XR_RecordList:$model, XR_String:$key),
     XR_Int, [MemoryEffects<[MemRead]>]>;
+// First matching row in model order. Only evaluate the fallback on a miss.
+def XR_ModelFindOp : XR_ExpressionOp<"model_find",
+    (ins XR_RecordList:$model, XR_String:$key, XR_Record:$fallback),
+    XR_Record, [MemoryEffects<[MemRead]>, AllTypesMatch<["fallback", "result"]>]> {
+  let hasVerifier = 1;
+}
 def XR_ModelAtOp : XR_ExpressionOp<"model_at",
     (ins XR_QueryableModel:$model, XR_Int:$index, AnyTypeOf<[XR_Int, XR_String, XR_Date, XR_Record, XR_Hit3D, XR_PhysicsContact3D, XR_PhysicsHit3D, XR_Instance3D]>:$fallback),
     AnyTypeOf<[XR_Int, XR_String, XR_Date, XR_Record, XR_Hit3D, XR_PhysicsContact3D, XR_PhysicsHit3D, XR_Instance3D]>, [MemoryEffects<[MemRead]>, AllTypesMatch<["fallback", "result"]>]> {

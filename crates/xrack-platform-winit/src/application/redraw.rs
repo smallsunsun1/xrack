@@ -187,6 +187,21 @@ impl<C: Component> Application<C> {
                 match pacer.gate.begin(now, visible) {
                     Ok(turn) => turn,
                     Err(retry) => {
+                        // Let the layer wait overlap the existing input hold.
+                        // when_available still delays nextDrawable until the
+                        // preceding submission has freed a GPU slot. The UI
+                        // and simulation remain unsampled until begin succeeds.
+                        if pacer.prefetch_on_wait(visible) {
+                            let pending = prefetch(
+                                state,
+                                self.game_window,
+                                self.frame_presentation,
+                                self.events.as_ref(),
+                            );
+                            if let Some(pacer) = state.game_pacer.as_mut() {
+                                pacer.scheduled = pending;
+                            }
+                        }
                         if let Some(profile) = &mut self.frame_profiler {
                             profile.wait_for_gpu(now);
                         }

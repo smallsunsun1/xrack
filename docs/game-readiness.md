@@ -327,15 +327,23 @@ work="$(mktemp -d)"
 python3 tools/profiling/game_acceptance.py --output "$work/acceptance" --frames 600 --agents 1024 --compare-stairs
 ```
 
+The [Field kit](game-sessions.md) check creates an editable project, previews and applies a model relocation, installs two assets under a new namespace in a second project and checks all four cooked scenes. `field-kit.json` records the packaged inputs and the lengths of matching actor traces and GPU captures. The rehearsal also exports a kit for the local host, assembles its player and runs it for 120 ticks per scene. Actor traces and GPU captures must match across the editable project, installed content and assembled application.
+
 The script creates an Arena project, checks both installed scenes with GPU readback, launches the exported player for 120 ticks, and checks mobile content suspension and restart on the host. It checks Ironwood in a separate game process with `--verify-trial`. A separate TCP loopback run checks 16 clients with 6 ms artificial latency and 3 ms jitter. The script also starts a dedicated server process, verifies late joins and replacement, and checks the shared cache from two project directories. Read `arena.json`, `mobile.json`, `ironwood.json`, and `room.log` for the individual outcomes. These checks require no changes to an existing project.
 
 [The mixed city benchmark](gpu-world.md) reports native 4K offscreen completion intervals and individual frame latency separately. Each run discards 36 warmup frames. The comparison order is renderer only, automatic stairs, flat, support required, support required, flat, automatic stairs. The default street simulation has capsule collisions and no rigid terrain. Add `--terrain` for a rigid road, gravity and twenty raised crossings. The report counts supported frames across all actors and ascents from the road. Add `--parallel-characters` to opt into simultaneous character simulation on the ECS Tokio pool. For independent AI workloads, add `--overlap-simulation --immediate-input` to start one simulation step after submission and sample the camera as soon as that result is ready. Omit `--immediate-input` to compare the additional pacing wait. The renderer-only baseline keeps late input sampling in both cases. The engine tests exercise actual step climbing and jumping on rigid bodies. The renderer-only run keeps the city's existing animations.
 
 `timings.json` includes P50, P95, P99, maximum, sample count and intervals over 1/60 second. Missing GPU timestamps are excluded. Use `--max-slow-frames N` to fail the rehearsal if either flat run exceeds a local budget. With `--terrain`, the budget applies to the runs that require support. Each measured interval spans consecutive offscreen completions. Input is simulated at 120 Hz and output stops at GPU completion. For display latency, use a separate presented-frame measurement on the target device.
 
+Use at least `--frames 3600` to examine sustained gameplay. Each report's `windows` array preserves consecutive 600-frame segments and the final partial segment. Compare `gameplay`, `gpu`, `encode`, `wait` and `pacing` with the interval distribution. A growing group of characters at a common destination can affect late physics costs even when GPU time stays flat. An absent GPU sample stays unmeasured.
+
 ### Add a native window to the rehearsal
 
 Choose `--window-quality standard`, `enhanced` or `cached` for the [GPU surface model](gpu-world.md#optional-gpu-surface-response). Enhanced uses per-pixel area shadow taps. Cached uses GPU probe masks in the nearest coverage region and single-ray visibility outside. The selected mode is recorded in `window/settings.json`.
+
+The macOS run writes `window/frames.html` with an offline timeline. Select a frame to inspect CPU work, terrain commits, display intervals and the most recent input sample. Missing presentation stamps stay unmeasured. Rebuild a report for an existing trace with `python3 tools/profiling/city_window.py "$work/acceptance/window" --html "$work/timing.html"`. The `--require-4k60` check uses recorded intervals, including the slowest crossing.
+
+For a separate diagnostic run set `XRACK_GPU_PASS_INTERVAL=32 XRACK_GPU_PASS_BURST=3`. The report matches completed GPU timestamp queries by submission frame, including those older than the retained CPU samples. Scene and UI work can overlap. `gpu_work.covered` measures their union, `span` includes the gaps, and `unmeasured` includes frames outside the sampling burst. Inspect pass timings independently of the completion and presentation intervals. Use the default unsampled run to verify throughput.
 
 Append `--window-span 3` for a short drive or `--window-span 41` for the full route. This opens a native game window, drives through streamed terrain with physics and traffic, then closes the window automatically. The harness checks raster dimensions, resident terrain, completed crossings and dropped simulation time. The [native window profile](engine-production.md#native-4k-terrain-and-camera-latency) is saved under `window/`. Use `--require-display` with an unlocked, visible Metal window to require complete presentation feedback. A locked display can still yield submission and GPU completion measurements.
 
@@ -365,7 +373,7 @@ source and installed soundtrack over 120 ticks. The report includes
 `installed-audio.json` and one WAV per level. A silent scene still checks
 the number of frames. Exercise an audible clip to check the sound bank.
 
-Add `--compare-lighting --shadow-bins 12` to compare six enhanced 4K city
+Add `--compare-lighting --shadow-bins 12` to compare eight enhanced 4K city
 frames against exhaustive checks of all 128 lights. Both captures use the
 same fixed phases and sample counts. The check retains both PNGs and
 `lighting/comparisons.json`. A difference fails the comparison. The

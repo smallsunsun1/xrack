@@ -1,5 +1,17 @@
 //! MLIR operation identities shared by the dialect readers and both backends.
 //! The TableGen contract test checks every name and expression classification.
+
+/// Coordinate indices in evaluation order for spatial norms and guards.
+pub fn spatial_axes(name: &str) -> Option<&'static [usize]> {
+    match name {
+        "xy" => Some(&[0, 1]),
+        "xz" => Some(&[0, 2]),
+        "yz" => Some(&[1, 2]),
+        "xyz" => Some(&[0, 1, 2]),
+        _ => None,
+    }
+}
+
 macro_rules! operations {
     (operations { $($op:ident => $name:literal,)* } expressions { $($expr:ident => $expr_name:literal,)* }) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
@@ -251,6 +263,8 @@ operations! {
         Unary => "unary",
         Cast => "cast",
         MathFunction => "math_function",
+        SpatialNorm => "spatial_norm",
+        SpatialFinite => "spatial_finite",
         GeometryFunction => "geometry_function",
         PhysicsFunction => "physics_function",
         PhysicsContact3DField => "physics_contact3d_field",
@@ -294,6 +308,7 @@ operations! {
         ModelNumericBound => "model_numeric_bound",
         ModelNearestIndex => "model_nearest_index",
         ModelIndexOf => "model_index_of",
+        ModelFind => "model_find",
         ModelAt => "model_at",
         FormatFixed => "format_fixed",
         Round => "round",

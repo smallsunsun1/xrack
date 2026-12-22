@@ -11,6 +11,29 @@ impl Editor {
         a: [f64; 2],
         b: [f64; 2],
     ) -> io::Result<&'static str> {
+        if action.starts_with("play-config-") {
+            return self.play_config_action(action, a[0]);
+        }
+        if self
+            .panels
+            .setup
+            .as_ref()
+            .is_some_and(|draft| draft.dirty())
+            && matches!(
+                action,
+                "play"
+                    | "panel"
+                    | "close-panel"
+                    | "scene-change"
+                    | "open-scene"
+                    | "new-scene"
+                    | "duplicate-scene"
+                    | "bundle"
+                    | "export"
+            )
+        {
+            return Err(invalid("Apply or cancel the play settings first"));
+        }
         if self.pending_import.is_some()
             && matches!(action, "save" | "save-all" | "play" | "bundle" | "export")
         {
@@ -418,6 +441,7 @@ impl Editor {
                     return Ok("Live world updated");
                 }
                 "cancel" | "stop" => {
+                    self.levels.suspended.clear();
                     self.session = None;
                     if self
                         .selected
@@ -457,6 +481,7 @@ impl Editor {
                         plan,
                     )?;
                     self.keep_recording()?;
+                    self.levels.suspended.clear();
                     self.session = Some(next);
                     self.panels.mode = 0;
                     return Ok("Restarted play");
@@ -554,6 +579,7 @@ impl Editor {
                 return Ok("Model and materials reimported, Draft unchanged");
             }
             "play" => {
+                self.levels.suspended.clear();
                 self.audition = None;
                 self.multiple = false;
                 self.selected_set.clear();

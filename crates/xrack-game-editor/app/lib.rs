@@ -47,6 +47,9 @@ enum Task {
         target: String,
         #[arg(long)]
         arch: String,
+        /// Write a macOS .app before signing, with this application identifier.
+        #[arg(long)]
+        bundle_id: Option<String>,
         #[arg(long, default_value_t = 60)]
         ticks: u32,
     },
@@ -537,10 +540,20 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             target,
             arch,
             ticks,
+            bundle_id,
         }) => {
-            let result =
+            let result = if let Some(id) = bundle_id {
+                if target != "macos" {
+                    return Err("--bundle-id requires --target macos".into());
+                }
+                studio::assemble_macos_app(project, kit, output, id, arch, *ticks, profile)
+            } else {
+                if output.extension().is_some_and(|ext| ext == "app") {
+                    return Err("Specify --bundle-id to create a macOS app".into());
+                }
                 studio::assemble_player(project, kit, output, target, arch, *ticks, profile)
-                    .map_err(|e| e.to_string())?;
+            }
+            .map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
@@ -1158,7 +1171,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let player = executable.file_stem().is_some_and(|s| s == "xrack-player");
     let project = if player {
-        Some(executable.with_file_name("content.xrgame"))
+        Some(studio::installed_content_path(&executable))
     } else {
         options.project
     };

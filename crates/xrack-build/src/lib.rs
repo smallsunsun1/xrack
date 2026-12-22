@@ -12,17 +12,63 @@ pub fn compile(input: impl AsRef<Path>) -> io::Result<()> {
     compile_into(input.as_ref(), "xrack_ui.rs", &[])
 }
 
+/// Compile an AOT UI and expose the public component APIs to JS and TypeScript.
+/// Pair with `xrack::include_web_modules!()` in a wasm-bindgen cdylib.
+pub fn compile_web(input: impl AsRef<Path>) -> io::Result<()> {
+    compile_web_into(input.as_ref(), "xrack_ui.rs", "xrack_web.rs")
+}
+
+/// Compile an independent .xr file and its complete web interface. Exported
+/// JavaScript classes and TypeScript declaration names must be unique across groups.
+pub fn compile_web_group(input: impl AsRef<Path>, group: &str) -> io::Result<()> {
+    if !valid_group(group) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid browser group name",
+        ));
+    }
+    compile_web_into(
+        input.as_ref(),
+        &format!("xrack_group_{group}.rs"),
+        &format!("xrack_web_{group}.rs"),
+    )
+}
+
+fn valid_group(group: &str) -> bool {
+    !group.is_empty()
+        && group
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn compile_web_into(input: &Path, file: &str, bindings: &str) -> io::Result<()> {
+    if cfg!(feature = "live-reload") {
+        return Err(io::Error::other(
+            "browser bindings require AOT compilation without live-reload",
+        ));
+    }
+    compile_into(input, file, &[])?;
+    let (out, compiler) = build_tools()?;
+    let status = Command::new(compiler)
+        .args(["--emit", "web-bindings"])
+        .arg(input)
+        .arg("-o")
+        .arg(out.join(bindings))
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "xrackc failed to generate web bindings for {} ({status})",
+            input.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Compile selected roots and their dependencies to an independent AOT file.
 /// Include each group in its own Rust module with `xrack::include_modules!("group")`.
 /// Keep roots that exchange generated types in the same group.
 pub fn compile_group(input: impl AsRef<Path>, group: &str, roots: &[&str]) -> io::Result<()> {
-    if group.is_empty()
-        || !group
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        || roots.is_empty()
-        || roots.iter().any(|root| root.trim().is_empty())
-    {
+    if !valid_group(group) || roots.is_empty() || roots.iter().any(|root| root.trim().is_empty()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "use a nonempty ASCII group name (letters, digits, _) and at least one component",

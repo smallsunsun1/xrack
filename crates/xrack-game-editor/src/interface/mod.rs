@@ -108,7 +108,9 @@ impl ProjectInterface {
             let Ok(stamp) = Self::stamp(&file) else {
                 return Ok(true);
             };
-            if self.stamps.get(name) != Some(&stamp) {
+            if stamp.0 != bytes.len() as u64
+                || name != SETTINGS && self.stamps.get(name) != Some(&stamp)
+            {
                 return Ok(true);
             }
             // Source edits can keep both length and modification time
@@ -155,6 +157,16 @@ impl ProjectInterface {
             return Err(e);
         }
         let bytes = read(&config, GameSettings::MAX_BYTES)?;
+        Self::prepare(root, catalog, profile, bytes)
+    }
+    // Prepare both the UI and the project file set before a settings
+    // transaction publishes play.json. The file may not exist yet.
+    pub(crate) fn prepare(
+        root: PathBuf,
+        catalog: &SceneCatalog,
+        profile: &GameProfile,
+        bytes: Vec<u8>,
+    ) -> io::Result<Self> {
         let settings = Arc::new(GameSettings::decode(&bytes, catalog)?);
         for player in &settings.players {
             for name in &player.carry {
@@ -244,6 +256,7 @@ impl ProjectInterface {
             #[cfg(feature = "desktop")]
             stamps: files
                 .keys()
+                .filter(|key| key.as_str() != SETTINGS)
                 .map(|key| Ok((key.clone(), Self::stamp(&root.join(key))?)))
                 .collect::<io::Result<_>>()?,
             files,

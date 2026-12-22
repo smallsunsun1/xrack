@@ -7,6 +7,7 @@
     "cpp": "xrack::Point2D",
     "swift": "XRackPoint2D",
     "kotlin": "dev.xrack.platform.XRackPoint2D",
+    "typescript": "{ x: number; y: number }",
     "model": false
   },
   {
@@ -17,6 +18,7 @@
     "cpp": "xrack::Point3D",
     "swift": "XRackPoint3D",
     "kotlin": "dev.xrack.platform.XRackPoint3D",
+    "typescript": "{ x: number; y: number; z: number }",
     "model": false
   },
   {
@@ -27,6 +29,7 @@
     "cpp": "bool",
     "swift": "Swift.Bool",
     "kotlin": "kotlin.Boolean",
+    "typescript": "boolean",
     "model": false
   },
   {
@@ -37,6 +40,7 @@
     "cpp": "int64_t",
     "swift": "Swift.Int64",
     "kotlin": "kotlin.Long",
+    "typescript": "bigint",
     "model": true
   },
   {
@@ -47,6 +51,7 @@
     "cpp": "double",
     "swift": "Swift.Double",
     "kotlin": "kotlin.Double",
+    "typescript": "number",
     "model": false
   },
   {
@@ -57,6 +62,7 @@
     "cpp": "std::string",
     "swift": "Swift.String",
     "kotlin": "kotlin.String",
+    "typescript": "string",
     "model": true
   },
   {
@@ -67,6 +73,7 @@
     "cpp": null,
     "swift": "Foundation.DateComponents",
     "kotlin": "java.time.LocalDate",
+    "typescript": "{ year: number; month: number; day: number }",
     "model": true
   },
   {
@@ -77,6 +84,7 @@
     "cpp": null,
     "swift": "Foundation.DateComponents",
     "kotlin": "java.time.LocalTime",
+    "typescript": "{ hour: number; minute: number; second: number }",
     "model": false
   },
   {
@@ -87,6 +95,7 @@
     "cpp": null,
     "swift": "XRackColorScheme",
     "kotlin": "dev.xrack.platform.XRackColorScheme",
+    "typescript": "'system' | 'light' | 'dark'",
     "model": false
   },
   {
@@ -97,6 +106,7 @@
     "cpp": "xrack::Length",
     "swift": "XRackLength",
     "kotlin": "dev.xrack.platform.XRackLength",
+    "typescript": "number",
     "model": false
   },
   {
@@ -107,6 +117,7 @@
     "cpp": "xrack::Color",
     "swift": "XRackColor",
     "kotlin": "dev.xrack.platform.XRackColor",
+    "typescript": "number",
     "model": false
   }
 ]

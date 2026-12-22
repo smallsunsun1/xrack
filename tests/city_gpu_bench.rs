@@ -33,7 +33,7 @@ struct Options {
     /// Run character sweeps against a common snapshot on the ECS Tokio pool.
     #[arg(long)]
     parallel_characters: bool,
-    /// Begin the next independent fixed step after submission, before waiting for GPU output.
+    /// Overlap one independent simulation step with GPU work and any input delay.
     #[arg(long)]
     overlap_simulation: bool,
     /// Drop each Nth local snapshot datagram. Zero disables loss.
@@ -261,8 +261,15 @@ fn main() -> Result {
             _ => (0, 0.),
         };
         let t = opt.offset + i as f32 / 60.;
+        let drain = i + 1 == opt.warmup + opt.frames;
         let (gameplay, simulation_start) = if let Some(simulation) = game.as_mut() {
             let (elapsed, at) = simulation.apply(&mut city)?;
+            // The current poses now belong to the render thread. The AI
+            // has no camera dependency and can use the encoding interval
+            // without queuing another frame or consuming future input.
+            if !drain && opt.late_input {
+                simulation.advance()?;
+            }
             (elapsed, Some(at))
         } else {
             (0, None)
@@ -313,8 +320,12 @@ fn main() -> Result {
             cascades: renderer.scene_shadow_passes() - before,
             ..Default::default()
         });
-        let drain = i + 1 == opt.warmup + opt.frames;
-        if !drain && let Some(simulation) = game.as_mut() {
+        // With immediate input, let command encoding keep the host CPU
+        // until submission. The full GPU interval is available for the AI.
+        if !drain
+            && !opt.late_input
+            && let Some(simulation) = game.as_mut()
+        {
             simulation.advance()?;
         }
         while !pipeline.is_empty() && (drain || pipeline.is_full()) {
@@ -363,8 +374,15 @@ fn main() -> Result {
                             "XRack 3D viewport" => 1,
                             "XRack 3D shadow depth" | "cull_casters" => 2,
                             "animate" | "animate_rig" | "assemble" | "classify" | "compact" => 3,
-                            "voxelize" | "voxelize_view" | "restore_owners" | "merge_occupants"
-                            | "select_occupants" | "clear_bricks" => 4,
+                            "voxelize"
+                            | "voxelize_view"
+                            | "restore_owners"
+                            | "merge_occupants"
+                            | "select_occupants"
+                            | "clear_bricks"
+                            | "gather_occupancy"
+                            | "distribute_occupancy"
+                            | "resolve_occupancy" => 4,
                             "build_shadow_bounds"
                             | "cache_light_shadows"
                             | "inject"
@@ -429,7 +447,7 @@ fn main() -> Result {
             return Err(format!("incomplete batch {s:?}").into());
         }
         println!(
-            "geometry={} visible_per_lod={:?} color_triangles={} light_grid_updates={} shadow_grid_updates={} shadow_bound_updates={} shadow_vertices={} shadow_index_bytes={} shared_shadow_bounds={}",
+            "geometry={} visible_per_lod={:?} color_triangles={} light_grid_updates={} shadow_grid_updates={} shadow_bound_updates={} shadow_vertices={} shadow_index_bytes={} shared_shadow_bounds={} light_merge_dispatches={}",
             g.name,
             &s.visible_per_range[..g.triangles.len()],
             s.color_triangles,
@@ -438,7 +456,8 @@ fn main() -> Result {
             s.shadow_bound_updates,
             s.shadow_vertices,
             s.shadow_index_bytes,
-            s.shared_shadow_bounds
+            s.shared_shadow_bounds,
+            s.light_merge_dispatches
         );
         if s.visible_per_range.iter().sum::<u32>() != s.visible || s.color_triangles == 0 {
             return Err("missing geometry feedback".into());

@@ -227,6 +227,7 @@ rust_library(
             ":desktop" + suffix,
             "//templates:xrack_templates",
             "//crates/xrack-runtime:xrack_runtime",
+            "//crates/xrack-testing:xrack_testing",
             "@crates//:tempfile",
         ],
     )

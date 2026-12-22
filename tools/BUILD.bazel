@@ -550,6 +550,7 @@ py_test(
         "profiling/city_window_test.py",
         "profiling/window_presentations.py",
     ],
+    data = ["profiling/city_window.html"],
     imports = ["profiling"],
     main = "profiling/city_window_test.py",
     python_version = "3.11",

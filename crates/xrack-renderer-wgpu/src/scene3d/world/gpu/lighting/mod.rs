@@ -2,6 +2,7 @@
 //! Never feed merged data back into the sparse source grids.
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
+mod occupancy;
 pub(super) const PARAMS: usize = 448;
 pub(crate) struct Participant(
     pub(in crate::scene3d::world) String,
@@ -12,6 +13,7 @@ pub(super) struct Link {
     pub combined: Buffer,
     merge: Compute,
     restore: Compute,
+    occupancy: occupancy::Programs,
     version: (u64, u64),
     seen: Signature,
     params: Option<Buffer>,
@@ -26,7 +28,7 @@ pub(super) struct Link {
 impl Link {
     pub fn new(d: &Device, bytes: u64) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let module = shader(d, "World light links", include_str!("../link.wgsl"));
+        let module = shader(d, "World light links", include_str!("../../link.wgsl"));
         Self {
             combined: d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Resolved viewport occupancy"),
@@ -36,6 +38,7 @@ impl Link {
             }),
             merge: Compute::new(d, &module, "merge_occupants", &[]),
             restore: Compute::new(d, &module, "restore_owners", &[]),
+            occupancy: Default::default(),
             version: (NEXT.fetch_add(1, Ordering::Relaxed), 0),
             seen: Rc::default(),
             params: None,
@@ -198,9 +201,9 @@ pub(crate) fn finish_lighting(enc: &mut wgpu::CommandEncoder, participants: Vec<
                         &gpu.device,
                         "Probe light visibility",
                         concat!(
-                            include_str!("../visibility.wgsl"),
+                            include_str!("../../visibility.wgsl"),
                             "\n",
-                            include_str!("../light_grid.wgsl")
+                            include_str!("../../light_grid.wgsl")
                         ),
                     );
                     Compute::new(
@@ -268,20 +271,27 @@ fn merge(enc: &mut wgpu::CommandEncoder, members: &[Member]) {
         enc.copy_buffer_to_buffer(&first.local, 0, &first.resolved, 0, size);
         return;
     }
-    let s = first.state.borrow();
-    let Some(gpu) = s.gpu.as_ref() else { return };
-    let Some(link) = gpu.linked.as_ref() else {
+    let nonemitting = members.iter().all(|m| {
+        let state = m.state.borrow();
+        state.catalog.reuse_lighting && state.changes.emitters == 0
+    });
+    let mut state = first.state.borrow_mut();
+    let State { gpu, stats, .. } = &mut *state;
+    let Some(gpu) = gpu.as_mut() else { return };
+    let Some(link) = gpu.linked.as_mut() else {
         return;
     };
     let groups = (size / 4).div_ceil(64) as u32;
+    let grid = [groups.min(256), groups.div_ceil(256), 1];
+    if nonemitting {
+        stats.light_merge_dispatches += link.occupancy.merge(enc, &gpu.device, members, grid);
+        return;
+    }
+    // Emissive overlap depends on contributor order. Preserve the sequential
+    // HDR path as the reference whenever a group contains a light emitter.
+    stats.light_merge_dispatches += members.len() as u64 * 2;
     let run = |enc: &mut wgpu::CommandEncoder, compute: &Compute, inputs: &[&Buffer]| {
-        dispatch(
-            enc,
-            &gpu.device,
-            compute,
-            inputs,
-            [groups.min(256), groups.div_ceil(256), 1],
-        );
+        dispatch(enc, &gpu.device, compute, inputs, grid);
     };
     enc.clear_buffer(&first.resolved, 0, None);
     for m in members {
@@ -324,7 +334,7 @@ fn bounds_program(bins: u8, count: usize) -> String {
     code.push_str(");}\n");
     code.push_str(&publish);
     code.push_str("}\n");
-    code.push_str(include_str!("../shadow_bounds.wgsl"));
+    code.push_str(include_str!("../../shadow_bounds.wgsl"));
     code
 }
 

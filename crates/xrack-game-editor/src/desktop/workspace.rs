@@ -1,5 +1,5 @@
 //! Transactions that span scenes. Drafts stay separate from the project files.
-use super::{Editor, History, MapFile, WorldMap, invalid, levels::Parked};
+use super::{Editor, History, MapFile, WorldMap, invalid, levels::Parked, project::FileStamp};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -11,7 +11,7 @@ use xrack_game::scenes::SceneCatalog;
 #[derive(Default)]
 pub(super) struct Workspace {
     pub recoverable: bool,
-    observed: Option<DraftStamp>,
+    observed: Option<FileStamp>,
     pub helpers_hidden: bool,
     pub snap: bool,
     pub extension: usize,
@@ -82,32 +82,6 @@ fn utf8(bytes: &[u8]) -> io::Result<String> {
     String::from_utf8(bytes.to_vec()).map_err(io::Error::other)
 }
 
-// Recovery files are replaced atomically. Remember the file the user was
-// offered so that a later action cannot discard another window's new draft.
-#[derive(PartialEq)]
-struct DraftStamp {
-    bytes: u64,
-    modified: std::time::SystemTime,
-    #[cfg(unix)]
-    identity: (u64, u64),
-}
-impl DraftStamp {
-    fn read(path: &std::path::Path) -> io::Result<Self> {
-        let meta = path.symlink_metadata()?;
-        if !meta.is_file() {
-            return Err(invalid("Expected a regular recovery file"));
-        }
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Ok(Self {
-            bytes: meta.len(),
-            modified: meta.modified()?,
-            #[cfg(unix)]
-            identity: (meta.dev(), meta.ino()),
-        })
-    }
-}
-
 impl Editor {
     pub(super) fn draft_path(&self) -> PathBuf {
         if let Some(session) = self.file.cell_session()
@@ -127,18 +101,18 @@ impl Editor {
         self.work.catalog = self.levels.catalog.clone();
         self.work.recoverable = self.peer.is_none() && self.draft_path().is_file();
         self.work.observed = if self.work.recoverable {
-            DraftStamp::read(&self.draft_path()).ok()
+            FileStamp::read(&self.draft_path()).ok()
         } else {
             None
         };
     }
     fn lock_draft(&self) -> io::Result<fs::File> {
         let path = self.draft_path();
-        let before = DraftStamp::read(&path)?;
+        let before = FileStamp::read(&path)?;
         let file = fs::File::open(&path)?;
         file.try_lock().map_err(io::Error::other)?;
         if (self.work.recoverable && Some(&before) != self.work.observed.as_ref())
-            || DraftStamp::read(&path)? != before
+            || FileStamp::read(&path)? != before
         {
             return Err(invalid(
                 "Recovery changed in another window. Reopen the project to review it.",

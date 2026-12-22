@@ -1402,6 +1402,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn component_services_are_lazy_unique_and_dropped_with_the_owner() {
+        let service = ComponentService::<Rc<Cell<u32>>>::default();
+        assert!(service.0.get().is_none());
+        service.get().set(42);
+        let weak = Rc::downgrade(service.get());
+        assert_eq!(service.get().get(), 42);
+        assert_eq!(weak.strong_count(), 1);
+        drop(service);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
     fn host_tracker_coalesces_and_replaces_dependencies_without_enlarging_links() {
         assert_eq!(
             size_of::<RefCell<Dependents>>(),

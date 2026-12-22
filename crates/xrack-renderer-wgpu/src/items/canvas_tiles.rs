@@ -1,19 +1,23 @@
 use super::canvas::CanvasViewportClip;
-use super::canvas_worker::{PaintNode, Work, Worker};
-use crate::{
-    Canvas, PaintFrame, RenderDevice, Renderer, WGPURenderer, retained_layers, theme::Palette,
-};
+use crate::{Canvas, PaintFrame, Renderer, WGPURenderer, retained_layers, theme::Palette};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     rc::Rc,
-    sync::mpsc,
 };
 use xrack_layout::{LayoutNode, Rect};
-use xrack_painter::{ImageFlags, ImageId, ImageInfo, Paint, Path, PixelFormat};
+use xrack_painter::{ImageFlags, ImageId, Paint, Path};
 use xrack_runtime::{CanvasRenderStrategy, ItemKind, LayoutDirection, Node, SharedNodeIdentity};
+#[cfg(not(target_arch = "wasm32"))]
+use {
+    super::canvas_worker::{PaintNode, Work, Worker},
+    crate::RenderDevice,
+    std::sync::mpsc,
+    xrack_painter::{ImageInfo, PixelFormat},
+};
 
 const LIMIT: usize = 64;
 const BYTE_LIMIT: u64 = 16 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const BACKGROUND_DEPTH: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,22 +76,28 @@ struct CachedTile {
 pub(crate) struct CanvasTiles {
     cache: VecDeque<CachedTile>,
     bytes: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     pending: Vec<(u64, TileKey, u64)>,
+    #[cfg(not(target_arch = "wasm32"))]
     failed: VecDeque<TileKey>,
     waiting: Vec<SharedNodeIdentity>,
     strategies: HashMap<i64, (SharedNodeIdentity, CanvasRenderStrategy)>,
     pub(crate) synchronous: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     next_id: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     worker: Option<Worker>,
     stats: CanvasTileStats,
 }
 
 impl CanvasTiles {
+    #[cfg(not(target_arch = "wasm32"))]
     fn fail(&mut self, key: TileKey) {
         self.failed.truncate(LIMIT - 1);
         self.failed.push_front(key);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn disconnect(&mut self) {
         self.worker = None;
         for (_, key, _) in std::mem::take(&mut self.pending) {
@@ -183,6 +193,7 @@ impl Renderer {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn collect_canvas_tiles(&mut self) {
         while let Some(worker) = self.canvas_tiles.worker.as_ref() {
             let done = match worker.finished.try_recv() {
@@ -270,11 +281,13 @@ impl Renderer {
         Some(image)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn wait_for_canvas(&mut self, node: &Node) {
         self.needs_redraw = true;
         self.canvas_tiles.waiting.push(node.snapshot_identity());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn previous_canvas_tile(&self, key: &TileKey) -> Option<ImageId> {
         key.owner?;
         self.canvas_tiles
@@ -339,6 +352,7 @@ impl Renderer {
         );
         key.surface = true;
         key.viewport = viewport.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         self.collect_canvas_tiles();
         if let Some((image, strategy)) = self.cached_canvas_tile(&key) {
             self.paint_group(clip, 1.0, |renderer| {
@@ -381,6 +395,7 @@ impl Renderer {
             self.record_canvas_strategy(node, CanvasRenderStrategy::Cooperative);
             return Ok(true);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.queue_canvas_tile(key.clone(), area, layout, frame, || {
             PaintNode::subtree(node)
         }) {
@@ -495,10 +510,13 @@ impl Renderer {
             return Ok(false);
         }
         let strategy = requested_strategy(node);
+        #[cfg(not(target_arch = "wasm32"))]
         let threaded = strategy == CanvasRenderStrategy::Threaded && !self.canvas_tiles.synchronous;
         let mut effective = strategy;
+        #[cfg(not(target_arch = "wasm32"))]
         self.collect_canvas_tiles();
         let mut draws = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
         let mut waiting = false;
         for y in first_y..last_y {
             for x in first_x..last_x {
@@ -554,6 +572,7 @@ impl Renderer {
                     draws.push((bounds, area, image));
                     continue;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if threaded
                     && key.textures.is_empty()
                     && self.queue_canvas_tile(key.clone(), area, layout, frame, || {
@@ -607,6 +626,7 @@ impl Renderer {
                 self.retain_canvas_tile(key, raster.image, raster.bytes, captured);
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if waiting {
             self.wait_for_canvas(node);
         }
@@ -628,6 +648,7 @@ impl Renderer {
         Ok(true)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn queue_canvas_tile(
         &mut self,
         key: TileKey,

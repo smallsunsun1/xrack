@@ -10,7 +10,7 @@ import { ReplayTrack } from "studio/replay.xr";
 import { AtlasPanel, AtlasForm } from "studio/atlas.xr";
 import { FrameTimeline, TimingForm, FrameThumb, SpriteSample } from "studio/timing.xr";
 import { PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer, CollisionLines, CollisionOverlay } from "studio/board.xr";
-import { ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
+import { PlaySetup, ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
 import { Tool, IconTool } from "studio/controls.xr";
 import { TickBar, LogicRow, DependencyFile, DependentModel, BenchRow } from "studio/rows.xr";
 import { PaletteTile, ContentCard, ShelfCard, AxisEditor, TreeItem, RowItem, FieldRow } from "studio/inspector.xr";
@@ -24,7 +24,7 @@ import { PlayInspector } from "studio/play_inspector.xr";
 import { LayoutMenu } from "studio/layout_menu.xr";
 import { ProjectHub } from "studio/hub.xr";
 import { EditorToolbar } from "studio/toolbar.xr";
-import { ProjectBrowser, ExtensionManager } from "studio/project.xr";
+import { PlaySettings, ProjectBrowser, ExtensionManager } from "studio/project.xr";
 
 export component Studio inherits Window {
     in property <[FxLayer]> effects;
@@ -1162,6 +1162,7 @@ export component Studio inherits Window {
     in property <string> scene-page;
     in property <[Entry]> levels;
     in property <string> browser-title;
+    in property <PlaySetup> play-setup;
     in property <string> asset-details;
     in property <meshasset3d> browser-model;
     in property <float> browser-x;
@@ -2119,8 +2120,8 @@ export component Studio inherits Window {
                 }
                 Rectangle { visible <- root.panel != 0 && root.panel!=10 && !root.player; width: 720px; height: 480px; background: #151920;
                     Rectangle { width: 720px; height: 58px; background: #212631; }
-                    Text { x: 21px; y: 16px; text <- root.panel == 9 ? @tr("material-editor") : root.panel == 8 ? @tr("extensions-2") : root.panel == 1 ? @tr("project-assets") : (root.panel == 2 || root.panel == 5) ? @tr("behavior-tree") : root.panel == 3 ? @tr("ecs-diagnostics") : root.panel == 7 ? @tr("render-graph") : @tr("state-machine"); font-size: 19px; font-weight: 720; color: #e4eff3; }
-                    Text { x: 142px; y: 20px; width <- root.panel==9 ? 88px : 298px; text <- root.panel == 1 ? root.file-name : root.panel == 7 ? @tr("current-thread-total-submissions") : root.panel-actor; font-size: 13px; color: #90c8d2; }
+                    Text { x: 21px; y: 16px; text <- root.panel == 9 ? @tr("material-editor") : root.panel == 8 ? @tr("extensions-2") : root.panel == 1 ? (root.play-setup.opened ? @tr("play-config-title") : @tr("project-assets")) : (root.panel == 2 || root.panel == 5) ? @tr("behavior-tree") : root.panel == 3 ? @tr("ecs-diagnostics") : root.panel == 7 ? @tr("render-graph") : @tr("state-machine"); font-size: 19px; font-weight: 720; color: #e4eff3; }
+                    Text { x <- root.panel==1 ? 186px : 142px; y: 20px; width <- root.panel==9 ? 88px : root.panel==1 ? 263px : 298px; max-lines: 1; overflow: elide; text <- root.panel == 1 ? (root.play-setup.opened ? "play.json" : root.file-name) : root.panel == 7 ? @tr("current-thread-total-submissions") : root.panel-actor; font-size: 13px; color: #90c8d2; }
                     open-profiler := Tool {visible <- root.panel==3;x:282px;y:12px;width:122px;title <- @tr("profiler");accent:true;run=>{root.profile-open=true;root.action("close-panel");}}
                     detach-monitor := Tool { visible <- root.panel == 3; x: 413px; y:12px; width:95px;
                         title <- root.detached ? @tr("collapse-2") : @tr("float-monitor"); run => { root.detached=!root.detached; if root.detached {root.action("close-panel");} } }
@@ -2136,7 +2137,17 @@ export component Studio inherits Window {
                     logic-view := Tool { visible <- root.panel == 2 || root.panel == 4 || root.panel == 5 || root.panel == 6; x: 448px; y: 12px; width: 90px; title <- @tr("decision"); active <- root.panel == 2; run => {root.action("logic-view");} }
                     motion-view := Tool { visible <- root.panel == 2 || root.panel == 4 || root.panel == 5 || root.panel == 6; x: 545px; y: 12px; width: 90px; title <- @tr("animation"); active <- root.panel == 4; run => {root.action("animation-view");} }
                     close-panel := Tool { x: 656px; y: 12px; width: 47px; title: "×"; run => {root.action("close-panel");} }
-                    ProjectBrowser { visible <- root.panel == 1; width: 720px; height: 480px;
+                    configure-play := Tool {
+                        visible <- root.panel == 1 && root.play-setup.available && !root.play-setup.opened;
+                        x: 471px; y: 12px; width: 164px; title <- @tr("play-config-title");
+                        run => { root.action("play-config-open"); }
+                    }
+                    PlaySettings {
+                        visible <- root.panel == 1 && root.play-setup.opened;
+                        y: 58px; width: 720px; height: 422px; data <- root.play-setup;
+                        edit(verb,amount) => { root.send(verb,amount,0,0,0); }
+                    }
+                    ProjectBrowser { visible <- root.panel == 1 && !root.play-setup.opened; width: 720px; height: 480px;
                         asset-details <- root.asset-details;
                         browser-model <- root.browser-model;
                         browser-scale <- root.browser-scale;

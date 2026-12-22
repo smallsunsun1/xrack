@@ -1,6 +1,14 @@
 use super::*;
 
 impl Instance {
+    fn spatial_coordinates(&self, expr: &Expr, args: &[Value]) -> Result<[f64; 3]> {
+        match self.evaluate(expr, args)? {
+            Value::Point3D(p) => Ok([p.x, p.y, p.z]),
+            Value::Vector3D(v) => Ok([v.x, v.y, v.z]),
+            _ => Err(evaluation("expected a spatial point or vector")),
+        }
+    }
+
     pub(crate) fn evaluate(&self, expression: &Expr, args: &[Value]) -> Result<Value> {
         use Expression::*;
         match expression.as_ref() {
@@ -463,6 +471,24 @@ impl Instance {
                 _ => Err(evaluation("invalid cast operand")),
             },
             MathFunction(kind, inputs) => math_function(*kind, &self.arguments(inputs, args)?),
+            SpatialFinite(axes, point) => {
+                let p = self.spatial_coordinates(point, args)?;
+                Ok(Value::Bool(axes.iter().all(|&axis| p[axis].is_finite())))
+            }
+            SpatialNorm(axes, point, origin) => {
+                let mut components = self.spatial_coordinates(point, args)?;
+                if let Some(origin) = origin {
+                    let offset = self.spatial_coordinates(origin, args)?;
+                    for &axis in *axes {
+                        components[axis] -= offset[axis];
+                    }
+                }
+                let mut norm = components[axes[0]];
+                for &axis in &axes[1..] {
+                    norm = norm.hypot(components[axis]);
+                }
+                Ok(Value::Float(norm))
+            }
             PhysicsFunction(kind, inputs) => physics_function(
                 *kind,
                 &self.arguments(inputs, args)?,
@@ -677,15 +703,39 @@ impl Instance {
                     field.read(row, |_, _| f64::NAN)
                 })))
             }
-            ModelIndexOf(model, field, key) => {
+            ModelIndexOf {
+                model,
+                field,
+                indexed_path,
+                key,
+                fallback,
+            } => {
                 let (Value::RecordList(rows), Value::String(key)) =
                     (self.evaluate(model, args)?, self.evaluate(key, args)?)
                 else {
                     return Err(evaluation("invalid model index arguments"));
                 };
-                Ok(Value::Int(rows.model().first_index(|row| {
-                    matches!(row.field_path(field), Some(Value::String(text)) if text == &key)
-                })))
+                let index = if let Some(path) = indexed_path {
+                    let field = Rc::clone(field);
+                    rows.model().first_text_index(path, &key, move |row| {
+                        match row.field_path(&field) {
+                            Some(Value::String(text)) => Some(text.as_str()),
+                            _ => None,
+                        }
+                    })
+                } else {
+                    rows.model().first_index(|row| {
+                        matches!(row.field_path(field), Some(Value::String(text)) if text == &key)
+                    })
+                };
+                if let Some(fallback) = fallback {
+                    match self.program().record_at(rows, index)? {
+                        Some(row) => Ok(Value::Record(row)),
+                        None => self.evaluate(fallback, args),
+                    }
+                } else {
+                    Ok(Value::Int(index))
+                }
             }
             ModelAt(model, index, fallback) => {
                 let model = self.evaluate(model, args)?;

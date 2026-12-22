@@ -243,6 +243,7 @@ export component BeaconRelay inherits Window {
                 }
             }
             board-input := TouchArea {
+                accessible-name: "Rover map";
                 width: 364px; height: 258px;
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.up && event.inside && event.modifiers.shift {
@@ -305,7 +306,7 @@ export component BeaconRelay inherits Window {
         }
         Text {
             x: 24px; y: 419px; width: 405px; height: 22px; color: #8fa8bf;
-            text <- root.beacons == 3 ? "Relay restored. Restart to play again." : "WASD drives the rover. Shift+click sends the drone.";
+            text <- root.beacons == 3 ? "Relay restored. Restart to play again." : "WASD to move. Shift+click for drone.";
         }
     }
 }

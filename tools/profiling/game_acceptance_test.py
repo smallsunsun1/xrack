@@ -14,6 +14,26 @@ import game_acceptance as lab
 
 
 class Projects(unittest.TestCase):
+    def test_late_congestion_survives_window_aggregation(self) -> None:
+        path = self.root / "mixed.csv"
+        columns = "frame,interval_ns,gameplay_ns,input_to_done_ns,completed_ns,simulation_to_done_ns,gpu_ns,viewport_ns,shadow_ns,voxel_ns,gi_ns,pose_ns\n"
+        path.write_text(
+            columns
+            + "".join(f"{n + 36},12000000,4000000,10,10,10,,,,,,\n" for n in range(600))
+            + "636,22000000,18000000,20,20,20,15000000,,,,,\n"
+        )
+        metrics = lab.frame_metrics(path, 601)
+        a, b = metrics["windows"]
+        self.assertEqual(
+            (a["first"], a["last"], b["first"], b["last"]), (36, 635, 636, 636)
+        )
+        self.assertIsNone(a["gpu"])
+        self.assertEqual(b["gpu"]["p95_ms"], 15)
+        self.assertEqual(metrics["gameplay"]["p95_ms"], 4)
+        self.assertEqual(b["gameplay"]["p95_ms"], 18)
+        self.assertEqual(b["interval"]["over_60hz"], 1)
+        self.assertEqual(sum(v["interval"]["samples"] for v in metrics["windows"]), 601)
+
     def setUp(self) -> None:
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -28,6 +28,9 @@ pub(super) struct ViewState {
 }
 #[derive(Default)]
 pub(super) struct Levels {
+    /// Suspended worlds exist only for the current Play run. Explicit saves
+    /// in the editor keep their separate, user-controlled lifetime.
+    pub suspended: BTreeMap<usize, xrack_game::save::SceneSave>,
     pub saves: Option<PathBuf>,
     pub interface: crate::interface::ProjectInterface,
     pub blueprints: crate::desktop::logic::assets::Catalog,
@@ -105,6 +108,7 @@ impl Editor {
             );
         }
         editor.levels = Levels {
+            suspended: Default::default(),
             saves: None,
             interface,
             materials: crate::desktop::materials::catalog::Library::load(&root)?,
@@ -146,6 +150,7 @@ impl Editor {
             .ok_or_else(|| invalid("Scene not found"))?;
         let map = target.doc.current();
         super::terrain_mesh(map)?;
+        let mut snapshot = None;
         let next = if let Some(old) = &self.session {
             self.inspector.validate(map)?;
             crate::board::validate(map, &self.images)?;
@@ -154,6 +159,11 @@ impl Editor {
             let plan = super::logic::host::live::Plan::new(self.scene_marks(index), None);
             let mut session = if old.preview_dir.is_some() {
                 play::partition_preview(map, self.inspector.profile(), plan)?
+            } else if let Some(save) = self.levels.suspended.get(&index)
+                && old.campaign().is_some()
+                && self.levels.saves.is_none()
+            {
+                self.inspector.profile().restore(map, save, plan)?
             } else if let Some(saves) = &self.levels.saves
                 && let slot = saves.join(format!("{}.xrsave", self.levels.catalog.names()[index]))
                 && slot.try_exists()?
@@ -191,6 +201,10 @@ impl Editor {
                 session.bring_players(old, route)?;
             }
             session.pause(old.runtime.app.paused() || session.actors.monitor.hit.is_some());
+            if self.levels.saves.is_none() && old.campaign().is_some() && old.preview_dir.is_none()
+            {
+                snapshot = Some(old.checkpoint(self.doc.current())?);
+            }
             if let Some(saves) = &self.levels.saves
                 && session.campaign().is_some()
             {
@@ -204,6 +218,10 @@ impl Editor {
             None
         };
         self.keep_recording()?;
+        if let Some(save) = snapshot {
+            self.levels.suspended.remove(&index);
+            self.levels.suspended.insert(self.levels.index, save);
+        }
         let mut slot = self
             .levels
             .parked

@@ -21,8 +21,11 @@ xrack-platform-winit.workspace = true
 xrack-pdf.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+web-time = "=1.1.0"
+js-sys = "=0.3.107"
 wasm-bindgen = "=0.2.130"
-web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement"] }
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["AbortController", "AbortSignal", "Blob", "DataTransfer", "File", "HtmlCanvasElement", "OffscreenCanvas", "console"] }
 wgpu = { workspace = true, features = ["webgpu"] }
 xrack-pdf = { workspace = true, optional = true }
 

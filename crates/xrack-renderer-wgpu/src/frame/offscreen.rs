@@ -232,7 +232,14 @@ impl OffscreenPacer {
         let mut costs = self.costs;
         intervals.sort_unstable();
         costs.sort_unstable();
-        let target = intervals[1].saturating_sub(costs[6] + Duration::from_micros(1500));
+        // A busy simulation can make completions alternate between short
+        // and long intervals. Reserve their spread without reacting to a
+        // single outlier. Give the margin back as soon as service settles.
+        let spread = intervals[6] - intervals[1];
+        let guard = spread
+            .min(intervals[1] / 3)
+            .max(Duration::from_micros(1500));
+        let target = intervals[1].saturating_sub(costs[6] + guard);
         let limit = if retired - submitted < Duration::from_micros(400) {
             self.delay.saturating_sub(Duration::from_millis(2))
         } else {

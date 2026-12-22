@@ -336,6 +336,19 @@ impl<'m> Loader<'m> {
                 Expression::Select(argument(self, 0)?, argument(self, 1)?, argument(self, 2)?)
             }
             OperationKind::Cast | OperationKind::ToRatio => Expression::Cast(argument(self, 0)?),
+            OperationKind::SpatialFinite => Expression::SpatialFinite(
+                xrack_syntax::operation::spatial_axes(spelling()?)
+                    .ok_or_else(|| invalid(op, "invalid spatial axes"))?,
+                argument(self, 0)?,
+            ),
+            OperationKind::SpatialNorm => Expression::SpatialNorm(
+                xrack_syntax::operation::spatial_axes(spelling()?)
+                    .ok_or_else(|| invalid(op, "invalid spatial axes"))?,
+                argument(self, 0)?,
+                (op.operand_count() == 2)
+                    .then(|| argument(self, 1))
+                    .transpose()?,
+            ),
             OperationKind::MathFunction => {
                 let kind = MathFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown math function"))?;
@@ -392,11 +405,18 @@ impl<'m> Loader<'m> {
                 ModelNumberField::parse(spelling()?),
                 argument(self, 1)?,
             ),
-            OperationKind::ModelIndexOf => Expression::ModelIndexOf(
-                argument(self, 0)?,
-                spelling()?.split('.').map(str::to_owned).collect(),
-                argument(self, 1)?,
-            ),
+            OperationKind::ModelIndexOf | OperationKind::ModelFind => {
+                let find = op.kind() == OperationKind::ModelFind;
+                let path = spelling()?;
+                Expression::ModelIndexOf {
+                    model: argument(self, 0)?,
+                    field: path.split('.').map(str::to_owned).collect(),
+                    indexed_path: (find || op.attribute("xr.indexed") == Some("true"))
+                        .then(|| path.to_owned()),
+                    key: argument(self, 1)?,
+                    fallback: find.then(|| argument(self, 2)).transpose()?,
+                }
+            }
             OperationKind::ColorFunction => {
                 let kind = ColorFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown color function"))?;

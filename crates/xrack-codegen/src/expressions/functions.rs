@@ -5,6 +5,50 @@ use crate::{
     quote, ty, value_type,
 };
 impl<'a> Generator<'a> {
+    pub(super) fn emit_spatial_query(
+        &self,
+        op: OperationRef<'a>,
+        context: ExpressionContext<'_>,
+        value: &str,
+    ) -> Result<TokenStream, String> {
+        let axes = xrack_syntax::operation::spatial_axes(value).ok_or("invalid spatial axes")?;
+        let left = self.expr_in(self.operand(op, 0)?, context)?;
+        if op.kind() == crate::OperationKind::SpatialFinite {
+            let field = |axis: usize| crate::ident(["x", "y", "z"][axis]);
+            let first = field(axes[0]);
+            let rest = axes[1..].iter().copied().map(field);
+            return Ok(quote!({
+                let __xr_point = #left;
+                __xr_point.#first.is_finite() #(&& __xr_point.#rest.is_finite())*
+            }));
+        }
+        let distance = op.operand_count() == 2;
+        let origin = if distance {
+            let right = self.expr_in(self.operand(op, 1)?, context)?;
+            quote!(let __xr_origin = #right;)
+        } else {
+            quote!()
+        };
+        let field = |index: usize| {
+            let axis = crate::ident(["x", "y", "z"][index]);
+            if distance {
+                quote!((__xr_point.#axis - __xr_origin.#axis))
+            } else {
+                quote!(__xr_point.#axis)
+            }
+        };
+        let mut norm = field(axes[0]);
+        for &axis in &axes[1..] {
+            let next = field(axis);
+            norm = quote!((#norm).hypot(#next));
+        }
+        Ok(quote!({
+            let __xr_point = #left;
+            #origin
+            #norm
+        }))
+    }
+
     pub(super) fn emit_math_function(
         &self,
         op: OperationRef<'a>,

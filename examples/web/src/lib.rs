@@ -5,7 +5,10 @@ use xrack::{
     web::{self, Backend, Options, WebApp},
 };
 
-xrack::include_modules!();
+xrack::include_modules!("counter");
+
+#[cfg(feature = "sdk")]
+mod api;
 
 #[wasm_bindgen]
 pub fn supports_webgl() -> bool {
@@ -74,14 +77,7 @@ pub async fn start(
         });
         web::mount(canvas, view, options).await?
     } else {
-        let mut counter = Counter::new();
-        let weak = counter.as_weak();
-        counter.on_increment(move || {
-            if let Some(mut ui) = weak.upgrade() {
-                ui.set_count(ui.get_count() + 1);
-                clicks.set(ui.get_count());
-            }
-        });
+        let counter = counter(count.clone());
         web::mount(canvas, counter, options).await?
     };
     Ok(Demo {
@@ -91,5 +87,65 @@ pub async fn start(
     })
 }
 
+#[cfg(all(feature = "scene", feature = "sdk"))]
+pub mod relay {
+    xrack::include_web_modules!("relay");
+}
+
 #[cfg(feature = "scene")]
 mod scene;
+
+fn counter(clicks: State<i64>) -> Counter {
+    let mut counter = Counter::new();
+    let weak = counter.as_weak();
+    counter.on_increment(move || {
+        if let Some(mut ui) = weak.upgrade() {
+            ui.set_count(ui.get_count() + 1);
+            clicks.set(ui.get_count());
+        }
+    });
+
+    counter
+}
+
+#[wasm_bindgen]
+pub async fn worker_view(
+    canvas: web_sys::OffscreenCanvas,
+    kind: &str,
+) -> Result<web::CanvasSession, JsValue> {
+    console_error_panic_hook::set_once();
+    let options = Options {
+        fonts: vec![(epaint_default_fonts::HACK_REGULAR.to_vec(), 0)],
+        ..Default::default()
+    };
+    match kind {
+        "counter" => web::offscreen(canvas, counter(State::new(0)), options).await,
+        #[cfg(feature = "scene")]
+        "game" => {
+            web::offscreen(
+                canvas,
+                xrack_rust_native::game(),
+                Options {
+                    backend: Backend::WebGpu,
+                    ..options
+                },
+            )
+            .await
+        }
+        _ => Err("unknown worker view or missing scene feature".into()),
+    }
+}
+
+#[cfg(feature = "scene")]
+#[wasm_bindgen]
+pub async fn game(canvas: HtmlCanvasElement) -> Result<WebApp, JsValue> {
+    web::mount(
+        canvas,
+        xrack_rust_native::game(),
+        Options {
+            fonts: vec![(epaint_default_fonts::HACK_REGULAR.to_vec(), 0)],
+            backend: Backend::WebGpu,
+        },
+    )
+    .await
+}

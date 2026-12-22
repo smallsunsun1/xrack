@@ -153,6 +153,9 @@ pub(super) struct Character {
     air: AirJumps,
     wall: WallMotion,
     hits: Vec<CharacterCollision>,
+    // Retain repeated narrow-phase results only while touching crowds or
+    // sliding against multiple surfaces. Never serialize this derived data.
+    queries: Option<std::sync::Arc<super::character_queries::CharacterQueries>>,
     report_hits: bool,
     reports: Vec<PhysicsContact3D>,
 }
@@ -180,11 +183,26 @@ struct Sweep {
 }
 impl CharacterJob {
     fn run(&mut self) {
+        self.run_with(None);
+    }
+    pub(super) fn run_with(
+        &mut self,
+        reference: Option<&dyn rapier3d::parry::query::QueryDispatcher>,
+    ) {
         let data = &self.data;
+        let local = super::character_queries::CharacterQueries::default();
         for actor in &mut self.actors {
+            let c = &mut actor.character;
+            let retained = if reference.is_none() && (c.flags & SIDE != 0 || c.hits.len() > 1) {
+                Some(c.queries.get_or_insert_with(Default::default).clone())
+            } else {
+                c.queries = None;
+                None
+            };
+            let dispatcher = reference.unwrap_or_else(|| retained.as_deref().unwrap_or(&local));
             let collider = &data.colliders[actor.collider];
             let queries = QueryPipeline {
-                dispatcher: &rapier3d::parry::query::DefaultQueryDispatcher,
+                dispatcher,
                 bvh: &data.bvh,
                 bodies: &data.bodies,
                 colliders: &data.colliders,
@@ -1017,6 +1035,7 @@ impl Character {
                 air: AirJumps::default(),
                 wall: WallMotion::default(),
                 hits: Vec::new(),
+                queries: None,
                 report_hits: false,
                 reports: Vec::new(),
             },

@@ -67,6 +67,30 @@ impl<'a> Generator<'a> {
         };
         let model = arg(0)?;
         let operation = op.kind();
+        if operation == OperationKind::ModelFind
+            || (operation == OperationKind::ModelIndexOf
+                && op.attribute("xr.indexed") == Some("true"))
+        {
+            let field = read(value);
+            let key = arg(1)?;
+            let result = if operation == OperationKind::ModelFind {
+                let fallback = arg(2)?;
+                quote!(__xr_model.into_row_at(__xr_index).unwrap_or_else(|| #fallback))
+            } else {
+                quote!(__xr_index)
+            };
+            return Ok(quote!({
+                let __xr_model = #model;
+                let __xr_key = #key;
+                let __xr_index = __xr_model.first_text_index(
+                    #value, ::core::convert::AsRef::<str>::as_ref(&__xr_key),
+                    |row: &#row_ty| ::core::option::Option::Some(
+                        ::core::convert::AsRef::<str>::as_ref(&#field)
+                    )
+                );
+                #result
+            }));
+        }
         Ok(if operation == OperationKind::ModelIndexOf {
             let field = read(value);
             let key = arg(1)?;

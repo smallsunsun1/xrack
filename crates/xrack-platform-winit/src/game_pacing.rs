@@ -95,6 +95,13 @@ impl Pacer {
             },
         }
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prefetch_on_wait(&self, stable_surface: bool) -> bool {
+        stable_surface
+            && self.gate.input.is_some()
+            && self.drawable.is_none()
+            && self.scheduled.is_none()
+    }
     pub(crate) fn sampled(&mut self, now: Instant) {
         let Some(period) = self.period else {
             #[cfg(target_os = "macos")]
@@ -716,6 +723,9 @@ mod tests {
         let pacer = Pacer::new(late);
         assert!(pacer.gate.input.is_some());
         assert!(!pacer.gate.prepare_ahead);
+        assert!(pacer.prefetch_on_wait(true));
+        assert!(!pacer.prefetch_on_wait(false));
+        assert!(!Pacer::new(base).prefetch_on_wait(true));
         for (max_frames_in_flight, frame_rate_limit) in [(1, 0), (1, 60), (2, 60)] {
             let capped = Pacer::new(GameWindowOptions {
                 max_frames_in_flight,
@@ -723,10 +733,37 @@ mod tests {
                 ..late
             });
             assert!(capped.gate.input.is_none());
+            assert!(!capped.prefetch_on_wait(true));
             assert_eq!(capped.period.is_some(), frame_rate_limit != 0);
         }
     }
 
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn late_frame_can_request_a_drawable_without_sampling_or_taking_a_third_slot() {
+        let mut pacer = Pacer::new(GameWindowOptions {
+            late_input: true,
+            ..Default::default()
+        });
+        let first = pacer.gate.submit();
+        let second = pacer.gate.submit();
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(pacer.gate.begin(Instant::now(), true).is_err());
+        assert!(pacer.prefetch_on_wait(true));
+        assert!(pacer.gate.when_available(move || tx.send(()).unwrap()));
+        assert!(rx.try_recv().is_err());
+        first.complete();
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(pacer.gate.input.as_ref().unwrap().sampled.get().is_none());
+        let sample = Instant::now();
+        assert_eq!(pacer.gate.begin(sample, true), Ok((None, false)));
+        assert_eq!(
+            pacer.gate.input.as_ref().unwrap().sampled.get(),
+            Some(sample)
+        );
+        second.complete();
+        assert!(rx.try_recv().is_err());
+    }
     #[test]
     fn late_input_uses_only_completed_slots_and_recovers_after_a_pause() {
         let t = Instant::now();

@@ -106,7 +106,7 @@ impl Game {
             } else if g.missed {
                 "Missed it. Try the next pass."
             } else {
-                "Tap when the cursor is in the zone."
+                "Tap inside the mint strip."
             }
         });
         let cursor = Rectangle::new()
@@ -212,6 +212,7 @@ pub fn game() -> App {
             .child(
                 TouchArea::new()
                     .id("playfield")
+                    .accessible_name("3D tower")
                     .width(px(416))
                     .height(px(448))
                     .on_pointer_event(move |event| {

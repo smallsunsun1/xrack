@@ -851,7 +851,9 @@ impl ServerProcess {
 
 #[test]
 fn standalone_servers_resume_after_region_crossing_and_process_loss() -> io::Result<()> {
-    use xrack_game::network::room::{FailoverClient, RoomRegion, RoomRoutes, RoomUpdate};
+    use xrack_game::network::room::{
+        FailoverClient, PredictiveClient, RoomRegion, RoomRoutes, RoomUpdate,
+    };
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();
     generate(root)?;
@@ -970,17 +972,36 @@ fn standalone_servers_resume_after_region_crossing_and_process_loss() -> io::Res
         .enable_all()
         .build()?
         .block_on(async move {
-            async fn move_one(c: &mut FailoverClient<Position>, to: Position) -> io::Result<()> {
-                let tick = c.state().unwrap().tick() + 6;
-                c.submit(tick, &[1i16, 0])?;
+            type Client = PredictiveClient<
+                Position,
+                [i16; 2],
+                fn(&Position, Option<&[i16; 2]>, u64) -> Position,
+            >;
+            fn simulate(p: &Position, input: Option<&[i16; 2]>, _: u64) -> Position {
+                let [x, z] = input.copied().unwrap_or_default();
+                Position([p.0[0] + i64::from(x), p.0[1] + i64::from(z)])
+            }
+            async fn move_one(
+                c: &mut Client,
+                to: Position,
+                check: Option<&RoomRoutes>,
+            ) -> io::Result<()> {
+                let tick = c.submit([1, 0])?;
+                assert_eq!(c.state(), Some(&to));
+                assert_eq!(c.stats().pending, 1);
+                if let Some(routes) = check {
+                    assert!(c.route(routes, |p| p.0).await?.is_none());
+                }
                 tokio::time::timeout(Duration::from_secs(5), async {
                     loop {
                         c.poll().await?;
                         if let Some((_, reason)) = c.rejection() {
                             return Err(io::Error::other(reason));
                         }
-                        if let Some(state) = c.state().filter(|s| s.tick() >= tick) {
-                            assert_eq!(state.get(c.id()), Some(&to));
+                        if let Some(state) = c.authoritative().filter(|s| s.tick() >= tick) {
+                            assert_eq!(state.get(c.id().unwrap()), Some(&to));
+                            assert_eq!(c.stats().pending, 0);
+                            assert_eq!(c.state(), Some(&to));
                             return Ok(());
                         }
                         tokio::time::sleep(Duration::from_millis(3)).await;
@@ -988,27 +1009,33 @@ fn standalone_servers_resume_after_region_crossing_and_process_loss() -> io::Res
                 })
                 .await?
             }
-            let mut c = FailoverClient::<Position>::connect_tls(
+            let link = FailoverClient::<Position>::connect_tls(
                 &endpoints,
                 client,
                 None,
                 Duration::from_secs(2),
             )
             .await?;
-            let id = c.id();
-            let stream = c.state().unwrap().stream();
-            assert_eq!(c.address(), Some(endpoints[0]));
-            move_one(&mut c, Position([1, 0])).await?;
+            let mut c = Client::routed(link, 6, simulate)?;
+            let id = c.id().unwrap();
+            let stream = c.authoritative().unwrap().stream();
+            assert_eq!(c.routed_address(), Some(endpoints[0]));
+            move_one(&mut c, Position([1, 0]), Some(&routes)).await?;
+            c.submit([0, 0])?;
             let crossed = std::time::Instant::now();
             let changed = c.route(&routes, |p| p.0).await?;
             assert!(
                 matches!(changed,Some(RoomUpdate::Reconnected{current,..}) if current==endpoints[1])
             );
             let migration = crossed.elapsed();
-            assert_eq!(c.state().unwrap().get(id), Some(&Position([1, 0])));
-            assert_ne!(c.state().unwrap().stream(), stream);
+            assert_eq!(c.authoritative().unwrap().get(id), Some(&Position([1, 0])));
+            assert_ne!(c.authoritative().unwrap().stream(), stream);
+            assert_eq!(c.state(), Some(&Position([1, 0])));
+            assert_eq!(c.stats().previous_stream_dropped, 1);
+            assert_eq!(c.stats().pending, 0);
+            assert_eq!(c.routed_address(), Some(endpoints[1]));
             drop(first);
-            move_one(&mut c, Position([2, 0])).await?;
+            move_one(&mut c, Position([2, 0]), None).await?;
             let stopped = std::time::Instant::now();
             drop(b);
             tokio::time::timeout(Duration::from_secs(8), async {
@@ -1022,9 +1049,13 @@ fn standalone_servers_resume_after_region_crossing_and_process_loss() -> io::Res
             })
             .await??;
             let recovery = stopped.elapsed();
-            assert_eq!(c.id(), id);
-            assert_eq!(c.state().unwrap().get(id), Some(&Position([2, 0])));
-            move_one(&mut c, Position([3, 0])).await?;
+            assert_eq!(c.id(), Some(id));
+            assert_eq!(c.routed_address(), Some(endpoints[0]));
+            assert_eq!(c.authoritative().unwrap().get(id), Some(&Position([2, 0])));
+            assert_eq!(c.state(), Some(&Position([2, 0])));
+            assert_eq!(c.stats().baselines, 3);
+            move_one(&mut c, Position([3, 0]), None).await?;
+            assert_eq!(c.stats().submitted, 4);
             println!(
                 "processes=5 crossing_ms={} recovery_ms={} confirmed_position=3",
                 migration.as_millis(),

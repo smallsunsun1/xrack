@@ -2,6 +2,7 @@
 mod campaign;
 mod character;
 mod collision;
+mod distribution;
 mod platform;
 mod replay;
 mod sensors;

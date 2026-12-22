@@ -74,6 +74,59 @@ fn analyze(source: &str) -> Result<ir::Module, String> {
 }
 
 #[test]
+fn web_bindings_preserve_types_visibility_and_callable_kinds() {
+    fn generate(source: &str) -> Result<String, String> {
+        let preview = xrack_compiler::prepare_preview(source, "host.xr", Default::default())
+            .map_err(|error| error.to_string())?;
+        let schema = xrack_compiler::host_interface(&preview.module)?;
+        xrack_compiler::codegen::generate_web_bindings(&schema)
+    }
+    let bindings = generate(
+        r#"
+        export struct Entry { full-name: string, tags: [string] }
+        export enum ResultState { Empty, Success(Entry), Failure { fields: int, message: string } }
+        export global Settings { in-out property <string> locale-name: "en"; }
+        export component App inherits Window {
+            property <int> hidden-counter: 0;
+            in-out property <[Entry]> rows: [];
+            in-out property <ResultState> state: ResultState::Empty;
+            out property <int> count <- Model.count(root.rows);
+            signal selected(row: Entry);
+            public function choose(row: Entry) { root.selected.emit(row); }
+        }
+        "#,
+    )
+    .unwrap();
+    for signature in [
+        "fullName: string",
+        "tags: Array<string>",
+        "values: [Entry]",
+        "fields: bigint",
+        "set_rows",
+        "get_count",
+        "onSelected",
+        "settingsLocaleName",
+        "invoke_choose",
+        "payload0",
+    ] {
+        assert!(bindings.contains(signature), "missing {signature}");
+    }
+    for hidden in ["set_count", "hiddenCounter", "onChoose"] {
+        assert!(!bindings.contains(hidden), "exposed {hidden}");
+    }
+    let collision = generate(
+        r#"export component Form inherits Window {
+        in-out property <string> free: "";
+    }"#,
+    )
+    .unwrap_err();
+    assert!(
+        collision.contains("reserved browser binding"),
+        "{collision}"
+    );
+}
+
+#[test]
 fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs, path::PathBuf};

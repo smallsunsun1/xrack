@@ -1,9 +1,84 @@
 //! Exercise the same project hub actions in AOT and live Studio.
 use xrack_game_editor as studio;
 use xrack_runtime::{EventLoopError, EventLoopRegistration};
+use xrack_testing::{Size, UiDriver};
+
+// Both fixtures install the one process-wide event loop for Studio.
+static WINDOW_HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn play_options_keep_the_game_document_and_reject_external_replacement()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _host = WINDOW_HOST.lock().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let _registration = EventLoopRegistration::new(move |job| {
+        tx.send(job).map_err(|_| EventLoopError::NotRunning)
+    })?;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("sample.xrgame");
+    std::fs::create_dir(&root)?;
+    xrack_templates::populate(&root, "field-kit")?;
+    let file = root.join("play.json");
+    let original = std::fs::read(&file)?;
+    let (app, _scope) = studio::open_project(&root, false)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("project-tab");
+    ui.click("configure-play");
+    let play = ui.component().get_play_setup();
+    assert!(
+        play.opened && !play.dirty && play.custom,
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(play.player_id, "captain");
+    assert_eq!(play.fade, 96);
+    ui.click("setup-auto");
+    ui.click("setup-fade-more");
+    ui.click("setup-gamepad");
+    let edited = ui.component().get_play_setup();
+    assert_eq!(
+        (edited.fade, edited.layout, edited.gamepad),
+        (146, 1, false)
+    );
+    assert!(edited.dirty);
+    ui.click("setup-cancel");
+    assert_eq!(std::fs::read(&file)?, original);
+    ui.click("configure-play");
+    ui.click("setup-next-scene");
+    assert!(!ui.component().get_play_setup().actor.is_empty());
+    ui.click("setup-vertical");
+    ui.click("setup-fade-less");
+    ui.click("setup-touch");
+    ui.click("setup-apply");
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert!(!ui.component().get_play_setup().opened);
+    let saved = std::fs::read(&file)?;
+    assert_ne!(saved, original);
+    ui.click("configure-play");
+    let edit = ui.component().get_play_setup();
+    assert_eq!((edit.fade, edit.layout, edit.touch), (46, 3, false));
+    ui.click("setup-hud");
+    std::fs::write(&file, &original)?;
+    ui.click("setup-apply");
+    assert!(ui.component().get_failed());
+    assert!(ui.component().get_play_setup().dirty);
+    assert_eq!(std::fs::read(&file)?, original);
+    ui.click("setup-cancel");
+    drop(ui);
+    std::fs::write(&file, saved)?;
+    let (mut reopened, _new_scope) = studio::open_project(&root, false)?;
+    reopened.invoke_action("play".into());
+    assert!(reopened.get_project_hud(), "{}", reopened.get_notice());
+    Ok(())
+}
 
 #[test]
 fn source_starters_leave_the_current_scene_open() -> Result<(), Box<dyn std::error::Error>> {
+    let _host = WINDOW_HOST.lock().unwrap();
     let (tx, _rx) = std::sync::mpsc::channel();
     let _registration = EventLoopRegistration::new(move |job| {
         tx.send(job).map_err(|_| EventLoopError::NotRunning)

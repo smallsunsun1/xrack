@@ -86,15 +86,47 @@ pub(crate) struct ShadowBatch {
     pipelines: Rc<RefCell<Vec<((wgpu::TextureFormat, bool), wgpu::RenderPipeline)>>>,
 }
 impl ShadowBatch {
-    pub fn prepare_view(
-        &self,
+    /// Each independent batch writes its own selection and indirect counts.
+    /// Clear them first, then share a single compute pass per light view.
+    pub fn prepare_view<'a>(
+        batches: impl Iterator<Item = &'a Self>,
         device: &Device,
         encoder: &mut wgpu::CommandEncoder,
         camera: &Buffer,
         detail: bool,
     ) {
+        let mut selected = std::collections::HashSet::new();
+        let mut work = Vec::new();
+        for batch in batches {
+            if !selected.insert(Rc::as_ptr(&batch.cull)) {
+                continue;
+            }
+            encoder.clear_buffer(&batch.cull.args, 0, None);
+            work.push(batch.selection(device, camera, detail));
+        }
+        if work.is_empty() {
+            return;
+        }
+        let mut pass = crate::viewport_gpu_timing::compute_pass(
+            encoder,
+            &wgpu::ComputePassDescriptor {
+                label: Some("cull_casters"),
+                timestamp_writes: None,
+            },
+        );
+        for (pipeline, group, groups) in work {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+    }
+    fn selection(
+        &self,
+        device: &Device,
+        camera: &Buffer,
+        detail: bool,
+    ) -> (&wgpu::ComputePipeline, wgpu::BindGroup, u32) {
         let c = &self.cull;
-        encoder.clear_buffer(&c.args, 0, None);
         let cut = c.detail.as_ref().filter(|_| detail);
         let pipeline = cut.map_or(&c.pipeline, |p| &p.pipeline);
         let mut inputs = vec![
@@ -119,24 +151,12 @@ impl ShadowBatch {
                 })
                 .collect::<Vec<_>>(),
         });
-        let mut pass = crate::viewport_gpu_timing::compute_pass(
-            encoder,
-            &wgpu::ComputePassDescriptor {
-                label: Some("cull_casters"),
-                timestamp_writes: None,
-            },
-        );
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(
-            if cut.is_some() {
-                self.actor_count
-            } else {
-                self.actor_count.div_ceil(64)
-            },
-            1,
-            1,
-        );
+        let groups = if cut.is_some() {
+            self.actor_count
+        } else {
+            self.actor_count.div_ceil(64)
+        };
+        (pipeline, group, groups)
     }
     pub fn draw(
         &self,

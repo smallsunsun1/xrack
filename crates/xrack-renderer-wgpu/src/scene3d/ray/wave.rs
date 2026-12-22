@@ -33,6 +33,7 @@ fn allocation(size: [u32; 2], limit: u64, max_groups: u32) -> Option<[u64; 3]> {
 }
 
 impl Queues {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn bytes(&self) -> u64 {
         self.streams.size() + self.packets.size() + self.contacts.size() + self.args.size()
     }

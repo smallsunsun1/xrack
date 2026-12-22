@@ -136,3 +136,18 @@ macro_rules! include_widgets {
         include!(concat!(env!("OUT_DIR"), "/xrack_widgets.rs"));
     };
 }
+
+/// Include a complete AOT UI and its wasm-bindgen API from `xrack_build::compile_web`.
+#[macro_export]
+macro_rules! include_web_modules {
+    () => {
+        $crate::include_modules!();
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        include!(concat!(env!("OUT_DIR"), "/xrack_web.rs"));
+    };
+    ($group:literal) => {
+        $crate::include_modules!($group);
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        include!(concat!(env!("OUT_DIR"), "/xrack_web_", $group, ".rs"));
+    };
+}

@@ -439,7 +439,7 @@ impl Driver {
             output.requested,
         ))
     }
-    /// Start exactly one independent AI step while the GPU owns the current frame.
+    /// Start one independent AI step after publishing the current poses.
     pub fn advance(&mut self) -> Result {
         if let Mode::Overlap(worker) = &mut self.mode {
             worker.submit(Instant::now())?;

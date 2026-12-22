@@ -163,6 +163,8 @@ def xr_libraries(name):
         srcs = [
             "lib/Dialect/XR/Transforms/ConstantFolding.cc",
             "lib/Dialect/XR/Transforms/Expressions.cc",
+            "lib/Dialect/XR/Transforms/GameDispatch.cc",
+            "lib/Dialect/XR/Transforms/GameQueries.cc",
             "lib/Dialect/XR/Transforms/GeometryFolding.cc",
             "lib/Dialect/XR/Transforms/Properties.cc",
             "lib/Dialect/XR/Transforms/Records.cc",

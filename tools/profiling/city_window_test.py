@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import json
 from pathlib import Path
 
 from city_window import (
@@ -12,10 +13,68 @@ from city_window import (
     input_wakes,
     intervals,
     route_clock,
+    sampled_gpu,
+    write_html,
 )
 
 
 class WindowClock(unittest.TestCase):
+    def test_overlapping_passes_use_submission_order_and_preserve_missing_samples(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "window-test.gpu.csv").write_text(
+                "frame,renderer_frame,domain,pass,start_ns,end_ns,truncated\n"
+                "7,8,scene,viewport,3000000,11000000,0\n"
+                "7,8,scene,shadow,1000000,5000000,0\n"
+                "7,8,ui,compose,10000000,12000000,0\n"
+                "8,9,scene,broken,0,10000000,1\n"
+                "99,100,scene,irrelevant,0,100,0\n"
+            )
+            (root / "window-test.passes.csv").write_text(
+                "frame,pass,span_ns,gpu_ns,truncated\n"
+                "7,shadow,10000000,4000000,0\n"
+                "7,viewport,10000000,8000000,0\n"
+            )
+            observed, report = sampled_gpu(root, {6, 7, 8})
+            self.assertEqual(list(observed), [7])
+            self.assertEqual(observed[7]["covered_ns"], 11000000)
+            self.assertEqual(report["recorded"], 1)
+            self.assertEqual(report["unmeasured"], 2)
+            self.assertEqual(report["overlap"]["p95_ms"], 1.0)
+            self.assertEqual(report["viewport"]["viewport_span"]["p95_ms"], 10.0)
+            self.assertEqual(report["scene"]["p50_ms"], 10.0)
+
+    def test_report_keeps_unmeasured_intervals_and_cpu_rows_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "run.log").write_text(
+                "xrack_metal event=presented frame=1 time_us=100\n"
+                "xrack_metal event=presented frame=2 time_us=25100\n"
+                "xrack_metal event=gpu_marker frame=2 start_us=8 end_us=12000\n"
+                "xrack_metal event=gpu_marker frame=3 start_us=12 end_us=26100\n"
+            )
+            (root / "city.csv").write_text(
+                "tick,district,applied,simulation_us,extract_us,switch_us,translated\n"
+                "0,1,0,0,1,0,0\n1,1,3,2,5,100,40\n2,2,0,1,4,0,18\n"
+            )
+            (root / "window-test.render.csv").write_text("frame,draw_us\n3,74\n")
+            (root / "window-test.timeline.csv").write_text("frame,kind,start_us\n")
+            summary = route_clock(root, [0, 1, 2], [{}, {}, {}])
+            report = root / "report.html"
+            write_html(root, {"route_clock": summary}, report)
+            data = (
+                report.read_text().split('id="capture">', 1)[1].split("</script>", 1)[0]
+            )
+            sample = json.loads(data)["rows"]
+            self.assertEqual(sample[1][:4], [2, 25000, None, None])
+            self.assertEqual(sample[2][1:3], [None, 14100])
+            self.assertEqual(sample[1][11:], [None, None, 40])
+            self.assertEqual(sample[2][11], 74)
+            with self.assertRaises(FileExistsError):
+                write_html(root, {"route_clock": summary}, report)
+
     def test_only_intentional_waits_contribute_to_wake_percentiles(self) -> None:
         self.assertIsNone(input_wakes([{"gate_us": 15000}]))
         with self.assertRaises(ValueError):

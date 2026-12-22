@@ -18,7 +18,10 @@ pub use audit::{audit_scenes, inspect_cells};
 pub use replay::record_input_replay;
 mod distribution;
 mod documents;
-pub use distribution::{AssemblyReport, PlayerKit, assemble_player, export_player_kit};
+pub use distribution::{
+    AssemblyReport, PlayerKit, assemble_macos_app, assemble_player, export_player_kit,
+    installed_content_path,
+};
 pub use documents::inspect_project;
 mod online;
 mod play_lab;
@@ -34,6 +37,7 @@ pub use property_tools::{PropertyControl, PropertyEditor};
 mod layer_tools;
 pub use online::{Authority, join, join_scene, join_scene_with_profile, join_with, transfer_asset};
 mod gameplay;
+mod play_settings;
 pub use gameplay::open_installed_project;
 mod imports;
 mod inspector;
@@ -766,9 +770,7 @@ impl Editor {
             return None;
         }
         if self.tool == 1 {
-            if map.transform3d(id).ok().flatten().is_none() {
-                return None;
-            }
+            map.transform3d(id).ok().flatten()?;
             let gizmo = self.gizmo();
             let at3 = spatial::pivot(map, id, &self.targets(id), gizmo).ok()?;
             return picking::hit_ring(map, id, gizmo, self.camera, at3, at)

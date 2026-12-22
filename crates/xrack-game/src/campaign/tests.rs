@@ -12,7 +12,7 @@ fn project() -> io::Result<(SceneCatalog, Arc<GameSettings>)> {
     catalog.add("shop")?;
     catalog.add("docks")?;
     let settings=GameSettings::decode(br#"{
-        "version":1,"players":[{"id":"p1","actors":{"scene":1,"docks":2},"carry":["Inventory"],"gamepad":true,"keyboard":true},
+        "version":1,"players":[{"id":"p1","actors":{"scene":1,"docks":2},"carry":["Inventory","QuestLog"],"gamepad":true,"keyboard":true},
         {"id":"p2","actors":{"scene":2},"gamepad":true}],
         "globals":{"gold":15,"mission":0},
         "views":"auto","shop":[{"item":4,"slot":1,"power":3,"currency":"gold","price":10}]
@@ -26,6 +26,7 @@ fn portable_player_uses_fresh_placements_and_cannot_carry_scene_handles()
     let (catalog, cfg) = project()?;
     let mut reg = Registry::default();
     reg.register::<Inventory>("Inventory")?;
+    reg.register::<crate::objectives::QuestLog>("QuestLog")?;
     reg.register::<InputActions>("InputActions")?;
     let mut map = WorldMap::new([20; 2], [16; 2])?;
     for x in [1, 5] {
@@ -34,6 +35,7 @@ fn portable_player_uses_fresh_placements_and_cannot_carry_scene_handles()
             id,
             [
                 ("Inventory".into(), Default::default()),
+                ("QuestLog".into(), Default::default()),
                 ("InputActions".into(), Default::default()),
             ]
             .into(),
@@ -52,6 +54,14 @@ fn portable_player_uses_fresh_placements_and_cannot_carry_scene_handles()
         .get_mut::<Inventory>(layer.entity(1).unwrap())
         .unwrap() = bag;
     run.bind_key(&mut world, &layer, "p1", "interact", "e")?;
+    let quest = world
+        .get_mut::<crate::objectives::QuestLog>(layer.entity(1).unwrap())
+        .unwrap();
+    quest.stages.push(crate::objectives::QuestStage {
+        target: 3,
+        ..Default::default()
+    });
+    quest.progress = 2;
     run.progress.set_setting("music", 80)?;
     let mut progress = run.capture(&world, &layer, &reg)?;
     progress.route = progress
@@ -75,6 +85,10 @@ fn portable_player_uses_fresh_placements_and_cannot_carry_scene_handles()
     let (mut fresh, new) = map.instantiate_world(&reg)?;
     menu.apply(&mut fresh, &new, &reg)?;
     assert_eq!(menu.progress.setting("music"), Some(80));
+    let quest = fresh
+        .get::<crate::objectives::QuestLog>(new.entity(2).unwrap())
+        .unwrap();
+    assert_eq!((quest.stages.len(), quest.progress), (1, 2));
     assert_eq!(fresh.resource::<Facts>().unwrap().value("mission"), 2);
     assert_eq!(
         fresh
@@ -99,6 +113,23 @@ fn portable_player_uses_fresh_placements_and_cannot_carry_scene_handles()
     assert_eq!(menu.progress.route.plan(&catalog, Destination::Back)?.0, 0);
     Ok(())
 }
+#[test]
+fn replacing_a_menu_with_its_caller_does_not_trap_back_navigation() -> io::Result<()> {
+    let (catalog, _) = project()?;
+    let (_, level) = SceneStack::new("scene").plan(&catalog, Destination::Push("docks".into()))?;
+    let (_, menu) = level.plan(&catalog, Destination::Push("shop".into()))?;
+    let (_, returned) = menu.plan(&catalog, Destination::Replace("docks".into()))?;
+    assert_eq!(returned, level);
+    assert_eq!(menu.depth(), 2);
+    let (index, home) = returned.plan(&catalog, Destination::Back)?;
+    assert_eq!(index, catalog.entry());
+    assert!(home.previous().is_none());
+    let duplicate: SceneStack =
+        serde_json::from_str(r#"{"current":"docks","history":["scene","shop","shop"]}"#)?;
+    assert!(!duplicate.valid(&catalog));
+    Ok(())
+}
+
 #[test]
 fn paid_items_and_scene_handoffs_are_transactional() -> io::Result<()> {
     let (catalog, cfg) = project()?;

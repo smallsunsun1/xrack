@@ -677,6 +677,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "voxelize_view",
                 "merge_occupants",
                 "restore_owners",
+                "gather_occupancy",
+                "distribute_occupancy",
+                "resolve_occupancy",
             ]);
             let sim = sum(&["simulate", "pack_particles"]);
             voxel.push(vox);

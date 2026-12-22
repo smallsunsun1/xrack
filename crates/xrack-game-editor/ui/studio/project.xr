@@ -1,4 +1,4 @@
-import { Entry } from "records.xr";
+import { Entry, PlaySetup } from "records.xr";
 import { Tool } from "controls.xr";
 import { BenchRow } from "rows.xr";
 import { RowItem } from "inspector.xr";
@@ -131,4 +131,66 @@ export component ExtensionManager inherits Rectangle {
         package-back := Tool {visible <- !root.package-pending && root.package-rollback;x:416px;y:354px;width:136px;title <- @tr("roll-back");run=>{root.action("package-rollback");}}
         package-remove := Tool {visible <- !root.package-pending && Model.count(root.packages)>0;x:560px;y:354px;width:136px;danger:true;title <- root.package-remove-armed?@tr("confirm-removal"):@tr("uninstall");run=>{root.action("package-remove");}}
     }
+}
+
+component SetupCaption inherits Text {
+    in property <string> label;
+    in property <bool> centered;
+    text <- root.label; horizontal-alignment <- root.centered ? center : left;
+    height: 22px; vertical-alignment: center; color: #a4b7ce;
+    font-size: 13px; max-lines: 1; overflow: elide;
+}
+
+component SetupValue inherits Text {
+    in property <string> label;
+    text <- root.label;
+    height: 32px; vertical-alignment: center; color: #ebf3ff;
+    font-size: 14px; font-weight: 590; horizontal-alignment: center;
+    max-lines: 1; overflow: elide;
+}
+
+export component PlaySettings inherits Rectangle {
+    in property <PlaySetup> data;
+    signal edit(verb: string, amount: float);
+    function action(key: string) { root.edit.emit("play-config-"+key,0); }
+    background: #151920;
+    Rectangle { x: 18px; y: 16px; width: 302px; height: 332px; border-radius: 9px; background: #1d2633;
+        Text { x: 16px; y: 16px; text <- @tr("play-config-view"); font-size: 16px; font-weight: 650; color: #ebf3ff; }
+        setup-shared := Tool { x: 16px; y: 49px; width: 131px; title <- @tr("play-config-shared"); active <- root.data.layout==0; run => { root.edit.emit("play-config-layout",0); } }
+        setup-auto := Tool { x:155px; y:49px; width:131px; title <- @tr("play-config-auto"); active <- root.data.layout==1; run => { root.edit.emit("play-config-layout",1); } }
+        setup-horizontal := Tool { x:16px; y:91px; width:131px; title <- @tr("play-config-horizontal"); active <- root.data.layout==2; run => { root.edit.emit("play-config-layout",2); } }
+        setup-vertical := Tool { x:155px; y:91px; width:131px; title <- @tr("play-config-vertical"); active <- root.data.layout==3; run => { root.edit.emit("play-config-layout",3); } }
+        SetupCaption { x:16px; y:146px; width:270px; label <- @tr("play-config-fade"); }
+        setup-fade-less := Tool { x:16px; y:174px; width:40px; title:"−"; description <- @tr("play-config-shorter"); available <- root.data.fade>0; run => { root.edit.emit("play-config-fade",-1); } }
+        SetupValue { x:60px; y:175px; width:182px; label <- @tr("play-config-ms", duration: root.data.fade); }
+        setup-fade-more := Tool { x:246px; y:174px; width:40px; title:"+"; description <- @tr("play-config-longer"); available <- root.data.fade<10000; run => { root.edit.emit("play-config-fade",1); } }
+        Rectangle { x:16px; y:230px; width:270px; height:1px; background:#324050; }
+        SetupCaption { x:16px; y:243px; width:270px; label <- root.data.hud; }
+        setup-hud := Tool { x:16px; y:276px; width:270px; active <- root.data.custom; available <- root.data.can-hud;
+            title <- root.data.custom ? @tr("play-config-hud-on") : @tr("play-config-hud-off");
+            description <- @tr("play-config-hud-hint"); run => {root.action("hud");} }
+    }
+    Rectangle { x:333px; y:16px; width:369px; height:332px; border-radius:9px; background:#1d2633;
+        Text { x:16px; y:16px; text <- @tr("play-config-players", count:root.data.seats); font-size:16px; font-weight:650; color:#ebf3ff; }
+        setup-prev-seat := Tool { x:16px; y:48px; width:38px; title:"‹"; description <- @tr("play-config-prev"); available <- root.data.seats>1; run=>{root.edit.emit("play-config-seat",-1);} }
+        SetupValue { x:57px; y:49px; width:255px; label <- root.data.player-id=="" ? @tr("play-config-no-player") : root.data.player-id; }
+        setup-next-seat := Tool { x:315px; y:48px; width:38px; title:"›"; description <- @tr("play-config-next"); available <- root.data.seats>1; run=>{root.edit.emit("play-config-seat",1);} }
+        setup-keyboard := Tool { x:16px; y:92px; width:109px; available <- root.data.seats>0; active <- root.data.keyboard; title <- @tr("play-config-keyboard"); run=>{root.action("keyboard");} }
+        setup-touch := Tool { x:131px; y:92px; width:99px; available <- root.data.seats>0; active <- root.data.touch; title <- @tr("play-config-touch"); run=>{root.action("touch");} }
+        setup-gamepad := Tool { x:236px; y:92px; width:117px; available <- root.data.seats>0; active <- root.data.gamepad; title <- @tr("play-config-gamepad"); run=>{root.action("gamepad");} }
+        Rectangle { x:16px; y:140px; width:337px; height:1px; background:#324050; }
+        setup-prev-scene := Tool { x:16px; y:151px; width:38px; title:"‹"; description <- @tr("play-config-prev-scene"); run=>{root.edit.emit("play-config-scene",-1);} }
+        SetupValue { x:57px; y:152px; width:255px; label <- @tr("play-config-scene", name: root.data.scene); }
+        setup-next-scene := Tool { x:315px; y:151px; width:38px; title:"›"; description <- @tr("play-config-next-scene"); run=>{root.edit.emit("play-config-scene",1);} }
+        SetupCaption { x:16px; y:190px; width:337px; centered:true; label <- root.data.actor=="" ? @tr("play-config-unbound") : @tr("play-config-bound", actor:root.data.actor); }
+        setup-prev-actor := Tool { x:16px; y:221px; width:38px; title:"‹"; description <- @tr("play-config-prev-actor"); available <- root.data.candidates>1; run=>{root.edit.emit("play-config-cycle",-1);} }
+        SetupValue { x:57px; y:222px; width:255px; label <- root.data.candidates==0 ? @tr("play-config-empty") : root.data.candidates==1 && root.data.actor==root.data.candidate ? @tr("play-config-one-actor") : root.data.candidate; }
+        setup-next-actor := Tool { x:315px; y:221px; width:38px; title:"›"; description <- @tr("play-config-next-actor"); available <- root.data.candidates>1; run=>{root.edit.emit("play-config-cycle",1);} }
+        setup-assign := Tool { x:16px; y:276px; width:91px; title <- @tr("play-config-bind"); available <- root.data.can-assign; run=>{ root.action("assign"); } }
+        setup-add := Tool { x:113px; y:276px; width:107px; title <- @tr("play-config-add"); available <- root.data.can-add; run=>{ root.action("add"); } }
+        setup-clear := Tool { x:226px; y:276px; width:127px; title <- root.data.last-binding ? @tr("play-config-remove") : @tr("play-config-unbind"); danger <- root.data.last-binding; available <- root.data.actor!=""; run=>{ root.action("clear"); } }
+    }
+    SetupCaption { x:20px; y:371px; width:417px; label <- root.data.dirty ? @tr("play-config-pending") : @tr("play-config-help"); }
+    setup-cancel := Tool { x:450px; y:365px; width:111px; title <- @tr("cancel"); run=>{root.action("cancel");} }
+    setup-apply := Tool { x:569px; y:365px; width:131px; title <- @tr("apply-2"); available <- root.data.dirty; accent:true; run=>{root.action("apply");} }
 }

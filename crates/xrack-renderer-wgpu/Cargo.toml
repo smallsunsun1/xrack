@@ -13,7 +13,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrg_experiment)', 'cfg(xrg
 [features]
 default = ["trace-cli", "web-3d", "web-formats", "web-shaders"]
 trace-cli = ["dep:wgpu-core", "dep:ron"]
-web-3d = ["xrack-layout/web-3d"]
+web-3d = ["xrack-layout/web-3d", "wgpu/naga-ir"]
 web-shaders = []
 web-formats = ["dep:xrack-pdf", "dep:openjp2", "dep:icns", "image/tga", "image/tiff", "image/bmp"]
 
@@ -75,7 +75,7 @@ web-sys = { version = "=0.3.107", features = [
     "Window",
     "WorkerGlobalScope",
 ] }
-wgpu = { workspace = true, features = ["webgpu", "naga-ir"] }
+wgpu = { workspace = true, features = ["webgpu"] }
 xrack-pdf = { workspace = true, optional = true }
 image = { version = "=0.25.9", default-features = false, features = ["gif", "ico", "jpeg", "png", "pnm", "webp"] }
 icns = { version = "=0.5.0", default-features = false, optional = true }

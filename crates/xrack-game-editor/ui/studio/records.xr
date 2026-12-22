@@ -130,3 +130,10 @@ export struct WorkspaceProfile {
 export struct ShapeView {
     mesh:string, position:point3d, orientation:quaternion3d, extent:vector3d, tint:color, alpha:float
 }
+
+export struct PlaySetup {
+    available: bool, opened: bool, dirty: bool, scene: string, layout: int, fade: int,
+    hud: string, can-hud: bool, custom: bool, seats: int, player-id: string,
+    actor: string, candidate: string, candidates: int, can-assign: bool, can-add: bool,
+    last-binding: bool, keyboard: bool, touch: bool, gamepad: bool
+}

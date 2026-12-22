@@ -42,6 +42,24 @@ bool matchesNativeType(char code, Type type) {
 }
 } // namespace
 
+static LogicalResult verifyAxes(Operation *op, StringRef axes) {
+  if (axes != "xy" && axes != "xz" && axes != "yz" && axes != "xyz")
+    return op->emitOpError("expected spatial axes xy, xz, yz or xyz");
+  return success();
+}
+
+LogicalResult SpatialFiniteOp::verify() {
+  return verifyAxes(*this, getValue());
+}
+
+LogicalResult SpatialNormOp::verify() {
+  auto inputs = getInputs();
+  if (inputs.empty() || inputs.size() > 2 ||
+      inputs.front().getType() != inputs.back().getType())
+    return emitOpError("expected one or two matching points or vectors");
+  return verifyAxes(*this, getValue());
+}
+
 LogicalResult GeometryFunctionOp::verify() {
   Type point = Point2DType::get(getContext());
   Type worldPoint = Point3DType::get(getContext());

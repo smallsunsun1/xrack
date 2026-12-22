@@ -6146,8 +6146,11 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xrack"
 version = "0.15.0"
 dependencies = [
+ "js-sys",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
  "wgpu",
  "xrack-assets",
  "xrack-ecs",

@@ -291,6 +291,8 @@ impl GpuSelection {
             .ok_or_else(|| rejected.join(", "))
     }
     pub fn validate_device(&self, device: &w::Device, queue: &w::Queue) -> Result<(), String> {
+        #[cfg(target_family = "wasm")]
+        let _ = queue;
         if matches!(
             self.require,
             GpuRequirement::Query | GpuRequirement::Dedicated

@@ -29,6 +29,8 @@ impl SceneStack {
     }
     pub fn valid(&self, catalog: &SceneCatalog) -> bool {
         self.history.len() <= 256
+            && self.previous() != Some(self.current.as_str())
+            && self.history.windows(2).all(|pair| pair[0] != pair[1])
             && self
                 .history
                 .iter()
@@ -44,7 +46,14 @@ impl SceneStack {
                 .history
                 .pop()
                 .ok_or_else(|| invalid("Scene stack is empty"))?,
-            Destination::Replace(s) => s,
+            Destination::Replace(s) => {
+                // Replacing a shop or pause menu with its caller is also
+                // a return. A duplicate would leave Back pointing to itself.
+                if staged.previous() == Some(s.as_str()) {
+                    staged.history.pop();
+                }
+                s
+            }
             Destination::Push(s) => {
                 if s == self.current {
                     return Err(invalid("Cannot push the current scene"));

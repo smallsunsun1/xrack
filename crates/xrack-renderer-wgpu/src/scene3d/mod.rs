@@ -2287,6 +2287,7 @@ impl MeshCache {
 }
 
 impl SceneRenderer {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn ray_working_bytes(&self) -> (u64, u64) {
         self.ray.as_deref().map_or((0, 0), ray::View::working_bytes)
     }

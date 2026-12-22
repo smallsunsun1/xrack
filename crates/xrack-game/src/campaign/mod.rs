@@ -147,6 +147,13 @@ fn check_portable(registry: &Registry, data: &ComponentData) -> io::Result<()> {
             inv.validate()
                 .map_err(|_| invalid("Invalid carried inventory"))?;
         }
+        if name == "QuestLog" {
+            use xrack_ecs::Reflect;
+            let log = crate::objectives::QuestLog::from_fields(fields).map_err(io::Error::other)?;
+            if !log.valid() {
+                return Err(invalid("Invalid carried quest progress"));
+            }
+        }
     }
     Ok(())
 }

@@ -6,6 +6,9 @@ mod canvas_pixmaps;
 mod canvas_readback_web;
 mod canvas_shadow;
 pub(crate) mod canvas_tiles;
+// The native tile worker transfers GPU objects between Rust threads. On
+// the web a dedicated worker owns the complete surface and renderer.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod canvas_worker;
 pub(crate) mod controls;
 pub(crate) mod entry;

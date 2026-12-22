@@ -1,0 +1,104 @@
+// RAW: "xr.callback"{{.*}}name = "begin"
+// RAW: "xr.if"
+// RAW: "xr.for"
+// RAW: "xr.callback"{{.*}}name = "fixed"
+// RAW: "xr.enum_match"
+// CHECK: %[[SHARED:[0-9]+]] = "xr.make_record"{{.*}}xr.constant_decision = "true"
+// CHECK: "xr.enum_match"
+// CHECK-COUNT-3: "xr.enum_result"(%[[SHARED]])
+// CHECK: "xr.callback"{{.*}}name = "begin"
+// CHECK-NOT: "xr.if"
+// CHECK-NOT: "xr.for"
+// CHECK: "xr.callback"{{.*}}name = "choose"
+// CHECK: "xr.if"
+// CHECK: "xr.callback"{{.*}}name = "eager"
+// CHECK: "xr.call"{{.*}}value = "consume"
+// CHECK: "xr.callback"{{.*}}name = "fixed"
+// CHECK-NOT: "xr.enum_match"
+// CHECK-NOT: "xr.call"
+// CHECK: "xr.return"
+// CHECK: "xr.callback"{{.*}}name = "matches"
+// CHECK-NOT: "xr.enum_match"
+// CHECK: "xr.binary"{{.*}}value = "=="{{.*}}!xr.record<"GateEvent">
+// CHECK: "xr.callback"{{.*}}name = "matches-kind"
+// CHECK: "xr.enum_match"
+// CHECK: "xr.callback"{{.*}}name = "nested"
+// CHECK: "xr.enum_match"
+// CHECK-NOT: "xr.enum_match"
+// CHECK: "xr.return"
+
+enum Route { Hold, Aim, Chase, Attack(int), Phase { damage: int, bonus: int } }
+export enum GateEvent { Signal(string), Finished }
+struct Decision { active: bool, score: int }
+
+export component GameDispatch inherits Window {
+    private property <Route> preset: Route::Phase { bonus: 3, damage: 11 };
+    private property <bool> training: false;
+    out property <int> hits: 0;
+    out property <int> calls: 0;
+    private property <Route> live: Route::Hold;
+    private property <Decision> selected <- match root.live {
+        Hold => Decision { active: false, score: 0 },
+        Aim => Decision { active: false, score: 0 },
+        Chase => Decision { active: false, score: 0 },
+        Attack(points) => Decision { active: true, score: points },
+        Phase { damage, bonus } => Decision { active: true, score: damage + bonus },
+    };
+    out property <int> score <- root.selected.score;
+
+    callback begin();
+    begin => {
+        if root.training { root.hits += 100; } else { root.hits += 1; }
+        for unused in 0 { root.hits += 1000; }
+        root.hits += 2;
+    }
+    callback choose(int);
+    choose(mode) => {
+        if mode == 0 { root.live = Route::Aim; }
+        else if mode == 1 { root.live = Route::Chase; }
+        else if mode == 2 { root.live = Route::Attack(9); }
+        else { root.live = root.preset; }
+    }
+    callback consume() -> int;
+    consume => { root.calls += 1; 25 }
+    callback eager() -> int;
+    eager => {
+        let event = Route::Attack(root.consume());
+        match event {
+            Hold => 1, Aim => 2, Chase => 3, Attack(_) => 4,
+            Phase { damage: _, bonus: _ } => 5,
+        }
+    }
+    callback fixed() -> int;
+    fixed => {
+        match root.preset {
+            Hold => 0, Aim => 0, Chase => 0, Attack(_) => root.consume(),
+            Phase { bonus, damage } => damage * 10 + bonus,
+        }
+    }
+    callback nested(int) -> int;
+    nested(value) => {
+        let mode = Route::Attack(5);
+        match mode {
+            Hold => 0, Aim => 0, Chase => 0, Phase { damage: _, bonus: _ } => 0,
+            Attack(base) => match root.live {
+                Hold => base, Aim => base, Chase => base, Attack(points) => points + base,
+                Phase { damage, bonus } => base + damage + bonus + value,
+            },
+        }
+    }
+    callback matches(GateEvent, GateEvent) -> bool;
+    matches(left, right) => {
+        match left {
+            Signal(a) => match right { Signal(b) => a == b, Finished => false },
+            Finished => match right { Signal(_) => false, Finished => true },
+        }
+    }
+    callback matches-kind(GateEvent, GateEvent) -> bool;
+    matches-kind(left, right) => {
+        match left {
+            Signal(_) => match right { Signal(_) => true, Finished => false },
+            Finished => match right { Signal(_) => false, Finished => true },
+        }
+    }
+}

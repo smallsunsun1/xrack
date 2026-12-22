@@ -264,6 +264,8 @@ impl Default for MaterialGraph {
         }
     }
 }
+mod cache;
+pub(crate) use cache::CompiledGraphs;
 mod material;
 pub use material::{MaterialCall, SurfaceProgram};
 
@@ -302,43 +304,53 @@ enum ResultNode {
     Action(u32, Task),
 }
 impl Plan {
-    /// Each shared subtree is evaluated once. Conditions must be pure.
+    /// Follow only the chosen edges, in authoring order. Shared subtrees
+    /// are evaluated at most once per decision. Both predicates must be pure.
     pub fn choose(
         &self,
         check: impl Fn(Condition) -> bool,
         available: impl Fn(Task) -> bool,
     ) -> Option<(u32, Task)> {
         use ResultNode::*;
-        let mut results = [Fail; 64];
-        for &i in self.order.iter().rev() {
-            let node = &self.nodes[i];
-            let children = &self.next[i];
-            results[i] = match node.kind {
-                NodeKind::Check(c) => {
-                    let yes = check(c);
-                    if let Some(&to) = children.get(usize::from(!yes)) {
-                        results[to]
-                    } else if yes {
-                        Pass
-                    } else {
-                        Fail
-                    }
+        // Compilation rejects cycles and limits the graph to 64 nodes.
+        fn visit(
+            plan: &Plan,
+            i: usize,
+            results: &mut [Option<ResultNode>; 64],
+            check: &impl Fn(Condition) -> bool,
+            available: &impl Fn(Task) -> bool,
+        ) -> ResultNode {
+            if let Some(result) = results[i] {
+                return result;
+            }
+            let node = &plan.nodes[i];
+            let children = &plan.next[i];
+            let mut child = |&to: &usize| visit(plan, to, results, check, available);
+            let result = match node.kind {
+                NodeKind::Check(condition) => {
+                    let yes = check(condition);
+                    children
+                        .get(usize::from(!yes))
+                        .map(&mut child)
+                        .unwrap_or(if yes { Pass } else { Fail })
                 }
-                NodeKind::Act(t) if available(t) => Action(node.id, t),
+                NodeKind::Act(task) if available(task) => Action(node.id, task),
                 NodeKind::Select => children
                     .iter()
-                    .map(|&to| results[to])
+                    .map(child)
                     .find(|r| !matches!(r, Fail))
                     .unwrap_or(Fail),
                 NodeKind::Sequence => children
                     .iter()
-                    .map(|&to| results[to])
+                    .map(child)
                     .find(|r| !matches!(r, Pass))
                     .unwrap_or(Pass),
                 _ => Fail,
             };
+            results[i] = Some(result);
+            result
         }
-        match results[self.root] {
+        match visit(self, self.root, &mut [None; 64], &check, &available) {
             Action(id, t) => Some((id, t)),
             _ => None,
         }
@@ -656,5 +668,84 @@ impl Graph {
                     Guard::After(n) => elapsed >= n,
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn only_visit_reachable_and_unresolved_decision_nodes() {
+        let kinds = [
+            NodeKind::Select,
+            NodeKind::Check(Condition::InRange),
+            NodeKind::Check(Condition::Ready),
+            NodeKind::Act(Task::Cast),
+            NodeKind::Act(Task::Wait),
+            NodeKind::Act(Task::Withdraw),
+            NodeKind::Check(Condition::LowHealth(25)), // disconnected
+        ];
+        let graph = Graph {
+            entry: 1,
+            nodes: kinds
+                .into_iter()
+                .enumerate()
+                .map(|(i, kind)| Node {
+                    id: i as u32 + 1,
+                    kind,
+                    ..Default::default()
+                })
+                .collect(),
+            wires: [(1, 2), (1, 3), (1, 5), (2, 4), (2, 6), (3, 4)]
+                .into_iter()
+                .map(|(from, to)| Wire {
+                    from,
+                    to,
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let plan = graph.compile(Domain::Behavior).unwrap();
+        for (in_range, cast, expected, guards, tasks) in [
+            (
+                false,
+                true,
+                (6, Task::Withdraw),
+                vec![Condition::InRange],
+                vec![Task::Withdraw],
+            ),
+            (
+                true,
+                true,
+                (4, Task::Cast),
+                vec![Condition::InRange],
+                vec![Task::Cast],
+            ),
+            (
+                true,
+                false,
+                (5, Task::Wait),
+                vec![Condition::InRange, Condition::Ready],
+                vec![Task::Cast, Task::Wait],
+            ),
+        ] {
+            let seen = RefCell::new(Vec::new());
+            let attempted = RefCell::new(Vec::new());
+            let chosen = plan.choose(
+                |c| {
+                    seen.borrow_mut().push(c);
+                    c != Condition::InRange || in_range
+                },
+                |t| {
+                    attempted.borrow_mut().push(t);
+                    t != Task::Cast || cast
+                },
+            );
+            assert_eq!(chosen, Some(expected));
+            assert_eq!(seen.into_inner(), guards);
+            assert_eq!(attempted.into_inner(), tasks);
+        }
     }
 }

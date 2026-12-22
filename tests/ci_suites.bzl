@@ -33,6 +33,7 @@ def xrack_test_suites():
             "//tests:declarative_ui_aot_test",
             "//tests:declarative_ui_cli_test",
             "//tests:expressions_test",
+            "//tests:game_queries_test",
             "//tests:interpreter_parity_test",
             "//tests:mlir_filecheck_test",
             "//tests:mlir_lsp_test",

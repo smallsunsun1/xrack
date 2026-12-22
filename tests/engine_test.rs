@@ -1440,6 +1440,30 @@ fn offscreen_ring_applies_backpressure_and_preserves_submission_order() -> TestR
 }
 
 #[test]
+fn input_clock_accounts_for_repeated_jitter_and_restores_the_margin() {
+    use std::time::Instant;
+    use xrack::renderer::OffscreenPacer;
+    let mut pacer = OffscreenPacer::default();
+    let mut now = Instant::now();
+    for n in 0..24 {
+        let sample = pacer.input_deadline().unwrap_or(now);
+        now += Duration::from_millis(if n % 2 == 0 { 14 } else { 18 });
+        pacer.observe(sample, sample + Duration::from_millis(2), now);
+    }
+    // 14 ms of service, minus a 2 ms preparation and 4 ms of spread.
+    assert_eq!(pacer.input_deadline(), Some(now + Duration::from_millis(8)));
+    for _ in 0..16 {
+        let sample = pacer.input_deadline().unwrap_or(now);
+        now += Duration::from_millis(14);
+        pacer.observe(sample, sample + Duration::from_millis(2), now);
+    }
+    assert_eq!(
+        pacer.input_deadline(),
+        Some(now + Duration::from_micros(10500))
+    );
+}
+
+#[test]
 fn late_input_tracks_headroom_and_recovers_after_stalls() {
     use std::time::Instant;
     use xrack::renderer::OffscreenPacer;
@@ -3815,6 +3839,8 @@ fn cached_motion_matches_reprojection_and_invalidates_across_entities() -> TestR
         let stats = render.extract(&app.world, app.time(), alpha, limits)?;
         assert_eq!(stats.translated, 1);
         assert_eq!(stats.inspected, 2);
+        let same = render.extract(&app.world, app.time(), alpha, limits)?;
+        assert_eq!((same.inspected, same.updated), (0, 0));
         reference.invalidate();
         reference.extract(&app.world, app.time(), alpha, limits)?;
         for entity in [a, b] {
@@ -3829,6 +3855,52 @@ fn cached_motion_matches_reprojection_and_invalidates_across_entities() -> TestR
         }
         assert_eq!(app.world.get::<LocalTransform>(a).unwrap().0.origin().x, 1.);
     }
+    app.world
+        .get_mut::<LocalTransform>(a)
+        .unwrap()
+        .set_position(3., 4., 5.);
+    app.step()?;
+    let forward = render.extract(&app.world, app.time(), 0.25, limits)?;
+    assert_eq!(forward.translated, 1);
+    assert_eq!(render.projected_actor(a).unwrap().position, [1.5, 2.5, 3.5]);
+    // The previous rotational track stopped and may now leave the active set.
+    assert_eq!(
+        render
+            .extract(&app.world, app.time(), 0.5, limits)?
+            .inspected,
+        1
+    );
+    render.extract(&app.world, app.time(), 1., limits)?;
+    assert_eq!(render.projected_actor(a).unwrap().position, [3., 4., 5.]);
+    render.extract(&app.world, app.time(), 0.5, limits)?;
+    assert_eq!(render.projected_actor(a).unwrap().position, [2., 3., 4.]);
+    render.extract(&app.world, app.time(), 0.7, limits)?;
+    // A skipped tick changed the basis, even though the latest interval
+    // contains only a translation. A new mover must join the projection too.
+    app.world.get_mut::<LocalTransform>(a).unwrap().0 = Transform3D::from_trs(
+        Point3D::new(3., 4., 5.),
+        xrack::runtime::Quaternion3D::from_euler(Vector3D::new(0., 45., 0.)),
+        Vector3D::new(1., 1., 1.),
+    );
+    app.step()?;
+    app.world
+        .get_mut::<LocalTransform>(a)
+        .unwrap()
+        .set_position(4., 4., 5.);
+    app.step()?;
+    let jumped = render.extract(&app.world, app.time(), 0.25, limits)?;
+    assert_eq!(jumped.translated, 0);
+    reference.invalidate();
+    reference.extract(&app.world, app.time(), 0.25, limits)?;
+    assert_eq!(render.projected_actor(a), reference.projected_actor(a));
+    app.world
+        .get_mut::<LocalTransform>(b)
+        .unwrap()
+        .set_position(7., 0., 0.);
+    app.step()?;
+    render.extract(&app.world, app.time(), 0.5, limits)?;
+    assert_eq!(render.projected_actor(b).unwrap().position, [6., 0., 0.]);
+    assert_eq!(render.projected_actor(a).unwrap().position, [4., 4., 5.]);
     app.world.get_mut::<RenderStyle>(a).unwrap().tint = [1., 0.3, 0.5];
     let refreshed = render.extract(&app.world, app.time(), 0.94, limits)?;
     assert_eq!(refreshed.translated, 0);
@@ -3842,5 +3914,291 @@ fn cached_motion_matches_reprojection_and_invalidates_across_entities() -> TestR
         render.projected_actor(fresh).unwrap().position,
         [-20., 0., 0.]
     );
+    Ok(())
+}
+
+#[test]
+fn virtual_texture_feedback_publishes_the_most_visible_ready_tile_first() -> TestResult {
+    use std::{cell::RefCell, rc::Rc};
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let bytes = 8 * 8 * 4;
+    renderer.set_world_texture_limits(TextureLimits {
+        atlas_bytes: bytes * 6,
+        upload_bytes_per_frame: bytes,
+    })?;
+    let vertices = [
+        [-1., -1.],
+        [1., -1.],
+        [1., 1.],
+        [-1., -1.],
+        [1., 1.],
+        [-1., 1.],
+    ]
+    .map(|[x, y]| Vertex {
+        position: [x, y, 0.],
+        normal: [0., 0., 1.],
+        uv: [(x + 1.) * 0.32, (y + 1.) * 0.32],
+        bones: [0; 8],
+        weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+    })
+    .to_vec();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let calls = seen.clone();
+    let world = GpuWorld::register_stream(
+        "engine/texture-priority",
+        Batch {
+            capacity: 1,
+            vertices,
+            skin: Skin::Baked {
+                joints: 1,
+                palette: vec![Joint::default()],
+            },
+            texture: VirtualTexture {
+                edge: 8,
+                side: 2,
+                slots: 5,
+                uploads_per_frame: 4,
+                root: vec![16; bytes as usize],
+            },
+            volume: Volume {
+                origin: [-4.; 3],
+                spacing: 1.,
+                size: [9; 3],
+                bounces: 1,
+                reflectance: 0.5,
+            },
+        },
+        move |tile| {
+            calls.borrow_mut().push(tile);
+            Ok(Some(vec![255; bytes as usize]))
+        },
+    )?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_extensions(vec![world.name().into()]);
+    world.submit(Frame {
+        actors: vec![Actor::default()],
+        ..Default::default()
+    })?;
+    let mut previous = 0;
+    for i in 1..=24 {
+        app.set_extension_revision(i);
+        renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default())?;
+        let stats = world.statistics();
+        assert!(stats.uploads <= previous + 1);
+        previous = stats.uploads;
+        if previous == 4 {
+            break;
+        }
+    }
+    assert_eq!(
+        seen.borrow().first().copied(),
+        Some(Tile { mip: 0, x: 0, y: 0 })
+    );
+    assert_eq!(previous, 4);
+    let stats = world.statistics();
+    assert_eq!((stats.tile_replans, stats.pending_tiles), (0, 0));
+    assert!(stats.uploaded_taps > 0 && stats.upload_deferrals > 0);
+    Ok(())
+}
+
+#[test]
+fn moving_shards_match_full_projection_across_turns_teleports_and_rebinding() -> TestResult {
+    use std::time::Instant;
+    use xrack::{engine::RenderWorld, game::transform::GlobalTransform, runtime::Quaternion3D};
+    const COUNT: usize = 4096;
+    let mut app = GameApp::new(DT)?;
+    let mut fast = RenderWorld::default();
+    let mut reference = RenderWorld::default();
+    register(&mut fast, "engine/moving-groups", 1024)?;
+    register(&mut reference, "engine/checked-groups", 1024)?;
+    let actors = (0..COUNT)
+        .map(|i| {
+            let mut mesh = model();
+            if i % 31 == 0 {
+                mesh.transform = LocalTransform::at(-0.3, 0.1, 0.15).0;
+            }
+            app.world.spawn((
+                LocalTransform::at(i as f64, 0., 0.),
+                mesh,
+                RenderStyle::default(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let limits = MemoryLimits::default();
+    let mut incremental = Duration::ZERO;
+    let mut full = Duration::ZERO;
+    let mut reused = 0;
+    let mut projected = 0;
+    app.propagate();
+    fast.extract(&app.world, app.time(), 0., limits)?;
+    for step in 1..=8 {
+        for (i, &id) in actors.iter().enumerate() {
+            let z = if step < 6 {
+                step as f64 * 0.07
+            } else {
+                step as f64 * 0.07 + 100.
+            };
+            let local = app.world.get_mut::<LocalTransform>(id).unwrap();
+            local.set_position(i as f64, 0., z);
+            if step == 4 && i % 17 == 0 {
+                local.0 = Transform3D::from_trs(
+                    Point3D::new(i as f64, 0., z),
+                    Quaternion3D::from_euler(Vector3D::new(0., 30., 0.)),
+                    Vector3D::new(1., 1., 1.),
+                );
+            }
+            if step == 6 && i % 19 == 0 {
+                let pose = local.0;
+                *app.world.get_mut::<GlobalTransform>(id).unwrap() =
+                    GlobalTransform::stationary(pose);
+            }
+        }
+        if step == 7 {
+            app.world.get_mut::<Model>(actors[7]).unwrap().transform =
+                LocalTransform::at(0.25, 0., 0.).0;
+            app.world.get_mut::<RenderStyle>(actors[2200]).unwrap().tint = [0.7, 0.85, 1.];
+        }
+        app.step()?;
+        for alpha in [0.125, 0.5, 0.875] {
+            let start = Instant::now();
+            let measured = fast.extract(&app.world, app.time(), alpha, limits)?;
+            incremental += start.elapsed();
+            reused += measured.translated;
+            projected += measured.inspected;
+            reference.invalidate();
+            let start = Instant::now();
+            reference.extract(&app.world, app.time(), alpha, limits)?;
+            full += start.elapsed();
+            assert_eq!(measured.batches, 4);
+            assert_eq!(measured.visible, COUNT);
+            for &id in &actors {
+                assert_eq!(fast.slot(id), reference.slot(id));
+                assert_eq!(
+                    fast.projected_actor(id),
+                    reference.projected_actor(id),
+                    "step={step}, alpha={alpha}, actor={id:?}"
+                );
+            }
+        }
+    }
+    assert!(reused >= COUNT * 18, "reused={reused}");
+    eprintln!(
+        "moving-shards actors={COUNT} frames=24 inspected={projected} reused={reused} extract_us={} reconcile_us={}",
+        incremental.as_micros(),
+        full.as_micros()
+    );
+    Ok(())
+}
+
+#[test]
+fn linked_occupancy_matches_ordered_gpu_merge_across_device_sized_chunks() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    // The large group needs more bindings than the specialized kernel may
+    // request, even on a desktop adapter with generous WebGPU limits.
+    for count in [2usize, 7, 17] {
+        let make = |prefix: &str, share: bool| -> TestResult<Vec<GpuWorld>> {
+            (0..count)
+                .map(|i| -> TestResult<_> {
+                    let gpu = scene_fixture(
+                        &format!("engine/{prefix}-{count}-{i:02}"),
+                        4,
+                        false,
+                        [255; 4],
+                    )?;
+                    gpu.set_light_group(Some(prefix))?;
+                    gpu.set_light_reuse(share)?;
+                    Ok(gpu)
+                })
+                .collect()
+        };
+        let reference = make("ordered-grid", false)?;
+        let optimized = make("packed-grid", true)?;
+        let mut draw = |worlds: &[GpuWorld], step: i64| -> TestResult<_> {
+            let before = worlds[0].statistics().light_merge_dispatches;
+            for (i, world) in worlds.iter().enumerate() {
+                let actor = if i == 0 {
+                    Actor {
+                        radius: 1.5,
+                        ..Default::default()
+                    }
+                } else {
+                    Actor {
+                        position: [
+                            ((i as i64 + step) % 4) as f32 * 0.55 - 0.85,
+                            (i % 3) as f32 * 0.45 - 0.4,
+                            0.9 + (i / 8) as f32 * 0.36,
+                        ],
+                        scale: 0.19,
+                        radius: 1.5,
+                        ..Default::default()
+                    }
+                };
+                let emission = if step == 2 && i == count - 1 {
+                    [24., 2., 1.]
+                } else {
+                    [0.; 3]
+                };
+                world.submit_scene(
+                    Frame {
+                        actors: vec![actor],
+                        lights: vec![PointLight {
+                            position: [-0.8, 1., 3.],
+                            radius: 5.,
+                            power: [10., 16., 22.],
+                        }],
+                        ambient: [0.05; 3],
+                        indirect_gain: 1.,
+                        ..Default::default()
+                    },
+                    vec![Instance {
+                        emission,
+                        ..Default::default()
+                    }],
+                )?;
+            }
+            app.set_extensions(worlds.iter().map(|w| w.name().to_owned()).collect());
+            let image =
+                renderer.snapshot(&app.render_shared(), 112, 96, 1., &Interaction::default())?;
+            for world in worlds {
+                let stats = world.statistics();
+                assert_eq!(stats.light_peers, count - 1);
+                assert!(stats.last_error.is_none(), "{:?}", stats.last_error);
+            }
+            Ok((
+                image.rgba,
+                worlds[0].statistics().light_merge_dispatches - before,
+            ))
+        };
+        let mut last = None;
+        for step in 0..4 {
+            let (actual, calls) = draw(&optimized, step)?;
+            let (expected, baseline) = draw(&reference, step)?;
+            assert!(
+                actual == expected,
+                "occupancy differs at {count} participants, step {step}"
+            );
+            assert_eq!(baseline, count as u64 * 2);
+            if step == 2 {
+                assert_eq!(calls, baseline, "emitter overlap must retain order");
+            } else {
+                assert!(calls > 0 && calls < baseline, "count={count} calls={calls}");
+            }
+            if let Some(previous) = last {
+                assert!(
+                    previous != actual,
+                    "a moving occluder must affect the image"
+                );
+            }
+            last = Some(actual);
+        }
+    }
     Ok(())
 }

@@ -1,0 +1,51 @@
+const {readFile} = require("node:fs/promises");
+const http = require("node:http");
+const {join} = require("node:path");
+const {chromium} = require("playwright-core");
+
+function packagePath(mode) {
+    return join(__dirname, "..", mode === "full" ? "pkg" : "pkg-" + mode);
+}
+
+function createServer(site, encodedWasm) {
+    const mime = {json: "application/json", html: "text/html", js: "text/javascript", wasm: "application/wasm"};
+    return http.createServer(async (request, response) => {
+        const path = request.url.split("?")[0];
+        if (path === "/empty") {
+            response.writeHead(200, {"Content-Type":"text/html"});
+            response.end('<!doctype html><link rel="icon" href="data:,"><canvas style="width:320px;height:180px"></canvas>');
+            return;
+        }
+        if (path === "/echo" && request.method === "POST") {
+            response.writeHead(200, {"Content-Type":"application/octet-stream"});
+            request.pipe(response);
+            return;
+        }
+        const file = path === "/" ? "index.html" : path.slice(1);
+        try {
+            if (!/^[a-z0-9_/-]+\.(html|js|wasm|json)$/i.test(file)) throw Error("unknown asset");
+            if (encodedWasm && file === "xrack_web_example_bg.wasm" &&
+                request.headers["accept-encoding"]?.split(/, */).includes("br")) {
+                response.writeHead(200, {"Content-Type": mime.wasm, "Content-Encoding":"br",
+                    "Content-Length":encodedWasm.length, "Vary":"Accept-Encoding"});
+                response.end(encodedWasm);
+                return;
+            }
+            const bytes = await readFile(join(site, file));
+            response.writeHead(200, {"Content-Type": mime[file.split(".").pop()]});
+            response.end(bytes);
+        } catch {
+            response.writeHead(404).end();
+        }
+    });
+}
+
+function launch() {
+    return chromium.launch({
+        ...(process.env.XRACK_CHROME ? {executablePath: process.env.XRACK_CHROME} : {channel: "chrome"}),
+        args: process.env.XRACK_SOFTWARE_GPU === "1"
+            ? ["--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] : [],
+    });
+}
+
+module.exports = {createServer, launch, packagePath};

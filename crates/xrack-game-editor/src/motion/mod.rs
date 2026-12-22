@@ -82,7 +82,13 @@ fn change_interpolation(track: &mut MeshAnimationTrack, name: &str) -> io::Resul
     use MeshInterpolation::*;
     // Preserve the imported tangents until an explicit interpolation edit.
     if track.interpolation == CubicSpline {
-        track.values = track.values.chunks_exact(3).map(|s| s[1]).collect();
+        track.values = track
+            .values
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|s| s[1])
+            .collect();
     }
     track.interpolation = match name {
         "step" => Step,

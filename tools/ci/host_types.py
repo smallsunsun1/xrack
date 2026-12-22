@@ -37,11 +37,15 @@ def generated(rows: list[dict[str, Any]]) -> dict[str, str]:
     mobile = subprocess.check_output(
         ["rustfmt", "--edition", "2024", "--emit", "stdout"], text=True, input=mobile
     ).rstrip()
+    web = "\n".join(
+        f'            "{item["name"]}" => "{item["typescript"]}",' for item in rows
+    )
     cpp = table("cpp", "SCALARS")
     lists = [item["name"] for item in rows if item["model"] and item["cpp"]]
     cpp += "\nMODEL_ELEMENTS = {" + ", ".join(map(json.dumps, lists)) + "}"
     return {
         "crates/xrack-codegen/src/types.rs": rust,
+        "crates/xrack-codegen/src/web/mod.rs": web,
         "crates/xrack-compiler/src/mobile_bindings.rs": mobile,
         "bindings/cpp/generate.py": cpp,
         "bindings/python/xrack/stubgen.py": table("python", "SCALARS"),
@@ -63,6 +67,8 @@ def main() -> int:
         prefix = "# " if name.endswith(".py") else "// "
         if name.endswith("types.rs"):
             prefix = "        " + prefix
+        if name.endswith("web/mod.rs"):
+            prefix = "            " + prefix
         start = original.index(prefix + BEGIN) + len(prefix + BEGIN)
         stop = original.index(prefix + END, start)
         updated = original[:start] + "\n" + fragment + "\n" + original[stop:]
@@ -75,7 +81,7 @@ def main() -> int:
         sys.exit(
             "Run python3 tools/ci/host_types.py --write to refresh " + ", ".join(stale)
         )
-    print(f"Checked {len(rows)} portable scalar mappings across five host languages")
+    print(f"Checked {len(rows)} portable scalar mappings across six host languages")
     return 0
 
 

@@ -89,6 +89,7 @@ impl Editor {
             )?
         } else {
             self.gameplay.stop();
+            self.levels.suspended.clear();
             false
         };
         ui.set_project_hud(active);

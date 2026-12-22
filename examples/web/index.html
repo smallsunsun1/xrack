@@ -37,7 +37,7 @@
     <canvas id="ring" aria-label="3D ring"></canvas>
   </article>
   <footer><span>Click a button or type into the name field.</span>
-    <nav><a href="?backend=auto">Auto</a> · <a href="?backend=webgpu">WebGPU</a><span id="gl"> · <a href="?backend=webgl2">WebGL 2</a></span></nav>
+    <nav><span id="sdk" hidden><a href="./workers.html">Phase Lock</a> · <a href="./relay.html">Beacon Relay</a> · <a href="./sdk.html">Web API</a> · </span><a href="?backend=auto">Auto</a> · <a href="?backend=webgpu">WebGPU</a><span id="gl"> · <a href="?backend=webgl2">WebGL 2</a></span></nav>
   </footer>
 </main>
 <script type="module">
@@ -56,6 +56,7 @@
   }
   try {
     await init();
+    document.querySelector("#sdk").hidden = !sdk.HostProbe;
     document.querySelector("#gl").hidden = !sdk.supports_webgl();
     await mount("counter");
     const app = await mount("native");

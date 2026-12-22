@@ -416,6 +416,9 @@ impl<'a> Generator<'a> {
             OperationKind::PhysicsFunction => self.emit_physics_function(op, context, value)?,
             OperationKind::GeometryFunction => self.emit_geometry(op, context, value)?,
             OperationKind::MathFunction => self.emit_math_function(op, context, value)?,
+            OperationKind::SpatialNorm | OperationKind::SpatialFinite => {
+                self.emit_spatial_query(op, context, value)?
+            }
             OperationKind::StringSplit => {
                 let input = self.text_fragment(self.operand(op, 0)?, context)?;
                 let separator = self.text_fragment(self.operand(op, 1)?, context)?;
@@ -452,7 +455,8 @@ impl<'a> Generator<'a> {
             OperationKind::ModelSumPrefix
             | OperationKind::ModelNumericBound
             | OperationKind::ModelNearestIndex
-            | OperationKind::ModelIndexOf => self.emit_model_query(op, context, value)?,
+            | OperationKind::ModelIndexOf
+            | OperationKind::ModelFind => self.emit_model_query(op, context, value)?,
             OperationKind::ColorFunction => self.emit_color_function(op, context, value)?,
             OperationKind::FormatFixed => self.emit_format_fixed(op, context, value)?,
             OperationKind::Round => {

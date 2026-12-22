@@ -1086,16 +1086,17 @@ impl Shadows {
                 &bytes,
                 wgpu::BufferUsages::UNIFORM,
             );
-            for &index in &shadow.particle_batches {
-                if index >= particles.len() {
-                    worlds[index - particles.len()].prepare_view(
-                        ctx.device,
-                        ctx.encoder,
-                        &camera,
-                        detail,
-                    );
-                }
-            }
+            let casters = shadow
+                .particle_batches
+                .iter()
+                .filter_map(|index| index.checked_sub(particles.len()).map(|slot| &worlds[slot]));
+            super::world::ShadowBatch::prepare_view(
+                casters,
+                ctx.device,
+                ctx.encoder,
+                &camera,
+                detail,
+            );
             let globals = pipelines.camera_group(ctx.device, &camera, [tile.size; 2]);
             let mut pass = crate::viewport_gpu_timing::render_pass(
                 ctx.encoder,

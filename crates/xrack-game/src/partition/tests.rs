@@ -266,6 +266,35 @@ fn cell_handoff_waits_for_authoritative_data() -> io::Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn stopped_runtime_releases_queued_world_saves() -> Result<(), Box<dyn std::error::Error>> {
+    let mut reg = Registry::default();
+    reg.register::<Status>("status")?;
+    let mut world = World::new();
+    let mut partition = catalog()?;
+    let worker = tokio::runtime::Builder::new_current_thread().build()?;
+    let folder = std::env::temp_dir().join(format!("xrack-stopped-writer-{}", std::process::id()));
+    let slot = folder.join("world.json");
+    let queue = JournalQueue::new(&slot, &partition, worker.handle())?;
+    drop(worker);
+    let reader = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    for _ in 0..2 {
+        frame(&mut partition, &mut world, &reg, &[only(0)])?;
+        let save = queue.submit(&mut partition, &mut world, &reg)?;
+        let error = reader
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), save.finish()).await
+            })?
+            .unwrap_err();
+        assert_eq!(error.to_string(), "world writer stopped");
+    }
+    assert!(!slot.exists());
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn async_journal_coalesces_snapshots_and_never_overwrites_a_newer_tick()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("xrack-journal-{}", std::process::id()));

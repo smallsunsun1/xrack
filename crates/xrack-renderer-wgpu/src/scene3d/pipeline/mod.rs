@@ -1439,6 +1439,31 @@ fn build_receiver(
     build_receiver_for(device, receiver, &MaterialHooks::default().prepare(""))
 }
 
+fn planar_mesh_shader(device: &wgpu::Device, source_text: &str) -> wgpu::ShaderModule {
+    mesh_shader(
+        device,
+        source_text,
+        (0, ShaderTextureKinds::PLANAR),
+        (false, None, false, false, None),
+        (None, 0),
+    )
+}
+
+// Portable UI shaders use WGSL directly. The Naga input variant also
+// links its validator into WebGPU, even if no scene pipeline is requested.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown", not(feature = "web-3d")))]
+fn build_receiver_for(
+    device: &wgpu::Device,
+    _receiver: super::render_world::Receiver,
+    source_text: &str,
+) -> wgpu::ShaderModule {
+    planar_mesh_shader(device, source_text)
+}
+
+#[cfg(any(
+    not(all(target_arch = "wasm32", target_os = "unknown")),
+    feature = "web-3d"
+))]
 fn build_receiver_for(
     device: &wgpu::Device,
     receiver: super::render_world::Receiver,
@@ -1463,13 +1488,7 @@ fn build_receiver_for(
     }
     .and_then(|m| naga_ir::specialize_material_receiver(m, taps, global, single));
     let Ok(module) = m.inspect_err(|error| tracing::warn!(%error,"XRG receiver fallback")) else {
-        return mesh_shader(
-            device,
-            source_text,
-            (0, ShaderTextureKinds::PLANAR),
-            (false, None, false, false, None),
-            (None, 0),
-        );
+        return planar_mesh_shader(device, source_text);
     };
     if std::env::var_os("XRACK_XRG_DUMP").is_some() {
         let layout = if single { "adaptive" } else { "single-word" };
@@ -1482,13 +1501,7 @@ fn build_receiver_for(
 }
 
 pub(super) fn standard_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
-    mesh_shader(
-        device,
-        &MaterialHooks::default().prepare(""),
-        (0, ShaderTextureKinds::PLANAR),
-        (false, None, false, false, None),
-        (None, 0),
-    )
+    planar_mesh_shader(device, &MaterialHooks::default().prepare(""))
 }
 
 fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {

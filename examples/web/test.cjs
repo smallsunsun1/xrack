@@ -1,26 +1,10 @@
 // Browser integration tests for the packaged site. No dev server or internet needed.
 const assert = require("node:assert/strict");
-const {readFile} = require("node:fs/promises");
-const {createServer} = require("node:http");
-const {join} = require("node:path");
-const {chromium} = require("playwright-core");
+const {createServer, launch, packagePath} = require("./tests/browser.cjs");
 
 const mode = process.argv[2] || "full";
 assert(["full", "2d", "2d-gl"].includes(mode), "Expected full, 2d or 2d-gl");
-const site = join(__dirname, mode === "full" ? "pkg" : "pkg-" + mode);
-const mime = {html: "text/html", js: "text/javascript", wasm: "application/wasm"};
-const server = createServer(async (request, response) => {
-    const path = request.url.split("?")[0];
-    const file = path === "/" ? "index.html" : path.slice(1);
-    try {
-        if (!/^[a-z0-9_/-]+\.(html|js|wasm)$/i.test(file)) throw Error("unknown asset");
-        const bytes = await readFile(join(site, file));
-        response.writeHead(200, {"Content-Type": mime[file.split(".").pop()]});
-        response.end(bytes);
-    } catch {
-        response.writeHead(404).end();
-    }
-});
+const server = createServer(process.env.XRACK_WEB_DIR || packagePath(mode));
 
 async function exercise(browser, mode, scale, hasScene) {
     const page = await browser.newPage({deviceScaleFactor: scale, hasTouch: true, viewport: {width: 920, height: 840}});
@@ -85,6 +69,22 @@ async function exercise(browser, mode, scale, hasScene) {
         await cdp.send("Input.imeSetComposition", {text: "pi", selectionStart: 2, selectionEnd: 2});
         await cdp.send("Input.insertText", {text: "拼"});
         assert.equal(await name(), "Atla中文拼");
+        // Exercise ClipboardEvent without reading or modifying the machine's clipboard.
+        await page.keyboard.press("ControlOrMeta+a");
+        const helper = await page.evaluate(() => {
+            const el = document.activeElement;
+            const data = new DataTransfer();
+            const send = type => el.dispatchEvent(new ClipboardEvent(type, {
+                clipboardData: data, cancelable: true, bubbles: true
+            }));
+            send("copy");
+            const copied = data.getData("text/plain");
+            send("cut");
+            const afterCut = demo.apps.get("native").text();
+            send("paste");
+            return {copied, afterCut, afterPaste: demo.apps.get("native").text()};
+        });
+        assert.deepEqual(helper, {copied:"Atla中文拼", afterCut:"", afterPaste:"Atla中文拼"});
         await native.tap({position: {x: 80, y: 120}});
         assert.equal(await count("native"), 1);
 
@@ -105,7 +105,10 @@ async function exercise(browser, mode, scale, hasScene) {
         assert.equal(await count("counter"), 0);
         await page.mouse.click(bounds.x + bounds.width * .8, bounds.y + bounds.height * .72);
         assert.equal(await count("counter"), 1);
+        await require("./tests/accessibility.cjs")(page);
         await page.evaluate(() => { demo.unmount("counter"); demo.unmount("native"); });
+        assert.equal(await page.locator("[data-index]").count(), 0);
+        assert.equal(await counter.getAttribute("aria-owns"), null);
         assert.equal(await page.locator("textarea").count(), 0);
         assert.equal(errors.length, 0, errors.join("\n"));
         console.log(mode, backend, "DPR", scale, "passed");
@@ -121,12 +124,15 @@ async function main() {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     let browser;
     try {
-        browser = await chromium.launch({
-            ...(process.env.XRACK_CHROME ? {executablePath: process.env.XRACK_CHROME} : {channel: "chrome"}),
-            args: process.env.XRACK_SOFTWARE_GPU === "1"
-                ? ["--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] : [],
-        });
+        browser = await launch();
+        if (mode === "full") await require("./tests/sdk.cjs")(browser, "http://127.0.0.1:" + server.address().port + "/");
         await exercise(browser, "webgpu", 2, mode === "full");
+        if (mode === "full") {
+            const base = "http://127.0.0.1:" + server.address().port + "/";
+            const software = process.env.XRACK_SOFTWARE_GPU === "1";
+            await require("./tests/workers.cjs")(browser, base, software);
+            await require("./tests/relay.cjs")(browser, base, software);
+        }
         if (mode !== "2d") {
             await exercise(browser, "webgl2", 1, false);
             await exercise(browser, "fallback", 2, false);

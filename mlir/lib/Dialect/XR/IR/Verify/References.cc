@@ -350,6 +350,12 @@ LogicalResult ModelItemOp::verify() {
   return emitOpError("unknown model item");
 }
 
+LogicalResult ModelFindOp::verify() {
+  if (getResult().getType() != repeatedItemType(getModel().getType()))
+    return emitOpError("model row type must match the fallback and result");
+  return success();
+}
+
 LogicalResult ModelAtOp::verify() {
   if (getResult().getType() != repeatedItemType(getModel().getType()))
     return emitOpError("model row type must match the fallback and result");

@@ -45,33 +45,45 @@ impl<'a> Generator<'a> {
         let variants = self.enums.get(name.as_ref()).ok_or("unknown enum schema")?;
         let subject = arg(0)?;
         let name = ident(&name);
-        let arms = op
-            .children_of(OperationKind::EnumCase)
-            .map(|case| {
-                let ordinal = case
-                    .integer_attribute("ordinal")
-                    .and_then(|index| usize::try_from(index).ok())
-                    .ok_or("invalid enum case ordinal")?;
-                let variant = variants.get(ordinal).ok_or("unknown enum case variant")?;
-                let scope = case.attr("name")?;
-                let fields = variant
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .map(|(index, field)| {
-                        let binding = enum_binding_ident(&format!("{scope}_{index}"));
-                        (ident(&field.name), quote!(#binding))
-                    })
-                    .collect::<Vec<_>>();
-                let pattern = enum_variant_tokens(&name, variant, &fields)?;
-                let result = case
-                    .children_of(OperationKind::EnumResult)
-                    .next()
-                    .ok_or("missing enum case result")?;
-                let body = self.expr_in(self.operand(result, 0)?, context)?;
-                Ok(quote!(#pattern => #body,))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let mut groups: Vec<(Vec<TokenStream>, TokenStream)> = Vec::new();
+        let mut shared = std::collections::HashMap::new();
+        for case in op.children_of(OperationKind::EnumCase) {
+            let ordinal = case
+                .integer_attribute("ordinal")
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or("invalid enum case ordinal")?;
+            let variant = variants.get(ordinal).ok_or("unknown enum case variant")?;
+            let scope = case.attr("name")?;
+            let fields = variant
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| {
+                    let binding = enum_binding_ident(&format!("{scope}_{index}"));
+                    (ident(&field.name), quote!(#binding))
+                })
+                .collect::<Vec<_>>();
+            let pattern = enum_variant_tokens(&name, variant, &fields)?;
+            let result = case
+                .children_of(OperationKind::EnumResult)
+                .next()
+                .ok_or("missing enum case result")?;
+            // Only fieldless variants can share a Rust pattern without
+            // introducing arm-specific bindings. Use MLIR value identity.
+            if variant.fields.is_empty() {
+                let value = result.operand(0).ok_or("missing enum result value")?;
+                let group = *shared.entry(value).or_insert(groups.len());
+                if let Some((patterns, _)) = groups.get_mut(group) {
+                    patterns.push(pattern);
+                    continue;
+                }
+            }
+            let body = self.expr_in(self.operand(result, 0)?, context)?;
+            groups.push((vec![pattern], body));
+        }
+        let arms = groups
+            .into_iter()
+            .map(|(patterns, body)| quote!(#(#patterns)|* => #body,));
         Ok(quote!(match #subject { #(#arms)* }))
     }
 

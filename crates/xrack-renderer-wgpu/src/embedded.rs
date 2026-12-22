@@ -596,6 +596,38 @@ impl EmbeddedView {
         }
     }
 
+    /// Route a physical mouse or pen through the same contact stream as the
+    /// desktop preview. TouchArea handlers need the original modifier state.
+    pub fn mouse_contact(
+        &mut self,
+        id: u64,
+        event: EmbeddedPointer,
+        modifiers: xrack_runtime::KeyModifiers,
+    ) -> bool {
+        let contact = PointerContact {
+            id,
+            primary: true,
+            event: PointerEvent {
+                modifiers,
+                ..PointerEvent::default()
+            },
+        };
+        let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
+        match event {
+            EmbeddedPointer::Down(point) => {
+                self.finish_native_preedit_for_pointer(point);
+                self.scene.press_contact(contact, point, false)
+            }
+            EmbeddedPointer::Move(point) => self.scene.move_contact(contact, point),
+            EmbeddedPointer::Up(point) => self.scene.finish_contact(contact, point, true, false),
+            EmbeddedPointer::Cancel => {
+                self.scene
+                    .finish_contact(contact, Point::default(), false, true)
+            }
+            EmbeddedPointer::Leave => self.scene.leave(),
+        }
+    }
+
     /// Route a touch contact using host-local coordinates and an ID stable until its terminal event.
     pub fn touch(&mut self, id: u64, phase: EmbeddedTouchPhase, point: Point) -> bool {
         self.touch_at(id, phase, point, Instant::now())
@@ -609,6 +641,17 @@ impl EmbeddedView {
         phase: EmbeddedTouchPhase,
         point: Point,
         sampled_at: Instant,
+    ) -> bool {
+        self.touch_with_modifiers_at(id, phase, point, sampled_at, Default::default())
+    }
+
+    pub fn touch_with_modifiers_at(
+        &mut self,
+        id: u64,
+        phase: EmbeddedTouchPhase,
+        point: Point,
+        sampled_at: Instant,
+        modifiers: xrack_runtime::KeyModifiers,
     ) -> bool {
         let _ = self.scene.take_touch_keyboard_request();
         if !self.scene.window_status().active || !point.x.is_finite() || !point.y.is_finite() {
@@ -639,6 +682,7 @@ impl EmbeddedView {
             primary,
             event: PointerEvent {
                 is_touch: true,
+                modifiers,
                 ..PointerEvent::default()
             },
         };

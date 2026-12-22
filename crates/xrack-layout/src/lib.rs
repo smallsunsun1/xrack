@@ -5,6 +5,7 @@ mod input;
 pub mod item;
 mod overlay;
 mod scene_item_pick;
+pub mod semantics;
 mod session;
 #[doc(hidden)]
 pub use session::WindowSession;

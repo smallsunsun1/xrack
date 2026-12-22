@@ -69,15 +69,19 @@ impl Interface<'_> {
             return Ok(format!("Array<{}>", self.ty(element)?));
         }
         let ts = match raw {
-            "string" => "string",
-            "bool" => "boolean",
-            "int" => "bigint",
-            "float" | "length" | "color" => "number",
+            // Begin generated host types from bindings/host/types.json
             "point2d" => "{ x: number; y: number }",
             "point3d" => "{ x: number; y: number; z: number }",
+            "bool" => "boolean",
+            "int" => "bigint",
+            "float" => "number",
+            "string" => "string",
             "Date" => "{ year: number; month: number; day: number }",
             "Time" => "{ hour: number; minute: number; second: number }",
             "ColorScheme" => "'system' | 'light' | 'dark'",
+            "length" => "number",
+            "color" => "number",
+            // End generated host types
             name if self.records.contains_key(name) => return camel(name, true),
             name => return Err(format!("unsupported public browser type '{name}'")),
         };
@@ -121,7 +125,7 @@ pub fn generate_web_bindings(schema: &Value) -> Result<String> {
         #[allow(non_snake_case, unused_imports, unused_mut)]
         mod __xr_web {
             use ::wasm_bindgen::prelude::*;
-            use ::xrack::web::bindings::{self as bridge, WebValue, WebSubscription, Function, HtmlCanvasElement};
+            use ::xrack::web::bindings::{self as bridge, WebValue, WebSubscription, HtmlCanvasElement};
             #[wasm_bindgen(typescript_custom_section)]
             const TYPES: &str = #typescript;
             #generated

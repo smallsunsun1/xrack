@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>XRack · Phase Lock</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #101422; color: #f5f7ff; font: 16px/1.5 system-ui,sans-serif; }
+  main { width: min(calc(100% - 32px), 800px); margin: 4vh auto; }
+  header, footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  a { color: #67ffd2; }
+  h1 { font-size: 25px; letter-spacing: -.03em; }
+  h2 { font-size: 17px; margin: 0; }
+  output, p { color: #b5c3de; }
+  #stage { width: 100%; aspect-ratio: 800 / 448; overflow: hidden; }
+  #game { width: 800px; height: 448px; display:block; transform-origin: 0 0; }
+  footer { margin: 22px 0; padding: 20px 0; border-top: 1px solid #384363; }
+  footer section { flex: 1 1 270px; }
+  #counter { width: min(100%, 320px); height: 160px; display: block; border-radius: 12px; }
+  button { background:#1f2842; border:1px solid #677799; border-radius:9px; padding:8px 15px; font:inherit; color:inherit; }
+</style>
+<main>
+  <a href="./">← Playground</a>
+  <header><h1>Phase Lock</h1><output id="status" role="status">Starting…</output></header>
+  <div id="stage"><canvas id="game" aria-label="Phase Lock"></canvas></div>
+  <footer>
+    <section>
+      <h2>Two canvases, two workers</h2>
+      <p>Lock each plate as the cursor crosses the mint strip. The counter runs independently.</p>
+      <a id="switch" href="?main">Run on the main thread</a>
+    </section>
+    <canvas id="counter" aria-label="Independent counter"></canvas>
+  </footer>
+</main>
+<script type="module">
+  import {mountWorker} from "./worker.js";
+  const game = document.querySelector("#game");
+  const counter = document.querySelector("#counter");
+  const status = document.querySelector("#status");
+  const main = new URLSearchParams(location.search).has("main");
+  const handles = [];
+  const lifetime = new AbortController();
+  const fit = () => { game.style.transform = "scale(" + (game.parentElement.clientWidth / 800) + ")"; };
+  const observer = new ResizeObserver(fit);
+  fit();
+  observer.observe(game.parentElement);
+  function fail(error) {
+      status.textContent = String(error);
+      console.error(error);
+  }
+  try {
+      if (main) {
+          const sdk = await import("./xrack_web_example.js");
+          await sdk.default();
+          handles.push(await sdk.game(game));
+          handles.push(await sdk.start(counter, false, "auto"));
+          status.textContent = "Main thread · WebGPU";
+          const link = document.querySelector("#switch");
+          link.href = "./workers.html";
+          link.textContent = "Run in workers";
+          document.querySelector("h2").textContent = "Two canvases, main thread";
+      } else {
+          const url = new URL("./entry.js", location.href);
+          // Compile once. Each worker instantiates the same immutable module
+          // with its own linear memory, application state and GPU device.
+          const module = await WebAssembly.compileStreaming(fetch("./xrack_web_example_bg.wasm"));
+          const start = (canvas, kind) => mountWorker(canvas, url, {
+              data: {kind, module}, signal: lifetime.signal, onError: fail
+          });
+          handles.push(...await Promise.all([start(game, "game"), start(counter, "counter")]));
+          status.textContent = "Workers · " + handles.map(h => h.backend).join(" / ");
+      }
+      window.views = handles;
+  } catch (error) {
+      lifetime.abort();
+      for (const view of handles) view.free();
+      fail(error);
+  }
+</script>
+</html>

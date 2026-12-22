@@ -17,6 +17,21 @@ project="$work/Field.xrgame"
 
 Press Play, enter the board, buy a blade for 10 of the 35 starting coins and equip it. Save and travel to the arena. The placement belongs to the new scene. The equipment and 25 remaining coins belong to the same player. Try the platform scene, go back and load a checkpoint. See the [controls and assets](../templates/field-kit/README.md) and [integration tests](../examples/game-editor/gameplay_test/campaign.rs).
 
+## Edit play settings
+
+Open the scene dropdown in the Studio toolbar. Choose **Play settings** in the project browser with Play stopped. Select a viewport layout, adjust the transition in 50 ms steps and enable a project HUD. The HUD button uses the configured source or `ui/hud.xr`. Continue editing that file with the language extension.
+
+Choose a player and scene independently. The lower actor selector lists input-enabled placements and existing assignments. **Add player** creates a new seat bound to a free actor. **Assign** binds the selected seat to that actor for the selected scene. **Unassign** leaves a seat in its other scenes. Removing its final mapping removes the seat. Each seat has a stable ID, even when different scenes use different actor numbers.
+
+Keyboard and touch each have one owner at a time. Assigning either to another player transfers that device. Several players can opt into gamepads. **Apply** validates the draft and replaces the project file atomically. **Cancel** leaves the file alone. When another editor replaces `play.json`, review its changes before applying a fresh draft. The UI and Rust hosts use the same schema. Keep custom IDs, portable components, shop rules, the save ID and global facts in `play.json`.
+
+To capture the settings panel for review, use the same snapshot tool as for the scene.
+
+```sh
+"$editor" snapshot --project "$project" --scene 1 --view play-settings \
+    --locale en-US --output "$work/settings.png"
+```
+
 ## Author the interface
 
 Place source, imports, translations, fonts and images under `ui/`. Set `"hud": "ui/hud.xr"` in `play.json`. Export an embeddable `GameHud` component. The host mounts it in the game's existing viewport. The root window, keyboard focus, GPU renderer and event loop remain host owned.
@@ -50,6 +65,9 @@ All recognized properties and signals are optional. The [interface contract](../
 | `loading`, `paused`, `can-back`, `has-skill` | bool | Travel, clock and available actions |
 | `gold`, `health`, `max-health`, `mana`, `tick`, `players` | int | Live simulation values |
 | `item-ids`, `item-counts`, `equipped` | [int] | Parallel inventory columns, equipped is 0 or 1 |
+| `offer-ids`, `offer-prices`, `offer-currencies` | [int], [int], [string] | Read-only shop catalog in project order |
+| `quest-stage`, `quest-count`, `quest-progress`, `quest-target` | int | Zero-based stage, stage count, current credit and goal |
+| `quest-complete` | bool | All stages of a nonempty quest have completed |
 | `fact-keys`, `setting-keys` | [string] | Keys for story facts and user settings |
 | `fact-values`, `setting-values` | [int] | Values at matching indices |
 | `dialogue`, `accept-text`, `decline-text` | string | Active dialogue and choices |
@@ -70,13 +88,13 @@ Studio watches linked sources. A bad HUD edit leaves the last working component 
 
 Give each seat a stable string `id` and an `actors` map from scene names to local placement IDs. A menu may omit every placement. The inventory owner in one scene can have a different ID in the next. Use `globals` to name facts that should survive transitions, including currency, dialogue flags and objective counters. The other facts remain local.
 
-A player may declare `carry` for registered, portable component data. Use `GameProfile::allow_carry` to opt a reflected component into this policy. Scene-local entity references cannot travel in portable data. Enable `carry_vitals` only when the actor has combat attributes in every participating scene. Restoration clamps health and mana to the destination limits.
+A player may declare `carry` for registered, portable component data. The standard host permits `Inventory` and `QuestLog`. Use `GameProfile::allow_carry` to opt another reflected component into this policy. Scene-local entity references cannot travel in portable data. Enable `carry_vitals` only when the actor has combat attributes in every participating scene. Restoration clamps health and mana to the destination limits.
 
 Set `keyboard` or `touch` on at most one player per device type. Multiple gamepad seats are allowed. An unassigned controller claims a free compatible seat. Disconnecting releases that seat. Explicit hosts can use `join_player` and `leave_player`. Physical device handles never go to disk. Key bindings follow the seat when another scene offers the same action.
 
 Choose `shared`, `auto`, `horizontal` or `vertical` in `views`. A split viewport has its own camera and pointer projection. Stable seat order determines tile order. Four seats share one simulation and one set of assets. In the portable player, all camera neighborhoods participate in the cell budget before forecast cells. Prefetched geometry is invisible until an observer reaches it.
 
-The scene stack validates the destination before committing. Studio prepares a world from its loaded documents. The portable player starts a background preload while fading out. The old session stays active on a failed handoff. Set `fade_ms` to zero for a direct transition. Pausing preserves the current sub-frame pose. Stepping advances the committed tick.
+The scene stack validates the destination before committing. Studio retains the last local checkpoint of each visited level in memory until Play stops. Returning to that level restores its clock and actors, then applies the latest portable player state. The portable player starts a background preload while fading out. The old session stays active on a failed handoff. Set `fade_ms` to zero for a direct transition. Pausing preserves the current sub-frame pose. Stepping advances the committed tick.
 
 Use a stable `save_id` for an installed desktop game that can move between directories. Without it, saves are scoped to the installation path. Installed players keep progress outside their read-only content tree. Studio's local Play saves remain beside the source scene.
 
@@ -113,6 +131,8 @@ Moves accept directories as well as individual project-relative files. Only decl
 
 Packs carry data and a dependency manifest. Import without `--apply` to inspect the change. A namespace adds a prefix to logical keys, leaving the texture and sound suffixes intact. The pack contains no editor history, plugin commands or destination-project changes.
 
+Asset moves and imports use the same manifest lock. If another writer is publishing, retry after it has finished and preview the new plan. Relocation rechecks the staged inputs and the manifest before publication. Check `retained` before removing an old name when a second application is also editing those assets.
+
 ## Reuse a native desktop player
 
 Generate a kit with an AOT distribution built on each supported desktop. Include any required adjacent shared libraries with repeated `--library` arguments. Keep those kits in a trusted artifact store. The receiving workstation can validate its Studio content and assemble a Windows, Linux or macOS directory from the corresponding kit.
@@ -125,3 +145,15 @@ Generate a kit with an AOT distribution built on each supported desktop. Include
 ```
 
 Assembly validates the kit metadata, declared files, engine release and native module requirements. The report identifies the content-checking host. The destination binary stays unexecuted during assembly. Launch and test it on the matching system. The content fingerprint detects changes but does not authenticate a distributor. Code signing, installation and store submission remain platform-specific. For Android and iOS use the [mobile project workflow](game-readiness.md#studio-mobile-player).
+
+To prepare a macOS application, pass `--bundle-id` and choose a new `.app` path. The application loads `Contents/Resources/content.xrgame` relative to its executable. The last three commands below sign and verify a local development build on a Mac and run the bundled player headlessly.
+
+```sh
+app="$work/XRack Field.app"
+"$editor" assemble-player --project "$project" --kit "$work/mac-runtime" \
+    --target macos --arch aarch64 --bundle-id dev.xrack.field-kit \
+    --ticks 120 --output "$app"
+codesign --force --sign - --timestamp=none "$app"
+codesign --verify --strict "$app"
+"$app/Contents/MacOS/xrack-player" --check 120
+```

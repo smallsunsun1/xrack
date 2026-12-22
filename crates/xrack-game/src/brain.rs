@@ -1,6 +1,6 @@
 //! Authored reactive selector. Each row is a condition/action sequence.
 //! State transitions are published in stable entity creation order.
-use crate::graph::{DecisionGraph, Domain, Plan};
+use crate::graph::{CompiledGraphs, DecisionGraph, Domain, Plan};
 use crate::{
     FixedTime, Plugin,
     combat::{self, CombatEvent, Rejected, Skill, Vitals},
@@ -186,11 +186,6 @@ enum Leaf {
     Perform(usize),
 }
 #[derive(Component)]
-struct CachedGraph {
-    source: DecisionGraph,
-    plan: Option<Plan>,
-}
-#[derive(Component)]
 struct Compiled {
     rules: Vec<Rule>,
     tree: Behavior<Leaf>,
@@ -219,6 +214,7 @@ fn choose(
     target: Entity,
     skill: &Skill,
     time: FixedTime,
+    graphs: &CompiledGraphs<DecisionGraph, Plan>,
 ) -> Option<(usize, Task)> {
     let brain = world.get::<Brain>(id)?;
     if !brain.enabled {
@@ -229,31 +225,33 @@ fn choose(
         return None;
     }
     let active = world.get::<Vitals>(target).is_some_and(Vitals::alive);
-    let in_range =
-        active && combat::distance(world, id, target).is_some_and(|r| r <= f64::from(skill.range));
+    // This decision observes a single immutable world snapshot. Never
+    // carry readiness across ticks or a subsequent cast.
+    let in_range = std::cell::LazyCell::new(|| {
+        active && combat::distance(world, id, target).is_some_and(|r| r <= f64::from(skill.range))
+    });
+    let ready = std::cell::LazyCell::new(|| combat::check(world, id, target, skill).is_ok());
     let check = |c| match c {
         Condition::Always => true,
         Condition::Remembered(index) => world.get::<Blackboard>(id).is_some_and(|b| b.has(index)),
         Condition::HasItem(item) => world
             .get::<crate::inventory::Inventory>(id)
             .is_some_and(|i| i.count(item) > 0),
-        Condition::InRange => in_range,
-        Condition::Ready => combat::check(world, id, target, skill).is_ok(),
+        Condition::InRange => *in_range,
+        Condition::Ready => *ready,
         Condition::After(n) => time.tick >= u64::from(n),
         Condition::LowHealth(percent) => world
             .get::<combat::Attributes>(id)
             .is_some_and(|s| u64::from(me.health) * 100 < u64::from(s.health) * u64::from(percent)),
     };
     let available = |task| match task {
-        Task::Cast => combat::check(world, id, target, skill).is_ok(),
+        Task::Cast => *ready,
         Task::Withdraw | Task::Seek => active && id != target && world.parent(id).is_none(),
         Task::Wait => true,
     };
     if world.has::<DecisionGraph>(id) {
-        return world
-            .get::<CachedGraph>(id)?
-            .plan
-            .as_ref()?
+        return graphs
+            .get(id)?
             .choose(check, available)
             .map(|(node, t)| (node as usize, t));
     }
@@ -280,7 +278,7 @@ fn choose(
     });
     action
 }
-fn decide(world: &mut World, _: &mut xrack_ecs::Commands) {
+fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
     let Some(time) = world.resource::<FixedTime>().copied() else {
         return;
     };
@@ -386,21 +384,10 @@ fn decide(world: &mut World, _: &mut xrack_ecs::Commands) {
             && let Some(brain) = world.get::<Brain>(id)
         {
             let speed = brain.speed;
-            if let Some(source) = world.get::<DecisionGraph>(id) {
-                if world
-                    .get::<CachedGraph>(id)
-                    .is_none_or(|cached| cached.source != *source)
-                {
-                    let plan = source.graph.compile(Domain::Behavior).ok();
-                    let cached = CachedGraph {
-                        source: source.clone(),
-                        plan,
-                    };
-                    let _ = world.insert(id, cached);
-                }
-            } else if world
-                .get::<Compiled>(id)
-                .is_none_or(|c| c.rules != brain.rules)
+            if !world.has::<DecisionGraph>(id)
+                && world
+                    .get::<Compiled>(id)
+                    .is_none_or(|c| c.rules != brain.rules)
             {
                 let plan = Compiled::new(&brain.rules);
                 let _ = world.insert(id, plan);
@@ -422,7 +409,7 @@ fn decide(world: &mut World, _: &mut xrack_ecs::Commands) {
             let selected = if deferred {
                 decision.active.map(|i| (i, decision.last))
             } else {
-                choose(world, id, target, &skill, time)
+                choose(world, id, target, &skill, time, graphs)
             };
             let active = selected.map(|(i, _)| i);
             decision.last = selected.map_or(Task::Wait, |(_, task)| task);
@@ -504,6 +491,16 @@ fn decide(world: &mut World, _: &mut xrack_ecs::Commands) {
 pub struct BrainPlugin;
 impl Plugin for BrainPlugin {
     fn build(self, _: &mut World, s: &mut Schedule) {
-        s.system("logic.decide", &[], System::write(decide));
+        let mut graphs = CompiledGraphs::new(|source: &DecisionGraph| {
+            source.graph.compile(Domain::Behavior).ok()
+        });
+        s.system(
+            "logic.decide",
+            &[],
+            System::write(move |world, _| {
+                graphs.refresh(world);
+                decide(world, &graphs);
+            }),
+        );
     }
 }

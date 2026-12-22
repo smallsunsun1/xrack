@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>XRack · Browser API</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f4f5f7; color: #18202b; font: 16px/1.5 system-ui,sans-serif; }
+  main { margin: 6vh auto; width: min(92%, 680px); }
+  h1 { font-size: 26px; letter-spacing: -.04em; }
+  h2 { margin: 1.5em 0 .6em; font-size: 18px; }
+  canvas { display: block; width: 100%; height: 144px; border-radius: 10px; }
+  textarea#note { display: block; margin: 12px 0; padding: 12px; border: 1px solid #c0c7d5; width: 100%; height: 110px; border-radius: 10px; font: inherit; }
+  #actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { padding: 7px 14px; background: white; border: 1px solid #c0c7d5; border-radius: 8px; cursor: pointer; font: inherit; }
+  button:hover { background: #e7edff; }
+  a { color: #334ece; }
+  output { display: block; font-size: 14px; color: #38527a; margin-top: 12px; }
+</style>
+<main>
+  <a href="./">← Playground</a>
+  <h1>Web bindings</h1>
+  <p>Click Search in the XRack view to fetch two records. The page and the compiled component share the selected place.</p>
+  <canvas id="search" aria-label="Search for places"></canvas>
+  <ul id="results"></ul>
+  <h2>Notes</h2>
+  <label>Your name <input id="name" autocomplete="off"></label>
+  <textarea id="note" aria-label="Notes" placeholder="Write or import a note."></textarea>
+  <div id="actions">
+    <button id="load">Open file</button>
+    <button id="save">Save locally</button>
+    <button id="export">Download</button>
+    <button id="clear">Clear</button>
+  </div>
+  <output id="status" aria-live="polite">Loading…</output>
+</main>
+<script type="module">
+  import init, * as sdk from "./xrack_web_example.js";
+  const query = id => document.getElementById(id);
+  const tell = message => { query("status").textContent = message; };
+  const encode = text => new TextEncoder().encode(text);
+  const decode = bytes => new TextDecoder().decode(bytes);
+  const handle = fn => async () => {
+    try { await fn(); } catch (error) { tell(String(error)); }
+  };
+  try {
+    await init();
+    const app = await sdk.HostProbe.mount(query("search"), sdk.demo_font());
+    const selected = app.onSelected((row, index) => {
+      app.state = {tag: "Ready", values: [row.place]};
+      tell("Selected " + app.state.values[0].name + " at row " + (index + 1n));
+    });
+    app.onSearch(handle(async () => {
+      tell("Fetching places…");
+      app.rows = JSON.parse(decode(await sdk.load_bytes("./places.json", 16384)));
+      query("results").replaceChildren(...app.rows.map((row, i) => {
+        const li = document.createElement("li");
+        const button = document.createElement("button");
+        button.textContent = row.label;
+        button.onclick = () => app.select(row, BigInt(i));
+        li.append(button);
+        return li;
+      }));
+      tell(app.count + " places loaded");
+    }));
+    const name = query("name"), note = query("note");
+    name.value = sdk.nickname() ?? "";
+    note.value = decode(await sdk.read_note() ?? new Uint8Array());
+    query("load").onclick = handle(async () => {
+      const content = await sdk.pick_text();
+      if (content !== undefined) note.value = content;
+    });
+    query("save").onclick = handle(async () => {
+      await sdk.save_note(encode(note.value));
+      sdk.remember(name.value);
+      tell("Saved on this device");
+    });
+    query("export").onclick = () => sdk.download_text(note.value);
+    query("clear").onclick = handle(async () => {
+      await sdk.save_note(undefined);
+      sdk.remember("");
+      note.value = name.value = "";
+      tell("Cleared");
+    });
+    window.probe = {app, selected, sdk};
+    tell("Ready");
+  } catch (error) { tell(String(error)); console.error(error); }
+</script>
+</html>

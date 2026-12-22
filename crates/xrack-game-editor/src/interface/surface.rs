@@ -68,7 +68,10 @@ fn field(name: &str) -> Option<ValueType> {
     Some(match name {
         "view-width" | "view-height" => Length,
         "level" | "notice" | "dialogue" | "accept-text" | "decline-text" => String,
-        "paused" | "loading" | "can-back" | "has-skill" => Bool,
+        "paused" | "loading" | "can-back" | "has-skill" | "quest-complete" => Bool,
+        "quest-stage" | "quest-progress" | "quest-target" | "quest-count" => Int,
+        "offer-ids" | "offer-prices" => IntList,
+        "offer-currencies" => StringList,
         "tick" | "health" | "max-health" | "mana" | "gold" | "players" => Int,
         "item-ids" | "item-counts" | "equipped" | "fact-values" | "setting-values" => IntList,
         "fact-keys" | "setting-keys" => StringList,
@@ -185,6 +188,8 @@ impl Hud {
         let hero = s.local_actor().or_else(|| s.hero());
         let stats = hero.and_then(|id| world.get::<Vitals>(id));
         let bag = hero.and_then(|id| world.get::<Inventory>(id));
+        let quest = hero.and_then(|id| world.get::<xrack_game::objectives::QuestLog>(id));
+        let offers = s.campaign().map_or(&[][..], |c| c.config.shop.as_slice());
         let facts = world.resource::<Facts>();
         let progress = s.campaign().map(|c| &c.progress);
         let choice = s.current_dialogue().unwrap_or_default();
@@ -199,6 +204,24 @@ impl Hud {
                 "tick" => Value::Int(s.runtime.app.time().tick as i64),
                 "can-back" => Value::Bool(progress.is_some_and(|v| v.route.previous().is_some())),
                 "players" => Value::Int(s.control_actors().len() as i64),
+                "quest-count" => Value::Int(quest.map_or(0, |q| q.stages.len() as i64)),
+                "quest-stage" => Value::Int(quest.map_or(0, |q| q.stage.into())),
+                "quest-progress" => Value::Int(quest.map_or(0, |q| q.progress.into())),
+                "quest-target" => Value::Int(
+                    quest
+                        .and_then(|q| q.stages.get(q.stage as usize))
+                        .map_or(0, |stage| stage.target.into()),
+                ),
+                "quest-complete" => {
+                    Value::Bool(quest.is_some_and(|q| {
+                        !q.stages.is_empty() && q.stage as usize == q.stages.len()
+                    }))
+                }
+                "offer-ids" => Value::IntList(offers.iter().map(|p| p.item.into()).collect()),
+                "offer-prices" => Value::IntList(offers.iter().map(|p| p.price).collect()),
+                "offer-currencies" => {
+                    Value::StringList(offers.iter().map(|p| p.currency.clone()).collect())
+                }
                 "health" => Value::Int(stats.map_or(0, |v| v.health.into())),
                 "mana" => Value::Int(stats.map_or(0, |v| v.mana.into())),
                 "max-health" => Value::Int(

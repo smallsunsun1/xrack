@@ -9,7 +9,15 @@ import re
 from pathlib import Path
 from statistics import median
 
-from window_presentations import STAGES, Row, encoding_details, percentile, read
+from window_presentations import (
+    STAGES,
+    Row,
+    encoding_details,
+    gpu_passes,
+    gpu_timeline,
+    percentile,
+    read,
+)
 
 
 def intervals(times: list[int]) -> dict[str, float | int | None]:
@@ -128,16 +136,8 @@ def frame_context(frame: int, sample: Row, render: Row | None) -> dict[str, obje
     return data
 
 
-def route_clock(
-    path: Path, kept: list[int], samples: list[Row], render: list[Row] | None = None
-) -> dict[str, object] | None:
-    """Use the raw Metal clock across the entire tour, beyond the CSV ring."""
-    log = path / "run.log"
-    if not log.exists():
-        return None
-    text = log.read_text()
-    ids = [i + 1 for i in kept]
-    retained = {row["frame"]: row for row in render or []}
+def metal_clocks(text: str) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
+    """Keep the three original clocks independent, using common frame IDs."""
 
     def stamps(pattern: str) -> dict[int, int]:
         rows: dict[int, int] = {}
@@ -151,8 +151,6 @@ def route_clock(
     completed = stamps(
         r"xrack_metal event=gpu_marker frame=(\d+) start_us=\d+ end_us=(\d+)"
     )
-    if not display and not completed:
-        return None
     offsets = {
         int(frame): int(profile) - int(media)
         for frame, media, profile in re.findall(
@@ -160,6 +158,55 @@ def route_clock(
             text,
         )
     }
+
+    return display, completed, offsets
+
+
+def sampled_gpu(
+    path: Path, selected: set[int]
+) -> tuple[dict[int, Row], dict[str, object]]:
+    """Match timestamps by submission ID, independently of the retained CPU ring."""
+    timelines = list(path.glob("window-*.gpu.csv"))
+    if not timelines:
+        return {}, {}
+    if len(timelines) != 1:
+        raise ValueError("Expected a single GPU capture")
+    gpu = timelines[0]
+    rows = gpu_timeline(gpu, selected)
+    metrics: dict[str, object] = {
+        "recorded": len(rows),
+        "unmeasured": len(selected) - len(rows),
+    }
+    for key in ("span_ns", "covered_ns", "scene_ns", "ui_ns", "overlap_ns"):
+        times = sorted(row[key] for row in rows.values() if key in row)
+        if times:
+            metrics[key[:-3]] = {
+                "samples": len(times),
+                "p50_ms": median(times) / 1e6,
+                "p95_ms": times[(95 * len(times) - 1) // 100] / 1e6,
+                "max_ms": times[-1] / 1e6,
+            }
+    passes = gpu.with_name(gpu.name.removesuffix(".gpu.csv") + ".passes.csv")
+    if passes.exists():
+        metrics["viewport"] = gpu_passes(passes, selected)
+    return rows, metrics
+
+
+def route_clock(
+    path: Path, kept: list[int], samples: list[Row], render: list[Row] | None = None
+) -> dict[str, object] | None:
+    """Use the raw Metal clock across the entire tour, beyond the CSV ring."""
+    log = path / "run.log"
+    if not log.exists():
+        return None
+    text = log.read_text()
+    ids = [i + 1 for i in kept]
+    retained = {row["frame"]: row for row in render or []}
+
+    display, completed, offsets = metal_clocks(text)
+    if not display and not completed:
+        return None
+    samples_gpu, work = sampled_gpu(path, set(ids))
 
     def measure(clock: dict[int, int]) -> dict[str, object]:
         times = [clock[key] for key in ids if key in clock]
@@ -179,6 +226,10 @@ def route_clock(
         for index in range(worst - 1, min(len(ids), worst + 2)):
             key = ids[index]
             row = frame_context(key, samples[key - 1], retained.get(key))
+            if key in samples_gpu:
+                row["gpu_work_ms"] = {
+                    name[:-3]: ns / 1e6 for name, ns in samples_gpu[key].items()
+                }
             row["interval_ms"] = (
                 None if index == 0 else (times[index] - times[index - 1]) / 1000
             )
@@ -199,6 +250,7 @@ def route_clock(
         "last": ids[-1],
         "gpu": measure(completed),
         "display": measure(display),
+        **({"gpu_work": work} if work else {}),
     }
 
 
@@ -738,10 +790,83 @@ def summarize(path: Path, trim: float = 1.0) -> dict[str, object]:
     }
 
 
+def write_html(path: Path, summary: dict[str, object], output: Path) -> None:
+    """Publish a portable timeline, preserving missing or overwritten rows."""
+    route = summary.get("route_clock")
+    if not isinstance(route, dict):
+        raise ValueError("An HTML timeline requires a native Metal route")
+    first, last = int(route["first"]), int(route["last"])
+    presented, finished, offsets = metal_clocks((path / "run.log").read_text())
+    render = {row["frame"]: row for row in read(path)}
+    rows: list[list[int | None]] = []
+
+    def gap(table: dict[int, int], frame: int) -> int | None:
+        if frame == first or frame not in table or frame - 1 not in table:
+            return None
+        return table[frame] - table[frame - 1]
+
+    with (path / "city.csv").open(newline="", encoding="utf-8") as file:
+        for frame, sample in enumerate(csv.DictReader(file), 1):
+            if not first <= frame <= last:
+                continue
+            view = render.get(frame, {})
+            latency = None
+            if (
+                frame in presented
+                and frame in offsets
+                and int(sample.get("input_hz", "0"))
+            ):
+                latency = (
+                    presented[frame] + offsets[frame] - int(sample["camera_input_us"])
+                )
+                if latency < 0:
+                    raise ValueError("Presentation precedes camera input")
+            rows.append(
+                [
+                    frame,
+                    gap(presented, frame),
+                    gap(finished, frame),
+                    latency,
+                    int(sample["tick"]),
+                    int(sample["district"]),
+                    int(sample["applied"]),
+                    int(sample["simulation_us"]),
+                    int(sample["extract_us"]),
+                    int(sample["switch_us"]),
+                    view.get("drawable_wait_us"),
+                    view.get("draw_us"),
+                    view.get("gate_us"),
+                    int(sample["translated"]) if sample.get("translated") else None,
+                ]
+            )
+    if len(rows) != last - first + 1 or len(rows) < 2:
+        raise ValueError("Incomplete city samples")
+    measured, _ = sampled_gpu(path, set(range(first, last + 1)))
+    payload = json.dumps(
+        {
+            "route": route,
+            "samples": measured,
+            "rows": rows,
+            "surface": summary.get("surface"),
+            "raster": summary.get("raster"),
+        },
+        separators=(",", ":"),
+        allow_nan=False,
+    ).replace("<", "\\u003c")
+    template = Path(__file__).with_name("city_window.html").read_text(encoding="utf-8")
+    if template.count("__ROUTE_JSON__") != 1:
+        raise ValueError("Invalid timeline template")
+    with output.open("x", encoding="utf-8") as file:
+        file.write(template.replace("__ROUTE_JSON__", payload))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directories", nargs="+", type=Path)
     parser.add_argument("--trim", type=float, default=1.0)
+    parser.add_argument(
+        "--html", type=Path, help="Write a new standalone report for one native route"
+    )
     parser.add_argument(
         "--require-display",
         action="store_true",
@@ -753,7 +878,11 @@ def main() -> None:
         help="Require 4K raster, complete GPU and display traces, and 60 Hz deadlines throughout the trimmed driving route.",
     )
     options = parser.parse_args()
+    if options.html is not None and len(options.directories) != 1:
+        parser.error("--html accepts one route directory")
     result = {str(p): summarize(p, options.trim) for p in options.directories}
+    if options.html is not None:
+        write_html(options.directories[0], next(iter(result.values())), options.html)
     print(json.dumps(result, indent=2))
     if options.require_4k60:
         for sample in result.values():

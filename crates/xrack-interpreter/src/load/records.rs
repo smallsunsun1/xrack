@@ -1,6 +1,22 @@
 //! Decode records used in expressions.
 use super::{Loader, Op, Parameter, RecordUpdateRef, Type, invalid, operand};
-use crate::{BuiltinField, Expression, Result};
+use crate::{BuiltinField, Expression, Result, Value};
+
+// Hints in a parsed module must never turn a mutable handle or a callback
+// into a value shared across invocations.
+fn immutable(value: &Value) -> bool {
+    match value {
+        Value::Int(_)
+        | Value::Float(_)
+        | Value::Bool(_)
+        | Value::String(_)
+        | Value::Length(_)
+        | Value::Percent(_)
+        | Value::Color(_) => true,
+        Value::Record(record) => record.fields().all(|(_, field)| immutable(field)),
+        _ => false,
+    }
+}
 
 impl<'m> Loader<'m> {
     pub(super) fn decode_make_record(
@@ -21,11 +37,25 @@ impl<'m> Loader<'m> {
         if names.len() != values.len() {
             return Err(invalid(op, "record field count mismatch"));
         }
+        let layout = xrack_runtime::RecordLayout::new(names)
+            .ok_or_else(|| invalid(op, "duplicate record field"))?;
+        if op.attribute("xr.constant_decision") == Some("true")
+            && let Some(fields) = values
+                .iter()
+                .map(|expr| match expr.as_ref() {
+                    Expression::Literal(value) if immutable(value) => Some(value.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        {
+            let record = layout
+                .build(name.into(), fields)
+                .ok_or_else(|| invalid(op, "record field count mismatch"))?;
+            return Ok(Expression::Literal(Value::Record(record)));
+        }
         Ok(Expression::Record {
             name: name.into(),
-            layout: xrack_runtime::RecordLayout::new(names)
-                .ok_or_else(|| invalid(op, "duplicate record field"))?
-                .into(),
+            layout: layout.into(),
             values,
         })
     }

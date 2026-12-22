@@ -34,6 +34,20 @@ def run(executable: Path, *args: str | Path) -> str:
     return subprocess.check_output([program, *args], cwd=ROOT, text=True, timeout=600)
 
 
+def timing_summary(values: list[int]) -> dict[str, int | float] | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return {
+        "samples": len(ordered),
+        "p50_ms": ordered[math.ceil(len(ordered) * 0.5) - 1] / 1e6,
+        "p95_ms": ordered[math.ceil(len(ordered) * 0.95) - 1] / 1e6,
+        "p99_ms": ordered[math.ceil(len(ordered) * 0.99) - 1] / 1e6,
+        "max_ms": ordered[-1] / 1e6,
+        "over_60hz": sum(v * 60 > 1_000_000_000 for v in ordered),
+    }
+
+
 def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
     with path.open(encoding="utf-8", newline="") as data:
         rows = list(csv.DictReader(data))
@@ -55,7 +69,7 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
         "gameplay",
         "simulation_to_done",
     ):
-        values = sorted(int(v) for row in rows if (v := row[name + "_ns"]))
+        values = [int(v) for row in rows if (v := row[name + "_ns"])]
         if (
             name == "simulation_to_done"
             and not values
@@ -72,17 +86,33 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
             "pose",
         }:
             raise ValueError(f"Missing {name} timing in {path}")
-        if not values:
-            result[name] = None
-            continue
-        result[name] = {
-            "samples": len(values),
-            "p50_ms": values[math.ceil(len(values) * 0.5) - 1] / 1e6,
-            "p95_ms": values[math.ceil(len(values) * 0.95) - 1] / 1e6,
-            "p99_ms": values[math.ceil(len(values) * 0.99) - 1] / 1e6,
-            "max_ms": values[-1] / 1e6,
-            "over_60hz": sum(v * 60 > 1_000_000_000 for v in values),
-        }
+        result[name] = timing_summary(values)
+    # A full-run percentile can hide a congested crowd near the end of a
+    # drive. Keep the tail window even if it has fewer than 600 frames.
+    windows: list[dict[str, Any]] = []
+    for start in range(0, frames, 600):
+        block = rows[start : start + 600]
+        windows.append(
+            {
+                "first": int(block[0]["frame"]),
+                "last": int(block[-1]["frame"]),
+                **{
+                    name: timing_summary(
+                        [int(s) for r in block if (s := r.get(name + "_ns"))]
+                    )
+                    for name in (
+                        "interval",
+                        "gameplay",
+                        "gpu",
+                        "encode",
+                        "wait",
+                        "pacing",
+                        "input_to_done",
+                    )
+                },
+            }
+        )
+    result["windows"] = windows
     slow = max(range(frames), key=lambda i: int(rows[i]["interval_ns"]))
     result["slow_frame"] = [
         {
@@ -109,7 +139,7 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
 def lighting_images(executable: Path, out: Path, bins: int | None) -> None:
     """Compare the entire deterministic 4K image against exhaustive lamp checks."""
     out.mkdir()
-    offsets = ("0", "1.75", "3.5", "5.25", "7", "8.75")
+    offsets = ("0", "1.75", "3.5", "5.25", "7", "8.75", "11", "14.2")
     results: list[dict[str, str | int | bool]] = []
     for offset in offsets:
         captures: list[bytes] = []
@@ -477,6 +507,165 @@ def projects(
         raise ValueError("The installed trial did not use the requested input sequence")
 
 
+def field_kit(bin_dir: Path, out: Path, scratch: Path) -> None:
+    """Exercise editable gameplay, trace relocation and data-only asset reuse."""
+    editor = bin_dir / "examples/game-editor/editor"
+    root = scratch / "field.xrgame"
+    installed = scratch / "field-installed"
+    other = scratch / "other.xrgame"
+    run(editor, "new", root, "--template", "field-kit")
+    run(editor, "new", other, "--template", "empty")
+    plan = out / "field-paths.json"
+    plan.write_text(
+        json.dumps([{"from": "assets/prism.gltf", "to": "models/prism.gltf"}]) + "\n",
+        encoding="utf-8",
+    )
+    preview = json.loads(run(editor, "asset-paths", "--project", root, "--plan", plan))
+    if (
+        preview["applied"]
+        or preview["affected"] != ["prism.gltf"]
+        or (root / "models").exists()
+    ):
+        raise ValueError("Relocation preview changed the project or its logical keys")
+    run(editor, "asset-paths", "--project", root, "--plan", plan, "--apply")
+    pack = scratch / "field-pack"
+    run(
+        editor,
+        "pack-assets",
+        "--project",
+        root,
+        "--keys",
+        "beacon.obj,prism.gltf",
+        "--output",
+        pack,
+    )
+    reused = json.loads(
+        run(
+            editor,
+            "import-assets",
+            "--project",
+            other,
+            "--pack",
+            pack,
+            "--namespace",
+            "field",
+            "--apply",
+        )
+    )
+    if not reused["published"] or sorted(reused["keys"]) != [
+        "field.beacon.obj",
+        "field.prism.gltf",
+    ]:
+        raise ValueError("Asset pack did not retain both keys")
+    run(editor, "--project", other, "--check", "1")
+    report = json.loads(
+        run(
+            editor,
+            "preflight",
+            "--project",
+            root,
+            "--target",
+            "content",
+            "--ticks",
+            "120",
+            "--render",
+            "--export",
+            installed,
+        )
+    )
+    keys = {item["file"] for item in report["inputs"]}
+    if (
+        not report["ready"]
+        or len(report["levels"]) != 4
+        or not {"play.json", "ui/hud.xr", "ui/i18n/catalog.toml"} <= keys
+    ):
+        raise ValueError("Incomplete gameplay package")
+    kit = scratch / "local-player-kit"
+    distribution = scratch / "field-desktop"
+    metadata = json.loads(run(editor, "player-kit", "--output", kit))
+    assembly = json.loads(
+        run(
+            editor,
+            "assemble-player",
+            "--kit",
+            kit,
+            "--project",
+            root,
+            "--output",
+            distribution,
+            "--arch",
+            metadata["architecture"],
+            "--target",
+            metadata["platform"],
+            "--ticks",
+            "120",
+        )
+    )
+    if (
+        assembly["target_executed"]
+        or assembly["kit"] != metadata
+        or assembly["checked_on"] != metadata["platform"]
+        or assembly["levels"] != len(report["levels"])
+        or assembly["ticks_per_level"] != 120
+    ):
+        raise ValueError("Unexpected local player assembly")
+    player = distribution / "xrack-player"
+    run(player, "--check", "120")
+    report["desktop_assembly"] = assembly
+    report["desktop_player_checked"] = True
+    traces: list[bytes] = []
+    shots: list[bytes] = []
+    for label, program, source in [
+        ("authoring", editor, root),
+        ("installed", editor, installed),
+        ("standalone", player, distribution / "content.xrgame"),
+    ]:
+        log = out / f"field-{label}.jsonl"
+        trace = json.loads(
+            run(
+                program,
+                "debug-actor",
+                "--project",
+                source,
+                "--scene",
+                "2",
+                "--actor",
+                "1",
+                "--ticks",
+                "60",
+                "--output",
+                log,
+            )
+        )
+        if trace["last_tick"] != 60 or trace["samples"] < 61:
+            raise ValueError("Partial actor trace")
+        traces.append(log.read_bytes())
+        photo = out / f"field-{label}.png"
+        run(
+            program,
+            "snapshot",
+            "--project",
+            source,
+            "--scene",
+            "2",
+            "--ticks",
+            "60",
+            "--view",
+            "play",
+            "--output",
+            photo,
+        )
+        shots.append(photo.read_bytes())
+    if not traces[0] or len(set(traces)) != 1 or not shots[0] or len(set(shots)) != 1:
+        raise ValueError("The installed game changed the script trace or board frame")
+    report["installed_trace_bytes"] = len(traces[1])
+    report["installed_png_bytes"] = len(shots[1])
+    report["reused_assets"] = reused["keys"]
+    (out / "field-kit.json").write_text(
+        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    )
+
+
 def paced_room(bin_dir: Path, out: Path, clients: int) -> None:
     """Run a real-time authority independently of delayed client replication."""
     frames = out / "paced-room.csv"
@@ -645,6 +834,8 @@ def native_drive(
                 timeout=max(600, 180 + math.ceil(2 * (2 * segments * 128) / speed)),
             )
     command = [sys.executable, ROOT / "tools/profiling/city_window.py", folder]
+    if sys.platform == "darwin":
+        command.extend(["--html", str(folder / "frames.html")])
     if require_4k60:
         command.append("--require-4k60")
     if require_display:
@@ -828,6 +1019,7 @@ def main() -> None:
     )
     with tempfile.TemporaryDirectory(prefix="xrack-release-") as tmp:
         projects(bin_dir, out, Path(tmp), project, replay)
+        field_kit(bin_dir, out, Path(tmp))
     if opts.compare_lighting:
         lighting_images(
             bin_dir / "tests/city_gpu_bench", out / "lighting", opts.shadow_bins

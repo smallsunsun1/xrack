@@ -11,6 +11,11 @@ void buildPipeline(OpPassManager &passes) {
   passes.addPass(createXrFoldConstants());
   passes.addPass(createXrSimplifyExpressions());
   passes.addPass(createXrFoldRecordProjections());
+  passes.addPass(createXrSpecializeGameDispatch());
+  passes.addPass(createXrPruneStaticActions());
+  passes.addPass(createXrFuseGameLookups());
+  passes.addPass(createXrFuseSpatialNorms());
+  passes.addPass(createXrFuseSpatialGuards());
   passes.addPass(createXrSpecializeRotationTracks());
   passes.addPass(createXrSimplifyVisuals());
   passes.addPass(createCanonicalizerPass());

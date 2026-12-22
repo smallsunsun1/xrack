@@ -94,6 +94,13 @@ where
     pub fn authoritative(&self) -> Option<&StateFrame<S>> {
         self.link.room()?.state()
     }
+    /// Active endpoint for a routed connection. A direct connection has no route table.
+    pub fn routed_address(&self) -> Option<SocketAddr> {
+        match &self.link {
+            Link::Direct(_) => None,
+            Link::Routed(client) => client.address(),
+        }
+    }
     pub fn stats(&self) -> PredictionStats {
         PredictionStats {
             pending: self.local.as_ref().map_or(0, |p| {
@@ -283,6 +290,27 @@ where
             Link::Routed(client) => client.poll().await,
         };
         self.handle(event)
+    }
+    /// Decide room ownership exclusively from the confirmed position.
+    /// A speculative crossing must not release a valid region lease.
+    pub async fn route(
+        &mut self,
+        routes: &RoomRoutes,
+        position: impl FnOnce(&S) -> [i64; 2],
+    ) -> io::Result<Option<RoomUpdate>> {
+        let Link::Routed(client) = &mut self.link else {
+            return Err(invalid("Migration requires room routes"));
+        };
+        match client.route(routes, position).await {
+            Ok(None) => Ok(None),
+            Ok(Some(update)) => self.handle(Ok(update)).map(Some),
+            Err(error) => {
+                if client.address().is_none() {
+                    self.reset();
+                }
+                Err(error)
+            }
+        }
     }
     pub async fn migrate(&mut self, destination: SocketAddr) -> io::Result<RoomUpdate> {
         let Link::Routed(client) = &mut self.link else {

@@ -1411,7 +1411,7 @@ impl GameProfile {
             mobile: BTreeMap::new(),
             sounds: Default::default(),
             registry: builtin_registry()?,
-            portable: ["Inventory".to_owned()].into(),
+            portable: ["Inventory".to_owned(), "QuestLog".to_owned()].into(),
             settings: None,
             modules: Vec::new(),
             plugins: Vec::new(),

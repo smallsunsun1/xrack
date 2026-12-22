@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<title>XRack | City frame timeline</title>
+<style>
+:root{color-scheme:light dark;--canvas:light-dark(#f6f8fa,#101822);--paper:light-dark(white,#172431);--ink:light-dark(#182e42,#ecf3fa);--secondary:light-dark(#496176,#abc0d3);--border:light-dark(#d4dee7,#33485c);--gpu:light-dark(#176496,#82c3fa);--display:light-dark(#0a8069,#66d7b4);--miss:light-dark(#ab3b2c,#ff9c86);--cursor:light-dark(#4f4267,#f4d68a)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1040px;padding:clamp(14px,3vw,34px);margin:auto}
+header,section{margin-bottom:18px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,4vw,34px);line-height:1.18;letter-spacing:-.035em;font-weight:650}
+h2{font-size:17px;font-weight:600}
+.kicker{color:var(--display);text-transform:uppercase;letter-spacing:.12em;font-size:12px;font-weight:680;margin-bottom:7px}
+#extent,small,footer{color:var(--secondary);font-size:13px}
+#extent{margin-top:8px}
+section{background:var(--paper);border:1px solid var(--border);border-radius:13px;padding:clamp(12px,2vw,22px)}
+.topline,.legend,.controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px}
+.topline{justify-content:space-between}
+.legend{font-size:13px;margin:12px 0 4px;gap:8px 16px}
+.marker{display:inline-block;width:12px;height:9px;border-radius:2px;background:var(--display);margin-right:6px}
+.late{background:var(--miss)}
+.gpu{height:3px;vertical-align:middle;background:var(--gpu)}
+.late-text{color:var(--miss)}
+#plot{display:block;width:100%;height:256px;touch-action:pan-y}
+#summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:12px;margin-top:18px}
+#summary div{display:grid;gap:2px}
+#summary strong{font-size:25px;font-weight:580;letter-spacing:-.035em}
+.controls{justify-content:space-between;margin:10px 0;gap:8px}
+button{appearance:none;background:var(--paper);font:inherit;padding:6px 10px;border:1px solid var(--border);border-radius:7px;color:var(--ink)}
+button:enabled:hover{background:var(--canvas)}
+button:disabled{color:var(--secondary);opacity:.7}
+input[type=range]{margin:0;width:100%;accent-color:var(--display)}
+output{font-weight:600}
+dl{margin:14px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,194px),1fr));gap:11px 21px}
+dl div{display:flex;justify-content:space-between;gap:6px;border-bottom:1px solid var(--border);padding-bottom:7px}
+dt{color:var(--secondary);font-size:13px}
+dd{margin:0;font-weight:560;font-size:14px}
+footer{margin:6px}
+@media(pointer:coarse){button,input{min-height:44px}}
+@media(max-width:580px){main{padding:12px}#plot{height:212px}.controls{font-size:13px}#summary{grid-template-columns:1fr 1fr}#summary strong{font-size:22px}dl{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main id="xrack-route">
+<header>
+<p class="kicker">XRack  /  Native renderer</p>
+<h1>Frame intervals on the city route</h1>
+<p id="extent"></p>
+<div id="summary"></div>
+</header>
+<section>
+<div class="topline"><h2>Display and GPU completion</h2><small id="range"></small></div>
+<div class="legend"><span><i class="marker"></i>Presented</span><span><i class="marker late"></i>Over 16.67 ms</span><span><i class="marker gpu"></i>GPU interval</span></div>
+<svg xmlns="http://www.w3.org/2000/svg" id="plot" aria-label="Display and GPU completion intervals around the selected frame, in milliseconds" role="img"></svg>
+<div class="controls">
+<label for="frame">Inspect <output id="selected" for="frame"></output></label>
+<div class="controls"><button type="button" id="prev">Previous late frame</button><button type="button" id="next">Next late frame</button><button type="button" id="max">Longest interval</button></div>
+</div>
+<input type="range" min="0" value="0" id="frame" aria-label="Frame on measured route">
+</section>
+<section>
+<div class="topline"><h2 id="inspect">Frame details</h2><small id="source"></small></div>
+<dl id="detail" aria-live="polite"></dl>
+</section>
+<footer>Intervals use consecutive timestamps on the same clock. Input latency ends at presentation. Missing timestamps and CPU samples outside the retained window are shown as unavailable. Stages may overlap.</footer>
+</main>
+<script type="application/json" id="capture">__ROUTE_JSON__</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const {rows,route,surface,raster,samples}=JSON.parse(byId("capture").textContent);
+const plot=byId("plot"), slider=byId("frame");
+const display=route.display.cadence, gpu=route.gpu.cadence;
+const clock=display ? 1 : 2;
+const available=v=>typeof v==="number" && Number.isFinite(v);
+const label=(v,places=2,unit="")=>available(v)?v.toFixed(places)+unit:"Unavailable";
+const ms=v=>available(v)?label(v/1000,2," ms"):"—";
+const dim=group=>(group||[]).map(v=>v.slice(0,2).join(" × ")).join(", ")||"—";
+byId("extent").textContent="Raster "+dim(raster)+"   ·   Window "+dim(surface)+"   ·   Frames "+route.first+"–"+route.last;
+function tile(title,value,late){
+ const box=document.createElement("div"),head=document.createElement("small"),stat=document.createElement("strong");
+ head.textContent=title;stat.textContent=value;if(late)stat.className="late-text";
+ box.append(head,stat);byId("summary").append(box);
+}
+tile("Display rate",label(display?.hz,2," Hz"));
+tile("Display P95",label(display?.p95_ms,2," ms"),display?.p95_ms>16.667);
+tile("Late display intervals",display?display.missed_deadlines+" / "+display.samples:"Unavailable",display?.missed_deadlines>0);
+tile("Input to display P95",label(route.display.camera_p95_ms,2," ms"));
+if(route.gpu_work)tile("Sampled GPU work P95",label(route.gpu_work.covered?.p95_ms,2," ms"));
+const missed=rows.map((r,i)=>r[clock]>16667?i:-1).filter(i=>i>=0);
+const worst=rows.reduce((k,r,i)=>(r[clock]??-1)>(rows[k][clock]??-1)?i:k,0);
+let selected=worst, visibleStart=0, visibleCount=0;
+slider.max=String(rows.length-1);
+function svg(tag,attrs,text){
+ const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+ for(const [name,value] of Object.entries(attrs))node.setAttribute(name,String(value));
+ if(text!==undefined)node.textContent=text;
+ plot.append(node);return node;
+}
+function graph(){
+ const w=plot.clientWidth,h=plot.clientHeight,base=h-25,left=42;
+ if(w<90 || h<70)return;
+ const count=Math.min(rows.length,Math.max(9,Math.floor((w-left-9)/8)));
+ const start=Math.max(0,Math.min(rows.length-count,selected-Math.floor(count/2)));
+ const range=rows.slice(start,start+count);
+ visibleStart=start;visibleCount=count;
+ const peak=Math.max(...range.flatMap(r=>[r[1]||0,r[2]||0]));
+ const limit=Math.max(33334,Math.ceil(peak/8333.5)*8333.5);
+ const x=k=>left+(w-left-9)*(k+.5)/count,y=value=>base-(base-14)*value/limit;
+ plot.replaceChildren();
+ byId("range").textContent="Frames "+range[0][0]+"–"+range[count-1][0]+"  ·  ms";
+ for(const v of [0,16667,limit]){
+  svg("line",{x1:left,y1:y(v),x2:w-9,y2:y(v),stroke:v===16667?"var(--secondary)":"var(--border)","stroke-dasharray":v===16667?"4 4":"none"});
+  svg("text",{x:left-6,y:y(v)+4,fill:"var(--secondary)","text-anchor":"end","font-size":11},v?label(v/1000,1):"0");
+ }
+ const width=Math.max(2,(w-left-9)/count*.67);
+ let line="",pen=false;
+ range.forEach((r,i)=>{
+  if(available(r[1]))svg("rect",{x:x(i)-width/2,y:y(r[1]),width,height:base-y(r[1]),fill:r[1]>16667?"var(--miss)":"var(--display)",opacity:.73,rx:1});
+  if(available(r[2])){line+=(pen?"L":"M")+x(i)+" "+y(r[2]);pen=true;}else pen=false;
+ });
+ svg("path",{d:line,stroke:"var(--gpu)","stroke-width":1.6,fill:"none"});
+ const col=selected-start;
+ svg("line",{x1:x(col),y1:7,x2:x(col),y2:base,stroke:"var(--cursor)","stroke-width":2});
+ if(available(range[col][2]))svg("circle",{cx:x(col),cy:y(range[col][2]),r:3.5,fill:"var(--gpu)"});
+ const ticks=w<500?3:6;
+ for(let i=0;i<ticks;i++){
+  const k=Math.round(i*(count-1)/(ticks-1));
+  svg("text",{x:x(k),y:h-5,fill:"var(--secondary)","text-anchor":i===0?"start":i===ticks-1?"end":"middle","font-size":11},range[k][0]);
+ }
+}
+function choose(value){
+ selected=Math.max(0,Math.min(rows.length-1,value));
+ slider.value=String(selected);
+ const r=rows[selected], detail=byId("detail");
+ detail.replaceChildren();
+ byId("selected").textContent="frame "+r[0];
+ byId("inspect").textContent="Frame "+r[0]+" · Tick "+r[4];
+ byId("source").textContent="District "+r[5]+"  ·  "+r[6]+" objects admitted";
+ const fields=[["Presented",ms(r[1])],["GPU completion",ms(r[2])],["Input to display",ms(r[3])],["Simulation",ms(r[7])],["Extraction",ms(r[8])],["Region switch",ms(r[9])],["Drawable wait",ms(r[10])],["Draw submission",ms(r[11])],["Pacing wait",ms(r[12])],["Reused positions",r[13]??"—"]];
+ if(route.gpu_work){
+  const t=samples[r[0]], ns=n=>available(n)?label(n/1e6,2," ms"):"—";
+  fields.push(["GPU pass coverage",ns(t?.covered_ns)],["Scene GPU time",ns(t?.scene_ns)],["UI GPU time",ns(t?.ui_ns)],["Scene and UI overlap",ns(t?.overlap_ns)]);
+ }
+ for(const [title,value] of fields){
+  const part=document.createElement("div"),key=document.createElement("dt"),num=document.createElement("dd");
+  key.textContent=title;num.textContent=value;part.append(key,num);detail.append(part);
+ }
+ byId("prev").disabled=!missed.some(i=>i<selected);
+ byId("next").disabled=!missed.some(i=>i>selected);
+ byId("max").disabled=selected===worst;
+ graph();
+}
+slider.oninput=()=>choose(slider.valueAsNumber);
+byId("prev").onclick=()=>choose(missed.filter(i=>i<selected).pop()??selected);
+byId("next").onclick=()=>choose(missed.find(i=>i>selected)??selected);
+byId("max").onclick=()=>choose(worst);
+plot.onclick=event=>{
+ const l=event.clientX-plot.getBoundingClientRect().left-42;
+ choose(visibleStart+Math.max(0,Math.min(visibleCount-1,Math.floor(l/(plot.clientWidth-51)*visibleCount))));
+};
+new ResizeObserver(graph).observe(plot);
+choose(worst);
+</script>
+</body>
+</html>

@@ -52,13 +52,16 @@ impl Interface<'_> {
                     }
                     "named" => {
                         let FieldSet { types, ids, keys } = self.fields(fields)?;
+                        let locals: Vec<_> = (0..ids.len())
+                            .map(|i| format_ident!("payload{i}"))
+                            .collect();
                         (
                             format!("; fields: {{ {} }}", types.join("; ")),
                             quote! { { #(#ids: bridge::read(&bridge::field(input, "fields")?, #keys)?,)* } },
-                            quote! { { #(#ids),* } },
+                            quote! { { #(#ids: #locals),* } },
                             quote! {
                                 let fields = bridge::record();
-                                #(bridge::write(&fields, #keys, #ids)?;)*
+                                #(bridge::write(&fields, #keys, #locals)?;)*
                                 bridge::put(&out, "fields", &fields)?;
                             },
                         )

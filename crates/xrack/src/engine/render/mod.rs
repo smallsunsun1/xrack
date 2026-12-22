@@ -258,8 +258,35 @@ fn actor_from_pose(
 }
 #[derive(Clone, Copy)]
 enum Movement {
-    Translation([[f64; 3]; 2]),
+    Translation {
+        interval: [[f64; 3]; 2],
+        axes: [crate::runtime::scene3d::Vector3D; 3],
+    },
     Transform,
+}
+impl Movement {
+    fn axes(g: &GlobalTransform) -> [crate::runtime::scene3d::Vector3D; 3] {
+        [
+            g.current.basis_x(),
+            g.current.basis_y(),
+            g.current.basis_z(),
+        ]
+    }
+    // A fixed step can replace or teleport an entire pose. Reuse the
+    // orientation only for an exact match of all three world basis vectors.
+    fn refresh(self, world: &World, id: Entity, tick: u64) -> Option<Self> {
+        let Self::Translation { axes, .. } = self else {
+            return None;
+        };
+        let g = world.get::<GlobalTransform>(id)?;
+        if !g.interpolates(tick) || Self::axes(g) != axes {
+            return None;
+        }
+        Some(Self::Translation {
+            interval: g.translation_interval(tick)?,
+            axes,
+        })
+    }
 }
 #[derive(Default)]
 struct MotionCache {
@@ -318,7 +345,10 @@ fn project<'a>(
                     && offset.z == 0.
                     && let Some(interval) = g.translation_interval(time.tick)
                 {
-                    Movement::Translation(interval)
+                    Movement::Translation {
+                        interval,
+                        axes: Movement::axes(g),
+                    }
                 } else {
                     Movement::Transform
                 }
@@ -333,7 +363,7 @@ pub struct RenderWorld {
     layer_mask: Option<u64>,
     interpolating: BTreeSet<Entity>,
     motion: MotionCache,
-    last_sample: Option<(u64, f64)>,
+    last_sample: Option<(FixedTime, f64)>,
     generation: u64,
     memory: WorldReservation,
     device_limits: Option<BatchLimits>,
@@ -532,7 +562,14 @@ impl RenderWorld {
         let Some(cursor) = self.cursor else {
             return self.reconcile(w, time, alpha, budget);
         };
-        if w.membership_changed::<Model>(cursor)
+        // Frame stepping may visit the committed endpoint and scrub back
+        // into the same interval. Endpoint publication retires moving rows.
+        // Rebuild the interval index on this infrequent reverse transition.
+        if self.last_sample.is_some_and(|(last, fraction)| {
+            last.delta != time.delta
+                || last.tick > time.tick
+                || (last.tick == time.tick && fraction == 1. && alpha < 1.)
+        }) || w.membership_changed::<Model>(cursor)
             || w.membership_changed::<RenderStyle>(cursor)
             || w.membership_changed::<GlobalTransform>(cursor)
             || w.membership_changed::<AnimationState>(cursor)
@@ -543,21 +580,47 @@ impl RenderWorld {
         let mut edits = Vec::new();
         let mut translated = 0;
         let inspected;
-        // Stable game ticks often span several display frames. Retain slot
-        // order, but never reuse it across page moves, style edits, component
-        // mutations, world replacement or a different fixed timestep.
-        let cached = alpha < 1.
-            && self.last_sample != Some((time.tick, alpha))
-            && self.motion.key == Some((w.revision(), time, self.generation))
-            && self.motion.rows.len() == self.interpolating.len();
-        if cached {
+        let sample_changed = self.last_sample != Some((time, alpha));
+        // A repeated presentation must not discard the interval metadata.
+        if !sample_changed && cursor == w.revision() {
+            return Ok(Extraction {
+                visible: self.locations.len(),
+                batches: self.batches().count(),
+                ..Default::default()
+            });
+        }
+        let complete = alpha < 1. && self.motion.rows.len() == self.interpolating.len();
+        let cached = complete && self.motion.key == Some((w.revision(), time, self.generation));
+        // Look up only the new global transforms if membership, styles and
+        // model bindings are unchanged. New movers require the general path.
+        let advance = !cached
+            && complete
+            && sample_changed
+            && self
+                .motion
+                .key
+                .is_some_and(|(rev, _, serial)| rev == cursor && serial == self.generation)
+            && !w.component_changed::<Model>(cursor)
+            && !w.component_changed::<RenderStyle>(cursor)
+            && !w.component_changed::<AnimationState>(cursor)
+            && w.changed::<GlobalTransform>(cursor).all(|(id, _)| {
+                self.interpolating.contains(&id) || !self.locations.contains_key(&id)
+            });
+        if cached || advance {
             inspected = self.motion.rows.len();
             edits.reserve(inspected);
-            for &(slot, kind) in &self.motion.rows {
+            for &(slot, prior) in &self.motion.rows {
                 let batch = &self.assets[&slot.asset].batches[slot.batch];
                 let mut row = batch.rows[slot.row];
+                let mut kind = if cached {
+                    Some(prior)
+                } else {
+                    prior.refresh(w, row.id, time.tick)
+                };
                 match kind {
-                    Movement::Translation([a, b]) => {
+                    Some(Movement::Translation {
+                        interval: [a, b], ..
+                    }) => {
                         row.actor.position = std::array::from_fn(|i| {
                             if alpha == 0. {
                                 a[i] as f32
@@ -567,8 +630,8 @@ impl RenderWorld {
                         });
                         translated += 1;
                     }
-                    Movement::Transform => {
-                        let Some((key, next, _)) = project(
+                    Some(Movement::Transform) | None => {
+                        let Some((key, next, movement)) = project(
                             self.layer_mask,
                             |k| self.assets.get(&k).map(|a| &a.rules),
                             w,
@@ -583,16 +646,17 @@ impl RenderWorld {
                             return self.reconcile(w, time, alpha, budget);
                         }
                         row = next;
+                        kind = movement;
                     }
                 }
                 batch
                     .gpu
                     .validate_instance(&row.actor, &row.binding, seconds)?;
-                edits.push((slot, row, Some(kind)));
+                edits.push((slot, row, kind));
             }
         } else {
             let mut dirty = BTreeSet::new();
-            if self.last_sample != Some((time.tick, alpha)) {
+            if sample_changed {
                 dirty.extend(self.interpolating.iter().copied());
             }
             macro_rules! track {
@@ -628,6 +692,8 @@ impl RenderWorld {
                 }
             }
             edits.sort_unstable_by_key(|(slot, _, _)| (slot.asset, slot.batch, slot.row));
+        }
+        if !cached {
             self.motion.rows.clear();
             self.motion.key = None;
         }
@@ -656,7 +722,9 @@ impl RenderWorld {
             for &(slot, row, moving) in group {
                 if !cached {
                     if let Some(track) = moving {
-                        self.interpolating.insert(row.id);
+                        if !advance {
+                            self.interpolating.insert(row.id);
+                        }
                         self.motion.rows.push((slot, track));
                     } else {
                         self.interpolating.remove(&row.id);
@@ -677,7 +745,7 @@ impl RenderWorld {
             stats.batches += 1;
         }
         self.cursor = Some(w.revision());
-        self.last_sample = Some((time.tick, alpha));
+        self.last_sample = Some((time, alpha));
         self.motion.key = Some((w.revision(), time, self.generation));
         Ok(stats)
     }
@@ -840,7 +908,7 @@ impl RenderWorld {
         self.motion.rows.clear();
         self.interpolating = moving;
         self.cursor = Some(w.revision());
-        self.last_sample = Some((time.tick, alpha));
+        self.last_sample = Some((time, alpha));
         self.generation = self.generation.wrapping_add(1);
         self.memory = memory;
         Ok(stats)

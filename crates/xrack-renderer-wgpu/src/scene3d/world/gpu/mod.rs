@@ -173,6 +173,7 @@ struct Request {
     page: u32,
     slot: u32,
     old: u32,
+    taps: u32,
 }
 struct Transfer {
     list: Buffer,
@@ -1102,6 +1103,7 @@ impl Resources {
                             page: word(4 * i),
                             slot: word(4 * i + 1),
                             old: word(4 * i + 2),
+                            taps: word(4 * i + 3),
                         });
                     }
                     drop(bytes);
@@ -1123,16 +1125,21 @@ impl Resources {
             return Ok(true);
         }
         let mut changed = false;
-        for i in (0..t.waiting.len()).rev() {
+        // The GPU emits the most requested page first. Keep that order
+        // across partial budgets and leave pending I/O in place. A slow
+        // provider must not block completion of lower-ranked ready pages.
+        let mut deferred = false;
+        t.waiting.retain(|r| {
+            if deferred {
+                return true;
+            }
             if !self.lease.admit() {
                 stats.upload_deferrals += 1;
-                // Budget delays are independent of source stalls.
-                t.stalled = 0;
-                break;
+                deferred = true;
+                return true;
             }
-            let r = &t.waiting[i];
             let bytes = match load(Tile::decode(r.page, vt.side)) {
-                Ok(None) => continue,
+                Ok(None) => return true,
                 Ok(Some(bytes)) if bytes.len() == vt.root.len() => bytes,
                 failure => {
                     stats.last_error = Some(
@@ -1142,9 +1149,8 @@ impl Resources {
                     );
                     stats.failed_tiles += 1;
                     q.write_buffer(&self.table, u64::from(r.page) * 4, &u32::MAX.to_le_bytes());
-                    t.waiting.swap_remove(i);
                     changed = true;
-                    continue;
+                    return false;
                 }
             };
             upload(q, &self.atlas, r.slot, vt.edge, &bytes);
@@ -1156,9 +1162,13 @@ impl Resources {
             }
             q.write_buffer(&self.slots, u64::from(r.slot) * 4, &r.page.to_le_bytes());
             q.write_buffer(&self.table, u64::from(r.page) * 4, &r.slot.to_le_bytes());
-            t.waiting.swap_remove(i);
             stats.uploads += 1;
+            stats.uploaded_taps = stats.uploaded_taps.saturating_add(u64::from(r.taps));
             changed = true;
+            false
+        });
+        if changed || deferred {
+            t.stalled = 0;
         }
         Ok(changed)
     }
@@ -2056,10 +2066,12 @@ impl Resources {
                 // Unpublished slots still contain their original pages.
                 // Replan from fresh visibility even if a provider never responds.
                 t.waiting.clear();
+                stats.tile_replans += 1;
                 t.stalled = 0;
                 t.needed = true;
             }
         }
+        stats.pending_tiles = t.waiting.len() as u32;
         self.last_hiz = hiz;
         t.needed |= retest
             || moved

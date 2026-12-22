@@ -199,6 +199,7 @@ pub fn relocate_assets(
     if !apply {
         return Ok(report);
     }
+    let mut guard = project::ManifestLock::acquire(&manifest, &original)?;
     let new = updated.manifest()?;
     let mut pending = tempfile::NamedTempFile::new_in(&root)?;
     pending.write_all(&new)?;
@@ -207,31 +208,45 @@ pub fn relocate_assets(
     let publish = (|| -> io::Result<()> {
         for row in report.inputs.iter().filter(|i| !i.relink) {
             let src = check_source(&root, &row.file)?;
+            let stamp = project::FileStamp::read(&src)?;
             let dest = destination(&root, &row.destination, true)?;
             // A link never overwrites a concurrent file. Cross-device moves
             // are rejected so that rollback never needs a half-written copy.
             fs::hard_link(&src, &dest)?;
-            staged.push(dest);
+            staged.push((row, dest, stamp));
         }
         let resolved = updated.resolve(&root)?;
         project::models(&resolved)?;
         project::images(&resolved)?;
         project::sounds(&resolved)?;
-        if fs::read(&manifest)? != original {
-            return Err(invalid("Asset manifest changed during relocation"));
+        for (row, path, stamp) in &staged {
+            if project::FileStamp::read(&root.join(&row.file))? != *stamp
+                || project::FileStamp::read(path)? != *stamp
+            {
+                return Err(invalid("An asset changed during relocation"));
+            }
         }
+        guard.verify(&manifest, &original)?;
         pending.persist(&manifest).map_err(|e| e.error)?;
         Ok(())
     })();
     if let Err(error) = publish {
-        for file in staged.iter().rev() {
-            let _ = fs::remove_file(file);
+        for (_, file, stamp) in staged.iter().rev() {
+            if project::FileStamp::read(file).is_ok_and(|v| v == *stamp) {
+                let _ = fs::remove_file(file);
+            }
         }
         return Err(error);
     }
     report.applied = true;
-    for row in report.inputs.iter().filter(|i| !i.relink) {
-        if fs::remove_file(root.join(&row.file)).is_err() {
+    for (row, dest, stamp) in staged {
+        // Keep a new external edit at either name. The caller can inspect
+        // the retained original and decide how to merge those changes.
+        let origin = root.join(&row.file);
+        if !project::FileStamp::read(&dest).is_ok_and(|v| v == stamp)
+            || !project::FileStamp::read(&origin).is_ok_and(|v| v == stamp)
+            || fs::remove_file(&origin).is_err()
+        {
             report.retained.push(row.file.clone());
         }
     }

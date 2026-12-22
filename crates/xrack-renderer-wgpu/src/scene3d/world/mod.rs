@@ -229,6 +229,11 @@ pub struct Statistics {
     pub uploads: u64,
     pub visible: u32,
     pub missing_pages: u32,
+    /// GPU-selected requests still waiting on a provider or upload budget.
+    pub pending_tiles: u32,
+    pub tile_replans: u64,
+    /// Total fragment taps that requested the tiles actually published.
+    pub uploaded_taps: u64,
     pub feedback_batches: u64,
     pub failed_tiles: u64,
     pub atlas_bytes: u64,
@@ -294,6 +299,8 @@ pub struct Statistics {
     pub light_peers: usize,
     pub voxel_lod: u8,
     pub light_merges: u64,
+    /// Actual occupancy passes, counted once on the group's first batch.
+    pub light_merge_dispatches: u64,
     pub light_grid_updates: u64,
     pub rigid: bool,
     pub shadow_grid_updates: u64,

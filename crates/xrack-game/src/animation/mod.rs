@@ -3,6 +3,7 @@
 use crate::graph::{MotionGraph, NodeKind};
 mod layers;
 mod space;
+mod transitions;
 use crate::{Plugin, combat::Vitals, transform::GlobalTransform};
 pub use layers::{AnimationLayers, LayerMode, LayerSample, LayerTrack};
 pub use space::{
@@ -220,7 +221,7 @@ impl Player {
         settings: &Animator,
         position: [f64; 3],
         vitals: Option<&Vitals>,
-        graph: Option<&MotionGraph>,
+        graph: Option<transitions::View<'_>>,
         mut emit: impl FnMut(AnimationEvent),
     ) -> Option<MotionTransition> {
         let moving = self
@@ -236,18 +237,13 @@ impl Player {
         };
         let mut transition = None;
         let (node, next, blend) = if let Some(graph) = graph {
-            let graph = &graph.graph;
-            let current = if graph.node(self.node).is_some() {
-                self.node
-            } else {
-                graph.entry
-            };
-            let edge = graph.transition(current, next, self.ticks);
+            let transitions::Step {
+                current,
+                pose,
+                edge,
+            } = graph.resolve(self.node, next, self.ticks)?;
             let node = edge.map_or(current, |e| e.to);
-            let Some(NodeKind::State { pose, .. }) = graph.node(node).map(|n| &n.kind) else {
-                return None;
-            };
-            if self.node != node || self.state != *pose {
+            if self.node != node || self.state != pose {
                 transition = Some(MotionTransition {
                     entity: id,
                     from: current,
@@ -258,7 +254,7 @@ impl Player {
                     blend: edge.map_or(0, |e| e.blend),
                 });
             }
-            (node, *pose, edge.map_or(0, |e| e.blend))
+            (node, pose, edge.map_or(0, |e| e.blend))
         } else {
             (0, next, settings.blend_ticks)
         };
@@ -309,10 +305,12 @@ impl Player {
 pub struct AnimatorPlugin;
 impl Plugin for AnimatorPlugin {
     fn build(self, _: &mut World, s: &mut Schedule) {
+        let mut plans = transitions::MotionPlans::default();
         s.system(
             "animation.transition",
             &[],
-            System::write(|world, out| {
+            System::write(move |world, out| {
+                plans.refresh(world);
                 let actors: Vec<_> = world.ordered::<Animator>().map(|(id, _)| id).collect();
                 for id in actors {
                     let Some(position) =
@@ -332,7 +330,7 @@ impl Plugin for AnimatorPlugin {
                         settings,
                         [position.x, position.y, position.z],
                         world.get::<Vitals>(id),
-                        world.get::<MotionGraph>(id),
+                        plans.view(world, id),
                         |event| out.send(event),
                     );
                     // Resolve pose names only on entry. A missing optional state

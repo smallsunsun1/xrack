@@ -2036,11 +2036,12 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
           return WalkResult::interrupt();
         }
       }
-    } else if (isa<ModelSumPrefixOp, ModelNumericBoundOp, ModelNearestIndexOp, ModelIndexOfOp>(op)) {
+    } else if (isa<ModelSumPrefixOp, ModelNumericBoundOp, ModelNearestIndexOp,
+                   ModelIndexOfOp, ModelFindOp>(op)) {
       auto name = cast<RecordListType>(op->getOperand(0).getType()).getName();
       auto path = op->getAttrOfType<StringAttr>("value").getValue();
       bool bound = isa<ModelNumericBoundOp>(op);
-      bool valid = isa<ModelIndexOfOp>(op)
+      bool valid = isa<ModelIndexOfOp, ModelFindOp>(op)
           ? recordFieldType(records, enums, name, path) == "string"
           : numericModelField(records, enums, name, path,
                               bound || isa<ModelSumPrefixOp>(op), bound);

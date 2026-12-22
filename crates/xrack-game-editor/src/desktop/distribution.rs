@@ -25,6 +25,29 @@ pub struct PlayerKit {
     pub libraries: Vec<String>,
 }
 impl PlayerKit {
+    /// Describe the local distribution without touching the file system.
+    pub fn host(profile: &GameProfile, libraries: &[PathBuf]) -> io::Result<Self> {
+        let kit = Self {
+            schema: 1,
+            engine: env!("CARGO_PKG_VERSION").into(),
+            platform: std::env::consts::OS.into(),
+            architecture: std::env::consts::ARCH.into(),
+            fixed_modules: profile.modules().to_vec(),
+            optional_modules: profile.optional_modules(),
+            libraries: libraries
+                .iter()
+                .map(|path| {
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("Invalid library name"))
+                })
+                .collect::<io::Result<_>>()?,
+        };
+        kit.files()?;
+        Ok(kit)
+    }
+
     fn executable(&self) -> io::Result<&'static str> {
         match self.platform.as_str() {
             "macos" | "linux" => Ok("xrack-player"),
@@ -38,13 +61,18 @@ impl PlayerKit {
             .iter()
             .map(|p| p.to_string_lossy().to_lowercase())
             .collect::<BTreeSet<_>>();
+        if self.libraries.len() > 254 {
+            return Err(invalid("Too many player libraries"));
+        }
         for name in &self.libraries {
             if name.is_empty()
-                || name.len() > 256
+                || name.len() > 255
                 || !name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
                 || name.starts_with('.')
+                || name.ends_with('.')
+                || reserved_path(name)
                 || name.eq_ignore_ascii_case(CONTENT)
                 || !keys.insert(name.to_lowercase())
             {
@@ -54,18 +82,31 @@ impl PlayerKit {
         }
         Ok(expected)
     }
-    fn check(&self, platform: &str, arch: &str, modules: &[ModuleRequirement]) -> io::Result<()> {
+    /// Validate a target before an offline content build. The actual file
+    /// inventory and contents are verified again during assembly.
+    pub fn check(
+        &self,
+        platform: &str,
+        arch: &str,
+        modules: &[ModuleRequirement],
+    ) -> io::Result<()> {
+        self.files()?;
         if self.schema != 1
             || self.engine != env!("CARGO_PKG_VERSION")
             || self.platform != platform
             || self.architecture != arch
             || arch.is_empty()
+            || arch.len() > 64
+            || !arch
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         {
             return Err(invalid(
                 "Player kit release or platform does not match the requested target",
             ));
         }
-        if modules != self.fixed_modules
+        if !modules.is_empty()
+            && modules != self.fixed_modules
             && (self.optional_modules.is_empty()
                 || modules
                     .iter()
@@ -78,6 +119,19 @@ impl PlayerKit {
         Ok(())
     }
 }
+fn reserved_path(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "AUX" | "PRN" | "NUL")
+        || matches!(
+            stem.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        )
+}
+
 #[derive(Serialize)]
 pub struct AssemblyReport {
     pub kit: PlayerKit,
@@ -85,6 +139,8 @@ pub struct AssemblyReport {
     pub levels: usize,
     pub ticks_per_level: u32,
     pub target_executed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
 }
 fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
     if !from.is_file() {
@@ -107,23 +163,7 @@ pub fn export_player_kit(
             "Use the AOT Studio distribution to produce a desktop player",
         ));
     }
-    let kit = PlayerKit {
-        schema: 1,
-        engine: env!("CARGO_PKG_VERSION").into(),
-        platform: std::env::consts::OS.into(),
-        architecture: std::env::consts::ARCH.into(),
-        fixed_modules: profile.modules().to_vec(),
-        optional_modules: profile.optional_modules(),
-        libraries: libraries
-            .iter()
-            .map(|path| {
-                path.file_name()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_owned)
-                    .ok_or_else(|| invalid("Invalid library name"))
-            })
-            .collect::<io::Result<_>>()?,
-    };
+    let kit = PlayerKit::host(profile, libraries)?;
     let declared = kit.files()?;
     let temp = tempfile::tempdir()?;
     let stage = temp.path();
@@ -198,38 +238,98 @@ pub fn assemble_player(
         levels,
         ticks_per_level: ticks,
         target_executed: false,
+        bundle_id: None,
     })
 }
 
-#[cfg(test)]
-#[test]
-fn desktop_kits_check_platform_modules_and_portable_filenames() -> io::Result<()> {
-    let required = ModuleRequirement {
-        id: "studio.birds".into(),
-        version: 2,
-    };
-    for os in ["windows", "macos", "linux"] {
-        let mut kit = PlayerKit {
-            schema: 1,
-            engine: env!("CARGO_PKG_VERSION").into(),
-            platform: os.into(),
-            architecture: "x86_64".into(),
-            fixed_modules: vec![],
-            optional_modules: BTreeMap::from([(required.id.clone(), 2)]),
-            libraries: vec![],
-        };
-        kit.check(os, "x86_64", std::slice::from_ref(&required))?;
-        assert!(kit.check(os, "aarch64", &[]).is_err());
-        assert_eq!(kit.executable()?.ends_with(".exe"), os == "windows");
-        kit.optional_modules.clear();
-        assert!(
-            kit.check(os, "x86_64", std::slice::from_ref(&required))
-                .is_err()
-        );
-        kit.libraries = vec!["../data".into()];
-        assert!(kit.files().is_err());
-        kit.libraries = vec!["View.dll".into(), "view.dll".into()];
-        assert!(kit.files().is_err());
+/// Locate packaged content relative to the running binary. Keep both plain
+/// installations and signed macOS bundles independent of the launch directory.
+pub fn installed_content_path(executable: &Path) -> PathBuf {
+    if let Some(folder) = executable.parent()
+        && folder.ends_with("Contents/MacOS")
+        && let Some(contents) = folder.parent()
+        && contents
+            .parent()
+            .and_then(Path::extension)
+            .is_some_and(|s| s == "app")
+    {
+        contents.join("Resources").join(CONTENT)
+    } else {
+        executable.with_file_name(CONTENT)
     }
-    Ok(())
+}
+
+/// Prepare the standard layout for a macOS player before platform signing.
+/// The source kit may come from a separate build machine.
+pub fn assemble_macos_app(
+    root: &Path,
+    kit_path: &Path,
+    output: &Path,
+    bundle_id: &str,
+    arch: &str,
+    ticks: u32,
+    profile: GameProfile,
+) -> io::Result<AssemblyReport> {
+    let name = output
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty() && !s.starts_with('.') && !s.chars().any(char::is_control))
+        .ok_or_else(|| invalid("Choose a name for the Mac application"))?;
+    if output.extension().is_none_or(|s| s != "app") || output.symlink_metadata().is_ok() {
+        return Err(invalid("Choose a new .app destination"));
+    }
+    if bundle_id.len() > 255
+        || !bundle_id.contains('.')
+        || bundle_id.split('.').any(|label| {
+            label.is_empty()
+                || !label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+    {
+        return Err(invalid("Choose a reverse-domain application identifier"));
+    }
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let temp = tempfile::tempdir_in(parent)?;
+    let bundle = temp.path().join("Player.app");
+    let contents = bundle.join("Contents");
+    let bin = contents.join("MacOS");
+    let resources = contents.join("Resources");
+    let mut report = assemble_player(root, kit_path, &bin, "macos", arch, ticks, profile)?;
+    fs::create_dir(&resources)?;
+    for item in [CONTENT, META] {
+        fs::rename(bin.join(item), resources.join(item))?;
+    }
+    let name = name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let version = env!("CARGO_PKG_VERSION");
+    fs::write(
+        contents.join("Info.plist"),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>{name}</string>
+<key>CFBundleDisplayName</key><string>{name}</string>
+<key>CFBundleIdentifier</key><string>{bundle_id}</string>
+<key>CFBundleExecutable</key><string>xrack-player</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+"#
+        ),
+    )?;
+    if output.symlink_metadata().is_ok() {
+        return Err(invalid("Output was created during assembly"));
+    }
+    fs::rename(bundle, output)?;
+    report.bundle_id = Some(bundle_id.to_owned());
+    Ok(report)
 }

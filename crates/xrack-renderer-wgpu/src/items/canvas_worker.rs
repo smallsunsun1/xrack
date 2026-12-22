@@ -104,7 +104,6 @@ pub(super) struct Work {
 }
 
 impl Work {
-    #[cfg(not(target_arch = "wasm32"))]
     fn render(self, renderer: &mut Renderer) -> Result<wgpu::Texture, String> {
         let mut window = Node::new(ItemKind::Window, None);
         window.properties.insert("background", Color(0).into());
@@ -198,7 +197,6 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn start(device: RenderDevice, depth: usize) -> Option<Self> {
         let (submit, jobs) = mpsc::sync_channel::<Work>(depth);
         let (complete, finished) = mpsc::sync_channel(depth);
@@ -219,10 +217,5 @@ impl Worker {
             })
             .ok()?;
         Some(Self { submit, finished })
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn start(_: RenderDevice, _: usize) -> Option<Self> {
-        None
     }
 }

@@ -40,6 +40,21 @@ impl Journal {
     }
     fn write(&self, path: &Path, ordered: bool) -> io::Result<usize> {
         let bytes = self.encode()?;
+        // A slot can be reopened while its old Tokio queue finishes. Keep
+        // the check and rename together within this process. Key by file
+        // name so relative and absolute aliases take the same lock.
+        use std::{
+            hash::{DefaultHasher, Hash, Hasher},
+            sync::Mutex,
+        };
+        static SLOTS: [Mutex<()>; 32] = [const { Mutex::new(()) }; 32];
+        let mut hash = DefaultHasher::new();
+        path.file_name()
+            .map(|f| f.to_ascii_lowercase())
+            .hash(&mut hash);
+        let _writer = SLOTS[hash.finish() as usize % SLOTS.len()]
+            .lock()
+            .map_err(|_| invalid("world journal writer failed"))?;
         match read(path) {
             Ok(old) => {
                 let previous = Self::parse(&old)?;

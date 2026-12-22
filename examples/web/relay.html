@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Beacon Relay · XRack</title>
+<style>
+  body { background:#0d1726; color:#e7effc; font:16px/1.5 system-ui,sans-serif; }
+  main { width:min(94%,800px); margin:7vh auto; }
+  header { display:flex; justify-content:space-between; gap:16px; }
+  #stage { width:100%; aspect-ratio:800/460; overflow:hidden; margin-top:18px; }
+  canvas { width:800px; height:460px; display:block; transform-origin:0 0; }
+  a { color:#63e4c7; }
+  p, output { color:#aabbcc; }
+</style>
+<main>
+  <header><a href="./">← Playground</a><output>Starting…</output></header>
+  <div id="stage"><canvas aria-label="Beacon Relay"></canvas></div>
+  <p>Click the board, then use the arrow keys or W, A, S, D to move. Collect three beacons. Use Follow rover to change the camera.</p>
+</main>
+<script type="module">
+  import init, {BeaconRelay, demo_font} from "./xrack_web_example.js";
+  const canvas = document.querySelector("canvas");
+  const status = document.querySelector("output");
+  const fit = () => { canvas.style.transform = "scale(" + (canvas.parentElement.clientWidth / 800) + ")"; };
+  fit();
+  const observer = new ResizeObserver(fit);
+  observer.observe(canvas.parentElement);
+  try {
+      await init();
+      window.relay = await BeaconRelay.mount(canvas, demo_font(), "webgpu");
+      status.textContent = "Compiled .xr · WebGPU";
+  } catch (error) {
+      status.textContent = String(error);
+      console.error(error);
+  }
+</script>
+</html>
