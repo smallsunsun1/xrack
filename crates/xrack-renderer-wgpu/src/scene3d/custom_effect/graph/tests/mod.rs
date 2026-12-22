@@ -47,7 +47,7 @@ fn pass(name: &str, source: &str, input: &str, buffer: &str, scale: f64, values:
         ]
     };
     Pass::new(source.to_owned(), 1., false, scale, Vector3D::new(x, y, z))
-        .unwrap()
+        .unwrap_or_else(|| panic!("invalid effect fixture {name} at scale {scale}"))
         .with_buffers(name.into(), input.into(), buffers)
 }
 
@@ -84,8 +84,9 @@ fn schedule(chain: &Chain) -> Arc<ImagePlan> {
         [512, 256],
         OutputFormats::default(),
     )
-    .unwrap();
-    compile(&region.passes, Backend::Mlir, false).unwrap()
+    .unwrap_or_else(|| panic!("effect fixture did not produce a schedulable region"));
+    compile(&region.passes, Backend::Mlir, false)
+        .unwrap_or_else(|error| panic!("effect schedule failed: {error}"))
 }
 
 #[test]
@@ -261,7 +262,8 @@ impl Rig {
         if timed {
             self.timer.finish(&self.device, &mut enc);
         }
-        self.queue.submit([enc.unwrap().finish()]);
+        self.queue
+            .submit([enc.ok_or("missing effect encoder")?.finish()]);
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
         let ns = if timed {
             let sample = self
@@ -345,8 +347,9 @@ impl Rig {
         enc.copy_buffer_to_buffer(&gpu, 0, &read, 0, size);
         self.queue.submit([enc.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
-        read.slice(..)
-            .map_async(wgpu::MapMode::Read, move |res| tx.send(res).unwrap());
+        read.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
         d.poll(wgpu::PollType::wait_indefinitely())?;
         rx.recv()??;
         let data = read.slice(..).get_mapped_range()?.to_vec();

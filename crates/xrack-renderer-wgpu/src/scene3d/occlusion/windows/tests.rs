@@ -57,11 +57,12 @@ impl Rig {
         ao
     }
 
-    fn tune(&self, background: bool, cache: Option<PathBuf>) -> AmbientOcclusion {
+    fn tune(&self, background: bool, cache: Option<PathBuf>) -> Result<AmbientOcclusion> {
         let mut windows = Windows::fixed(WindowPass::Predicate, background);
-        let profile = Profile::new(&self.device, &self.queue, cache).unwrap();
+        let profile =
+            Profile::new(&self.device, &self.queue, cache).ok_or("missing window profile")?;
         windows.profile = Some(Box::new(profile));
-        self.ao(Some(windows))
+        Ok(self.ao(Some(windows)))
     }
 
     fn input(&self, size: [u32; 2], coverage: Coverage) -> OcclusionFrame {
@@ -140,7 +141,8 @@ impl Rig {
             self.timer
                 .enter(&self.device, &[0], None, &[], &self.commands)
         });
-        let camera = SceneCamera::reflection_face([0.; 3], 0, u64::MAX).unwrap();
+        let camera =
+            SceneCamera::reflection_face([0.; 3], 0, u64::MAX).ok_or("missing AO camera")?;
         let start = Instant::now();
         ao.evaluate(
             &self.device,
@@ -162,7 +164,8 @@ impl Rig {
         if viewport {
             self.timer.finish(&self.device, &mut encoder);
         }
-        self.queue.submit([encoder.unwrap().finish()]);
+        self.queue
+            .submit([encoder.ok_or("missing AO encoder")?.finish()]);
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
         let ns = if viewport {
             let sample = self
@@ -200,9 +203,9 @@ impl Rig {
         enc.copy_buffer_to_buffer(&frame.map, 0, &staging, 0, len);
         self.queue.submit([enc.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |v| tx.send(v).unwrap());
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |v| {
+            let _ = tx.send(v);
+        });
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
         rx.recv()??;
         let bytes = staging.slice(..).get_mapped_range()?.to_vec();
@@ -211,8 +214,12 @@ impl Rig {
     }
 }
 
-fn profile(ao: &AmbientOcclusion) -> &Profile {
-    ao.windows.as_ref().unwrap().profile.as_deref().unwrap()
+fn profile(ao: &AmbientOcclusion) -> Result<&Profile> {
+    Ok(ao
+        .windows
+        .as_ref()
+        .and_then(|w| w.profile.as_deref())
+        .ok_or("missing AO window profile")?)
 }
 
 #[test]
@@ -255,14 +262,14 @@ fn tune_real_windows_and_restore_one_pipeline() -> Result<()> {
     let key = Key { size, radius: 1 };
     let mut saved = None;
     for &restore in phases {
-        let mut ao = g.tune(!restore, Some(dir.clone()));
+        let mut ao = g.tune(!restore, Some(dir.clone()))?;
         xrs_profile::drain();
         let mut seen = [false; 3];
         let start = Instant::now();
         for i in 0.. {
             assert!(start.elapsed() < Duration::from_secs(20));
             g.draw(&mut ao, &input, 0.2, i % 2 == 0)?;
-            let p = profile(&ao);
+            let p = profile(&ao)?;
             if let Some(group) = p.actual
                 && !seen[group.index()]
             {
@@ -335,7 +342,7 @@ fn benchmark_dynamic_windows() -> Result<()> {
         fixed(Group::Square),
         fixed(Group::Wide),
         fixed(Group::Row),
-        g.tune(false, None),
+        g.tune(false, None)?,
     ];
     let orders: [[usize; 5]; 10] = std::array::from_fn(|i| {
         std::array::from_fn(|j| ([0, 1, 4, 2, 3][if i < 5 { j } else { 4 - j }] + i) % 5)
@@ -363,7 +370,7 @@ fn benchmark_dynamic_windows() -> Result<()> {
     {
         let input = g.input(size, coverage);
         let key = Key { size, radius };
-        let mut decisions = profile(&programs[4]).reports.len();
+        let mut decisions = profile(&programs[4])?.reports.len();
         for round in 0..120 {
             // Animated uniform, never part of the shader cache key.
             let amount = (if radius == 1 { 0.17 } else { 0.76 }) + 0.002 * (round % 19) as f32;
@@ -371,7 +378,7 @@ fn benchmark_dynamic_windows() -> Result<()> {
             for i in orders[(round + rotation) % orders.len()] {
                 timings[i] = g.draw(&mut programs[i], &input, amount, true)?;
             }
-            let p = profile(&programs[4]);
+            let p = profile(&programs[4])?;
             let winner = p.actual.ok_or("expected a resident tuned variant")?;
             if p.reports.len() != decisions {
                 println!("decision,{phase},{round},{:?}", p.reports.last().unwrap());

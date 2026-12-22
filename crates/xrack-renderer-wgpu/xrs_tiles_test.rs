@@ -12,8 +12,14 @@ fn compile(
     bytes: u32,
     dump: bool,
 ) -> std::result::Result<Program, String> {
-    static LIB: std::sync::OnceLock<gpu::naga::Module> = std::sync::OnceLock::new();
-    let library = LIB.get_or_init(|| gpu::naga::front::wgsl::parse_str(BLOOM).unwrap());
+    static LIB: std::sync::OnceLock<std::result::Result<gpu::naga::Module, String>> =
+        std::sync::OnceLock::new();
+    let library = LIB
+        .get_or_init(|| {
+            gpu::naga::front::wgsl::parse_str(BLOOM).map_err(|e| e.emit_to_string(BLOOM))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
     xrg_plans::graph::naga_ir::tiles(chain, lanes, bytes, library, dump)
 }
 
@@ -43,7 +49,10 @@ impl Inputs {
         let source = gpu
             .texture(w, h, Format::Rgba16Float, Some(&bytes))
             .create_view(&Default::default());
-        let levels = chain.extents(size).unwrap().map(|[width, height]| {
+        let Some(extents) = chain.extents(size) else {
+            panic!("incompatible tile input {size:?} for {chain:?}");
+        };
+        let levels = extents.map(|[width, height]| {
             gpu.device
                 .create_texture(&gpu::TextureDescriptor {
                     label: None,

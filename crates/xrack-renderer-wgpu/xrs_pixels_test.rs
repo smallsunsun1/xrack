@@ -57,7 +57,10 @@ const SEPARATE: &str = r#"
 
 fn library() -> &'static gpu::naga::Module {
     static LIBRARY: std::sync::OnceLock<gpu::naga::Module> = std::sync::OnceLock::new();
-    LIBRARY.get_or_init(|| gpu::naga::front::wgsl::parse_str(ORIGINAL).unwrap())
+    LIBRARY.get_or_init(|| {
+        gpu::naga::front::wgsl::parse_str(ORIGINAL)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(ORIGINAL)))
+    })
 }
 
 fn tone_map(mode: usize, pipeline: Pipeline, dump: bool) -> std::result::Result<Program, String> {
@@ -99,7 +102,9 @@ impl Shader {
 
     fn generated(mode: usize, p: &Program) -> Self {
         if p.bindings.len() == 1 {
-            p.validate_display(mode).unwrap();
+            if let Err(error) = p.validate_display(mode) {
+                panic!("invalid display bindings for mode {mode}: {error}");
+            }
         }
         Self {
             source: gpu::ShaderSource::Naga(std::borrow::Cow::Owned(p.module.clone())),
@@ -175,9 +180,9 @@ impl Gpu {
 
     fn read(&self, buffer: &gpu::Buffer) -> Result<Vec<u8>> {
         let (tx, rx) = std::sync::mpsc::channel();
-        buffer
-            .slice(..)
-            .map_async(gpu::MapMode::Read, move |r| tx.send(r).unwrap());
+        buffer.slice(..).map_async(gpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
         self.device.poll(gpu::PollType::wait_indefinitely())?;
         rx.recv()??;
         let bytes = buffer.slice(..).get_mapped_range()?.to_vec();
@@ -491,7 +496,12 @@ impl Run {
     }
 
     fn pixels(&self, gpu: &Gpu) -> Result<Vec<u8>> {
-        let out = self.0.last().unwrap().target.texture();
+        let out = self
+            .0
+            .last()
+            .ok_or("empty render pass sequence")?
+            .target
+            .texture();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.encode(&mut encoder, None);
         gpu.read_texture(encoder, out)
