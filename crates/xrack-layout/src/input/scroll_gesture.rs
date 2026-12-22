@@ -1,5 +1,6 @@
 use crate::{ControlInput, Point};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 pub(crate) const DRAG_THRESHOLD: f32 = 8.0;
 const MIN_SPEED: f32 = 25.0;

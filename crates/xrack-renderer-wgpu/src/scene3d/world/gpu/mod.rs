@@ -27,6 +27,7 @@ pub(super) struct Inputs<'a> {
     pub picks: &'a mut Vec<pick::Query>,
 }
 struct VoxelPipelines {
+    packed: Option<Compute>,
     select: Compute,
     raster: Compute,
     grid: Buffer,
@@ -193,6 +194,7 @@ pub(super) struct Resources {
     cloth: Option<cloth::Solver>,
     paging: Option<paging::Residency>,
     indices: Option<index::Indices>,
+    shadow_indices: Option<index::Indices>,
     surfaces: Buffer,
     material_ids: Buffer,
     layers: Option<Buffer>,
@@ -345,7 +347,7 @@ impl Resources {
         } else {
             n * u64::from(b.skin.joints()) * 64
         };
-        let light_bytes = 128 * 32 + LIGHT_GRID_BYTES + probes * catalog.shadow_planes();
+        let light_bytes = 128 * 32 + LIGHT_GRID_BYTES + catalog.shadow_storage(probes);
         if [
             pose_bytes,
             light_bytes,
@@ -712,7 +714,10 @@ impl Resources {
                 "voxelize",
                 &[&bindings((5, &flags)), &bindings((5, &selected))],
             );
+            let packed = (catalog.voxel_triangles <= 8 && b.capacity >= 64)
+                .then(|| Compute::new(d, &module, "voxelize_rows", &[&bindings((5, &flags))]));
             VoxelPipelines {
+                packed,
                 select,
                 raster,
                 grid,
@@ -940,6 +945,7 @@ impl Resources {
             mesh,
             paging,
             indices: None,
+            shadow_indices: None,
             surfaces: buffer(d, "World surface palette", &catalog.palette.bytes(), input),
             layers: None,
             material_ids: buffer(
@@ -1020,8 +1026,9 @@ impl Resources {
                     include_str!("../virtual.wgsl")
                 };
                 let program = format!(
-                    "const MULTI_RANGE:bool={};\n{}\n{shadow}\n{}\n{atlas_sampling}",
+                    "const MULTI_RANGE:bool={};\nconst SHADOW_BINS:u32={}u;\n{}\n{shadow}\n{}\n{atlas_sampling}",
                     groups > 1,
+                    catalog.shadow_bins,
                     include_str!("../geometry.wgsl"),
                     include_str!("../draw.wgsl")
                 );
@@ -1249,6 +1256,16 @@ impl Resources {
             }
         }
         let casting = ctx.native_shadows && catalog.native_shadows && catalog.opacity == 1.;
+        if casting && (!self.casting || first || changes.material_layout) {
+            self.shadow_indices =
+                index::Indices::shadows(&self.device, b, catalog, self.indices.as_ref());
+            stats.shadow_vertices = self.shadow_indices.as_ref().map_or(0, |i| i.unique);
+            stats.shadow_index_bytes = self.shadow_indices.as_ref().map_or(0, |i| i.buffer.size());
+        } else if !catalog.native_shadows {
+            self.shadow_indices = None;
+            stats.shadow_vertices = 0;
+            stats.shadow_index_bytes = 0;
+        }
         let residency_changed = if let Some(stream) = self.paging.as_mut() {
             if self.reset_pages {
                 stream.retry();
@@ -1348,7 +1365,7 @@ impl Resources {
         let voxels = voxel_levels != 0;
         // A changed list may enter the grid path even when every edited
         // light is outside the probe volume (e.g. crossing 8 -> 9 lights).
-        let refresh_cache = catalog.cache_shadows
+        let refresh_cache = catalog.shadow_acceleration()
             && (first || changes.light_bounds || changes.disk_radius || shifted != 0);
         let mut dirty_levels = if first || changes.integrate || refresh_cache {
             all
@@ -1936,6 +1953,9 @@ impl Resources {
                             pass.set_pipeline(&voxel.raster.pipeline);
                             pass.set_bind_group(0, &voxel.raster.groups[1], &[]);
                             pass.dispatch_workgroups_indirect(&voxel.grid, 0);
+                        } else if let Some(packed) = &voxel.packed {
+                            packed.dispatch(enc, 0, [1, count.div_ceil(8), 1]);
+                            stats.packed_voxel_updates += 1;
                         } else {
                             voxel.raster.dispatch(
                                 enc,

@@ -20,6 +20,7 @@ const LIMIT: usize = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    Audio,
     Material,
     Animation,
     Particles,
@@ -30,14 +31,18 @@ fn invalid(msg: impl ToString) -> io::Error {
 impl Kind {
     pub fn from_path(path: &Path) -> io::Result<Self> {
         match path.extension().and_then(|s| s.to_str()) {
+            Some("xrmix") => Ok(Self::Audio),
             Some("xrmaterial") => Ok(Self::Material),
             Some("xranim") => Ok(Self::Animation),
             Some("xreffect") => Ok(Self::Particles),
-            _ => Err(invalid("Expected .xrmaterial, .xranim or .xreffect")),
+            _ => Err(invalid(
+                "Expected .xrmaterial, .xranim, .xreffect or .xrmix",
+            )),
         }
     }
     pub fn component(self) -> &'static str {
         match self {
+            Self::Audio => "AudioMix",
             Self::Material => "MaterialGraph",
             Self::Animation => "Animator",
             Self::Particles => "ParticleEffect",
@@ -68,6 +73,7 @@ impl Kind {
                 });
                 Inspection::collect(&material).stored
             }
+            Self::Audio => Inspection::collect(&xrack_game::audio::AudioMix::default()).stored,
             Self::Animation => Inspection::collect(&Animator::default()).stored,
             Self::Particles => {
                 Inspection::collect(&ParticleEffect {
@@ -94,6 +100,10 @@ impl Kind {
                     return Err(invalid("Invalid clip name"));
                 }
             }
+            Self::Audio => xrack_game::audio::AudioMix::from_fields(fields)
+                .map_err(invalid)?
+                .validate()
+                .map_err(invalid)?,
             Self::Particles => ParticleEffect::from_fields(fields)
                 .map_err(invalid)?
                 .validate()
@@ -278,6 +288,26 @@ impl AssetDocument {
         Ok(())
     }
 }
+
+/// Peak-preserving envelope for the mixer and sound asset inspector.
+/// Path coordinates use a 530 by 40 view box.
+pub fn waveform(signal: &[[f32; 2]], columns: usize) -> String {
+    use std::fmt::Write as _;
+    let mut trace = String::new();
+    let columns = columns.clamp(1, 176).min(signal.len());
+    for i in 0..columns {
+        let block = &signal[i * signal.len() / columns..(i + 1) * signal.len() / columns];
+        let peak = block
+            .as_flattened()
+            .iter()
+            .fold(0f32, |p, v| p.max(v.abs()));
+        let h = (peak * 19.).clamp(0.35, 19.);
+        let x = 1 + 528 * i / columns;
+        let _ = write!(trace, "M{x} {:.1}V{:.1}", 20. - h, 20. + h);
+    }
+    trace
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

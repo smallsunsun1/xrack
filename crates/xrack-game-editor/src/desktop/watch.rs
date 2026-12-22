@@ -6,7 +6,11 @@ use xrack_assets::{AssetDatabase, AssetPool};
 use xrack_runtime::{MeshAsset3D, SceneScope};
 
 type Stamp = Option<(SystemTime, u64)>;
-type Models = (BTreeMap<String, MeshAsset3D>, project::Images);
+type Models = (
+    BTreeMap<String, MeshAsset3D>,
+    project::Images,
+    project::Sounds,
+);
 type Stamps = BTreeMap<std::path::PathBuf, Stamp>;
 fn inputs(db: &AssetDatabase) -> Stamps {
     db.iter()
@@ -59,7 +63,7 @@ impl Editor {
             .sources
             .iter()
             .filter(|(k, s)| {
-                !project::image_key(k)
+                project::model_key(k)
                     && (selected_keys.contains(*k) || !s.inputs.is_disjoint(&inputs))
             })
             .map(|(k, _)| k.to_owned())
@@ -185,6 +189,7 @@ impl Watch {
                     Ok((
                         project::models(&db).map_err(|e| e.to_string())?,
                         project::images(&db).map_err(|e| e.to_string())?,
+                        project::sounds(&db).map_err(|e| e.to_string())?,
                     ))
                 })
                 .map_err(io::Error::other)?;
@@ -213,10 +218,17 @@ impl Editor {
         if map_changed {
             watch.map = current;
         }
-        if let Some(((changed, images), seen)) = models {
+        if let Some(((changed, images, audio), seen)) = models {
             let mut models = self.assets.clone();
             models.extend(changed);
+            let mut textures = self.images.clone();
+            textures.extend(images);
+            let mut sounds = self.sounds.clone();
+            sounds.extend(audio);
+            crate::assets::validate_bank(&sounds)?;
             for (_, map) in self.documents() {
+                crate::board::validate(map, &textures)?;
+                crate::play::validate_audio(map, &sounds)?;
                 super::workbench::motion::validate(map, &models)?;
             }
             if let Some(w) = self.watch.as_mut() {
@@ -224,7 +236,10 @@ impl Editor {
                 w.attempted = None;
             }
             self.assets = models;
-            self.images.extend(images);
+            self.images = textures;
+            self.inspector.sounds(&sounds)?;
+            self.sounds = sounds;
+            self.audition = None;
             self.edited_models = Default::default();
             self.forest = Default::default();
             self.surfaces = Default::default();

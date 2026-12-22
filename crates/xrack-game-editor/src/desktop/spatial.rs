@@ -19,7 +19,7 @@ pub(super) fn visual_pose(
     let matrix = if let Some(game) = session
         && static_entity.is_none()
     {
-        game.world_pose(id)?
+        game.display_pose(id)?
     } else {
         map.world_pose(id).ok()?
     };

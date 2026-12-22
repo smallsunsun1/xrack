@@ -1,0 +1,86 @@
+import { Tool } from "controls.xr";
+import { ShapeView } from "records.xr";
+
+export struct VolumeForm {
+    shapes:[ShapeView], distance:float, eye:point3d, focus:point3d, name:string, enabled:bool, rotating:bool,
+    kind:int, w:int,h:int,d:int, x:int,y:int,z:int, pitch:int,yaw:int,roll:int,
+    tx:int,ty:int,tz:int, radius:int, bounce:int, bodies:bool, areas:bool, monitorable:bool
+}
+component UnitValue inherits Rectangle {
+    in property <string> label;
+    in property <int> number;
+    in property <int> low: -32768;
+    in property <int> high: 32767;
+    signal edited(n:int);
+    width:166px;height:59px;background:#00000000;
+    Text {width:165px;height:21px;color:#adbed0;font-size:13px;max-lines:1;overflow:elide;text <- root.label;}
+    spatial-value := SpinBox {y:21px;width:166px;height:34px;value <- root.number;minimum <- root.low;maximum <- root.high;
+        accessible-name <- root.label;edited(n)=>{root.edited.emit(n);}}
+}
+
+export component SensorPreview inherits Rectangle {
+    in property <VolumeForm> volume;
+    signal edit(verb:string,k:int);
+    width:456px;height:428px;background:#0c1825;border-radius:8px;clip:true;
+    Text {x:14px;y:10px;width:284px;height:24px;color:#bfd4e8;font-size:14px;text <- @tr("volume-view");}
+    camera-left := Tool {x:358px;y:5px;width:38px;height:30px;title:"‹";description <- @tr("volume-left");run=>{root.edit.emit("orbit",-1);}}
+    camera-right := Tool {x:402px;y:5px;width:38px;height:30px;title:"›";description <- @tr("volume-right");run=>{root.edit.emit("orbit",1);}}
+    SceneView3D {y:40px;width:456px;height:338px;camera:"sensor-eye";scene-background:#122235;
+        multisampling:true;ambient-intensity:0.94;shadows:false;
+        sensor-eye := Camera3D {position <- root.volume.eye;look-at-point <- root.volume.focus;
+            orthographic-height <- Math.max(0.1,root.volume.distance);}
+        Light3D {kind:"directional";intensity:1.5;orientation:Quaternion3D.look-rotation(Vector3D.new(0.5,-1,-0.3));}
+        for g in root.volume.shapes : Model3D {
+            mesh <- g.mesh;position <- g.position;scale <- g.extent;orientation <- g.orientation;color <- g.tint;opacity <- g.alpha;casts-shadow:false;pickable:false;
+        }
+    }
+    Text {x:15px;y:394px;width:90px;color:#92caff;font-size:13px;text <- @tr("collision-solid");}
+    Text {x:110px;y:394px;width:80px;color:#70efcc;font-size:13px;text <- @tr("collision-area");}
+    Text {x:197px;y:394px;width:86px;color:#ffcf82;font-size:13px;text <- @tr("collision-ray");}
+    sensor-out := Tool {x:295px;y:389px;width:37px;height:32px;title:"−";description <- @tr("collision-out");run=>{root.edit.emit("zoom",1);}}
+    sensor-fit := Tool {x:338px;y:389px;width:63px;height:32px;title <- @tr("collision-fit");run=>{root.edit.emit("zoom",0);}}
+    sensor-in := Tool {x:407px;y:389px;width:37px;height:32px;title:"+";description <- @tr("collision-in");run=>{root.edit.emit("zoom",-1);}}
+}
+
+export component SensorFields inherits Rectangle {
+    in property <VolumeForm> data;
+    in property <int> tab;
+    signal edit(verb:string,k:int);
+    width:550px;height:290px;background:#00000000;
+    if root.tab!=2 : Rectangle {width:550px;height:49px;background:#00000000;
+        volume-sphere := Tool {x:0px;width:130px;active <- root.data.kind==0;title <- @tr("volume-sphere");run=>{root.edit.emit("kind",0);}}
+        volume-box := Tool {x:139px;width:130px;active <- root.data.kind==1;title <- @tr("volume-box");run=>{root.edit.emit("kind",1);}}
+        volume-capsule := Tool {visible <- root.tab==1;x:278px;width:130px;active <- root.data.kind==2;title <- @tr("collision-capsule");run=>{root.edit.emit("kind",2);}}
+        volume-cylinder := Tool {visible <- root.tab==1;x:417px;width:130px;active <- root.data.kind==3;title <- @tr("volume-cylinder");run=>{root.edit.emit("kind",3);}}
+    }
+    if root.tab==0 : Rectangle {y:61px;width:550px;height:193px;background:#00000000;
+        UnitValue {number <- root.data.radius;low:10;high:400;label <- @tr("motor-radius");edited(n)=>{root.edit.emit("radius",n);}}
+        UnitValue {x:192px;number <- root.data.bounce;low:0;high:100;label <- @tr("volume-bounce");edited(n)=>{root.edit.emit("bounce",n);}}
+        Text {y:100px;width:511px;height:75px;wrap:word-wrap;color:#9fb8d1;font-size:14px;text <- @tr("volume-solid-info");}
+    }
+    if root.tab==1 : Rectangle {y:45px;width:550px;height:69px;background:#00000000;
+        UnitValue {number <- root.data.w;low:1;high:65535;label <- root.data.kind==1?@tr("collision-width"):@tr("collision-diameter");edited(n)=>{root.edit.emit("width",n);}}
+        UnitValue {x:192px;visible <- root.data.kind!=0;number <- root.data.h;low:1;high:65535;label <- @tr("volume-height");edited(n)=>{root.edit.emit("height",n);}}
+        UnitValue {x:384px;visible <- root.data.kind==1;number <- root.data.d;low:1;high:65535;label <- @tr("collision-depth");edited(n)=>{root.edit.emit("depth",n);}}
+    }
+    if root.tab==2 : Rectangle {width:550px;height:111px;background:#00000000;
+        UnitValue {number <- root.data.tx;label <- @tr("collision-aim-x");edited(n)=>{root.edit.emit("target-x",n);}}
+        UnitValue {x:192px;number <- root.data.ty;label <- @tr("volume-target-y");edited(n)=>{root.edit.emit("target-y",n);}}
+        UnitValue {x:384px;number <- root.data.tz;label <- @tr("collision-aim-z");edited(n)=>{root.edit.emit("target-z",n);}}
+    }
+    if root.tab!=0 && (!root.data.rotating || root.tab==2) : Rectangle {y <- root.tab==2?74px:114px;width:550px;height:61px;background:#00000000;
+        UnitValue {number <- root.data.x;label <- @tr("collision-offset-x");edited(n)=>{root.edit.emit("x",n);}}
+        UnitValue {x:192px;number <- root.data.y;label <- @tr("volume-offset-y");edited(n)=>{root.edit.emit("y",n);}}
+        UnitValue {x:384px;number <- root.data.z;label <- @tr("collision-offset-z");edited(n)=>{root.edit.emit("z",n);}}
+    }
+    if root.tab==1 && root.data.rotating : Rectangle {y:114px;width:550px;height:62px;background:#00000000;
+        UnitValue {number <- root.data.pitch;low:-360;high:360;label <- @tr("volume-pitch");edited(n)=>{root.edit.emit("pitch",n);}}
+        UnitValue {x:192px;number <- root.data.yaw;low:-360;high:360;label <- @tr("collision-angle");edited(n)=>{root.edit.emit("yaw",n);}}
+        UnitValue {x:384px;number <- root.data.roll;low:-360;high:360;label <- @tr("volume-roll");edited(n)=>{root.edit.emit("roll",n);}}
+    }
+    volume-rotate := Tool {visible <- root.tab==1;y:181px;width:260px;quiet:true;title <- root.data.rotating?@tr("volume-translate"):@tr("volume-rotate");run=>{root.edit.emit("rotate",0);}}
+    UnitValue {visible <- root.tab==2;y:145px;number <- root.data.radius;low:0;high:32767;label <- @tr("collision-radius");edited(n)=>{root.edit.emit("radius",n);}}
+    volume-bodies := Tool {visible <- root.tab!=0;y:224px;width:166px;play-action <- root.data.bodies;title <- @tr("collision-bodies");run=>{root.edit.emit("bodies",0);}}
+    volume-areas := Tool {visible <- root.tab!=0;x:192px;y:224px;width:166px;play-action <- root.data.areas;title <- @tr("collision-areas");run=>{root.edit.emit("areas",0);}}
+    volume-monitorable := Tool {visible <- root.tab==1;x:384px;y:224px;width:166px;play-action <- root.data.monitorable;title <- @tr("collision-monitorable");run=>{root.edit.emit("monitorable",0);}}
+}

@@ -17,6 +17,7 @@ rust_library(
         "@crates//:nalgebra",
         "@crates//:unicode-bidi",
         "@crates//:unicode-segmentation",
+        "@crates//:web-time",
     ],
 )
 

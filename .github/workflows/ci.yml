@@ -446,6 +446,33 @@ jobs:
       - name: Run the standalone Cargo media consumer
         run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --media
 
+  web:
+    needs: compiler
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout_release_source
+      - name: Download the Linux host compiler
+        if: hashFiles('examples/web/build.sh') != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: xrackc-ubuntu-24.04
+          path: .tools/dist
+      - name: Build the browser SDK example and exercise both canvas backends
+        if: hashFiles('examples/web/build.sh') != ''
+        env:
+          XRACK_SOFTWARE_GPU: "1"
+        run: |
+          mkdir -p .tools/web-compiler
+          tar -xzf .tools/dist/xrackc-*-x86_64-unknown-linux-gnu.tar.gz --strip-components=1 -C .tools/web-compiler
+          export XRACKC="$PWD/.tools/web-compiler/xrackc"
+          rustup target add wasm32-unknown-unknown
+          cargo check --locked -p xrack --features game --target wasm32-unknown-unknown
+          bash examples/web/build.sh
+          npm install --prefix .tools/web-tests --no-save --ignore-scripts playwright-core@1.62.1
+          NODE_PATH="$PWD/.tools/web-tests/node_modules" node examples/web/test.cjs
+
   nightly:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04

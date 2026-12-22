@@ -66,11 +66,15 @@ impl PreparedBodySettings {
 pub(super) fn collision_filter(group: i64, ignore_groups: i64) -> Option<InteractionGroups> {
     let group = 1_u32.checked_shl(u32::try_from(group).ok()?)?;
     let ignored = u32::try_from(ignore_groups).ok()?;
-    Some(InteractionGroups::new(
-        Group::from_bits_retain(group),
-        Group::from_bits_retain(!ignored),
+    Some(layers(group, !ignored))
+}
+
+pub(super) fn layers(memberships: u32, mask: u32) -> InteractionGroups {
+    InteractionGroups::new(
+        Group::from_bits_retain(memberships),
+        Group::from_bits_retain(mask),
         InteractionTestMode::And,
-    ))
+    )
 }
 
 impl Simulation {

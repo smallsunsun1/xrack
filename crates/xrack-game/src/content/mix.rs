@@ -27,13 +27,144 @@ pub struct Voice {
     pub bus: usize,
     pub repeat: bool,
 }
+/// Non-positional sources preserve stereo separation all the way to the
+/// bus processors. The immutable interleaved data can be shared by voices.
+#[derive(Clone)]
+pub struct StereoTrack {
+    pub samples: Arc<[f32]>,
+    pub bus: usize,
+    pub gain: f32,
+    pub repeat: bool,
+}
+enum Source {
+    Spatial(Voice),
+    Stereo(StereoTrack),
+}
+impl Source {
+    fn frames(&self) -> usize {
+        match self {
+            Self::Spatial(s) => s.mono.len(),
+            Self::Stereo(s) => s.samples.len() / 2,
+        }
+    }
+    fn repeat(&self) -> bool {
+        match self {
+            Self::Spatial(s) => s.repeat,
+            Self::Stereo(s) => s.repeat,
+        }
+    }
+    fn bus(&self) -> usize {
+        match self {
+            Self::Spatial(s) => s.bus,
+            Self::Stereo(s) => s.bus,
+        }
+    }
+}
 struct Playing {
-    voice: Voice,
+    voice: Source,
     sample: usize,
     start: u64,
     filter: f32,
 }
+/// Linked stereo compression. The detector reads pre-effect bus levels,
+/// so a dialogue bus can attenuate music without feeding back into itself.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BusEffects {
+    pub detector: Option<usize>,
+    pub threshold: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    /// Zero bypasses the one-pole low-pass filter.
+    pub low_pass_hz: f32,
+}
+impl Default for BusEffects {
+    fn default() -> Self {
+        Self {
+            detector: None,
+            threshold: 1.,
+            ratio: 1.,
+            attack_ms: 10.,
+            release_ms: 120.,
+            low_pass_hz: 0.,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BusMeter {
+    pub peak: [f32; 2],
+    pub rms: [f32; 2],
+    /// Maximum linear gain reduction over the last output block.
+    pub reduction: f32,
+}
+#[derive(Clone, Copy)]
+struct Processor {
+    fx: BusEffects,
+    reduction: f32,
+    attack: f32,
+    release: f32,
+    alpha: f32,
+    low: [f32; 2],
+    meter: BusMeter,
+}
+impl Processor {
+    fn new(fx: BusEffects, rate: u32) -> Self {
+        let coeff = |ms: f32| {
+            if ms == 0. {
+                1.
+            } else {
+                -(-1000. / (rate as f32 * ms)).exp_m1()
+            }
+        };
+        Self {
+            fx,
+            attack: coeff(fx.attack_ms),
+            release: coeff(fx.release_ms),
+            alpha: if fx.low_pass_hz == 0. {
+                1.
+            } else {
+                -(-std::f32::consts::TAU * fx.low_pass_hz / rate as f32).exp_m1()
+            },
+            reduction: 0.,
+            low: [0.; 2],
+            meter: Default::default(),
+        }
+    }
+    fn process(&mut self, signal: [f32; 2], side: [f32; 2]) -> [f32; 2] {
+        let level = side[0].abs().max(side[1].abs());
+        let gain = if level > self.fx.threshold && self.fx.ratio > 1. {
+            (self.fx.threshold / level).powf(1. - 1. / self.fx.ratio)
+        } else {
+            1.
+        };
+        let cut = 1. - gain;
+        self.reduction += (cut - self.reduction)
+            * if cut > self.reduction {
+                self.attack
+            } else {
+                self.release
+            };
+        self.meter.reduction = self.meter.reduction.max(self.reduction);
+        std::array::from_fn(|c| {
+            self.low[c] = if self.alpha == 1. {
+                signal[c]
+            } else {
+                self.low[c] + self.alpha * (signal[c] - self.low[c])
+            };
+            let y = self.low[c] * (1. - self.reduction);
+            self.meter.peak[c] = self.meter.peak[c].max(y.abs());
+            self.meter.rms[c] += y * y;
+            y
+        })
+    }
+}
+
+const BLOCK: usize = 128;
 pub struct Mixer {
+    processors: Vec<Processor>,
+    blocks: Vec<[[f32; 2]; BLOCK]>,
+    candidates: Vec<(f32, u64, [f32; 2])>,
     rate: u32,
     cursor: u64,
     paused: bool,
@@ -58,6 +189,9 @@ impl Mixer {
             capacity,
             voices: Default::default(),
             buses: vec![Bus::default(); buses],
+            processors: vec![Processor::new(BusEffects::default(), sample_rate); buses],
+            blocks: vec![[[0.; 2]; BLOCK]; buses],
+            candidates: Vec::with_capacity(4096),
             delay: vec![[0.; 2]; (sample_rate * 67 / 1000) as usize],
             tap: 0,
         })
@@ -69,14 +203,52 @@ impl Mixer {
         *self.buses.get_mut(bus).ok_or_else(|| bad("missing bus"))? = params;
         Ok(())
     }
+    pub fn configure_effects(&mut self, bus: usize, fx: BusEffects) -> io::Result<()> {
+        if fx.detector.is_some_and(|d| d >= self.buses.len())
+            || !(0.0001..=8.).contains(&fx.threshold)
+            || !(1.0..=100.).contains(&fx.ratio)
+            || !(0.0..=5000.).contains(&fx.attack_ms)
+            || !(0.0..=10000.).contains(&fx.release_ms)
+            || !(0.0..=self.rate as f32 * 0.5).contains(&fx.low_pass_hz)
+        {
+            return Err(bad("Invalid bus processor"));
+        }
+        let prior = self
+            .processors
+            .get_mut(bus)
+            .ok_or_else(|| bad("Unknown bus"))?;
+        if prior.fx != fx {
+            *prior = Processor::new(fx, self.rate);
+        }
+        Ok(())
+    }
+    pub fn meter(&self, bus: usize) -> Option<BusMeter> {
+        self.processors.get(bus).map(|p| p.meter)
+    }
     pub fn enqueue(&mut self, id: u64, start: u64, v: Voice) -> io::Result<()> {
-        if v.mono.is_empty()
-            || v.mono.iter().any(|x| !(-1.0..=1.).contains(x))
-            || v.bus >= self.buses.len()
-            || !(0.0..=8.).contains(&v.gain)
-            || !(0.0..=1.).contains(&v.obstruction)
+        if !(0.0..=1.).contains(&v.obstruction)
             || !(0.0001..=1e7).contains(&v.radius)
             || v.position.iter().any(|x| !x.is_finite())
+        {
+            return Err(bad("invalid positional voice"));
+        }
+        self.start_voice(id, start, Source::Spatial(v))
+    }
+    pub fn enqueue_stereo(&mut self, id: u64, start: u64, track: StereoTrack) -> io::Result<()> {
+        if !track.samples.len().is_multiple_of(2) {
+            return Err(bad("expected interleaved stereo samples"));
+        }
+        self.start_voice(id, start, Source::Stereo(track))
+    }
+    fn start_voice(&mut self, id: u64, start: u64, voice: Source) -> io::Result<()> {
+        let (samples, gain) = match &voice {
+            Source::Spatial(v) => (&v.mono, v.gain),
+            Source::Stereo(v) => (&v.samples, v.gain),
+        };
+        if samples.is_empty()
+            || samples.iter().any(|x| !(-1.0..=1.).contains(x))
+            || voice.bus() >= self.buses.len()
+            || !(0.0..=8.).contains(&gain)
             || start < self.cursor
             || self.voices.contains_key(&id)
             || self.voices.len() >= 4096
@@ -86,7 +258,7 @@ impl Mixer {
         self.voices.insert(
             id,
             Playing {
-                voice: v,
+                voice,
                 sample: 0,
                 start,
                 filter: 0.,
@@ -106,6 +278,9 @@ impl Mixer {
         self.cursor = self.sample_at(tick, step)?;
         self.voices.clear();
         self.delay.fill([0.; 2]);
+        for p in &mut self.processors {
+            *p = Processor::new(p.fx, self.rate);
+        }
         self.tap = 0;
         Ok(())
     }
@@ -137,6 +312,9 @@ impl Mixer {
         {
             return Err(bad("invalid listener"));
         }
+        for p in &mut self.processors {
+            p.meter = BusMeter::default();
+        }
         if self.paused {
             out.fill([0.; 2]);
             return Ok(());
@@ -145,13 +323,23 @@ impl Mixer {
             .cursor
             .checked_add(out.len() as u64)
             .ok_or_else(|| bad("audio cursor overflow"))?;
-        let mut voices = Vec::new();
+        let voices = &mut self.candidates;
+        voices.clear();
         for (&id, p) in &self.voices {
             if p.start >= end {
                 continue;
             }
-            let v = &p.voice;
-            let b = self.buses[v.bus];
+            let b = self.buses[p.voice.bus()];
+            let v = match &p.voice {
+                Source::Stereo(t) => {
+                    let gain = b.gain * t.gain;
+                    if !b.muted && gain > 0. {
+                        voices.push((gain, id, [1.; 2]));
+                    }
+                    continue;
+                }
+                Source::Spatial(v) => v,
+            };
             let relative: [f32; 3] = std::array::from_fn(|i| v.position[i] - listener[i]);
             let distance = relative[0].hypot(relative[1]).hypot(relative[2]);
             let gain = v.gain
@@ -174,75 +362,95 @@ impl Mixer {
                 [(0.5 - 0.5 * pan).sqrt(), (0.5 + 0.5 * pan).sqrt()],
             ));
         }
-        voices.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        // Split production audio into small blocks to bound the DSP work.
-        let mut wet = vec![[0f32; 2]; out.len()];
-        out.fill([0.; 2]);
-        for (gain, id, stereo) in voices.into_iter().take(self.capacity) {
-            let Some(p) = self.voices.get_mut(&id) else {
-                continue;
-            };
-            let v = &p.voice;
-            let offset = p.start.saturating_sub(self.cursor) as usize;
-            for (i, (frame, send)) in out[offset..].iter_mut().zip(&mut wet[offset..]).enumerate() {
-                let pos = p.sample + i;
-                if !v.repeat && pos >= v.mono.len() {
-                    break;
+        voices.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        // Scratch is fixed at creation. Split output of any length without
+        // changing the envelope at callback boundaries or reallocating.
+        for (block_id, chunk) in out.chunks_mut(BLOCK).enumerate() {
+            for row in &mut self.blocks {
+                row[..chunk.len()].fill([0.; 2]);
+            }
+            let origin = block_id * BLOCK;
+            for &(gain, id, stereo) in voices.iter().take(self.capacity) {
+                let Some(p) = self.voices.get_mut(&id) else {
+                    continue;
+                };
+                let v = &p.voice;
+                let start = p.start.saturating_sub(self.cursor) as usize;
+                let offset = start.saturating_sub(origin).min(chunk.len());
+                let base = p.sample + origin.saturating_sub(start);
+                let target = &mut self.blocks[v.bus()][offset..chunk.len()];
+                let v = match v {
+                    Source::Stereo(track) => {
+                        let frames = track.samples.as_chunks::<2>().0;
+                        for (i, frame) in target.iter_mut().enumerate() {
+                            let pos = base + i;
+                            if !track.repeat && pos >= frames.len() {
+                                break;
+                            }
+                            let sample = frames[pos % frames.len()];
+                            for j in 0..2 {
+                                frame[j] += sample[j] * gain;
+                            }
+                        }
+                        continue;
+                    }
+                    Source::Spatial(v) => v,
+                };
+                for (i, frame) in target.iter_mut().enumerate() {
+                    let pos = base + i;
+                    if !v.repeat && pos >= v.mono.len() {
+                        break;
+                    }
+                    let sample = v.mono[pos % v.mono.len()];
+                    p.filter += (sample - p.filter) * (1. - 0.94 * v.obstruction);
+                    for j in 0..2 {
+                        frame[j] += p.filter * gain * stereo[j];
+                    }
                 }
-                let sample = v.mono[pos % v.mono.len()];
-                p.filter += (sample - p.filter) * (1. - 0.94 * v.obstruction);
-                for j in 0..2 {
-                    let value = p.filter * gain * stereo[j];
-                    frame[j] += value;
-                    send[j] += value * self.buses[v.bus].send;
+            }
+            for (i, frame) in chunk.iter_mut().enumerate() {
+                let mut dry = [0.; 2];
+                let mut send = [0.; 2];
+                for (bus, p) in self.processors.iter_mut().enumerate() {
+                    let params = self.buses[bus];
+                    if params.muted || params.gain == 0. {
+                        p.low = [0.; 2];
+                        continue;
+                    }
+                    let detector = p.fx.detector.unwrap_or(bus);
+                    let y = p.process(self.blocks[bus][i], self.blocks[detector][i]);
+                    for c in 0..2 {
+                        dry[c] += y[c];
+                        send[c] += y[c] * params.send;
+                    }
                 }
+                let tap = &mut self.delay[self.tap];
+                let prior = *tap;
+                for c in 0..2 {
+                    frame[c] = (dry[c] + prior[c]).clamp(-1., 1.);
+                    tap[c] = send[c] + prior[1 - c] * 0.35;
+                }
+                self.tap = (self.tap + 1) % self.delay.len();
             }
         }
-        for (frame, send) in out.iter_mut().zip(wet) {
-            let tap = &mut self.delay[self.tap];
-            let prior = *tap;
-            for j in 0..2 {
-                frame[j] = (frame[j] + prior[j]).clamp(-1., 1.);
-                tap[j] = send[j] + prior[1 - j] * 0.35;
-            }
-            self.tap = (self.tap + 1) % self.delay.len();
+        for p in &mut self.processors {
+            p.meter.rms = p.meter.rms.map(|v| (v / out.len().max(1) as f32).sqrt());
         }
         self.voices.retain(|_, p| {
             let remaining = end.saturating_sub(p.start.max(self.cursor));
-            let n = p.voice.mono.len();
+            let n = p.voice.frames();
             let pos = p.sample.saturating_add(remaining as usize);
             p.sample = pos % n;
-            p.voice.repeat || pos < n
+            p.voice.repeat() || pos < n
         });
         self.cursor = end;
         Ok(())
     }
     /// Export interleaved stereo PCM for the existing SoundEffect player.
     pub fn wave(&self, samples: &[[f32; 2]]) -> io::Result<Vec<u8>> {
-        let len = u32::try_from(samples.len())
-            .ok()
-            .and_then(|n| n.checked_mul(4))
-            .filter(|&n| n <= u32::MAX - 36)
-            .ok_or_else(|| bad("too many samples"))?;
-        let mut out = b"RIFF".to_vec();
-        out.extend((len + 36).to_le_bytes());
-        out.extend(b"WAVEfmt ");
-        out.extend(16u32.to_le_bytes());
-        out.extend(1u16.to_le_bytes());
-        out.extend(2u16.to_le_bytes());
-        out.extend(self.rate.to_le_bytes());
-        out.extend((self.rate * 4).to_le_bytes());
-        out.extend(4u16.to_le_bytes());
-        out.extend(16u16.to_le_bytes());
-        out.extend(b"data");
-        out.extend(len.to_le_bytes());
-        for &v in samples.iter().flatten() {
-            if !v.is_finite() {
-                return Err(bad("invalid sample"));
-            }
-            out.extend(((v.clamp(-1., 1.) * 32767.).round() as i16).to_le_bytes());
-        }
-        Ok(out)
+        let mut writer = crate::audio::StereoWaveWriter::new(Vec::new(), self.rate, samples.len())?;
+        writer.append(samples)?;
+        writer.finish()
     }
 }
 #[cfg(test)]
@@ -316,8 +524,280 @@ impl Mixer {
             .get_mut(&id)
             .ok_or_else(|| bad("Unknown audio voice"))?
             .voice;
+        let Source::Spatial(voice) = voice else {
+            return Err(bad("Stereo tracks have no world position"));
+        };
         voice.position = position;
         voice.obstruction = obstruction;
         Ok(())
     }
+}
+
+#[test]
+fn sidechain_and_low_pass_are_stable_across_callback_sizes() -> io::Result<()> {
+    let build = || -> io::Result<Mixer> {
+        let mut m = Mixer::new(48000, 2, 8)?;
+        m.configure_effects(
+            0,
+            BusEffects {
+                detector: Some(1),
+                ratio: 10.,
+                threshold: 0.04,
+                attack_ms: 0.,
+                release_ms: 5.,
+                low_pass_hz: 1000.,
+            },
+        )?;
+        for bus in 0..2 {
+            m.enqueue(
+                bus as u64,
+                if bus == 0 { 0 } else { 130 },
+                Voice {
+                    mono: Arc::from(vec![0.75; 160]),
+                    gain: 1.,
+                    position: [0.; 3],
+                    radius: 1.,
+                    obstruction: 0.,
+                    bus,
+                    repeat: bus == 0,
+                },
+            )?;
+        }
+        Ok(m)
+    };
+    let mut full = build()?;
+    let mut split = build()?;
+    assert!(
+        full.configure_effects(
+            0,
+            BusEffects {
+                detector: Some(2),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    let render = |m: &mut Mixer, out: &mut [[f32; 2]]| m.render([0.; 3], [1., 0., 0.], out);
+    let mut a = [[0.; 2]; 513];
+    let mut b = a;
+    render(&mut full, &mut a)?;
+    for chunk in b.chunks_mut(101) {
+        render(&mut split, chunk)?;
+    }
+    assert_eq!(a, b);
+    let meter = full.meter(0).unwrap();
+    assert!(meter.reduction > 0.8 && meter.rms[0] < meter.peak[0]);
+    assert!(a[0][0] < a[129][0] && a[290][0] < a[512][0]);
+    full.rewind(0, std::time::Duration::from_millis(20))?;
+    render(&mut full, &mut a)?;
+    assert_eq!(a, [[0.; 2]; 513]);
+    assert_eq!(full.meter(0), Some(BusMeter::default()));
+    Ok(())
+}
+
+#[test]
+fn stereo_tracks_keep_channel_order_start_offsets_and_loop_phase() -> io::Result<()> {
+    let mut mix = Mixer::new(48000, 2, 4)?;
+    let track = StereoTrack {
+        samples: Arc::from([1., 0., 0., -1.]),
+        bus: 1,
+        gain: 0.5,
+        repeat: true,
+    };
+    mix.enqueue_stereo(7, 1, track.clone())?;
+    assert!(mix.move_voice(7, [0.; 3], 0.).is_err());
+    assert!(
+        mix.enqueue_stereo(
+            9,
+            0,
+            StereoTrack {
+                samples: Arc::from([1.]),
+                ..track.clone()
+            }
+        )
+        .is_err()
+    );
+    let mut data = [[0.; 2]; 4];
+    let mut render = |m: &mut Mixer| -> io::Result<[[f32; 2]; 4]> {
+        m.render([10.; 3], [0., 0., 1.], &mut data)?;
+        Ok(data)
+    };
+    let first = render(&mut mix)?;
+    assert_eq!(first[0], [0.; 2]);
+    assert!(first[1][0] > 0.3 && first[1][1] == 0.);
+    assert!(first[2][1] < -0.3 && first[2][0] == 0.);
+    assert_eq!(first[1], first[3]);
+    assert_eq!(render(&mut mix)?[0], first[2]);
+    assert!(mix.stop(7));
+    mix.enqueue_stereo(
+        9,
+        mix.cursor(),
+        StereoTrack {
+            repeat: false,
+            ..track
+        },
+    )?;
+    assert_eq!(render(&mut mix)?[2], [0.; 2]);
+    assert!(!mix.stop(9));
+    Ok(())
+}
+
+/// A receiver-relative snapshot for one simulation interval. The driver
+/// retains filters between intervals while the ECS owns playback position.
+pub struct SceneVoice<'a> {
+    pub id: u64,
+    pub settings: &'a crate::audio::SoundSource,
+    pub clip: &'a crate::audio::SoundClip,
+    pub position: [f32; 3],
+}
+
+pub struct SceneMixer {
+    mixer: Mixer,
+    staged: Vec<(u64, Playing)>,
+}
+impl SceneMixer {
+    pub fn new(settings: &crate::audio::AudioMix, voice_limit: usize) -> io::Result<Self> {
+        Ok(Self {
+            staged: Vec::new(),
+            mixer: settings.mixer(crate::audio::SAMPLE_RATE, voice_limit)?,
+        })
+    }
+    pub fn meter(&self, bus: crate::audio::SoundBus) -> Option<BusMeter> {
+        self.mixer.meter(bus.index())
+    }
+    /// Provide all active emitters each interval, including inaudible ones.
+    /// A missing or paused emitter stops contributing immediately. Recreate
+    /// the stage on a time discontinuity to discard delay and filter history.
+    pub fn render<'a>(
+        &mut self,
+        settings: &crate::audio::AudioMix,
+        sources: impl IntoIterator<Item = SceneVoice<'a>>,
+        listener: [f32; 3],
+        right: [f32; 3],
+        output: &mut [[f32; 2]],
+    ) -> io::Result<()> {
+        if output.is_empty() {
+            return Ok(());
+        }
+        settings.apply(&mut self.mixer)?;
+        let cursor = self.mixer.cursor;
+        let voices = &mut self.mixer.voices;
+        self.staged.clear();
+        for SceneVoice {
+            id,
+            settings: s,
+            clip,
+            position,
+        } in sources
+        {
+            if !s.playing {
+                continue;
+            }
+            s.validate()?;
+            if !s.looping && s.cursor >= clip.frames() {
+                continue;
+            }
+            if self.staged.len() >= 4096 || !position.into_iter().all(f32::is_finite) {
+                return Err(bad("Invalid scene audio emitter"));
+            }
+            let sample = (s.cursor % clip.frames()) as usize;
+            let gain = f32::from(s.gain) * 0.01;
+            let bus = s.bus.index();
+            let old = voices.get(&id);
+            let mut filter = 0.;
+            let voice = if s.spatial {
+                if let Some(p) = old
+                    && let Source::Spatial(v) = &p.voice
+                    && p.sample == sample
+                    && Arc::ptr_eq(&v.mono, &clip.mono)
+                {
+                    filter = p.filter;
+                }
+                Source::Spatial(Voice {
+                    mono: clip.mono(),
+                    position,
+                    gain,
+                    radius: s.radius_cm as f32 * 0.01,
+                    obstruction: f32::from(s.obstruction) * 0.01,
+                    bus,
+                    repeat: s.looping,
+                })
+            } else {
+                Source::Stereo(StereoTrack {
+                    samples: clip.stereo(),
+                    bus,
+                    gain,
+                    repeat: s.looping,
+                })
+            };
+            self.staged.push((
+                id,
+                Playing {
+                    voice,
+                    sample,
+                    start: cursor,
+                    filter,
+                },
+            ));
+        }
+        self.staged.sort_unstable_by_key(|row| row.0);
+        if self.staged.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(bad("Repeated scene audio emitter"));
+        }
+        for (id, voice) in self.staged.drain(..) {
+            voices.insert(id, voice);
+        }
+        voices.retain(|_, p| p.start == cursor);
+        self.mixer.render(listener, right, output)
+    }
+}
+
+#[test]
+fn scene_mix_respects_seek_mute_and_emitter_lifetime() -> io::Result<()> {
+    use crate::audio::{AudioMix, SoundBus, SoundClip, SoundSource};
+    let clip = SoundClip::from_stereo(vec![1., 0., 0., 0.25, 0.5, 0.75].into())?;
+    let mut buses = AudioMix::default();
+    let mut mixer = SceneMixer::new(&buses, 6)?;
+    let mut source = SoundSource {
+        spatial: false,
+        cursor: 1,
+        looping: true,
+        ..Default::default()
+    };
+    fn voice<'a>(clip: &'a SoundClip, s: &'a SoundSource) -> SceneVoice<'a> {
+        SceneVoice {
+            id: 1,
+            clip,
+            settings: s,
+            position: [1., 0., 0.],
+        }
+    }
+    let mut buf = [[-1.; 2]; 3];
+    let right = [1., 0., 0.];
+    let origin = [0.; 3];
+    mixer.render(&buses, [voice(&clip, &source)], origin, right, &mut buf)?;
+    assert_eq!(buf, [[0., 0.25], [0.5, 0.75], [1., 0.]]);
+    assert_eq!(mixer.meter(SoundBus::Effects).unwrap().peak, [1., 0.75]);
+    buses.buses[2].muted = true;
+    mixer.render(&buses, [voice(&clip, &source)], origin, right, &mut buf)?;
+    assert_eq!(buf, [[0.; 2]; 3]);
+    buses.buses[2].muted = false;
+    source.spatial = true;
+    source.obstruction = 60;
+    assert!(
+        mixer
+            .render(
+                &buses,
+                [voice(&clip, &source), voice(&clip, &source)],
+                origin,
+                right,
+                &mut buf
+            )
+            .is_err()
+    );
+    mixer.render(&buses, [voice(&clip, &source)], origin, right, &mut buf)?;
+    assert!(buf.iter().all(|[l, r]| *l == 0. && *r > 0.));
+    mixer.render(&buses, [], origin, right, &mut buf)?;
+    assert_eq!(buf, [[0.; 2]; 3]);
+    Ok(())
 }

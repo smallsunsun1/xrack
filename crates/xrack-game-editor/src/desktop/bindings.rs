@@ -44,6 +44,7 @@ pub(super) fn mount_session(
     {
         editor.inspector.bind(&mut ui);
         ui.bind_model_tree(editor.tree_model.clone());
+        ui.bind_model_stamps(editor.stamps.model());
         ui.bind_model_projections(editor.projection_model.clone());
     }
     let mut scope = SceneScope::new();
@@ -60,8 +61,76 @@ pub(super) fn mount_session(
     editor.set_terrain(&mut ui)?;
     editor.draw(&mut ui, false);
     let editor = std::rc::Rc::new(std::cell::RefCell::new(editor));
+    Editor::bind_gameplay(&editor, &mut ui)?;
     let link = LinkedStudio(editor.clone());
+    let recording = editor.clone();
+    scope.keep(
+        ui.recording_file()
+            .connect_component(ui.as_weak(), move |ui, (save, path)| {
+                let mut editor = recording.borrow_mut();
+                let result = editor.replay_command(
+                    if *save { "input-save" } else { "input-load" },
+                    Some(std::path::Path::new(path)),
+                );
+                editor.draw(ui, false);
+                ui.set_failed(result.is_err());
+                ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            }),
+    );
+    let keyboard = editor.clone();
+    ui.on_input_key(move |key, down| {
+        let mut editor = keyboard.borrow_mut();
+        !editor.gameplay.transitioning()
+            && editor
+                .session
+                .as_mut()
+                .is_some_and(|s| s.input_key(&key, down))
+    });
+    let controller = editor.clone();
+    scope.keep(
+        ui.input_pad()
+            .connect(move |(device, connected, left, right, buttons)| {
+                let mut editor = controller.borrow_mut();
+                if (!*connected || !editor.gameplay.transitioning())
+                    && let Some(session) = editor.session.as_mut()
+                {
+                    session.input_gamepad(xrack_runtime::GamepadEvent {
+                        device: *device,
+                        connected: *connected,
+                        left_stick: *left,
+                        right_stick: *right,
+                        buttons: *buttons,
+                        ..Default::default()
+                    });
+                }
+            }),
+    );
+    let focus = editor.clone();
+    scope.keep(ui.release_inputs().connect(move |_| {
+        if let Some(session) = focus.borrow_mut().session.as_mut() {
+            session.release_inputs();
+        }
+    }));
     Editor::bind_documents(&editor, &mut ui, &mut scope);
+    super::tuning::bind(&editor, &mut ui, &mut scope);
+    let frames = editor.clone();
+    scope.keep(
+        ui.advance_preview()
+            .connect_component(ui.as_weak(), move |ui, _| {
+                frames.borrow_mut().step_sprite_preview(ui);
+            }),
+    );
+    let atlas = editor.clone();
+    scope.keep(
+        ui.artwork_file()
+            .connect_component(ui.as_weak(), move |ui, (save, path)| {
+                let result = atlas
+                    .borrow_mut()
+                    .atlas_file(ui, *save, std::path::Path::new(path));
+                ui.set_failed(result.is_err());
+                ui.set_notice(result.err().map(|e| e.to_string()).unwrap_or_default());
+            }),
+    );
     let palette_state = editor.clone();
     scope.keep(
         ui.graph_tint()
@@ -158,10 +227,18 @@ pub(super) fn mount_session(
                 if ui.get_player() || state.session.is_some() {
                     return;
                 }
-                let result = source
-                    .parse::<u32>()
-                    .map_err(|_| invalid("Invalid asset ID"))
-                    .and_then(|key| state.handle("drop", [f64::from(key), 0.], [*x, *y]));
+                let result = if let Some(key) = source.strip_prefix("image:") {
+                    state.image_drop(ui, key, [*x, *y])
+                } else if let Some(key) = source.strip_prefix("sound:") {
+                    state
+                        .drop_target(ui, [*x, *y])
+                        .and_then(|hit| state.attach_sound(ui, key, hit))
+                } else {
+                    source
+                        .parse::<u32>()
+                        .map_err(|_| invalid("Invalid asset ID"))
+                        .and_then(|key| state.handle("drop", [f64::from(key), 0.], [*x, *y]))
+                };
                 state.draw(ui, false);
                 ui.set_failed(result.is_err());
                 ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
@@ -182,10 +259,22 @@ pub(super) fn mount_session(
     scope.keep(
         ui.import_directory()
             .connect_component(ui.as_weak(), move |ui, path| {
+                let filter = imports::Folder::for_panel(ui);
                 importer.borrow_mut().request_import(
                     ui,
                     vec![PathBuf::from(path)],
-                    imports::Kind::Directory,
+                    imports::Kind::Directory(filter),
+                );
+            }),
+    );
+    let sounds = editor.clone();
+    scope.keep(
+        ui.import_sounds()
+            .connect_component(ui.as_weak(), move |ui, paths| {
+                sounds.borrow_mut().request_import(
+                    ui,
+                    paths.iter().map(PathBuf::from).collect(),
+                    imports::Kind::Sounds,
                 );
             }),
     );
@@ -257,6 +346,10 @@ pub(super) fn mount_session(
                     && !matches!(
                         action.as_str(),
                         "tick"
+                            | "travel-frame"
+                            | "play-present"
+                            | "seat-ground"
+                            | "seat-ray"
                             | "world-poll"
                             | "remote-export"
                             | "remote-tape"
@@ -270,12 +363,77 @@ pub(super) fn mount_session(
                             | "restore-game"
                             | "scene-change"
                             | "ally"
+                            | "choice-yes"
+                            | "choice-no"
                             | "cast"
                     )
                 {
                     return;
                 }
                 let mut editor = editor.borrow_mut();
+                if action == "travel-frame" {
+                    editor.advance_travel(ui);
+                    return;
+                }
+                if action == "play-present" {
+                    editor.display_frame(ui, *a);
+                    return;
+                }
+                if editor.gameplay.transitioning() && action != "stop" {
+                    return;
+                }
+                if matches!(action.as_str(), "seat-ground" | "seat-ray") {
+                    if let Some(s) = &mut editor.session
+                        && let Err(e) =
+                            s.direct_view(*a as u32, [720, 480], [*b, *c], action == "seat-ray")
+                    {
+                        ui.set_notice(e.to_string());
+                        ui.set_failed(true);
+                    }
+                    return;
+                }
+                if matches!(
+                    action.as_str(),
+                    "input-seek" | "input-previous" | "input-next" | "input-cancel" | "input-poll"
+                ) {
+                    editor.navigate_replay(ui, action, *a);
+                    return;
+                }
+                if editor.seeking() {
+                    if action == "tick" {
+                        return;
+                    }
+                    if matches!(
+                        action.as_str(),
+                        "stop"
+                            | "cancel"
+                            | "restart"
+                            | "scene-change"
+                            | "open-scene"
+                            | "restore-game"
+                            | "input-live"
+                            | "input-replay"
+                            | "input-record"
+                    ) {
+                        editor.cancel_seek();
+                    } else if matches!(
+                        action.as_str(),
+                        "step"
+                            | "pause"
+                            | "cast"
+                            | "canvas"
+                            | "choice-yes"
+                            | "choice-no"
+                            | "live"
+                            | "reload-logic"
+                            | "spawn"
+                            | "keep-spawn"
+                            | "retire"
+                            | "ally"
+                    ) {
+                        return;
+                    }
+                }
                 if let Some(mut remote) = editor.remote.take() {
                     let result = remote.event(&mut editor, ui, action, [*c, *d]);
                     editor.remote = Some(remote);
@@ -368,10 +526,13 @@ pub(super) fn mount_session(
                     }
                     return;
                 }
-                if action == "xr-file-tick" || action == "play" && ui.get_xr_watch_files() {
+                if action == "xr-file-tick" || action == "play" && editor.session.is_none() {
                     let pending =
                         editor.panels.mode == 10 && ui.get_xr_source() != ui.get_xr_buffer();
-                    match editor.refresh_scripts(pending) {
+                    let changed = editor.refresh_interface(ui).and_then(|hud| {
+                        editor.refresh_scripts(pending).map(|actors| hud || actors)
+                    });
+                    match changed {
                         Ok(true) => {
                             editor.draw(ui, false);
                             ui.set_failed(false);
@@ -433,7 +594,9 @@ pub(super) fn mount_session(
                     action.as_str(),
                     "world-begin" | "world-trace" | "world-cancel"
                 ) {
-                    if ui.get_landscape() && ui.get_ground_mode() != 2 {
+                    if (ui.get_landscape() && ui.get_ground_mode() != 2)
+                        || (ui.get_tile_edit() && !ui.get_preview())
+                    {
                         if action == "world-cancel" {
                             editor.world_view.cancel_trace(ui)
                         } else {
@@ -463,6 +626,59 @@ pub(super) fn mount_session(
                 }
                 if action.starts_with("paint-layer-") {
                     let result = editor.paint_action(ui, action, *a as i64);
+                    editor.draw(ui, false);
+                    ui.set_failed(result.is_err());
+                    ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+                    return;
+                }
+                if matches!(
+                    action.as_str(),
+                    "sound-listen" | "sound-stop" | "sound-attach"
+                ) {
+                    let result = editor.sound_action(ui, action, *a as usize);
+                    editor.draw(ui, false);
+                    ui.set_failed(result.is_err());
+                    ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
+                    return;
+                }
+                if matches!(action.as_str(), "image-tiles" | "image-sprite") {
+                    let result = (|| {
+                        let name = ui.get_content_title();
+                        if editor.image_slot(*a as usize) != Some(&name) {
+                            return Err(invalid("Image selection changed"));
+                        }
+                        let actor = if action == "image-sprite" {
+                            Some(
+                                editor
+                                    .selected
+                                    .ok_or_else(|| invalid("Select a sprite actor"))?,
+                            )
+                        } else {
+                            None
+                        };
+                        editor.image_panel(ui, &name, actor)
+                    })();
+                    editor.draw(ui, false);
+                    ui.set_failed(result.is_err());
+                    ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+                    return;
+                }
+                if action.starts_with("atlas-") {
+                    let result = editor.atlas_action(ui, action, *a, *b);
+                    if matches!(result, Ok(true)) {
+                        editor.plugin_event(PluginEvent::SceneChanged);
+                        editor.draw(ui, false);
+                    }
+                    ui.set_failed(result.is_err());
+                    ui.set_notice(result.err().map(|e| e.to_string()).unwrap_or_default());
+                    return;
+                }
+                if action == "tile-stroke" {
+                    let previous = editor.doc.cursor();
+                    let result = editor.tile_stroke(ui, [*a, *b], [*c, *d]);
+                    if previous != editor.doc.cursor() {
+                        editor.plugin_event(PluginEvent::SceneChanged);
+                    }
                     editor.draw(ui, false);
                     ui.set_failed(result.is_err());
                     ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));

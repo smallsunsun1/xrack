@@ -10,8 +10,9 @@ use std::{
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::{Arc, OnceLock, Weak as WorkerToken, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 type Import = fn(&Path, MeshImportOptions) -> Result<MeshAsset3D, String>;
 static IMPORT: OnceLock<Import> = OnceLock::new();

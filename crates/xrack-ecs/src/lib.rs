@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 extern crate self as xrack_ecs;
+mod diagnostics;
+pub use diagnostics::{ComponentUsage, EventUsage, WorldUsage};
 mod events;
 mod executor;
 pub use executor::run_batch;

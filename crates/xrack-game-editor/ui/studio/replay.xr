@@ -1,0 +1,60 @@
+import { Tool } from "controls.xr";
+
+// The scene changes once on release. A drag only moves the pending cursor.
+export component ReplayTrack inherits Rectangle {
+    in property <int> position;
+    in property <int> last-step;
+    in property <[int]> changes;
+    in property <bool> seeking;
+    in property <int> cursor;
+    in property <int> target;
+    in property <int> actor;
+    in property <string> actions;
+    private property <int> drag-step;
+    private property <int> at <- ruler.contains-press ? root.drag-step : root.seeking ? root.target : Math.clamp(root.position,0,root.last-step);
+    signal navigate(verb:string, step:int);
+    width:710px;height:55px;background:#111c29;border-radius:8px;
+
+    take-prev-input := Tool {x:5px;y:11px;width:93px;
+        title <- @tr("take-prev-input");available <- !root.seeking && root.at>0;
+        run=>{root.navigate.emit("input-previous",0);}}
+    take-back := Tool {x:104px;y:11px;width:37px;title:"−1";description <- @tr("take-back");
+        available <- !root.seeking && root.at>0;run=>{root.navigate.emit("input-seek",root.at - 1);}}
+    Rectangle {x:153px;width:286px;height:55px;background:#00000000;
+        Text {y:2px;width:100%;height:23px;font-size:12px;font-weight:560;vertical-alignment:center;
+            color <- root.seeking?#ebc786:#a6c0d5;max-lines:1;overflow:elide;
+            text <- root.seeking ? @tr("take-checking",n:root.cursor,target:root.target) :
+                ruler.contains-press || root.actions=="" ? @tr("take-position",n:root.at,target:root.last-step) :
+                @tr("take-actions",actor:root.actor,actions:root.actions);}
+        Rectangle {y:25px;width:100%;height:21px;background:#00000000;
+            Rectangle {y:8px;width:100%;height:5px;background:#30445a;border-radius:2px;}
+            Rectangle {y:8px;width <- Math.clamp(root.seeking ? root.cursor : root.at,0,root.last-step)*286px/Math.max(1,root.last-step);
+                height:5px;border-radius:2px;background:#598cbb;}
+            for n in root.changes : Rectangle {
+                x <- Math.clamp(n*286px/Math.max(1,root.last-step) - 1px,0px,284px);y:5px;width:2px;height:11px;background:#6fd6c0;
+            }
+            Rectangle {x <- Math.clamp(root.at*286px/Math.max(1,root.last-step) - 5px,0px,276px);y:3px;width:10px;height:15px;
+                border-radius:3px;background <- ruler.contains-press?#6cebdd:#e3f3ff;border-width:1px;border-color:#152737;}
+        }
+        ruler := TouchArea {width:100%;height:100%;accessible-name <- @tr("take-seek");
+            pointer-event(e)=>{
+                if e.kind==PointerEventKind.down || (e.kind==PointerEventKind.move && self.contains-press) {
+                    root.drag-step=Math.clamp(Math.round(e.x/286px*root.last-step),0,root.last-step);
+                }
+                if e.kind==PointerEventKind.up && e.inside && e.button==PointerButton.primary {
+                    root.navigate.emit("input-seek",Math.clamp(Math.round(e.x/286px*root.last-step),0,root.last-step));
+                }
+            }
+        }
+    }
+    take-forward := Tool {x:451px;y:11px;width:37px;title:"+1";description <- @tr("take-forward");
+        available <- !root.seeking && root.at<root.last-step;run=>{root.navigate.emit("input-seek",root.at+1);}}
+    take-next-input := Tool {x:494px;y:11px;width:93px;
+        title <- @tr("take-next-input");available <- !root.seeking && root.at<root.last-step;
+        run=>{root.navigate.emit("input-next",0);}}
+    take-step := SpinBox {visible <- !root.seeking;x:593px;y:11px;width:112px;height:34px;minimum:0;
+        maximum <- root.last-step;value <- root.at;accessible-name <- @tr("take-seek");
+        edited(n)=>{root.navigate.emit("input-seek",n);}}
+    take-cancel := Tool {visible <- root.seeking;x:593px;y:11px;width:112px;
+        title <- @tr("take-cancel");run=>{root.navigate.emit("input-cancel",0);}}
+}

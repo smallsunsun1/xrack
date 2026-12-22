@@ -82,7 +82,7 @@ export component ContentCard inherits Rectangle {
     signal select();
     in property <bool> compact;
     width <- root.compact ? 96px : 124px; height <- root.compact ? 80px : 101px; border-radius:5px;
-    private property <color> color-key <- root.item.kind == 1 ? #82b6ff : root.item.kind == 2 ? #55d4c3 : #c3a1ff;
+    private property <color> color-key <- root.item.kind==6 ? #69d9bd : root.item.kind == 1 ? #82b6ff : root.item.kind == 2 ? #55d4c3 : #c3a1ff;
     background <- root.chosen ? #234b80 : hover.hovered ? #343b47 : #282d36;
     border-width:1px; border-color <- root.chosen ? #79aeff : #3a414c;
     Rectangle { x:1px; y:1px; width <- root.compact ? 94px : 122px; height <- root.compact ? 43px : 62px; background:#151a22; border-radius:4px;
@@ -92,8 +92,10 @@ export component ContentCard inherits Rectangle {
             Light3D {kind:"directional";intensity:1.23;}
             Model3D {mesh:"";mesh-asset <- root.item.mesh;position <- Point3D.new(root.item.ox,root.item.oy,root.item.oz);scale <- Vector3D.new(root.item.scale,root.item.scale,root.item.scale);}
         }
-        Path { visible <- root.item.kind != 1; x <- root.compact ? 32px : 42px; y <- root.compact ? 5px : 11px; width <- root.compact ? 30px : 38px; height <- root.compact ? 30px : 38px; viewbox-width:32; viewbox-height:32; stroke <- root.color-key; stroke-width:1.5px;
-            fill:#213245; commands <- root.item.name=="spawn" ? "M16 30 C13 24 5 18 5 12 A11 11 0 1 1 27 12 C27 18 19 24 16 30 Z M12 12 A4 4 0 1 0 20 12 A4 4 0 1 0 12 12" :
+        Image {visible <- root.item.kind==5;x:3px;y:2px;width <- root.compact?88px:116px;height <- root.compact?39px:58px;
+            source <- root.item.thumbnail;image-fit:contain;image-rendering <- pixelated;}
+        Path { visible <- root.item.kind != 1 && root.item.kind!=5; x <- root.compact ? 32px : 42px; y <- root.compact ? 5px : 11px; width <- root.compact ? 30px : 38px; height <- root.compact ? 30px : 38px; viewbox-width:32; viewbox-height:32; stroke <- root.color-key; stroke-width:1.5px;
+            fill:#213245; commands <- root.item.kind==6 ? "M3 12 V20 M8 8 V24 M13 3 V29 M18 10 V22 M23 6 V26 M28 12 V20" : root.item.name=="spawn" ? "M16 30 C13 24 5 18 5 12 A11 11 0 1 1 27 12 C27 18 19 24 16 30 Z M12 12 A4 4 0 1 0 20 12 A4 4 0 1 0 12 12" :
             root.item.name=="goal" ? "M6 30 V3 L26 3 L21 9 L26 15 H6 M3 30 H18" :
             root.item.name=="oak" ? "M16 2 L25 14 H21 L28 24 H4 L11 14 H7 Z M16 24 V30 M12 30 H20" :
             root.item.name=="camp" ? "M13 3 L28 27 H3 L19 3 M11 27 L16 18 L21 27" :
@@ -103,9 +105,10 @@ export component ContentCard inherits Rectangle {
     }
     // Keep a complete text line inside the card, including font descent.
     Text { x:6px; y <- root.compact ? 44px : 63px; width <- root.compact ? 84px : 112px;
-        max-lines:1; overflow <- elide; color:#edf5ff; font-size:13px; font-weight:620; text <- root.item.name; }
+        max-lines:1; overflow <- elide; color:#edf5ff; font-size:13px; font-weight:620; text <- root.item.caption; }
     Text { x:6px; y <- root.compact ? 62px : 82px; width <- root.compact ? 84px : 112px; max-lines:1; overflow <- elide; color:#bdcce2; font-size:11px;
-        text <- root.item.kind==2 ? @tr("scene-objects") : root.item.kind==3 ? @tr("prefab") :
+        text <- root.item.kind==6 ? @tr("content-ms", ms:root.item.duration-ms) : root.item.kind==5 ? @tr("content-pixels", w:root.item.pixel-w,h:root.item.pixel-h) :
+            root.item.kind==2 ? @tr("scene-objects") : root.item.kind==3 ? @tr("prefab") :
             root.item.show-usage ? (root.item.refs==0 ? @tr("mesh-unused") : @tr("mesh-usage", refs:root.item.refs, levels:root.item.levels)) :
             root.item.animated ? @tr("mesh-animated") : @tr("mesh-static");
     }
@@ -113,7 +116,7 @@ export component ContentCard inherits Rectangle {
         Text {width:100%;height:100%;horizontal-alignment:center;vertical-alignment:center;color:#ffffff;font-size:13px;text <- root.item.marked?"✓":"";}}
     Text {visible <- root.item.favorite; x <- root.compact ? 75px : 102px;y:5px;color:#ffce6b;font-size:14px;text:"★";}
     hover := HoverHandler { width:100%; height:100%;
-        source := DragArea { width:100%; height:100%; drag-key:"studio-placement"; data <- "" + root.item.key; allow-copy:true;
+        source := DragArea { width:100%; height:100%; drag-key:"studio-placement"; data <- root.item.kind==6 ? "sound:"+root.item.name : root.item.kind==5 ? "image:"+root.item.name : "" + root.item.key; allow-copy:true;
             choose := TouchArea { width:100%; height:100%; accessible-name <- root.item.name;
                 Tooltip {text <- root.item.name;delay:350;}
                 clicked => {root.select.emit();} }

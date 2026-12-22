@@ -9,6 +9,8 @@ use std::{
 use xrack_ecs::{Component, ComponentData, Entity, Registry, World};
 use xrack_runtime::scene3d::Transform3D;
 mod archive;
+#[cfg(not(target_arch = "wasm32"))]
+pub use archive::queue::{JournalQueue, PendingSave, SaveResult};
 mod interest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scenery;

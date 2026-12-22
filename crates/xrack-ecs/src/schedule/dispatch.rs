@@ -22,6 +22,8 @@ impl Job {
         };
         if let (Some(sample), Some(start)) = (&mut self.sample, start) {
             sample.elapsed = start.elapsed();
+            sample.started = Some(start);
+            sample.worker = Some(std::thread::current().id());
             sample.rows = rows;
             sample.commands = self.commands.0.len();
         }
@@ -48,6 +50,8 @@ impl Schedule {
                 let indices = &wave.order[batch.range.clone()];
                 let sample = |i: usize, name| {
                     self.profiling.then(|| SystemTiming {
+                        worker: None,
+                        started: None,
                         name,
                         stage: wave.stage,
                         set: self.set_index[i].map(|k| self.sets[k].name),
@@ -107,6 +111,9 @@ impl Schedule {
                             parts.push(part);
                         }
                         if let Some(s) = sample {
+                            if let Some(window) = &mut self.capture {
+                                window.push(s)
+                            }
                             self.timings.push(s);
                         }
                         commands.0.append(&mut buffer.0);
@@ -143,10 +150,15 @@ impl Schedule {
                     };
                     if let (Some(mut t), Some(start)) = (timing.take(), start) {
                         t.elapsed = start.elapsed();
+                        t.started = Some(start);
+                        t.worker = Some(std::thread::current().id());
                         t.commands = commands.0.len().saturating_sub(before);
                         match outcome {
                             Outcome::Skipped => t.skipped = true,
                             Outcome::Ran(rows) => t.rows = rows,
+                        }
+                        if let Some(window) = &mut self.capture {
+                            window.push(t)
                         }
                         self.timings.push(t);
                     }

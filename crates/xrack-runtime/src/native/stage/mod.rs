@@ -5,15 +5,15 @@ use TileStageIssue as Issue;
 use std::collections::{HashMap, HashSet};
 mod codec;
 pub use codec::*;
-const MAX_LAYERS: usize = 8;
+pub const MAX_LAYERS: usize = 8;
 
-fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && character_count(id) <= 64
         && id.trim() == id
         && !id.contains([' ', '\t', '\r', '\n', '\0', '[', ']'])
 }
-fn valid_cell(frame: i64, t: i64) -> bool {
+pub fn valid_cell(frame: i64, t: i64) -> bool {
     (-1..=4095).contains(&frame) && (0..=7).contains(&t) && (frame >= 0 || t == 0)
 }
 pub fn check(size: i64, layers: StageLayers) -> Issue {

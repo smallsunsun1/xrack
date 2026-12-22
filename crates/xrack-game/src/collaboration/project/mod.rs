@@ -202,6 +202,8 @@ impl Collaborator {
             cursors: BTreeMap::new(),
             cells: Vec::new(),
             own: None,
+            lease_status: Default::default(),
+            outstanding_leases: 0,
             cursor: None,
         })
     }

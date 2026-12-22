@@ -10,7 +10,9 @@ filegroup(
         "samples/beacon.obj",
         "samples/patrol.xrscene",
         "samples/prism.gltf",
-    ],
+        "samples/gate.xr",
+        "samples/platform.xr",
+    ] + glob(["samples/ui/**"]),
     visibility = ["//templates:__pkg__"],
 )
 
@@ -21,6 +23,79 @@ _TRANSLATIONS = ["//crates/xrack-game-editor:translations"]
 xr_ui_library(
     name = "field_actor_ui",
     src = "samples/field-actor.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "clips_ui",
+    src = "samples/clips.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "platform_actor_ui",
+    src = "samples/platform.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "game_hud_ui",
+    src = "samples/ui/hud.xr",
+    assets = glob(["samples/ui/i18n/*"]),
+    component = "GameHud",
+)
+
+xr_ui_library(
+    name = "scan_ui",
+    src = "samples/scan.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "sensors_ui",
+    src = "samples/sensors.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "character_ui",
+    src = "samples/character.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "markers_ui",
+    src = "samples/markers.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "gate_ui",
+    src = "samples/gate.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "actions_ui",
+    src = "samples/actions.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "sound_actor_ui",
+    src = "samples/sound.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "flipbook_ui",
+    src = "samples/flipbook.xr",
+    component = "ActorLogic",
+)
+
+xr_ui_library(
+    name = "countdown_ui",
+    src = "samples/countdown.xr",
     component = "ActorLogic",
 )
 
@@ -103,10 +178,13 @@ rust_binary(
 rust_test(
     name = "studio_test",
     rustc_flags = studio_link_flags(),
-    data = _TRANSLATIONS + ["//crates/xrack-game-editor:studio_sources",":lift_plugin"],
-    env = {"XRACK_TEST_LIFT":"$(rootpath :lift_plugin)"},
-    srcs = ["studio_test.rs", "projects.rs"],
-    compile_data = _PROJECT_FILES + ["samples/motor.xr", "samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
+    data = _TRANSLATIONS + glob(["samples/ui/**"]) + ["//crates/xrack-game-editor:studio_sources", ":lift_plugin", ":tune_plugin"],
+    env = {
+        "XRACK_TEST_LIFT": "$(rootpath :lift_plugin)",
+        "XRACK_TEST_TUNE": "$(rootpath :tune_plugin)",
+    },
+    srcs = ["studio_test.rs", "projects.rs"] + glob(["gameplay_test/*.rs"]),
+    compile_data = _PROJECT_FILES + glob(["samples/ui/**"]) + ["samples/platform.xr", "samples/scan.xr", "samples/sensors.xr", "samples/character.xr", "samples/markers.xr", "samples/gate.xr", "samples/actions.xr", "samples/clips.xr", "samples/sound.xr", "samples/flipbook.xr", "samples/countdown.xr", "samples/motor.xr", "samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
     edition = "2024",
     deps = [
         "//crates/xrack-assets:xrack_assets",
@@ -118,6 +196,18 @@ rust_test(
         ":routed_ui",
         ":events_ui",
         ":motor_ui",
+        ":countdown_ui",
+        ":flipbook_ui",
+        ":sound_actor_ui",
+        ":clips_ui",
+        ":actions_ui",
+        ":gate_ui",
+        ":markers_ui",
+        ":character_ui",
+        ":sensors_ui",
+        ":scan_ui",
+        ":game_hud_ui",
+        ":platform_actor_ui",
         "//crates/xrack-game-editor:desktop",
         "//crates/xrack-game-editor:studio_ui",
         "//crates/xrack-compiler:xrack_compiler",
@@ -233,6 +323,13 @@ rust_binary(
 rust_binary(
     name = "lift_plugin",
     srcs = ["lift_plugin.rs"],
+    edition = "2024",
+    deps = ["//crates/xrack-game-editor:plugin_sdk"],
+)
+
+rust_binary(
+    name = "tune_plugin",
+    srcs = ["tune_plugin.rs"],
     edition = "2024",
     deps = ["//crates/xrack-game-editor:plugin_sdk"],
 )

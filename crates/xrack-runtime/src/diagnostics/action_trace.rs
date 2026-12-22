@@ -7,8 +7,8 @@ use std::{
     io::{self, Write},
     rc::{Rc, Weak},
     sync::{Arc, Mutex},
-    time::Instant,
 };
+use web_time::Instant;
 
 const MAX_PENDING: usize = 64;
 const MAX_LINKS: usize = 1024;

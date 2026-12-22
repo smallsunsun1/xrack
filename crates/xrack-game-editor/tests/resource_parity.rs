@@ -7,6 +7,36 @@ fn resource_commands_match_generated_and_interpreted_windows()
 -> Result<(), Box<dyn std::error::Error>> {
     macro_rules! extra {
         (particles_ui,$left:ident,$right:ident,$live:ident) => {};
+        (mixer_ui,$left:ident,$right:ident,$live:ident) => {{
+            $left.click("mix-dialogue");
+            $right.click("mix-dialogue");
+            let first = Rc::new(RefCell::new(Vec::new()));
+            let second = Rc::new(RefCell::new(Vec::new()));
+            let a = first.clone();
+            let _one = $left
+                .component()
+                .monitor()
+                .connect(move |(op, n, path)| a.borrow_mut().push((op.clone(), *n, path.clone())));
+            let b = second.clone();
+            let _two = $live.connect("monitor", move |args| {
+                if let [Value::String(op), Value::Int(n), Value::String(path)] = args {
+                    b.borrow_mut().push((op.clone(), *n, path.clone()));
+                }
+            })?;
+            for id in ["mix-solo", "mix-repeat", "mix-listen"] {
+                $left.click(id);
+                $right.click(id);
+            }
+            assert_eq!(*first.borrow(), *second.borrow());
+            assert_eq!(
+                first
+                    .borrow()
+                    .iter()
+                    .map(|(v, _, _)| v.as_str())
+                    .collect::<Vec<_>>(),
+                ["solo", "loop", "listen"]
+            );
+        }};
         (material_ui,$left:ident,$right:ident,$live:ident) => {
             extra!(compare, $left, $right, $live, canvas, "add-mix", "add");
         };
@@ -81,6 +111,7 @@ fn resource_commands_match_generated_and_interpreted_windows()
     }
     compare!("material", MaterialDesk, material_ui);
     compare!("animation", AnimationDesk, animation_ui);
+    compare!("mixer", MixerDesk, mixer_ui);
     compare!("particles", ParticleDesk, particles_ui);
     Ok(())
 }

@@ -1,6 +1,16 @@
 translations "i18n/catalog.toml";
 
-import { FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane, XrSample, XrField, XrCard, DockCell, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
+import { StoryView, StoryPanel, StoryBeat } from "studio/story.xr";
+import { TuningTable, DataTable, DataCell } from "studio/tuning.xr";
+import { InputPanel, ActionForm, ActionRow } from "studio/inputs.xr";
+import { VolumeForm } from "studio/volumes.xr";
+import { CollisionPanel, CollisionForm, LayerBit } from "studio/collision.xr";
+import { CharacterPanel, CharacterForm } from "studio/character.xr";
+import { ReplayTrack } from "studio/replay.xr";
+import { AtlasPanel, AtlasForm } from "studio/atlas.xr";
+import { FrameTimeline, TimingForm, FrameThumb, SpriteSample } from "studio/timing.xr";
+import { PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer, CollisionLines, CollisionOverlay } from "studio/board.xr";
+import { ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
 import { Tool, IconTool } from "studio/controls.xr";
 import { TickBar, LogicRow, DependencyFile, DependentModel, BenchRow } from "studio/rows.xr";
 import { PaletteTile, ContentCard, ShelfCard, AxisEditor, TreeItem, RowItem, FieldRow } from "studio/inspector.xr";
@@ -534,8 +544,15 @@ export component Studio inherits Window {
     in-out property <bool> batch-mode;
     in-out property <int> thumb-angle;
     in property <string> content-title;
+    in property <string> content-caption;
+    private property <string> content-label <- root.content-key<0 ? @tr("no-matches") : root.content-caption;
     in property <int> use-count;
     in property <[Entry]> attached-items;
+    in property <bool> content-is-image;
+    in property <bool> content-is-sound;
+    in property <string> content-wave;
+    in property <int> content-duration;
+    in property <image> content-image;
     in property <bool> content-is-mesh;
     in property <meshasset3d> content-model;
     in property <float> content-scale;
@@ -608,6 +625,13 @@ export component Studio inherits Window {
     }
     signal import-textures(paths:[string]);
     function load-textures(paths:[string]){root.import-textures.emit(paths);}
+    signal import-sounds(paths:[string]);
+    function load-sounds(paths:[string]){root.import-sounds.emit(paths);}
+    sound-picker := FileDialog {
+        mode:open-files;title <- @tr("content-wav");name-filters:[@tr("content-wav-files")];
+        accepted(paths)=>{root.load-sounds(paths);}
+        failed(error)=>{root.notice=error;}
+    }
     texture-picker := FileDialog {
         mode:open-files;title <- @tr("import-material-textures");name-filters:[@tr("png-textures-png")];
         accepted(paths)=>{root.load-textures(paths);}
@@ -727,7 +751,7 @@ export component Studio inherits Window {
     }
     floating-library := SecondaryWindow {
         visible <-> root.library-window;
-        library-child := LibraryWindow {entries <- root.content-items;current <- root.content-key;label <- root.content-title;
+        library-child := LibraryWindow {entries <- root.content-items;current <- root.content-key;label <- root.content-label;
             choose(key)=>{root.content-key=key;root.action("content-search");}
             place(key)=>{root.action("close-panel");root.send("asset",key,0,0,0);}
         }
@@ -741,6 +765,12 @@ export component Studio inherits Window {
     in-out property <bool> detached;
     in-out property <bool> profile-open;
     in property <[SampleBar]> profile-bars;
+    in property <[WorkerBar]> profile-timeline;
+    in property <int> profile-threads;
+    in property <int> profile-memory-bytes;
+    in property <int> profile-event-count;
+    in property <string> profile-columns;
+    in property <string> profile-queues;
     in property <string> profile-cpu;
     in property <string> profile-gpu;
     in property <string> profile-present;
@@ -849,15 +879,51 @@ export component Studio inherits Window {
     in property <bool> layer-solo;
     in property <bool> layer-muted;
     in property <string> cell-owner;
+    in property <int> cell-result;
+    in property <int> cell-held;
+    private property <string> lease-summary <- root.cell-result==1 ? @tr("cell-pending") :
+        root.cell-result==3 ? @tr("cell-conflict", count:root.cell-held) :
+        root.cell-result==4 ? @tr("cell-outside", count:root.cell-held) :
+        root.cell-result==5 ? @tr("cell-viewer") :
+        root.cell-result==6 ? @tr("cell-expired") :
+        @tr("cell-active", count:root.cell-held);
     in-out property <string> layer-name;
     in-out property <string> layer-dx:"0";
     in-out property <string> layer-dz:"0";
     layer-panel := SecondaryWindow {visible <-> root.layers-open;
         LayersWindow {rows <- root.layer-rows;actors <- root.layer-members;sources <- root.layer-scenes;summary <- root.layer-summary;selection <- root.layer-focus;
-            source <- root.layer-source;review <- root.layer-review;moved <- root.layer-moved;solo <- root.layer-solo;muted <- root.layer-muted;online <- root.online;cell <- root.cell-owner;
+            source <- root.layer-source;review <- root.layer-review;moved <- root.layer-moved;solo <- root.layer-solo;muted <- root.layer-muted;online <- root.online;cell <- root.cell-owner+"\n"+root.lease-summary;
             label <-> root.layer-name;dx <-> root.layer-dx;dz <-> root.layer-dz;failed <- root.failed;status <- root.notice;
             issue(verb,index)=>{root.send(verb,index,0,0,0);}
         }
+    }
+    in property <bool> input-open;
+    in property <bool> collision-open;
+    in property <bool> motor-open;
+    in property <CharacterForm> motor-form;
+    in property <CollisionForm> collision-form;
+    in property <ActionForm> input-form;
+    in-out property <bool> input-swap;
+    in-out property <int> input-capture;
+    in-out property <string> input-name;
+    in property <bool> story-open;
+    in property <StoryView> story;
+    in-out property <string> story-line;
+    in-out property <string> story-accept;
+    in-out property <string> story-decline;
+    in-out property <string> story-gate;
+    in-out property <string> story-threshold;
+    in-out property <string> story-amount;
+    in-out property <int> story-delay;
+    in-out property <int> story-jump;
+    in-out property <int> story-alternate;
+    in-out property <bool> tuning-open;
+    in-out property <string> tuning-input;
+    in-out property <string> tuning-search;
+    in property <DataTable> tuning;
+    signal tune(verb:string,key:int,value:string);
+    public function data-action(verb:string,key:int,value:string) {
+        root.tune.emit(verb,key,value);
     }
     in-out property <bool> tools-open;
     in-out property <int> tools-tab;
@@ -885,7 +951,7 @@ export component Studio inherits Window {
     private property <int> new-kind;
     signal launch-document(action:string,path:string);
     resource-new-dialog := FileDialog {mode:save-file;title <- @tr("standalone-editors");
-        file-name <- root.new-kind==1 ? "New.xrmaterial" : root.new-kind==2 ? "New.xranim" : "New.xreffect";
+        file-name <- root.new-kind==1 ? "New.xrmaterial" : root.new-kind==2 ? "New.xranim" : root.new-kind==4 ? "New.xrmix" : "New.xreffect";
         accepted(paths)=>{root.launch-document.emit("create",self.selected-file);}
         failed(error)=>{root.notice=error;}
     }
@@ -932,7 +998,7 @@ export component Studio inherits Window {
                 else if verb=="resource-model" {resource-model-dialog.open();}
                 else if verb=="cell-open" {cell-dialog.open();}
                 else if verb=="prefab-open-picker" {
-                    root.prefab-request=index==1?"gizmo-prefab-material":index==2?"gizmo-prefab-animation":index==3?"gizmo-prefab-effect":"gizmo-prefab-import";
+                    root.prefab-request=index==1?"gizmo-prefab-material":index==2?"gizmo-prefab-animation":index==3?"gizmo-prefab-effect":index==4?"gizmo-prefab-mix":"gizmo-prefab-import";
                     load-prefab.open();
                 }
                 else if verb=="prefab-save-picker" {save-prefab.open();}
@@ -941,7 +1007,10 @@ export component Studio inherits Window {
         }
     }
     profiler := SecondaryWindow {visible <-> root.profile-open;
-        perf-window := PerformanceWindow {bars <- root.profile-bars;cpu <- root.profile-cpu;gpu <- root.profile-gpu;present <- root.profile-present;
+        perf-window := PerformanceWindow {bars <- root.profile-bars;
+            timeline <- root.profile-timeline;threads <- root.profile-threads;
+            memory-bytes <- root.profile-memory-bytes;event-count <- root.profile-event-count;
+            columns <- root.profile-columns;queues <- root.profile-queues;cpu <- root.profile-cpu;gpu <- root.profile-gpu;present <- root.profile-present;
             focus-label <- root.profile-focus;scale-label <- root.profile-scale;view-label <- root.profile-view;frozen <- root.profile-frozen;
             total <- root.profile-total;detail <- root.profile-detail;fps <- root.profile-fps;path <- root.profile-path;error <- root.failed?root.notice:"";
             issue(verb,value)=>{root.send(verb,value,0,0,0);}
@@ -1145,7 +1214,8 @@ export component Studio inherits Window {
     in property <string> import-status;
     function import-folder(path:string){ root.import-directory.emit(path); }
     directory-picker := FileDialog {
-        mode:select-folder; title <- @tr("import-models-from-folder");
+        mode:select-folder; title <- root.content-filter==5 ? @tr("folder-images") : root.content-filter==6 ? @tr("folder-sounds") :
+            root.content-filter==1 ? @tr("import-models-from-folder") : @tr("folder-assets");
         accepted(paths) => {root.import-folder(self.selected-file);}
         failed(error) => {root.notice=error;}
     }
@@ -1155,9 +1225,11 @@ export component Studio inherits Window {
     function import-files(paths: [string]){ root.import-models.emit(paths); }
     in-out property <string> notice;
     out property <string> hint <- root.notice!="" ? root.notice :
-        root.playing ? @tr("play-tip") : root.use-tabs ? @tr("dock-tip") : @tr("edit-tip");
+        root.drawer && root.content-is-sound ? @tr("sound-tip") : root.drawer && root.content-is-image ? @tr("image-tip") :
+        root.playing ? (root.action-replay ? root.control-guide : @tr("play-tip")) : root.use-tabs ? @tr("dock-tip") : @tr("edit-tip");
     in property <bool> linked-prefab;
     in property <string> inspector;
+    in property <int> inspector-parent: -1;
     in property <[InspectorField]> fields;
     in property <string> component-name;
     in property <bool> attached;
@@ -1178,6 +1250,65 @@ export component Studio inherits Window {
     in property <[AxisArrow]> axes;
     private property <bool> camera-tools;
     in property <bool> colliders;
+    in property <CollisionLines> collision-lines;
+    in property <[ShapeView]> sensor-shapes;
+    in-out property <bool> atlas-open;
+    signal artwork-file(save:bool,path:string);
+    atlas-load := FileDialog {mode:open-file;title <- @tr("atlas-load-file");name-filters:[@tr("atlas-filter")];
+        accepted(paths)=>{root.artwork-file.emit(false,self.selected-file);}}
+    atlas-save := FileDialog {mode:save-file;title <- @tr("atlas-save-file");file-name <- root.atlas-form.sprite ? "Actor.xratlas" : "Terrain.xratlas";
+        name-filters:[@tr("atlas-filter")];accepted(paths)=>{root.artwork-file.emit(true,self.selected-file);}}
+    in property <AtlasForm> atlas-form;
+    in property <TimingForm> frame-timing;
+    in property <SpriteSample> frame-sample;
+    in-out property <string> sprite-marker;
+    signal advance-preview();
+    in property <AtlasSheet> floor-sheet;
+    in property <[int]> floor-cells;
+    in property <[ActorStamp]> stamps;
+    in property <[ArtLayer]> under-art;
+    in property <[ArtLayer]> over-art;
+    in property <float> board-focus-x;
+    in property <float> board-focus-z;
+    in property <float> board-zoom;
+    in property <[PlayerView]> player-views;
+    private property <bool> divided <- root.playing && Model.count(root.player-views)>1;
+    in-out property <bool> map-overview;
+    in property <bool> has-art;
+    in property <bool> has-sheet;
+    private property <bool> showing-art <- !root.preview && (root.has-art || root.paint-physics) && !(root.painting-tiles && root.tile-passability);
+    in-out property <bool> tile-edit;
+    in-out property <int> tile-surface:3;
+    in-out property <bool> platform-paint;
+    in-out property <int> platform-brush:2;
+    in property <image> platform-sheet;
+    in property <[int]> platform-cells;
+    in property <bool> platform-fallback;
+    private property <bool> paint-physics <- root.platform-paint && root.art-target=="" && root.painting-tiles;
+    private property <[string]> platform-labels <- [
+        @tr("platform-auto"),@tr("platform-empty"),@tr("platform-solid"),@tr("platform-one-way"),
+        @tr("platform-right"),@tr("platform-left"),@tr("platform-ladder")];
+    in property <string> art-target;
+    in property <int> art-level;
+    in property <int> art-count;
+    in property <int> art-frame;
+    in property <int> art-bits;
+    in property <bool> art-erase;
+    in property <bool> art-readonly;
+    in-out property <string> art-name;
+    in-out property <string> sprite-clip-name;
+    in-out property <int> tile-tool;
+    in-out property <bool> tile-passability;
+    in property <image> tile-colors;
+    in property <image> tile-walk;
+    in property <int> tile-columns;
+    in property <int> tile-rows;
+    private property <bool> painting-tiles <- root.tile-edit && !root.preview && !root.playing && root.panel==0 && !root.online && !root.mirror-layout;
+    in property <int> dialogue-id;
+    in property <int> dialogue-beat;
+    in property <string> dialogue-text;
+    in property <string> dialogue-yes;
+    in property <string> dialogue-no;
     in property <bool> districts;
     in property <bool> connecting;
     in property <string> cell-lines;
@@ -1186,6 +1317,40 @@ export component Studio inherits Window {
     in property <[Entry]> tabs;
     signal commit-field(object: int, component-name: string, key: string, value: string);
     in property <int> play-tick;
+    in property <bool> action-replay;
+    in property <bool> action-recording;
+    in property <bool> action-replaying;
+    in property <int> action-length;
+    in property <[int]> action-changes;
+    in property <bool> replay-seeking;
+    in property <int> replay-target;
+    in property <int> replay-cursor;
+    in property <int> replay-actor;
+    in property <string> replay-actions;
+    private property <bool> show-track <- root.action-replay && root.action-length>0 && !root.player && !root.action-recording &&
+        (root.action-replaying || root.replay-seeking || (root.paused && !root.can-keep-spawn));
+    seek-timer := Timer {interval:8;repeat:true;running <- root.playing && root.replay-seeking;
+        triggered=>{root.action("input-poll");}}
+    in property <string> movement-keys;
+    in property <string> interact-key;
+    in property <bool> jump-control;
+    private property <string> use-key <- root.interact-key=="Space"?@tr("take-space"):root.interact-key;
+    out property <string> control-guide <- root.action-replaying ? @tr("take-progress",at:root.play-tick,count:root.action-length) :
+        root.paused ? @tr("take-paused") :
+        root.jump-control && root.movement-keys!="" && root.use-key!="" ? @tr("take-jumping",keys:root.movement-keys,key:root.use-key) :
+        root.jump-control && root.use-key!="" ? @tr("take-jump",key:root.use-key) :
+        root.movement-keys!="" && root.use-key!="" ? @tr("take-inputs",keys:root.movement-keys,use:root.use-key) :
+        root.movement-keys!="" ? @tr("take-move",keys:root.movement-keys) :
+        root.use-key!="" ? @tr("take-interact",key:root.use-key) : @tr("take-other");
+    signal recording-file(save:bool, path:string);
+    save-recording := FileDialog {mode:save-file;file-name:"controls.xrreplay";title <- @tr("take-save");name-filters:[@tr("take-filter")];
+        accepted(paths)=>{root.recording-file.emit(true,self.selected-file);}
+        failed(error)=>{root.notice=error;}
+    }
+    load-recording := FileDialog {mode:open-file;title <- @tr("take-open");name-filters:[@tr("take-filter")];
+        accepted(paths)=>{root.recording-file.emit(false,self.selected-file);keys.focus();}
+        failed(error)=>{root.notice=error;}
+    }
     in property <int> rigid-count;
     in property <int> map-w;
     in property <int> map-h;
@@ -1196,6 +1361,9 @@ export component Studio inherits Window {
         @tr("edit-summary", w: root.map-w, h: root.map-h, objects: root.object-total, models: root.model-total);
     in property <bool> failed;
     in property <bool> preview;
+    in property <bool> project-hud;
+    in property <float> transition-alpha;
+    in property <bool> changing-scene;
     in property <bool> player;
     in property <bool> live;
     in property <bool> watching;
@@ -1227,8 +1395,14 @@ export component Studio inherits Window {
     in property <bool> placing;
     in property <string> route-path;
     in property <[Knot]> knots;
-    clock := GameClock { steps-per-second: 50; running <- root.playing && !root.paused;
+    transition-clock := Timer {interval:16;repeat:true;running <- root.playing && root.changing-scene;
+        triggered=>{root.issue.emit("travel-frame",0,0,0,0);}}
+    clock := GameClock { steps-per-second: 50; running <- root.playing && !root.paused && !root.changing-scene;
         step(delta, elapsed, tick) => {root.action("tick");}
+    }
+    play-display := FrameAnimation {
+        running <- root.playing && !root.paused && !root.changing-scene;
+        triggered(delta,seconds,frame)=>{root.issue.emit("play-present",delta,0,0,0);}
     }
     in property <bool> linking;
     in property <bool> dirty;
@@ -1318,6 +1492,8 @@ export component Studio inherits Window {
     signal issue(action: string, a: float, b: float, c: float, d: float);
     function send(action: string,a: float,b: float,c: float,d: float){
         if action=="play" || action=="scene-change" || action=="open-scene" {root.library-window=false;root.edit-rgb=false;}
+        if action=="play" || action=="stop" || action=="restart" || action=="scene-change" || action=="open-scene" {root.map-overview=false;}
+        if action=="play" || action=="load" || action=="model" || action=="scene-change" || action=="open-scene" || action=="undo" || action=="redo" || action=="history-jump" {root.atlas-open=false;}
         if action=="graph-open" || action=="close-panel" || action=="play" {root.edge-editor=false;root.world-saved=false;root.xr-editing-rule= -1;}
         if action=="graph-material" || action=="graph-open" || action=="properties" {root.reveal-tab(2);}
         if action=="graph-material" || action=="close-panel" || action=="panel" {root.function-open=false;root.function-a=0;root.function-b=0;root.material-menu=false;root.show-program=false;root.graph-zoom=1;graph-scroll.scroll-to(0px,0px);}
@@ -1333,6 +1509,20 @@ export component Studio inherits Window {
         root.command=action; root.issue.emit(action,a,b,c,d);
     }
     function action(name: string){ root.send(name,0,0,0,0); }
+    callback input-key(key:string, down:bool) -> bool;
+    signal input-pad(device:int, connected:bool, left:vector3d, right:vector3d, buttons:int);
+    signal release-inputs();
+    private property <bool> receiving <- root.playing && !root.paused && !root.game-live && !root.typing && !root.hub && !root.tuning-open;
+    private property <bool> foreground <- root.window-active;
+    changed foreground(previous,current) => { if !current {root.input-capture=0;root.release-inputs.emit();} }
+    gamepad-changed(device,connected,left,right,buttons,lt,rt) => {
+        if root.foreground && root.input-open && root.input-capture==3 && connected && buttons>0 {
+            root.input-capture=0;
+            root.data-action("input-pad",buttons,"");
+        } else if !connected || (root.foreground && (root.receiving || (root.input-open && root.input-form.testing))) {
+            root.input-pad.emit(device,connected,left,right,buttons);
+        }
+    }
     mounted => {
         root.default-layout=docks.save-state();
         keys.focus();
@@ -1341,6 +1531,7 @@ export component Studio inherits Window {
     }
     keys := FocusScope { width: 100%; height: 100%;
         key-pressed(e) => {
+            if root.tuning-open {return reject;}
             if root.game-live {return reject;}
             if !root.typing && root.panel == 0 && !root.playing && !root.hub && !root.drawer && !root.player && !e.repeat {
                 if e.modifiers.primary && (e.key == "d" || e.key == "D") { root.action("copy"); return accept; }
@@ -1363,7 +1554,39 @@ export component Studio inherits Window {
             if root.looking && root.flight-key(e.key,false) {return accept;}
             reject
         }
+        capture-key-released(e) => {
+            if root.input-open && root.input-form.testing {root.data-action("input-up",0,e.key);return accept;}
+            if root.playing && !root.game-live && root.input-key(e.key,false) {return accept;}
+            reject
+        }
         capture-key-pressed(e) => {
+            if root.receiving && !e.repeat && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta && root.input-key(e.key,true) {return accept;}
+            if root.tuning-open {
+                if root.input-open {
+                    if e.key=="Escape" {
+                        if root.input-capture!=0 {root.input-capture=0;}
+                        else {root.data-action(root.input-form.testing?"input-watch":"input-back",0,"");}
+                        keys.focus();return accept;
+                    }
+                    if !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                        if root.input-capture==1 || root.input-capture==2 {
+                            if !e.repeat {
+                                let action=root.input-capture==1?"input-primary":"input-alternate";
+                                root.input-capture=0;
+                                root.data-action(action,0,e.key=="Backspace" || e.key=="Delete"?"":e.key);
+                            }
+                            return accept;
+                        }
+                        if root.input-form.testing {
+                            if !e.repeat {root.data-action("input-down",0,e.key);}
+                            return accept;
+                        }
+                    }
+                    return reject;
+                }
+                if e.key=="Escape" {root.data-action(root.story-open?"story-back":root.collision-open?"collision-back":root.motor-open?"motor-back":"close",0,"");keys.focus();return accept;}
+                return reject;
+            }
             if root.game-live {
                 if e.key=="F5" && e.modifiers.shift {root.game-command("pie-stop");keys.focus();return accept;}
                 if e.key=="F6" {root.game-command("pie-pause");return accept;}
@@ -1502,9 +1725,28 @@ export component Studio inherits Window {
             quad-layout := Tool { visible <- root.preview && !root.playing && !root.landscape && root.panel==0; quiet:true; x:650px; y:83px; width:80px;
                 title <- root.quad ? @tr("single") : @tr("quad-view"); active <- root.quad; run => { root.toggle-quad(); } }
             body-tool := Tool { visible <- root.preview; quiet:true; x <- root.playing ? 637px : 561px; y: 83px; width: 88px; title <- @tr("collision"); active <- root.colliders; run => {root.action("colliders");} }
-            Rectangle { visible <- !root.preview || root.playing; x: 248px; y: 90px; width <- root.playing ? 370px : 254px; clip: true; height: 22px; background: #00000000; Text { width: 100%; height: 22px; max-lines:1; overflow <- elide; text <- root.status; font-size: 13px; color: #aac0ce; } }
-            districts-tool := Tool { visible <- !root.preview && !root.playing; x: 510px; y: 83px; width: 112px; title <- @tr("cells-and-roads"); active <- root.districts; run => {root.action("districts");} }
-            road-tool := Tool { visible <- !root.preview && !root.playing; x: 630px; y: 83px; width: 100px; title <- root.connecting ? @tr("cancel-link") : @tr("link-lanes"); active <- root.connecting; run => {root.action("road");} }
+            tile-mode := Tool {visible <- !root.preview && !root.playing && root.panel==0 && !root.online && !root.mirror-layout; x:246px;y:83px;width:84px;title <- @tr("tiles-tool");active <- root.tile-edit;
+                run=>{root.atlas-open=false;root.tile-edit=!root.tile-edit;root.dragging=false;root.issue.emit("world-cancel",0,0,0,0);}}
+            ground-bounds := Tool {visible <- !root.preview && !root.painting-tiles && (root.playing || root.panel==0);
+                x <- root.playing ? 628px:338px;y:83px;width <- root.playing?105px:160px;active <- root.colliders;
+                title <- root.playing?@tr("collision"):@tr("collision-title");description <- @tr("collision-bounds");
+                run=>{root.action("ground-colliders");}}
+            Rectangle { visible <- ((!root.preview && root.panel!=0) || root.playing) && !root.painting-tiles; x <- root.playing?248px:336px; y: 90px; width <- root.playing ? 370px : 168px; clip: true; height: 22px; background: #00000000; Text { width: 100%; height: 22px; max-lines:1; overflow <- elide; text <- root.status; font-size: 13px; color: #aac0ce; } }
+            Rectangle {visible <- root.painting-tiles;x:335px;y:80px;width:405px;height:40px;background:#121c28;border-radius:6px;
+                platform-kind := Tool {visible <- root.paint-physics;x:3px;y:3px;width:89px;title <- Model.at(root.platform-labels,root.platform-brush,"");
+                    play-action:true;run=>{root.platform-brush=(root.platform-brush+1)%7;}}
+                tile-kind := Tool {visible <- root.art-target=="" && !root.paint-physics;x:3px;y:3px;width:89px;title <- root.tile-surface==0?@tr("atlas-grass"):root.tile-surface==1?@tr("atlas-soil"):root.tile-surface==2?@tr("atlas-rock"):root.tile-surface==3?@tr("atlas-road"):root.tile-surface==4?@tr("atlas-water"):@tr("atlas-bridge");
+                    accent:true;run=>{root.tile-surface=(root.tile-surface+1)%6;}}
+                art-kind := Tool {visible <- root.art-target!="";x:3px;y:3px;width:89px;accent:true;title <- root.art-erase?@tr("art-erase"):@tr("art-index",index:root.art-frame);
+                    run=>{root.action("atlas-open");}}
+                tile-stroke-tool := Tool {x:96px;y:3px;width:61px;title <- @tr("paint");active <- root.tile-tool==0;run=>{root.tile-tool=0;}}
+                tile-box-tool := Tool {x:160px;y:3px;width:58px;title <- @tr("tile-rect");active <- root.tile-tool==1;run=>{root.tile-tool=1;}}
+                tile-fill-tool := Tool {x:221px;y:3px;width:54px;title <- @tr("tile-flood");active <- root.tile-tool==2;run=>{root.tile-tool=2;}}
+                atlas-launch := Tool {x:278px;y:3px;width:59px;title <- @tr("atlas-open");active <- root.atlas-open;run=>{root.action(root.atlas-open?"atlas-close":"atlas-open");}}
+                tile-nav-tool := Tool {x:340px;y:3px;width:61px;title <- @tr("tile-nav");description <- @tr("tile-count", cols:root.tile-columns, rows:root.tile-rows);active <- root.tile-passability;run=>{root.platform-paint=false;root.tile-passability=!root.tile-passability;}}
+            }
+            districts-tool := Tool { visible <- !root.preview && !root.playing && !root.painting-tiles; x: 510px; y: 83px; width: 112px; title <- @tr("cells-and-roads"); active <- root.districts; run => {root.action("districts");} }
+            road-tool := Tool { visible <- !root.preview && !root.playing && !root.painting-tiles; x: 630px; y: 83px; width: 100px; title <- root.connecting ? @tr("cancel-link") : @tr("link-lanes"); active <- root.connecting; run => {root.action("road");} }
             Rectangle {x:746px;y:80px;width:202px;height:40px;border-radius:7px;background:#101925;}
             flat := Tool { quiet:true; x: 749px; y: 83px; width:96px; title <- @tr("label-2d-layout"); active <- !root.preview; run => {root.action("flat");} }
             model := Tool { quiet:true; x: 849px; y: 83px; width:96px; title <- root.game-host ? @tr("pie-game") : @tr("label-3d-edit"); active <- root.preview; run => {if root.game-host {root.game-command("pie-focus");} else {root.action("model");}} }
@@ -1514,8 +1756,25 @@ export component Studio inherits Window {
                     transform <- Transform2D.scale(root.mosaic ? 0.5 : 1,root.mosaic ? 0.5 : 1);
                 Rectangle { x <- (36 - root.span-x)*10px; y <- (24 - root.span-z)*10px;
                     width <- root.span-x * 20px; height <- root.span-z*20px; background: #1a222d; border-color: #445268; border-width: 1px; }
-                for i in 36 : Rectangle { x <- i * 20px; width: 1px; height: 480px; background: #95acc014; }
-                for i in 24 : Rectangle { y <- i * 20px; width: 720px; height: 1px; background: #95acc014; }
+                Image {visible <- !root.preview && root.has-terrain && !root.showing-art; x <- (36 - root.span-x)*10px; y <- (24 - root.span-z)*10px;
+                    width <- root.span-x*20px; height <- root.span-z*20px; image-fit:fill; image-rendering <- pixelated;
+                    source <- root.painting-tiles && root.tile-passability ? root.tile-walk : root.tile-colors;}
+                painted-map := Board2D { visible <- root.showing-art && !root.divided;ground-image <- root.tile-colors;viewport-w:720px;viewport-h:480px;
+                    platform-sheet <- root.platform-sheet;platform-cells <- root.platform-cells;
+                    show-platforms <- root.paint-physics || root.platform-fallback;
+                    lines <- root.collision-lines;show-collisions <- root.colliders && !root.clean-view && !root.player;
+                    focus-x <- root.board-focus-x;focus-z <- root.board-focus-z;focus-zoom <- root.map-overview ? 0:root.board-zoom;
+                    draw-width <- root.span-x*20px; draw-height <- root.span-z*20px;
+                    columns <- root.tile-columns; rows <- root.tile-rows;
+                    cells <- root.floor-cells; sheet <- root.floor-sheet; actors <- root.stamps;
+                under-art <- root.under-art; over-art <- root.over-art;
+                }
+                if !root.preview && !root.showing-art && root.colliders && !root.clean-view && !root.player : CollisionOverlay {
+                    x <- (36 - root.span-x)*10px;y <- (24 - root.span-z)*10px;draw-width <- root.span-x*20px;draw-height <- root.span-z*20px;
+                    lines <- root.collision-lines;
+                }
+                for i in 36 : Rectangle { visible <- !root.painting-tiles && !root.showing-art;x <- i * 20px; width: 1px; height: 480px; background: #95acc014; }
+                for i in 24 : Rectangle {visible <- !root.painting-tiles && !root.showing-art; y <- i * 20px; width: 720px; height: 1px; background: #95acc014; }
                 Path { visible <- root.cell-lines != ""; width: 720px; height: 480px; viewbox-width: 720; viewbox-height: 480;
                     commands <- root.cell-lines; fill: #00000000; stroke: #76b9ee91; stroke-width: 1px; }
                 Path { visible <- root.lane-lines != ""; width: 720px; height: 480px; viewbox-width: 720; viewbox-height: 480;
@@ -1534,13 +1793,14 @@ export component Studio inherits Window {
                     }
                 }
                 for m in root.points : Rectangle {
+                    visible <- !root.showing-art;
                     x <- (m.x+18)*20px - 7px; y <- (m.z+12)*20px - 7px;
                     width: 14px; height: 14px; border-radius: 7px; background <- m.tint;
                     border-width: 2px; border-color <- m.chosen ? #ffffff : #0d171f;
                 }
-                for m in root.points : Text { x <- (m.x+18)*20px+10px; y <- (m.z+12)*20px - 8px; width: 104px; height: 16px; font-size: 11px; color: #d6e6ef; text <- m.label; }
-                view := LevelSurface {scene-lamps <- root.scene-lamps;extensions <- root.world-extensions;gi <- root.indirect-mode;effects <- root.effects;effect-time <- root.effect-time;
-                    width:720px;height:480px;full:true;enabled-view <- root.preview && root.panel == 0;
+                for m in root.points : Text { visible <- !root.showing-art || (m.chosen && !root.playing); x <- (m.x+18)*20px+10px; y <- (m.z+12)*20px - 8px; width: 104px; height: 16px; font-size: 11px; color: #d6e6ef; text <- m.label; }
+                view := LevelSurface {sensor-shapes <- root.sensor-shapes;scene-lamps <- root.scene-lamps;extensions <- root.world-extensions;gi <- root.indirect-mode;effects <- root.effects;effect-time <- root.effect-time;
+                    width:720px;height:480px;full:true;enabled-view <- root.preview && root.panel == 0 && !root.divided;
                     points <- root.points;forest <- root.forest;
                     eye-x <- root.eye-x;
                     eye-y <- root.eye-y;
@@ -1614,15 +1874,15 @@ export component Studio inherits Window {
                     Rectangle { x: 2px; y: 2px; width <- m.health * 74px; height: 4px; border-radius: 2px;
                         background <- m.guard > 0 ? #8fdfff : m.health < 0.35 ? #fe8369 : #7ce2a1; }
                 }
-                Rectangle { visible <- root.has-skill; x: 14px; y: 430px; width: 520px; height: 38px; background: #101b22e5; border-radius: 6px;
+                Rectangle { visible <- !root.project-hud && root.has-skill; x: 14px; y: 430px; width: 520px; height: 38px; background: #101b22e5; border-radius: 6px;
                     Text { x:12px; width:266px; height:38px; max-lines:1; overflow <- elide; vertical-alignment:center; font-size:13px; color:#dfefe7; text <- root.hero-info; }
                     Text { visible <- root.result==""; x:283px; width:113px; height:38px; horizontal-alignment:right; vertical-alignment:center; font-size:12px;
                         color <- root.skill-seconds=="" ? #84e8be : #edc98d;
                         text <- root.skill-seconds=="" ? @tr("skill-ready") : @tr("skill-cooldown", time:root.skill-seconds); }
                 }
-                Text { visible <- root.player && root.remote-info=="" && root.many-scenes; x: 402px; y: 20px; color: #bfe9dc; font-size: 12px; text <- root.scene-label + ("   " + @tr("f6-switch-scene")); }
-                Rectangle { visible <- root.player; x: 14px; y: 12px; width <- root.remote-info!=""?445px:368px; height: 30px; border-radius: 5px; background: #0b111bce;
-                    Text { x: 10px; height: 30px; vertical-alignment: center; font-size: 12px; color: #bfebdf; text <- root.failed ? root.notice : root.remote-info!=""?root.remote-info:root.paused ? @tr("paused-p-resume-r-restart-f5-save-f9-load") : @tr("click-to-move-g-formation-p-pause-r-restart-f5-save-f9-load"); }
+                Text { visible <- !root.project-hud && root.player && root.remote-info=="" && root.many-scenes; x: 457px; y: 20px; width:248px;max-lines:1;overflow:elide;color: #bfe9dc; font-size: 12px; text <- root.scene-label + ("   " + @tr("f6-switch-scene")); }
+                Rectangle { visible <- root.player && !root.project-hud; x: 14px; y: 12px; width <- root.remote-info!=""?562px:434px; height: 30px; border-radius: 5px; background: #0b111bce;
+                    Text { x: 10px; width <- root.remote-info!=""?542px:414px;max-lines:1;overflow:elide;height: 30px; vertical-alignment: center; font-size: 12px; color: #bfebdf; text <- root.failed ? root.notice : root.remote-info!=""?root.remote-info:root.action-replay ? root.control-guide : root.paused ? @tr("paused-p-resume-r-restart-f5-save-f9-load") : @tr("click-to-move-g-formation-p-pause-r-restart-f5-save-f9-load"); }
                 }
                 remote-toggle := Tool {visible <- root.player && root.remote-info!="";x:588px;y:12px;width:118px;height:30px;title <- @tr("f3-network");active <- root.remote-panel;run=>{root.remote-panel=!root.remote-panel;}}
                 Rectangle {visible <- root.player && root.remote-panel && root.remote-info!="";x:386px;y:51px;width:320px;height:330px;background:#101a27ee;border-radius:7px;border-color:#3b5d71;border-width:1px;
@@ -1652,7 +1912,7 @@ export component Studio inherits Window {
                     position-changed(x,y) => { root.drop-x=x;root.drop-y=y; }
                     dropped(data,action) => { root.place-content.emit(data,root.drop-x / 1px,root.drop-y / 1px);root.drawer=false; }
                 }
-                board := TouchArea { enabled <- root.panel == 0; width <- root.mirror-layout && !root.preview ? 360px : 720px; height: 100%;
+                board := TouchArea { enabled <- !root.divided && root.panel == 0 && !(root.atlas-open && root.painting-tiles); width <- root.mirror-layout && !root.preview ? 360px : 720px; height: 100%;
                     accepted-buttons: [primary,secondary,middle];
                     scroll-event(e) => {
                         if !root.preview || root.playing || root.player || root.drawer || root.hub || root.dragging || root.selecting-cells {return reject;}
@@ -1660,6 +1920,20 @@ export component Studio inherits Window {
                         accept
                     }
                     pointer-event(e) => {
+                        if root.painting-tiles {
+                            if e.kind==PointerEventKind.down && e.button==PointerButton.primary {
+                                keys.focus();root.drawer=false;root.dragging=true;root.start-x=e.x;root.start-y=e.y;
+                                root.issue.emit("world-begin",e.x/1px,e.y/1px,0,0);
+                            }
+                            if root.dragging && e.kind==PointerEventKind.move && e.inside { root.issue.emit("world-trace",e.x/1px,e.y/1px,0,0); }
+                            if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel {
+                                if root.dragging && e.inside && e.kind==PointerEventKind.up {
+                                    root.send("tile-stroke",root.start-x/1px,root.start-y/1px,e.x/1px,e.y/1px);
+                                } else {root.action("world-cancel");}
+                                root.dragging=false;
+                            }
+                            return;
+                        }
                         if e.kind==PointerEventKind.down {root.track-running=false;}
                         if e.kind==PointerEventKind.down && e.button!=PointerButton.primary {
                             if root.preview && !root.playing && !root.player && !root.dragging && !root.selecting-cells {
@@ -1690,12 +1964,34 @@ export component Studio inherits Window {
                             root.send("drag",root.start-x / 1px,root.start-y / 1px,e.x / 1px,e.y / 1px);
                         }
                         if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
-                            if root.dragging && e.inside && e.kind == PointerEventKind.up {root.send(root.landscape ? (root.ground-mode==2 ? "world-select" : root.ground-mode==1 ? (root.clearing ? "world-erase" : "paint-foliage") : "paint-ground") : root.box-mode && !root.playing ? "rectangle" : "canvas",root.start-x / 1px,root.start-y / 1px,e.x / 1px,e.y / 1px);}
+                            if root.dragging && e.inside && e.kind == PointerEventKind.up && root.showing-art && root.playing {
+                                let p=painted-map.ground(e.x,e.y);
+                                root.send("canvas",0,0,(360px+p.x)/1px,(240px+p.y)/1px);
+                            } else if root.dragging && e.inside && e.kind == PointerEventKind.up {root.send(root.landscape ? (root.ground-mode==2 ? "world-select" : root.ground-mode==1 ? (root.clearing ? "world-erase" : "paint-foliage") : "paint-ground") : root.box-mode && !root.playing ? "rectangle" : "canvas",root.start-x / 1px,root.start-y / 1px,e.x / 1px,e.y / 1px);}
                             else if root.dragging && (root.preview || (root.patrol && root.properties)) && !root.playing {root.action("cancel-drag");}
                             root.dragging=false;
                         }
                     }
                 }
+                atlas-panel := AtlasPanel {opened <- root.painting-tiles && root.atlas-open && !root.frame-timing.opened;
+                    sample-cell <- root.frame-sample.available ? root.frame-sample.cell:-1;
+                    advance=>{root.advance-preview.emit();}
+                    form <- root.atlas-form;layer-name <-> root.art-name;clip-name <-> root.sprite-clip-name;failed <- root.failed;notice <- root.notice;installed <- root.has-sheet;
+                    edit(verb,a,b)=>{
+                        if verb=="atlas-import" {texture-picker.open();}
+                        else if verb=="atlas-load" {atlas-load.open();}
+                        else if verb=="atlas-save" {atlas-save.open();}
+                        else {root.send(verb,a,b,0,0);}
+                    }
+                }
+                frames := FrameTimeline {opened <- root.painting-tiles && root.atlas-open && root.frame-timing.opened;
+                    form <- root.frame-timing;sample <- root.frame-sample;atlas <- root.atlas-form;
+                    marker <-> root.sprite-marker;failed <- root.failed;notice <- root.notice;
+                    advance=>{root.advance-preview.emit();}
+                    edit(verb,n)=>{root.send("atlas-frame-"+verb,n,0,0,0);}
+                }
+                Path {visible <- root.painting-tiles && root.dragging; width:720px;height:480px;viewbox-width:720;viewbox-height:480;
+                    commands <- root.paint-trail;fill:#00000000;stroke:#f3cd86;stroke-width:3px;}
                 expand-world := Tool {visible <- root.filtering-world && root.panel==0 && !root.playing && !root.landscape && !root.camera-tools && !root.clean-view;
                     x:510px;y:12px;width:196px;active:true;title <- @tr("cell-preview-load-all");run=>{root.action("world-all");}}
                 Rectangle {visible <- root.playing && !root.player && root.plant-count>0 && root.panel==0 && !root.clean-view;
@@ -2075,13 +2371,59 @@ export component Studio inherits Window {
                         }
                     }
                 }
+                overview := Tool { visible <- !root.project-hud && root.playing && root.showing-art && root.board-zoom>0 && root.panel==0; x:590px;y:431px;width:111px;
+                    title <- root.map-overview ? @tr("camera-follow") : @tr("camera-fit");run=>{root.map-overview=!root.map-overview;}}
+                Rectangle { visible <- !root.project-hud && root.playing && root.dialogue-text!="" && root.panel==0 && root.result=="";x:96px;y <- root.dialogue-yes==""?308px:255px;width:528px;height <- root.dialogue-yes==""?99px:154px;
+                    background:#14202cf7;border-width:1px;border-color:#57758a;border-radius:9px;
+                    TouchArea {width:100%;height:100%;}
+                    Text {x:17px;y:12px;width:494px;height:85px;wrap:word-wrap;font-size:15px;color:#f2f5fa;text <- root.dialogue-text;}
+                    dialogue-accept := Tool {visible <- root.dialogue-yes!="";x:15px;y:103px;width:243px;accent:true;title <- root.dialogue-yes;run=>{root.send("choice-yes",root.dialogue-id,root.dialogue-beat,0,0);}}
+                    dialogue-decline := Tool {visible <- root.dialogue-no!="";x:268px;y:103px;width:243px;title <- root.dialogue-no;run=>{root.send("choice-no",root.dialogue-id,root.dialogue-beat,0,0);}}
+                }
                 Rectangle { visible <- root.result != "" && root.panel == 0; x: 208px; y: 163px; width: 304px; height: 143px; background: #101c28f0; border-radius: 10px; border-width: 1px; border-color: #85c0af;
                     Text { y: 28px; width: 100%; horizontal-alignment: center; font-size: 24px; font-weight: 730; color: #f5daa2; text <- root.result; }
                     retry := Tool { x: 73px; y: 81px; width: 158px; active: true; title <- @tr("r-retry"); run => {root.action("restart");} }
                 }
-                cast := Tool { visible <- root.has-skill && root.panel == 0 && root.result == ""; x: 424px; y: 432px; width: 104px; active: true; title <- @tr("q-cast"); run => {root.action("cast");} }
+                cast := Tool { visible <- !root.project-hud && root.has-skill && root.panel == 0 && root.result == ""; x: 424px; y: 432px; width: 104px; active: true; title <- @tr("q-cast"); run => {root.action("cast");} }
                 }
+                Rectangle {visible <- root.divided && root.panel==0;width:720px;height:480px;background:#0c151b;
+                for lens in root.player-views : PlayerBoard {
+                    lens <- lens; visible <- root.showing-art;receiving <- !root.paused && !root.changing-scene;
+                    span-x <- root.span-x;span-z <- root.span-z;
+                    ground-image <- root.tile-colors;platform-sheet <- root.platform-sheet;platform-cells <- root.platform-cells;
+                    columns <- root.tile-columns;rows <- root.tile-rows;cells <- root.floor-cells;
+                    sheet <- root.floor-sheet;actors <- root.stamps;
+                    under-art <- root.under-art;over-art <- root.over-art;
+                    order(actor,gx,gz)=>{root.issue.emit("seat-ground",actor,gx,gz,0);}
+                }
+                for lens in root.player-views : LevelSurface {
+                    visible <- root.preview;
+                    x <- lens.left*1px;y <- lens.top*1px;width <- lens.w*1px;height <- lens.h*1px;
+                    full:true;enabled-view <- root.preview && root.divided && root.panel==0;
+                        eye-x <- lens.ex;eye-y <- lens.ey;eye-z <- lens.ez;
+                        aim-x <- lens.ax;aim-y <- lens.ay;aim-z <- lens.az;
+                        perspective <- lens.span==0;view-height <- lens.span;camera-fov <- lens.fov;
+                        points <- root.points;forest <- root.forest;
+                        sensor-shapes <- root.sensor-shapes;scene-lamps <- root.scene-lamps;
+                        extensions <- root.world-extensions;gi <- root.indirect-mode;effects <- root.effects;effect-time <- root.effect-time;
+                        span-x <- root.span-x;span-z <- root.span-z;ground-x <- root.ground-x;ground-z <- root.ground-z;
+                        has-terrain <- root.has-terrain;terrain <- root.terrain;
+                        terrain-tiles <- root.terrain-tiles;distant-batches <- root.distant-batches;
+                        player:true;clean-view:true;sample-revision <- root.sample-revision;
+                    }
+                for lens in root.player-views : PlayerPointer {
+                    lens <- lens;x <- lens.left*1px;y <- lens.top*1px;
+                    receiving <- root.preview && !root.paused && !root.changing-scene;
+                    aim(actor,u,v)=>{root.issue.emit("seat-ray",actor,u,v,0);}
+                }
+                }
+                Rectangle {visible <- root.changing-scene; width:720px;height:480px;background:#0a1321;
+                    opacity <- root.transition-alpha;
+                    TouchArea {width:100%;height:100%;}}
+                game-hud-slot := DynamicContainer {visible <- root.playing && root.project-hud && root.panel==0;
+                    width:720px;height:480px;}
                 for tile in root.projections : OrthoPanel {
+                    sensor-shapes <- root.sensor-shapes;
                     visible <- root.mosaic;enabled-view <- root.mosaic;
                     current <- root.active-view==tile.slot;plane <- tile;
                     points <- root.points;forest <- root.forest;span-x <- root.span-x;span-z <- root.span-z;
@@ -2093,27 +2435,52 @@ export component Studio inherits Window {
                     Text {x:9px;y:4px;font-size:11px;color:#9fc8ff;text <- root.perspective ? @tr("main-view-perspective") : @tr("main-view-ortho");}
                 }
             }
-            Rectangle {visible <- root.linked-prefab && !root.properties && !root.playing;x:636px;y:630px;width:1px;height:20px;background:#354557;}
-            compare-prefab := Tool {visible <- root.linked-prefab && !root.properties && !root.playing;x:245px;y:623px;width:104px;title <- @tr("overrides");run=>{root.show-review("review-prefab");}}
-            arrange-group := Tool {quiet:true;visible <- !root.properties && !root.playing;x <- root.linked-prefab ? 646px : 370px;y:623px;width:75px;title <- @tr("arrange");active <- root.multi;run=>{root.show-review("review-arrange");}}
-            prefab := Tool { visible <- !root.linked-prefab && !root.properties && !root.playing; x: 245px; y: 623px; width: 109px; title <- @tr("new-prefab"); run=>{root.action("prefab");} }
-            apply-group := Tool {quiet:true; visible <- root.linked-prefab && !root.properties && !root.playing; x:355px; y: 623px;width:84px; title <- @tr("apply"); description <- @tr("apply-shared"); run=>{root.action("apply");} }
-            revert := Tool {quiet:true; visible <- root.linked-prefab && !root.properties && !root.playing; x:445px; y: 623px;width:87px; title <- @tr("reset-5"); run=>{root.action("revert");} }
-            unlink := Tool {quiet:true; visible <- root.linked-prefab && !root.properties && !root.playing; x:538px; y: 623px;width:91px; title <- @tr("unlink"); run=>{root.action("unlink");} }
-            copy-component := Tool {quiet:true; visible <- root.properties && !root.patrol && !root.playing; x: 245px; y: 623px; width: 118px; title <- @tr("copy-component"); run => {root.action("copy-component");} }
-            paste-component := Tool {quiet:true; visible <- root.properties && !root.patrol && !root.playing; x: 373px; y: 623px; width: 118px; title <- @tr("paste-component"); run => {root.action("paste-component");} }
-            reload-logic := Tool {quiet:true; visible <- root.playing; x: 612px; y: 623px; width: 113px; title <- @tr("reload-logic"); run => {root.action("reload-logic");} }
-            spawn-instance := Tool {quiet:true; visible <- root.playing; x: 733px; y: 623px; width: 104px; title <- @tr("spawn-copy"); run => {root.action("spawn");} }
-            retire-instance := Tool {quiet:true; visible <- root.playing; x: 845px; y: 623px; width: 104px; title <- @tr("recycle"); run => {root.action("retire");} }
-            keep-spawn := Tool {visible <- root.playing && root.paused && root.can-keep-spawn; x:420px; y:623px; width:184px; accent:true;
+            Rectangle {visible <- !root.painting-tiles && (root.linked-prefab && !root.properties && !root.playing);x:636px;y:630px;width:1px;height:20px;background:#354557;}
+            compare-prefab := Tool {visible <- !root.painting-tiles && (root.linked-prefab && !root.properties && !root.playing);x:245px;y:623px;width:104px;title <- @tr("overrides");run=>{root.show-review("review-prefab");}}
+            arrange-group := Tool {quiet:true;visible <- !root.painting-tiles && (!root.properties && !root.playing);x <- root.linked-prefab ? 646px : 370px;y:623px;width:75px;title <- @tr("arrange");active <- root.multi;run=>{root.show-review("review-arrange");}}
+            prefab := Tool { visible <- !root.painting-tiles && (!root.linked-prefab && !root.properties && !root.playing); x: 245px; y: 623px; width: 109px; title <- @tr("new-prefab"); run=>{root.action("prefab");} }
+            apply-group := Tool {quiet:true; visible <- !root.painting-tiles && (root.linked-prefab && !root.properties && !root.playing); x:355px; y: 623px;width:84px; title <- @tr("apply"); description <- @tr("apply-shared"); run=>{root.action("apply");} }
+            revert := Tool {quiet:true; visible <- !root.painting-tiles && (root.linked-prefab && !root.properties && !root.playing); x:445px; y: 623px;width:87px; title <- @tr("reset-5"); run=>{root.action("revert");} }
+            unlink := Tool {quiet:true; visible <- !root.painting-tiles && (root.linked-prefab && !root.properties && !root.playing); x:538px; y: 623px;width:91px; title <- @tr("unlink"); run=>{root.action("unlink");} }
+            copy-component := Tool {quiet:true; visible <- !root.painting-tiles && (root.properties && !root.patrol && !root.playing); x: 245px; y: 623px; width: 118px; title <- @tr("copy-component"); run => {root.action("copy-component");} }
+            paste-component := Tool {quiet:true; visible <- !root.painting-tiles && (root.properties && !root.patrol && !root.playing); x: 373px; y: 623px; width: 118px; title <- @tr("paste-component"); run => {root.action("paste-component");} }
+            if root.show-track : ReplayTrack {x:245px;y:613px;
+                position <- root.play-tick;last-step <- root.action-length;changes <- root.action-changes;
+                actor <- root.replay-actor;actions <- root.replay-actions;
+                seeking <- root.replay-seeking;cursor <- root.replay-cursor;target <- root.replay-target;
+                navigate(verb,step)=>{root.send(verb,step,0,0,0);}}
+            reload-logic := Tool {quiet:true; visible <- !root.painting-tiles && root.playing && !root.show-track; x: 612px; y: 623px; width: 113px; title <- @tr("reload-logic"); run => {root.action("reload-logic");} }
+            spawn-instance := Tool {quiet:true; visible <- !root.painting-tiles && root.playing && !root.show-track; x: 733px; y: 623px; width: 104px; title <- @tr("spawn-copy"); run => {root.action("spawn");} }
+            retire-instance := Tool {quiet:true; visible <- !root.painting-tiles && root.playing && !root.show-track; x: 845px; y: 623px; width: 104px; title <- @tr("recycle"); run => {root.action("retire");} }
+            keep-spawn := Tool {visible <- !root.painting-tiles && (root.playing && root.paused && root.can-keep-spawn); x:420px; y:623px; width:184px; accent:true;
                 title <- @tr("keep-spawn");description <- @tr("keep-spawn-help");run=>{root.action("keep-spawn");}}
-            Text { visible <- root.playing; x: 245px; y: 632px; width <- root.paused && root.can-keep-spawn ? 167px : 360px; max-lines:1; overflow <- elide; font-size: 14px; color: #9fe9d9; text <- root.recent != "" && !root.live ? root.recent : root.live ? @tr("debug-runtime-only") : @tr("play-world-pause-to-edit-live-components"); }
-            refresh-assets := Tool {quiet:true; visible <- !root.playing; x: 766px; y: 623px; width: 74px; title <- @tr("refresh-model"); run => {root.action("refresh-assets");} }
-            waypoint := Tool { visible <- root.properties && root.patrol && !root.playing; x: 245px; y: 623px; width: 150px; active <- root.placing; title <- root.placing ? @tr("finish-esc") : @tr("click-to-add-waypoint"); run => {root.action("waypoint");} }
-            earlier := Tool { visible <- root.properties && root.patrol && !root.playing && root.field-page > 0; x: 405px; y: 623px; title <- @tr("earlier"); run => {root.action("earlier");} }
-            later := Tool { visible <- root.properties && root.patrol && !root.playing && root.field-page > 0; x: 513px; y: 623px; title <- @tr("later"); run => {root.action("later");} }
-            drop-point := Tool { visible <- root.properties && root.patrol && !root.playing && root.field-page > 0; x: 621px; y: 623px; title <- @tr("delete-point"); run => {root.action("drop-point");} }
-            export-project := Tool { visible <- !root.playing; x: 847px; y: 623px; width: 99px; title <- @tr("export-project"); run => {root.action("export");} }
+            Text { visible <- !root.painting-tiles && root.playing && !root.show-track; x: 245px; y: 632px; width <- root.paused && root.can-keep-spawn ? 167px : 360px; max-lines:1; overflow <- elide; font-size: 14px; color: #9fe9d9; text <- root.recent != "" && !root.live ? root.recent : root.live ? @tr("debug-runtime-only") : @tr("play-world-pause-to-edit-live-components"); }
+            refresh-assets := Tool {quiet:true; visible <- !root.painting-tiles && (!root.playing); x: 766px; y: 623px; width: 74px; title <- @tr("refresh-model"); run => {root.action("refresh-assets");} }
+            waypoint := Tool { visible <- !root.painting-tiles && (root.properties && root.patrol && !root.playing); x: 245px; y: 623px; width: 150px; active <- root.placing; title <- root.placing ? @tr("finish-esc") : @tr("click-to-add-waypoint"); run => {root.action("waypoint");} }
+            earlier := Tool { visible <- !root.painting-tiles && (root.properties && root.patrol && !root.playing && root.field-page > 0); x: 405px; y: 623px; title <- @tr("earlier"); run => {root.action("earlier");} }
+            later := Tool { visible <- !root.painting-tiles && (root.properties && root.patrol && !root.playing && root.field-page > 0); x: 513px; y: 623px; title <- @tr("later"); run => {root.action("later");} }
+            drop-point := Tool { visible <- !root.painting-tiles && (root.properties && root.patrol && !root.playing && root.field-page > 0); x: 621px; y: 623px; title <- @tr("delete-point"); run => {root.action("drop-point");} }
+            export-project := Tool { visible <- !root.painting-tiles && (!root.playing); x: 847px; y: 623px; width: 99px; title <- @tr("export-project"); run => {root.action("export");} }
+            art-bar := Rectangle {visible <- root.painting-tiles;x:240px;y:614px;width:720px;height:50px;background:#0d1622;
+                art-choose := Tool {x:6px;y:8px;width:158px;title <- root.art-target==""?@tr("art-ground"):root.art-target;
+                    description <- @tr("art-cycle");active <- root.art-target!="";run=>{root.platform-paint=false;root.action("atlas-cycle");}}
+                art-manager := Tool {x:170px;y:8px;width:117px;title <- @tr("art-count",n:root.art-count);run=>{root.send("atlas-tab",2,0,0,0);}}
+                platform-toggle := Tool {visible <- root.art-target=="";x:295px;y:8px;width:118px;play-action <- root.paint-physics;
+                    title <- @tr("platform-paint");description <- @tr("platform-help");
+                    run=>{root.platform-paint=!root.platform-paint;root.tile-passability=false;root.atlas-open=false;}}
+                Text {visible <- root.art-target=="" || root.art-readonly || root.tile-passability;x <- root.art-target==""?423px:305px;y:5px;width <- root.art-target==""?288px:398px;height:40px;
+                    wrap:word-wrap;vertical-alignment:center;font-size:12px;color:#99bfce;
+                    text <- root.paint-physics?@tr("platform-brush-hint"):root.art-target==""?@tr("art-ground-tip"):root.art-readonly?@tr("art-protected"):@tr("art-nav-tip");}
+                Rectangle {visible <- root.art-target!="" && !root.art-readonly && !root.tile-passability;x:300px;width:414px;height:50px;background:#00000000;
+                    art-prev-frame := Tool {x:1px;y:8px;width:34px;title:"‹";description <- @tr("previous-3");run=>{root.action("atlas-prev-tile");}}
+                    Text {x:38px;y:8px;width:58px;height:34px;horizontal-alignment:center;vertical-alignment:center;color:#dfeffb;font-size:13px;
+                        text <- @tr("art-index",index:root.art-frame);}
+                    art-next-frame := Tool {x:99px;y:8px;width:34px;title:"›";description <- @tr("next-2");run=>{root.action("atlas-next-tile");}}
+                    art-rotate := Tool {x:142px;y:8px;width:84px;title <- @tr("art-turn");run=>{root.action("atlas-rotate-tile");}}
+                    art-mirror := Tool {x:232px;y:8px;width:87px;title <- @tr("atlas-mirror");run=>{root.action("atlas-flip-tile");}}
+                    art-eraser := Tool {x:325px;y:8px;width:84px;title <- @tr("art-erase");active <- root.art-erase;run=>{root.action("atlas-erase-tile");}}
+                }
+            }
                     }
                     }
                 }
@@ -2210,9 +2577,9 @@ export component Studio inherits Window {
                             for item in root.content-items : ShelfCard { item <- item;chosen <- root.content-key==item.key;
                                 select => {root.content-key=item.key;root.action("content-search");} }
                         }
-                        Text {visible <- !root.compact-shelf;x:12px; y <- root.panel-height(1) - 91px; width:175px; height:23px; text <- root.content-title;color:#d4deee;font-size:13px;}
+                        Text {visible <- !root.compact-shelf;x:12px; y <- root.panel-height(1) - 91px; width:175px; height:23px; max-lines:1;overflow:elide;text <- root.content-label;color:#d4deee;font-size:13px;}
                         shelf-star := Tool {visible <- root.content-key>=0 && !root.online;x:176px;y <- root.panel-height(1) - (root.compact-shelf ? 43px:101px);width:34px;title <- root.starred ? "★" : "☆";run=>{root.preferences("star",root.content-key);}}
-                        shelf-place := Tool {visible <- root.content-key>=0;x:10px;y <- root.panel-height(1) - (root.compact-shelf ? 43px:51px);width <- root.compact-shelf ? 74px:94px;accent:true; title <- @tr("place");run=>{root.box-mode=false;root.send("asset",root.content-key,0,0,0);}}
+                        shelf-place := Tool {visible <- root.content-key>=0;x:10px;y <- root.panel-height(1) - (root.compact-shelf ? 43px:51px);width <- root.compact-shelf ? 74px:94px;accent:true; title <- root.content-is-sound?@tr("attach"):root.content-is-image?@tr("atlas-open"):@tr("place");run=>{root.box-mode=false;root.send(root.content-is-sound?"sound-attach":root.content-is-image?"image-tiles":"asset",root.content-key,0,0,0);}}
                         shelf-use := Tool {visible <- root.use-count>0;x <- root.compact-shelf ? 90px:110px;y <- root.panel-height(1) - (root.compact-shelf ? 43px:51px);width <- root.compact-shelf ? 80px:94px; title <- (@tr("references-2") + " ")+root.use-count; run=>{root.send("content-users",root.content-key,0,0,0);root.pin-content(false);root.reveal();}}
                     }
             inspector-body := Rectangle { visible <- !root.alone && !(root.game-open && root.game-live) && (root.panel-on(2)); x <- root.panel-x(2);
@@ -2292,7 +2659,8 @@ export component Studio inherits Window {
                 }
                 Rectangle { x: 12px; y <- 287px - root.field-lift; width: 194px; height: 1px; background: #303642; }
                 Text { visible <- !root.properties; x: 14px; y: 301px; font-size: 14px; font-weight: 660; text <- root.show-transform ? @tr("details") : @tr("property"); color: #e3edf5; }
-                Text { visible <- !root.properties && !root.show-transform; x: 15px; y: 328px; width: 195px; height: 48px; wrap: word-wrap; font-size: 12px; text <- root.inspector; color: #b6cbea; }
+                Text { visible <- !root.properties && !root.show-transform; x: 15px; y: 328px; width: 195px; height: 48px; wrap: word-wrap; font-size: 12px; text <- root.inspector=="" ? @tr("inspect-empty") : root.inspector-parent<0 ? root.inspector :
+                        root.inspector+"\n"+(root.inspector-parent==0 ? @tr("inspect-root") : @tr("inspect-parent", id:root.inspector-parent)); color: #b6cbea; }
                 catalog := Tool { visible <- root.properties; x: 11px; y <- 294px - root.field-lift; width: 94px; active <- root.catalog; title <- root.catalog ? (@tr("folder") + " ") + root.result-page : @tr("find-component"); run => {root.action("catalog");} }
                 inspect := Tool { x: 112px; y <- 294px - root.field-lift; width: 94px; active <- root.properties; title <- root.properties ? @tr("transform-3") : root.show-transform ? @tr("component") : @tr("properties"); run => {root.action("properties");} }
                 prior-component := Tool { visible <- root.properties; x: 11px; y <- 335px - root.field-lift; width: 32px; title: "‹"; run => {root.send("component",-1,0,0,0);} }
@@ -2404,7 +2772,7 @@ export component Studio inherits Window {
                 batch-toggle := Tool {visible <- !root.online;x:12px;y:8px;width:131px;height:34px;active <- root.batch-mode;title <- root.batch-mode?@tr("end-multi"):@tr("content-multi");run=>{root.batch-mode=!root.batch-mode;if root.batch-mode{root.content-filter=1;}root.action("content-search");}}
                 Text {visible <- root.online; x:18px; y:15px; color:#e4ebf6; font-size:15px; font-weight:660; text <- @tr("content-browser"); }
                 import-directory-button := Tool { x:252px; y:8px; width:84px; title <- @tr("import-folder");run=>{directory-picker.open();} }
-                import-button := Tool { x:152px; y:8px; width:93px; title <- @tr("import-3"); accent:true; run => {import-picker.open();} }
+                import-button := Tool { x:152px; y:8px; width:93px; title <- root.content-filter==6 ? @tr("content-wav") : root.content-filter==5 ? @tr("atlas-import") : @tr("import-3"); accent:true; run => {if root.content-filter==6 {sound-picker.open();}else if root.content-filter==5 {texture-picker.open();}else{import-picker.open();}} }
                 content-find := LineEdit { x:346px; y:8px; width:254px; height:34px; placeholder-text <- @tr("search-meshes-objects-and-prefabs"); accessible-name <- @tr("search-content"); text <-> root.content-search;
                     edited => { root.action("content-search"); } }
                 Text { x:615px; y:17px; text <- Model.count(root.content-items)+(" " + @tr("items")); font-size:12px; color:#99a9bd; }
@@ -2415,8 +2783,8 @@ export component Studio inherits Window {
                 view-references := Tool {visible <- !root.online && root.content-key>=0;x:838px; y:8px; width:131px; title <- @tr("references-3");
                     run=>{keys.focus();root.action("references");} }
                 close-drawer := Tool { x <- root.workspace-width - 63px; y:8px; width:36px; title:"×"; quiet:true; run => {root.drawer=false;} }
-                for i in 5 : Tool { x:11px; y <- 61px+i*41px; width:134px; active <- root.content-filter==i; quiet:true;
-                    title <- i==0 ? @tr("all-content") : i==1 ? @tr("models-2") : i==2 ? @tr("scene-objects") : i==3 ? @tr("prefab") : @tr("favorites-2");
+                for i in (root.batch-mode?5:7) : Tool { x:11px; y <- 53px+i*31px; width:134px; height:29px; active <- root.content-filter==i; quiet:true;
+                    title <- i==0 ? @tr("all-content") : i==1 ? @tr("models-2") : i==2 ? @tr("scene-objects") : i==3 ? @tr("prefab") : i==4 ? @tr("favorites-2") : i==5 ? @tr("content-images") : @tr("content-sounds");
                     run => {root.content-filter=i;root.action("content-search");} }
                 Rectangle { x:154px; y:49px; width:1px; height:225px; background:#313843; }
                 content-grid := GridView { x:167px; y:57px; width <- root.workspace-width - 458px; height:210px; cell-width:124px; cell-height:101px; spacing:8px; background:#182332;
@@ -2436,7 +2804,7 @@ export component Studio inherits Window {
                     batch-place := Tool {x:13px;y:178px;width:238px;accent:true;title <- (@tr("arrange-in-scene") + "   ")+root.batch-count;run=>{root.action("batch-place");}}
                 }
                 Rectangle {visible <- !root.batch-mode; x <- root.workspace-width - 281px; y:50px; width:263px; height:224px; background:#20252e;
-                    Text { x:13px; y:9px; width:132px; height:22px; font-size:13px; font-weight:670; color:#ebeff7; text <- root.content-title; }
+                    Text { x:13px; y:9px; width:132px; height:22px; font-size:13px; font-weight:670; color:#ebeff7; max-lines:1;overflow:elide;text <- root.content-label; }
                     users := Tool { visible <- root.use-count>0; x:148px; y:4px; width:104px; height:28px; title <- (@tr("locate-usage") + " ") + root.use-count;
                         run => {root.send("content-users",root.content-key,0,0,0);root.drawer=false;root.object-query="";root.reveal();} }
                     content-preview := SceneView3D { visible <- root.drawer && root.content-is-mesh; x:12px; y:37px; width:239px; height:131px; camera:"content-eye"; scene-background:#141923; ambient-intensity:0.7;
@@ -2444,15 +2812,30 @@ export component Studio inherits Window {
                         Light3D { kind:"directional"; intensity:1.2; }
                         Model3D { mesh:""; mesh-asset <- root.content-model; position <- Point3D.new(root.content-x,root.content-y,root.content-z); scale <- Vector3D.new(root.content-scale,root.content-scale,root.content-scale); }
                     }
-                    Text { visible <- !root.content-is-mesh && root.content-key>=0; x:15px; y:67px; width:225px; height:85px; wrap:word-wrap; color:#b4c4da; text <- @tr("place-help"); }
+                    Image {visible <- root.content-is-image;x:12px;y:37px;width:239px;height:131px;source <- root.content-image;image-fit:contain;image-rendering <- pixelated;}
+                    Rectangle {visible <- root.content-is-sound;x:12px;y:37px;width:239px;height:131px;background:#101f30;border-radius:6px;clip:true;
+                        Path {x:6px;y:16px;width:227px;height:70px;viewbox-width:530;viewbox-height:40;
+                            stroke:#6bdcc6;fill:#00000000;stroke-width:3px;commands <- root.content-wave;}
+                        Text {x:10px;y:96px;width:218px;horizontal-alignment:center; color:#a8c5d9; font-size:12px;
+                            text <- @tr("content-clip",ms:root.content-duration);}
+                    }
+                    sound-listen := Tool {visible <- root.content-is-sound;x:12px;y:178px;width:76px;title <- @tr("content-listen");run=>{root.send("sound-listen",root.content-key,0,0,0);}}
+                    sound-stop := Tool {visible <- root.content-is-sound;x:92px;y:178px;width:66px;title <- @tr("stop");run=>{root.send("sound-stop",root.content-key,0,0,0);}}
+                    sound-attach := Tool {visible <- root.content-is-sound && !root.online;x:162px;y:178px;width:89px;accent:true;title <- @tr("attach");run=>{root.send("sound-attach",root.content-key,0,0,0);}}
+                    image-tiles := Tool {visible <- root.content-is-image && !root.online;x:12px;y:178px;width:116px;title <- @tr("atlas-tiles");run=>{root.send("image-tiles",root.content-key,0,0,0);}}
+                    image-sprite := Tool {visible <- root.content-is-image && !root.online;x:136px;y:178px;width:115px;accent:true;title <- @tr("atlas-sprite");run=>{root.send("image-sprite",root.content-key,0,0,0);}}
+                    Text { visible <- !root.content-is-mesh && !root.content-is-image && !root.content-is-sound && root.content-key>=0; x:15px; y:67px; width:225px; height:85px; wrap:word-wrap; color:#b4c4da; text <- @tr("place-help"); }
                     bind-content := Tool { visible <- root.content-is-mesh; x:12px; y:178px; width:116px; title <- @tr("apply-to-selection-2"); run => {root.send("content-bind",root.content-key,0,0,0);} }
-                    place-content-button := Tool { visible <- root.content-key>=0; x:136px; y:178px; width:115px; title <- @tr("place"); accent:true;
+                    place-content-button := Tool { visible <- root.content-key>=0 && !root.content-is-image && !root.content-is-sound; x:136px; y:178px; width:115px; title <- @tr("place"); accent:true;
                         run => {root.box-mode=false;root.drawer=false;root.send("asset",root.content-key,0,0,0);} }
                 }
             }
             Rectangle { x: 12px; y <- 687px + root.spare; width <- root.workspace-width - 24px; height: 41px; background: #182332; border-radius: 6px;
                 content-drawer := Tool { visible <- !root.playing && !root.player; x:3px; y:4px; width:163px; title <- @tr("content-browser"); quiet:true; active <- root.drawer; run => {root.open-drawer();} }
                 work-launch := Tool {visible <- !root.playing && !root.player && !root.online && !root.import-busy;x:175px;y:4px;width:127px;title <- @tr("workbench-k");active:true;run=>{root.open-workbench();}}
+                open-data := Tool {visible <- !root.online && !root.playing && !root.player && !root.import-busy && !root.prefab-mode && !root.game-host;
+                    x:310px;y:4px;width:116px;title <- @tr("data-open");description <- @tr("data-title");
+                    run=>{root.drawer=false;root.atlas-open=false;keys.focus();root.data-action("open",0,"");}}
                 exit-prefab := Tool {visible <- root.prefab-mode && !root.playing;x:310px;y:4px;width:128px;title <- @tr("exit-isolation-2");accent:true;run=>{root.action("wb-exit");}}
                 Rectangle {visible <- !root.recoverable && !root.online && !root.playing && !root.import-busy;x <- root.workspace-width - 492px;y:3px;width:190px;height:35px;background:#00000000;
                     quick-fx := Tool {width:88px;quiet:true;title <- @tr("fx");run=>{root.leave-track();root.drawer=false;root.send("wb-tab",9,0,0,0);}}
@@ -2466,7 +2849,25 @@ export component Studio inherits Window {
                     Text {x:9px;y:7px;color:#8ec4ff;font-size:13px;text <- root.import-status;}
                     cancel-import := Tool {x:216px;width:98px;title <- @tr("cancel-import");run=>{root.action("cancel-import");}}
                 }
-                Text { visible <- !root.import-busy; x <- root.playing ? 16px : root.prefab-mode ? 453px : 318px; height: 41px; width <- root.many-scenes || !root.playing ? (root.prefab-mode ? 216px : 356px) : (root.prefab-mode ? 470px : 600px); vertical-alignment: center; font-size: 13px; color <- root.failed ? #ffa18a : #a6b3c7; max-lines: 1; overflow <- elide; text <- root.hint; Tooltip {text <- root.hint;} }
+                Text { visible <- !root.import-busy; x <- root.playing ? 16px : root.game-host && !root.prefab-mode ? 318px : 437px; height: 41px; width <- root.action-replay ? 309px : root.many-scenes || !root.playing ? (root.playing || root.game-host ? 356px : 257px) : (root.prefab-mode ? 470px : 600px); vertical-alignment: center; font-size: 13px; color <- root.failed ? #ffa18a : #a6b3c7; max-lines: 1; overflow <- elide; text <- root.hint; Tooltip {text <- root.hint;} }
+                Rectangle {visible <- root.action-replay && !root.player && !root.import-busy;x:332px;width:565px;height:41px;background:#00000000;
+                    take-record := Tool {x:0px;y:4px;width:153px;danger <- root.action-recording;active <- root.action-replaying;
+                        title <- root.action-replaying?@tr("take-control"):root.action-recording?@tr("take-finish"):@tr("take-start");
+                        description <- root.action-recording || root.action-replaying ? "":@tr("take-start-help");
+                        run=>{root.action(root.action-replaying?"input-live":root.action-recording?"input-finish":"input-record");keys.focus();}}
+                    take-play := Tool {visible <- !root.action-recording && root.action-length>0;x:161px;y:4px;width:98px;play-action:true;
+                        title <- root.action-replaying?@tr("take-restart"):@tr("take-play");run=>{root.action("input-replay");keys.focus();}}
+                    take-export := Tool {visible <- !root.action-recording && root.action-length>0;x:266px;y:4px;width:96px;title <- @tr("take-export");
+                        run=>{save-recording.open();}}
+                    take-import := Tool {visible <- !root.action-recording;x:369px;y:4px;width:92px;title <- @tr("take-import");run=>{load-recording.open();}}
+                    take-branch := Tool {visible <- root.action-replaying;x:468px;y:4px;width:96px;
+                        title <- @tr("take-branch");description <- @tr("take-branch-help");available <- !root.replay-seeking;
+                        run=>{root.action("input-branch");keys.focus();}}
+                    Text {visible <- root.action-recording || (root.action-length>0 && !root.action-replaying);x <- root.action-recording ? 171px : 465px;
+                        width <- root.action-recording ? 348px : 93px;height:41px;vertical-alignment:center;font-size:13px;
+                        color <- root.action-recording?#fcaa9b:#9cd2ed;max-lines:1;overflow:elide;
+                        text <- root.action-recording ? @tr("take-active",tick:root.play-tick) : @tr("take-steps",n:root.action-length);}
+                }
                 recover := Tool { visible <- root.recoverable && !root.playing; x: 955px; y: 4px; title <- @tr("restore-draft"); active: true; run => { root.action("recover"); } }
                 discard-draft := Tool { visible <- root.recoverable && !root.playing; x: 1060px; y: 4px; title <- @tr("ignore-draft"); run => { discard-dialog.open(); } }
             }
@@ -2476,7 +2877,7 @@ export component Studio inherits Window {
                     width:760px;height:454px;background:#1a1f29;border-radius:10px;border-width:1px;border-color:#445169;
                     usage-body := TouchArea {width:100%;height:100%;}
                     Text {x:24px;y:18px;font-size:19px;font-weight:680;color:#ecf3ff;text <- @tr("references-3");}
-                    Text {x:156px;y:21px;width:390px;font-size:16px;color:#95bdf4;text <- root.content-title;}
+                    Text {x:156px;y:21px;width:390px;font-size:16px;color:#95bdf4;max-lines:1;overflow:elide;text <- root.content-label;}
                     replace-mesh := Tool {visible <- root.content-is-mesh;x:565px;y:13px;width:124px;title <- @tr("replace-model-references-2");accent:true;run=>{root.show-review("review-model");}}
                     close-references := Tool {x:701px;y:13px;width:36px;title:"×";quiet:true;run=>{root.viewing-references=false;}}
                     Rectangle {x:24px;y:59px;width:712px;height:1px;background:#37404e;}
@@ -2560,11 +2961,13 @@ export component Studio inherits Window {
                             Text {x:10px;y:11px;font-size:12px;color:#a1b8ce;text <- @tr("watches");}
                             for watch in root.xr-watches : XrWatch {item <- watch;back=>{root.send("xr-watch-back",watch.slot,0,0,0);root.reveal-xr-node();}}
                         }
-                        xr-let := Tool {visible <- !root.playing;x:4px;y:3px;width:79px;title <- @tr("variable");run=>{root.action("xr-let");}}
-                        xr-if := Tool {visible <- !root.playing;x:87px;y:3px;width:79px;title <- @tr("branch");run=>{root.action("xr-if");}}
-                        xr-pose := Tool {visible <- !root.playing;x:170px;y:3px;width:79px;title <- @tr("pose");run=>{root.action("xr-pose");}}
-                        xr-tilt := Tool {visible <- !root.playing;x:253px;y:3px;width:79px;title <- @tr("tilt");run=>{root.action("xr-tilt");}}
-                        xr-drive := Tool {visible <- !root.playing;x:336px;y:3px;width:79px;title <- @tr("move-2");run=>{root.action("xr-drive");}}
+                        xr-let := Tool {visible <- !root.playing;x:4px;y:3px;width:46px;title <- "let";run=>{root.action("xr-let");}}
+                        xr-mut := Tool {visible <- !root.playing;x:54px;y:3px;width:70px;title <- "let mut";run=>{root.action("xr-mut");}}
+                        xr-assign := Tool {visible <- !root.playing;x:128px;y:3px;width:52px;title <- @tr("assign-local");run=>{root.action("xr-assign");}}
+                        xr-if := Tool {visible <- !root.playing;x:184px;y:3px;width:54px;title <- @tr("branch");run=>{root.action("xr-if");}}
+                        xr-pose := Tool {visible <- !root.playing;x:242px;y:3px;width:54px;title <- @tr("pose");run=>{root.action("xr-pose");}}
+                        xr-tilt := Tool {visible <- !root.playing;x:300px;y:3px;width:54px;title <- @tr("tilt");run=>{root.action("xr-tilt");}}
+                        xr-drive := Tool {visible <- !root.playing;x:358px;y:3px;width:61px;title <- @tr("move-2");run=>{root.action("xr-drive");}}
                         xr-duplicate := Tool {visible <- !root.playing && root.xr-statement;x:430px;y:3px;width:88px;title <- @tr("duplicate");run=>{root.action("xr-duplicate");root.reveal-xr-node();}}
                         xr-guard := Tool {visible <- !root.playing && root.xr-statement;x:522px;y:3px;width:98px;title <- @tr("wrap-in-if");run=>{root.action("xr-guard");root.reveal-xr-node();}}
                         xr-delete := Tool {visible <- !root.playing && root.xr-statement;x:624px;y:3px;width:70px;title <- @tr("delete");danger:true;run=>{root.action("xr-delete");}}
@@ -2919,6 +3322,43 @@ export component Studio inherits Window {
                 remember-layout => { root.remember-layout(); }
                 save-named-layout => { root.save-named-layout(); }
                 preset(id) => { root.preset(id); }
+            }
+            Rectangle {visible <- root.tuning-open && !root.playing;width:100%;height:100%;background:#060b14be;
+                data-block := TouchArea {width:100%;height:100%;accepted-buttons:[primary,secondary,middle];}
+                input-panel := InputPanel {
+                    visible <- root.input-open;x <- (root.workspace-width - 1100px)/2;y <- (root.workspace-height - 572px)/2;
+                    form <- root.input-form;notice <- root.notice;failed <- root.failed;
+                    name <-> root.input-name;listening <-> root.input-capture;swap <-> root.input-swap;
+                    capture(slot)=>{keys.focus();root.input-capture=root.input-capture==slot?0:slot;}
+                    edit(verb,k,value)=>{root.data-action("input-"+verb,k,value);if verb=="watch" {keys.focus();}}
+                }
+                story-panel := StoryPanel {
+                    visible <- root.story-open;x <- (root.workspace-width - 1100px)/2; y <- (root.workspace-height - 572px)/2;
+                    doc <- root.story;notice <- root.notice;failed <- root.failed;
+                    line <-> root.story-line;accept <-> root.story-accept;decline <-> root.story-decline;
+                    gate <-> root.story-gate;threshold <-> root.story-threshold;amount <-> root.story-amount;
+                    delay <-> root.story-delay;jump <-> root.story-jump;alternate <-> root.story-alternate;
+                    edit(verb,k)=>{root.data-action("story-"+verb,k,"");}
+                }
+                collision-panel := CollisionPanel {
+                    visible <- root.collision-open;
+                    x <- (root.workspace-width - 1100px)/2; y <- (root.workspace-height - 572px)/2;
+                    form <- root.collision-form;notice <- root.notice;failed <- root.failed;
+                    edit(verb,k,value)=>{root.data-action("collision-"+verb,k,value);}
+                }
+                motor-panel := CharacterPanel {
+                    visible <- root.motor-open;
+                    x <- (root.workspace-width - 1100px)/2; y <- (root.workspace-height - 572px)/2;
+                    form <- root.motor-form;notice <- root.notice;failed <- root.failed;
+                    edit(verb,k)=>{root.data-action("motor-"+verb,k,"");}
+                }
+                tuning-table := TuningTable {
+                    visible <- !root.story-open && !root.input-open && !root.collision-open && !root.motor-open;
+                    x <- (root.workspace-width - 1100px)/2; y <- (root.workspace-height - 572px)/2;
+                    table <- root.tuning;scene <- root.scene-label;notice <- root.notice;failed <- root.failed;
+                    input <-> root.tuning-input;search <-> root.tuning-search;
+                    edit(verb,key,value)=>{root.data-action(verb,key,value);}
+                }
             }
             ProjectHub {
                 visible <- root.hub && !root.player;

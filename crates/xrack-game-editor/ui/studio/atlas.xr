@@ -1,0 +1,186 @@
+import { Tool } from "controls.xr";
+
+export struct AtlasForm {
+    key:string, pixels:image, w:int, h:int, cols:int, rows:int, gap:int, margin:int,
+    first:int, frames:int, ticks:int, mask:int, assigned:bool, flat:bool, sprite:bool,
+    mode:int, mirror:bool, actor:int, surface:int, level:int, follow:bool, zoom:int,
+    art:bool, slot:int, original:string, version:int, order:int, layer-count:int, bits:int,
+    above:bool, shown:bool, locked:bool, opacity:int,
+    library:bool, clip-count:int, primary:bool, automatic:bool
+}
+
+component AtlasField inherits Rectangle {
+    in property <string> label;
+    in property <int> number;
+    in property <int> low;
+    in property <int> high: 256;
+    signal edit(n:int);
+    width:112px;height:56px;background:#00000000;
+    Text {width:112px;height:17px;text <- root.label;font-size:12px;color:#9eb4c8;}
+    value-editor := SpinBox { y:20px;width:110px;height:32px;value <- root.number;minimum <- root.low;maximum <- root.high;
+        accessible-name <- root.label;edited(n)=>{root.edit.emit(n);} }
+}
+
+export component AtlasPanel inherits Rectangle {
+    in property <AtlasForm> form;
+    in-out property <string> layer-name;
+    in-out property <string> clip-name;
+    in property <bool> opened;
+    in property <bool> failed;
+    in property <string> notice;
+    in property <bool> installed;
+    in property <int> sample-cell: -1;
+    signal advance();
+    signal edit(verb:string,a:float,b:float);
+    function change(verb:string,n:float) {root.edit.emit(verb,n,0);}
+    private property <float> zoom <- Math.min(404 / Math.max(1,root.form.w),242 / Math.max(1,root.form.h));
+    private property <length> art-w <- root.form.w * root.zoom * 1px;
+    private property <length> art-h <- root.form.h * root.zoom * 1px;
+    private property <int> cols <- Math.max(1,root.form.cols);
+    private property <int> rows <- Math.max(1,root.form.rows);
+    private property <int> inner-w <- root.form.w - 2*root.form.margin;
+    private property <int> inner-h <- root.form.h - 2*root.form.margin;
+    private property <int> pw <- root.inner-w - (root.cols - 1)*root.form.gap;
+    private property <int> ph <- root.inner-h - (root.rows - 1)*root.form.gap;
+    private property <bool> fit <- root.pw >= root.cols && root.ph >= root.rows && root.pw%root.cols==0 && root.ph%root.rows==0;
+    private property <bool> valid <- root.fit && root.form.first+root.form.frames<=root.cols*root.rows && (!root.form.art || root.form.first<4096);
+    private property <float> fw <- Math.max(1,root.pw) / root.cols;
+    private property <float> fh <- Math.max(1,root.ph) / root.rows;
+    private property <int> phase;
+    private property <int> duration <- Math.max(1, root.form.frames);
+    private property <int> turn <- Math.max(1,2*root.duration - 2);
+    private property <int> step <- Math.floor(root.phase / Math.max(1,root.form.ticks));
+    private property <int> index <- root.form.mode==2 ? root.duration - 1 - Math.abs((root.step%root.turn) - root.duration + 1) : root.form.mode==1 ? Math.min(root.duration - 1,root.step) : root.step%root.duration;
+    private property <string> material <- root.form.surface==0?@tr("atlas-grass"):root.form.surface==1?@tr("atlas-soil"):root.form.surface==2?@tr("atlas-rock"):root.form.surface==3?@tr("atlas-road"):root.form.surface==4?@tr("atlas-water"):@tr("atlas-bridge");
+    width:720px;height:480px;background:#111a26;visible <- root.opened;
+    TouchArea {width:100%;height:100%;accepted-buttons:[primary,secondary,middle];}
+    atlas-clock := GameClock {steps-per-second:50;running <- root.opened && root.valid && root.duration>1;
+        step(delta,elapsed,tick)=>{
+            if root.form.library && root.sample-cell>=0 {root.advance.emit();}
+            else {root.phase+=1;}
+        }}
+    Rectangle {width:720px;height:53px;background:#1b2736;}
+    Text {x:16px;y:16px;text <- @tr("atlas-title");color:#e4eef9;font-size:17px;font-weight:660;}
+    atlas-tiles := Tool {x:145px;y:9px;width:93px;title <- @tr("atlas-tiles");active <- !root.form.sprite && !root.form.art;run=>{root.change("atlas-tab",0);}}
+    atlas-sprite := Tool {x:244px;y:9px;width:108px;title <- @tr("atlas-sprite");active <- root.form.sprite;run=>{root.change("atlas-tab",1);}}
+    atlas-art := Tool {x:358px;y:9px;width:108px;title <- @tr("art-layers");active <- root.form.art;run=>{root.change("atlas-tab",2);}}
+    atlas-import := Tool {x:479px;y:9px;width:121px;title <- @tr("atlas-import");run=>{root.change("atlas-import",0);}}
+    atlas-close := Tool {x:609px;y:9px;width:95px;title <- @tr("close");run=>{root.change("atlas-close",0);}}
+    atlas-back := Tool {x:16px;y:64px;width:34px;title:"‹";description <- @tr("previous-3");run=>{root.change("atlas-image",-1);}}
+    Text {x:58px;y:71px;width:335px;height:24px;color:#c9d8e9;font-size:13px;max-lines:1;overflow:elide;
+        text <- root.form.key=="" ? @tr("atlas-empty") : root.form.key;}
+    atlas-next := Tool {x:400px;y:64px;width:34px;title:"›";description <- @tr("next-2");run=>{root.change("atlas-image",1);}}
+    Rectangle {x:16px;y:109px;width:418px;height:256px;border-radius:6px;background:#080e16;clip:true;
+        Text {visible <- root.form.key=="";x:39px;y:109px;width:340px;height:44px;text <- @tr("atlas-help");wrap:word-wrap;horizontal-alignment:center;color:#91afc7;font-size:13px;}
+        Rectangle {visible <- root.form.w>0;x <- (418px - root.art-w)/2;y <- (256px - root.art-h)/2;width <- root.art-w;height <- root.art-h;
+            background:#1a2530;
+            Image {width:100%;height:100%;source <- root.form.pixels;image-fit:fill;image-rendering <- pixelated;}
+            for i in (root.fit && root.cols<=48 ? root.cols : 0) : Rectangle {
+                x <- (root.form.margin+i*(root.fw+root.form.gap))*root.zoom*1px;width:1px;height:100%;background:#e4f4ff48;}
+            for i in (root.fit && root.rows<=48 ? root.rows : 0) : Rectangle {
+                y <- (root.form.margin+i*(root.fh+root.form.gap))*root.zoom*1px;width:100%;height:1px;background:#e4f4ff48;}
+            Rectangle {visible <- root.valid;
+                x <- (root.form.margin+(root.form.first%root.cols)*(root.fw+root.form.gap))*root.zoom*1px;
+                y <- (root.form.margin+Math.floor(root.form.first/root.cols)*(root.fh+root.form.gap))*root.zoom*1px;
+                width <- root.fw*root.zoom*1px;height <- root.fh*root.zoom*1px;
+                border-color:#71ffe0;border-width:2px;background:#98ffe113;}
+            atlas-pick := TouchArea {width:100%;height:100%;enabled <- root.fit;
+                pointer-event(e)=>{if e.kind==PointerEventKind.up && e.inside && e.button==PointerButton.primary {
+                    root.phase=0;root.edit.emit("atlas-pick",e.x/1px/root.zoom,e.y/1px/root.zoom);
+                }}}
+        }
+    }
+    Rectangle {x:16px;y:378px;width:59px;height:59px;background:#202f40;border-radius:6px;
+        TileMap2D {visible <- root.valid && root.form.art;x:2px;y:2px;width:55px;height:55px;
+            source <- root.form.pixels;frame-columns <- root.cols;frame-rows <- root.rows;
+            source-clip-x <- root.form.margin;source-clip-y <- root.form.margin;
+            source-clip-width <- root.inner-w;source-clip-height <- root.inner-h;
+            frame-spacing-x <- root.form.gap;frame-spacing-y <- root.form.gap;
+            map-columns:1;tile-width:55px;tile-height:55px;tiles <- [root.form.first];tile-transforms <- [root.form.bits];}
+        Sprite2D {visible <- root.valid && !root.form.art;x:2px;y:2px;width:55px;height:55px;
+            source <- root.form.pixels;frame-columns <- root.cols;frame-rows <- root.rows;
+            source-clip-x <- root.form.margin;source-clip-y <- root.form.margin;
+            source-clip-width <- root.inner-w;source-clip-height <- root.inner-h;
+            frame-spacing-x <- root.form.gap;frame-spacing-y <- root.form.gap;
+            frame-index <- root.form.library && root.sample-cell>=0 ? root.sample-cell:root.form.first+root.index;image-rendering <- pixelated;
+            transform-origin-x:27.5px;transform-scale-x <- root.form.mirror ? -1 : 1;}
+        replay := TouchArea {width:100%;height:100%;clicked=>{
+            root.phase=0;
+            if root.form.library && root.sample-cell>=0 {root.change("atlas-frame-restart",0);}
+        }}
+    }
+    first-frame := AtlasField {x:88px;y:380px;label <- @tr("atlas-first");number <- root.form.first;high:65535;edit(n)=>{root.phase=0;root.change("atlas-first",n);}}
+    frame-count := AtlasField {visible <- !root.form.art;x:207px;y:380px;label <- @tr("atlas-frames");number <- root.form.frames;low:1;high:65535;edit(n)=>{root.phase=0;root.change("atlas-frames",n);}}
+    frame-length := AtlasField {visible <- !root.form.art;x:324px;y:380px;label <- @tr("atlas-ticks");number <- root.form.ticks;low:1;high:65535;edit(n)=>{root.phase=0;root.change("atlas-ticks",n);}}
+    art-turn := Tool {visible <- root.form.art; x:207px;y:397px;width:110px;title <- @tr("art-turn");run=>{root.change("atlas-layer-rotate",0);}}
+    art-flip := Tool {visible <- root.form.art; x:324px;y:397px;width:110px;title <- @tr("atlas-mirror");run=>{root.change("atlas-layer-flip",0);}}
+    Rectangle {x:450px;y:61px;width:254px;height:382px;background:#172231;border-radius:7px;
+        Text {x:12px;y:10px;width:232px;height:18px;color:#c6deef;font-size:13px;
+            text <- root.fit ? @tr("atlas-size",w:Math.floor(root.fw),h:Math.floor(root.fh)) : @tr("atlas-slice");}
+        atlas-cols := AtlasField {x:12px;y:36px;label <- @tr("atlas-columns");number <- root.cols;low:1;edit(n)=>{root.change("atlas-cols",n);}}
+        atlas-rows := AtlasField {x:132px;y:36px;label <- @tr("atlas-rows");number <- root.rows;low:1;edit(n)=>{root.change("atlas-rows",n);}}
+        atlas-margin := AtlasField {x:12px;y:95px;label <- @tr("atlas-margin");number <- root.form.margin;high:4096;edit(n)=>{root.change("atlas-margin",n);}}
+        atlas-gap := AtlasField {x:132px;y:95px;label <- @tr("atlas-gap");number <- root.form.gap;high:4096;edit(n)=>{root.change("atlas-gap",n);}}
+        Rectangle {x:12px;y:158px;width:230px;height:1px;background:#2b3a4f;}
+        Rectangle {visible <- !root.form.sprite && !root.form.art;y:166px;width:100%;height:158px;background:#00000000;
+            atlas-material := Tool {x:12px;y:3px;width:110px;title <- root.material;run=>{root.change("atlas-surface",1);}}
+            atlas-rule := Tool {x:132px;y:3px;width:110px;title <- root.form.mask<0 ? @tr("atlas-default") : @tr("atlas-matched");active <- root.form.mask>=0;run=>{root.change("atlas-rule",0);}}
+            atlas-n := Tool {x:12px;y:44px;width:52px;title <- @tr("atlas-north");active <- root.form.mask>=0 && root.form.mask%2==1;run=>{root.change("atlas-edge",1);}}
+            atlas-e := Tool {x:71px;y:44px;width:52px;title <- @tr("atlas-east");active <- root.form.mask>=0 && root.form.mask%4>=2;run=>{root.change("atlas-edge",2);}}
+            atlas-s := Tool {x:131px;y:44px;width:52px;title <- @tr("atlas-south");active <- root.form.mask>=0 && root.form.mask%8>=4;run=>{root.change("atlas-edge",4);}}
+            atlas-w := Tool {x:190px;y:44px;width:52px;title <- @tr("atlas-west");active <- root.form.mask>=8;run=>{root.change("atlas-edge",8);}}
+            atlas-flat := Tool {x:12px;y:87px;width:230px;title <- root.form.flat?@tr("atlas-play-flat"):@tr("atlas-play-depth");active <- root.form.flat;run=>{root.change("atlas-flat",0);}}
+            Text {x:12px;y:131px;width:228px;font-size:12px;color:#9eb4c8;text <- root.form.mask<0 ? @tr("atlas-material-default") : root.form.assigned ? @tr("atlas-saved-rule") : @tr("atlas-new-rule");}
+        }
+        Rectangle {visible <- root.form.library;y:166px;width:100%;height:158px;background:#00000000;
+            clip-back := Tool {x:12px;y:3px;width:32px;title:"‹";description <- @tr("previous-3");run=>{root.phase=0;root.change("atlas-clip-page",-1);}}
+            clip-key := LineEdit {x:48px;y:3px;width:155px;height:34px;accessible-name <- @tr("clip-label");text <-> root.clip-name;}
+            clip-next := Tool {x:209px;y:3px;width:33px;title:"›";description <- @tr("next-2");run=>{root.phase=0;root.change("atlas-clip-page",1);}}
+            clip-mode := Tool {x:12px;y:44px;width:110px;title <- root.form.mode==0?@tr("loop"):root.form.mode==1?@tr("atlas-once"):@tr("atlas-ping");run=>{root.phase=0;root.change("atlas-mode",0);}}
+            clip-new := Tool {x:132px;y:44px;width:110px;visible <- root.form.clip-count<32;title <- @tr("clip-new-entry");run=>{root.phase=0;root.change("atlas-clip-new",0);}}
+            clip-primary := Tool {x:12px;y:85px;width:110px;active <- root.form.primary;title <- @tr("clip-primary");run=>{root.change("atlas-clip-primary",0);}}
+            clip-auto := Tool {x:132px;y:85px;width:110px;active <- root.form.automatic;title <- @tr("clip-auto");
+                description <- @tr("clip-auto-tip");run=>{root.change("atlas-clip-auto",0);}}
+            Text {x:12px;y:131px;width:230px;font-size:12px;color:#9eb4c8;max-lines:1;overflow:elide;
+                text <- root.form.assigned ? @tr("clip-current",n:root.form.slot+1,count:root.form.clip-count):@tr("clip-draft");}
+        }
+        Rectangle {visible <- root.form.sprite && !root.form.library;y:166px;width:100%;height:155px;background:#00000000;
+            clip-open := Tool {visible <- root.form.assigned;x:132px;y:2px;width:110px;title <- @tr("clip-open",n:root.form.clip-count);
+                run=>{root.phase=0;root.change("atlas-tab",3);}}
+            Text {x:12px;y:12px;width <- root.form.assigned?118px:230px;max-lines:1;overflow:elide;color:#d4e5f9;text <- root.form.actor>0?@tr("atlas-actor",id:root.form.actor):@tr("atlas-select");}
+            atlas-mode := Tool {x:12px;y:46px;width:129px;title <- root.form.mode==0?@tr("loop"):root.form.mode==1?@tr("atlas-once"):@tr("atlas-ping");run=>{root.phase=0;root.change("atlas-mode",0);}}
+            atlas-flip := Tool {x:149px;y:46px;width:93px;title <- @tr("atlas-mirror");active <- root.form.mirror;run=>{root.change("atlas-mirror",0);}}
+            atlas-follow := Tool {x:12px;y:105px;width:110px;title <- @tr("camera-follow");active <- root.form.follow; description <- @tr("atlas-inspect");
+                run=>{root.change("atlas-follow",0);}}
+            atlas-zoom := AtlasField {x:132px;y:86px;label <- @tr("camera-zoom");number <- root.form.zoom;low:100;high:800;edit(n)=>{root.change("atlas-zoom",n);}}
+        }
+        Rectangle {visible <- root.form.art;y:166px;width:100%;height:160px;background:#00000000;
+            art-back := Tool {x:12px;y:3px;width:32px;title:"‹";description <- @tr("previous-3");run=>{root.change("atlas-layer-page",-1);}}
+            art-name := LineEdit {x:48px;y:3px;width:155px;height:34px;accessible-name <- @tr("art-name");text <-> root.layer-name;}
+            art-next := Tool {x:209px;y:3px;width:33px;title:"›";description <- @tr("next-2");run=>{root.change("atlas-layer-page",1);}}
+            art-plane := Tool {x:12px;y:44px;width:110px;title <- root.form.above?@tr("art-above"):@tr("art-below");active <- root.form.above;run=>{root.change("atlas-layer-plane",0);}}
+            art-new := Tool {x:132px;y:44px;width:110px;visible <- root.form.layer-count<8;title <- @tr("art-create");run=>{root.change("atlas-layer-new",0);}}
+            art-opacity := AtlasField {x:12px;y:91px;label <- @tr("art-opacity");number <- root.form.opacity;high:100;edit(n)=>{root.change("atlas-layer-opacity",n);}}
+            art-order := AtlasField {x:132px;y:91px;label <- @tr("art-order");number <- root.form.order;low:1;high <- root.form.layer-count+(root.form.assigned?0:1);edit(n)=>{root.change("atlas-layer-order",n);}}
+        }
+        atlas-remove := Tool {x:12px;y:334px;width:104px;danger:true;title <- !root.form.art && !root.form.sprite && root.form.mask<0 ? @tr("atlas-unlink") : @tr("remove");
+            visible <- root.form.art ? root.form.assigned && !root.form.locked : root.form.sprite ? root.form.assigned : root.installed && (root.form.mask<0 || root.form.assigned);
+            run=>{root.change("atlas-remove",0);}}
+        atlas-apply := Tool {x:124px;y:334px;width:118px;accent:true;title <- @tr("apply");
+            visible <- root.valid && (!root.form.sprite || root.form.actor>0); run=>{root.change("atlas-apply",0);}}
+    }
+    art-show := Tool {visible <- root.form.art;x:462px;y:445px;width:110px;height:29px;active <- root.form.shown;label-size:12px;
+        title <- root.form.shown?@tr("art-shown"):@tr("art-hidden");run=>{root.change("atlas-layer-visible",0);}}
+    art-lock := Tool {visible <- root.form.art;x:580px;y:445px;width:112px;height:29px;active <- root.form.locked;label-size:12px;
+        title <- root.form.locked?@tr("art-locked"):@tr("art-unlocked");run=>{root.change("atlas-layer-lock",0);}}
+    clip-timing := Tool {visible <- root.form.library && root.form.assigned;x:462px;y:445px;width:110px;height:29px;
+        title <- @tr("timing-open");label-size:12px;active:true;run=>{root.change("atlas-frame-open",0);}}
+    clip-return := Tool {visible <- root.form.library;x:580px;y:445px;width:112px;height:29px;
+        title <- @tr("clip-return");label-size:12px;run=>{root.change("atlas-tab",1);}}
+    atlas-preset-load := Tool {visible <- !root.form.art && !root.form.library;x:462px;y:445px;width:110px;height:29px;title <- @tr("atlas-load-file");label-size:12px;run=>{root.change("atlas-load",0);}}
+    atlas-preset-save := Tool {x:580px;y:445px;width:112px;height:29px;visible <- !root.form.art && !root.form.library && (root.form.sprite?root.form.assigned:root.installed);
+        title <- @tr("atlas-save-file");description <- @tr("atlas-save-help");label-size:12px;run=>{root.change("atlas-save",0);}}
+    Text {x:16px;y:445px;width:425px;height:34px;wrap:word-wrap;font-size:12px;
+        color <- root.failed || !root.valid ? #ffc695:#90c8bb;
+        text <- root.failed ? root.notice : root.form.key=="" ? @tr("atlas-help") : !root.fit ? @tr("atlas-bad-grid") : !root.valid ? @tr("atlas-bad-range") : root.form.library ? @tr("clip-help") : root.form.art?@tr("art-help"):@tr("atlas-hint");}
+}

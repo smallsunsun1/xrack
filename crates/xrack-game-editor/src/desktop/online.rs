@@ -51,7 +51,10 @@ fn load_snapshot(root: &Path) -> io::Result<Snapshot> {
         let entry = resolved
             .source(key)
             .ok_or_else(|| invalid("Missing model"))?;
-        let inputs = if project::image_key(key) {
+        let inputs = if project::sound_key(key) {
+            project::sound(&entry.file)?;
+            BTreeSet::from([entry.file.clone()])
+        } else if project::image_key(key) {
             project::image(&entry.file)?;
             BTreeSet::from([entry.file.clone()])
         } else {
@@ -232,6 +235,7 @@ struct AssetDelta {
     files: Files,
     changed: Imported,
     images: project::Images,
+    sounds: project::Sounds,
 }
 
 fn import_delta(previous: &Files, files: Files) -> io::Result<AssetDelta> {
@@ -242,9 +246,11 @@ fn import_delta(previous: &Files, files: Files) -> io::Result<AssetDelta> {
     let dirty = dirty.resolve(&root)?;
     let models = project::models(&dirty)?;
     let images = project::images(&dirty)?;
+    let sounds = project::sounds(&dirty)?;
     Ok(AssetDelta {
         files,
         changed: (tmp, db, models),
+        sounds,
         images,
     })
 }
@@ -848,6 +854,7 @@ impl Editor {
                 files,
                 changed: (tmp, db, changed),
                 images: textures,
+                sounds: clips,
             } = result.map_err(io::Error::other)??;
             let mut assets = self.assets.clone();
             let mut images = self.images.clone();
@@ -855,10 +862,19 @@ impl Editor {
             images.retain(|key, _| db.source(key).is_some());
             assets.extend(changed);
             images.extend(textures);
+            let mut sounds = self.sounds.clone();
+            sounds.retain(|key, _| db.source(key).is_some());
+            sounds.extend(clips);
+            crate::assets::validate_bank(&sounds)?;
+            crate::play::validate_audio(peer.document(), &sounds)?;
+            crate::board::validate(peer.document(), &images)?;
             super::workbench::motion::validate(peer.document(), &assets)?;
             peer.document()
                 .validate_assets(self.inspector.registry(), |key| {
-                    key.is_empty() || assets.contains_key(key) || images.contains_key(key)
+                    key.is_empty()
+                        || assets.contains_key(key)
+                        || images.contains_key(key)
+                        || sounds.contains_key(key)
                 })?;
             self.palette
                 .retain(|name| !self.assets.contains_key(name) || assets.contains_key(name));
@@ -870,6 +886,9 @@ impl Editor {
             self.inspector.assets(assets.keys().cloned());
             self.inspector.images(images.keys().cloned());
             self.images = images;
+            self.inspector.sounds(&sounds)?;
+            self.sounds = sounds;
+            self.audition = None;
             self.surfaces = Default::default();
             self.sources = db;
             self.assets = assets;

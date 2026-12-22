@@ -584,6 +584,35 @@ impl GameReplay {
     pub fn snapshot(&self) -> Vec<GameReplayRun> {
         self.runs.clone()
     }
+    /// Continue recording at the playback cursor without expanding runs or
+    /// modifying the source. A cursor inside a hold splits only that run.
+    pub fn fork_recording(&self) -> Option<Self> {
+        if !matches!(
+            self.status.mode,
+            GameReplayMode::Playback | GameReplayMode::Paused
+        ) {
+            return None;
+        }
+        let mut runs = self.runs.get(..self.index)?.to_vec();
+        if self.offset != 0 {
+            let run = self.runs.get(self.index)?;
+            runs.push(GameReplayRun {
+                ticks: self.offset,
+                input: run.input.clone(),
+            });
+        }
+        Some(Self {
+            status: InputStatus {
+                mode: GameReplayMode::Recording,
+                rate: self.status.rate,
+                ticks: self.status.cursor,
+                runs: runs.len() as i64,
+                ..Default::default()
+            },
+            runs,
+            ..Default::default()
+        })
+    }
     fn stop(&mut self) {
         self.status.mode = GameReplayMode::Live;
         self.status.cursor = 0;

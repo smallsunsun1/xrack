@@ -348,11 +348,12 @@ pub use scene3d::mesh::material_snapshot::{MeshMaterial3D, MeshMaterial3DData};
 pub use scene3d::mesh::nodes::MeshNode3D;
 #[doc(hidden)]
 pub use scene3d::physics::{
-    CharacterExecutor, CharacterJob, MAX_BUOYANCY_SAMPLES, MAX_PHYSICS_FORCE_FIELDS,
-    MAX_PHYSICS_SIGHT_SAMPLES, PhysicsBodyDrive3D, PhysicsBodyMotion3D, PhysicsBodySpec,
-    PhysicsBuoyancySample3D, PhysicsCollider3D, PhysicsContact3D, PhysicsDebugLines,
-    PhysicsDebugVertex, PhysicsFluid3D, PhysicsForceField3D, PhysicsHit3D, PhysicsJointSpec,
-    PhysicsQueryFilter3D, PhysicsShape3D, PhysicsShapeSpec, PhysicsSightSample3D, PhysicsWorld3D,
+    CharacterExecutor, CharacterJob, CharacterState3D, MAX_BUOYANCY_SAMPLES,
+    MAX_PHYSICS_FORCE_FIELDS, MAX_PHYSICS_SIGHT_SAMPLES, PhysicsBodyDrive3D, PhysicsBodyMotion3D,
+    PhysicsBodySpec, PhysicsBuoyancySample3D, PhysicsCharacterInput3D, PhysicsCollider3D,
+    PhysicsContact3D, PhysicsDebugLines, PhysicsDebugVertex, PhysicsFluid3D, PhysicsForceField3D,
+    PhysicsHit3D, PhysicsJointSpec, PhysicsOverlaps3D, PhysicsQueryFilter3D, PhysicsShape3D,
+    PhysicsShapeSpec, PhysicsSightSample3D, PhysicsTranslations3D, PhysicsWorld3D, QueuedJump3D,
 };
 pub use scene3d::render_stats::RenderStats3D;
 #[doc(hidden)]

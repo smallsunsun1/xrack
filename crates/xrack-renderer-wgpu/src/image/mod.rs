@@ -2309,6 +2309,10 @@ impl Images {
                     }
                     ImageSource::Rgba(pixels)
                 };
+                #[cfg(any(
+                    not(all(target_arch = "wasm32", target_os = "unknown")),
+                    feature = "web-formats"
+                ))]
                 let upload_start = (key.keep_recent && xrack_pdf::profile::enabled())
                     .then(xrack_pdf::profile::micros);
                 let id = canvas
@@ -2317,6 +2321,10 @@ impl Images {
                 let channels = if key.alpha_mask { 1 } else { 4 };
                 let bytes = size[0] as usize * size[1] as usize * channels;
                 xrack_runtime::update_profile::texture_upload(bytes);
+                #[cfg(any(
+                    not(all(target_arch = "wasm32", target_os = "unknown")),
+                    feature = "web-formats"
+                ))]
                 if let Some(started) = upload_start {
                     xrack_pdf::profile::record(format_args!(
                         "event=upload start_us={started} end_us={} bytes={bytes}",

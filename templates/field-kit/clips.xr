@@ -1,0 +1,37 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback play-clip(name: string, restart: bool);
+    callback has-clip(name: string) -> bool;
+    callback active-clip() -> string;
+    callback play-sound();
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 && hp > 0 && root.has-clip("Cast") {
+            root.play-clip("Cast", true);
+        }
+    }
+
+    signal clip-finished(name: string, frame: int);
+    on root.clip-finished(name, frame) => {
+        if name == "Cast" && root.active-clip() == name && root.has-clip("Idle") {
+            root.play-clip("Idle", true);
+        }
+    }
+
+    signal animation-marker(name: string, count: int);
+    on root.animation-marker(name, count) => {
+        if name == "Strike" {
+            root.play-sound();
+        }
+    }
+
+    signal action-changed(name: string, down: bool);
+    on root.action-changed(name, down) => {
+        if down && name == "interact" && root.has-clip("Cast") {
+            root.play-clip("Cast", true);
+        }
+    }
+}

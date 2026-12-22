@@ -3,7 +3,8 @@ use crate::{
     ControlInput, LayoutNode, LayoutSpace, Point, Rect, Size, Target, TextMeasurer, Transform2D,
     WindowSpace, input::valid, path_view::MeasuredPath,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use xrack_runtime::{
     ControlAction, LayoutDirection, Node, Orientation, RowKey, Tumbler, ViewportHandle,
     ViewportMotion,

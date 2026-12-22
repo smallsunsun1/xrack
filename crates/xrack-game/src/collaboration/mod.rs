@@ -24,6 +24,19 @@ const GONE: u8 = 39;
 const INITIAL: u8 = 32;
 const RESERVE_CELL: u8 = 51;
 const CELL_STATUS: u8 = 52;
+const CELL_DECISION: u8 = 53;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum CellLeaseStatus {
+    #[default]
+    Idle,
+    Pending,
+    Held,
+    Occupied,
+    Outside,
+    ReadOnly,
+    Expired,
+}
 const EDIT: u8 = 33;
 const COMMITTED: u8 = 34;
 const CHANGED: u8 = 35;
@@ -297,24 +310,34 @@ impl DocumentServer {
                             self.listener.close(id);
                             continue;
                         };
-                        if request.is_empty() {
+                        if request.len() > MAX_RESERVATIONS {
+                            self.listener.close(id);
+                            continue;
+                        }
+                        // The authoritative ownership snapshot precedes the result.
+                        // Rejection preserves the previous lease and its deadline.
+                        let result = if request.is_empty() {
                             self.reservations.remove(&id);
-                        } else if request.len() <= MAX_RESERVATIONS
-                            && self.listener.can_edit(id)
-                            && self.docs[index].map.extent().is_some_and(|size| {
-                                request
-                                    .iter()
-                                    .all(|pos| (0..2).all(|i| pos[i] < size[i].div_ceil(128)))
-                            })
-                            && self.reservations.iter().all(|(&owner, (room, cells, _))| {
-                                owner == id || *room != index || request.is_disjoint(cells)
-                            })
-                        {
-                            // A failed expansion leaves the previous selection and deadline intact.
+                            0
+                        } else if !self.listener.can_edit(id) {
+                            1
+                        } else if !self.docs[index].map.extent().is_some_and(|size| {
+                            request
+                                .iter()
+                                .all(|pos| (0..2).all(|i| pos[i] < size[i].div_ceil(128)))
+                        }) {
+                            2
+                        } else if self.reservations.iter().any(|(&owner, (room, cells, _))| {
+                            owner != id && *room == index && !request.is_disjoint(cells)
+                        }) {
+                            3
+                        } else {
                             self.reservations
                                 .insert(id, (index, request, now + Duration::from_secs(60)));
-                        }
+                            4
+                        };
                         self.send_cells(index)?;
+                        self.listener.send(id, CELL_DECISION, &[result]);
                         continue;
                     }
                     if msg.kind == upload::LEASE {
@@ -385,6 +408,8 @@ impl DocumentServer {
 }
 
 pub struct Collaborator {
+    lease_status: CellLeaseStatus,
+    outstanding_leases: usize,
     cells: Vec<(NetId, Cell)>,
     own: Option<NetId>,
     assets: project::AssetStore,
@@ -434,7 +459,17 @@ impl Collaborator {
             }
         }
         self.channel
-            .send(RESERVE_CELL, &serde_json::to_vec(&selection)?)
+            .send(RESERVE_CELL, &serde_json::to_vec(&selection)?)?;
+        self.outstanding_leases += 1;
+        Ok(())
+    }
+    /// The last selection request and the currently held set are distinct.
+    pub fn cell_lease_status(&self) -> CellLeaseStatus {
+        if self.outstanding_leases == 0 {
+            self.lease_status
+        } else {
+            CellLeaseStatus::Pending
+        }
     }
     pub fn reserved_cells(&self) -> impl Iterator<Item = (Cell, NetId, bool)> + '_ {
         self.cells
@@ -495,8 +530,26 @@ impl Collaborator {
                 CELL_STATUS => {
                     let (me, list): (NetId, Vec<(NetId, Cell)>) =
                         serde_json::from_slice(&msg.bytes)?;
+                    let was_held = self.reserved_cells().any(|(_, _, own)| own);
                     self.own = Some(me);
                     self.cells = list;
+                    if was_held && !self.reserved_cells().any(|(_, _, own)| own) {
+                        self.lease_status = CellLeaseStatus::Expired;
+                    }
+                }
+                CELL_DECISION => {
+                    self.outstanding_leases = self
+                        .outstanding_leases
+                        .checked_sub(1)
+                        .ok_or_else(|| invalid("Unsolicited lease result"))?;
+                    self.lease_status = match msg.bytes.as_slice() {
+                        [0] => CellLeaseStatus::Idle,
+                        [1] => CellLeaseStatus::ReadOnly,
+                        [2] => CellLeaseStatus::Outside,
+                        [3] => CellLeaseStatus::Occupied,
+                        [4] => CellLeaseStatus::Held,
+                        _ => return Err(invalid("Invalid lease result")),
+                    };
                 }
                 upload::SAVED | upload::DENIED => self.assets.acknowledge(msg.kind, &msg.bytes)?,
                 project::REVISION | project::PART => {

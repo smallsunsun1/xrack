@@ -1,0 +1,36 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback ray-id() -> int;
+    callback has-ray-exception(id: int) -> bool;
+    callback set-ray-exception(id: int, excluded: bool);
+    callback clear-ray-exceptions();
+    callback ray-id-3d() -> int;
+    callback has-ray-exception-3d(id: int) -> bool;
+    callback set-ray-exception-3d(id: int, excluded: bool);
+    callback clear-ray-exceptions-3d();
+
+    public function tick(frame: int, hp: int) {}
+
+    // Hold interact to look behind each probe's current target.
+    signal action-changed(name: string, down: bool);
+    on root.action-changed(name, down) => {
+        if name == "interact" {
+            if down {
+                let target = root.ray-id();
+                if target > 0 && !root.has-ray-exception(target) {
+                    root.set-ray-exception(target, true);
+                }
+                let spatial = root.ray-id-3d();
+                if spatial > 0 && !root.has-ray-exception-3d(spatial) {
+                    root.set-ray-exception-3d(spatial, true);
+                }
+            } else {
+                root.clear-ray-exceptions();
+                root.clear-ray-exceptions-3d();
+            }
+        }
+    }
+}

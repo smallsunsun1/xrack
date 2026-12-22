@@ -1,6 +1,7 @@
 //! Synchronous UI-thread attribution for an opt-in embedded display callback.
 //! Nested spans pause the outer timer: layout does not also count as scene work.
-use std::{cell::Cell, time::Instant};
+use std::cell::Cell;
+use web_time::Instant;
 
 #[derive(Clone, Copy)]
 #[repr(usize)]

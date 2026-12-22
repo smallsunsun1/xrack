@@ -154,6 +154,9 @@ impl PhysicsBridge {
         if let Some(m) = w.get_mut::<CharacterMotor>(actor) {
             m.velocity = [0.; 3];
             m.jump = 0.;
+            m.release = None;
+            m.status = None;
+            m.climbing = false;
         }
         w.send(SeatChanged {
             actor,
@@ -250,6 +253,9 @@ impl PhysicsBridge {
         if let Some(m) = w.get_mut::<CharacterMotor>(actor) {
             m.velocity = [0.; 3];
             m.jump = 0.;
+            m.release = None;
+            m.status = None;
+            m.climbing = false;
         }
         w.send(SeatChanged {
             actor,

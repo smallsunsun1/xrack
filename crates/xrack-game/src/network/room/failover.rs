@@ -133,6 +133,9 @@ impl<S: DeserializeOwned> FailoverClient<S> {
     pub fn id(&self) -> NetId {
         self.account
     }
+    pub(super) fn room(&self) -> Option<&RoomClient<S>> {
+        self.active.as_ref()
+    }
     pub fn address(&self) -> Option<SocketAddr> {
         self.active.as_ref().map(|_| self.endpoints[self.index])
     }

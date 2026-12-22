@@ -1,0 +1,41 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback platform-grounded() -> bool;
+    callback platform-air-left() -> int;
+    callback set-pose(yaw: int, scale: int);
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 {
+            root.set-pose(0, 100);
+        }
+    }
+
+    signal platform-jumped(kind: string, remaining: int);
+    on root.platform-jumped(kind, remaining) => {
+        if kind == "air" && remaining == root.platform-air-left() {
+            root.set-pose(15, 115);
+        } else {
+            root.set-pose(0, 108);
+        }
+    }
+
+    signal platform-landed(cell: int, platform: int);
+    on root.platform-landed(cell, platform) => {
+        if root.platform-grounded() {
+            root.set-pose(0, 100);
+        }
+    }
+
+    signal climbing-changed(active: bool);
+    on root.climbing-changed(active) => {
+        root.set-pose(0, active ? 88 : 100);
+    }
+
+    signal platform-respawned();
+    on root.platform-respawned() => {
+        root.set-pose(0, 100);
+    }
+}

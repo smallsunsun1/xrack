@@ -41,6 +41,7 @@ pub(crate) fn read_catalog(root: &Path) -> io::Result<(SceneCatalog, Option<Vec<
 /// Immutable installation shared by levels. Open a new project on a release
 /// change so active worlds retain their original assets and module versions.
 pub struct PlayerProject {
+    interface: crate::interface::ProjectInterface,
     root: PathBuf,
     catalog: SceneCatalog,
     profile: GameProfile,
@@ -63,7 +64,9 @@ impl PlayerProject {
             return Err(invalid("Connected games require their own native player"));
         }
         let (catalog, _) = read_catalog(&root)?;
-        let profile = host.resolve(&catalog)?;
+        let mut profile = host.resolve(&catalog)?;
+        let interface = crate::interface::ProjectInterface::load(&root, &catalog, &profile)?;
+        profile.configure_play(&catalog, &interface);
         for i in 0..catalog.names().len() {
             scene_path(&root, &catalog, i)?;
         }
@@ -76,6 +79,7 @@ impl PlayerProject {
             (Rc::new(Assets::load(&root)?), None)
         };
         Ok(Self {
+            interface,
             root,
             catalog,
             profile,
@@ -86,6 +90,9 @@ impl PlayerProject {
     }
     pub fn catalog(&self) -> &SceneCatalog {
         &self.catalog
+    }
+    pub fn interface(&self) -> &crate::interface::ProjectInterface {
+        &self.interface
     }
     /// Eager assets only. Streaming projects expose loaded assets on the session.
     pub fn assets(&self) -> &Assets {
@@ -113,25 +120,12 @@ impl PlayerProject {
     /// Resume the last saved scene by name, even after a catalog reorder.
     /// An update may remove a scene. Its save stays intact for rollback.
     pub fn last_level(&self, saves: &Path) -> io::Result<usize> {
-        let slot = self.save_root(saves)?.join("last-scene");
-        match slot.symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(self.catalog.entry()),
-            Err(e) => Err(e),
-            Ok(meta) if meta.is_file() && meta.len() <= 64 => {
-                let name = fs::read_to_string(slot)?;
-                Ok(self
-                    .catalog
-                    .names()
-                    .iter()
-                    .position(|n| n == &name)
-                    .unwrap_or(self.catalog.entry()))
-            }
-            _ => Err(invalid("Invalid last scene record")),
-        }
+        last_scene(&self.catalog, &self.save_root(saves)?)
     }
     /// The save directory must be private to this game and outside the
     /// installation. Invalid or incompatible saves are never silently replaced.
     pub fn start(&self, index: usize, saves: &Path) -> io::Result<PlayerSession> {
+        self.catalog.file(index)?;
         let (map, assets) = if let Some(stream) = &self.stream {
             stream.get(&self.root, &self.catalog, index, &self.profile)?
         } else {
@@ -148,9 +142,24 @@ impl PlayerProject {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
+        if saved
+            .as_ref()
+            .and_then(SceneSave::progress)
+            .is_some_and(|p| p.route.current != self.catalog.names()[index])
+        {
+            return Err(invalid("Saved player progress belongs to another level"));
+        }
         let build = saved.as_ref().map_or(Build::Initial, Build::Restore);
-        let simulation =
+        let mut simulation =
             Simulation::construct(map, assets, false, Default::default(), build, &self.profile)?;
+        if simulation.session.campaign().is_none() {
+            simulation
+                .session
+                .enter_level(&self.catalog.names()[index], None)?;
+        }
+        // A raw editor restore is paused for inspection. A foreground player
+        // must accept the first input even before its frame clock has started.
+        simulation.session.pause(false);
         let pages = cells::Pages::open(&self.root, &self.catalog.file(index)?)?;
         let mut player = PlayerSession {
             pages,
@@ -159,10 +168,11 @@ impl PlayerProject {
             suspended: false,
             last_frame: None,
             remainder: Duration::ZERO,
+            redraw: false,
         };
-        let center = player.focus_position();
+        let centers = player.local_centers();
         if let Some(pages) = &mut player.pages {
-            pages.prime(center)?;
+            pages.prime(&centers)?;
         }
         Ok(player)
     }
@@ -177,6 +187,7 @@ pub struct PlayerSession {
     suspended: bool,
     last_frame: Option<Duration>,
     remainder: Duration,
+    redraw: bool,
 }
 impl PlayerSession {
     pub fn assets(&self) -> &Assets {
@@ -201,39 +212,50 @@ impl PlayerSession {
             .direct_ground(&self.simulation.source, target, None)
     }
     pub fn save(&self) -> io::Result<()> {
-        use std::io::Write;
         self.simulation
             .session
             .save(&self.simulation.source, &self.slot)?;
-        let dir = self
-            .slot
-            .parent()
-            .ok_or_else(|| invalid("Invalid save directory"))?;
-        let name = self
-            .slot
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| invalid("Invalid scene name"))?;
-        let mut marker = tempfile::NamedTempFile::new_in(dir)?;
-        marker.write_all(name.as_bytes())?;
-        marker.as_file().sync_all()?;
-        marker
-            .persist(dir.join("last-scene"))
-            .map_err(|e| e.error)?;
-        Ok(())
+        mark_scene(&self.slot)
+    }
+    pub fn has_save(&self) -> io::Result<bool> {
+        self.slot.try_exists()
+    }
+    pub fn set_suspended(&mut self, paused: bool) {
+        self.suspended = paused;
+        self.last_frame = None;
+        self.simulation.session.pause(paused);
+        self.redraw = true;
+    }
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw)
+    }
+    /// Discard wall time spent on a loading screen without changing ticks.
+    pub fn reset_frame_clock(&mut self) {
+        self.last_frame = None;
+    }
+    pub fn display_fraction(&self) -> f64 {
+        if self.suspended {
+            1.
+        } else {
+            self.remainder.as_secs_f64()
+                / self
+                    .simulation
+                    .session
+                    .runtime
+                    .app
+                    .time()
+                    .delta
+                    .as_secs_f64()
+        }
     }
     /// A failed write must still pause the game. The caller may retry save().
     pub fn suspend(&mut self) -> io::Result<()> {
-        self.suspended = true;
-        self.last_frame = None;
-        self.simulation.session.runtime.app.pause(true);
+        self.set_suspended(true);
         self.save()
     }
     pub fn resume(&mut self) {
         if self.suspended {
-            self.suspended = false;
-            self.last_frame = None;
-            self.simulation.session.runtime.app.pause(false);
+            self.set_suspended(false);
         }
     }
     pub fn frame(&mut self, now: Duration) -> io::Result<u64> {
@@ -255,6 +277,8 @@ impl PlayerSession {
             self.advance(count)?;
         }
         self.remainder = accumulated - delta * count;
+        let alpha = self.display_fraction();
+        self.redraw |= self.simulation.session.present(alpha) || count > 0;
         self.last_frame = Some(now);
         Ok(u64::from(count))
     }
@@ -296,3 +320,38 @@ pub use releases::PlayerStore;
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn last_scene(catalog: &SceneCatalog, saves: &Path) -> io::Result<usize> {
+    let slot = saves.join("last-scene");
+    match slot.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(catalog.entry()),
+        Err(e) => Err(e),
+        Ok(meta) if meta.is_file() && meta.len() <= 64 => {
+            let name = fs::read_to_string(slot)?;
+            Ok(catalog
+                .names()
+                .iter()
+                .position(|n| n == &name)
+                .unwrap_or(catalog.entry()))
+        }
+        _ => Err(invalid("Invalid last scene record")),
+    }
+}
+
+pub(crate) fn mark_scene(slot: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let dir = slot
+        .parent()
+        .ok_or_else(|| invalid("Invalid save directory"))?;
+    let name = slot
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("Invalid scene name"))?;
+    let mut marker = tempfile::NamedTempFile::new_in(dir)?;
+    marker.write_all(name.as_bytes())?;
+    marker.as_file().sync_all()?;
+    marker
+        .persist(dir.join("last-scene"))
+        .map_err(|e| e.error)?;
+    Ok(())
+}

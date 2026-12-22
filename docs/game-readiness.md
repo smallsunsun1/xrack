@@ -1,5 +1,7 @@
 # Game project readiness
 
+For an end-to-end starter with a project-owned interface, see [Game sessions](game-sessions.md). It covers actor tracing, logical asset moves, reusable packs and per-platform desktop kits.
+
 A game can open in Studio and still fail when it runs from a fresh installation. Check the saved files, the native host and the target independently. Start with [Studio](../crates/xrack-game-editor/README.md), [a gameplay example](game-development.md) or [an independent game project](../examples/ironwood/WORKFLOW.md).
 
 For an independent game written as an XRack Window with a `.xrtest` scenario, use [standalone mobile game export](mobile.md#export-a-game-to-a-standalone-mobile-project). That path runs the scenario against an isolated resource tree and prepares Android and iOS Bazel targets. Studio content and a game host executable have different requirements.
@@ -74,6 +76,45 @@ To record the first isolated trial, run the following command, give orders, then
 "$studio" --project "$PWD/examples/ironwood/samples/linked-project" --game-host "$host" --record-trial "$work/inputs.json"
 ```
 
+### Record a local input trial
+
+Use the same JSON batch structure for a saved Studio scene that has a
+local actor with `InputActions`. Pass `--trial-scene` to select a level
+by name without changing the startup level. Omit it for the entry scene.
+
+~~~sh
+cat > "$work/walk.json" <<'INPUT'
+[
+  {"steps": 15, "events": [{"type":"key","key":"d","down":true,"shift":false,"control":false}]},
+  {"steps": 15, "events": [{"type":"key","key":"d","down":false,"shift":false,"control":false}]}
+]
+INPUT
+"$editor" --project "$project" --trial-input "$work/walk.json" --check 30 --record-replay "$work/walk.xrreplay"
+"$editor" --project "$project" --verify-replay "$work/walk.xrreplay"
+~~~
+
+Local trials accept bound keys without Control and unqueued `order`
+events. Order coordinates address the full map on a 1280 × 720 reference
+rectangle. Add an optional positive `actor` ID to either event to address
+a specific placement. Local trials can also use the following events.
+
+| Event | Example | Behavior |
+| --- | --- | --- |
+| Named input | `{"type":"action","actor":1,"name":"interact","down":true}` | Press or release an action independently of its keyboard binding. |
+| Virtual stick | `{"type":"stick","actor":2,"x":0.5,"z":-0.8}` | Use components in −1 to 1. Send two zeros to release. |
+| Destination | `{"type":"move","actor":2,"x":7,"z":3}` | Give a placement a target in world units. |
+| Skill | `{"type":"cast","actor":1}` | Validate the caster, target, cooldown and cost. |
+| Dialogue | `{"type":"choice","actor":1,"beat":0,"accept":true}` | Resolve the current choice by speaker and zero-based beat. |
+
+Omit `actor` on a key, action or stick for broadcast input. A cast or
+reference-map order without an actor uses the default player. These local
+commands stay out of the connected host protocol. A stale choice, unbound
+key or unavailable actor fails the trial. The last batch must include a
+simulation step. The command
+replays the recording in a fresh session and compares the entire final
+checkpoint before creating the output. Existing outputs are preserved.
+Use the separate host trial for raw mouse, scroll and modifier behavior.
+
 ### Prepare shared GPU assets
 
 Choose a trusted shared directory on a mounted filesystem. The build machine prepares the geometry pages and mip chains. A second checkout promotes verified objects into a separate writable cache. The recipe key includes the target, versioned operation and ordered inputs. Hash and size checks detect damaged bytes. Access permissions on the shared directory control whose recipes clients accept.
@@ -118,9 +159,38 @@ bazel test --config=fast-ui --config=ios-sim --test_timeout=300 \
     //arena_mobile:ios_player_test //arena_mobile:ios_lifecycle_test
 ```
 
+To check both Android ABIs and 16 KiB alignment, build the universal target.
+For a device run, choose an empty emulator, read the app ID from the generated
+package and point the test at the same saved project. The source catalog gives
+the expected initial level and next level.
+
+~~~sh
+bazel build --config=android-universal --config=fast-ui //arena_mobile:android_app_universal_check
+apk="$(bazel info --config=android-universal bazel-bin)/arena_mobile/android_app.apk"
+app_id="$(sed -n 's/^_APP_ID = "\(.*\)"/\1/p' arena_mobile/BUILD.bazel)"
+bazel run //bazel:adb -- devices
+bazel test --nocache_test_results --test_output=errors --test_timeout=300 \
+  //tests/mobile:android_studio_player_test --test_arg="--apk=$apk" \
+  --test_arg="--app-id=$app_id" --test_arg="--project=$work/Arena.xrgame" \
+  --test_arg="--serial=emulator-5554"
+~~~
+
+For an entry scene with the top-down controller and a 2D follow camera,
+append `--test_arg=--check-stick` on a portrait phone emulator. The test
+opens the full map, drags the stick, taps the interaction button and returns
+to follow mode. Compare `overview.png` with `after-stick.png` in the test
+outputs to inspect displacement with the camera fixed.
+
+The [Android player check](../tests/mobile/android/studio_player_test.py)
+uses Android UI Automator on an English or Chinese emulator. It taps the
+map, rotates while paused, resumes three times with the same process,
+switches levels when available, saves and verifies the selected level
+after restarting. Screenshots are in the test outputs. The test rejects
+a previously installed app and uninstalls its own copy on exit.
+
 Replace the generated development identifier with a stable app ID before shipping. The default is derived from the source directory. The generated test exercises the embedded catalog, resources, host and local save path on the build host. Device builds also link the actor compiler. That dependency does not enable experimental render graph optimization or live reload.
 
-The [player host](../crates/xrack-game-editor/player/host.rs) builds an orthographic view of the map. It shares terrain texture generation and vegetation instance transforms with Studio. Objects use world transforms from ECS, material graphs, animation samples, scene lights, shadow maps and particle emitters. The camera fits the map in either orientation. A tap intersects the same height field. The controls expose movement, the spawn actor's skill, pause, save and level switching. The built-in view is intended for a bounded map. Large free-camera worlds, game-specific HUDs and editor overlays need their own presentation.
+The [player host](../crates/xrack-game-editor/player/host.rs) uses the scene’s tile artwork and 2D camera when flat play is enabled. Spatial scenes use an orthographic view or the configured follow camera. It shares terrain texture generation and vegetation instance transforms with Studio. Objects use world transforms from ECS, material graphs, animation samples, scene lights, shadow maps and particle emitters. The camera fits the map in either orientation. A tap intersects the same height field. The controls expose movement, the spawn actor's skill, pause, save and level switching. The built-in view is intended for a bounded map. Large free-camera worlds, game-specific HUDs and editor overlays need their own presentation.
 
 `player_test` checks the embedded files and a restart in temporary storage. `player_gpu_test` uses the host GPU for portrait and landscape rendering. `ios_player_test` taps the controls, rotates the device while paused and checks the saved level after a restart. The separate `ios_lifecycle_test` uses simctl to check the first submitted frame, three background and foreground cycles with the same process, then a restart with a later saved tick. It runs without XCTest injection on a disposable simulator. Set the simulator version to an installed runtime. For the lifecycle test, pass device and runtime identifiers with `--test_env=XRACK_SIM_DEVICE` and `--test_env=XRACK_SIM_RUNTIME`. To retain the native UI test recording, pass `--test_arg=--xctestrun_screen_capture_format=screenRecording --test_arg=--xctestrun_attachment_lifetime=keepAlways` and inspect the test's XCResult bundle.
 
@@ -242,7 +312,9 @@ Each pair maps one source bit to one action bit. An unmapped context such as a c
 
 ## Streamed navigation
 
-[NavMesh](../crates/xrack-game/src/navigation/mesh.rs) caches the walkable adjacency independently of agent radius. Call `prepare()` after a batch of tile edits to move the first query cost outside an update. Replacing or unloading a tile, changing a blockage or editing a directed link invalidates the topology. A failed replacement preserves the previous tile. Tile replacement also retires links touching the tile. Recreate any links that still apply.
+[NavMesh](../crates/xrack-game/src/navigation/mesh/mod.rs) caches the walkable adjacency independently of agent radius. Bake `NavTile` on a loading worker, install it on the owner thread, then call `prepare()` after a batch of tile edits. Replacing or unloading a tile or editing a directed link invalidates the topology. A failed bake preserves the previous tile. Tile replacement retires links touching the tile. Recreate any links that still apply.
+
+Use `refresh_obstacles` with all current moving cylinders and a prediction horizon in seconds. Each changed cylinder queries a spatial index and masks crossed triangles. Overlapping masks are counted separately. Removing an obstacle preserves manual blocks. The graph and its buffers stay resident while masks change. `locate` and `path_between` use the closest walkable height within a supplied vertical tolerance. Restrict this tolerance when a bridge spans a road. The mask conservatively closes a whole affected polygon, so bake smaller faces where doors and moving hazards require finer control.
 
 `route` retains center and midpoint waypoints. `route_smoothed` uses the same corridor solver as XRack navigation, preserves portal elevations and stops smoothing across explicit traversal links. Radius narrows openings. A path still requires collision checks and locomotion or steering when followed.
 
@@ -267,6 +339,12 @@ Choose `--window-quality standard`, `enhanced` or `cached` for the [GPU surface 
 
 Append `--window-span 3` for a short drive or `--window-span 41` for the full route. This opens a native game window, drives through streamed terrain with physics and traffic, then closes the window automatically. The harness checks raster dimensions, resident terrain, completed crossings and dropped simulation time. The [native window profile](engine-production.md#native-4k-terrain-and-camera-latency) is saved under `window/`. Use `--require-display` with an unlocked, visible Metal window to require complete presentation feedback. A locked display can still yield submission and GPU completion measurements.
 
+The native drive normally samples as soon as one of its two slots is available. On macOS, add `--window-late-input` to schedule the sample closer to submission using GPU completion history. The selected policy is saved in `window/settings.json`. This switch is independent of `--immediate-input`, which affects only offscreen gameplay.
+
+Use `--window-speed 96` to match the native drive example. The harness accepts
+1 to 128 metres per second and defaults to 128. The speed is saved as
+`speed_mps` beside the route length. Match both values when comparing runs.
+
 ## Production acceptance
 
 | Workflow | What a release rehearsal can catch | Additional evidence to collect |
@@ -278,8 +356,171 @@ Append `--window-span 3` for a short drive or `--window-span 41` for the full ro
 | Rendering and audio | Validation on installed scene data | [GPU timeline](testing.md#frame-profiling), quality presets, audio routes and frame-time budgets on each supported device |
 | Delivery | Local content or host desktop payload, including a staged patch | Platform signing, native entitlements, distribution service, downloadable content and rollback on target devices |
 
+### Compare lighting and project audio
+
+To include a saved local Studio project in the rehearsal, pass
+`--studio-project /path/to/Quest.xrgame`. The editor installs a clean
+content package, captures a frame in every level and compares each
+source and installed soundtrack over 120 ticks. The report includes
+`installed-audio.json` and one WAV per level. A silent scene still checks
+the number of frames. Exercise an audible clip to check the sound bank.
+
+Add `--compare-lighting --shadow-bins 12` to compare six enhanced 4K city
+frames against exhaustive checks of all 128 lights. Both captures use the
+same fixed phases and sample counts. The check retains both PNGs and
+`lighting/comparisons.json`. A difference fails the comparison. The
+timing runs are separate from image readback.
+
 ### Strict native performance check
 
 Run `tools/profiling/game_acceptance.py` with `--window-span 41 --window-quality enhanced --require-4k60` on a visible Metal desktop. The enhanced route uses the full per-pixel disk taps. The check requires 3840 × 2160 scene rasterization and both GPU completion and presentation timestamps across the entire trimmed route. The window surface can have a different size. The raw log keeps coverage beyond the 4,096-row diagnostic ring.
 
 The check fails for missing or repeated timestamps, average rates below 60 Hz or any interval above 16,667 microseconds. The ceiling accounts for integer microsecond stamps. The original `over_60hz` count remains available for historical comparisons. The report records the worst frame, missed deadlines and scripted camera latency for each clock. A closing frame is excluded only after all batches have acknowledged the final simulation draw.
+
+## Reusable release settings
+
+A Studio preflight can reuse an explicit JSON file. The following settings request a desktop player, a GPU smoke test, two seconds per level, a 64 MiB budget across declared source inputs and no pending recovery file.
+
+~~~json
+{
+  "target": "desktop",
+  "ticks": 100,
+  "render": true,
+  "max_input_bytes": 67108864,
+  "require_clean": true
+}
+~~~
+
+Pass the file with `preflight --project PROJECT --preset release.json`. Command-line target and step count override their preset values. Passing `--render` enables readback even if the preset omits it. The caller always supplies a trusted executable and any output path separately. An external game.json host owns its private assets and recovery policy, so omit the budget and draft checks for that type of project.
+
+In the report, `inputs` lists each declared path with its dependent keys, encoded source size or failure reason. Shared dependencies count once by relative path. `input_bytes` excludes scene data, runtime overhead, decoded texture storage and the executable. Correct all missing or case-conflicting inputs and rerun before publishing. A rejected budget or recovery check leaves the requested output absent.
+
+## Review and apply balance data
+
+Use a saved Studio project. The example distribution supplies Arena. Change only the string `value` on the desired rows and keep `original` and all identity columns intact. Rows can be removed to limit the change set. Use the last two commands after editing.
+
+~~~sh
+bazel build --config=fast-ui //examples/game-editor:editor
+editor="$(bazel info --config=fast-ui bazel-bin)/examples/game-editor/editor"
+"$editor" --new Quest.xrgame --template arena
+"$editor" balance --project Quest.xrgame --component Attributes > values.json
+"$editor" balance --project Quest.xrgame --apply values.json
+"$editor" balance --project Quest.xrgame --apply values.json --export Quest-tuned.xrgame
+~~~
+
+The first command to apply the sheet does a dry run. The second writes a new project with every level. The loader rejects duplicate or stale rows, missing actors, unknown fields and values outside the Inspector's ranges. Numeric and Boolean fields use the registered ECS schema, including any selected native modules. The sheet can contain up to 65,536 rows and 16 MiB.
+
+## Capture a repeatable project frame
+
+Use a new PNG path for each snapshot. The renderer reads the same Studio root
+and packaged scene that the desktop player opens. Select a zero-based
+`--scene` index to override the entry scene. The logical canvas remains
+1200 × 740. An integer `--scale` from 1 to 4 changes raster density.
+For example, `--scale 4` exports 4800 × 2960 pixels. Both single frames
+and sequences reject unsupported GPU dimensions or readback sizes before
+publishing the file. Live previews keep their separate transfer budget.
+The size limit on images imported as assets is unchanged.
+
+~~~sh
+"$editor" snapshot --project Quest.xrgame --view data --output table.png
+"$editor" snapshot --project Quest.xrgame --view dialogue --locale zh-CN --output conversation.png
+"$editor" snapshot --project Quest.xrgame --view play --ticks 120 --scale 2 --output trial.png
+~~~
+
+Views include `flat`, `scene`, `atlas`, `sprite`, `clips`, `timing`, `layers`, `data`, `inputs`, `dialogue`, `character`, `collision`, `probe`, `filters`,
+`content`, `sounds`, `play` and `replay`. Use `--ticks` for Play or Replay.
+The replay view requires a [local input recording](../examples/game-editor/README.md#record-a-local-play-session).
+Use `--actor ID` with character, collision, probe and filter views to pick an
+authored scene ID. Use `--collisions` with flat, scene or replay views to
+include the collision overlay. Timing requires an applied named sprite clip.
+The command checks that the simulated
+tick reached the requested value and validates GPU readback before creating
+the file. A snapshot cannot measure frame cadence or display presentation.
+
+### Export a replay with synchronized audio
+
+When a replay is supplied, both commands select its level by name. An
+explicit `--scene` must match it. This example captures a 3.6 second
+recording and checks the resulting stereo track against an independent run
+of the player. Both outputs need a fresh path.
+
+~~~sh
+"$editor" snapshot --project "$project" --replay "$replay" \
+  --frames 180 --audio --trace --output "$work/frames"
+"$editor" soundtrack --project "$project" --replay "$replay" \
+  --ticks 180 --output "$work/track.wav"
+cmp "$work/frames/audio.wav" "$work/track.wav"
+~~~
+
+The frame directory contains `frame-000000.png` onwards and a
+`manifest.json` with the first and last simulation ticks, frame count,
+step rate, stride and pixel size. `--ticks` selects the first image tick.
+Zero is the initial pose. Use `--stride 2` to sample at 25 Hz. All skipped
+simulation steps are still executed and checked. The last tick must be
+within the recording and at most 36,000. A failed capture discards the
+staging directory. Use `--view replay --collisions` for the editor timeline
+and shape overlays.
+
+With `--audio`, the first image defaults to one stride into the simulation.
+Each image closes its interval of audio. For instance, `--stride 2 --frames 90`
+captures the same 180 audio blocks and the images at steps 2, 4, …, 180.
+An explicit first tick must cover at least one stride. PCM is written as
+the mixer advances, so the capture never buffers a whole recording in RAM.
+The image count and `fixed_hz / stride` describe the sampling schedule.
+Timing the export measures offline throughput only.
+
+Add `--trace` to keep `trace.jsonl` beside the PNGs. Each line represents
+one simulated step, including the intervening steps when sampling sparsely.
+With audio it starts at the first recorded audio block. Without audio it
+starts at the first image. Each line includes the tick, controlled actors
+in placement order, and gameplay events grouped by kind. Positions are in
+world units and velocities are in world units per second. Inputs use action
+names and XZ movement. Events cover area transitions, ray target changes,
+contacts, jumps, landings, ladders, casts, animation markers and sound
+completion. `peak` is present for mixed audio blocks. Compare the traces
+to locate differences before inspecting the corresponding pictures.
+
+For audio, `--start-tick N` advances the simulation and mixer through N
+steps before collecting the next block. At 50 Hz the first captured
+block corresponds to image tick N+1. Each step contributes 960 stereo
+sample frames at 48 kHz, including the end of a replay. Audio `--ticks`
+sets the number of steps to collect, up to 7,200. Omit it for the rest
+of a short recording or for 150 steps without a replay. Longer takes
+can be split at step boundaries. No playback device is opened.
+
+### Compare the source and installed player
+
+For a combined rehearsal, pass `--enhanced --paced-clients 128` to
+[game_acceptance.py](../tools/profiling/game_acceptance.py). The script saves
+table and play images, checks a separate server process, and runs a fixed-rate
+room with delayed TCP client replicas. In `timings.json`, look at the slowest
+frame, its neighbors and the measured viewport, shadow, voxel, GI and pose
+passes. The optional `--window-quality` flag still controls the native drive.
+`--require-4k60` also selects the enhanced offscreen settings. Its native
+display check still requires complete presentation timestamps.
+
+To rehearse a specific project and a version 2 action recording, include
+`--studio-project "$PROJECT" --studio-replay "$REPLAY"`. The harness
+installs the saved content, compares all level soundtracks and verifies
+the recording in both locations. It checks all step records and stereo
+blocks, plus up to eight equally spaced GPU images with an integral stride
+ending on the last step. See `installed-replay.json` for the selected steps
+and image digests. The final images, `replay-audio.wav` and
+`replay-trace.jsonl` stay in the output directory.
+
+## Render scene audio
+
+Use the same exported content that the portable player opens. The command
+starts a fresh local session without an audio device, steps the selected scene
+and writes the complete stereo mix. The output must be a new WAV file.
+The default scene is the catalog entry. Use `--scene 0` for the first scene.
+
+~~~sh
+"$editor" soundtrack --project "$work/Quest-dev/content.xrgame" --ticks 120 --output "$work/trial.wav"
+~~~
+
+The JSON report includes the scene index, simulated tick count, sample rate,
+stereo frame count and peak. At the standard 20 ms simulation step, 120 ticks
+produce 115,200 stereo frames. Compare the WAV files from the source and a
+relocated installation to check sample parity. A match does not exercise
+hardware output, device changes or interruptions.

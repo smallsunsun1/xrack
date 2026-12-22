@@ -16,6 +16,7 @@ use rapier3d::{
 
 use super::authored_controls::CharacterInput;
 use super::character_wall::{WallMotion, WallOptions};
+use super::{CharacterState3D, PhysicsCharacterInput3D, QueuedJump3D};
 use super::{
     PhysicsContact3D, PhysicsWorld3D, Simulation, contacts::as_vector, transitions::Transition,
     vector,
@@ -304,6 +305,115 @@ impl PhysicsWorld3D {
             return false;
         };
         self.update_character(body, |character| character.movement = velocity)
+    }
+
+    /// Configure an existing capsule with the shared authored controller
+    /// settings. Resize explicitly before applying a different shape.
+    pub fn configure_character(&self, body: i64, settings: &PhysicsCharacterInput3D) -> bool {
+        let Some(size) = CapsuleSize::new(settings.radius, settings.segment_height) else {
+            return false;
+        };
+        let Some(input) = settings.prepare(Pose::IDENTITY) else {
+            return false;
+        };
+        if AirJumpOptions::new(settings.air_jumps, settings.air_jump_speed).is_none() {
+            return false;
+        }
+        self.update(|simulation| {
+            let actor = simulation.characters.get_mut(&body)?;
+            if actor.size != size {
+                return None;
+            }
+            actor.set_air_jump_options(input.air);
+            simulation.character_hits_changed |= actor.apply_input(input, simulation.world.gravity);
+            simulation.settings_changed = true;
+            Some(())
+        })
+        .is_some()
+    }
+
+    pub fn character_state(&self, body: i64) -> Option<CharacterState3D> {
+        self.read_character(body, |c| {
+            Some(CharacterState3D {
+                airborne: c.airborne_movement.to_array(),
+                gravity_velocity: c.gravity_velocity.to_array(),
+                platform_velocity: c.platform_velocity.to_array(),
+                departure_velocity: c.departure_velocity.to_array(),
+                carried: [c.carried_motion.x, c.carried_motion.y, c.carried_motion.z],
+                climbing: c.climbing,
+                grounded: c.flags & DOWN != 0,
+                hit_wall: c.flags & SIDE != 0,
+                hit_ceiling: c.flags & UP != 0,
+                since_ground: c.steps_since_ground,
+                buffered_jump: c.buffered_jump.as_ref().map(|q| QueuedJump3D {
+                    speed: q.speed,
+                    seconds: q.seconds,
+                    waited: q.waited_steps,
+                    released: q.released,
+                }),
+                release_open: c.jump_release_open,
+                jumps: c.jump_count,
+                air_used: c.air.used,
+                air_count: c.air.count,
+                wall_normal: c.wall.normal.map(|n| n.to_array()),
+                wall_sliding: c.wall.sliding,
+                wall_count: c.wall.jump_count,
+                wall_push: c.wall.push.to_array(),
+                wall_lock: c.wall.lock_seconds,
+            })
+        })
+    }
+
+    /// Restore only at a completed step boundary after the body and its
+    /// support have been created in this world. Reject missing supports.
+    pub fn restore_character_state(
+        &self,
+        body: i64,
+        support: i64,
+        state: &CharacterState3D,
+    ) -> bool {
+        if !state.valid() || (support != 0 && (!state.grounded || support == body)) {
+            return false;
+        }
+        self.update(|simulation| {
+            if support != 0 && !simulation.bodies.contains_key(&support) {
+                return None;
+            }
+            let c = simulation.characters.get_mut(&body)?;
+            c.airborne_movement = Vector::from_array(state.airborne);
+            c.gravity_velocity = Vector::from_array(state.gravity_velocity);
+            c.platform_velocity = Vector::from_array(state.platform_velocity);
+            c.departure_velocity = Vector::from_array(state.departure_velocity);
+            let [x, y, z] = state.carried;
+            c.carried_motion = Vector3D::new(x, y, z);
+            c.climbing = state.climbing;
+            c.flags = (i64::from(state.grounded) * DOWN)
+                | (i64::from(state.hit_wall) * SIDE)
+                | (i64::from(state.hit_ceiling) * UP);
+            c.support = support;
+            c.steps_since_ground = state.since_ground;
+            c.buffered_jump = state.buffered_jump.map(|q| BufferedJump {
+                speed: q.speed,
+                seconds: q.seconds,
+                waited_steps: q.waited,
+                released: q.released,
+            });
+            c.jump_release_open = state.release_open;
+            c.jump_count = state.jumps;
+            c.air.used = state.air_used;
+            c.air.count = state.air_count;
+            c.air.launched_since_step = false;
+            c.wall.normal = state.wall_normal.map(Vector::from_array);
+            c.wall.sliding = state.wall_sliding;
+            c.wall.jump_count = state.wall_count;
+            c.wall.push = Vector::from_array(state.wall_push);
+            c.wall.lock_seconds = state.wall_lock;
+            c.wall.launch = false;
+            c.hits.clear();
+            c.reports.clear();
+            Some(())
+        })
+        .is_some()
     }
 
     pub fn set_character_gravity(&self, body: i64, gravity: Vector3D) -> bool {
@@ -1194,16 +1304,17 @@ impl Character {
                     && tangent.length_squared() > 1.0e-10
                     && stalled
                     && !contacts.is_empty()
-                    && contacts
-                        .iter()
-                        .all(|contact| contact.hit.normal1.y >= floor)
-                {
-                    // A capsule resting just inside the skin distance can repeat a
-                    // zero-time floor hit. Retry the tangent sweep with a smaller
-                    // positive gap while keeping every collider in the query.
+                    && contacts.iter().all(|contact| {
+                        let n = contact.hit.normal1;
+                        n.y >= floor || n.dot(tangent) >= -1.0e-5 * tangent.length()
+                    }) {
+                    // At a wall/floor seam a zero-time skin hit can persist
+                    // while moving parallel to, or away from, the wall.
+                    // Keep the full query and a positive offset. Never
+                    // discard an opposing wall or bypass a closed corner.
                     self.hits.truncate(start);
                     KinematicCharacterController {
-                        offset: CharacterLength::Absolute(self.skin * 0.5),
+                        offset: CharacterLength::Absolute(self.skin * 0.125),
                         snap_to_ground: None,
                         ..controller
                     }

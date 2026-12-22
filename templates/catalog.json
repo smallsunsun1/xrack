@@ -31,6 +31,37 @@
       }
     },
     {
+      "id": "field-kit",
+      "label": "Field kit",
+      "description": "Studio · Menus, equipment, linked XRack scripts, combat and level travel",
+      "kind": "studio",
+      "entry": "scenes.json",
+      "files": {
+        "assets.json": "templates/field-kit/assets.json",
+        "scenes.json": "templates/field-kit/scenes.json",
+        "play.json": "templates/field-kit/play.json",
+        "board.xrscene": "templates/field-kit/board.xrscene",
+        "arena.xrscene": "templates/field-kit/arena.xrscene",
+        "platform.xrscene": "templates/field-kit/platform.xrscene",
+        "README.md": "templates/field-kit/README.md",
+        "scene.xrscene": "examples/game-editor/samples/patrol.xrscene",
+        "assets/beacon.obj": "examples/game-editor/samples/beacon.obj",
+        "assets/beacon.mtl": "examples/game-editor/samples/beacon.mtl",
+        "assets/prism.gltf": "examples/game-editor/samples/prism.gltf",
+        "assets/runner-atlas.png": "examples/beacon-relay/runner-atlas.png",
+        "assets/rover-atlas.png": "examples/beacon-relay/rover-atlas.png",
+        "assets/terrain-atlas.png": "examples/beacon-relay/terrain-atlas.png",
+        "assets/signal.wav": "templates/field-kit/signal.wav",
+        "scripts/clips.xr": "templates/field-kit/clips.xr",
+        "scripts/gate.xr": "examples/game-editor/samples/gate.xr",
+        "scripts/platform.xr": "examples/game-editor/samples/platform.xr",
+        "ui/hud.xr": "examples/game-editor/samples/ui/hud.xr",
+        "ui/i18n/catalog.toml": "examples/game-editor/samples/ui/i18n/catalog.toml",
+        "ui/i18n/en-US.ftl": "examples/game-editor/samples/ui/i18n/en-US.ftl",
+        "ui/i18n/zh-CN.ftl": "examples/game-editor/samples/ui/i18n/zh-CN.ftl"
+      }
+    },
+    {
       "id": "patrol",
       "label": "Patrol",
       "description": "Studio · Patrol route and a reusable beacon",

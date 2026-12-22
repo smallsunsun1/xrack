@@ -37,14 +37,14 @@ pub(crate) fn path(root: &Path, name: &str, create: bool) -> io::Result<PathBuf>
 pub(crate) fn read(file: &Path) -> io::Result<String> {
     let meta = file.symlink_metadata()?;
     if !meta.is_file() || meta.len() > source::LIMIT as u64 {
-        return Err(invalid("Expected a regular .xr file up to 8 KiB"));
+        return Err(invalid("Expected a regular .xr file up to 32 KiB"));
     }
     let mut data = String::new();
     fs::File::open(file)?
         .take(source::LIMIT as u64 + 1)
         .read_to_string(&mut data)?;
     if data.len() > source::LIMIT {
-        return Err(invalid("Script exceeds 8 KiB"));
+        return Err(invalid("Script exceeds 32 KiB"));
     }
     Ok(data)
 }

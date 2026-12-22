@@ -1,13 +1,113 @@
 use xrack_game_editor as studio;
 mod connected;
 mod resources;
+mod snapshot;
 use clap::Parser;
 use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 enum Task {
+    /// Record XRack interpreter stops, watches and signal results to JSONL.
+    DebugActor {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        scene: Option<usize>,
+        #[arg(long)]
+        actor: u32,
+        #[arg(long, default_value_t = 120)]
+        ticks: u32,
+        #[arg(long, value_name = "COMPONENT.FIELD")]
+        watch: Vec<String>,
+        #[arg(long)]
+        stop_line: Option<usize>,
+        #[arg(long, requires = "stop_line")]
+        when_changed: Option<String>,
+        #[arg(long)]
+        replay: Option<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Package this native AOT distribution for use by a content workstation.
+    PlayerKit {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long = "library")]
+        libraries: Vec<PathBuf>,
+    },
+    /// Combine a trusted desktop kit with checked Studio content.
+    AssemblePlayer {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        kit: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long,value_parser=["windows","macos","linux"])]
+        target: String,
+        #[arg(long)]
+        arch: String,
+        #[arg(long, default_value_t = 60)]
+        ticks: u32,
+    },
+    /// Publish selected logical keys and all declared inputs for reuse.
+    PackAssets {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, value_delimiter = ',')]
+        keys: Vec<String>,
+    },
+    /// Inspect an asset pack, or install the whole pack under a namespace.
+    ImportAssets {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        pack: PathBuf,
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Inspect source dependencies or validate a batch of input moves.
+    AssetPaths {
+        #[arg(long)]
+        project: PathBuf,
+        /// JSON array of project-relative from/to paths. Set relink to true
+        /// for a file that already moved outside Studio.
+        #[arg(long)]
+        plan: Option<PathBuf>,
+        /// Publish a validated plan. Without this flag the project stays intact.
+        #[arg(long, requires = "plan")]
+        apply: bool,
+    },
+    /// Mix WAV sources using a Studio audio preset and write a new WAV.
+    Mix(resources::audio::Render),
+    /// Render scene audio from an isolated fixed-step run without opening a device.
+    Soundtrack(resources::audio::Soundtrack),
+    /// Render a project view or a fixed-step play sequence to PNG.
+    Snapshot(snapshot::Options),
+    /// Export editable numeric fields or validate an edited sheet against the project.
+    Balance {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long, required_unless_present = "apply", conflicts_with = "apply")]
+        component: Option<String>,
+        #[arg(long)]
+        apply: Option<PathBuf>,
+        /// Write a new project only after the whole edit succeeds.
+        #[arg(long, requires = "apply")]
+        export: Option<PathBuf>,
+    },
     /// Generate density-adaptive visual proxies for static world cells.
     BakeHlod {
+        /// Measure both tiers and leave the active index untouched.
+        #[arg(long)]
+        preview: bool,
+        /// Bound the sum of encoded medium and far payloads.
+        #[arg(long)]
+        max_bytes: Option<u64>,
         #[arg(long)]
         world: PathBuf,
         /// Only these static asset keys can be grouped. Other rows are protected.
@@ -41,7 +141,7 @@ enum Task {
         #[arg(short, long)]
         template: Option<String>,
     },
-    /// Create, inspect or edit a standalone material, animation or particle resource.
+    /// Create, inspect or edit a material, animation, particle or audio mix resource.
     Asset {
         path: PathBuf,
         #[arg(long)]
@@ -97,12 +197,15 @@ enum Task {
         /// Saved Studio workspace or game.json directory.
         #[arg(long)]
         project: PathBuf,
+        /// Reuse a JSON file containing release settings and input budgets.
+        #[arg(long)]
+        preset: Option<PathBuf>,
         /// Choose content, mobile-project, mobile-bundle or a local desktop player.
-        #[arg(long, default_value = "desktop")]
-        target: String,
+        #[arg(long)]
+        target: Option<String>,
         /// Simulation steps per level. Connected games also return a rendered frame.
-        #[arg(long,default_value_t=60,value_parser=clap::value_parser!(u32).range(1..=7200))]
-        ticks: u32,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=7200))]
+        ticks: Option<u32>,
         /// Render each installed Studio level into an offscreen GPU frame.
         #[arg(long)]
         render: bool,
@@ -165,6 +268,13 @@ struct Options {
     /// Record initial fixed steps or the latest verified window from --join-play.
     #[arg(long,requires_all=["project","check"],conflicts_with_all=["serve_play","export","play","check_extension","verify_replay","cook","install","join","map"])]
     record_replay: Option<PathBuf>,
+    /// Feed keys, named actions, sticks, map orders, casts and choices into Play.
+    /// The output is a portable named-action replay for Studio and CI.
+    #[arg(long, requires = "record_replay", conflicts_with = "join_play")]
+    trial_input: Option<PathBuf>,
+    /// Record controls in a named level without changing the entry scene.
+    #[arg(long, requires = "trial_input")]
+    trial_scene: Option<String>,
     /// Replay a recorded scene and report its first failing tick.
     #[arg(long,requires="project",conflicts_with_all=["check","serve_play","join_play","serve_project","serve_map","join","play","export","check_extension","cook","install","map"])]
     verify_replay: Option<PathBuf>,
@@ -378,7 +488,121 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         }))
         .map_err(|e| e.to_string())?;
     match &options.task {
+        Some(Task::Soundtrack(request)) => return request.run(profile).map_err(|e| e.to_string()),
+        Some(Task::DebugActor {
+            project,
+            scene,
+            actor,
+            ticks,
+            watch,
+            stop_line,
+            when_changed,
+            replay,
+            output,
+        }) => {
+            let report = studio::trace_actor(
+                project,
+                profile,
+                studio::ActorTrace {
+                    scene: *scene,
+                    actor: *actor,
+                    ticks: *ticks,
+                    watches: watch,
+                    stop_line: *stop_line,
+                    when_changed: when_changed.as_deref(),
+                    replay: replay.as_deref(),
+                },
+                output,
+            )
+            .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::PlayerKit { output, libraries }) => {
+            let result = studio::export_player_kit(output, &profile, libraries)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::AssemblePlayer {
+            project,
+            kit,
+            output,
+            target,
+            arch,
+            ticks,
+        }) => {
+            let result =
+                studio::assemble_player(project, kit, output, target, arch, *ticks, profile)
+                    .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::PackAssets {
+            project,
+            keys,
+            output,
+        }) => {
+            let result =
+                studio::export_asset_pack(project, keys, output).map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::ImportAssets {
+            project,
+            pack,
+            namespace,
+            apply,
+        }) => {
+            let result = studio::import_asset_pack(project, pack, namespace.as_deref(), *apply)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::Mix(request)) => return request.run(profile).map_err(|e| e.to_string()),
+        Some(Task::Snapshot(request)) => {
+            return request.capture(profile).map_err(|e| e.to_string());
+        }
+        Some(Task::Balance {
+            project,
+            component,
+            apply,
+            export,
+        }) => {
+            if let Some(sheet) = apply {
+                let count = studio::apply_balance_sheet(project, profile, sheet, export.as_deref())
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "{}",
+                    serde_json::json!({"changed":count,"published":export.is_some()})
+                );
+            } else {
+                let name = component.as_deref().ok_or("Choose a component")?;
+                println!(
+                    "{}",
+                    studio::balance_sheet(project, profile, name).map_err(|e| e.to_string())?
+                );
+            }
+            return Ok(());
+        }
         Some(Task::BakeHlod {
+            preview,
+            max_bytes,
             world,
             assets,
             medium_rows,
@@ -390,7 +614,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
                 hlod::{AutoHlod, Hlod},
             };
             let snapshot = Snapshot::open(world).map_err(|e| e.to_string())?;
-            let (_, stats) = Hlod::bake_auto(
+            let (_, stats) = Hlod::prepare_auto(
                 &snapshot,
                 &AutoHlod {
                     groupable: assets.iter().copied().collect(),
@@ -398,11 +622,35 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
                     far_rows: *far_rows,
                     max_scale: *max_scale,
                 },
+                *max_bytes,
+                !*preview,
             )
             .map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&stats).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::AssetPaths {
+            project,
+            plan,
+            apply,
+        }) => {
+            let actions: Vec<studio::AssetMove> = if let Some(path) = plan {
+                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                if file.metadata().map_err(|e| e.to_string())?.len() > 2 << 20 {
+                    return Err("Asset plan exceeds 2 MiB".into());
+                }
+                serde_json::from_reader(file).map_err(|e| e.to_string())?
+            } else {
+                Vec::new()
+            };
+            let report =
+                studio::relocate_assets(project, &actions, *apply).map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
             );
             return Ok(());
         }
@@ -537,6 +785,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         return Ok(());
     }
     if let Some(Task::Preflight {
+        preset,
         project,
         target,
         ticks,
@@ -549,6 +798,17 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         base,
     }) = options.task
     {
+        let preset = preset
+            .as_deref()
+            .map(studio::ReleasePreset::read)
+            .transpose()
+            .map_err(|e| format!("Invalid release preset: {e}"))?
+            .unwrap_or_default();
+        let ticks = ticks.or(preset.ticks).unwrap_or(60);
+        let render = render || preset.render;
+        let target = target
+            .or_else(|| preset.target.clone())
+            .unwrap_or_else(|| "desktop".to_string());
         let request = studio::Preflight {
             target: &target,
             ticks,
@@ -559,28 +819,17 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         let mut gpu = None;
         let mut check_frame = |ui: studio::Studio| -> std::io::Result<()> {
             if gpu.is_none() {
-                let instance = wgpu::Instance::new(
-                    wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-                );
-                gpu = Some(
-                    pollster::block_on(xrack_renderer_wgpu::Renderer::new(instance, None))
-                        .map_err(std::io::Error::other)?,
-                );
+                gpu = Some(snapshot::renderer()?);
             }
             let renderer = gpu
                 .as_mut()
                 .ok_or_else(|| std::io::Error::other("Missing GPU renderer"))?;
             let mut preview = xrack_renderer_wgpu::preview::PreviewScene::new(Box::new(ui));
             let png = preview.render(renderer).map_err(std::io::Error::other)?;
-            let image = xrack_assets::decode_png(png).map_err(std::io::Error::other)?;
-            if image.size.contains(&0) || image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-                return Err(std::io::Error::other(
-                    "Invalid or fully transparent Studio frame",
-                ));
-            }
+            snapshot::validate(png)?;
             Ok(())
         };
-        let report = studio::preflight_with_frames(
+        let report = studio::preflight_with_preset(
             &project,
             profile,
             request,
@@ -591,6 +840,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             } else {
                 None
             },
+            preset,
         );
         println!("{}", report.json().map_err(|e| e.to_string())?);
         return if report.ready() {
@@ -699,8 +949,19 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         (&options.project, &options.record_replay, options.check)
         && options.join_play.is_none()
     {
-        studio::record_replay_with_profile(root, path, count, &profile)
-            .map_err(|e| e.to_string())?;
+        if let Some(inputs) = &options.trial_input {
+            studio::record_input_replay(
+                root,
+                path,
+                inputs,
+                count,
+                options.trial_scene.as_deref(),
+                &profile,
+            )
+        } else {
+            studio::record_replay_with_profile(root, path, count, &profile)
+        }
+        .map_err(|e| e.to_string())?;
         println!("recorded {count} steps");
         return Ok(());
     }
@@ -944,6 +1205,8 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
                 .collect::<std::io::Result<Vec<_>>>()
                 .map_err(|e| e.to_string())?;
             studio::open_project_with_extensions(&dir, profile, plugins)
+        } else if player {
+            studio::open_installed_project(&dir, profile, None)
         } else {
             studio::open_project_with_profile(&dir, player || options.play, profile)
         }

@@ -5,7 +5,10 @@
 pub mod activity;
 pub mod animation;
 pub mod app;
+pub mod atlas;
+pub mod audio;
 pub mod brain;
+pub mod campaign;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod collaboration;
 pub mod combat;
@@ -33,6 +36,7 @@ pub mod navigation;
 pub mod network;
 pub mod objectives;
 pub mod partition;
+pub mod platform;
 pub mod replication;
 pub mod rules;
 pub mod save;

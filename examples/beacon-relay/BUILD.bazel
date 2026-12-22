@@ -5,6 +5,12 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 exports_files(["runner-atlas.png"], visibility = ["//examples/relay-outpost:__pkg__"])
 
+filegroup(
+    name = "field_kit_art",
+    srcs = ["runner-atlas.png", "rover-atlas.png", "terrain-atlas.png"],
+    visibility = ["//templates:__pkg__"],
+)
+
 _GAME2D_SOURCES = [
     "//crates/xrack:ui/animation_timeline.xr",
     "//crates/xrack:ui/crowd_motion.xr",

@@ -1,0 +1,115 @@
+import {Tool} from "controls.xr";
+
+export struct StoryBeat {
+    index:int, kind:int, label:string, selected:bool, reached:bool, next:int, other:int, live:bool
+}
+export struct StoryView {
+    actor:int, name:string, beats:[StoryBeat], index:int, kind:int, inserting:bool,
+    preview:bool, ended:bool, halted:bool, playing:string, yes:string, no:string, current:int
+}
+
+component StoryRow inherits Rectangle {
+    in property <StoryBeat> beat;
+    signal choose();
+    width:406px;height:51px;border-radius:6px;
+    background <- root.beat.live?#18433d:root.beat.selected?#214369:hover.hovered?#253950:#1a2838;
+    border-width <- root.beat.selected?1px:0px;border-color:#669dd8;
+    Rectangle {x:10px;y:9px;width:32px;height:32px;border-radius:6px;
+        background <- !root.beat.reached?#582d36:root.beat.kind==1?#423961:#263c50;
+        Text {width:100%;height:100%;horizontal-alignment:center;vertical-alignment:center;
+            font-weight:640;color <- root.beat.live?#61edc0:root.beat.kind==1?#cbb8ff:#b2cde4;
+            font-size:13px;text <- ""+(root.beat.index+1);}}
+    Text {x:53px;y:5px;width:216px;height:20px;max-lines:1;overflow:elide;font-size:12px;
+        color <- !root.beat.reached?#ffae92:root.beat.kind==1?#c3b4ee:#7eadca;
+        text <- !root.beat.reached?@tr("story-unreachable"):root.beat.kind==0?@tr("story-line"):root.beat.kind==1?@tr("story-choice"):root.beat.kind==2?@tr("story-award"):root.beat.kind==3?@tr("story-wait"):root.beat.kind==4?@tr("story-action"):@tr("story-camera");}
+    Text {x:53px;y:23px;width:244px;height:23px;max-lines:1;overflow:elide;color:#e3edf9;font-size:14px;text <- root.beat.label;}
+    Text {x:300px;y:14px;width:94px;height:23px;horizontal-alignment:right;font-size:13px;
+        color:#9fd4e4;text <- root.beat.other>0?"↗ "+root.beat.next+"   ↘ "+root.beat.other:"→ "+root.beat.next;}
+    hover := HoverHandler {width:100%;height:100%;}
+    story-select := TouchArea {width:100%;height:100%;accessible-name <- root.beat.label;clicked=>{root.choose.emit();}}
+}
+
+export component StoryPanel inherits Rectangle {
+    in property <StoryView> doc;
+    in-out property <string> line;
+    in-out property <string> accept;
+    in-out property <string> decline;
+    in-out property <string> gate;
+    in-out property <string> threshold;
+    in-out property <string> amount;
+    in-out property <int> delay;
+    in-out property <int> jump;
+    in-out property <int> alternate;
+    in property <bool> failed;
+    in property <string> notice;
+    signal edit(verb:string,k:int);
+    private property <int> count <- Model.count(root.doc.beats);
+    private property <bool> choice <- root.doc.kind==1;
+    private property <bool> split <- root.choice && root.doc.inserting;
+    private property <string> kind-title <- root.choice?@tr("story-choice"):root.doc.kind==2?@tr("story-award"):root.doc.kind==3?@tr("story-wait"):root.doc.kind==4?@tr("story-action"):root.doc.kind==5?@tr("story-camera"):@tr("story-line");
+    width:1100px;height:572px;background:#111c28;border-radius:12px;border-color:#36506b;border-width:1px;
+    Rectangle {x:1px;y:1px;width:1098px;height:60px;border-radius:11px;background:#1b2939;}
+    Text {x:20px;y:18px;width:193px;height:27px;font-size:18px;font-weight:660;color:#e7f0fc;text <- @tr("story-title");}
+    story-prev := Tool {x:222px;y:13px;width:33px;title:"‹";description <- @tr("previous-3");run=>{root.edit.emit("actor",-1);}}
+    Text {x:263px;y:19px;width:250px;height:23px;max-lines:1;overflow:elide;color:#a8c7e9;font-size:14px;
+        text <- "#"+root.doc.actor+"   "+root.doc.name;}
+    story-next := Tool {x:521px;y:13px;width:33px;title:"›";description <- @tr("next-2");run=>{root.edit.emit("actor",1);}}
+    story-undo := Tool {x:575px;y:13px;width:86px;title <- @tr("undo");run=>{root.edit.emit("undo",0);}}
+    story-redo := Tool {x:668px;y:13px;width:86px;title <- @tr("redo");run=>{root.edit.emit("redo",0);}}
+    story-preview := Tool {x:769px;y:13px;width:158px;play-action:true;title <- root.doc.preview?@tr("story-stop"):@tr("story-preview");
+        run=>{root.edit.emit("preview",0);}}
+    story-back := Tool {x:940px;y:13px;width:140px;title <- @tr("story-back");run=>{root.edit.emit("back",0);}}
+    Text {x:20px;y:78px;font-size:13px;color:#a1b7cc;text <- @tr("story-steps",count:root.count,exit:root.count+1);}
+    story-scroll := ScrollView {x:20px;y:105px;width:437px;height:380px;content-width:419px;content-height <- root.count*58px+10px;
+        for item in root.doc.beats:StoryRow {x:6px;y <- 6px+item.index*58px;beat <- item;choose=>{root.edit.emit("pick",item.index);}}
+    }
+    Text {visible <- root.count==0;x:60px;y:251px;width:348px;height:103px;wrap:word-wrap;horizontal-alignment:center;
+        text <- @tr("story-hint");font-size:14px;color:#8ba7c1;}
+    Rectangle {visible <- !root.doc.preview;x:20px;y:496px;width:438px;height:48px;background:#172536;border-radius:6px;
+        story-add := Tool {x:5px;y:7px;width:93px;title <- @tr("story-add-line");run=>{root.edit.emit("add",0);}}
+        story-branch := Tool {x:102px;y:7px;width:113px;title <- @tr("story-add-choice");run=>{root.edit.emit("add",1);}}
+        story-award := Tool {x:219px;y:7px;width:113px;title <- @tr("story-add-award");run=>{root.edit.emit("add",2);}}
+        story-wait := Tool {x:336px;y:7px;width:97px;title <- @tr("story-add-wait");run=>{root.edit.emit("add",3);}}
+    }
+    Rectangle {visible <- !root.doc.preview;x:474px;y:76px;width:607px;height:469px;background:#172537;border-radius:9px;
+        Text {x:18px;y:15px;width:569px;height:25px;color:#dceaff;font-size:16px;font-weight:630;
+            text <- root.doc.inserting?@tr("story-insert",at:root.doc.index+1,kind:root.kind-title):@tr("story-edit",at:root.doc.index+1,kind:root.kind-title);}
+        Text {visible <- root.doc.kind!=3;x:18px;y:53px;color:#abbfd3;font-size:12px;text <- root.doc.kind==2?@tr("story-fact"):@tr("story-content");}
+        story-line := LineEdit {visible <- root.doc.kind!=3;x:18px;y:75px;width:568px;height:38px;text <-> root.line;accessible-name <- @tr("story-content");}
+        Rectangle {visible <- root.choice;y:128px;width:100%;height:120px;background:#00000000;
+            Text{x:18px;color:#9ec3e5;font-size:13px;text <- @tr("story-yes");}
+            Text{x:308px;color:#9ec3e5;font-size:13px;text <- @tr("story-no");}
+            story-yes := LineEdit {x:18px;y:23px;width:275px;height:36px;text <-> root.accept;accessible-name <- @tr("story-yes");}
+            story-no := LineEdit {x:308px;y:23px;width:278px;height:36px;text <-> root.decline;accessible-name <- @tr("story-no");}
+            Text {x:18px;y:70px;width:563px;height:47px;color:#9cb5ce;font-size:13px;wrap:word-wrap;
+                text <- root.split ? @tr("story-new-fork") : @tr("story-fork");}
+        }
+        Rectangle {visible <- !root.choice;y:128px;width:100%;height:119px;background:#00000000;
+            Text{x:18px;color:#9ec3e5;font-size:13px;text <- @tr("story-time");}
+            story-delay := SpinBox {x:18px;y:23px;width:178px;height:35px;minimum:0;maximum:360000;value <-> root.delay;accessible-name <- @tr("story-time");}
+            Text {visible <- root.doc.kind==2;x:308px;color:#9ec3e5;font-size:13px;text <- @tr("story-amount");}
+            story-amount := LineEdit {visible <- root.doc.kind==2;x:308px;y:23px;width:278px;height:35px;text <-> root.amount;accessible-name <- @tr("story-amount");}
+            story-gate := LineEdit {x:18px;y:78px;width:275px;height:35px;text <-> root.gate;placeholder-text <- @tr("story-require");accessible-name <- @tr("story-require");}
+            story-limit := LineEdit {x:308px;y:78px;width:278px;height:35px;text <-> root.threshold;placeholder-text <- @tr("story-min");accessible-name <- @tr("story-min");}
+        }
+        Rectangle {visible <- !root.split;y:259px;width:100%;height:102px;background:#00000000;
+            Text{x:18px;color:#9ec3e5;font-size:13px;text <- root.choice?@tr("story-on-yes"):@tr("story-next");}
+            Text{x:308px;color:#9ec3e5;font-size:13px;text <- root.choice?@tr("story-on-no"):@tr("story-else");}
+            story-jump := SpinBox {x:18px;y:22px;height:35px;width:275px;minimum:0;maximum:66;value <-> root.jump;accessible-name <- @tr("story-next");}
+            story-fallback := SpinBox {x:308px;y:22px;height:35px;width:278px;minimum:0;maximum:66;value <-> root.alternate;accessible-name <- @tr("story-else");}
+            Text {x:18px;y:69px;width:568px;height:39px;font-size:12px;color:#90a8c1;wrap:word-wrap;text <- @tr("story-jump-help");}
+        }
+        Text {visible <- root.failed;x:18px;y:371px;width:562px;height:40px;wrap:word-wrap;font-size:12px;color:#ffae8a;text <- root.notice;}
+        story-remove := Tool {visible <- !root.doc.inserting;x:18px;y:416px;width:112px;danger:true;title <- @tr("remove");run=>{root.edit.emit("remove",0);}}
+        story-apply := Tool {x:439px;y:416px;width:147px;accent:true;title <- @tr("apply");run=>{root.edit.emit("apply",0);story-scroll.scroll-to(0px,Math.max(0px,root.doc.index*58px - 129px));}}
+    }
+    Rectangle {visible <- root.doc.preview;x:474px;y:76px;width:607px;height:469px;background:#16283a;border-radius:9px;
+        Text {x:22px;y:23px;width:560px;height:28px;font-size:13px;color:#87d9bc;text <- @tr("story-preview-label",step:root.doc.current+1);}
+        Text {x:22px;y:85px;width:556px;height:190px;font-size:19px;wrap:word-wrap;color:#eef5ff;
+            text <- root.doc.ended ? @tr("story-end") : root.doc.halted ? @tr("story-blocked") : root.doc.playing;}
+        story-accept := Tool {visible <- root.doc.yes!="";x:22px;y:366px;width:272px;height:44px;accent:true;title <- root.doc.yes;run=>{root.edit.emit("yes",root.doc.current);}}
+        story-decline := Tool {visible <- root.doc.no!="";x:308px;y:366px;width:272px;height:44px;title <- root.doc.no;run=>{root.edit.emit("no",root.doc.current);}}
+        story-continue := Tool {visible <- root.doc.yes=="" && !root.doc.ended && !root.doc.halted;x:22px;y:366px;width:182px;title <- @tr("story-advance");run=>{root.edit.emit("advance",root.doc.current);}}
+        Text {visible <- root.failed;x:22px;y:420px;width:560px;height:39px;color:#ffb393;font-size:13px;text <- root.notice;}
+    }
+}

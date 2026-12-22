@@ -41,34 +41,7 @@ pub(super) fn frame(
     }
     from_axes(n.origin, [n.axis_x, n.axis_y, n.axis_z])
 }
-pub(super) fn from_axes(
-    origin: xrack_runtime::Point3D,
-    [x, y, z]: [V; 3],
-) -> io::Result<JointFrame> {
-    let length = |v: V| v.x.hypot(v.y).hypot(v.z);
-    let dot = |a: V, b: V| a.x * b.x + a.y * b.y + a.z * b.z;
-    let s = length(x);
-    let cross = V::new(
-        x.y * y.z - x.z * y.y,
-        x.z * y.x - x.x * y.z,
-        x.x * y.y - x.y * y.x,
-    );
-    if s < 1e-6
-        || dot(cross, z) <= 0.
-        || [y, z].iter().any(|&v| (length(v) - s).abs() > s * 1e-4)
-        || [dot(x, y), dot(y, z), dot(x, z)]
-            .iter()
-            .any(|v| v.abs() > s * s * 1e-4)
-    {
-        return Err(invalid(
-            "Bone editing requires positive, uniformly scaled chain",
-        ));
-    }
-    Ok(JointFrame {
-        origin: [origin.x, origin.y, origin.z],
-        rotation: Q::look_rotation(V::new(-z.x, -z.y, -z.z), y),
-    })
-}
+use crate::motion::constraints::from_axes;
 
 impl Editor {
     pub(crate) fn pose_drag(

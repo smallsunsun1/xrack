@@ -1,0 +1,154 @@
+import { Tool } from "controls.xr";
+
+export struct CharacterForm {
+    side:bool, body-w:int, body-h:int, climb:int, fall:int, lift:bool, lift-width:int, lift-offset:int, lift-enabled:bool, facing:bool, respawn:bool,
+    actor:int, label:string, multiple:bool, tab:int, attached:bool, controlled:bool,
+    speed:int, accel:int, heading:int, jump-action:string, jump-speed:int, release:int,
+    radius:int, segment:int, gravity:int, step-height:int, snap:int, slope:int, mass:int,
+    grace:int, buffer:int, extra:int, air-speed:int, wall-slide:int, wall-jump:int,
+    wall-lock:int, inherit:bool, control:bool, supports:bool, reports:bool,
+    full:string, tap:string, time:int, held-height:int, tap-height:int, held-ms:int, tap-ms:int
+}
+
+component MetricLabel inherits Text {
+    in property <string> label;
+    in property <color> ink:#a6bbd1;
+    text <- root.label;color <- root.ink;vertical-alignment:center;max-lines:1;overflow:elide;
+    font-size:13px;height:23px;font-weight:550;
+}
+component MotorValue inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <int> low:0;
+    in property <int> high:10000;
+    signal edit(n:int);
+    width:166px;height:66px;background:#00000000;
+    MetricLabel {width:100%;label <- root.label;}
+    motor-spin := SpinBox {y:27px;width:166px;height:34px;
+        minimum <- root.low;maximum <- root.high;value <- root.value;
+        accessible-name <- root.label;edited(v)=>{root.edit.emit(v);}}
+}
+
+export component CharacterPanel inherits Rectangle {
+    in property <CharacterForm> form;
+    in property <bool> failed;
+    in property <string> notice;
+    signal edit(verb:string,k:int);
+    function send(verb:string,n:int){root.edit.emit(verb,n);}
+    width:1100px;height:572px;border-radius:12px;background:#101a27;border-width:1px;border-color:#38516b;
+    Rectangle {x:1px;y:1px;width:1098px;height:60px;background:#1b2939;border-radius:11px;}
+    motor-title := Text {x:20px;y:14px;width:230px;height:32px;vertical-alignment:center;
+        font-size:18px;font-weight:650;color:#f0f7ff;text <- root.form.side?@tr("platform-title"):@tr("motor-title");}
+    motor-prev := Tool {visible <- root.form.multiple;x:248px;y:13px;width:36px;title:"‹";description <- @tr("collision-previous");run=>{root.send("actor",-1);}}
+    MetricLabel {x:299px;y:18px;width:270px;ink:#adcdea;label <- @tr("collision-actor",id:root.form.actor,name:root.form.label);}
+    motor-next := Tool {visible <- root.form.multiple;x:583px;y:13px;width:36px;title:"›";description <- @tr("binding-next-actor");run=>{root.send("actor",1);}}
+    motor-dim := Tool {x:634px;y:13px;width:58px;title <- root.form.side?"3D":"2D";
+        description <- root.form.side ? @tr("motor-title"):@tr("platform-title");run=>{root.send("dimension",0);}}
+    motor-undo := Tool {x:704px;y:13px;width:88px;title <- @tr("undo");run=>{root.send("undo",0);}}
+    motor-redo := Tool {x:799px;y:13px;width:88px;title <- @tr("redo");run=>{root.send("redo",0);}}
+    motor-back := Tool {x:914px;y:13px;width:166px;title <- @tr("binding-back");run=>{root.send("back",0);}}
+
+    Rectangle {x:18px;y:76px;width:456px;height:428px;background:#0b1724;border-radius:8px;
+        Text {x:18px;y:14px;width:224px;height:27px;color:#dfedfa;font-size:16px;font-weight:620;text <- @tr("motor-chart");}
+        MetricLabel {x:290px;y:12px;width:157px;label <- @tr("motor-sample",ms:root.form.time);}
+        Rectangle {x:14px;y:50px;width:428px;height:209px;background:#0d1e2e;
+            for i in 5 : Rectangle {x <- (i+1)*71px;width:1px;height:209px;background:#1d3448;}
+            for j in 4 : Rectangle {y <- (j+1)*41px;width:428px;height:1px;background:#1d3448;}
+            Rectangle {y:202px;width:100%;height:1px;background:#748da3;}
+            Path {visible <- root.form.full!="";width:428px;height:209px;viewbox-width:428;viewbox-height:209;
+                stroke:#6cbafa;stroke-width:2.6px;fill:#217ccd1a;commands <- root.form.full;}
+            Path {visible <- root.form.tap!="";width:428px;height:209px;viewbox-width:428;viewbox-height:209;
+                stroke:#6ce4b8;stroke-width:2.4px;fill:#46c99d1a;commands <- root.form.tap;}
+            Text {visible <- root.form.full=="";x:19px;y:42px;width:387px;height:120px;font-size:15px;wrap:word-wrap;
+                color:#9db5c9;vertical-alignment:center;text <- @tr("motor-empty");}
+        }
+        MetricLabel {x:168px;y:274px;width:119px;label <- @tr("motor-height");}
+        MetricLabel {x:302px;y:274px;width:135px;label <- @tr("motor-time");}
+        Rectangle {x:19px;y:312px;width:14px;height:4px;background:#6cbafa;}
+        MetricLabel {x:42px;y:302px;width:118px;ink:#90ccff;label <- @tr("motor-held");}
+        MetricLabel {x:168px;y:302px;width:119px;ink:#def2ff;label <- @tr("motor-cm",n:root.form.held-height);}
+        MetricLabel {x:302px;y:302px;width:135px;ink:#def2ff;label <- root.form.held-ms>0?@tr("motor-ms",n:root.form.held-ms):"—";}
+        Rectangle {x:19px;y:344px;width:14px;height:4px;background:#6ce4b8;}
+        MetricLabel {x:42px;y:334px;width:118px;ink:#6ce4b8;label <- @tr("motor-tap");}
+        MetricLabel {x:168px;y:334px;width:119px;ink:#def2ff;label <- @tr("motor-cm",n:root.form.tap-height);}
+        MetricLabel {x:302px;y:334px;width:135px;ink:#def2ff;label <- root.form.tap-ms>0?@tr("motor-ms",n:root.form.tap-ms):"—";}
+        Text {x:18px;y:373px;width:422px;height:47px;wrap:word-wrap;font-size:13px;color:#96b1cb;
+            text <- root.form.controlled?@tr("motor-isolated"):@tr("motor-suggestion");}
+    }
+
+    Rectangle {x:490px;y:76px;width:592px;height:428px;background:#172536;border-radius:8px;
+        motor-drive := Tool {x:15px;y:12px;width:179px;active <- root.form.tab==0;title <- @tr("motor-drive");run=>{root.send("tab",0);}}
+        motor-body := Tool {x:205px;y:12px;width:180px;active <- root.form.tab==1;title <- root.form.side?@tr("platform-body"):@tr("motor-body");run=>{root.send("tab",1);}}
+        motor-air := Tool {x:395px;y:12px;width:181px;active <- root.form.tab==2;title <- @tr("motor-air");run=>{root.send("tab",2);}}
+        Rectangle {x:16px;y:60px;width:560px;height:1px;background:#30435a;}
+        motor-control := Tool {visible <- !root.form.lift;x:19px;y:77px;width:282px;
+            play-action <- root.form.controlled;accent <- !root.form.controlled;
+            title <- root.form.controlled?@tr("motor-disable"):@tr("motor-add");run=>{root.send("drive",0);}}
+        motor-attach := Tool {visible <- !root.form.lift;x:317px;y:77px;width:257px;danger <- root.form.attached;
+            title <- root.form.attached?@tr("motor-remove"):@tr("motor-attach");run=>{root.send("attach",0);}}
+        if !root.form.lift && (!root.form.attached || (root.form.tab==0 && !root.form.controlled)) : Rectangle {
+            x:20px;y:143px;width:550px;height:240px;background:#102033;border-radius:8px;
+            Text {x:26px;y:29px;width:495px;height <- root.form.side?138px:182px;vertical-alignment:center;wrap:word-wrap;font-size:15px;color:#c2d4e7;
+                text <- root.form.side?(root.form.attached?@tr("platform-script"):@tr("platform-tip")):root.form.attached?@tr("motor-script"): @tr("motor-start");}
+            add-lift := Tool {visible <- root.form.side && !root.form.attached;x:24px;y:178px;width:217px;title <- @tr("platform-lift");run=>{root.send("lift",0);}}
+        }
+        if root.form.lift : Rectangle {
+            x:20px;y:78px;width:550px;height:321px;background:#00000000;
+            lift-on := Tool {x:0px;width:256px;title <- root.form.lift-enabled?@tr("enabled"):@tr("disabled");play-action <- root.form.lift-enabled;run=>{root.send("lift-power",0);}}
+            remove-lift := Tool {x:283px;width:270px;danger:true;title <- @tr("platform-remove");run=>{root.send("lift",0);}}
+            MotorValue {y:75px;label <- @tr("collision-width");low:1;high:20000;value <- root.form.lift-width;edit(n)=>{root.send("lift-width",n);}}
+            MotorValue {x:195px;y:75px;label <- @tr("platform-top");low:-32768;high:32767;value <- root.form.lift-offset;edit(n)=>{root.send("lift-offset",n);}}
+            Text {y:176px;width:523px;height:112px;wrap:word-wrap;font-size:15px;color:#abc6de;text <- @tr("platform-lift-tip");}
+        }
+        if root.form.tab==0 && root.form.controlled : Rectangle {
+            x:19px;y:141px;width:556px;height:271px;background:#00000000;
+            MotorValue {label <- @tr("binding-speed");low:1;value <- root.form.speed;edit(n)=>{root.send("speed",n);}}
+            MotorValue {x:194px;label <- root.form.side?@tr("platform-climb"):@tr("motor-accel");high:60000;value <- root.form.side?root.form.climb:root.form.accel;edit(n)=>{root.send(root.form.side?"climb":"accel",n);}}
+            MotorValue {x:389px;label <- root.form.side?@tr("platform-fall"):@tr("motor-heading");low <- root.form.side?1:-180;high <- root.form.side?60000:180;value <- root.form.side?root.form.fall:root.form.heading;edit(n)=>{root.send(root.form.side?"fall":"heading",n);}}
+            MetricLabel {y:90px;width:162px;label <- @tr("motor-action");}
+            motor-bind := Tool {y:117px;width:165px;title <- root.form.jump-action==""?@tr("disabled"):root.form.jump-action;
+                description <- @tr("motor-cycle");run=>{root.send("binding",1);}}
+            MotorValue {x:194px;y:90px;label <- @tr("motor-impulse");low:1;value <- root.form.jump-speed;edit(n)=>{root.send("jump",n);}}
+            MotorValue {x:389px;y:90px;label <- @tr("motor-release");high:100;value <- root.form.release;edit(n)=>{root.send("release",n);}}
+            MotorValue {y:182px;label <- @tr("motor-buffer");high:5000;value <- root.form.buffer;edit(n)=>{root.send("buffer",n);}}
+            MotorValue {x:194px;y:182px;label <- @tr("motor-grace");high:5000;value <- root.form.grace;edit(n)=>{root.send("grace",n);}}
+            MotorValue {x:389px;y:182px;label <- root.form.side?@tr("platform-gravity"):@tr("motor-gravity");low <- root.form.side?1:-100000;high <- root.form.side?60000:100000;value <- root.form.gravity;edit(n)=>{root.send("gravity",n);}}
+        }
+        if root.form.side && root.form.tab==1 && root.form.attached : Rectangle {
+            x:19px;y:141px;width:556px;height:271px;background:#00000000;
+            MotorValue {label <- @tr("collision-width");low:1;high:2000;value <- root.form.body-w;edit(n)=>{root.send("body-w",n);}}
+            MotorValue {x:194px;label <- @tr("volume-height");low:1;high:2000;value <- root.form.body-h;edit(n)=>{root.send("body-h",n);}}
+            MotorValue {x:389px;label <- @tr("motor-step");high:2000;value <- root.form.step-height;edit(n)=>{root.send("step",n);}}
+            platform-face := Tool {y:96px;width:166px;play-action <- root.form.facing;title <- @tr("platform-face");run=>{root.send("face",0);}}
+            platform-inherit := Tool {x:194px;y:96px;width:166px;play-action <- root.form.inherit;title <- @tr("motor-inherit");run=>{root.send("inherit",0);}}
+            platform-respawn := Tool {x:389px;y:96px;width:166px;play-action <- root.form.respawn;title <- @tr("platform-respawn");run=>{root.send("respawn",0);}}
+            Text {y:160px;width:526px;height:87px;wrap:word-wrap;color:#acc6df;font-size:14px;text <- @tr("platform-body-tip");}
+        }
+        if !root.form.side && root.form.tab==1 && root.form.attached : Rectangle {
+            x:19px;y:141px;width:556px;height:271px;background:#00000000;
+            MotorValue {label <- @tr("motor-radius");low:1;value <- root.form.radius;edit(n)=>{root.send("radius",n);}}
+            MotorValue {x:194px;label <- @tr("motor-length");value <- root.form.segment;edit(n)=>{root.send("segment",n);}}
+            MotorValue {x:389px;label <- @tr("motor-step");low:-1;value <- root.form.step-height;edit(n)=>{root.send("step",n);}}
+            MotorValue {y:90px;label <- @tr("motor-snap");low:-1;value <- root.form.snap;edit(n)=>{root.send("snap",n);}}
+            MotorValue {x:194px;y:90px;label <- @tr("motor-slope");low:-1;high:89;value <- root.form.slope;edit(n)=>{root.send("slope",n);}}
+            MotorValue {x:389px;y:90px;label <- @tr("motor-mass");high:100000;value <- root.form.mass;edit(n)=>{root.send("mass",n);}}
+            motor-support := Tool {y:197px;width:166px;play-action <- root.form.supports;title <- @tr("motor-support");run=>{root.send("support",0);}}
+            motor-inherit := Tool {x:194px;y:197px;width:166px;play-action <- root.form.inherit;title <- @tr("motor-inherit");run=>{root.send("inherit",0);}}
+            motor-reports := Tool {x:389px;y:197px;width:166px;play-action <- root.form.reports;title <- @tr("motor-hits");run=>{root.send("hits",0);}}
+        }
+        if root.form.tab==2 && root.form.attached : Rectangle {
+            x:19px;y:141px;width:556px;height:271px;background:#00000000;
+            MotorValue {label <- @tr("motor-extra");high:32;value <- root.form.extra;edit(n)=>{root.send("extra",n);}}
+            MotorValue {x:194px;label <- @tr("motor-boost");high:100000;value <- root.form.air-speed;edit(n)=>{root.send("air",n);}}
+            motor-air-control := Tool {visible <- !root.form.side;x:389px;y:27px;width:166px;play-action <- root.form.control;title <- @tr("motor-control");run=>{root.send("control",0);}}
+            MotorValue {y:90px;label <- @tr("motor-wall-slide");high:100000;value <- root.form.wall-slide;edit(n)=>{root.send("slide",n);}}
+            MotorValue {x:194px;y:90px;label <- @tr("motor-wall-jump");high:100000;value <- root.form.wall-jump;edit(n)=>{root.send("push",n);}}
+            MotorValue {x:389px;y:90px;label <- @tr("motor-wall-lock");high:5000;value <- root.form.wall-lock;edit(n)=>{root.send("lock",n);}}
+            motor-defaults := Tool {x:0px;y:200px;width:235px;title <- @tr("motor-reset");run=>{root.send("reset",0);}}
+        }
+    }
+    Rectangle {x:18px;y:518px;width:1064px;height:37px;border-radius:6px;background <- root.failed?#3b202a:#142231;
+        MetricLabel {x:13px;y:7px;width:1039px;ink <- root.failed?#ffabb1:#a9c4df;
+            label <- root.failed?root.notice:root.form.side?@tr("platform-help"):root.form.tab==1?@tr("motor-auto"):root.form.tab==2?@tr("motor-air-help"):@tr("motor-help");}
+    }
+}

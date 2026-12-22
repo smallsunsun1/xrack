@@ -28,6 +28,8 @@ pub(super) struct ViewState {
 }
 #[derive(Default)]
 pub(super) struct Levels {
+    pub saves: Option<PathBuf>,
+    pub interface: crate::interface::ProjectInterface,
     pub blueprints: crate::desktop::logic::assets::Catalog,
     pub materials: crate::desktop::materials::catalog::Library,
     pub catalog: SceneCatalog,
@@ -43,6 +45,13 @@ pub(super) struct Levels {
 pub(super) use crate::player::{read_catalog, scene_path};
 
 impl Editor {
+    pub(super) fn level_name(&self) -> &str {
+        self.levels
+            .catalog
+            .names()
+            .get(self.levels.index)
+            .map_or("scene", String::as_str)
+    }
     pub(super) fn project_levels(
         dir: &Path,
         profile: super::GameProfile,
@@ -61,7 +70,9 @@ impl Editor {
     ) -> io::Result<Self> {
         let root = dir.canonicalize()?;
         let (catalog, original) = read_catalog(&root)?;
-        let profile = profile.resolve(&catalog)?;
+        let mut profile = profile.resolve(&catalog)?;
+        let interface = crate::interface::ProjectInterface::load(&root, &catalog, &profile)?;
+        profile.configure_play(&catalog, &interface);
         let index = catalog.entry();
         let (db, assets) = project::read_assets(&root)?;
         let (file, doc) = Self::level_document(
@@ -94,6 +105,8 @@ impl Editor {
             );
         }
         editor.levels = Levels {
+            saves: None,
+            interface,
             materials: crate::desktop::materials::catalog::Library::load(&root)?,
             blueprints: crate::desktop::logic::assets::Catalog::load(
                 &root,
@@ -135,21 +148,62 @@ impl Editor {
         super::terrain_mesh(map)?;
         let next = if let Some(old) = &self.session {
             self.inspector.validate(map)?;
+            crate::board::validate(map, &self.images)?;
+            crate::play::validate_audio(map, &self.sounds)?;
             super::workbench::motion::validate(map, &self.assets)?;
             let plan = super::logic::host::live::Plan::new(self.scene_marks(index), None);
             let mut session = if old.preview_dir.is_some() {
                 play::partition_preview(map, self.inspector.profile(), plan)?
+            } else if let Some(saves) = &self.levels.saves
+                && let slot = saves.join(format!("{}.xrsave", self.levels.catalog.names()[index]))
+                && slot.try_exists()?
+            {
+                if !slot.symlink_metadata()?.is_file() {
+                    return Err(invalid("Expected a regular save file"));
+                }
+                let game = self.inspector.profile().load(map, &slot, plan)?;
+                if game
+                    .campaign()
+                    .is_some_and(|c| c.progress.route.current != self.levels.catalog.names()[index])
+                {
+                    return Err(invalid("Saved progress belongs to another level"));
+                }
+                game
             } else {
                 self.inspector.profile().start(map, plan)?
             };
-            session
-                .runtime
-                .app
-                .pause(old.runtime.app.paused() || session.actors.monitor.hit.is_some());
+            if let Some(campaign) = old.campaign() {
+                use xrack_game::campaign::Destination;
+                let route = match self.gameplay.transition.target() {
+                    Some((target, route)) if *target == index => route.clone(),
+                    Some(_) => return Err(invalid("Another scene is loading")),
+                    None => {
+                        campaign
+                            .progress
+                            .route
+                            .plan(
+                                &self.levels.catalog,
+                                Destination::Replace(self.levels.catalog.names()[index].clone()),
+                            )?
+                            .1
+                    }
+                };
+                session.bring_players(old, route)?;
+            }
+            session.pause(old.runtime.app.paused() || session.actors.monitor.hit.is_some());
+            if let Some(saves) = &self.levels.saves
+                && session.campaign().is_some()
+            {
+                let slot = saves.join(format!("{}.xrsave", self.levels.catalog.names()[index]));
+                old.save(self.doc.current(), &self.progress_path())?;
+                session.save(map, &slot)?;
+                crate::player::mark_scene(&slot)?;
+            }
             Some(session)
         } else {
             None
         };
+        self.keep_recording()?;
         let mut slot = self
             .levels
             .parked
@@ -206,6 +260,9 @@ impl Editor {
                 self.preview = view.preview;
                 self.work.isolate = view.isolate;
             }
+        }
+        if self.session.is_some() {
+            self.preview = !crate::board::flat(self.doc.current());
         }
         self.panels = Default::default();
         self.panels.scene_page = index / 7;

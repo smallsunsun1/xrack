@@ -451,7 +451,6 @@ impl MapFile {
     }
     /// Native scenes are self contained. Preserve foreign metadata only
     /// when explicitly saving a Tiled file.
-
     pub fn snapshot(&self, map: &WorldMap) -> io::Result<Vec<u8>> {
         if self.is_scene() {
             map.to_scene()
@@ -1012,6 +1011,9 @@ impl WorldMap {
         let budget = reconcile("Detail budget", &a, &b, &c, &mut choose)?;
         let [a, b, c] = take!(stream_quality);
         let quality = reconcile("Streaming quality", &a, &b, &c, &mut choose)?;
+        let tile_layers = crate::atlas::merge_layers(take!(tile_layers), &mut choose)?;
+        let [a, b, c] = take!(tileset);
+        let tileset = reconcile("Tile artwork", &a, &b, &c, &mut choose)?;
         let [a, b, c] = take!(terrain);
         let terrain = if b == a {
             c
@@ -1034,6 +1036,8 @@ impl WorldMap {
             ));
         };
         scene.gpu_models = gpu_models;
+        scene.tileset = tileset;
+        scene.tile_layers = tile_layers;
         scene.layers = layers;
         scene.material_calls = material_calls;
         scene.indirect_light = light;

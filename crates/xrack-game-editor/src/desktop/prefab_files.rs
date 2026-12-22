@@ -52,6 +52,7 @@ impl Editor {
         if let Ok(kind) = crate::resources::Kind::from_path(&path) {
             use crate::resources::Kind;
             let expected = match kind {
+                Kind::Audio => "gizmo-prefab-mix",
                 Kind::Material => "gizmo-prefab-material",
                 Kind::Animation => "gizmo-prefab-animation",
                 Kind::Particles => "gizmo-prefab-effect",
@@ -131,6 +132,7 @@ impl Editor {
             "gizmo-prefab-import"
             | "gizmo-prefab-material"
             | "gizmo-prefab-animation"
+            | "gizmo-prefab-mix"
             | "gizmo-prefab-effect" => {
                 let file = File::open(&path)?;
                 if !file.metadata()?.is_file() {
@@ -202,6 +204,7 @@ impl Editor {
                     "Retarget",
                 ],
             ),
+            "gizmo-prefab-mix" => ("Apply audio mix", &["AudioMix"]),
             "gizmo-prefab-effect" => ("Apply particle effect", &["ParticleEffect"]),
             _ => return Err(invalid("Unknown prefab channel")),
         };

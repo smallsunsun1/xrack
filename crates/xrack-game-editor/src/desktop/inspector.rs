@@ -15,6 +15,7 @@ pub struct Inspector {
     pages: usize,
     assets: Vec<String>,
     textures: Vec<String>,
+    sounds: Vec<String>,
 }
 fn label(path: &str, p: &Property) -> String {
     if p.kind == FieldKind::Length {
@@ -59,6 +60,7 @@ impl Inspector {
             pages: 1,
             assets: vec![String::new()],
             textures: vec![String::new()],
+            sounds: vec![String::new()],
         })
     }
     pub fn assets(&mut self, keys: impl Iterator<Item = String>) {
@@ -69,9 +71,17 @@ impl Inspector {
         self.textures.truncate(1);
         self.textures.extend(keys)
     }
+    pub fn sounds(&mut self, bank: &crate::assets::Sounds) -> io::Result<()> {
+        self.profile.bind_sounds(bank)?;
+        self.sounds.truncate(1);
+        self.sounds.extend(bank.keys().cloned());
+        Ok(())
+    }
     fn choices(&self, name: &str) -> &[String] {
-        if name == "MaterialGraph" {
+        if matches!(name, "MaterialGraph" | "Flipbook") {
             &self.textures
+        } else if name == "SoundSource" {
+            &self.sounds
         } else {
             &self.assets
         }
@@ -83,11 +93,22 @@ impl Inspector {
             super::workbench::blend::validate_states(map, p.id)?;
         }
         map.validate_assets(&self.profile, |key| {
-            self.assets.iter().chain(&self.textures).any(|k| k == key)
+            self.assets
+                .iter()
+                .chain(&self.textures)
+                .chain(&self.sounds)
+                .any(|k| k == key)
         })
     }
     pub fn profile(&self) -> &super::GameProfile {
         &self.profile
+    }
+    pub(super) fn configure_play(
+        &mut self,
+        catalog: &xrack_game::scenes::SceneCatalog,
+        ui: &crate::interface::ProjectInterface,
+    ) {
+        self.profile.configure_play(catalog, ui);
     }
     pub fn registry(&self) -> &Registry {
         &self.profile
@@ -237,7 +258,7 @@ impl Inspector {
                     (
                         k.clone(),
                         if k.is_empty() {
-                            if name == "MaterialGraph" {
+                            if matches!(name, "MaterialGraph" | "Flipbook") {
                                 "No texture".to_owned()
                             } else {
                                 "Default mesh".to_owned()
@@ -395,7 +416,7 @@ impl Inspector {
                                 .map_or(value, |v| v.label)
                                 .to_owned(),
                             FieldKind::Asset if value.is_empty() => {
-                                if name == "MaterialGraph" {
+                                if matches!(name.as_str(), "MaterialGraph" | "Flipbook") {
                                     "No texture".into()
                                 } else {
                                     "Default mesh".into()

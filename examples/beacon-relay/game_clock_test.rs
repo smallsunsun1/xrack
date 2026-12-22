@@ -301,7 +301,7 @@ fn suspension_and_time_scale_keep_the_same_fixed_simulation_step()
         assert!((aot.get_player_x() - (1.0 + 4.0 * tick as f64 / 60.0)).abs() < 1e-12);
         verify_views(&aot, &interp);
     }
-    verify_board_and_scene(&aot, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0]);
-    verify_board_and_scene(&interp, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0]);
+    verify_board_and_scene(&aot, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0])?;
+    verify_board_and_scene(&interp, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0])?;
     Ok(())
 }

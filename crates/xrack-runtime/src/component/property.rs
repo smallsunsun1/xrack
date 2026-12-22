@@ -707,14 +707,26 @@ impl ItemMounts {
     }
 }
 
+// Delay construction *and* link the destructor through the allocation. An
+// ordinary OnceCell<T> still pulls every game service's Drop implementation
+// into applications that never create one (notably small browser UIs).
+#[derive(Default)]
+pub(crate) struct ComponentService<T>(OnceCell<Box<dyn std::borrow::Borrow<T>>>);
+
+impl<T: Default + 'static> ComponentService<T> {
+    pub(crate) fn get(&self) -> &T {
+        self.0.get_or_init(|| Box::<T>::default()).as_ref().borrow()
+    }
+}
+
 /// A dependency on the lifetime of a component that owns a weak binding.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ComponentLifetime {
     item_mounts: ItemMounts,
     loader_mount: OnceCell<crate::LoaderMount>,
-    physics: crate::scene3d::physics::PhysicsBodyScope,
-    pub(crate) spawn: OnceCell<Box<crate::world::SpawnContext>>,
+    physics: ComponentService<crate::scene3d::physics::PhysicsBodyScope>,
+    pub(crate) spawn: ComponentService<crate::world::SpawnContext>,
     pub(crate) services: OnceCell<Box<crate::world::bridge::NativeServices>>,
     signal: OnceCell<ChangeSignal>,
     pub(crate) weak: crate::event_loop::WeakRegistration,
@@ -729,7 +741,7 @@ impl ComponentLifetime {
         group: &str,
         imported: impl Fn(&str) -> Option<crate::scene3d::MeshAsset>,
     ) -> bool {
-        self.physics.sync(world, bodies, group, imported)
+        self.physics.get().sync(world, bodies, group, imported)
     }
 
     #[doc(hidden)]
@@ -740,7 +752,9 @@ impl ComponentLifetime {
         group: &str,
         imported: impl Fn(&str) -> Option<crate::scene3d::MeshAsset>,
     ) -> bool {
-        self.physics.sync_records(world, bodies, group, imported)
+        self.physics
+            .get()
+            .sync_records(world, bodies, group, imported)
     }
 
     #[doc(hidden)]
@@ -753,6 +767,7 @@ impl ComponentLifetime {
         imported: impl Fn(&str) -> Option<crate::scene3d::MeshAsset>,
     ) -> bool {
         self.physics
+            .get()
             .reconcile(world, bodies, Some(joints), group, imported)
     }
 
@@ -766,6 +781,7 @@ impl ComponentLifetime {
         imported: impl Fn(&str) -> Option<crate::scene3d::MeshAsset>,
     ) -> bool {
         self.physics
+            .get()
             .sync_scene_records(world, bodies, joints, group, imported)
     }
 

@@ -23,7 +23,10 @@ fn launch(desktop: &xrack_platform_winit::Desktop) -> Result<(), String> {
     let host = profile().map_err(|e| e.to_string())?;
     let (ui, active) = studio_player::mount(&root, host, INDEX, payload).map_err(|e| e.to_string())?;
     let window = desktop.open_game(ui, xrack_platform_winit::GameGpuBudget::mobile())?;
-    window.set_system_bars(Default::default())?;
+    window.set_system_bars(xrack_platform_winit::MobileSystemBars {
+        content: xrack_platform_winit::SystemBarContent::Light,
+        ..Default::default()
+    })?;
     #[cfg(target_os = "ios")]
     window.set_display_link_rendering(
         std::env::var_os("XRACK_IOS_DISPLAY_LINK").is_none_or(|v| v != "0"),
@@ -70,24 +73,43 @@ fn portrait_and_landscape_render_with_touch_controls() -> Result<(), Box<dyn std
     if let Some(path) = std::env::var_os("XRACK_PLAYER_CAPTURE") {
         first.write_png(std::fs::File::create_new(path)?)?;
     }
-    ui.click("pause-button");
+    let custom = ui.component().get_project_hud();
+    if custom {
+        let slot=ui.component().dynamic_container("game-hud-slot").ok_or("No custom HUD slot")?;
+        assert_eq!(slot.render().len(),1);
+        ui.update(|p|{p.set_paused(true);p.emit_command("pause".into(),0.,0.);});
+    } else {
+        ui.click("pause-button");
+    }
     assert!(ui.component().get_paused());
     active(false);
     active(true);
     assert!(ui.component().get_paused());
-    ui.click("pause-button");
+    if custom {
+        ui.update(|p|{p.set_paused(false);p.emit_command("resume".into(),0.,0.);});
+    } else {
+        ui.click("pause-button");
+    }
     ui.resize(Size::new(844., 390.));
     if ui.component().get_multiple() {
         let level = ui.component().get_level();
-        ui.click("next-button");
+        if custom {
+            ui.update(|p|p.emit_command("next".into(),0.,0.));
+        } else {
+            ui.click("next-button");
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while ui.component().get_level() == level && std::time::Instant::now() < deadline {
+        while (ui.component().get_level()==level || ui.component().get_loading_level()) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
             ui.advance_frame(std::time::Duration::from_millis(17));
         }
         assert_ne!(ui.component().get_level(), level);
+        assert!(!ui.component().get_loading_level());
     }
     let second = renderer.snapshot(ui.scene(), 844, 390, 1., ui.input())?;
+    if let Some(path) = std::env::var_os("XRACK_PLAYER_LANDSCAPE_CAPTURE") {
+        second.write_png(std::fs::File::create_new(path)?)?;
+    }
     for image in [first, second] {
         assert!(image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]));
     }

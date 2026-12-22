@@ -1,10 +1,7 @@
 use crate::input::ElementId;
 use crate::{ControlInput, LayoutNode, Target, menu::MenuPopup};
-use std::{
-    fmt,
-    str::FromStr,
-    time::{Duration, Instant},
-};
+use std::{fmt, str::FromStr, time::Duration};
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{ActionKey, ControlAction, Node, RowKey};
 

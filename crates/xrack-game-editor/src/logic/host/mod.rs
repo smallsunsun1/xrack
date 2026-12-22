@@ -1,6 +1,7 @@
 //! The game supplies two integers and consumes ordinary XRack signals. Only the
 //! interpreter executes expressions and branches. A shared instance is safe for
 //! this property-free, synchronous subset, with fresh outputs on every call.
+mod cache;
 pub mod live;
 use super::{
     ActorSource, NAME,
@@ -8,6 +9,9 @@ use super::{
     invalid,
     ports::Endpoint,
     source::{FILE, Projection},
+};
+pub use cache::{
+    ScriptCacheStats, ScriptPreparation, clear_script_cache, prepare_scripts, script_cache_stats,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -26,7 +30,7 @@ use xrack_interpreter::{
 };
 use xrack_runtime::{Connection, Value};
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
 pub struct Output {
     pub drive: Option<[i32; 2]>,
     pub pose: Option<(i32, i32)>,
@@ -46,6 +50,7 @@ impl Output {
         value
     }
 }
+#[derive(serde::Serialize)]
 pub struct Stop {
     pub line: usize,
     pub column: usize,
@@ -84,10 +89,42 @@ impl Binding {
         reg: &Registry,
         trace: Option<Rc<RefCell<Trace>>>,
     ) -> io::Result<Self> {
+        if trace.is_none() {
+            return Self::cached(&doc.text, reg);
+        }
+        let program = Self::compile(doc, trace)?;
+        Self::bind(doc, reg, &program)
+    }
+    fn cached(source: &str, reg: &Registry) -> io::Result<Self> {
+        let prepared = cache::program(source)?;
+        Self::bind(&prepared.doc, reg, &prepared.program)
+    }
+    fn compile(doc: &Projection, trace: Option<Rc<RefCell<Trace>>>) -> io::Result<Program> {
         let ast =
             xrack_compiler::parse_document(&doc.text, FILE, Some(&[])).map_err(io::Error::other)?;
         let (module, _) = xrack_compiler::prepare_runtime_module(&ast, FILE, Some(&[]))
             .map_err(io::Error::other)?;
+        // Actor graphs can select and compare short messages. Check the
+        // typed expression rather than rejecting numeric + in mixed scripts.
+        // Concatenating repeated local strings could expand exponentially
+        // before reaching the bounded host interface.
+        {
+            use xrack_compiler::mlir::OperationKind;
+            let mut work: Vec<_> = module.operations().collect();
+            while let Some(op) = work.pop() {
+                if matches!(op.kind(), OperationKind::Concat | OperationKind::Binary)
+                    && op
+                        .result(0)
+                        .is_some_and(|r| matches!(r.xr_type(), Ok(xrack_parser::ast::Type::String)))
+                {
+                    return Err(io::Error::other(format!(
+                        "L{} · Use literals or select existing strings in actor graphs",
+                        op.span().line
+                    )));
+                }
+                work.extend(op.children());
+            }
+        }
         let program = if let Some(log) = trace {
             let debug = Rc::new(Debugger::new(move |_, stop| {
                 if let Some(loc) = stop.frames.first().and_then(|f| f.location.as_ref()) {
@@ -123,6 +160,9 @@ impl Binding {
         } else {
             Program::from_module(&module).map_err(io::Error::other)?
         };
+        Ok(program)
+    }
+    fn bind(doc: &Projection, reg: &Registry, program: &Program) -> io::Result<Self> {
         let instance = program.create("ActorLogic").map_err(io::Error::other)?;
         let signals = Rc::new(Cell::new(Output::default()));
         let out = signals.clone();
@@ -315,6 +355,7 @@ struct Evaluation {
 }
 #[derive(Default)]
 pub struct Actors {
+    pub preparation: ScriptPreparation,
     pub monitor: live::Monitor,
     bindings: BTreeMap<String, Binding>,
     events: BTreeMap<String, xrack_ecs::Callable>,
@@ -322,6 +363,7 @@ pub struct Actors {
 }
 impl Actors {
     pub fn load(map: &WorldMap, reg: &Registry) -> io::Result<Self> {
+        let before = script_cache_stats();
         let mut actors = Self::default();
         let mut shared = BTreeMap::new();
         for obj in &map.objects {
@@ -332,6 +374,7 @@ impl Actors {
             {
                 let asset = crate::play::read::<ActorSource>(map, obj.id, NAME)
                     .ok_or_else(|| invalid("Cannot read XRack Source"))?;
+                actors.preparation.actors += 1;
                 if !asset.shared.is_empty() {
                     let first = shared
                         .entry(asset.shared.clone())
@@ -344,13 +387,12 @@ impl Actors {
                     }
                 }
                 if !actors.bindings.contains_key(&asset.source) {
-                    if actors.bindings.len() >= 64 {
+                    if actors.bindings.len() >= 256 {
                         return Err(invalid(
-                            "Scene supports up to 64 different versions XRack Logic source",
+                            "A scene supports up to 256 distinct XRack actor sources",
                         ));
                     }
-                    let binding = Projection::parse(&asset.source)
-                        .and_then(|doc| Binding::new(&doc, reg, None))
+                    let binding = Binding::cached(&asset.source, reg)
                         .map_err(|e| io::Error::other(format!("#{} · {FILE} · {e}", obj.id)))?;
                     for event in &binding.events {
                         actors
@@ -373,6 +415,11 @@ impl Actors {
                 }
             }
         }
+        let after = script_cache_stats();
+        actors.preparation.sources = actors.bindings.len();
+        actors.preparation.compiled = after.compilations - before.compilations;
+        actors.preparation.reused = after.hits - before.hits;
+        actors.preparation.compile_ns = after.compile_ns - before.compile_ns;
         Ok(actors)
     }
     pub fn listens(&self, name: &str) -> bool {
@@ -504,16 +551,26 @@ impl Actors {
         let mut messages = BTreeMap::<Entity, Vec<Delivery>>::new();
         if deliver {
             for (name, event) in &self.events {
+                let mut invalid_event = false;
                 event.events(world, |sender, args| {
                     if let Some(subscribers) = subscriptions.get(&(sender, name.as_str())) {
+                        if args.iter().any(|v| !v.valid()) {
+                            invalid_event = true;
+                            return;
+                        }
                         for &(to, alias) in subscribers {
                             messages.entry(to).or_default().push((
                                 alias.to_string(),
-                                args.iter().copied().map(super::ports::from_host).collect(),
+                                args.iter().cloned().map(super::ports::from_host).collect(),
                             ));
                         }
                     }
                 });
+                if invalid_event {
+                    return Err(io::Error::other(format!(
+                        "Invalid arguments for actor signal {name}"
+                    )));
+                }
             }
         }
         let mut pending = xrack_ecs::Commands::default();

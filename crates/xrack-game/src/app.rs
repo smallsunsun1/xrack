@@ -196,7 +196,9 @@ impl<H: GameHost> GameApp<H> {
             delta: self.time.delta,
         };
         before(&mut self.world, next)?;
-        if self.time.tick == 0 {
+        // A host can seed the initial poses before handling its first input.
+        // Re-seeding here would turn that movement into a teleport at tick 0.
+        if self.time.tick == 0 && !self.graph.initialized() {
             self.propagate();
         }
         self.world.advance_events();

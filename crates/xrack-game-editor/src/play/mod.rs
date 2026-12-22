@@ -1,6 +1,18 @@
 //! The editor owns only authoring data. Each preview has its own ECS and physics world.
+mod audio;
+mod campaign;
+mod views;
+pub use views::PlayerView;
+mod character;
+mod controls;
+mod detection;
+mod platform;
+mod recording;
+mod sprite;
 use super::{dimensions, invalid, logic};
+pub use audio::{AudioMode, validate_audio};
 use logic::host::live::Plan;
+pub use recording::ActionReplay;
 use std::path::Path;
 use std::{collections::BTreeMap, io, time::Duration};
 use xrack_ecs::EntityRef;
@@ -9,7 +21,9 @@ use xrack_ecs::Resource;
 use xrack_ecs::{
     AssetRef, Component, EditError, Read, Reflect, Registry, Schedule, System, World, Write,
 };
-use xrack_game::activity::{ActivityPlugin, Facts, Sequence, Started};
+use xrack_game::activity::{ActivityPlugin, ActorTimer, Facts, Sequence, Started, TimerElapsed};
+use xrack_game::atlas::Flipbook;
+use xrack_game::navigation::TopDownController;
 use xrack_game::{
     FixedTime,
     save::SceneSave,
@@ -34,7 +48,8 @@ use xrack_game::{
     physics::{CharacterMotor, Vehicle},
     transit::{Junction, LaneGraph, TransitPlugin, Traveler},
 };
-const STEP: Duration = Duration::from_millis(20);
+/// Simulation interval shared by local Play, recorded inputs and offline capture.
+pub const STEP: Duration = Duration::from_millis(20);
 const NAME: &str = "Motion";
 
 #[derive(Component, Reflect, Default, Clone, Copy)]
@@ -139,6 +154,13 @@ impl Default for Collider {
 impl Collider {
     pub fn extent(self) -> f64 {
         f64::from(self.radius) * 0.01
+    }
+    pub fn shape(self) -> Shape {
+        let r = self.extent();
+        match self.shape {
+            Geometry::Sphere => Shape::Sphere(r),
+            Geometry::Box => Shape::Box(Vector3D::new(2. * r, 2. * r, 2. * r)),
+        }
     }
 }
 #[derive(Component, Reflect, Clone)]
@@ -291,6 +313,46 @@ fn scene_cues(
 }
 
 fn expose(r: &mut Registry) -> Result<(), EditError> {
+    audio::expose(r)?;
+    controls::expose(r)?;
+    detection::expose(r)?;
+    platform::expose(r)?;
+    sprite::expose(r)?;
+    r.register_method::<ActorTimer, (i64, bool), ()>(
+        "ActorTimer",
+        "start-timer",
+        &["ticks", "repeat"],
+        |timer, (ticks, repeat)| {
+            timer
+                .start(
+                    ticks.try_into().map_err(|_| EditError::InvalidValue)?,
+                    repeat,
+                )
+                .map_err(|_| EditError::InvalidValue)
+        },
+    )?;
+    r.register_method::<ActorTimer, (), ()>("ActorTimer", "stop-timer", &[], |timer, ()| {
+        timer.stop();
+        Ok(())
+    })?;
+    r.register_method::<ActorTimer, (bool,), ()>(
+        "ActorTimer",
+        "pause-timer",
+        &["paused"],
+        |timer, (paused,)| {
+            timer.paused = paused;
+            Ok(())
+        },
+    )?;
+    r.register_query::<ActorTimer, (), i64>("ActorTimer", "timer-left", &[], |timer, ()| {
+        Ok(i64::from(timer.remaining))
+    })?;
+    r.register_event::<ActorTimer, TimerElapsed, (i64, i64)>(
+        "ActorTimer",
+        "timer-elapsed",
+        &["count", "total"],
+        |e| Some((e.actor, (e.count.into(), e.total.into()))),
+    )?;
     r.register_event::<xrack_game::effects::Feedback,xrack_game::effects::FeedbackEvent,(i64,i64)>(
         "Feedback","play-cue",&["sound","particles"],|e|Some((e.entity,(e.cue.sound.into(),e.cue.particles.into()))))?;
     r.register_event::<xrack_game::objectives::QuestLog,xrack_game::objectives::QuestAdvanced,(i64,bool)>(
@@ -322,7 +384,7 @@ fn expose(r: &mut Registry) -> Result<(), EditError> {
             .map_err(|_| EditError::InvalidValue)
         },
     )?;
-    r.register_method::<Inventory, (i64,), i64>(
+    r.register_query::<Inventory, (i64,), i64>(
         "Inventory",
         "item-count",
         &["item"],
@@ -343,24 +405,7 @@ fn expose(r: &mut Registry) -> Result<(), EditError> {
                 .then_some((event.recipient, (event.item.id.into(), event.count.into())))
         },
     )?;
-    r.register_method::<CharacterMotor, ([f64; 3],), ()>(
-        "CharacterMotor",
-        "set-velocity",
-        &["velocity"],
-        |motor, (velocity,)| {
-            if velocity.into_iter().any(|v| v.abs() > 10000.) {
-                return Err(EditError::InvalidValue);
-            }
-            motor.velocity = velocity;
-            Ok(())
-        },
-    )?;
-    r.register_method::<CharacterMotor, (), [f64; 3]>(
-        "CharacterMotor",
-        "read-velocity",
-        &[],
-        |motor, ()| Ok(motor.velocity),
-    )?;
+    character::expose(r)?;
     r.register_method::<Appearance, (i64,), i64>(
         "Appearance",
         "turn-by",
@@ -368,6 +413,16 @@ fn expose(r: &mut Registry) -> Result<(), EditError> {
         |a, (degrees,)| {
             a.yaw = (a.yaw + (degrees % 360) as i32).rem_euclid(360);
             Ok(a.yaw.into())
+        },
+    )?;
+    r.register_method::<Appearance, (i64, i64), ()>(
+        "Appearance",
+        "set-pose",
+        &["yaw", "scale"],
+        |a, (yaw, scale)| {
+            a.yaw = yaw.rem_euclid(360) as i32;
+            a.scale = scale.try_into().map_err(|_| EditError::InvalidValue)?;
+            Ok(())
         },
     )?;
     r.register_method::<Appearance, (i64,), ()>(
@@ -454,6 +509,28 @@ fn expose(r: &mut Registry) -> Result<(), EditError> {
 
 fn builtin_registry() -> io::Result<Registry> {
     let mut r = Registry::default();
+    r.register::<xrack_game::audio::SoundSource>("SoundSource")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::audio::SoundListener>("SoundListener")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::audio::AudioMix>("AudioMix")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::view::CameraTarget2D>("CameraTarget2D")
+        .map_err(io::Error::other)?;
+    r.register::<Flipbook>("Flipbook")
+        .map_err(io::Error::other)?;
+    r.register::<ActorTimer>("ActorTimer")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::activity::InputActions>("InputActions")
+        .map_err(io::Error::other)?;
+    r.register::<TopDownController>("TopDownController")
+        .map_err(io::Error::other)?;
+    r.require("TopDownController", "InputActions")
+        .map_err(io::Error::other)?;
+    r.register::<xrack_game::activity::CharacterController3D>("CharacterController3D")
+        .map_err(io::Error::other)?;
+    detection::register(&mut r).map_err(io::Error::other)?;
+    platform::register(&mut r).map_err(io::Error::other)?;
     r.register::<Sequence>("Sequence")
         .map_err(io::Error::other)?;
     r.register::<Junction>("Junction")
@@ -472,6 +549,10 @@ fn builtin_registry() -> io::Result<Registry> {
         .map_err(io::Error::other)?;
     r.register::<CharacterMotor>("CharacterMotor")
         .map_err(io::Error::other)?;
+    for dependency in ["InputActions", "CharacterMotor"] {
+        r.require("CharacterController3D", dependency)
+            .map_err(io::Error::other)?;
+    }
     r.register::<Vehicle>("Vehicle").map_err(io::Error::other)?;
     r.register::<xrack_game::physics::Cabin>("Cabin")
         .map_err(io::Error::other)?;
@@ -649,7 +730,7 @@ pub fn collider(map: &WorldMap, id: u32) -> Option<Collider> {
             .map(|_| Collider::default())
     })
 }
-fn pivot(map: &WorldMap, id: u32) -> f64 {
+pub(crate) fn pivot(map: &WorldMap, id: u32) -> f64 {
     if let Some(motor) = read::<CharacterMotor>(map, id, "CharacterMotor") {
         motor.radius + 0.5 * motor.segment
     } else {
@@ -768,7 +849,92 @@ fn behaviors(world: &mut World, _: &mut xrack_ecs::Commands) {
     }
 }
 #[derive(Component, Default, Clone, Reflect)]
-struct Destination([f64; 2]);
+struct Destination {
+    guarded: bool,
+    retry: u8,
+    goal: [f64; 2],
+    /// Reversed so a reached point can be retired without shifting the list.
+    waypoints: Vec<[f64; 2]>,
+}
+impl Destination {
+    fn plan(
+        map: &WorldMap,
+        world: &World,
+        actor: xrack_ecs::Entity,
+        goal: [f64; 2],
+    ) -> io::Result<Self> {
+        let origin = world
+            .get::<LocalTransform>(actor)
+            .ok_or_else(|| invalid("Missing actor pose"))?
+            .0
+            .origin();
+        if !world.has::<CharacterMotor>(actor)
+            && (world.has::<TopDownController>(actor)
+                || world.has::<xrack_game::physics::Collider2D>(actor))
+        {
+            let space = xrack_game::physics::Space2D::capture(world);
+            let agent = xrack_game::navigation::GroundAgent::for_actor(
+                world,
+                actor,
+                controls::clearance(world, actor),
+            )
+            .ok_or_else(|| invalid("Invalid actor footprint"))?;
+            let path = agent
+                .route(map, &space, goal)
+                .ok_or_else(|| invalid("No traversable route to destination"))?;
+            return Ok(Self::from_path(goal, path, true));
+        }
+        let radius = if let Some(m) = world.get::<CharacterMotor>(actor) {
+            m.radius
+        } else if map.scene.terrain.is_some() {
+            controls::clearance(world, actor)
+        } else {
+            0.
+        };
+        let waypoints = map
+            .ground_route([origin.x, origin.z], goal, radius)
+            .ok_or_else(|| invalid("No traversable route to destination"))?;
+        Ok(Self::from_path(goal, waypoints, false))
+    }
+    fn from_path(goal: [f64; 2], mut waypoints: Vec<[f64; 2]>, guarded: bool) -> Self {
+        // Bound checkpoint records, including winding paths through large maps.
+        waypoints.truncate(xrack_ecs::MAX_LIST_ITEMS);
+        waypoints.reverse();
+        Self {
+            goal,
+            waypoints,
+            guarded,
+            retry: 0,
+        }
+    }
+    fn next(&self) -> [f64; 2] {
+        self.waypoints.last().copied().unwrap_or(self.goal)
+    }
+    fn advance(map: &WorldMap, world: &mut World) {
+        let reached = world
+            .ordered::<Self>()
+            .filter_map(|(actor, d)| {
+                if d.waypoints.len() == 1 && d.next() == d.goal {
+                    return None;
+                }
+                let p = world.get::<LocalTransform>(actor)?.0.origin();
+                let [x, z] = d.next();
+                ((x - p.x).hypot(z - p.z) < 0.005).then_some((actor, d.goal, d.waypoints.len()))
+            })
+            .collect::<Vec<_>>();
+        for (actor, goal, count) in reached {
+            if count > 1 {
+                if let Some(route) = world.get_mut::<Self>(actor) {
+                    route.waypoints.pop();
+                }
+            } else if let Ok(next) = Self::plan(map, world, actor, goal)
+                && let Some(route) = world.get_mut::<Self>(actor)
+            {
+                *route = next;
+            }
+        }
+    }
+}
 // Rebuilt on load. Only the Rust slot writes this transient velocity.
 #[derive(Component, Default)]
 pub struct Drive(pub [i32; 2]);
@@ -849,21 +1015,52 @@ impl Plugin for Movement {
                 Read<Destination>,
                 Optional<Vitals>,
                 Optional<xrack_game::motion::RootMotion>,
-            )>(|_, (mut pose, dest, life, root), _| {
-                if root.is_some() {
+                Optional<CharacterMotor>,
+            )>(|_, (mut pose, dest, life, root, motor), _| {
+                if root.is_some() || motor.is_some() || dest.guarded {
                     return;
                 }
                 if life.is_some_and(|v| !v.alive()) {
                     return;
                 }
                 let p = pose.0.origin();
-                let [x, z] = walk_step([p.x, p.z], dest.0);
+                let [x, z] = walk_step([p.x, p.z], dest.next());
                 pose.set_position(x, p.y, z);
             }),
         );
         plan.system(
-            "studio.root-motion",
+            "studio.character-order",
             &["studio.destination"],
+            System::each::<(
+                Read<LocalTransform>,
+                Read<Destination>,
+                Write<CharacterMotor>,
+                Optional<Vitals>,
+                Optional<xrack_game::activity::CharacterController3D>,
+                Optional<xrack_game::motion::RootMotion>,
+            )>(|_, (pose, dest, mut motor, life, drive, root), _| {
+                if root.is_some() {
+                    return;
+                }
+                motor.velocity = [0.; 3];
+                if life.is_some_and(|v| !v.alive() || v.casting > 0 || v.hurt > 0) {
+                    return;
+                }
+                let p = pose.0.origin();
+                let [x, z] = dest.next();
+                let (dx, dz) = (x - p.x, z - p.z);
+                let d = dx.hypot(dz);
+                if d > 0.001 {
+                    let speed = drive
+                        .map_or(6., |c| f64::from(c.speed) * 0.01)
+                        .min(d / STEP.as_secs_f64());
+                    motor.velocity = [dx * speed / d, 0., dz * speed / d];
+                }
+            }),
+        );
+        plan.system(
+            "studio.root-motion",
+            &["studio.character-order"],
             System::each::<(
                 Write<xrack_game::motion::RootMotion>,
                 Write<CharacterMotor>,
@@ -878,7 +1075,10 @@ impl Plugin for Movement {
                 }
                 let style = style.copied().unwrap_or_default();
                 let p = pose.0.origin();
-                let (dx, dz) = target.map_or((0., 0.), |d| (d.0[0] - p.x, d.0[1] - p.z));
+                let (dx, dz) = target.map_or((0., 0.), |d| {
+                    let [x, z] = d.next();
+                    (x - p.x, z - p.z)
+                });
                 let remaining = dx.hypot(dz);
                 if target.is_some() && remaining < 0.005 {
                     return;
@@ -919,22 +1119,49 @@ fn configure_actor(
     }
     // The scene can render at tick zero, before the first PostUpdate step.
     if world.has::<Animator>(e) && !world.has::<Player>(e) {
+        if let Some(settings) = world.get::<Animator>(e)
+            && world.get::<Flipbook>(e).is_some_and(|s| {
+                s.follow_pose && s.active.is_empty() && s.named(&settings.idle).is_some()
+            })
+        {
+            let idle = settings.idle.clone();
+            if let Some(sprite) = world.get_mut::<Flipbook>(e) {
+                sprite.play_clip(&idle, false)?;
+            }
+        }
         world
             .insert(e, Player::default())
             .map_err(|_| invalid("Cannot initialize animation player"))?;
     }
-    if world
-        .get::<CharacterMotor>(e)
-        .and_then(|m| m.step_height)
-        .is_some_and(|height| height < 0. || !(height as f32).is_finite())
-    {
-        return Err(invalid("Invalid character step height"));
+    if world.get::<CharacterMotor>(e).is_some_and(|m| !m.valid()) {
+        return Err(invalid(
+            "Invalid character capsule, jump, slope or movement settings",
+        ));
     }
     if world
         .get::<xrack_game::physics::Cabin>(e)
         .is_some_and(|c| !c.valid())
     {
         return Err(invalid("Invalid seat offsets"));
+    }
+    if let Some(sprite) = world.get::<Flipbook>(e) {
+        sprite.validate()?;
+    }
+    if let Some(input) = world.get::<xrack_game::activity::InputActions>(e) {
+        input.validate().map_err(invalid)?;
+        if let Some(drive) = world.get::<xrack_game::activity::CharacterController3D>(e) {
+            drive.validate(input).map_err(invalid)?;
+            if world.has::<Brain>(e) || world.has::<xrack_game::motion::RootMotion>(e) {
+                return Err(invalid(
+                    "A local character controller needs exclusive control of its motor",
+                ));
+            }
+        }
+    }
+    detection::validate(world, e)?;
+    platform::validate(world, e, map)?;
+    if let Some(mix) = world.get::<xrack_game::audio::AudioMix>(e) {
+        mix.validate().map_err(invalid)?;
     }
     if world.get::<Sequence>(e).is_some_and(|s| !s.valid()) {
         return Err(invalid("Timeline branches must point forward"));
@@ -954,7 +1181,37 @@ fn configure_actor(
         world.has::<CharacterMotor>(e),
         world.has::<Vehicle>(e),
     ];
+    if world.has::<TopDownController>(e) {
+        if parent.is_some()
+            || special.contains(&true)
+            || world.has::<Brain>(e)
+            || world.has::<Behavior>(e)
+            || world.has::<Patrol>(e)
+            || world
+                .get::<Motion>(e)
+                .is_some_and(|m| m.gravity || m.speed != 0)
+        {
+            return Err(invalid(
+                "Top-down controls require an independent root without another motor",
+            ));
+        }
+        let p = world
+            .get::<LocalTransform>(e)
+            .ok_or_else(|| invalid("Missing ground pose"))?
+            .0
+            .origin();
+        if map
+            .ground_slide([p.x, p.z], [0.; 2], controls::clearance(world, e))
+            .is_none()
+        {
+            return Err(invalid(
+                "Place the controller on clear terrain inside the map",
+            ));
+        }
+    }
     if world.has::<logic::ActorSource>(e)
+        && !world.has::<TopDownController>(e)
+        && !world.has::<xrack_game::platform::PlatformController2D>(e)
         && parent.is_none()
         && !special.contains(&true)
         && !world.has::<Brain>(e)
@@ -1029,6 +1286,26 @@ fn configure_actor(
         ));
     }
     let m = world.get::<Motion>(e).copied().unwrap_or_default();
+    if world
+        .get::<xrack_game::physics::RigidBody2D>(e)
+        .is_some_and(|b| b.kind == xrack_game::physics::BodyKind2D::Dynamic)
+    {
+        if m.gravity
+            || world.has::<Patrol>(e)
+            || world.has::<Behavior>(e)
+            || world.has::<xrack_game::navigation::TopDownController>(e)
+            || world.has::<xrack_game::platform::PlatformController2D>(e)
+        {
+            return Err(invalid(
+                "Dynamic RigidBody2D must own its transform. Use a kinematic body with a controller.",
+            ));
+        }
+        if !world.has::<Velocity>(e) {
+            world
+                .insert(e, Velocity::default())
+                .map_err(|_| invalid("Cannot initialize planar velocity"))?;
+        }
+    }
     if !restoring && world.get::<Patrol>(e).is_some_and(|r| !r.points.is_empty()) {
         if m.gravity {
             return Err(invalid("Patrol and gravity cannot control the same object"));
@@ -1053,18 +1330,12 @@ fn configure_actor(
         if m.gravity && parent.is_some() {
             return Err(invalid("Move objects with gravity to the root"));
         }
-        let r = collider.extent();
-        let shape = if collider.shape == Geometry::Sphere {
-            Shape::Sphere(r)
-        } else {
-            Shape::Box(Vector3D::new(2. * r, 2. * r, 2. * r))
-        };
         let mode = if m.gravity {
             BodyMode::Dynamic { mass: 1. }
         } else {
             BodyMode::Kinematic
         };
-        let mut body = Body::new(mode, shape);
+        let mut body = Body::new(mode, collider.shape());
         body.restitution = f64::from(collider.bounce) * 0.01;
         world
             .insert(e, body)
@@ -1105,6 +1376,12 @@ struct NativeModule {
 }
 #[derive(Clone)]
 pub struct GameProfile {
+    portable: std::collections::BTreeSet<String>,
+    settings: Option<(
+        std::sync::Arc<xrack_game::campaign::GameSettings>,
+        xrack_game::scenes::SceneCatalog,
+    )>,
+    sounds: std::sync::Arc<crate::assets::Sounds>,
     #[cfg(feature = "desktop")]
     pub(crate) templates: &'static [crate::desktop::ProjectTemplate],
     #[cfg(feature = "desktop")]
@@ -1132,7 +1409,10 @@ impl GameProfile {
             starters: vec![],
             #[cfg(feature = "desktop")]
             mobile: BTreeMap::new(),
+            sounds: Default::default(),
             registry: builtin_registry()?,
+            portable: ["Inventory".to_owned()].into(),
+            settings: None,
             modules: Vec::new(),
             plugins: Vec::new(),
             resources: Default::default(),
@@ -1155,6 +1435,12 @@ impl GameProfile {
         }
         Ok(self)
     }
+    /// Supply optional immutable audio assets for direct sessions.
+    pub fn bind_sounds(&mut self, sounds: &crate::assets::Sounds) -> io::Result<()> {
+        crate::assets::validate_bank(sounds)?;
+        self.sounds = std::sync::Arc::new(sounds.clone());
+        Ok(())
+    }
     pub fn resolve(self, catalog: &xrack_game::scenes::SceneCatalog) -> io::Result<Self> {
         if self.available.is_empty() || self.modules == catalog.modules() {
             self.validate_catalog(catalog)?;
@@ -1162,6 +1448,8 @@ impl GameProfile {
         }
         let mut profile = Self::new()?;
         profile.available = self.available;
+        profile.portable = self.portable;
+        profile.sounds = self.sounds;
         #[cfg(feature = "desktop")]
         {
             profile.templates = self.templates;
@@ -1225,6 +1513,12 @@ impl GameProfile {
     }
     pub fn modules(&self) -> &[xrack_game::scenes::ModuleRequirement] {
         &self.modules
+    }
+    pub fn optional_modules(&self) -> BTreeMap<String, u32> {
+        self.available
+            .iter()
+            .map(|(id, (version, _))| ((*id).to_owned(), *version))
+            .collect()
     }
     pub fn validate_catalog(&self, catalog: &xrack_game::scenes::SceneCatalog) -> io::Result<()> {
         if !catalog.modules().is_empty() && catalog.modules() != self.modules {
@@ -1334,6 +1628,7 @@ impl GameProfile {
             original.validate_components(self)?;
             session.scene = original;
         }
+        session.resume_campaign(save.progress())?;
         Ok(session)
     }
 }
@@ -1344,9 +1639,22 @@ pub struct FixedRuntime {
 }
 
 pub struct Session {
+    campaign: Option<xrack_game::campaign::Campaign>,
+    display_alpha: f64,
+    trial: recording::Trial,
+    audio: audio::Playback,
     profile: GameProfile,
     pub transitions: std::collections::VecDeque<Entry>,
     pending_ready: Vec<Ready>,
+    boom: Option<xrack_game::physics::CameraSample>,
+    previous_boom: Option<xrack_game::physics::CameraSample>,
+    seat_cameras: BTreeMap<
+        u32,
+        (
+            Option<xrack_game::physics::CameraSample>,
+            xrack_game::physics::CameraSample,
+        ),
+    >,
     pub transient_marks: logic::SceneMarks,
     pub actors: logic::host::Actors,
     pub preview_dir: Option<std::sync::Arc<tempfile::TempDir>>,
@@ -1378,7 +1686,7 @@ impl xrack_game::GameSession for Session {
         self.runtime.app.paused()
     }
     fn set_paused(&mut self, paused: bool) {
-        self.runtime.app.pause(paused);
+        self.pause(paused);
     }
     fn fixed_step(&mut self) -> Result<(), xrack_game::GameError> {
         self.step()
@@ -1414,6 +1722,7 @@ impl Session {
         save.capture_resource::<SessionStats>(&self.runtime.app.world, "session")?;
         save.capture_resource::<Facts>(&self.runtime.app.world, "facts")?;
         save.capture_registered(&self.runtime.app.world, &self.profile.resources)?;
+        save.set_progress(self.capture_progress()?);
         Ok(save)
     }
     pub fn fork(&self, source: &WorldMap) -> io::Result<Self> {
@@ -1440,7 +1749,7 @@ impl Session {
             world.insert_resource(facts.clone());
         }
         let resources = self.profile.resources.capture(previous)?;
-        Self::build(
+        let mut migrated = Self::build(
             next,
             world,
             layer,
@@ -1448,7 +1757,9 @@ impl Session {
             Some((self.runtime.app.time(), &resources)),
             plan,
             Some((self, old)),
-        )
+        )?;
+        migrated.campaign = self.campaign.clone();
+        Ok(migrated)
     }
     fn build(
         map: &WorldMap,
@@ -1460,6 +1771,11 @@ impl Session {
         migration: Option<(&Self, &WorldMap)>,
     ) -> io::Result<Self> {
         let mut pending_ready = Vec::new();
+        let same_ground = migration.is_none_or(|(_, source)| {
+            source.tiles == map.tiles
+                && source.tile_size == map.tile_size
+                && source.scene.terrain == map.scene.terrain
+        });
         let pivots: BTreeMap<_, _> = map
             .objects
             .iter()
@@ -1588,7 +1904,17 @@ impl Session {
                         }
                         "studio.cursor" => same("Patrol"),
                         "studio.destination" | "studio.squad" => {
-                            same("Motion") && same("Patrol") && same("Brain") && same("Behavior")
+                            same_ground
+                                && same("Collider")
+                                && same("Collider2D")
+                                && same("TopDownController")
+                                && same("CharacterMotor")
+                                && same("PlatformController2D")
+                                && same("CollisionLayers")
+                                && same("Motion")
+                                && same("Patrol")
+                                && same("Brain")
+                                && same("Behavior")
                         }
                         _ => current.is_some_and(|d| d.contains_key(name)) && same(name),
                     });
@@ -1605,6 +1931,10 @@ impl Session {
                         && source.scene.terrain == map.scene.terrain
                         && pivot(source, key) == pivot(map, key)
                     {
+                        SceneSave::transfer_motion(
+                            (old_world, &prior.layer, old),
+                            (&mut world, &layer, e),
+                        )?;
                         if let Some(value) = old_world.get::<LocalTransform>(old) {
                             world
                                 .insert(e, *value)
@@ -1626,16 +1956,25 @@ impl Session {
             BodyMode::Fixed,
             Shape::Box(Vector3D::new(w / scale, 1., h / scale)),
         );
-        if let Some(terrain) = &map.scene.terrain {
+        let base = xrack_game::physics::GroundSurface::entity(&mut world);
+        world
+            .insert(base, ground)
+            .map_err(|_| invalid("Invalid map ground"))?;
+        let height = if let Some(terrain) = &map.scene.terrain {
             let surface = terrain.collision_shape([w / scale, h / scale])?;
-            world.spawn((
-                LocalTransform::at(0., 0., 0.),
-                ground,
-                xrack_game::physics::Colliders(std::sync::Arc::from([surface])),
-            ));
+            world
+                .insert(
+                    base,
+                    xrack_game::physics::Colliders(std::sync::Arc::from([surface])),
+                )
+                .map_err(|_| invalid("Invalid terrain collider"))?;
+            0.
         } else {
-            world.spawn((LocalTransform::at(0., -0.5, 0.), ground));
-        }
+            -0.5
+        };
+        world
+            .insert(base, LocalTransform::at(0., height, 0.))
+            .map_err(|_| invalid("Invalid ground pose"))?;
         let host =
             PhysicsBridge::new(Vector3D::new(0., -9.81, 0.), STEP).map_err(io::Error::other)?;
         let mut app = GameApp::resume_world(
@@ -1659,6 +1998,7 @@ impl Session {
             app.add_plugin(TransitPlugin).map_err(io::Error::other)?;
         }
         app.add_plugin(ActivityPlugin).map_err(io::Error::other)?;
+        platform::install(&mut app, map)?;
         xrack_game::combat::bind_skills(&mut app.world).map_err(|_| {
             invalid("SkillLink requires a unique placement with an independent Skill")
         })?;
@@ -1678,6 +2018,9 @@ impl Session {
             reg.resources.restore(&mut app.world, records)?;
         }
         app.propagate();
+        xrack_game::physics::validate_planar_bodies(&app.world).map_err(io::Error::other)?;
+        app.add_plugin(xrack_game::physics::AreaPlugin)
+            .map_err(io::Error::other)?;
         let time = app.time();
         match_poses(&mut app.world, time).map_err(invalid)?;
         for &key in pivots.keys() {
@@ -1707,9 +2050,16 @@ impl Session {
         if actors.monitor.hit.is_some() {
             app.pause(true);
         }
-        Ok(Self {
+        let mut session = Self {
+            campaign: None,
+            display_alpha: 1.,
+            trial: recording::Trial::default(),
+            audio: audio::Playback::new(reg.sounds.clone()),
             profile: reg.clone(),
             pending_ready,
+            boom: None,
+            previous_boom: None,
+            seat_cameras: BTreeMap::new(),
             transitions: Default::default(),
             transient_marks: Default::default(),
             actors,
@@ -1728,7 +2078,9 @@ impl Session {
             runtime_registry: runtime_registry(reg)?,
             live: false,
             log: Default::default(),
-        })
+        };
+        session.sample_boom();
+        Ok(session)
     }
     pub fn spawn(&mut self, prototype: u32) -> io::Result<u32> {
         let source = self
@@ -1866,6 +2218,51 @@ impl Session {
         }
         Ok((next, key))
     }
+    /// Resolve simultaneous prompts by stable authored identity.
+    pub fn pending_choice(&self) -> Option<(u32, u32, &str, &str, &str)> {
+        self.runtime
+            .app
+            .world
+            .join::<Sequence, Placement>()
+            .filter_map(|(_, track, p)| {
+                let (text, yes, no) = track.choice()?;
+                Some((p.id, track.cursor, text, yes, no))
+            })
+            .min_by_key(|item| item.0)
+    }
+    /// Blocking choices take priority over timed lines. Both use persistent
+    /// placement IDs so host and player make the same selection on a tie.
+    pub fn current_dialogue(&self) -> Option<(u32, u32, &str, &str, &str)> {
+        self.pending_choice().or_else(|| {
+            self.runtime
+                .app
+                .world
+                .join::<Sequence, Placement>()
+                .filter_map(|(_, track, p)| Some((p.id, track.cursor, track.dialogue()?, "", "")))
+                .min_by_key(|item| item.0)
+        })
+    }
+    pub fn choose_dialogue(&mut self, id: u32, beat: u32, accept: bool) -> io::Result<()> {
+        if self.pending_choice().map(|c| (c.0, c.1)) != Some((id, beat)) {
+            return Err(invalid("Dialogue changed"));
+        }
+        let entity = self
+            .entity(id)
+            .ok_or_else(|| invalid("Missing dialogue actor"))?;
+        self.runtime
+            .app
+            .world
+            .get_mut::<Sequence>(entity)
+            .ok_or_else(|| invalid("Dialogue actor removed"))?
+            .choose(beat, accept)
+            .map_err(invalid)?;
+        self.trial.order(recording::Order::Choice {
+            actor: id,
+            beat,
+            accept,
+        });
+        Ok(())
+    }
     pub fn retire(&mut self, id: u32) -> io::Result<u32> {
         let prototype = self
             .layer
@@ -1894,17 +2291,23 @@ impl Session {
             self.navigation = Some(SquadNavigation::bake([w / scale, h / scale], |[x, z]| {
                 self.scene.scene.terrain.as_ref().is_none_or(|t| {
                     let [nx, nz] = t.size().map(|a| a as f64 * t.spacing());
-                    !matches!(
-                        t.surface([x * scale * nx / w, z * scale * nz / h]),
-                        xrack_game::terrain::Surface::Water | xrack_game::terrain::Surface::Rock
-                    )
+                    t.surface([x * scale * nx / w, z * scale * nz / h])
+                        .passable()
                 })
             })?);
         }
         Ok(())
     }
     pub fn step(&mut self) -> Result<(), xrack_game::GameError> {
+        self.display_alpha = 1.;
         use xrack_game::{animation::AnimationEvent, brain::RuleChanged, combat::CombatEvent};
+        if let Err(error) = self.before_actions() {
+            self.take_control();
+            self.pause(true);
+            return Err(xrack_game::GameError::Host(error.to_string()));
+        }
+        Destination::advance(&self.scene, &mut self.runtime.app.world);
+        let slides = controls::walk(&self.scene, &mut self.runtime.app.world);
         if self.runtime.app.world.query::<SquadGoal>().next().is_some() {
             self.navigation()
                 .map_err(|s| xrack_game::GameError::Host(s.into()))?;
@@ -1922,6 +2325,9 @@ impl Session {
         let time = self.runtime.app.time();
         let frame = time.tick;
         let world = &mut self.runtime.app.world;
+        for slide in slides {
+            world.send(slide);
+        }
         match_poses(world, time).map_err(|e| xrack_game::GameError::Host(e.into()))?;
         scene_cues(world, &self.scene, &self.layer, frame, false)
             .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
@@ -1937,6 +2343,9 @@ impl Session {
                 world.send(Second(id, (frame / per_second) as i64));
             }
         }
+        self.audio
+            .step(&mut self.runtime.app.world, frame)
+            .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
         self.actors
             .update(
                 &mut self.runtime.app.world,
@@ -1946,9 +2355,6 @@ impl Session {
                 &self.layer,
             )
             .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
-        if self.actors.monitor.hit.is_some() {
-            self.runtime.app.pause(true);
-        }
         let events = self.runtime.app.world.current_events::<CombatEvent>();
         let casts = self
             .runtime
@@ -2016,6 +2422,16 @@ impl Session {
                 }
             }
         }
+        self.sample_boom();
+        if let Err(error) = self.after_actions() {
+            self.cancel_recording();
+            self.take_control();
+            self.pause(true);
+            return Err(xrack_game::GameError::Host(error.to_string()));
+        }
+        if self.actors.monitor.hit.is_some() {
+            self.pause_after_step();
+        }
         Ok(())
     }
     pub fn direct(
@@ -2034,8 +2450,7 @@ impl Session {
         actor: Option<u32>,
     ) -> io::Result<()> {
         let target = if let Some(rig) = view {
-            rig.intersect_plane([px, py], 0.)
-                .ok_or_else(|| invalid("Click the ground"))?
+            crate::scenery::pick_view_ground(map, rig, [px, py])?
         } else {
             [(px - 360.) / 20., (py - 240.) / 20.]
         };
@@ -2047,6 +2462,15 @@ impl Session {
         target: [f64; 2],
         actor: Option<u32>,
     ) -> io::Result<()> {
+        let e = self.ground_actor(map, target, actor)?;
+        self.order_ground(e, target)
+    }
+    fn ground_actor(
+        &self,
+        map: &WorldMap,
+        target: [f64; 2],
+        actor: Option<u32>,
+    ) -> io::Result<xrack_ecs::Entity> {
         let (w, h, scale) = dimensions(map);
         if !target.iter().all(|v| v.is_finite())
             || target[0].abs() > w / (2. * scale)
@@ -2071,6 +2495,9 @@ impl Session {
                     .is_some_and(|m| m.gravity)
             })
             .ok_or_else(|| invalid("Requires a root with gravity off spawn"))?;
+        Ok(e)
+    }
+    fn order_ground(&mut self, e: xrack_ecs::Entity, target: [f64; 2]) -> io::Result<()> {
         if self.runtime.app.world.has::<xrack_game::physics::Rider>(e) {
             return Err(invalid("Dismount before issuing a movement command"));
         }
@@ -2090,6 +2517,19 @@ impl Session {
             .get::<Placement>(e)
             .ok_or_else(|| invalid("Missing scene ID"))?
             .id;
+        if self
+            .runtime
+            .app
+            .world
+            .has::<xrack_game::platform::PlatformController2D>(e)
+        {
+            xrack_game::platform::PlatformStage::order(&mut self.runtime.app.world, e, target)?;
+            self.trial.order(recording::Order::Move {
+                actor: prototype,
+                point: target.map(f64::to_bits),
+            });
+            return Ok(());
+        }
         let mut members = vec![e];
         members.extend(
             self.runtime
@@ -2115,11 +2555,12 @@ impl Session {
                 .order(&mut self.runtime.app.world, &members, target)
                 .map_err(invalid)?;
         } else {
+            let route = Destination::plan(&self.scene, &self.runtime.app.world, e, target)?;
             self.runtime.app.world.remove::<SquadGoal>(e);
             self.runtime
                 .app
                 .world
-                .insert(e, Destination(target))
+                .insert(e, route)
                 .map_err(|_| invalid("Cannot set destination"))?;
         }
         for &id in &members {
@@ -2137,6 +2578,10 @@ impl Session {
                 .remove::<xrack_game::graph::DecisionGraph>(id);
             self.runtime.app.world.remove::<Brain>(id);
         }
+        self.trial.order(recording::Order::Move {
+            actor: prototype,
+            point: target.map(f64::to_bits),
+        });
         Ok(())
     }
     pub fn entity(&self, id: u32) -> Option<xrack_ecs::Entity> {
@@ -2236,6 +2681,9 @@ impl Session {
                 },
             )
             .map_err(|_| invalid("Invalid actor"))?;
+        if let Some(p) = self.runtime.app.world.get::<Placement>(id) {
+            self.trial.order(recording::Order::Cast { actor: p.id });
+        }
         Ok(())
     }
     /// Replace authored logic only. Preserve transient commands, combat,
@@ -2382,7 +2830,11 @@ impl Session {
             | "RootMotion"
             | "MotionMatching"
             | "Collider"
+            | "InputActions"
+            | "TopDownController"
             | "JointLink"
+            | "RigidBody2D"
+            | "Joint2D"
             | "DecisionGraph"
             | "MotionGraph"
             | "StateBlends" => false,
@@ -2393,6 +2845,7 @@ impl Session {
                     && !self.runtime.app.world.has::<Cursor>(entity)
                     && !self.runtime.app.world.has::<Behavior>(entity)
                     && !self.runtime.app.world.has::<Brain>(entity)
+                    && !self.runtime.app.world.has::<TopDownController>(entity)
                     && !self.runtime.app.world.has::<Destination>(entity)
                     && !self.runtime.app.world.has::<SquadGoal>(entity)
                     && !self
@@ -2462,6 +2915,7 @@ pub fn validate_bodies(map: &WorldMap, reg: &Registry) -> io::Result<()> {
     for (e, _) in world.query::<JointLink>() {
         joint_target(&world, &layer, e)?;
     }
+    xrack_game::physics::validate_planar_bodies(&world).map_err(io::Error::other)?;
     Ok(())
 }
 fn configure_joint(

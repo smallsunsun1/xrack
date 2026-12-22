@@ -10,6 +10,8 @@ demonstrates custom project factories and game-specific modules.
 
 ## Run Studio
 
+Open [Game sessions](../../docs/game-sessions.md) to try the Field kit, a four-scene project with its own HUD, portable inventory, script traces and player packaging.
+
 For [ray diagnostics](../../docs/ray-tracing.md) launch with `--ray-tracing auto --ray-debug instances`.
 The default renderer keeps ray tracing disabled. This choice applies to the current launcher process.
 
@@ -316,8 +318,8 @@ to exercise the runtime, the source watcher and the generated UI.
 ## Standalone asset editors
 
 **Tools → Assets** opens independent editors for material graphs
-(`.xrmaterial`), animation curves and clip maps (`.xranim`) and particle systems
-(`.xreffect`). Choose a glTF model for animation preview. Edit reflected
+(`.xrmaterial`), animation curves and clip maps (`.xranim`), particle systems
+(`.xreffect`) and four-bus mixes (`.xrmix`). Choose a glTF model for animation preview. Edit reflected
 properties, pause playback, scrub or switch clips. Save writes a new file
 or checks the last observed contents before replacing an existing file.
 Undo and redo belong to that resource. Use the **Apply** buttons under
@@ -332,10 +334,49 @@ studio="$(bazel info bazel-bin)/crates/xrack-game-editor/xrack-studio"
 "$studio" asset /tmp/Mist.xreffect --new --set 'layers[0].rate=68' --check
 ```
 
-The three AOT targets are `material_ui`, `animation_ui` and `particles_ui`
+The four AOT targets are `material_ui`, `animation_ui`, `particles_ui` and `mixer_ui`
 in this package. Each has its own source entry and generated Rust library.
 Changes to a single entry invalidate that library. Shared inspector or
-catalog changes rebuild all three. Final linking can still be necessary.
+catalog changes rebuild all four. Final linking can still be necessary.
+
+### Audio mixer
+
+Open **Tools → Assets → Audio mixer** or create a preset from the command line.
+
+~~~sh
+"$studio" asset /tmp/Dialogue.xrmix --new --set 'buses[0].gain=80' --set 'buses[0].detector=2' --set 'buses[0].threshold=10' --set 'buses[0].ratio=6' --check
+"$studio" asset /tmp/Dialogue.xrmix
+~~~
+
+The buses are music, dialogue, effects and ambience. Click a bus heading, then
+**Load WAV** to attach a local effect up to ten seconds and 16 MiB. Channels
+with no file stay silent when any clip is attached. Clearing all inputs restores
+the one-second test tones. The green and blue bars show peak and RMS levels
+for the processed signal. **Listen**, **Loop** and **Solo** affect monitoring.
+Changes to processing keep the current sample offset where possible.
+
+Stereo mode preserves left and right. **Spatial** folds the selected input
+to mono and applies equal-power pan, distance and occlusion with a 40 m radius.
+**Duck music** selects the dialogue bus as detector on the music bus.
+Detector zero uses the same bus. **Bypassed** disables the compressor, filter
+and delay sends while preserving gain, mute and routing. **Export WAV** writes
+a new 48 kHz stereo PCM file. The mixer preset contains processing settings.
+The selected WAV files, solo and speaker positions are session inputs.
+
+Use the same processors in a build without an audio device.
+
+~~~sh
+"$studio" mix --preset /tmp/Dialogue.xrmix --music music.wav --dialogue voice.wav \
+  --spatial dialogue --pan 35 --distance 3 --occlusion 10 --output /tmp/scene.wav
+~~~
+
+Select an object and choose **Tools → Prefab → Apply mix**. This stores
+a reflected `AudioMix` in the scene as one undoable edit. Studio and the
+portable player use the mix on the lowest placement ID, or the default
+four buses when none is present. To keep a clip in the project, import it
+from **Content browser → Sounds** and [attach a source](../../examples/game-editor/README.md#attach-a-sound-to-a-scene-object).
+A custom Rust host can also create an independent processor with
+`AudioMix::mixer`.
 
 ### Material graphs
 
@@ -480,6 +521,29 @@ and Rust fragments. Cross-component checks and resource resolution still
 run. The optimizer runs on the entire module whenever its input changes.
 Use the Bazel profile to see which Rust crates were rebuilt.
 
+## Gameplay authoring
+
+The [level guide](../../examples/game-editor/README.md#paint-a-map-in-2d)
+covers image import, autotiling, sprite playback, camera framing and touch picking.
+[Game data](../../examples/game-editor/README.md#edit-gameplay-data) opens
+the reflected property table, skill trial, input monitor and dialogue editor.
+Use [Input actions](../../examples/game-editor/README.md#configure-local-controls)
+to bind keys and gamepads and preview movement. [Choose a controller](../../docs/game-development.md#choose-a-controller)
+for a top-down board, a side-view level or a 3D character.
+The [same action names](../../docs/game-development.md#named-actor-actions)
+are available in actor scripts and Rust systems.
+
+For a scene with a moving actor, use [the collision panel](../../examples/game-editor/README.md#edit-collision-shapes)
+to configure solid shapes, detection areas, probe exceptions and layers.
+Inspect the overlay while playing, then [record a take](../../examples/game-editor/README.md#record-a-local-play-session).
+The replay timeline follows actual fixed steps. A seek verifies the original
+input until it reaches the selected step. **Record here** keeps that prefix
+and accepts new controls. [Offline export](../../docs/game-readiness.md#export-a-replay-with-synchronized-audio)
+can capture GPU images, per-step events and sound together.
+
+For projects moving between engines, see
+[Godot concepts in XRack](../../docs/game-development.md#find-a-familiar-godot-workflow).
+
 ## Separately built editor plugins
 
 Build the [example](../../examples/game-editor/lift_plugin.rs) and explicitly
@@ -496,12 +560,31 @@ apply it. The example lifts the selection by 1.25 scene units. Undo reverts
 the transaction. The [SDK](src/plugin_api.rs) depends on Serde and JSON.
 Each command launches a new process so rebuilding the executable does not
 require rebuilding Studio. A versioned JSON request contains up to 256
-selected objects. Version 2 supplies world positions and optional local
-transforms. A reply may rename an object, translate subtrees, set a local
-transform or transform a selection around a world pivot. Rotations use
+selected objects. Version 4 supplies world positions, optional local transforms,
+the writable numeric and boolean fields available to the game data table and
+the versions of attached authoring components.
+Rebuild external plugins against the updated SDK. A reply may rename an object,
+translate subtrees, set a local transform, change an exposed field, attach
+or detach an authoring component, or transform a selection around a world pivot.
+Use `Selection::read` for typed numeric values, `Selection::attach` for
+validated initial scalar values and `Selection::detach` for a version-checked
+removal. Required components are resolved by the host. Script source, the
+scene transform and internal Studio components are protected from structural
+changes. A dependency conflict rejects the entire batch. Use `serve_io` with
+a recorded request to exercise the same protocol in a Rust test. Rotations use
 pitch, yaw and roll in degrees. The host checks membership, finite transforms and scene validity
 before publication. Messages are limited to 1 MiB and the synchronous
 command has a three-second timeout.
+
+The [tuning example](../../examples/game-editor/tune_plugin.rs) adds 25 hit points
+to selected actors with `Attributes.health`, up to the reflected limit. Build
+`//examples/game-editor:tune_plugin` and pass its executable to
+`--editor-plugin`. Call `Selection::scalar` to inspect the canonical value
+and bounds. `Selection::set` builds a `SetField` reply with the original value.
+The host rejects stale, duplicate, unselected, protected and out-of-range
+edits before publishing the transaction. Asset references, entity links,
+script bodies and other strings stay out of the numeric field list.
+Use `SetLocal` for transforms.
 
 Only run trusted plugins. Process isolation does not sandbox file or network
 access. The executable runs with the current user's permissions. No project
@@ -514,7 +597,7 @@ manifest authorizes a native executable.
 - [logic](src/logic/) contains typed bindings, source projections, AST field
   access checks, signal dispatch and debugger capture. Only local tools
   decide how to render nodes or handle editing gestures.
-- [assets.rs](src/assets.rs), [materials.rs](src/materials.rs), [motion.rs](src/motion.rs)
+- [assets.rs](src/assets.rs), [materials.rs](src/materials.rs), [motion.rs](src/motion/mod.rs)
   and [transfer.rs](src/transfer.rs) load declared inputs, validate materials
   and resolve edited or retargeted mesh clips.
 - [simulation/mod.rs](src/simulation/mod.rs) adapts a session to a native host clock.

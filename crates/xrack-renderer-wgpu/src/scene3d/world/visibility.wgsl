@@ -26,16 +26,18 @@ fn shadow_at(p:vec3f,ray:vec3f,owner:u32,level:u32)->bool{
     var cell=vec3i(clamp(floor(origin+dir*(start+1.e-6)),vec3f(0.),vec3f(frame.dims.xyz-1u)));
     var t=(vec3f(cell)+select(vec3f(0.),vec3f(1.),safe>vec3f(0.))-origin)/safe;
     for(var i=0u;i<384u;i++){
-        if any(cell<vec3i(0))||any(cell>=vec3i(frame.dims.xyz)){break;}
         let hit=occupancy[level*frame.cache.z+index3(vec3u(cell))];
+        let boundary=min(t.x,min(t.y,t.z));
         if hit!=0u && hit!=owner{
             let center=frame.grids[level].xyz+vec3f(cell)*frame.grids[level].w;
             if level==frame.cache.y||!inside_volume(grid_point(center,level-1u)){return true;}
         }
-        let boundary=min(t.x,min(t.y,t.z));
         if boundary>=finish{break;}
         let step=t<=vec3f(boundary);
         cell+=select(vec3i(0),dir_sign,step);
+        // Entry is clamped. Crossing below zero also fails the unsigned
+        // upper-bound test, before any memory access in the next iteration.
+        if any(vec3u(cell)>=frame.dims.xyz){break;}
         t+=select(vec3f(0.),delta,step);
     }
     return false;
@@ -89,17 +91,15 @@ fn interior_blocked(origin:vec3f,dir:vec3f,owner:u32,stride:vec3i)->bool{
     var t=(cell+select(vec3f(0.),vec3f(1.),safe>vec3f(0.))-origin)/safe;
     let step=select(-stride,stride,safe>vec3f(0.));
     var index=i32(index3(vec3u(cell)));
-    let first=occupancy[u32(index)];
-    if first!=0u && first!=owner{return true;}
-    for(var j=1u;j<384u;j++){
+    for(var j=0u;j<384u;j++){
+        let hit=occupancy[u32(index)];
         let boundary=min(t.x,min(t.y,t.z));
-        if boundary>=1.{return false;}
+        let blocked=hit!=0u && hit!=owner;
+        if blocked || boundary>=1. {return blocked;}
         let crossed=t<=vec3f(boundary);
         let change=select(vec3i(0),step,crossed);
         index+=change.x+change.y+change.z;
         t+=select(vec3f(0.),delta,crossed);
-        let hit=occupancy[u32(index)];
-        if hit!=0u && hit!=owner{return true;}
     }
     return false;
 }

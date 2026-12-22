@@ -1,18 +1,24 @@
 //! Studio document sessions and public application entry points.
 use crate::scenery::{terrain_mesh, texture_patch};
 use bindings::mount_session;
+mod atlas;
 mod audit;
 mod bindings;
 mod command;
 mod content;
 mod derived;
 mod details;
+mod sounds;
 pub use derived::{CacheReport, prepare_assets};
 mod district;
 mod prefab_files;
 mod presentation;
+mod replay;
 pub use audit::{audit_scenes, inspect_cells};
+pub use replay::record_input_replay;
+mod distribution;
 mod documents;
+pub use distribution::{AssemblyReport, PlayerKit, assemble_player, export_player_kit};
 pub use documents::inspect_project;
 mod online;
 mod play_lab;
@@ -23,9 +29,12 @@ pub use play_lab::remote::{
 };
 mod property_tools;
 mod tool_windows;
+mod tuning;
 pub use property_tools::{PropertyControl, PropertyEditor};
 mod layer_tools;
 pub use online::{Authority, join, join_scene, join_scene_with_profile, join_with, transfer_asset};
+mod gameplay;
+pub use gameplay::open_installed_project;
 mod imports;
 mod inspector;
 mod landscape;
@@ -52,13 +61,22 @@ pub use preferences::{
     configure_desktop_language, configure_language, configure_project_history, desktop_language,
     remember_desktop_language,
 };
+mod balance;
+pub use balance::{apply_balance_sheet, balance_sheet};
 mod preflight;
 mod profiler;
 pub use preflight::{
-    Preflight, PreflightReport, TrialBatch, preflight_project, preflight_with_frames,
+    Preflight, PreflightReport, ReleasePreset, TrialBatch, preflight_project,
+    preflight_with_frames, preflight_with_preset,
 };
+mod actor_trace;
+mod asset_pack;
+pub use actor_trace::{ActorTrace, TraceReport, trace_actor};
 mod picking;
 mod project;
+pub use asset_pack::{PackReport, export_asset_pack, import_asset_pack};
+mod relocate;
+pub use relocate::{AssetChanges, AssetImpact, AssetMove, relocate_assets};
 mod review;
 mod sequencer;
 mod spatial;
@@ -127,14 +145,23 @@ struct Editor {
     bench: workbench::Bench,
     film: sequencer::Preview,
     motion_monitor: motion_debug::Monitor,
+    replays: replay::Replays,
     edited_models: workbench::motion::Cache,
     resident_view: world::resident::Viewport,
     mix_grids: workbench::blend::Grids,
-    foot_locks: BTreeMap<u32, workbench::motion::controls::FootLocks>,
+    foot_locks: crate::motion::compose::RigCache,
     empty_mix: crate::studio_ui::SpaceMix,
     empty_joints: xrack_runtime::VecModel<crate::studio_ui::JointEdit>,
     surfaces: materials::Surfaces,
     images: project::Images,
+    sounds: project::Sounds,
+    tick_audio: play::AudioMode,
+    audition: Option<xrack_media::StereoPreview>,
+    sound_wave: std::cell::RefCell<sounds::Waveform>,
+    board: crate::board::Board,
+    sprite_preview: Option<xrack_game::atlas::Flipbook>,
+    #[cfg(not(feature = "studio_live"))]
+    stamps: xrack_game::presentation::SceneRows<crate::studio_ui::ActorStamp, (usize, u32)>,
     copied_material: Option<xrack_game::graph::Graph>,
     copied_parent: Option<(usize, u32)>,
     pending_import: Option<imports::Pending>,
@@ -150,6 +177,7 @@ struct Editor {
     tools: plugins::Tools,
     tree_model: xrack_runtime::VecModel<crate::studio_ui::Branch>,
     levels: levels::Levels,
+    gameplay: crate::interface::GameSurface,
     panels: panels::Panels,
     file: MapFile,
     peer: Option<xrack_game::collaboration::Collaborator>,
@@ -571,6 +599,8 @@ impl Editor {
         inspector.assets(assets.keys().cloned());
         let images = project::images(&sources)?;
         inspector.images(images.keys().cloned());
+        let sounds = project::sounds(&sources)?;
+        inspector.sounds(&sounds)?;
         let mut palette: Vec<_> = assets.keys().cloned().collect();
         for class in ["spawn", "goal", "oak", "camp", "gate"]
             .into_iter()
@@ -593,6 +623,14 @@ impl Editor {
             impact: None,
             surfaces: Default::default(),
             images,
+            sounds,
+            tick_audio: play::AudioMode::Device,
+            audition: None,
+            sound_wave: Default::default(),
+            board: Default::default(),
+            sprite_preview: None,
+            #[cfg(not(feature = "studio_live"))]
+            stamps: Default::default(),
             copied_material: None,
             copied_parent: None,
             prefs: Default::default(),
@@ -606,10 +644,12 @@ impl Editor {
             tools: Default::default(),
             tree_model: Default::default(),
             levels: Default::default(),
+            gameplay: Default::default(),
             panels: Default::default(),
             bench: Default::default(),
             film: Default::default(),
             motion_monitor: Default::default(),
+            replays: Default::default(),
             edited_models: Default::default(),
             resident_view: Default::default(),
             mix_grids: Default::default(),
@@ -757,6 +797,8 @@ impl Editor {
             return Err(invalid("Wait for import or cancel the batch"));
         }
         self.inspector.validate(self.doc.current())?;
+        crate::board::validate(self.doc.current(), &self.images)?;
+        crate::play::validate_audio(self.doc.current(), &self.sounds)?;
         self.validate_plugins(self.doc.current())?;
         workbench::motion::validate(self.doc.current(), &self.assets)?;
         Ok(())
@@ -943,10 +985,16 @@ pub fn check_project_with_profile(
     profile: GameProfile,
 ) -> io::Result<u64> {
     let editor = Editor::project_levels(directory, profile, false)?;
-    for (_, map) in editor.documents() {
+    for (index, (_, map)) in editor.documents().enumerate() {
         editor.inspector.validate(map)?;
+        crate::board::validate(map, &editor.images)?;
+        crate::play::validate_audio(map, &editor.sounds)?;
         workbench::motion::validate(map, &editor.assets)?;
-        let mut session = editor.inspector.profile().start(map, Default::default())?;
+        let mut session = editor.inspector.profile().start_level(
+            &editor.levels.catalog.names()[index],
+            map,
+            Default::default(),
+        )?;
         for _ in 0..steps {
             session.step().map_err(io::Error::other)?;
         }
@@ -972,6 +1020,68 @@ pub fn open_project_with_profile(
 }
 pub fn open_project(directory: &Path, play: bool) -> io::Result<(Studio, SceneScope)> {
     open_project_with_profile(directory, play, GameProfile::new()?)
+}
+/// A read-only view of the world used by an offline Studio capture.
+pub struct StudioCapture {
+    editor: LinkedStudio,
+    catalog: xrack_game::scenes::SceneCatalog,
+}
+impl StudioCapture {
+    pub fn catalog(&self) -> &xrack_game::scenes::SceneCatalog {
+        &self.catalog
+    }
+    pub fn with_play<T>(
+        &self,
+        read: impl FnOnce(&play::Session) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let editor = self
+            .editor
+            .0
+            .try_borrow()
+            .map_err(|_| invalid("Studio is busy"))?;
+        let session = editor
+            .session
+            .as_ref()
+            .ok_or_else(|| invalid("Start a Play session first"))?;
+        read(session)
+    }
+    /// Install the same decoded recording used to select the scene. The
+    /// file may change on disk while Studio is preparing the GPU viewport.
+    pub fn replay(&self, ui: &mut Studio, tape: play::ActionReplay) -> io::Result<()> {
+        let mut editor = self
+            .editor
+            .0
+            .try_borrow_mut()
+            .map_err(|_| invalid("Studio is busy"))?;
+        let name = self
+            .catalog
+            .names()
+            .get(editor.levels.index)
+            .ok_or_else(|| invalid("Unknown scene"))?;
+        let session = editor
+            .session
+            .as_mut()
+            .ok_or_else(|| invalid("Start a Play session first"))?;
+        session.replay_actions(name, std::sync::Arc::new(tape))?;
+        editor.draw(ui, false);
+        Ok(())
+    }
+}
+/// Mount Studio without opening an audio device while advancing fixed steps.
+pub fn open_project_for_capture(
+    directory: &Path,
+    profile: GameProfile,
+    audio: bool,
+) -> io::Result<(Studio, SceneScope, StudioCapture)> {
+    let mut editor = Editor::project_levels(directory, profile, false)?;
+    editor.tick_audio = if audio {
+        play::AudioMode::Capture
+    } else {
+        play::AudioMode::Silent
+    };
+    let catalog = editor.levels.catalog.clone();
+    let (ui, scope, editor) = mount_session(editor, false)?;
+    Ok((ui, scope, StudioCapture { editor, catalog }))
 }
 fn mount(editor: Editor, play: bool) -> io::Result<(Studio, SceneScope)> {
     let (ui, scope, _) = mount_session(editor, play)?;

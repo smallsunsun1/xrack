@@ -1,0 +1,44 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback input-movement() -> vector3d;
+    callback set-velocity(velocity: vector3d);
+    callback request-jump(speed: float);
+    callback release-jump(factor: float);
+    callback is-on-floor() -> bool;
+    callback turn-by(degrees: int) -> int;
+    callback resize(percent: int);
+
+    public function tick(frame: int, hp: int) {
+        let input = root.input-movement();
+        root.set-velocity(Vector3D.new(input.x * 5.0, 0.0, input.z * 5.0));
+    }
+
+    signal action-changed(name: string, down: bool);
+    on root.action-changed(name, down) => {
+        if name == "interact" {
+            if down {
+                root.request-jump(5.2);
+            } else {
+                root.release-jump(0.5);
+            }
+        }
+    }
+
+    signal jumped(kind: string, count: int);
+    on root.jumped(kind, count) => {
+        if kind == "air" {
+            let yaw = root.turn-by(90);
+        }
+        root.resize(115);
+    }
+
+    signal landed(speed: float, id: int);
+    on root.landed(speed, id) => {
+        if root.is-on-floor() {
+            root.resize(100);
+        }
+    }
+}

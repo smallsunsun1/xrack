@@ -228,8 +228,19 @@ fn automatic_hlod_reuses_only_unchanged_cells_and_preserves_protected_rows() -> 
         far_rows: 5,
         max_scale: 2.,
     };
-    let (_, report) = Hlod::bake_auto(&map, &settings)?;
+    let (_, report) = Hlod::prepare_auto(&map, &settings, None, false)?;
     assert_eq!(report.reused_levels, 0);
+    assert!(!report.published);
+    assert!(Hlod::open(&map).is_err());
+    assert!(report.peak_cell.is_some());
+    let size = report.medium_bytes + report.far_bytes;
+    assert!(size > 0 && Hlod::prepare_auto(&map, &settings, Some(size - 1), true).is_err());
+    assert!(Hlod::open(&map).is_err());
+    assert!(
+        Hlod::prepare_auto(&map, &settings, Some(size), true)?
+            .1
+            .published
+    );
     assert!(
         report.far_rows <= 10 && report.medium_rows <= 28 && report.medium_rows > report.far_rows
     );

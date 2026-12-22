@@ -1,5 +1,6 @@
 //! Counters for an opt-in native UI update on the current thread.
-use std::{cell::RefCell, time::Instant};
+use std::cell::RefCell;
+use web_time::Instant;
 
 const MAX_VIEWS: usize = 24;
 const MAX_BINDINGS: usize = 48;

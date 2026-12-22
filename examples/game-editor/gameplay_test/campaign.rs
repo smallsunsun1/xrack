@@ -1,0 +1,738 @@
+use super::*;
+use std::{fs, io, path::Path, time::Duration};
+use xrack_game::{activity::Facts, inventory::Inventory, scenes::SceneCatalog};
+use xrack_game_editor::{GameProfile, interface::HudAction, player::PlayerProject};
+use xrack_runtime::{Component, LocaleContext};
+use xrack_testing::{Size, UiDriver};
+
+fn setup(dir: &Path, broken: bool) -> io::Result<()> {
+    projects::create(dir, "patrol")?;
+    let mut levels = SceneCatalog::default();
+    for (i, level) in ["board", "arena", "platform"].into_iter().enumerate() {
+        levels.add(level)?;
+        let mut map = WorldMap::new([36, 24], [16; 2])?;
+        for x in [12, 25] {
+            let id = map.place("spawn", [x * 16, 12 * 16])?;
+            let mut data = xrack_ecs::ComponentData::from([
+                (
+                    "InputActions".to_owned(),
+                    Inspection::collect(&InputActions::default()).stored,
+                ),
+                (
+                    "TopDownController".to_owned(),
+                    Inspection::collect(&TopDownController::default()).stored,
+                ),
+            ]);
+            if !broken || i != 1 {
+                data.insert(
+                    "Inventory".into(),
+                    Inspection::collect(&Inventory::default()).stored,
+                );
+            }
+            map.set_components(id, data)?;
+        }
+        fs::write(dir.join(levels.file(i + 1)?), map.to_scene()?)?;
+    }
+    fs::write(dir.join("scenes.json"), levels.encode()?)?;
+    fs::create_dir_all(dir.join("ui/i18n"))?;
+    for (key, text) in [
+        ("hud.xr", include_str!("../samples/ui/hud.xr")),
+        (
+            "i18n/catalog.toml",
+            include_str!("../samples/ui/i18n/catalog.toml"),
+        ),
+        (
+            "i18n/en-US.ftl",
+            include_str!("../samples/ui/i18n/en-US.ftl"),
+        ),
+        (
+            "i18n/zh-CN.ftl",
+            include_str!("../samples/ui/i18n/zh-CN.ftl"),
+        ),
+    ] {
+        fs::write(dir.join("ui").join(key), text)?;
+    }
+    fs::write(dir.join("play.json"),br#"{
+        "version":1,"hud":"ui/hud.xr","fade_ms":32,
+        "players":[{"id":"p1","actors":{"board":1,"arena":2,"platform":1},"carry":["Inventory"],"keyboard":true,"touch":true,"gamepad":true}],
+        "globals":{"gold":35,"quest":0},"shop":[{"item":42,"price":10,"currency":"gold","power":4,"slot":1}]
+    }"#)
+}
+fn state(s: &Session) -> io::Result<(String, i64, u32, u32)> {
+    let w = &s.runtime.app.world;
+    let c = s.campaign().unwrap();
+    let bag = s.local_actor().and_then(|id| w.get::<Inventory>(id));
+    Ok((
+        c.progress.route.current.clone(),
+        w.resource::<Facts>().unwrap().value("gold"),
+        bag.map_or(0, |b| b.count(42)),
+        bag.map_or(0, |b| b.bonuses().0),
+    ))
+}
+#[test]
+fn custom_hud_loads_scopes_and_moves_a_player_between_different_actors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("studio");
+    setup(&root, false)?;
+    let (app, _scope, capture) =
+        studio::open_project_for_capture(&root, GameProfile::new()?, false)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.update(|w| w.emit_issue("play".into(), 0., 0., 0., 0.));
+    assert!(
+        ui.component().get_project_hud(),
+        "{}",
+        ui.component().get_notice()
+    );
+    let advance = |ui: &mut UiDriver<studio_ui::Studio>| {
+        for _ in 0..7 {
+            ui.advance_frame(Duration::from_millis(16));
+        }
+    };
+    ui.click("begin");
+    assert!(
+        ui.component().get_changing_scene(),
+        "{}",
+        ui.component().get_notice()
+    );
+    advance(&mut ui);
+    assert_eq!(capture.with_play(state)?, ("board".into(), 35, 0, 0));
+    ui.click("bag-button");
+    ui.click("item");
+    ui.click("item");
+    ui.click("save-campaign");
+    assert_eq!(capture.with_play(state)?, ("board".into(), 25, 1, 4));
+    ui.click("hide-bag");
+    ui.click("pause-button");
+    assert!(ui.component().get_paused());
+    ui.click("travel");
+    advance(&mut ui);
+    assert_eq!(capture.with_play(state)?, ("arena".into(), 25, 1, 4));
+    assert!(ui.component().get_paused());
+    ui.click("return-level");
+    advance(&mut ui);
+    assert_eq!(capture.with_play(state)?, ("board".into(), 25, 1, 4));
+    ui.update(|w| w.emit_issue("stop".into(), 0., 0., 0., 0.));
+    assert!(!ui.component().get_project_hud());
+    assert!(ui.find_path("begin").is_err());
+    Ok(())
+}
+#[test]
+fn failed_transition_keeps_the_previous_playable_world() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("studio");
+    setup(&root, true)?;
+    let (app, _scope, capture) =
+        studio::open_project_for_capture(&root, GameProfile::new()?, false)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.update(|w| w.emit_issue("play".into(), 0., 0., 0., 0.));
+    ui.click("begin");
+    for _ in 0..7 {
+        ui.advance_frame(Duration::from_millis(16));
+    }
+    ui.click("travel");
+    for _ in 0..7 {
+        ui.advance_frame(Duration::from_millis(16));
+    }
+    assert!(!ui.component().get_changing_scene());
+    assert_eq!(capture.with_play(state)?, ("board".into(), 35, 0, 0));
+    ui.click("bag-button");
+    ui.click("item");
+    assert_eq!(capture.with_play(state)?, ("board".into(), 25, 1, 0));
+    Ok(())
+}
+#[test]
+fn carried_progress_survives_cook_install_and_cold_resume() -> Result<(), Box<dyn std::error::Error>>
+{
+    use xrack_game::campaign::Destination;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("studio");
+    let export = tmp.path().join("out");
+    let saves = tmp.path().join("saves");
+    fs::create_dir(&saves)?;
+    setup(&root, false)?;
+    studio::build_project(&root, &export, false)?;
+    fs::remove_dir_all(root)?;
+    let game = PlayerProject::open_streaming(&export, GameProfile::new()?)?;
+    assert!(game.interface().has_hud());
+    let mut a = game.start(1, &saves)?;
+    let s = &mut a.simulation.session;
+    s.record_actions("board")?;
+    s.hud_input(HudAction::Buy(42))?;
+    s.hud_input(HudAction::Equip(42, true))?;
+    s.step()?;
+    let tape = s.finish_recording()?;
+    let mut replay = game.start(1, &saves)?;
+    replay.simulation.session.replay_actions("board", tape)?;
+    replay.simulation.session.step()?;
+    assert_eq!(state(&replay.simulation.session)?, state(s)?);
+    s.hud_input(HudAction::Setting("music".into(), 27))?;
+    let (index, route) = s
+        .campaign()
+        .unwrap()
+        .progress
+        .route
+        .plan(game.catalog(), Destination::Push("arena".into()))?;
+    game.preload(index)?;
+    let mut b = game.start(index, &saves)?;
+    b.simulation.session.bring_players(s, route)?;
+    b.save()?;
+    drop((b, game));
+    let game = PlayerProject::open(&export, GameProfile::new()?)?;
+    let b = game.start(game.last_level(&saves)?, &saves)?;
+    let s = &b.simulation.session;
+    assert_eq!(state(s)?, ("arena".into(), 25, 1, 4));
+    assert_eq!(s.local_actor(), s.entity(2));
+    let p = &s.campaign().unwrap().progress;
+    assert_eq!(p.setting("music"), Some(27));
+    assert_eq!(p.route.previous(), Some("board"));
+    Ok(())
+}
+
+#[test]
+fn project_hud_emits_identical_commands_in_aot_and_interpreter()
+-> Result<(), Box<dyn std::error::Error>> {
+    use game_hud_ui::GameHud;
+    let path = "examples/game-editor/samples/ui/hud.xr";
+    let mut preview = xrack_compiler::prepare_preview(
+        include_str!("../samples/ui/hud.xr"),
+        path,
+        Default::default(),
+    )?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &preview.module,
+        path,
+        catalog,
+    )?;
+    let live = program.create("GameHud")?;
+    let mut native = GameHud::new();
+    let locale = LocaleContext::default();
+    native.set_locale_context(locale.clone());
+    live.set_locale_context(locale.clone());
+    native.set_level("scene".into());
+    native.set_gold(35);
+    live.set("level", Value::String("scene".into()))?;
+    live.set("gold", Value::Int(35))?;
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let other = Rc::new(RefCell::new(Vec::new()));
+    let a = log.clone();
+    let _a = native
+        .navigate()
+        .connect(move |(level, push)| a.borrow_mut().push(format!("{level}:{push}")));
+    let b = log.clone();
+    let _b = native
+        .buy()
+        .connect(move |id| b.borrow_mut().push(id.to_string()));
+    let c = other.clone();
+    let _c = live.connect("navigate", move |args| {
+        if let [Value::String(level), Value::Bool(push)] = args {
+            c.borrow_mut().push(format!("{level}:{push}"));
+        }
+    })?;
+    let d = other.clone();
+    let _d = live.connect("buy", move |args| {
+        if let [Value::Int(id)] = args {
+            d.borrow_mut().push(id.to_string());
+        }
+    })?;
+    let size = Size::new(720., 480.);
+    let mut x = UiDriver::headless(native, size);
+    let mut y = UiDriver::headless(live, size);
+    x.click("begin");
+    y.click("begin");
+    locale.set_locale("zh-CN")?;
+    x.update(|ui| ui.set_level("board".into()));
+    y.update(|ui| ui.set("level", Value::String("board".into())).unwrap());
+    for name in ["bag-button", "item"] {
+        x.click(name);
+        y.click(name);
+    }
+    assert_eq!(*log.borrow(), ["board:true", "42"]);
+    assert_eq!(*log.borrow(), *other.borrow());
+    Ok(())
+}
+
+fn two_players(root: &Path) -> io::Result<()> {
+    setup(root, false)?;
+    let mut spec: serde_json::Value = serde_json::from_slice(&fs::read(root.join("play.json"))?)?;
+    spec["views"] = "vertical".into();
+    spec["players"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id":"p2","gamepad":true,"actors":{"board":2,"arena":1}
+        }));
+    fs::write(root.join("play.json"), serde_json::to_vec(&spec)?)?;
+    let mut levels = SceneCatalog::decode(&fs::read(root.join("scenes.json"))?)?;
+    levels.set_entry(1)?;
+    fs::write(root.join("scenes.json"), levels.encode()?)
+}
+
+#[test]
+fn independent_views_route_devices_and_keep_visual_samples_out_of_game_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::{GamepadEvent, Vector3D};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("session");
+    two_players(&root)?;
+    let game = PlayerProject::open(&root, GameProfile::new()?)?;
+    let mut run = game.start(1, tmp.path())?;
+    let s = &mut run.simulation.session;
+    s.join_player(414, "p2")?;
+    assert!(s.join_player(414, "p1").is_err());
+    let pad = GamepadEvent {
+        device: 414,
+        connected: true,
+        left_stick: Vector3D::new(1., 0., 0.),
+        ..Default::default()
+    };
+    assert!(s.input_key("a", true));
+    assert!(s.input_gamepad(pad));
+    let old = [s.position(1).unwrap()[0], s.position(2).unwrap()[0]];
+    s.step()?;
+    let committed = [s.position(1).unwrap()[0], s.position(2).unwrap()[0]];
+    assert!(committed[0] < old[0] && committed[1] > old[1]);
+    let tick = s.runtime.app.time().tick;
+    assert!(s.present(0.5));
+    let views = s.player_views([721, 471]);
+    assert_eq!(views.len(), 2);
+    for (i, v) in views.iter().enumerate() {
+        assert!((v.focus[0] - (old[i] + committed[i]) * 0.5).abs() < 1e-6);
+        assert_eq!(s.position(v.viewport.actor).unwrap()[0], committed[i]);
+    }
+    assert_eq!(views[0].viewport.local([360., 150.]), None);
+    assert_eq!(views[1].viewport.local([360., 150.]).unwrap()[0], 0.);
+    assert_eq!(tick, s.runtime.app.time().tick);
+    assert!(s.leave_player(414));
+    assert!(!s.leave_player(414));
+    s.step()?;
+    assert_eq!(s.position(2).unwrap()[0], committed[1]);
+    s.join_player(441, "p2")?;
+    s.rebind_player_key("p1", "interact", "h")?;
+    run.save()?;
+    let mut resumed = game.start(1, tmp.path())?;
+    let s = &mut resumed.simulation.session;
+    assert!(s.campaign().unwrap().controls.assigned(441).is_none());
+    assert!(s.input_key("h", true));
+    s.step()?;
+    assert!(
+        s.runtime
+            .app
+            .world
+            .get::<InputActions>(s.entity(1).unwrap())
+            .unwrap()
+            .held("interact")
+    );
+    assert!(
+        !s.runtime
+            .app
+            .world
+            .get::<InputActions>(s.entity(2).unwrap())
+            .unwrap()
+            .held("interact")
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_package_reopens_outside_its_installation_with_two_live_cameras()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("content.xrgame");
+    let saves = tmp.path().join("progress");
+    two_players(&root)?;
+    assert!(studio::open_installed_project(&root, GameProfile::new()?, Some(&root)).is_err());
+    {
+        let (app, _scope) =
+            studio::open_installed_project(&root, GameProfile::new()?, Some(&saves))?;
+        let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+        let views = ui.component().get_player_views();
+        assert_eq!(views.len(), 2);
+        assert_eq!((views[0].w, views[1].left), (360., 360.));
+        assert!(views[0].ax < views[1].ax);
+        ui.click("bag-button");
+        ui.click("item");
+        ui.click("save-campaign");
+        ui.click("hide-bag");
+        ui.click("travel");
+        for _ in 0..8 {
+            ui.advance_frame(Duration::from_millis(16));
+        }
+        assert_eq!(
+            ui.component().get_player_views()[0].actor,
+            2,
+            "{}",
+            ui.component().get_notice()
+        );
+    }
+    assert!(saves.join("arena.xrsave").is_file());
+    assert!(!root.join("board.xrsave").exists());
+    let (app, _scope) = studio::open_installed_project(&root, GameProfile::new()?, Some(&saves))?;
+    assert!(!app.get_paused());
+    assert_eq!(app.get_player_views()[0].actor, 2);
+    let saved = xrack_game::save::SceneSave::read(&saves.join("arena.xrsave"))?;
+    assert_eq!(saved.progress().unwrap().value("gold"), Some(25));
+    Ok(())
+}
+
+#[test]
+fn malformed_interfaces_cannot_escape_or_export_a_partial_project()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("source");
+    setup(&root, false)?;
+    for text in [
+        "export component GameHud inherits Rectangle { signal buy(item:string); }",
+        "export component GameHud inherits Rectangle { in property <string> gold; }",
+        "export component Missing inherits Rectangle {}",
+    ] {
+        fs::write(root.join("ui/hud.xr"), text)?;
+        assert!(
+            PlayerProject::open(&root, GameProfile::new()?).is_err(),
+            "{text}"
+        );
+    }
+    for config in [
+        r#"{"version":1,"hud":"ui/../other.xr"}"#,
+        r#"{"version":1,"save_id":".."}"#,
+        r#"{"version":1,"players":[{"id":"a","actors":{"board":1},"carry":["LocalTransform"]}]}"#,
+    ] {
+        fs::write(root.join("play.json"), config)?;
+        assert!(
+            PlayerProject::open(&root, GameProfile::new()?).is_err(),
+            "{config}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_thousand_actor_instances_reuse_programs_but_not_sessions_or_ports()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio::logic::{
+        ActorSource,
+        host::{clear_script_cache, prepare_scripts, script_cache_stats},
+    };
+    clear_script_cache();
+    let reg = GameProfile::new()?;
+    let mut map = WorldMap::new([64, 64], [16; 2])?;
+    let variant = |speed: i32| {
+        let mut script = ActorSource::default();
+        script.source = script
+            .source
+            .replace("frame * 2", &format!("frame * {speed}"));
+        xrack_ecs::ComponentData::from([("XRack".to_owned(), Inspection::collect(&script).stored)])
+    };
+    let data = [variant(1), variant(2), variant(3)];
+    for i in 0..1024 {
+        let id = map.place("spawn", [(i % 32) * 16 + 8, (i / 32) * 16 + 8])?;
+        map.set_components(id, data[i as usize % 3].clone())?;
+    }
+    let cold = prepare_scripts(&map, &reg)?;
+    let warm = prepare_scripts(&map, &reg)?;
+    assert_eq!((cold.actors, cold.compiled, cold.sources), (1024, 3, 3));
+    assert_eq!((warm.compiled, warm.reused), (0, 3));
+    let mut old = reg.start(&map, Default::default())?;
+    map.set_components(1, variant(9))?;
+    let mut next = reg.start(&map, Default::default())?;
+    let change = next.actors.preparation;
+    assert_eq!((change.compiled, change.reused), (1, 3));
+    let stats = script_cache_stats();
+    eprintln!("actor-preparation cold={cold:?} warm={warm:?} edit={change:?} resident={stats:?}");
+    clear_script_cache();
+    old.step()?;
+    next.step()?;
+    assert_eq!(old.actors.get(1).unwrap().pose.unwrap().0, 1);
+    assert_eq!(next.actors.get(1).unwrap().pose.unwrap().0, 9);
+    let mut bad = ActorSource::default();
+    bad.source.push_str(" invalid text ");
+    map.set_components(
+        2,
+        [("XRack".to_owned(), Inspection::collect(&bad).stored)].into(),
+    )?;
+    assert!(prepare_scripts(&map, &reg).is_err());
+    assert!(script_cache_stats().entries < 2);
+    next.step()?;
+    assert_eq!(next.actors.get(1).unwrap().pose.unwrap().0, 18);
+    Ok(())
+}
+
+#[test]
+fn asset_batches_preserve_logical_ids_validate_sidecars_and_repair_external_moves() -> io::Result<()>
+{
+    use studio::{AssetMove, relocate_assets};
+    use xrack_assets::AssetDatabase;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("assets");
+    projects::create(&root, "patrol")?;
+    let read = || fs::read(root.join("assets.json"));
+    let action = |from: &str, to: &str, relink: bool| AssetMove {
+        from: from.into(),
+        to: to.into(),
+        relink,
+    };
+    let original = read()?;
+    assert_eq!(relocate_assets(&root, &[], false)?.inputs.len(), 2);
+    let broken = action("assets/beacon.obj", "models/beacon.obj", false);
+    assert!(relocate_assets(&root, &[broken], true).is_err());
+    assert_eq!(read()?, original);
+    assert!(!root.join("models").exists());
+    let plan = [action("assets", "models", false)];
+    assert_eq!(
+        relocate_assets(&root, &plan, false)?.affected,
+        ["beacon.obj"]
+    );
+    assert_eq!(read()?, original);
+    let report = relocate_assets(&root, &plan, true)?;
+    assert!(report.applied && report.retained.is_empty());
+    let db = AssetDatabase::from_manifest(&read()?)?;
+    let source = db.source("beacon.obj").unwrap();
+    assert_eq!(source.revision, 2);
+    assert_eq!(source.inputs.len(), 2);
+    assert_eq!(source.file, Path::new("models/beacon.obj"));
+    assert!(!root.join("assets/beacon.obj").exists());
+    fs::rename(
+        root.join("models/beacon.obj"),
+        root.join("models/lantern.obj"),
+    )?;
+    assert!(studio::check_project(&root, 0).is_err());
+    let repair = action("models/beacon.obj", "models/lantern.obj", true);
+    let report = relocate_assets(&root, &[repair], true)?;
+    assert!(!report.inputs[0].existing);
+    assert_eq!(report.inputs[0].keys, ["beacon.obj"]);
+    assert_eq!(studio::check_project(&root, 1)?, 1);
+    let before = read()?;
+    let moved = action("models/lantern.obj", "models/../b", false);
+    assert!(relocate_assets(&root, &[moved], true).is_err());
+    let dup = action("models/lantern.obj", "models/beacon.mtl", false);
+    assert!(relocate_assets(&root, &[dup], true).is_err());
+    assert_eq!(read()?, before);
+    Ok(())
+}
+
+#[test]
+fn planar_bodies_and_joint_anchors_round_trip_through_studio_inspection()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::physics::{
+        BodyKind2D, Collider2D, Joint2D, JointKind2D, RigidBody2D, Velocity,
+    };
+    let reg = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    for x in [16, 20] {
+        let id = map.place("block", [x * 16, 12 * 16])?;
+        let rigid = RigidBody2D {
+            kind: if id == 1 {
+                BodyKind2D::Fixed
+            } else {
+                BodyKind2D::Dynamic
+            },
+            impulse_x: if id == 1 { 0. } else { 2. },
+            ..Default::default()
+        };
+        let mut parts = xrack_ecs::ComponentData::from([
+            ("RigidBody2D".into(), Inspection::collect(&rigid).stored),
+            (
+                "Collider2D".into(),
+                Inspection::collect(&Collider2D::default()).stored,
+            ),
+        ]);
+        if id == 2 {
+            let joint = Joint2D {
+                target: xrack_ecs::EntityRef::new(1),
+                kind: JointKind2D::Slider,
+                min: -2.,
+                max: 2.,
+                ..Default::default()
+            };
+            parts.insert("Joint2D".into(), Inspection::collect(&joint).stored);
+        }
+        map.set_components(id, parts)?;
+    }
+    let mut s = reg.start(&map, Default::default())?;
+    let id = s.entity(2).unwrap();
+    let before = s.position(2).unwrap();
+    s.step()?;
+    assert!(s.position(2).unwrap()[0] > before[0]);
+    assert_eq!(s.runtime.app.host.planar_counts(), (2, 1));
+    assert_eq!(
+        s.runtime
+            .app
+            .world
+            .get::<RigidBody2D>(id)
+            .unwrap()
+            .impulse_x,
+        0.
+    );
+    let velocity = *s.runtime.app.world.get::<Velocity>(id).unwrap();
+    let saved = s.checkpoint(&map)?;
+    let mut restored = reg.restore(&map, &saved, Default::default())?;
+    restored.pause(false);
+    restored.step()?;
+    let e = restored.entity(2).unwrap();
+    assert_eq!(restored.runtime.app.host.planar_counts(), (2, 1));
+    assert!(
+        (restored
+            .runtime
+            .app
+            .world
+            .get::<Velocity>(e)
+            .unwrap()
+            .linear
+            .x
+            - velocity.linear.x)
+            .abs()
+            < 0.01
+    );
+    Ok(())
+}
+
+#[test]
+fn reuse_asset_pack_with_a_namespace_and_preserve_the_project_on_conflict() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("source");
+    let dest = tmp.path().join("another");
+    let export = tmp.path().join("models");
+    projects::create(&root, "arena")?;
+    projects::create(&dest, "patrol")?;
+    let published = studio::export_asset_pack(&root, &["beacon.obj".into()], &export)?;
+    assert_eq!(published.files, 3);
+    assert_eq!(published.keys, ["beacon.obj"]);
+    fs::remove_dir_all(root)?;
+    let path = dest.join("assets.json");
+    let original = fs::read(&path)?;
+    assert!(studio::import_asset_pack(&dest, &export, None, true).is_err());
+    let check = studio::import_asset_pack(&dest, &export, Some("shared"), false)?;
+    assert!(!check.published);
+    assert_eq!(check.keys, ["shared.beacon.obj"]);
+    assert_eq!(fs::read(&path)?, original);
+    let installed = studio::import_asset_pack(&dest, &export, Some("shared"), true)?;
+    assert!(installed.published);
+    assert_eq!(installed.keys, check.keys);
+    let bytes = fs::read(&path)?;
+    let db = xrack_assets::AssetDatabase::from_manifest(&bytes)?;
+    assert_eq!(db.source("shared.beacon.obj").unwrap().inputs.len(), 2);
+    assert!(db.source("beacon.obj").is_some());
+    assert!(db.source("prism.gltf").is_none());
+    assert_eq!(studio::check_project(&dest, 2)?, 2);
+    assert!(studio::import_asset_pack(&dest, &export, Some("shared"), true).is_err());
+    assert_eq!(fs::read(path)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn editing_hud_source_keeps_the_session_and_bad_edits_keep_the_previous_hud()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("local");
+    setup(&root, false)?;
+    let (app, _scope, capture) =
+        studio::open_project_for_capture(&root, GameProfile::new()?, false)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.update(|app| app.emit_issue("play".into(), 0., 0., 0., 0.));
+    assert!(ui.component().get_xr_watch_files());
+    ui.click("begin");
+    for _ in 0..7 {
+        ui.advance_frame(Duration::from_millis(16));
+    }
+    ui.click("bag-button");
+    ui.click("item");
+    ui.click("hide-bag");
+    let script = root.join("ui/hud.xr");
+    let source = fs::read_to_string(&script)?;
+    let prior = capture.with_play(state)?;
+    fs::write(
+        &script,
+        "export component GameHud inherits Rectangle { signal save(x:int); }",
+    )?;
+    ui.update(|app| app.emit_issue("xr-file-tick".into(), 0., 0., 0., 0.));
+    assert!(ui.component().get_failed());
+    assert_eq!(capture.with_play(state)?, prior);
+    ui.click("bag-button");
+    ui.click("item");
+    assert_eq!(capture.with_play(state)?, ("board".into(), 25, 1, 4));
+    fs::write(&script, source.replace("bag-button :=", "new-bag :="))?;
+    ui.update(|app| app.emit_issue("xr-file-tick".into(), 0., 0., 0., 0.));
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(capture.with_play(state)?, ("board".into(), 25, 1, 4));
+    assert!(ui.find_path("bag-button").is_err());
+    ui.click("new-bag");
+    ui.click("item");
+    assert_eq!(capture.with_play(state)?, ("board".into(), 25, 1, 0));
+    Ok(())
+}
+
+#[test]
+fn actor_trace_uses_source_breakpoints_and_never_publishes_invalid_watches()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("scene");
+    projects::create(&root, "patrol")?;
+    let mut map = WorldMap::new([20, 20], [16; 2])?;
+    let actor = map.place("spawn", [128, 128])?;
+    let logic = studio::logic::ActorSource::default();
+    map.set_components(
+        actor,
+        [
+            ("XRack".to_owned(), Inspection::collect(&logic).stored),
+            (
+                "Attributes".to_owned(),
+                Inspection::collect(&xrack_game::combat::Attributes::default()).stored,
+            ),
+        ]
+        .into(),
+    )?;
+    fs::write(root.join("scene.xrscene"), map.to_scene()?)?;
+    let line = logic
+        .source
+        .lines()
+        .position(|l| l.contains("let angle"))
+        .unwrap()
+        + 1;
+    let trace = tmp.path().join("capture.jsonl");
+    let run = |watched: &str, stop_line| {
+        studio::trace_actor(
+            &root,
+            GameProfile::new()?,
+            studio::ActorTrace {
+                scene: None,
+                actor,
+                ticks: 8,
+                watches: &[watched.into()],
+                stop_line,
+                when_changed: None,
+                replay: None,
+            },
+            &trace,
+        )
+    };
+    assert!(run("Attributes.missing", None).is_err() && !trace.exists());
+    assert!(run("Attributes.health", Some(999)).is_err() && !trace.exists());
+    let report = run("Attributes.health", Some(line))?;
+    assert_eq!(report.stopped_at, Some(line));
+    let bytes = fs::read_to_string(&trace)?;
+    let samples = bytes
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(samples.len(), report.samples);
+    assert!(samples.iter().any(|s| {
+        s["event"] == "tick"
+            && s["watched"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("Attributes.health")
+            && s["stops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["line"] == line)
+    }));
+    assert!(run("Attributes.health", None).is_err());
+    assert_eq!(fs::read_to_string(trace)?, bytes);
+    Ok(())
+}

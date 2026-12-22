@@ -300,3 +300,141 @@ impl Editor {
         Ok("Surface composite updated. Undo to restore")
     }
 }
+
+/// The flat editor projects the same surface grid used by the 3D player.
+/// One texel per cell avoids creating scene items for individual tiles.
+pub(super) fn draw_tiles(ui: &mut Studio, map: &super::WorldMap, board: &mut crate::board::Board) {
+    use xrack_runtime::Image;
+    let Some(t) = map.scene.terrain.as_ref() else {
+        ui.set_tile_columns(i64::from(map.tiles[0]));
+        ui.set_tile_rows(i64::from(map.tiles[1]));
+        ui.set_tile_colors(Image::Empty);
+        ui.set_tile_walk(Image::Empty);
+        ui.set_platform_sheet(Image::Empty);
+        ui.set_platform_cells(vec![]);
+        ui.set_platform_fallback(false);
+        return;
+    };
+    let size = t.size().map(|n| n as u32);
+    ui.set_tile_columns(i64::from(size[0]));
+    ui.set_tile_rows(i64::from(size[1]));
+    let (colors, walk) = board.colors(t);
+    ui.set_tile_colors(colors);
+    ui.set_tile_walk(walk);
+    let (sheet, cells) = board.platforms(t);
+    ui.set_platform_sheet(sheet);
+    ui.bind_model_platform_cells(cells);
+    ui.set_platform_fallback(crate::board::platform_fallback(map));
+}
+impl Editor {
+    pub(super) fn tile_stroke(
+        &mut self,
+        ui: &mut Studio,
+        first: [f64; 2],
+        last: [f64; 2],
+    ) -> io::Result<&'static str> {
+        use xrack_game::terrain::TileBrush;
+        let path = self.world_view.take_path(first, last);
+        ui.set_paint_trail(String::new());
+        if self.preview
+            || self.session.is_some()
+            || self.peer.is_some()
+            || ui.get_player()
+            || !ui.get_tile_edit()
+            || ui.get_mirror_layout()
+            || self.file.cell_session().is_some()
+        {
+            return Err(invalid("Open a complete local scene in the 2D tile editor"));
+        }
+        let material = SURFACES
+            .get(ui.get_tile_surface() as usize)
+            .ok_or_else(|| invalid("Select a tile material"))?
+            .0;
+        let tool = match ui.get_tile_tool() {
+            0 => TileBrush::Stroke,
+            1 => TileBrush::Rectangle,
+            2 => TileBrush::Flood,
+            _ => return Err(invalid("Select a tile brush")),
+        };
+        let (w, h, k) = dimensions(self.doc.current());
+        let target = ui.get_art_target();
+        let platform = target.is_empty() && ui.get_platform_paint();
+        let needs_terrain = self.doc.current().scene.terrain.is_none();
+        if !target.is_empty()
+            && (ui.get_art_level() != self.levels.index as i64 || ui.get_tile_passability())
+        {
+            return Err(invalid("Select an artwork layer in the normal view"));
+        }
+        let changed = self.doc.transaction(
+            if platform {
+                "Paint platform collision"
+            } else if target.is_empty() {
+                "Paint terrain tiles"
+            } else {
+                "Paint tile layer"
+            },
+            |map| {
+                let extent = map
+                    .extent()
+                    .ok_or_else(|| invalid("Invalid terrain extent"))?;
+                super::atlas::ensure_grid(map)?;
+                let t = map
+                    .scene
+                    .terrain
+                    .as_mut()
+                    .ok_or_else(|| invalid("Missing grid"))?;
+                let [cols, rows] = t.size();
+                let cells = path
+                    .into_iter()
+                    .map(|[x, y]| {
+                        let u = (x - 360.) * k / (20. * w) + 0.5;
+                        let v = (y - 240.) * k / (20. * h) + 0.5;
+                        if !(0.0..1.).contains(&u) || !(0.0..1.).contains(&v) {
+                            return Err(invalid("Draw inside the tile grid"));
+                        }
+                        Ok([(u * cols as f64) as usize, (v * rows as f64) as usize])
+                    })
+                    .collect::<io::Result<Vec<_>>>()?;
+                if platform {
+                    let kind = xrack_game::terrain::PlatformTile::ALL
+                        .get(ui.get_platform_brush() as usize)
+                        .copied()
+                        .ok_or_else(|| invalid("Select a platform tile"))?;
+                    t.paint_platform(&cells, kind, tool)?;
+                    map.to_scene()?;
+                    return Ok(());
+                }
+                if !target.is_empty() {
+                    let layer = map
+                        .scene
+                        .tile_layers
+                        .iter_mut()
+                        .find(|l| l.id() == target)
+                        .ok_or_else(|| invalid("Select a tile layer"))?;
+                    layer.paint(
+                        &cells,
+                        tool,
+                        if ui.get_art_erase() {
+                            -1
+                        } else {
+                            ui.get_art_frame()
+                        },
+                        ui.get_art_bits(),
+                    )?;
+                    map.to_scene()?;
+                    return Ok(());
+                }
+                let old = t.clone();
+                t.paint_tiles(&cells, material, tool)?;
+                map.scene.foliage.clear_new_corridors(extent, &old, t)?;
+                map.to_scene()?;
+                terrain_mesh(map)?;
+                Ok::<_, io::Error>(())
+            },
+        )?;
+        if changed && target.is_empty() && (!platform || needs_terrain) {
+            self.set_terrain(ui)?;
+        }
+        Ok("")
+    }
+}

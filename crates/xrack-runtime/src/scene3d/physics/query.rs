@@ -66,6 +66,39 @@ struct QueryVolume {
     pose: Pose,
 }
 
+/// Translations over one fixed step, keyed by handles in one physics world.
+/// Supply the centre displacement of each target to test relative motion.
+#[derive(Default)]
+pub struct PhysicsTranslations3D {
+    offsets: BTreeMap<i64, Vector>,
+    padding: Vector,
+}
+impl PhysicsTranslations3D {
+    pub fn insert(&mut self, body: i64, delta: Vector3D) -> bool {
+        let Some(v) = vector([delta.x, delta.y, delta.z]) else {
+            return false;
+        };
+        if body <= 0 {
+            return false;
+        }
+        if v == Vector::ZERO {
+            self.offsets.remove(&body);
+        } else {
+            self.padding = self.padding.max(v.abs());
+            self.offsets.insert(body, v);
+        }
+        true
+    }
+}
+
+/// Current overlaps and complete traversals during a translational sweep.
+/// An overlap at either endpoint is never reported as a traversal.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct PhysicsOverlaps3D {
+    pub inside: Vec<i64>,
+    pub crossed: Vec<i64>,
+}
+
 impl QueryVolume {
     fn new(center: Point3D, rotation: Vector3D, shapes: PhysicsCollider3D) -> Option<Self> {
         let (shape, local) = shapes.into_convex_shape()?;
@@ -438,6 +471,96 @@ impl PhysicsWorld3D {
         .unwrap_or_default()
     }
 
+    /// Observe a moving volume at its final pose. Sweep relative translations
+    /// against actual Rapier collider shapes, including compound bodies. The
+    /// caller handles discrete changes of shape, rotation and filtering.
+    pub fn shape_observations(
+        &self,
+        center: Point3D,
+        rotation: Vector3D,
+        shapes: PhysicsCollider3D,
+        delta: Vector3D,
+        motions: &PhysicsTranslations3D,
+        filter: PhysicsQueryFilter3D,
+    ) -> Option<PhysicsOverlaps3D> {
+        let volume = QueryVolume::new(center, rotation, shapes)?;
+        let translation = vector([delta.x, delta.y, delta.z])?;
+        if filter.group_mask == 0 {
+            return Some(PhysicsOverlaps3D::default());
+        }
+        let shape = volume.shape.as_ref();
+        let last = shape.compute_aabb(&volume.pose);
+        let bounds = Aabb::new(
+            last.mins - translation.max(Vector::ZERO) - motions.padding,
+            last.maxs - translation.min(Vector::ZERO) + motions.padding,
+        );
+        if !bounds.mins.is_finite() || !bounds.maxs.is_finite() {
+            return None;
+        }
+        self.with_query(filter, |query| {
+            let mut reports = BTreeMap::<i64, (bool, bool, bool)>::new();
+            for (target, handle) in query
+                .bvh
+                .leaves(|node| node.aabb().intersects(&bounds))
+                .filter_map(|leaf| query.colliders.get_unknown_gen(leaf))
+            {
+                if !query.filter.test(query.bodies, handle, target) {
+                    continue;
+                }
+                let key = target.user_data as i64;
+                let pose = target.position();
+                let end = pose.inv_mul(&volume.pose);
+                let overlaps = |p: &Pose| {
+                    query
+                        .dispatcher
+                        .intersection_test(p, target.shape(), shape)
+                        .is_ok_and(|result| result.intersecting)
+                };
+                let (started, inside, crossed) = reports.entry(key).or_default();
+                if *inside {
+                    continue;
+                }
+                if overlaps(&end) {
+                    *inside = true;
+                    continue;
+                }
+                let displacement =
+                    translation - motions.offsets.get(&key).copied().unwrap_or_default();
+                if displacement == Vector::ZERO || *started {
+                    continue;
+                }
+                let velocity = pose.rotation.inverse() * displacement;
+                let mut start = end;
+                start.translation -= velocity;
+                if overlaps(&start) {
+                    *started = true;
+                    continue;
+                }
+                if !*crossed {
+                    *crossed = query
+                        .dispatcher
+                        .cast_shapes(
+                            &start,
+                            velocity,
+                            target.shape(),
+                            shape,
+                            ShapeCastOptions::with_max_time_of_impact(1.),
+                        )
+                        .is_ok_and(|hit| hit.is_some());
+                }
+            }
+            let mut result = PhysicsOverlaps3D::default();
+            for (key, (start, inside, crossed)) in reports {
+                if inside {
+                    result.inside.push(key);
+                } else if crossed && !start {
+                    result.crossed.push(key);
+                }
+            }
+            result
+        })
+    }
+
     fn with_query<T>(
         &self,
         filter: PhysicsQueryFilter3D,
@@ -671,6 +794,50 @@ mod tests {
     use super::*;
 
     const ALL: i64 = u32::MAX as i64;
+
+    #[test]
+    fn area_queries_sweep_relative_motion_and_see_relocated_sensors_immediately() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.02);
+        let shape = || {
+            PhysicsCollider3D::from_shapes(vec![
+                crate::PhysicsShape3D::new(
+                    "box",
+                    Point3D::default(),
+                    Vector3D::new(0.1, 2., 2.),
+                    [0.; 3],
+                )
+                .unwrap(),
+            ])
+        };
+        let prop = world.add_sphere(Point3D::new(8., 0., 0.), 0.1, 0., 0., 0.);
+        let far = world.add_sphere(Point3D::new(8., 5., 0.), 0.1, 0., 0., 0.);
+        let sensor = world.add_trigger(Point3D::new(-5., 0., 0.), Vector3D::default(), shape());
+        assert!(world.set_collision_layers(sensor, 2, 0));
+        let query = |motion: &PhysicsTranslations3D, travel: f64, mask: i64, areas: bool| {
+            world
+                .shape_observations(
+                    Point3D::default(),
+                    Vector3D::default(),
+                    shape(),
+                    Vector3D::new(travel, 0., 0.),
+                    motion,
+                    PhysicsQueryFilter3D::new(mask, 0, areas),
+                )
+                .unwrap()
+        };
+        let mut motion = PhysicsTranslations3D::default();
+        assert!(motion.insert(prop, Vector3D::new(16., 0., 0.)));
+        assert!(motion.insert(far, Vector3D::new(16., 0., 0.)));
+        assert_eq!(query(&motion, 0., ALL, true).crossed, [prop]);
+        assert!(query(&motion, 16., ALL, false).crossed.is_empty());
+        assert!(!world.set_trigger_pose(prop, Point3D::default(), Vector3D::default()));
+        assert!(world.set_trigger_pose(sensor, Point3D::default(), Vector3D::new(0., 30., 0.)));
+        assert_eq!(query(&motion, 0., 2, true).inside, [sensor]);
+        assert!(query(&motion, 0., 2, false).inside.is_empty());
+        assert!(world.set_trigger_pose(sensor, Point3D::new(6., 0., 0.), Vector3D::default()));
+        assert!(motion.insert(sensor, Vector3D::new(6., 0., 0.)));
+        assert!(query(&motion, 0., 2, true).crossed.is_empty());
+    }
 
     #[test]
     fn ray_queries_share_current_collider_geometry_and_filter_by_group_and_body() {

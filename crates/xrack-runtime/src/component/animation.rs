@@ -293,7 +293,8 @@ impl SceneTransition {
             if !tracks.is_empty() {
                 new.tracks.insert(path.clone(), tracks);
             }
-            if next.kind == ItemKind::SceneView3D
+            if crate::scene3d::ENABLED
+                && next.kind == ItemKind::SceneView3D
                 && let (Some(Value::SceneObjects(before)), Some(Value::SceneObjects(after))) = (
                     previous.properties.get("model"),
                     next.properties.get("model"),
@@ -410,6 +411,9 @@ impl SceneTransition {
             if spatial_changed && let Some(depth) = viewport {
                 spatial_views.insert(&path[..depth]);
             }
+        }
+        if !crate::scene3d::ENABLED {
+            return Cow::Owned(frame);
         }
         // Descendant views are prepared before a view that can capture them.
         for path in spatial_views.into_iter().rev() {

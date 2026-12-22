@@ -682,7 +682,13 @@ fn continuous_drive_keeps_actor_and_physics_state_round_trip()
         .max_blocking_threads(1)
         .build()?;
     let mut render = RenderWorld::default();
-    register(&mut render, "route-round-trip", true, false)?;
+    register(
+        &mut render,
+        "route-round-trip",
+        true,
+        false,
+        Default::default(),
+    )?;
     let course = Course {
         span: 1,
         laps: 1,

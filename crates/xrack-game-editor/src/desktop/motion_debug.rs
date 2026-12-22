@@ -37,7 +37,7 @@ impl Monitor {
             }
         }
         if hit.is_some() {
-            session.runtime.app.pause(true);
+            session.pause(true);
             self.cursor = None;
         }
         hit

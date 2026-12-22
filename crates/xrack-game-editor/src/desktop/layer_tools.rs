@@ -260,26 +260,36 @@ impl Editor {
             .selected
             .and_then(|id| self.doc.current().objects.iter().find(|p| p.id == id))
             .map(|p| p.at.map(|x| x / 128));
-        let mut caption = pos.map_or_else(
-            || "Select an object first".to_owned(),
-            |p| format!("Selected cells    X {}    Z {}", p[0], p[1]),
-        );
-        if let Some(peer) = self.peer.as_ref() {
-            for (at, id, own) in peer.reserved_cells() {
-                if own || Some(at) == pos {
-                    caption.push_str(&format!(
-                        "    ·    {} In use [{}, {}]",
-                        if own {
-                            "Me".to_owned()
-                        } else {
-                            format!("P{}", id.0)
-                        },
-                        at[0],
-                        at[1]
-                    ));
-                }
+        use xrack_game::collaboration::CellLeaseStatus;
+        let status = self
+            .peer
+            .as_ref()
+            .map(|p| p.cell_lease_status())
+            .unwrap_or_default();
+        ui.set_cell_result(match status {
+            CellLeaseStatus::Idle => 0,
+            CellLeaseStatus::Pending => 1,
+            CellLeaseStatus::Held => 2,
+            CellLeaseStatus::Occupied => 3,
+            CellLeaseStatus::Outside => 4,
+            CellLeaseStatus::ReadOnly => 5,
+            CellLeaseStatus::Expired => 6,
+        });
+        let count = self.peer.as_ref().map_or(0, |peer| {
+            peer.reserved_cells().filter(|(_, _, own)| *own).count()
+        });
+        let caption = pos.map_or_else(String::new, |at| {
+            let mut text = format!("X {}    Z {}", at[0], at[1]);
+            if let Some((_, id, _)) = self
+                .peer
+                .as_ref()
+                .and_then(|p| p.reserved_cells().find(|(cell, _, _)| *cell == at))
+            {
+                text.push_str(&format!("  ·  P{}", id.0));
             }
-        }
+            text
+        });
+        ui.set_cell_held(count as i64);
         ui.set_cell_owner(caption);
     }
     pub(super) fn layer_action(

@@ -26,6 +26,8 @@ enum Emit {
     RustLive,
     /// Describe public host properties, callbacks, and custom types as JSON.
     Interface,
+    /// Generate wasm-bindgen glue and TypeScript declarations for Rust AOT.
+    WebBindings,
     /// Generate a typed API for the Kotlin mobile SDK.
     Kotlin,
     /// Generate a typed API for the Swift mobile SDK.
@@ -499,11 +501,13 @@ fn run(args: Args) -> Result<(), CompilerError> {
             unreachable!("handled before emitting text")
         }
         Emit::Rust | Emit::RustLive => unreachable!("handled by the Rust generator"),
-        Emit::Interface | Emit::Swift | Emit::Kotlin => {
+        Emit::Interface | Emit::WebBindings | Emit::Swift | Emit::Kotlin => {
             let (module, _) = xrack_compiler::prepare_runtime_module(&doc, &args.input, assets)?;
             let schema =
                 xrack_compiler::host_interface(&module).map_err(CompilerError::Resources)?;
             match args.emit {
+                Emit::WebBindings => xrack_compiler::codegen::generate_web_bindings(&schema)
+                    .map_err(CompilerError::Resources)?,
                 Emit::Swift | Emit::Kotlin => {
                     let language = if matches!(args.emit, Emit::Swift) {
                         MobileLanguage::Swift

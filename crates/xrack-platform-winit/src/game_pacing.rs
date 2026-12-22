@@ -12,6 +12,10 @@ pub struct GameWindowOptions {
     /// Disable to sample control input closer to submission without reducing
     /// the number of outstanding GPU frames.
     pub prepare_ahead: bool,
+    /// On uncapped, double-buffered Metal windows, estimate spare time
+    /// from GPU completions and schedule input closer to submission.
+    /// This takes precedence over prepare_ahead. Other modes ignore it.
+    pub late_input: bool,
     /// Zero runs at display cadence. The simulation clock remains independent.
     pub frame_rate_limit: u16,
 }
@@ -21,6 +25,7 @@ impl Default for GameWindowOptions {
         Self {
             max_frames_in_flight: 2,
             prepare_ahead: true,
+            late_input: false,
             frame_rate_limit: 0,
         }
     }
@@ -55,6 +60,7 @@ impl Pacer {
         #[cfg(target_os = "macos")]
         let prepare_ahead = pipelined
             && options.prepare_ahead
+            && !options.late_input
             && std::env::var_os("XRACK_GAME_PREPARE_AHEAD").is_none_or(|v| v != "0");
         #[cfg(target_os = "macos")]
         let mode = std::env::var("XRACK_GAME_PIPELINE").ok();
@@ -84,6 +90,7 @@ impl Pacer {
                     pipelined && std::env::var("XRACK_ADAPTIVE_PACING").map_or(auto, |v| v == "1");
                 gate.phase = auto;
                 gate.prepare_ahead = prepare_ahead;
+                gate.input = (pipelined && options.late_input).then(InputClock::default);
                 gate
             },
         }
@@ -141,6 +148,7 @@ struct OnAvailable {
 struct Flight {
     pending: AtomicUsize,
     waiting: AtomicBool,
+    completed_at: std::sync::Mutex<Option<Instant>>,
     cadence: std::sync::Mutex<Cadence>,
     armed: AtomicBool,
     ready: std::sync::Mutex<Option<OnAvailable>>,
@@ -168,9 +176,95 @@ impl Flight {
     }
 }
 
+/// Match each new CPU update to the retirement of the frame immediately
+/// before it. The forecast belongs to the window thread. Command-buffer
+/// callbacks publish only a timestamp and never wait for the event loop.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct InputClock {
+    forecast: xrack_renderer_wgpu::OffscreenPacer,
+    sampled: std::cell::Cell<Option<Instant>>,
+    submitted: std::cell::Cell<Option<(Instant, Instant)>>,
+    wake: InputWake,
+}
+
+/// A timed event loop wake can arrive later than its nominal deadline, in
+/// particular when a game is obscured. Keep this separate from the display
+/// clock and from waiting for a free GPU slot.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct InputWake {
+    requested: Option<(Instant, Instant)>,
+    lead: Duration,
+    timing: (Duration, Duration),
+}
+#[cfg(any(target_os = "macos", test))]
+impl InputWake {
+    fn arrive(&mut self, now: Instant, busy: bool) -> Option<Instant> {
+        self.timing = Default::default();
+        if let Some((start, due)) = self.requested {
+            if busy && now < due {
+                return Some(due);
+            }
+            self.requested = None;
+            let late = now.saturating_duration_since(due);
+            self.timing = (due - start, late);
+            if late > Duration::from_millis(50) {
+                self.lead = Duration::ZERO;
+            } else if late > Duration::from_micros(1500) {
+                // The regular cost forecast already budgets 1.5 ms of
+                // jitter. Back off promptly on a coarse timer and recover
+                // gradually even when no further wait can be issued.
+                self.lead = self.lead.max(late.min(Duration::from_millis(16)));
+                return None;
+            }
+        }
+        self.lead = self.lead.saturating_sub(Duration::from_micros(75));
+        None
+    }
+    fn defer(&mut self, now: Instant, target: Option<Instant>) -> Option<Instant> {
+        let due = target?.checked_sub(self.lead)?;
+        if due <= now {
+            return None;
+        }
+        self.requested = Some((now, due));
+        Some(due)
+    }
+}
+#[cfg(any(target_os = "macos", test))]
+impl InputClock {
+    fn begin(&mut self, now: Instant, prior: Option<Instant>, pending: usize) -> Option<Instant> {
+        let resuming = self.wake.requested.is_some();
+        if let Some(early) = self.wake.arrive(now, pending == 1) {
+            return Some(early);
+        }
+        if pending != 1 {
+            self.submitted.take();
+            self.forecast = Default::default();
+        } else if let Some((start, submitted)) = self.submitted.take() {
+            if let Some(retired) = prior.filter(|&v| v >= submitted && v <= now) {
+                self.forecast.observe(start, submitted, retired);
+            } else {
+                self.forecast = Default::default();
+            }
+        }
+        // An early compensated wake is the only timed wait for this sample.
+        if !resuming && let Some(at) = self.wake.defer(now, self.forecast.input_deadline()) {
+            return Some(at);
+        }
+        self.sampled.set(Some(now));
+        None
+    }
+    fn submit(&self, now: Instant) {
+        self.submitted
+            .set(self.sampled.take().map(|start| (start, now)));
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 pub(crate) struct Gate {
     live: Arc<Flight>,
+    input: Option<InputClock>,
     limit: usize,
     blocked_since: Option<Instant>,
     prepare_ahead: bool,
@@ -182,9 +276,17 @@ pub(crate) struct Gate {
 }
 #[cfg(any(target_os = "macos", test))]
 impl Gate {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn input_timing(&self) -> (Duration, Duration) {
+        self.input
+            .as_ref()
+            .map(|clock| clock.wake.timing)
+            .unwrap_or_default()
+    }
     fn new(n: u8) -> Self {
         Self {
             live: Arc::default(),
+            input: None,
             limit: usize::from(n),
             blocked_since: None,
             prepare_ahead: false,
@@ -213,6 +315,27 @@ impl Gate {
         }
         if let Some(retry) = self.wait(now) {
             return Err(retry);
+        }
+        if let Some(clock) = &mut self.input {
+            let pending = self.live.pending.load(Ordering::SeqCst);
+            let prior = self
+                .live
+                .completed_at
+                .try_lock()
+                .ok()
+                .and_then(|mut v| v.take());
+            if !visible || self.prepared.is_some() {
+                *clock = InputClock::default();
+            } else if let Some(due) = clock.begin(now, prior, pending) {
+                // An unexpectedly fast GPU releases the hold. Close the
+                // same race as the capacity gate before yielding to winit.
+                self.live.waiting.store(true, Ordering::SeqCst);
+                if self.live.pending.load(Ordering::SeqCst) != 0 {
+                    return Err(due);
+                }
+                self.live.waiting.store(false, Ordering::SeqCst);
+                clock.begin(now, None, 0);
+            }
         }
         Ok((self.prepared.take(), false))
     }
@@ -278,10 +401,14 @@ impl Gate {
     }
 
     pub(crate) fn submit(&self) -> Ticket {
+        if let Some(input) = &self.input {
+            input.submit(Instant::now());
+        }
         self.live.pending.fetch_add(1, Ordering::SeqCst);
         Ticket {
             live: self.live.clone(),
             completed: AtomicBool::new(false),
+            input: self.input.is_some(),
             adaptive: self.adaptive,
         }
     }
@@ -297,6 +424,7 @@ impl Drop for Gate {
 pub(crate) struct Ticket {
     live: Arc<Flight>,
     completed: AtomicBool,
+    input: bool,
     adaptive: bool,
 }
 #[cfg(any(target_os = "macos", test))]
@@ -307,8 +435,16 @@ impl Ticket {
     }
 
     pub(crate) fn complete(&self) -> bool {
+        self.finish(self.input.then(Instant::now))
+    }
+    fn finish(&self, stamp: Option<Instant>) -> bool {
         if self.completed.swap(true, Ordering::SeqCst) {
             return false;
+        }
+        if self.input
+            && let Ok(mut last) = self.live.completed_at.try_lock()
+        {
+            *last = stamp;
         }
         self.live.pending.fetch_sub(1, Ordering::SeqCst);
         self.live.dispatch();
@@ -318,7 +454,7 @@ impl Ticket {
 #[cfg(any(target_os = "macos", test))]
 impl Drop for Ticket {
     fn drop(&mut self) {
-        self.complete();
+        self.finish(None);
     }
 }
 // GPU completion frees a slot. Only drawable feedback can tell us
@@ -547,6 +683,116 @@ impl Overlap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_timer_ignores_early_events_and_recovers_from_coarse_wakeups() {
+        let mut wake = InputWake::default();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let at = |t| start + ms(t);
+        assert_eq!(wake.defer(start, Some(at(5))), Some(at(5)));
+        assert_eq!(wake.arrive(at(1), true), Some(at(5)));
+        assert_eq!(wake.arrive(at(16), false), None);
+        assert_eq!(wake.timing, (ms(5), ms(11)));
+        assert_eq!(wake.defer(at(20), Some(at(24))), None);
+        for n in 1..=160 {
+            assert_eq!(wake.arrive(at(n * 16 + 20), true), None);
+        }
+        assert_eq!(wake.lead, Duration::ZERO);
+        assert!(wake.defer(at(3000), Some(at(3005))).is_some());
+        assert_eq!(wake.arrive(at(3002), false), None);
+        assert_eq!(wake.timing, (ms(5), Duration::ZERO));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn input_prediction_only_overrides_preparation_on_uncapped_two_slot_windows() {
+        let base = GameWindowOptions::default();
+        assert!(Pacer::new(base).gate.input.is_none());
+        let late = GameWindowOptions {
+            late_input: true,
+            ..base
+        };
+        let pacer = Pacer::new(late);
+        assert!(pacer.gate.input.is_some());
+        assert!(!pacer.gate.prepare_ahead);
+        for (max_frames_in_flight, frame_rate_limit) in [(1, 0), (1, 60), (2, 60)] {
+            let capped = Pacer::new(GameWindowOptions {
+                max_frames_in_flight,
+                frame_rate_limit,
+                ..late
+            });
+            assert!(capped.gate.input.is_none());
+            assert_eq!(capped.period.is_some(), frame_rate_limit != 0);
+        }
+    }
+
+    #[test]
+    fn late_input_uses_only_completed_slots_and_recovers_after_a_pause() {
+        let t = Instant::now();
+        let at = |n| t + Duration::from_millis(n);
+        let mut clock = InputClock::default();
+        assert!(clock.begin(t, None, 0).is_none());
+        clock.submit(at(4));
+        assert!(clock.begin(at(4), None, 1).is_none());
+        clock.submit(at(8));
+        let mut latest = None;
+        for i in 1..=23 {
+            let completed = at(i * 16);
+            let begin = match clock.begin(completed, Some(completed), 1) {
+                None => completed,
+                Some(deadline) => {
+                    assert!(i >= 9);
+                    assert!(
+                        deadline > completed && deadline - completed < Duration::from_millis(12)
+                    );
+                    assert_eq!(clock.begin(completed, None, 1), Some(deadline));
+                    assert!(clock.begin(deadline, None, 1).is_none());
+                    latest = Some(deadline);
+                    deadline
+                }
+            };
+            clock.submit(begin + Duration::from_millis(4));
+        }
+        let next = at(24 * 16);
+        assert!(latest.is_some());
+        assert!(clock.begin(next, Some(next), 1).is_some());
+        // Finishing early leaves no in-flight work to overlap.
+        assert_eq!(
+            clock.begin(next + Duration::from_micros(200), None, 0),
+            None
+        );
+        assert!(clock.forecast.input_deadline().is_none());
+        clock.submit(at(392));
+        assert!(clock.begin(at(490), Some(at(490)), 1).is_none());
+        assert!(clock.forecast.input_deadline().is_none());
+    }
+    #[test]
+    fn a_cancelled_ticket_cannot_supply_gpu_timing_to_the_next_window() {
+        let t = Instant::now();
+        let mut gate = Gate::new(2);
+        gate.input = Some(InputClock::default());
+        gate.begin(t, true).unwrap();
+        let frame = gate.submit();
+        let stamp = t + Duration::from_millis(8);
+        assert!(!frame.finish(Some(stamp)));
+        assert_eq!(*gate.live.completed_at.lock().unwrap(), Some(stamp));
+        // A second retirement or cancellation cannot rewrite a sample.
+        assert!(!frame.complete());
+        assert_eq!(*gate.live.completed_at.lock().unwrap(), Some(stamp));
+        gate.begin(stamp, false).unwrap();
+        drop(gate.submit());
+        assert!(gate.live.completed_at.lock().unwrap().is_none());
+        assert!(
+            gate.input
+                .as_ref()
+                .unwrap()
+                .forecast
+                .input_deadline()
+                .is_none()
+        );
+    }
+
     #[test]
     fn deadline_margin_learns_actual_overshoot_without_phase_drift() {
         let period = Duration::from_micros(8333);

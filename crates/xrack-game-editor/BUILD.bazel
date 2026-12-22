@@ -39,6 +39,7 @@ _STUDIO_SOURCES = glob(["ui/studio/*.xr"])
         ("material", "MaterialDesk"),
         ("animation", "AnimationDesk"),
         ("particles", "ParticleDesk"),
+        ("mixer", "MixerDesk"),
     ]
 ]
 
@@ -85,6 +86,16 @@ _LOCAL_SHARDS = 61
 
 _STUDIO_UNITS = {
     "controls": ("ui/studio/controls.xr", []),
+    "board": ("ui/studio/board.xr", []),
+    "atlas": ("ui/studio/atlas.xr", ["controls"]),
+    "timing": ("ui/studio/timing.xr", ["controls", "atlas"]),
+    "tuning": ("ui/studio/tuning.xr", ["controls"]),
+    "volumes": ("ui/studio/volumes.xr", ["controls"]),
+    "collision": ("ui/studio/collision.xr", ["controls", "volumes"]),
+    "character": ("ui/studio/character.xr", ["controls"]),
+    "replay": ("ui/studio/replay.xr", ["controls"]),
+    "inputs": ("ui/studio/inputs.xr", ["controls"]),
+    "story": ("ui/studio/story.xr", ["controls"]),
     "rows": ("ui/studio/rows.xr", ["controls"]),
     "inspector": ("ui/studio/inspector.xr", ["controls"]),
     "graph": ("ui/studio/graph.xr", ["controls"]),
@@ -151,6 +162,7 @@ rust_library(
 # The game process uses the same library without desktop UI generation.
 _DEPS = [
     "//crates/xrack-assets:xrack_assets",
+    "//crates/xrack-media:xrack_sound",
     "//crates/xrack-compiler:xrack_compiler",
     "//crates/xrack-ecs:xrack_ecs",
     "//crates/xrack-game:xrack_game",
@@ -264,6 +276,7 @@ rust_test(
         ":material_ui",
         ":animation_ui",
         ":particles_ui",
+        ":mixer_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
@@ -304,9 +317,18 @@ objc_library(
     target_compatible_with = ["@platforms//os:ios"],
 )
 
+_PLAYER_SOURCES = [
+    "ui/studio/board.xr",
+    "//crates/xrack:ui/animation_timeline.xr",
+    "//crates/xrack:ui/crowd_motion.xr",
+    "//crates/xrack:ui/game2d.xr",
+]
+
 xr_ui_library(
     name = "player_ui",
     src = "player/viewport.xr",
+    assets = glob(["player/i18n/*"]),
+    sources = _PLAYER_SOURCES,
     component = "StudioPlayer",
 )
 
@@ -330,7 +352,7 @@ rust_test(
     crate_root = "player/parity.rs",
     edition = "2024",
     size = "small",
-    data = ["player/viewport.xr"],
+    data = ["player/viewport.xr"] + _PLAYER_SOURCES + glob(["player/i18n/*"]),
     deps = [
         ":player_ui",
         "//crates/xrack-compiler:xrack_compiler",
@@ -348,7 +370,7 @@ rust_test(
         crate_name = "studio_app",
         crate_features = ["studio_live"] if suffix == "_live" else [],
         version = "0.15.0",
-        srcs = ["app/lib.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs"]),
+        srcs = ["app/lib.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs"]),
         crate_root = "app/lib.rs",
         edition = "2024",
         deps = [
@@ -356,6 +378,8 @@ rust_test(
             ":material_ui",
             ":animation_ui",
             ":particles_ui",
+            ":mixer_ui",
+            "//crates/xrack-media:xrack_sound",
             "//crates/xrack-ecs:xrack_ecs",
             ":desktop" + suffix,
             "//templates:xrack_templates",

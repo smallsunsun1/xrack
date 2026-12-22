@@ -3,7 +3,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use crate::{ChangeSignal, KeyEvent, RecordList, RecordValue, Value, VecModel};
+use crate::{
+    ChangeSignal, KeyEvent, RecordList, RecordValue, Value, VecModel, native::input::normalize_key,
+};
 
 #[derive(Default)]
 pub(super) struct GameActions {
@@ -44,16 +46,6 @@ impl Action {
     }
 }
 
-fn normalize(key: &str) -> String {
-    if key == " " {
-        "Space".into()
-    } else if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() {
-        key.to_ascii_lowercase()
-    } else {
-        key.to_owned()
-    }
-}
-
 impl State {
     fn clear_holds(&mut self) -> bool {
         self.held.clear();
@@ -81,7 +73,7 @@ impl State {
                 bindings
                     .entry(action.to_string())
                     .or_default()
-                    .insert(normalize(key));
+                    .insert(normalize_key(key));
             }
         }
         if bindings.iter().eq(self
@@ -114,7 +106,7 @@ impl State {
         {
             return (false, false);
         }
-        let key = normalize(&event.key);
+        let key = normalize_key(&event.key);
         if !self
             .actions
             .values()

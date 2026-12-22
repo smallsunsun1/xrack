@@ -8,12 +8,7 @@ use super::{
     materials, motion, play,
 };
 use std::{collections::BTreeMap, io, rc::Rc, time::Duration};
-use xrack_game::{
-    animation::{Animator, Player},
-    graph::MotionGraph,
-    map::WorldMap,
-    presentation::{AuthoredPose, ClipSample},
-};
+use xrack_game::{map::WorldMap, presentation::AuthoredPose};
 use xrack_runtime::{Color, MeshMaterial3D};
 
 pub mod player;
@@ -45,6 +40,7 @@ pub struct Simulation {
     materials: BTreeMap<u32, MeshMaterial3D>,
     anchors: BTreeMap<u32, [f64; 3]>,
     poses: BTreeMap<u32, AuthoredPose>,
+    grids: motion::blend::Grids,
 }
 impl Simulation {
     pub fn new(source: WorldMap, assets: Rc<Assets>, debug: bool) -> io::Result<Self> {
@@ -76,8 +72,11 @@ impl Simulation {
         profile: &GameProfile,
     ) -> io::Result<Self> {
         source.validate_components(profile)?;
+        crate::board::validate(&source, &assets.images)?;
         source.validate_assets(profile, |key| {
-            assets.meshes.contains_key(key) || assets.images.contains_key(key)
+            assets.meshes.contains_key(key)
+                || assets.images.contains_key(key)
+                || assets.sounds.contains_key(key)
         })?;
         let mut materials = BTreeMap::new();
         let mut anchors = BTreeMap::new();
@@ -97,11 +96,12 @@ impl Simulation {
         }
         let plan = Plan::new(debug.then_some(&assets.marks), None);
         let health = play::HostHealth(health);
-        let session = match build {
+        let mut session = match build {
             Build::Initial => profile.start_with_health(&source, plan, health)?,
             Build::Migrate(old) => old.session.migrate(&old.source, &source, plan, health)?,
             Build::Restore(save) => profile.restore_with_health(&source, save, plan, health)?,
         };
+        session.set_sounds(&assets.sounds)?;
         let mut result = Self {
             session,
             source,
@@ -110,6 +110,7 @@ impl Simulation {
             materials,
             anchors,
             poses: Default::default(),
+            grids: Default::default(),
         };
         result.sample();
         Ok(result)
@@ -345,54 +346,8 @@ impl Simulation {
                     })
                 })
                 .unwrap_or_default();
-            let animation =
-                world
-                    .get::<Player>(e)
-                    .zip(world.get::<Animator>(e))
-                    .map(|(player, config)| {
-                        if matches!(
-                            player.state,
-                            xrack_game::animation::Pose::Idle | xrack_game::animation::Pose::Travel
-                        ) {
-                            let playback = if let Some(root) =
-                                world.get::<xrack_game::motion::RootMotion>(e)
-                            {
-                                Some((root.clip.clone(), f64::from(root.cursor_ms) * 0.001))
-                            } else if world
-                                .get::<xrack_game::animation::StateBlends>(e)
-                                .and_then(|b| b.get(player.node))
-                                .is_none()
-                            {
-                                world
-                                    .get::<xrack_game::motion::MotionCursor>(e)
-                                    .map(|c| (c.clip.clone(), c.time))
-                            } else {
-                                None
-                            };
-                            if let Some((source, time)) = playback {
-                                return ClipSample {
-                                    source,
-                                    time,
-                                    looping: true,
-                                    ..Default::default()
-                                };
-                            }
-                        }
-                        let a = player.sample_graph(
-                            config,
-                            world.get::<MotionGraph>(e),
-                            self.session.runtime.app.time().delta,
-                        );
-                        ClipSample {
-                            source: a.source.into(),
-                            time: a.source_time,
-                            looping: a.source_loop,
-                            target: a.target.into(),
-                            target_time: a.target_time,
-                            target_loop: a.target_loop,
-                            blend: a.blend,
-                        }
-                    });
+            let motion = motion::compose::playback(&mut self.grids, &self.session, id, &mesh);
+            let animation = motion.as_ref().map(|m| m.clip());
             self.poses.insert(
                 id,
                 AuthoredPose {
@@ -405,13 +360,7 @@ impl Simulation {
                     tint: visual
                         .map(|v| Color(u32::from_be_bytes([v.tint[0], v.tint[1], v.tint[2], 255]))),
                     animation,
-                    layers: world
-                        .get::<xrack_game::animation::AnimationLayers>(e)
-                        .zip(world.get::<Player>(e))
-                        .map(|(layers, player)| {
-                            layers.sample(player, self.session.runtime.app.time())
-                        })
-                        .unwrap_or_default(),
+                    layers: motion.map(|m| m.layers).unwrap_or_default(),
                 },
             );
         }
@@ -654,7 +603,7 @@ mod game_ports {
             [
                 (
                     "Animator".into(),
-                    Inspection::collect(&Animator::default()).stored,
+                    Inspection::collect(&xrack_game::animation::Animator::default()).stored,
                 ),
                 (
                     "MotionMatching".into(),

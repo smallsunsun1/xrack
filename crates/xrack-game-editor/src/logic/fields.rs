@@ -341,6 +341,10 @@ pub fn display(value: &Value) -> Option<String> {
         Value::Int(i) => Some(i.to_string()),
         Value::Bool(b) => Some(b.to_string()),
         Value::Float(v) if v.is_finite() => Some(v.to_string()),
+        Value::String(s) if xrack_ecs::Scalar::valid_text(s) => serde_json::to_string(s).ok(),
+        Value::Vector3D(v) if [v.x, v.y, v.z].into_iter().all(f64::is_finite) => {
+            Some(format!("Vector3D.new({}, {}, {})", v.x, v.y, v.z))
+        }
         _ => None,
     }
 }

@@ -1,3 +1,7 @@
+translations "i18n/catalog.toml";
+import { PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer } from "../ui/studio/board.xr";
+import { VirtualJoystick2D, TouchActionButton2D } from "../../xrack/ui/game2d.xr";
+
 export struct FxBurst { time:float, count:int }
 
 export struct FxLayer {
@@ -10,84 +14,44 @@ export struct FxLayer {
 export struct TerrainBatch { model: meshasset3d, table: instancetable3d }
 export struct PointLamp { x: float, y: float, z: float, rgb: color, power: float, radius: float }
 export struct PlayerLayer { clip:string, time:float, looping:bool, weight:float, root-node:string, mode:string }
+export struct BoneRotation { node:string, rotation:quaternion3d, weight:float }
 export struct Piece {
+    overrides:[BoneRotation],
     layers: [PlayerLayer],
     x: float, y: float, z: float, sx: float, sy: float, sz: float, pitch: float, yaw: float, roll: float,
     hero: bool, tint: color, imported: bool, asset: meshasset3d, surface: meshmaterial3d,
     clip: string, seconds: float, looping: bool, target: string, target-time: float, target-loop: bool, blend: float
 }
 
-export component StudioPlayer inherits Window {
-    title: "XRack Player";
-    width: 830px; height: 540px; background: #10202a;
+component PlayerWorld inherits Rectangle {
+    background:#00000000;clip:true;
+    in property <[FxLayer]> effects;
+    in property <[PointLamp]> lamps;
+    in property <[TerrainBatch]> forest;
     in property <[Piece]> pieces;
     in property <[Piece]> scenery;
     in property <meshasset3d> terrain;
-    in property <bool> has-terrain;
-    in property <float> terrain-x: 1;
-    in property <float> terrain-z: 1;
-    in property <[TerrainBatch]> forest;
-    in property <[PointLamp]> lamps;
-    in property <[FxLayer]> effects;
+    in property <PlayerView> lens;
     in property <float> effect-time;
-    in property <int> hp;
-    in property <int> max-hp;
-    in property <int> mana;
-    in property <int> max-mana;
-    in property <string> level;
-    in property <bool> multiple;
-    in property <bool> has-skill;
-    in property <bool> active: true;
-    in property <string> notice;
+    in property <float> ground-width;
+    in property <float> ground-depth;
+    in property <float> terrain-x;
+    in property <float> terrain-z;
     in property <float> center-x;
     in property <float> center-z;
-    in property <float> ground-width: 36;
-    in property <float> ground-depth: 24;
-    out property <bool> paused;
-    signal command(verb:string, x:float, z:float);
-    private property <length> view-height <- Math.max(1px,root.content-height - 146px);
-    private property <float> aspect <- Math.max(1px,root.content-width) / root.view-height;
-    // Both cameras are 50 units from the origin with a 48-unit rise.
-    // Use the orientation that fits the full map at the larger scale.
-    private property <float> forward-span <- Math.max(root.ground-depth * 0.96, root.ground-width / root.aspect);
-    private property <float> side-span <- Math.max(root.ground-width * 0.96, root.ground-depth / root.aspect);
-    out property <bool> side-view <- root.side-span < root.forward-span;
-    private property <float> span <- 1.1 * Math.min(root.forward-span, root.side-span);
-
-    public function move-on-map(u: float, v: float) {
-        let right = (u - 0.5) * root.span * root.aspect;
-        let down = (v - 0.5) * root.span / 0.96;
-        if root.active && !root.paused {
-            root.command.emit("move", root.center-x + (root.side-view ? down : right), root.center-z + (root.side-view ? -right : down));
-        }
-    }
-
-    clock := GameClock {
-        steps-per-second: 60;
-        running <- root.active && !root.paused;
-        step(delta,elapsed,tick) => { root.command.emit("frame", 0, 0); }
-    }
-    Rectangle {
-        width: 100%; height: 100%; background: #10202a;
-        Text { x: 16px; y: 8px; width <- Math.max(1px, root.content-width - (root.max-hp > 0 ? 178px : 32px));
-            height: 28px; text <- root.level; color: #e0f7fb; font-size: 18px;
-            accessible-name <- "Level " + root.level; }
-        Rectangle {
-            x <- root.content-width - 154px; y: 6px; width: 138px; height: 32px;
-            visible <- root.max-hp > 0 && root.content-width >= 300px;
-            Text { width: 66px; height: 18px; text <- "HP " + root.hp; font-size: 12px; color: #b5f2cc; }
-            Text { x: 72px; width: 66px; height: 18px; text <- "MP " + root.mana; font-size: 12px; color: #a5d8ff; }
-            Rectangle { y: 22px; width: 66px; height: 5px; background: #2b444a;
-                Rectangle { width <- 66px * Math.clamp(root.hp,0,root.max-hp) / Math.max(1,root.max-hp); height: 100%; background: #69d39d; } }
-            Rectangle { x: 72px; y: 22px; width: 66px; height: 5px; background: #2b444a;
-                Rectangle { width <- 66px * Math.clamp(root.mana,0,root.max-mana) / Math.max(1,root.max-mana); height: 100%; background: #639fea; } }
-        }
-        SceneView3D {
-            y: 44px; width: 100%; height <- root.view-height;
+    in property <float> follow-fov;
+    in property <float> span;
+    in property <bool> follow-actor;
+    in property <bool> side-view;
+    in property <bool> divided;
+    in property <bool> has-terrain;
+    in property <point3d> follow-aim;
+    in property <point3d> follow-eye;
+        SceneView3D {width:100%;height:100%;
             particle-emitters <- root.effects; particle-time <- root.effect-time;
             scene-background: #162f39; camera: "eye"; ambient-intensity: 0.78; shadows: true;
-            eye := Camera3D { position <- root.side-view ? Point3D.new(root.center-x + 14,48,root.center-z) : Point3D.new(root.center-x,48,root.center-z + 14); look-at-point <- Point3D.new(root.center-x,0,root.center-z);
-                orthographic-height <- root.span; }
+            eye := Camera3D { position <- root.divided ? Point3D.new(root.lens.ex,root.lens.ey,root.lens.ez) : root.follow-actor ? root.follow-eye : root.side-view ? Point3D.new(root.center-x + 14,48,root.center-z) : Point3D.new(root.center-x,48,root.center-z + 14); look-at-point <- root.divided ? Point3D.new(root.lens.ax,root.lens.ay,root.lens.az) : root.follow-actor ? root.follow-aim : Point3D.new(root.center-x,0,root.center-z);
+                field-of-view <- root.divided ? root.lens.fov:root.follow-fov; orthographic-height <- root.divided ? root.lens.span : root.follow-actor ? 0 : root.span; }
             Light3D { kind: "directional"; intensity: 1.8; casts-shadow: true;
                 orientation: Quaternion3D.look-rotation(Vector3D.new(0.4,-1,0.6)); }
             for lamp in root.lamps: Light3D {
@@ -112,6 +76,7 @@ export component StudioPlayer inherits Window {
                 mesh <- p.imported ? "" : p.hero ? "primitive:sphere" : "primitive:box";
                 mesh-asset <- p.asset; material <- p.surface;
                 animation-layers <- p.layers;
+                animation-node-overrides <- p.overrides;
                 animation <- p.clip; animation-time <- p.seconds; animation-loop <- p.looping;
                 animation-to <- p.target; animation-to-time <- p.target-time; animation-to-loop <- p.target-loop; animation-blend <- p.blend;
                 color <- p.surface.valid ? #ffffff : p.tint;
@@ -120,25 +85,275 @@ export component StudioPlayer inherits Window {
                 scale <- Vector3D.new(p.sx,p.sy,p.sz);
             }
         }
-        field := TouchArea {
-            y: 44px; width: 100%; height <- root.view-height;
-            enabled <- root.active && !root.paused;
-            clicked => {
-                root.move-on-map(field.mouse-x / Math.max(1px,root.content-width), field.mouse-y / root.view-height);
+}
+
+export component StudioPlayer inherits Window {
+    out property <string> ui-language <- I18n.locale();
+    title: "XRack Player";
+    width: 830px; height: 540px; background: #10202a;
+    in property <image> tile-colors;
+    in property <AtlasSheet> floor-sheet;
+    in property <[int]> floor-cells;
+    in property <[ActorStamp]> stamps;
+    in property <[ArtLayer]> under-art;
+    in property <[ArtLayer]> over-art;
+    in property <float> board-focus-x;
+    in property <float> board-focus-z;
+    in property <float> board-zoom;
+    in property <[PlayerView]> player-views;
+    private property <bool> divided <- Model.count(root.player-views)>1;
+    private property <PlayerView> default-camera;
+    private property <[PlayerView]> angles <- root.divided ? root.player-views : [root.default-camera];
+    signal seat-aim(actor:int,u:float,v:float,projection:bool);
+    out property <length> canvas-height <- root.view-height;
+    in-out property <bool> map-overview;
+    in property <bool> flat-map;
+    in property <int> tile-columns;
+    in property <int> tile-rows;
+    private property <length> unit <- Math.min(root.content-width / Math.max(0.001,root.ground-width),root.view-height / Math.max(0.001,root.ground-depth));
+    in property <[Piece]> pieces;
+    in property <[Piece]> scenery;
+    in property <meshasset3d> terrain;
+    in property <bool> has-terrain;
+    in property <float> terrain-x: 1;
+    in property <float> terrain-z: 1;
+    in property <[TerrainBatch]> forest;
+    in property <[PointLamp]> lamps;
+    in property <[FxLayer]> effects;
+    in property <float> effect-time;
+    in property <int> dialogue-id;
+    in property <int> dialogue-beat;
+    in property <string> dialogue-text;
+    in property <string> dialogue-yes;
+    in property <string> dialogue-no;
+    in property <int> hp;
+    in property <int> max-hp;
+    in property <int> mana;
+    in property <int> max-mana;
+    in property <string> level;
+    in property <bool> multiple;
+    in property <bool> has-skill;
+    in property <bool> active: true;
+    in property <string> notice;
+    in property <bool> loading-level;
+    in property <bool> saved;
+    in property <float> center-x;
+    in property <float> center-z;
+    in property <float> ground-width: 36;
+    in property <float> ground-depth: 24;
+    in-out property <bool> paused;
+    in property <bool> project-hud;
+    out property <length> hud-w <- root.content-width;
+    out property <length> hud-h <- root.content-height;
+    signal presentation-changed();
+    changed hud-w(old,value)=>{if value>0px {root.presentation-changed.emit();}}
+    changed hud-h(old,value)=>{if value>0px {root.presentation-changed.emit();}}
+    changed ui-language(old,value)=>{root.presentation-changed.emit();}
+    in property <float> transition-alpha;
+    private property <length> view-top <- root.project-hud?0px:44px;
+    signal command(verb:string, x:float, z:float);
+    callback input-key(key:string, down:bool) -> bool;
+    signal input-pad(device:int, connected:bool, left:vector3d, right:vector3d, buttons:int);
+    signal release-inputs();
+    signal input-stick(x:float, z:float);
+    signal input-action(name:string, down:bool);
+    in property <bool> has-stick;
+    in property <float> stick-zone:0.18;
+    in property <string> touch-action;
+    in property <image> platform-sheet;
+    in property <[int]> platform-cells;
+    in property <bool> jump-control;
+    private property <length> pad-size <- Math.clamp(root.view-height*0.32,74px,112px);
+    private property <bool> pads <- root.receiving && root.dialogue-text=="" && root.view-height>=124px && root.content-width>=244px;
+    function reset-contacts(){stick.reset();touch-ability.reset();}
+    changed pads(previous,current) => {if !current {root.reset-contacts();}}
+    private property <bool> receiving <- root.active && !root.paused && !root.loading-level;
+    private property <bool> foreground <- root.window-active;
+    changed foreground(previous,current) => { if !current {root.reset-contacts();root.release-inputs.emit();} }
+    gamepad-changed(device,connected,left,right,buttons,lt,rt) => {
+        if !connected || (root.receiving && root.foreground) { root.input-pad.emit(device,connected,left,right,buttons); }
+    }
+    mounted => { keys.focus();root.presentation-changed.emit(); }
+    private property <length> view-height <- Math.max(1px,root.content-height - (root.project-hud?0px:146px));
+    in property <bool> follow-actor;
+    in property <point3d> follow-eye;
+    in property <point3d> follow-aim;
+    in property <float> follow-fov:53;
+    out property <float> aspect <- Math.max(1px,root.content-width) / root.view-height;
+    // Both cameras are 50 units from the origin with a 48-unit rise.
+    // Use the orientation that fits the full map at the larger scale.
+    private property <float> forward-span <- Math.max(root.ground-depth * 0.96, root.ground-width / root.aspect);
+    private property <float> side-span <- Math.max(root.ground-width * 0.96, root.ground-depth / root.aspect);
+    out property <bool> side-view <- root.side-span < root.forward-span;
+    private property <float> span <- 1.1 * Math.min(root.forward-span, root.side-span);
+
+    public function move-on-map(u: float, v: float) {
+        let right = (u - 0.5) * root.span * root.aspect;
+        let down = (v - 0.5) * root.span / 0.96;
+        if root.active && !root.paused {
+            if root.flat-map {
+                let p=map-camera.ground(u*root.content-width,v*root.view-height);
+                let x=p.x/Math.max(0.001px,root.unit);
+                let z=p.y/Math.max(0.001px,root.unit);
+                if Math.abs(x)*2 <= root.ground-width && Math.abs(z)*2 <= root.ground-depth {
+                    root.command.emit("move", x, z);
+                }
+                return;
+            }
+            if root.follow-actor {
+                root.command.emit("aim",u,v);
+                return;
+            }
+            root.command.emit("move", root.center-x + (root.side-view ? down : right), root.center-z + (root.side-view ? -right : down));
+        }
+    }
+
+    // Sample held axes independently of presentation refresh. Action edges
+    // still dispatch immediately on contact, release and cancellation.
+    controls-clock := GameClock {
+        steps-per-second: 60;
+        running <- root.receiving && root.has-stick && root.pads;
+        step(delta,elapsed,tick) => {
+            if stick.active {root.input-stick.emit(stick.horizontal,stick.vertical);}
+        }
+    }
+    clock := FrameAnimation {
+        running <- root.active && (!root.paused || root.loading-level);
+        triggered(delta,elapsed,tick) => {
+            root.command.emit("frame", delta, 0);
+        }
+    }
+    keys := FocusScope {
+        width: 100%; height: 100%;
+        capture-key-pressed(e) => {
+            if root.receiving && !e.repeat && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta && root.input-key(e.key,true) {return accept;}
+            reject
+        }
+        capture-key-released(e) => {
+            if root.receiving && root.input-key(e.key,false) {return accept;}
+            reject
+        }
+        Text { visible <- !root.project-hud;x: 16px; y: 8px; width <- Math.max(1px, root.content-width - (root.max-hp > 0 ? 178px : 32px));
+            height: 28px; text <- root.level; color: #e0f7fb; font-size: 18px;
+            accessible-name <- @tr("level",level:root.level); }
+        Rectangle {
+            x <- root.content-width - 154px; y: 6px; width: 138px; height: 32px;
+            visible <- !root.project-hud && root.max-hp > 0 && root.content-width >= 300px;
+            Text { width: 66px; height: 18px; text <- @tr("health",value:root.hp); font-size: 12px; color: #b5f2cc; }
+            Text { x: 72px; width: 66px; height: 18px; text <- @tr("mana",value:root.mana); font-size: 12px; color: #a5d8ff; }
+            Rectangle { y: 22px; width: 66px; height: 5px; background: #2b444a;
+                Rectangle { width <- 66px * Math.clamp(root.hp,0,root.max-hp) / Math.max(1,root.max-hp); height: 100%; background: #69d39d; } }
+            Rectangle { x: 72px; y: 22px; width: 66px; height: 5px; background: #2b444a;
+                Rectangle { width <- 66px * Math.clamp(root.mana,0,root.max-mana) / Math.max(1,root.max-mana); height: 100%; background: #639fea; } }
+        }
+        Rectangle {
+            visible <- root.flat-map; y <- root.view-top; width:100%; height <- root.view-height; clip:true; background:#0c151b;
+                for lens in root.player-views : PlayerBoard {
+                    lens <- lens; visible <- root.flat-map;receiving <- root.receiving;
+                    span-x <- root.ground-width;span-z <- root.ground-depth;
+                    ground-image <- root.tile-colors;platform-sheet <- root.platform-sheet;platform-cells <- root.platform-cells;
+                    columns <- root.tile-columns;rows <- root.tile-rows;cells <- root.floor-cells;
+                    sheet <- root.floor-sheet;actors <- root.stamps;
+                    under-art <- root.under-art;over-art <- root.over-art;
+                    order(actor,gx,gz)=>{root.seat-aim.emit(actor,gx,gz,false);}
+                }
+            map-camera := Board2D {visible <- !root.divided;
+                platform-sheet <- root.platform-sheet;platform-cells <- root.platform-cells;show-platforms:true;
+                ground-image <- root.tile-colors;unit <- root.unit;viewport-w <- root.content-width;viewport-h <- root.view-height;
+                focus-x <- root.board-focus-x;focus-z <- root.board-focus-z;focus-zoom <- root.map-overview ? 0:root.board-zoom;
+                draw-width <- root.ground-width * root.unit; draw-height <- root.ground-depth * root.unit;
+                columns <- root.tile-columns; rows <- root.tile-rows;
+                cells <- root.floor-cells; sheet <- root.floor-sheet; actors <- root.stamps;
+                under-art <- root.under-art; over-art <- root.over-art;
             }
         }
-        Text { x: 16px; y <- root.content-height - 98px; width <- root.content-width - 32px; height: 32px;
-            text <- root.notice != "" ? root.notice : root.paused ? "Paused" : "Tap the ground to move";
-            color: #c9e5db; font-size: 14px; }
-        HorizontalLayout {
-            x: 12px; y <- root.content-height - 60px; width <- root.content-width - 24px; height: 46px; spacing: 8px;
-            pause-button := Button { text <- root.paused ? "Resume" : "Pause"; enabled <- root.active;
-                clicked => { root.paused = !root.paused; root.command.emit(root.paused ? "pause" : "resume",0,0); } }
-            cast-button := Button { text: "Cast"; enabled <- root.active && root.has-skill && !root.paused;
-                clicked => { root.command.emit("cast",0,0); } }
-            save-button := Button { text: "Save"; enabled <- root.active; clicked => { root.command.emit("save",0,0); } }
-            next-button := Button { text: "Next"; enabled <- root.multiple && root.active && !root.paused;
-                clicked => { root.command.emit("next",0,0); } }
+        for lens in root.angles : PlayerWorld {
+            visible <- !root.flat-map;
+            x <- lens.left*1px; y <- root.view-top+lens.top*1px;
+            width <- root.divided ? lens.w*1px:root.content-width; height <- root.divided ? lens.h*1px:root.view-height;
+            effects <- root.effects;
+            lamps <- root.lamps;
+            forest <- root.forest;
+            pieces <- root.pieces;
+            scenery <- root.scenery;
+            terrain <- root.terrain;
+            lens <- lens;
+            effect-time <- root.effect-time;
+            ground-width <- root.ground-width;
+            ground-depth <- root.ground-depth;
+            terrain-x <- root.terrain-x;
+            terrain-z <- root.terrain-z;
+            center-x <- root.center-x;
+            center-z <- root.center-z;
+            follow-fov <- root.follow-fov;
+            span <- root.span;
+            follow-actor <- root.follow-actor;
+            side-view <- root.side-view;
+            divided <- root.divided;
+            has-terrain <- root.has-terrain;
+            follow-aim <- root.follow-aim;
+            follow-eye <- root.follow-eye;
         }
+        for lens in root.player-views : PlayerPointer {
+            lens <- lens;x <- lens.left*1px; y <- root.view-top+lens.top*1px;
+            receiving <- root.receiving && !root.flat-map;
+            aim(actor,u,v)=>{root.seat-aim.emit(actor,u,v,true);}
+        }
+        field := TouchArea {
+            y <- root.view-top; width: 100%; height <- root.view-height;
+            enabled <- root.receiving && !root.divided;
+            pointer-event(e) => {
+                if e.kind==PointerEventKind.up && e.inside && e.button==PointerButton.primary {
+                    root.move-on-map(e.x / Math.max(1px,root.content-width),e.y/root.view-height);
+                }
+            }
+        }
+        stick := VirtualJoystick2D {
+            visible <- root.has-stick && root.pads; enabled <- root.has-stick && root.pads;
+            x:18px;y <- root.view-top+root.view-height - root.pad-size - 14px;
+            width <- root.pad-size;height <- root.pad-size;diameter <- root.pad-size;
+            knob-diameter <- root.pad-size*0.36;dead-zone <- root.stick-zone;
+            base-color:#102736bc;rim-color:#80c4dabd;knob-color:#82dedc;
+            released(cancelled)=>{root.input-stick.emit(0,0);}
+        }
+        touch-ability := TouchActionButton2D {
+            visible <- root.touch-action!="" && root.pads;enabled <- root.touch-action!="" && root.pads;
+            x <- root.content-width - 94px;y <- root.view-top+root.view-height - 90px;
+            width:76px;height:76px;diameter:76px;
+            label <- root.jump-control ? @tr("jump") : root.touch-action=="interact" ? @tr("interact") : root.touch-action;
+            button-color:#164c48dc;pressed-color:#277b6a;rim-color:#85debf;
+            pressed=>{root.input-action.emit(root.touch-action,true);}
+            released(cancelled)=>{root.input-action.emit(root.touch-action,false);}
+        }
+        overview := Button {visible <- !root.project-hud && root.flat-map && root.board-zoom>0;
+            x <- root.content-width - 105px;y <- root.content-height - 103px;width:93px;height:36px;
+            text <- root.map-overview ? @tr("follow") : @tr("map");clicked=>{root.map-overview=!root.map-overview;}}
+        Text {visible <- !root.project-hud; x: 16px; y <- root.content-height - 98px; width <- root.content-width - (root.flat-map && root.board-zoom>0 ? 130px:32px); height: 32px;
+            text <- root.notice != "" ? root.notice : root.loading-level ? @tr("loading") : root.saved ? @tr("saved") : root.paused ? @tr("paused") :
+                root.jump-control && root.has-stick && root.flat-map ? @tr("platform-tip") :
+                root.has-stick ? @tr("stick-tip") : @tr("tap");
+            color: #c9e5db; font-size: 14px;vertical-alignment:center;max-lines:1;overflow:elide; }
+        Rectangle { visible <- !root.project-hud && root.dialogue-text!=""; x:12px;y <- Math.max(0px,root.content-height - (root.dialogue-yes==""?220px:273px));width <- root.content-width - 24px;height <- root.dialogue-yes==""?104px:157px;
+            background:#152832f7;border-radius:8px;
+            TouchArea {width:100%;height:100%;}
+            Text {x:12px;y:10px;width <- root.content-width - 48px;height:88px;wrap:word-wrap;color:#f5f9ff;font-size:15px;text <- root.dialogue-text;}
+            HorizontalLayout {visible <- root.dialogue-yes!="";x:10px;y:104px;width <- root.content-width - 44px;height:42px;spacing:8px;
+                dialogue-accept := Button {text <- root.dialogue-yes;enabled <- root.active && !root.paused;clicked=>{root.command.emit("choice-yes",root.dialogue-id,root.dialogue-beat);}}
+                dialogue-decline := Button {text <- root.dialogue-no;enabled <- root.active && !root.paused;clicked=>{root.command.emit("choice-no",root.dialogue-id,root.dialogue-beat);}}
+            }
+        }
+        HorizontalLayout {visible <- !root.project-hud;
+            x: 12px; y <- root.content-height - 60px; width <- root.content-width - 24px; height: 46px; spacing: 8px;
+            pause-button := Button { text <- root.paused ? @tr("resume") : @tr("pause"); enabled <- root.active;
+                clicked => { root.reset-contacts();root.paused = !root.paused; root.command.emit(root.paused ? "pause" : "resume",0,0); } }
+            if root.has-skill : cast-button := Button { text <- @tr("cast"); enabled <- root.active && !root.paused;
+                clicked => { root.command.emit("cast",0,0); } }
+            save-button := Button { text <- @tr("save"); enabled <- root.active; clicked => { root.command.emit("save",0,0); } }
+            if root.multiple : next-button := Button { text <- @tr("next"); enabled <- root.active && !root.paused;
+                clicked => { root.reset-contacts();root.command.emit("next",0,0); } }
+        }
+        Rectangle {visible <- root.loading-level;opacity <- root.transition-alpha;background:#0a1321;width:100%;height:100%;
+            TouchArea {width:100%;height:100%;}}
+        game-hud-slot := DynamicContainer {visible <- root.project-hud;width:100%;height:100%;}
     }
 }

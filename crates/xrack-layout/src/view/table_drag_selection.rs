@@ -1,5 +1,6 @@
 use crate::{LayoutNode, Point, Rect, TableGeometry, Target, input::ElementId};
-use std::{rc::Rc, time::Instant};
+use std::rc::Rc;
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Node, Orientation, RowKey, SelectionGesture, SelectionTarget, TableColumnOrder,

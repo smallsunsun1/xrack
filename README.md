@@ -27,6 +27,7 @@ Use the [shared project templates](templates/) from the CLI, VS Code or Studio. 
 | --- | --- |
 | Build a window entirely in Rust | [Pure Rust starter](https://smallsunsun1.github.io/xrack/starters/xrack-native-starter.zip) and [reactive bindings](docs/cargo.md#bind-a-property) |
 | Preview a declarative UI in VS Code | [Editor setup](docs/editor.md) and [Cargo build](#add-xrack-to-a-cargo-project) |
+| Run Rust and compiled .xr views in a browser | [WebAssembly playground](examples/web/README.md) with WebGPU and WebGL 2 (experimental) |
 | Add UI to an existing host | [Python](bindings/python/README.md), [C++20](bindings/cpp/README.md) or [Android and iOS](docs/mobile-sdk.md) |
 | Simulate a game without opening a window | [Rust ECS](docs/ecs.md) and [Ironwood simulation](examples/ironwood/headless.rs) |
 | Edit levels and inspect the running game | [Game editor](examples/game-editor/README.md) and [map authoring](docs/game-development.md) |

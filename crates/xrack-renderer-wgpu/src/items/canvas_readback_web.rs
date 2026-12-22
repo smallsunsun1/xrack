@@ -35,6 +35,9 @@ impl ReadbackSurface {
                 Err(error) => tracing::debug!(%error, "Canvas WebGPU readback unavailable"),
             }
         }
+        if !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::GL) {
+            return Err("WebGPU readback failed and WebGL 2 was not compiled in".into());
+        }
         Self::webgl()
     }
 

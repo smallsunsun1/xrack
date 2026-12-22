@@ -237,6 +237,21 @@ Use `native_model` to translate a prepared opaque rigid placement to ECS model a
 
 Generate a world ray with `SceneCamera::screen_ray`. Queue `GpuWorld::pick(ray, excluded_rows)` before rendering, then poll the ticket after device progress. The next prepared view uses the chosen geometry LOD, deformed vertices and current visibility flags. A two-stage GPU reduction returns one 32-byte result. Each batch accepts at most 16 queued rays. `RenderWorld::pick` can include an existing native `SceneModel`. `poll_pick` merges the nearest results, checks row identity and resolves the ECS generation. Discard stale requests after structural edits. The query covers geometry triangles, excluding particles and postprocessing.
 
+### Depth-only vertex reuse
+
+For opaque native shadows the world can reuse a position across UV, normal
+and material seams. The depth index keeps identical position, joint and
+weight bits within the same mesh and LOD. Indexed color rendering continues
+to respect the seams. Streamed, meshlet and cloth batches keep their existing
+paths. A dedicated index is allocated only when it improves vertex reuse.
+The reservation includes its upper bound before the first draw. An index
+uses two bytes when all vertices fit in 16 bits and four bytes otherwise.
+
+Inspect `shadow_vertices` and `shadow_index_bytes` in world statistics.
+Use `GpuWorld::set_shadow_vertex_reuse(false)` before allocation or
+`--color-shadow-indices` on either city benchmark to compare with the color
+index. Keep light count, cascades, time, wind and sample positions fixed.
+
 ## Shared voxel lighting
 
 Before the first allocation, call `world.set_light_group(Some("street"))?` on contributing voxel worlds. With the ECS facade call `runtime.render.set_light_group(asset_key, Some("street"))?` before activating the asset. Only members in the same prepared viewport with identical grid sizes, level counts, origins and spacings exchange occupancy. Use `None` before allocation or after releasing GPU resources for an independent world.
@@ -383,3 +398,64 @@ Use `Renderer::set_world_lighting_limit(bytes)` to bound persistent probe histor
 Register a panel with `GpuWorld::register_cloth`. Supply a `ClothGrid` with at least two points per axis and up to 256 points, the same volume, virtual texture and tile loader as a regular batch, and submit a single actor with bounds covering the entire motion. The rest sheet lies in the local XY plane. Pin its upper edge to two animated joint positions, transformed to actor space.
 
 Call `step_cloth` once per rendered update. A step contains local acceleration, a floor height, up to four capsule contacts and an interval of 10 microseconds to 100 milliseconds. Combine fixed ticks before submission. The solver subdivides the interval at 120 Hz and projects structural, shear and contact constraints in workgroup memory. The mutable triangle stream feeds native shadows, picking, voxelization and color. The solver retains velocity across frames and returns to the rest pose after GPU release. Use the CPU cloth panel for gameplay that needs direct access to particle positions.
+
+## Match the enhanced city shading in an offscreen run
+
+~~~sh
+bazel run --config=fast-ui //tests:city_gpu_bench -- \
+  --enhanced --warmup 36 --frames 600 --in-flight 2 --late-input \
+  --csv "$out/enhanced.csv" --png "$out/enhanced.png"
+~~~
+
+The [shared effect settings](../tests/city/lib.rs) apply the same vegetation
+wind, leaf transmission, fabric sheen, indirect response and four-sample
+local lights used in `city_window --enhanced`. The offscreen scene has 100,000
+resident actors and fixed camera phases. The travelling window adds
+streamed terrain, different actor counts and a moving lighting focus.
+Compare variants within each workload. Omit `--input-hz` for paired PNGs.
+Keep `--probe-shadows` and `--shadow-proxy` off for the full shading and
+caster reference. Offscreen queue completion is independent of presentation.
+
+### Conservative local shadow bounds
+
+The enhanced city workloads default to 12 angular bins on each face axis. Use `--shadow-bins 0` for the direct walk, or set a side length explicitly. The public renderer API still requires the caller to opt in before allocating each world.
+
+The light grid retains 8,192 cells. The GPU selects a shape from the actual lamp extents so a long street or a thin floor can use more cells along its longest axes. Direct lighting, radiance injection and probe shadows all read the layout that built the current masks.
+
+On a linked, voxelized batch with one or two lighting levels, call
+`GpuWorld::set_shadow_bins(8)` before device allocation. A side length of
+4 through 16 selects the angular resolution. Zero disables the extra pass.
+The setting is independent of directional cascades. It is mutually
+exclusive with `set_probe_shadows(true)`.
+
+The compute pass projects a conservative volume from each light onto six
+faces. For each angular bin it records the nearest possible blocker,
+the nearest possible blocker with a different owner, and the distance at
+which the first owner is guaranteed to cover the entire light disk.
+The shader ignores the receiver's own geometry. If the bounds are
+inconclusive it still walks the individual rays. A beam can span both lighting
+grids. Coarse cells inside the fine grid use the same exclusion rule as the
+per-pixel walk. Distances are compared in fine-cell units. Large light
+footprints and scenes with explicit box blockers can fall back to the
+original traversal.
+
+The cache reserves `128 × 6 × side² × 16` bytes per opted-in batch. At
+side 8 this is 768 KiB. A qualifying batch needs more than eight local lights
+and the spatial light grid. The `shadow_bound_updates` counter tracks
+completed updates for that batch. New occupancy, moved lights, a changed emitter radius
+or a shifted grid invalidates bounds. A power-only change keeps the bounds.
+
+After a viewport merges its occupancy, batches with the same grid, bin
+count, emitter disk radius and ordered light positions and ranges can share
+one angular scan. One dispatch processes up to four batches, subject to
+the device storage buffer limit. Each output uses that recipient's own
+voxel owners so a receiver can ignore its own geometry even in overlapping
+cells. No color pass lookup or host readback is added. Use
+`set_light_reuse(false)` to request separate work. Across a linked group,
+subtract the sum of `shared_shadow_bounds` from the sum of
+`shadow_bound_updates` to count the resulting dispatches.
+
+Add `--shadow-bins 8` to the city benchmark, native drive or acceptance
+script for a comparison with the default. Inspect the cost of both
+`build_shadow_bounds` and the viewport. A scene with few shaded pixels
+may cost more to classify than to trace directly.

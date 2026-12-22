@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+from itertools import zip_longest
 import json
 import math
 import os
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from typing import Any
+import wave
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = [
@@ -43,6 +46,11 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
         "interval",
         "completed",
         "gpu",
+        "viewport",
+        "shadow",
+        "voxel",
+        "gi",
+        "pose",
         "input_to_done",
         "gameplay",
         "simulation_to_done",
@@ -55,7 +63,14 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
         ):
             result[name] = None
             continue
-        if len(values) != frames and name != "gpu":
+        if len(values) != frames and name not in {
+            "gpu",
+            "viewport",
+            "shadow",
+            "voxel",
+            "gi",
+            "pose",
+        }:
             raise ValueError(f"Missing {name} timing in {path}")
         if not values:
             result[name] = None
@@ -68,27 +83,293 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
             "max_ms": values[-1] / 1e6,
             "over_60hz": sum(v * 60 > 1_000_000_000 for v in values),
         }
+    slow = max(range(frames), key=lambda i: int(rows[i]["interval_ns"]))
+    result["slow_frame"] = [
+        {
+            k: int(v) if v else None
+            for k, v in rows[i].items()
+            if k
+            in {
+                "frame",
+                "interval_ns",
+                "gpu_ns",
+                "viewport_ns",
+                "shadow_ns",
+                "gameplay_ns",
+                "encode_ns",
+                "wait_ns",
+            }
+        }
+        for i in range(max(0, slow - 1), min(frames, slow + 2))
+    ]
     result["fps"] = frames * 1e9 / sum(int(row["interval_ns"]) for row in rows)
     return result
 
 
-def projects(bin_dir: Path, out: Path, scratch: Path) -> None:
+def lighting_images(executable: Path, out: Path, bins: int | None) -> None:
+    """Compare the entire deterministic 4K image against exhaustive lamp checks."""
+    out.mkdir()
+    offsets = ("0", "1.75", "3.5", "5.25", "7", "8.75")
+    results: list[dict[str, str | int | bool]] = []
+    for offset in offsets:
+        captures: list[bytes] = []
+        for name, flags in [
+            ("reference", ["--all-lights", "--color-shadow-indices"]),
+            ("candidate", [] if bins is None else ["--shadow-bins", str(bins)]),
+        ]:
+            prefix = out / f"frame-{offset}-{name}"
+            image = Path(f"{prefix}.png")
+            log = run(
+                executable,
+                "--offset",
+                offset,
+                "--warmup",
+                "9",
+                "--frames",
+                "6",
+                "--enhanced",
+                "--in-flight",
+                "2",
+                "--png",
+                image,
+                *flags,
+            )
+            Path(f"{prefix}.log").write_text(log, encoding="utf-8")
+            pixels = image.read_bytes()
+            if (
+                not pixels.startswith(b"\x89PNG\r\n\x1a\n")
+                or int.from_bytes(pixels[16:20], "big") != 3840
+                or int.from_bytes(pixels[20:24], "big") != 2160
+                or "population=100000 lights=128" not in log
+            ):
+                raise ValueError(f"Incomplete 4K lamp comparison at {offset} s")
+            captures.append(pixels)
+        results.append(
+            {
+                "offset_seconds": offset,
+                "shadow_bins": 12 if bins is None else bins,
+                "identical_png": captures[0] == captures[1],
+                "reference_sha256": hashlib.sha256(captures[0]).hexdigest(),
+                "candidate_sha256": hashlib.sha256(captures[1]).hexdigest(),
+            }
+        )
+    (out / "comparisons.json").write_text(
+        json.dumps(results, indent=2) + "\n", encoding="utf-8"
+    )
+    if any(not row["identical_png"] for row in results):
+        raise ValueError(f"4K lighting mismatch. Inspect {out}")
+    print(f"Exact 4K lighting matches {len(results)}/{len(offsets)}", flush=True)
+
+
+def scene_audio(editor: Path, source: Path, installed: Path, out: Path) -> None:
+    """Replay each installed level from its own fresh state, without an audio device."""
+    catalog = json.loads((source / "scenes.json").read_bytes())
+    packaged = json.loads((installed / "scenes.json").read_bytes())
+    if (catalog["names"], catalog["entry"]) != (packaged["names"], packaged["entry"]):
+        raise ValueError("Installed level list or entry scene differs from the source")
+    results: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="xrack-pcm-") as tmp:
+        for slot, level in enumerate(catalog["names"]):
+            reference = Path(tmp) / f"source-{slot}.wav"
+            capture = out / f"installed-{slot}.wav"
+            reports: list[dict[str, Any]] = []
+            for project, target in [(source, reference), (installed, capture)]:
+                raw = run(
+                    editor,
+                    "soundtrack",
+                    "--project",
+                    project,
+                    "--scene",
+                    str(slot),
+                    "--ticks",
+                    "120",
+                    "--output",
+                    target,
+                )
+                reports.append(json.loads(raw))
+            result = reports[0]
+            if (
+                reports[1] != result
+                or result["frames"] != 115200
+                or result["sample_rate"] != 48000
+                or result["scene"] != slot
+                or reference.read_bytes() != capture.read_bytes()
+            ):
+                raise ValueError(f"Installed soundtrack mismatch in level {level}")
+            results.append({"level": level, **result, "wav": capture.name})
+    (out / "installed-audio.json").write_text(
+        json.dumps(results, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def scene_replay(
+    editor: Path, source: Path, installed: Path, tape: Path, out: Path
+) -> None:
+    """Check input, sampled images, every observed step and its PCM block."""
+    if tape.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("Input replay exceeds 8 MiB")
+    recording = json.loads(tape.read_bytes())
+    if recording.get("format") != 2:
+        raise ValueError("Select a Studio action recording from local Play")
+    scene = recording["scene"]
+    ticks: int = recording["ticks"]
+    if type(ticks) is not int or not 1 <= ticks <= 36000:
+        raise ValueError("Invalid local replay length")
+    levels = json.loads((source / "scenes.json").read_bytes())["names"]
+    slot = levels.index(scene)
+    # Keep the final step and cover the entire track with integral strides.
+    frames = next(n for n in range(8, 0, -1) if ticks % n == 0)
+    stride = ticks // frames
+    samples: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="replay-", dir=out) as tmp:
+        reference, candidate = Path(tmp) / "source", Path(tmp) / "installed"
+        for dest, root in [(reference, source), (candidate, installed)]:
+            checked = run(editor, "--project", root, "--verify-replay", tape)
+            if checked.strip() != f"verified through tick {ticks}":
+                raise ValueError(f"Unexpected {dest.name} replay clock")
+            report = json.loads(
+                run(
+                    editor,
+                    "snapshot",
+                    "--project",
+                    root,
+                    "--view",
+                    "play",
+                    "--scene",
+                    str(slot),
+                    "--replay",
+                    tape,
+                    "--frames",
+                    str(frames),
+                    "--stride",
+                    str(stride),
+                    "--audio",
+                    "--trace",
+                    "--output",
+                    dest,
+                )
+            )
+            if (
+                report["scene"] != scene
+                or report["fixed_hz"] != 50
+                or report["first_tick"] != stride
+                or report["last_tick"] != ticks
+                or report["frames"] != frames
+                or report["stride"] != stride
+                or min(report["width"], report["height"]) <= 0
+                or report["audio"]["frames"] != 960 * ticks
+                or report["trace"]["steps"] != ticks
+            ):
+                raise ValueError(f"Incomplete {dest.name} replay capture")
+        compare_replay_streams(reference, candidate, ticks)
+        for index in range(frames):
+            name = f"frame-{index:06d}.png"
+            image = (reference / name).read_bytes()
+            step = (index + 1) * stride
+            if image != (candidate / name).read_bytes() or not image.startswith(
+                b"\x89PNG\r\n\x1a\n"
+            ):
+                raise ValueError(
+                    f"Installed action replay differs in scene {scene} at step {step}"
+                )
+            samples.append({"tick": step, "sha256": hashlib.sha256(image).hexdigest()})
+        for item in [reference, candidate]:
+            shutil.copyfile(
+                item / f"frame-{frames - 1:06d}.png", out / f"replay-{item.name}.png"
+            )
+        for name in ["audio.wav", "trace.jsonl"]:
+            shutil.copyfile(candidate / name, out / f"replay-{name}")
+    result = {
+        "scene": scene,
+        "ticks": ticks,
+        "actors": len(recording["channels"]),
+        "orders": len(recording["orders"]),
+        "identical_png": True,
+        "sha256": samples[-1]["sha256"],
+        "images": samples,
+        "trace_steps": ticks,
+        "stereo_frames": ticks * 960,
+    }
+    (out / "installed-replay.json").write_text(
+        json.dumps(result, indent=2) + "\n", encoding="utf-8"
+    )
+    print("action_replay", result, flush=True)
+
+
+def compare_replay_streams(reference: Path, candidate: Path, ticks: int) -> None:
+    """Compare the streams in time order with a bounded working set."""
+    with (
+        (reference / "trace.jsonl").open("rb") as left,
+        (candidate / "trace.jsonl").open("rb") as right,
+        wave.open(str(reference / "audio.wav")) as a,
+        wave.open(str(candidate / "audio.wav")) as b,
+    ):
+        for track in [a, b]:
+            if (
+                track.getnchannels(),
+                track.getsampwidth(),
+                track.getframerate(),
+                track.getnframes(),
+            ) != (2, 2, 48000, ticks * 960):
+                raise ValueError("Invalid stereo replay soundtrack")
+        count = 0
+        for step, (x, y) in enumerate(zip_longest(left, right), 1):
+            if step > ticks or x is None or x != y or json.loads(x)["tick"] != step:
+                raise ValueError(f"Installed gameplay trace differs at step {step}")
+            pcm = a.readframes(960)
+            if len(pcm) != 3840 or pcm != b.readframes(960):
+                raise ValueError(f"Installed replay audio differs at step {step}")
+            count = step
+        if count != ticks:
+            raise ValueError(f"Incomplete replay trace after step {count}")
+
+
+def projects(
+    bin_dir: Path,
+    out: Path,
+    scratch: Path,
+    custom: Path | None,
+    replay: Path | None = None,
+) -> None:
     editor = bin_dir / "examples/game-editor/editor"
     studio = bin_dir / "crates/xrack-game-editor/xrack-studio"
     arena = scratch / "arena.xrgame"
     game = ROOT / "examples/ironwood/samples/linked-project"
     run(editor, "--new", arena, "--template", "arena")
+    for view in ("data", "play"):
+        output = out / f"arena-{view}.png"
+        capture = run(
+            editor,
+            "snapshot",
+            "--project",
+            arena,
+            "--view",
+            view,
+            "--output",
+            output,
+            "--ticks",
+            "30" if view == "play" else "0",
+        )
+        result = json.loads(capture)
+        if not output.is_file() or result["width"] <= 0 or result["height"] <= 0:
+            raise ValueError(f"Invalid Studio {view} snapshot")
     relocated = scratch / "relocated.xrgame"
     shutil.copytree(arena, relocated)
     team = scratch / "team-cache"
     local = scratch / "local-cache"
-    for phase, project, cache, extra, field in [
+    for phase, cache_project, cache, extra, field in [
         ("build", arena, team, (), "builds"),
         ("promote", relocated, local, ("--shared", team), "shared_hits"),
         ("offline", relocated, local, (), "local_hits"),
     ]:
         raw = run(
-            studio, "prepare-assets", "--project", project, "--cache", cache, *extra
+            studio,
+            "prepare-assets",
+            "--project",
+            cache_project,
+            "--cache",
+            cache,
+            *extra,
         )
         (out / f"cache-{phase}.json").write_text(raw, encoding="utf-8")
         stats = json.loads(raw)["recipes"]
@@ -141,6 +422,24 @@ def projects(bin_dir: Path, out: Path, scratch: Path) -> None:
         "--target",
         "mobile-bundle",
     )
+    if custom is not None:
+        install = scratch / "custom-content"
+        check(
+            "custom",
+            editor,
+            custom,
+            {"studio_frame", "simulate_and_restore"},
+            "--ticks",
+            "120",
+            "--render",
+            "--target",
+            "content",
+            "--export",
+            install,
+        )
+        scene_audio(editor, custom, install, out)
+        if replay is not None:
+            scene_replay(editor, custom, install, replay, out)
     inputs = out / "trial-input.json"
     inputs.write_text(
         json.dumps(
@@ -176,6 +475,45 @@ def projects(bin_dir: Path, out: Path, scratch: Path) -> None:
     trial = json.loads((out / "ironwood.json").read_text(encoding="utf-8"))
     if trial["trial_batches"] != 3 or trial["trial_events"] != 2:
         raise ValueError("The installed trial did not use the requested input sequence")
+
+
+def paced_room(bin_dir: Path, out: Path, clients: int) -> None:
+    """Run a real-time authority independently of delayed client replication."""
+    frames = out / "paced-room.csv"
+    log = run(
+        bin_dir / "crates/xrack-game/room_bench",
+        "--clients",
+        str(clients),
+        "--ticks",
+        "120",
+        "--paced-hz",
+        "60",
+        "--latency-ms",
+        "18",
+        "--jitter-ms",
+        "12",
+        "--csv",
+        frames,
+    )
+    (out / "paced-room.log").write_text(log, encoding="utf-8")
+    counters = {key: int(v) for key, v in re.findall(r"(\w+)=(\d+)", log)}
+    with frames.open(encoding="utf-8", newline="") as data:
+        rows = list(csv.DictReader(data))
+    if (
+        counters["verified_pairs"] != clients * clients
+        or counters["ticks"] != 120 + counters["lead_ticks"] - 1
+        or len(rows) != counters["ticks"]
+        or any(
+            int(row["clients"]) != clients
+            or int(row["tick"]) != int(rows[0]["tick"]) + index
+            or int(row["all_confirmed_us"]) < int(row["server_us"])
+            for index, row in enumerate(rows)
+        )
+    ):
+        raise ValueError("Incomplete paced room replication")
+    (out / "paced-room.json").write_text(
+        json.dumps(counters, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def standalone_room(bin_dir: Path, out: Path) -> None:
@@ -233,6 +571,9 @@ def native_drive(
     require_display: bool,
     quality: str,
     require_4k60: bool = False,
+    shadow_bins: int | None = None,
+    late_input: bool = False,
+    speed: int = 128,
 ) -> None:
     """Drive the installed city in a real window, preserving native traces."""
     city = bin_dir / "tests/city_window"
@@ -253,7 +594,7 @@ def native_drive(
             "--span",
             str(segments),
             "--speed",
-            "128",
+            str(speed),
             "--input-hz",
             "120",
             "--in-flight",
@@ -266,14 +607,25 @@ def native_drive(
             args.append("--enhanced")
         if quality == "cached":
             args.append("--cached-soft-shadows")
+        if late_input:
+            args.append("--late-input")
+        if shadow_bins is not None:
+            args.extend(["--shadow-bins", str(shadow_bins)])
         (folder / "settings.json").write_text(
             json.dumps(
                 {
                     "quality": quality,
+                    "shadow_bins": (
+                        12
+                        if shadow_bins is None and quality == "enhanced"
+                        else shadow_bins
+                    ),
                     "segments": segments,
+                    "speed_mps": speed,
                     "input_hz": 120,
                     "max_frames_in_flight": 2,
                     "late_prepare": True,
+                    "late_input": late_input,
                 },
                 indent=2,
             )
@@ -289,7 +641,8 @@ def native_drive(
                 check=True,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                timeout=600,
+                # Two traversals of 128 m cells, plus startup and headroom.
+                timeout=max(600, 180 + math.ceil(2 * (2 * segments * 128) / speed)),
             )
     command = [sys.executable, ROOT / "tools/profiling/city_window.py", folder]
     if require_4k60:
@@ -321,6 +674,21 @@ def main() -> None:
         help="New directory for reports and raw CSV data.",
     )
     parser.add_argument(
+        "--compare-lighting",
+        action="store_true",
+        help="Compare six 4K city frames with all 128 lights against accelerated visibility.",
+    )
+    parser.add_argument(
+        "--studio-project",
+        type=Path,
+        help="Also verify a saved local Studio project and compare installed scene audio.",
+    )
+    parser.add_argument(
+        "--studio-replay",
+        type=Path,
+        help="Verify local Play input on both copies of --studio-project and compare the final image.",
+    )
+    parser.add_argument(
         "--parallel-characters",
         action="store_true",
         help="Step large character groups simultaneously using the ECS Tokio pool.",
@@ -341,6 +709,11 @@ def main() -> None:
         help="Disable the extra pacing wait before camera sampling in gameplay runs.",
     )
     parser.add_argument(
+        "--window-late-input",
+        action="store_true",
+        help="Use Metal completion feedback to defer camera sampling on the native drive.",
+    )
+    parser.add_argument(
         "--window-quality",
         choices=["standard", "enhanced", "cached"],
         default="standard",
@@ -354,6 +727,13 @@ def main() -> None:
         help="Also drive across N cells each way in a native 4K viewport.",
     )
     parser.add_argument(
+        "--window-speed",
+        type=int,
+        choices=range(1, 129),
+        metavar="MPS",
+        help="Travel speed for the native drive in metres per second (1–128, default 128).",
+    )
+    parser.add_argument(
         "--require-display",
         action="store_true",
         help="Require complete Metal presentation timestamps for --window-span.",
@@ -362,6 +742,26 @@ def main() -> None:
         "--require-4k60",
         action="store_true",
         help="Enforce full-quality GPU and display deadlines across the native route.",
+    )
+    parser.add_argument(
+        "--shadow-bins",
+        type=int,
+        choices=[0, *range(4, 17)],
+        metavar="N",
+        help="Conservative shadow bins per cube face axis. Enhanced defaults to 12, zero disables the bounds.",
+    )
+    parser.add_argument(
+        "--enhanced",
+        action="store_true",
+        help="Use the full surface response and per-pixel soft shadows offscreen.",
+    )
+    parser.add_argument(
+        "--paced-clients",
+        type=int,
+        choices=range(1, 257),
+        metavar="N",
+        default=32,
+        help="Run N TCP replicas with 18–30 ms of delay per direction at 60 Hz.",
     )
     parser.add_argument("--frames", type=int, default=600)
     parser.add_argument("--agents", type=int, default=1024)
@@ -382,8 +782,16 @@ def main() -> None:
         parser.error(
             "Select 1..1024 agents, 1..36000 frames and a nonnegative miss budget"
         )
+    if opts.window_quality == "cached" and opts.shadow_bins is not None:
+        parser.error("--shadow-bins cannot be combined with cached probe shadows")
     if opts.window_quality != "standard" and opts.window_span is None:
         parser.error("--window-quality requires --window-span")
+    if opts.window_speed is not None and opts.window_span is None:
+        parser.error("--window-speed requires --window-span")
+    if opts.window_late_input and opts.window_span is None:
+        parser.error("--window-late-input requires --window-span")
+    if opts.window_late_input and sys.platform != "darwin":
+        parser.error("--window-late-input requires a macOS Metal window")
     if opts.require_display and opts.window_span is None:
         parser.error("--require-display requires --window-span")
     if opts.require_4k60 and (
@@ -396,6 +804,19 @@ def main() -> None:
     if opts.window_span is not None:
         targets.append("//tests:city_window")
     out = opts.output.resolve()
+    project = opts.studio_project.resolve() if opts.studio_project else None
+    replay = opts.studio_replay.resolve() if opts.studio_replay else None
+    if replay is not None and (project is None or not replay.is_file()):
+        parser.error("--studio-replay requires an existing file and --studio-project")
+    if project and (
+        not (project / "scenes.json").is_file()
+        or (project / "game.json").exists()
+        or out == project
+        or out.is_relative_to(project)
+    ):
+        parser.error(
+            "Use a local Studio catalog and place the report outside the project"
+        )
     out.mkdir(parents=True, exist_ok=False)
     subprocess.run(
         ["bazel", "build", "--config=fast-ui", *targets], cwd=ROOT, check=True
@@ -406,8 +827,13 @@ def main() -> None:
         ).strip()
     )
     with tempfile.TemporaryDirectory(prefix="xrack-release-") as tmp:
-        projects(bin_dir, out, Path(tmp))
+        projects(bin_dir, out, Path(tmp), project, replay)
+    if opts.compare_lighting:
+        lighting_images(
+            bin_dir / "tests/city_gpu_bench", out / "lighting", opts.shadow_bins
+        )
     standalone_room(bin_dir, out)
+    paced_room(bin_dir, out, opts.paced_clients)
     log = run(
         bin_dir / "crates/xrack-game/room_bench",
         "--clients",
@@ -442,6 +868,10 @@ def main() -> None:
             "--input-hz",
             "120",
         ]
+        if opts.enhanced or opts.require_4k60:
+            args.append("--enhanced")
+        if opts.shadow_bins is not None:
+            args.extend(["--shadow-bins", str(opts.shadow_bins)])
         if name == "render" or not opts.immediate_input:
             args.append("--late-input")
         if name != "render":
@@ -461,6 +891,9 @@ def main() -> None:
         (out / f"{name}.log").write_text(log, encoding="utf-8")
         metrics = frame_metrics(data, opts.frames)
         metrics["arguments"] = args
+        bins_used = re.search(r"^enhanced=\w+ shadow_bins=(\d+)", log, re.MULTILINE)
+        if bins_used is not None:
+            metrics["shadow_bins"] = int(bins_used.group(1))
         if name != "render":
             sample = re.search(r"^gameplay_agents=.*$", log, re.MULTILINE)
             if not sample:
@@ -500,7 +933,10 @@ def main() -> None:
             opts.window_span,
             opts.require_display,
             opts.window_quality,
-            opts.require_4k60,
+            require_4k60=opts.require_4k60,
+            shadow_bins=opts.shadow_bins,
+            late_input=opts.window_late_input,
+            speed=opts.window_speed or 128,
         )
     if failed:
         raise SystemExit(

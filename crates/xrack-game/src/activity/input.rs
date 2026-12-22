@@ -77,6 +77,13 @@ struct Context {
     bindings: Vec<(i64, i64)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingConflict {
+    Reject,
+    Replace,
+    Swap,
+}
+
 /// Keep one instance per local player. Recreate it when that entity retires.
 pub struct PlayerControls {
     user: Entity,
@@ -100,6 +107,47 @@ impl PlayerControls {
             muted: 0,
             remapped: false,
         }
+    }
+    /// Move one physical input to another key. Multiple physical keys
+    /// bound to the same action remain independent. Return the displaced
+    /// action, if any, and flush held inputs through the usual handoff.
+    pub fn rebind(
+        &mut self,
+        context: InputContext,
+        from: i64,
+        to: i64,
+        policy: BindingConflict,
+    ) -> Result<Option<i64>, &'static str> {
+        if to <= 0 || to.count_ones() != 1 {
+            return Err("Expected a positive single-bit input");
+        }
+        let mut map = self
+            .maps
+            .get(&context)
+            .ok_or("Missing input context")?
+            .clone();
+        let action = map.keys.remove(&from).ok_or("Unbound input")?;
+        if from == to {
+            return Ok(None);
+        }
+        let displaced = map.keys.insert(to, action);
+        if let Some(prior) = displaced {
+            match policy {
+                BindingConflict::Reject => return Err("Input is already bound"),
+                BindingConflict::Swap => {
+                    map.keys.insert(from, prior);
+                }
+                BindingConflict::Replace => {}
+            }
+        }
+        self.bind(context, map);
+        Ok(displaced)
+    }
+    pub fn bindings(&self, context: InputContext) -> impl Iterator<Item = (i64, i64)> + '_ {
+        self.maps
+            .get(&context)
+            .into_iter()
+            .flat_map(|m| m.keys.iter().map(|(&src, &dest)| (src, dest)))
     }
     pub fn bind(&mut self, context: InputContext, map: ActionMap) {
         if self.maps.get(&context) == Some(&map) {
@@ -297,6 +345,28 @@ mod tests {
         assert_eq!(p.consume(&deck).current.input.held, 0);
         assert!(p.disconnect("keyboard"));
         assert_eq!(p.consume(&deck).current.input.released, 0);
+    }
+    #[test]
+    fn rebinding_held_inputs_is_atomic_and_persistent() {
+        let mut w = World::default();
+        let id = w.spawn((Sequence::default(),));
+        let mut p = PlayerControls::new(id);
+        let ctx = InputContext::Walk;
+        p.bind(ctx, ActionMap::new(true, false, [(1, 4), (2, 8)]).unwrap());
+        let before = p.save_profile().unwrap();
+        assert!(p.rebind(ctx, 1, 2, BindingConflict::Reject).is_err());
+        assert!(p.rebind(ctx, 1, 3, BindingConflict::Replace).is_err());
+        assert_eq!(p.save_profile().unwrap(), before);
+        let deck = ControlDeck::default();
+        assert!(p.submit(source("keyboard", 1)));
+        assert_eq!(p.consume(&deck).current.input.pressed, 4);
+        assert_eq!(p.rebind(ctx, 1, 2, BindingConflict::Swap), Ok(Some(8)));
+        let frame = p.consume(&deck);
+        assert_eq!(frame.cancelled.unwrap().input.released, 4);
+        assert_eq!(frame.current.input.pressed, 0);
+        let mut copy = PlayerControls::new(id);
+        copy.load_profile(&p.save_profile().unwrap()).unwrap();
+        assert_eq!(copy.bindings(ctx).collect::<Vec<_>>(), vec![(1, 8), (2, 4)]);
     }
     #[test]
     fn profiles_do_not_persist_holds_and_bad_edits_are_atomic() {

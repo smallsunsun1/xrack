@@ -163,7 +163,7 @@ impl Canvas {
             .keys
             .get(step)
             .ok_or_else(|| invalid("Statement not found"))?;
-        s.runtime.app.pause(true);
+        s.pause(true);
         self.choose(ui, node);
         self.review = Some((sample, step));
         Ok("Reviewing recorded calls. The simulation remains paused.")

@@ -185,6 +185,35 @@ impl Player {
             blend: 0.,
         }
     }
+    /// Evaluate at the same sub-frame phase as GlobalTransform. Keep all
+    /// event cursors and graph edges on the authoritative fixed clock.
+    pub fn sample_at<'a>(
+        &self,
+        settings: &'a Animator,
+        graph: Option<&'a MotionGraph>,
+        step: std::time::Duration,
+        alpha: f64,
+    ) -> ClipSample<'a> {
+        let mut value = self.sample_graph(settings, graph, step);
+        let lag = if alpha.is_finite() {
+            1. - alpha.clamp(0., 1.)
+        } else {
+            0.
+        };
+        let dt = lag * step.as_secs_f64();
+        value.source_time = (value.source_time - dt).max(0.);
+        if !value.target.is_empty() {
+            value.target_time = (value.target_time - dt).max(0.);
+            let length = if graph.and_then(|g| g.graph.node(self.node)).is_some() {
+                self.fade
+            } else {
+                settings.blend_ticks
+            };
+            let t = (f64::from(self.ticks) - lag).max(0.) / f64::from(length.max(1));
+            value.blend = t * t * (3. - 2. * t);
+        }
+        value
+    }
     fn advance(
         &mut self,
         id: Entity,
@@ -294,15 +323,34 @@ impl Plugin for AnimatorPlugin {
                     let Some(settings) = world.get::<Animator>(id) else {
                         continue;
                     };
-                    let mut player = world.get::<Player>(id).cloned().unwrap_or_default();
-                    if let Some(transition) = player.advance(
+                    let prior = world.get::<Player>(id);
+                    let initial = prior.is_none_or(|p| p.last_position.is_none());
+                    let mut player = prior.cloned().unwrap_or_default();
+                    let prior_state = player.state;
+                    let transition = player.advance(
                         id,
                         settings,
                         [position.x, position.y, position.z],
                         world.get::<Vitals>(id),
                         world.get::<MotionGraph>(id),
                         |event| out.send(event),
-                    ) {
+                    );
+                    // Resolve pose names only on entry. A missing optional state
+                    // leaves manual playback intact. A restored player resumes
+                    // its phase even when a one-shot has already finished.
+                    if let Some(sprite) = world.get::<crate::atlas::Flipbook>(id)
+                        && sprite.follow_pose
+                        && ((initial && sprite.active.is_empty())
+                            || player.state != prior_state
+                            || transition.is_some())
+                        && let Some(clip) = sprite.named(settings.clip(player.state))
+                    {
+                        let name = clip.name.clone();
+                        if let Some(sprite) = world.get_mut::<crate::atlas::Flipbook>(id) {
+                            let _ = sprite.play_clip(&name, !initial);
+                        }
+                    }
+                    if let Some(transition) = transition {
                         out.send(transition);
                     }
                     let _ = world.insert(id, player);

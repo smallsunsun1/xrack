@@ -1,5 +1,6 @@
 use crate::{LayoutNode, scroll_gesture::scroll_sample_due};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     FlickBoundsBehavior, FlickBoundsMovement, Node, Orientation, Value, ViewportHandle,

@@ -6,9 +6,10 @@ use crate::{
 };
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use unicode_bidi::BidiInfo;
 use unicode_segmentation::UnicodeSegmentation;
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ChoiceIdentity, ComboOptionInput, ComboPopupHandle, LayoutDirection, Node, RowKey,

@@ -6,6 +6,8 @@ Choose the smallest working game for the behavior you want to build.
 
 | Development task | Runnable starting point | API or workflow |
 | --- | --- | --- |
+| Ship a project-owned HUD with local players and saved progress | [Field kit](../templates/field-kit/README.md) | [Game sessions](game-sessions.md), scene travel, inventory, input profiles, script traces and native player kits |
+| Build movement and interactions in Studio | [Automatic gate](../examples/game-editor/samples/gate.xr), [jumping](../examples/game-editor/samples/character.xr), [side view](../examples/game-editor/samples/platform.xr) | [Choose a controller](#choose-a-controller), [detect contact](#collisions-and-sensors), [time a hit](#frame-timing-and-markers) |
 | Build a new grid game with 2D and 3D views | [Switchyard](../templates/switchyard/README.md) | [VS Code project creation](editor.md#start-a-2d3d-game-project), stage grid, markers, checkpoints |
 | Author tile levels and program puzzle logic | [Marker Workshop](../examples/beacon-relay/marker-workshop.xr) | [Stage editing](editor.md), `.xrstage`, Tiled stage import, live preview |
 | Build a Rust game without an application DSL | [Phase Lock](../examples/rust-native/src/lib.rs) | [Native Rust views](cargo.md), state selections, timing and picking |
@@ -22,6 +24,33 @@ hosts authored simulations, the remote protocol and the optional desktop
 authoring interface. The [hybrid project](../examples/game-editor/README.md#mixing-native-systems-scripts-and-studio)
 demonstrates how to keep local overrides across native code changes,
 link an XRack script and build a consistent snapshot.
+
+### Find a familiar Godot workflow
+
+These are starting points for authoring an XRack project. The on-disk
+formats remain `.xrscene`, `.xrgame` and `.xr`. A Godot scene or script
+requires adaptation. In Studio, select a placement, attach the components
+that describe its behavior, then start a separate Play world.
+
+| Godot concept | XRack entry point | Detail to check when adapting a scene |
+| --- | --- | --- |
+| [Node](https://docs.godotengine.org/en/stable/classes/class_node.html) and [PackedScene](https://docs.godotengine.org/en/stable/classes/class_packedscene.html) | [Entity trees](ecs.md#entity-trees-and-reusable-blueprints) and [prefab overrides](../examples/game-editor/README.md#prefab-override-review) | Store authored references by placement ID. Each Play session creates its own ECS entities. |
+| [Signal](https://docs.godotengine.org/en/stable/classes/class_signal.html) | [Typed signals and Rust slots](language.md#typed-signals-and-rust-slots), [visual logic](../examples/game-editor/README.md#xrack-visual-logic) | Connect notifications with `on`. Use a query callback when the caller needs a returned value. The graph edits the same `.xr` source. |
+| [InputMap](https://docs.godotengine.org/en/stable/classes/class_inputmap.html) | [InputActions](#named-actor-actions) | Mappings belong to an actor. Route events to an individual player with the actor-specific host methods. |
+| [Area2D](https://docs.godotengine.org/en/stable/classes/class_area2d.html), [Area3D](https://docs.godotengine.org/en/stable/classes/class_area3d.html) and [RayCast3D](https://docs.godotengine.org/en/stable/classes/class_raycast3d.html) | [Collisions and sensors](#collisions-and-sensors), [shape editing](../examples/game-editor/README.md#edit-collision-shapes) | Use the physical scene components for world interactions. A layout `Area2D` in a UI tree observes UI geometry. |
+| [CharacterBody2D](https://docs.godotengine.org/en/stable/classes/class_characterbody2d.html) | [Top-down or platform movement](#choose-a-controller) | The scene plane is XZ. Positive Z is down on the board. The platform motor shares movement logic with `TileCharacter2D`. |
+| [CharacterBody3D](https://docs.godotengine.org/en/stable/classes/class_characterbody3d.html) | [CharacterMotor and CharacterController3D](#choose-a-controller) | Select one owner for desired velocity. Inspect support and resolved velocity after the physics step. |
+| [TileMapLayer](https://docs.godotengine.org/en/stable/classes/class_tilemaplayer.html) | [Animated tile maps](#animated-tile-maps-and-sprites) and [platform cells](#platform-movement) | Keep the visible tiles and the collision rules independently editable. |
+| [SpriteFrames](https://docs.godotengine.org/en/stable/classes/class_spriteframes.html) and [AnimatedSprite2D](https://docs.godotengine.org/en/stable/classes/class_animatedsprite2d.html) | [Flipbook and frame markers](#frame-timing-and-markers) | Durations are integer simulation steps. Use a named marker to trigger a sound or enable a sensor. |
+| [Offline movies](https://docs.godotengine.org/en/stable/tutorials/animation/creating_movies.html) | [Replay and capture](game-readiness.md#export-a-replay-with-synchronized-audio) | One checked simulation produces numbered GPU images, stereo PCM and an optional event trace. |
+
+For a small interaction, start with [the gate](../examples/game-editor/samples/gate.xr).
+Give a player `TopDownController` and `InputActions`. Place a gate with
+`Appearance`, `Collider2D`, `Area2D` and `RayCast2D`. Make the area wider
+than the solid and attach the script. In Play, turn on the collision
+overlay and cross the sensor in both directions. Record a take and seek
+to the first entry, then branch the input to approach from a different angle.
+The trigger must stay active until the last overlapping body leaves.
 
 ## Open the standalone game editor
 
@@ -46,6 +75,20 @@ See [Create and play a project](../examples/game-editor/README.md#create-and-pla
 Use [release checks and gameplay integration](game-readiness.md) to verify all saved levels, rehearse an incremental installation, register native save data, route controls when a player changes seats, and plan paths across streamed regions. The same document lists which checks still require a host or a device.
 
 ## Runtime services
+
+### Planar dynamics
+
+Use the reflected `RigidBody2D` component with `Collider2D`. Both the Studio collision overlay and runtime casts use its circle, rectangle or capsule footprint. Fixed bodies remain still. A kinematic body follows an authored track or controller. A dynamic root receives impulses, contacts, damping, optional gravity and continuous collision detection. Only one system can own its transform. Do not add the 3D rigid body component to the same actor.
+
+The [planar solver](../crates/xrack-game/src/physics/planar/dynamics/mod.rs) maps scene XZ to the XY plane used by the XRack `PhysicsWorld2D` component. It uses the same Rapier backend and axis locks, with its own solver space for planar contacts. Units in the scene are metres. Footprint dimensions and offsets in the inspector are centimetres. A positive scene yaw maps to negative planar roll. The visual Y coordinate stays fixed.
+
+Add `Joint2D` and select another rigid actor through its `target` field. At least one endpoint must be dynamic. Fixed, hinge, slider and distance constraints are supported. Hinge limits and speed use degrees and degrees per second. Linear limits and speed use metres and metres per second. The anchor offset is relative to the target at attachment. Distance constraints connect both origins. Set motor force to zero to stop driving a hinge or slider.
+
+Actor scripts can bind the reflected methods `apply-impulse-2d(x: float, z: float)` and `set-joint-motor-2d(speed: float, force: float)`. A pending impulse survives a checkpoint and is consumed on the next enabled step. In a Rust host, `PhysicsBridge::joint_2d` returns the live endpoints, position and impulses. Studio draws the authored anchor when editing and the live constraint during Play.
+
+### Motion and display timing
+
+Call `Player::sample_at` and `AnimationLayers::sample_at` with the same fractional tick as `GlobalTransform::sample`. Discrete marker and combat events run once on the simulation clock. [Motion composition](../crates/xrack-game-editor/src/motion/compose.rs) selects graph clips, root-motion and matching cursors, blend spaces and masked layers. Studio and the touch player use the same [constraint solver](../crates/xrack-game-editor/src/motion/constraints.rs) to fit feet to terrain. Airborne and riding characters release ground contacts without disabling upper-body controls.
 
 Use the [native GameRuntime](open-world.md#unified-native-game-runtime) to coordinate ECS steps, asynchronous cell lifetimes, lazy GPU batches and diagnostics. The [editor play session](../crates/xrack-game-editor/src/play/mod.rs) uses the same host with a physics bridge. For native and GPU geometry queries see [world picking and shadows](gpu-world.md#shared-picking-and-shadow-casters).
 
@@ -257,3 +300,358 @@ bazel test //crates/xrack-game:game_test //examples/ironwood:simulation_test
 Ironwood stores one bank of a symmetric scenario. The [scenario validator](../examples/ironwood/maps.rs) checks initial armies, resource access, camp footprints and navigable approaches. Use [Studio](../examples/ironwood/README.md#author-a-melee-match-in-xrack-studio) to edit a map before running it.
 
 Use [interaction tests](../examples/ironwood/interaction_test.rs) to check the interpreter, generated UI, gestures, file conflicts and replay. Use [GPU tests](../examples/ironwood/gpu_test.rs) for rendered output. Headless simulation alone does not measure graphics performance or validate cross-platform networking.
+
+### Dialogue, cameras and input profiles
+
+Use `Sequence` with a `Cue::Choice { prompt, accept, decline }` beat. Set duration to zero and leave its condition empty. The two distinct forward destinations are one-based. The destination after the final beat ends the track. Use a preceding conditional beat for a fact check. A skip stops at the choice, and a checkpoint taken while waiting restores the same prompt. The desktop and portable hosts use the lowest pending placement ID and guard replies with the current zero-based beat. Consequences such as an Award execute on the next fixed step.
+
+Attach `FollowCamera` to the player spawn to use the physics boom during Play. It retracts when obstructed and recovers according to the authored speed. The viewport and ground selection use the same perspective rig. An invalid or degenerate boom falls back to the normal view.
+
+`PlayerControls::bindings` lists the active physical-to-action pairs of a context. `rebind` can reject a conflict, replace the destination or swap two keys. Failed edits preserve the previous map. Successful edits release previously held actions at the next consume. Use `save_profile` and `load_profile` for portable bindings without transient pressed states.
+
+### Named actor actions
+
+Use [Game data → Input actions](../examples/game-editor/README.md#configure-local-controls)
+to attach `InputActions` to an actor. A single component describes up to
+63 named actions. Each has two logical keys, a positional gamepad button and
+an optional movement direction. Names are case sensitive. Keyboard letters
+ignore ASCII case and a literal space maps to `Space`. A key, button or
+direction can belong to only one action in this component. Keep both keys
+empty for a gamepad or host-only action.
+
+Declare the ports you need in the existing `ActorLogic` component.
+The [actions fixture](../examples/game-editor/samples/actions.xr) forwards
+an axis to a physics character and reacts to a named interaction.
+
+~~~xr
+callback action-held(name: string) -> bool;
+callback action-pressed(name: string) -> bool;
+callback action-released(name: string) -> bool;
+callback input-movement() -> vector3d;
+signal action-changed(name: string, down: bool);
+~~~
+
+In a Rust host, install `ActivityPlugin`. Deliver events to the chosen
+actor's `InputActions` using `key`, `gamepad`, `stick` or `action`.
+The Input stage consumes the mix once per fixed step. Read `frame()` in later
+systems, or use `held`, `just_pressed` and `just_released` by name. Each bit in
+`GameInputFrame` corresponds to the authored row order. Preserve that order
+when replaying a recorded frame. Multiple devices holding the same action
+produce one press and the last release. Repeated transitions in a step
+coalesce to one press and one release, with the final edge matching the
+held state. A tap between ticks therefore delivers both edges. The gamepad
+dead zone is radial. XZ movement and XY look have unit length or less.
+
+The Studio session routes unaddressed input to all actors with this component.
+For local multiplayer use `Session::input_key_for`, `input_gamepad_for`,
+`input_action_for` or `input_stick_for` with a persistent scene object ID.
+Send a controller disconnect to the same player that received the press.
+These methods reject live input during replay, while paused or when the
+target has no bindings. The host owns device assignment.
+`release_all()` drops pending taps and resets axes. It releases previously
+sampled holds on the next tick. Focus loss, pausing and player suspension
+call it automatically. Only the mapping enters the scene and save.
+
+### Choose a controller
+
+Select a root actor and give it one source of movement. The following
+components are registered in the Studio game profile. They also work in
+headless Rust applications. The script examples are ordinary `.xr` actor
+components. Attach their required ECS components before binding the scripts.
+
+| Game view | Attach | Behavior |
+| --- | --- | --- |
+| Top down | `InputActions`, `TopDownController` | Walk or slide in XZ, follow exact point orders and replan around props. Manual movement cancels a point order. |
+| Side view | `InputActions`, `PlatformController2D` | Move horizontally, jump, climb, drop through a ledge or ride a moving platform. The board projects X to the right and Z down. |
+| 3D | `CharacterMotor` | Drive a vertical capsule with a Rust system or [character.xr](../examples/game-editor/samples/character.xr). That script also needs `Appearance` and `InputActions`. |
+| Local 3D player | `CharacterController3D` | Automatically attaches `InputActions` and `CharacterMotor` through the profile. Provides movement acceleration, heading and a named jump action without a movement script. |
+
+Studio advances at 50 Hz. The input driver samples the current step.
+Script callbacks issued after physics affect the next step. A direct
+character order drives the capsule's requested velocity. A wall can prevent
+the character from reaching the destination. Use `read-velocity()` for the
+request and `real-velocity()` for the displacement per second.
+
+The character can jump shortly before landing (buffer) or after walking
+off a ledge (ground grace). The defaults are 120 and 80 milliseconds.
+Set `options.air_jumps` to 1 for a second jump. Set nonzero wall slide and
+push speeds for wall moves. A negative slope limit is invalid in Rust.
+Studio maps −1 in the step, snap and slope fields to `None`. The motor
+remembers support, the velocity inherited from a platform, jump progress
+and any outstanding jump request in checkpoints.
+
+| `CharacterMotor` actor API | Meaning |
+| --- | --- |
+| `set-velocity(vector3d)`, `request-jump(float)`, `release-jump(float)`, `set-climbing(bool)` | Velocity and launch speed are in metres per second. The release factor in [0, 1) shortens a rising or buffered jump once. |
+| `is-on-floor()`, `is-on-wall()`, `is-on-ceiling()`, `is-wall-sliding()`, `is-climbing()` | Boolean motion state. |
+| `floor-id()`, `jump-count()`, `air-jumps-left()` | Integer support ID or counters. Zero is also the ID of the generated ground. Check `is-on-floor()` separately. |
+| `character-wall-normal()`, `carried-motion()`, `real-velocity()` | World vectors. The carried displacement is per step. |
+| `jumped(kind: string, count: int)`, `landed(speed: float, id: int)`, `floor-changed(grounded: bool, id: int)` | Transitions. The kind is `ground`, `air` or `wall`. Landing speed is the preceding downward speed. |
+| `ceiling-hit()`, `wall-slide-changed(sliding: bool, normal: vector3d)`, `character-hit(id: int, normal: vector3d)` | Enable hit reports for individual shape contacts. |
+
+### Collisions and sensors
+
+`CollisionLayers` has two 32-bit values. A new actor occupies layer 1
+and scans all layers. Bit zero represents layer 1. For example, a player
+on layer 2 and a gate on layer 1 can use these settings.
+
+~~~rust
+use xrack_game::physics::CollisionLayers;
+let player = CollisionLayers { layer: 2, mask: 1 };
+let gate = CollisionLayers { layer: 1, mask: 2 };
+assert!(player.collides(gate));
+~~~
+
+Solid collisions require both masks to include the other actor. A detector
+only needs its own mask to include the target. Disable `monitoring` to
+stop receiving overlaps or `monitorable` to hide an area from observers.
+A sensor excludes its own actor and never blocks movement.
+
+The [2D gate](../examples/game-editor/samples/gate.xr) uses `Appearance`,
+`Area2D`, `Collider2D` and `RayCast2D`. Give its area a larger footprint
+than the solid. When the first player enters, the script disables the solid.
+It waits for the last player to leave before closing the gate.
+`set-pose(yaw, scale)` updates persistent appearance. The existing `pose`
+signal supplies a visual override for the current frame.
+
+| Detection | Actor API |
+| --- | --- |
+| Bodies | `body-entered(id: int)`, `body-exited(id: int)`, `body-crossed(id: int)`, `body-count()`, `body-at(index)`, `overlaps-body(id)` |
+| Areas | `area-entered(id: int)`, `area-exited(id: int)`, `area-crossed(id: int)`, `area-count()`, `area-at(index)`, `overlaps-area(id)` |
+| Participation | `set-monitoring(bool)`, `set-monitorable(bool)`, `set-solid-enabled(bool)` on `Collider2D`, `set-collision-layers(layer, mask)` on `CollisionLayers` |
+| Probes | `ray-hit()`, `ray-is-area()`, `ray-id()`, `ray-distance()`, `ray-point()`, `ray-normal()`, `ray-changed(previous: int, current: int)` |
+| Probe exclusions | `exclude-ray-parent(excluded: bool)`, `set-ray-exception(id: int, excluded: bool)`, `has-ray-exception(id: int)`, `clear-ray-exceptions()` |
+| Top-down movement | `ground-velocity()`, `slide-count()`, `wall-normal()`, `slide-collision(id: int, normal: vector3d)`. The ID is zero for terrain and map edges. |
+
+`Area3D` and `RayCast3D` use the same area and probe names with a
+`-3d` suffix, as shown in [sensors.xr](../examples/game-editor/samples/sensors.xr).
+`aim-ray(x, z)` takes two integer centimetre offsets. `aim-ray-3d(target)`
+takes a local displacement in metres as a `vector3d`. Probe distances are
+in metres and their points are world positions. A positive radius sweeps
+a circle or sphere. Use the hit flag to distinguish a miss from a ground hit.
+
+Every probe ignores its own actor. It also skips its direct parent by
+default. Reparenting changes the automatic exclusion. The separate
+`filter.exceptions` list stores positive placement references. Excluding
+an object skips both its solid and its sensor. The nearest remaining match
+wins. The explicit list can be cleared while keeping the parent rule.
+An edit takes effect on the next physics sample. The previous result
+stays readable until then, including after a checkpoint restore.
+
+In a Rust host, call `probe.filter.set_exception(id, true)?` to exclude a
+placement, or pass `false` to include it again. The operation is idempotent.
+Use `Space2D::cast_matching` for a one-off cast with a custom predicate.
+The [scan example](../examples/game-editor/samples/scan.xr) expects
+`InputActions`, `Appearance`, `RayCast2D` and `RayCast3D`. Hold the
+interaction action to scan past the current objects. This example owns
+the exception lists and clears them on release.
+
+Area member indices start at zero and return a stable scene ID, or zero
+for an invalid index. Rust events also retain generation-checked handles.
+
+Membership is sampled at a fixed step, including while the actor is off
+screen. A complete traversal between two outside endpoints emits one
+`crossed` event. The sweep covers translation. Rotation, shape replacement
+and filter edits use the endpoint geometry. Checkpoints retain the previous
+observation so a script changing a mask at the end of a tick still receives
+the pending transition after loading.
+
+Native hosts install `AreaPlugin` for planar queries and use
+`PhysicsBridge` for 3D sensing. `Space2D::capture` builds a standalone
+snapshot. `Space2D::with_current` reuses the per-world spatial index.
+`Query2D::movement` selects bilateral filtering. A zero displacement in
+`cast_all` returns overlaps. `GroundAgent` uses the actual prop shapes and
+a conservative enclosing circle for terrain and map bounds. The XZ plane
+ignores height. Use 3D sensing for bridges, stacked rooms and ceilings.
+
+### Platform movement
+
+Paint a collision layer in the [Studio tile editor](../examples/game-editor/README.md#build-a-platform-level).
+`Terrain::paint_platform` uses the existing stroke, rectangle and flood
+brushes. Auto follows water and rock as solid and treats other surfaces as
+empty. Explicit changes are independent of terrain elevation and art. A
+vertical run of ladder cells becomes one climbable region with a one-way
+landing at its top. A `MovingPlatform2D` uses the top edge of its transform
+and needs a stable placement ID. Move it with a patrol or an Update system.
+
+For a Rust host, install `ActivityPlugin`, create `PlatformStage::new(&map)`,
+call `initialize(&mut app.world)`, then add the stage as a plugin. The
+motor uses the same native solver as the [TileCharacter2D control](controls.md).
+It consumes centimetres internally and publishes world metres. A point
+order is tried against the solver before execution. The search samples at
+most 64 stops, tries up to 240 ticks per leg and spends at most 16,384
+prediction steps per request. These limits can reject a valid route.
+Planning treats lifts at their sampled locations. A missed landing emits
+`platform-blocked`. Manual movement cancels the route. Completed legs and
+remaining inputs survive save, restore and compatible live edits.
+
+Use [platform.xr](../examples/game-editor/samples/platform.xr) for the
+jump, landing and ladder event signatures. Script controls include
+`platform-axis(x, z)`, `platform-jump()`, `platform-release()` and
+`platform-drop()`. The axis persists until reset. Read `platform-velocity()`,
+`platform-grounded()`, `platform-climbing()`, `platform-wall-sliding()`,
+`platform-wall-side()`, `platform-floor()` and `platform-air-left()`.
+Use `platform-arrived`, `platform-blocked`, `platform-dropped` and
+`platform-respawned` for the other transitions.
+
+### Recording and playback
+
+Use `InputRecorder::new(&actions, rate)` for a fixed-rate Rust host.
+Call `push(&actions)` once after each Input stage. `snapshot()` returns
+an owned `InputRecording` that can be encoded with `encode()` and loaded
+with `InputRecording::decode`. It uses XRack's `GameReplay` service to
+compress consecutive equal frames. Stick components are stored as the
+integer bit patterns of the original floating point values.
+
+Start playback with `recording.playback(&actions, rate)`. Before each
+step, call `queue(&mut actions)` exactly once. The input stage consumes the
+queued frame, including both edges of a short tap. A second queue request
+before consumption fails without advancing the cursor. The playback binding
+matches the destination's action names at load, allowing a different key
+layout and row order. Missing actions or a different step rate fail before
+playback. Keep the destination action order fixed during playback.
+
+The [Studio replay workflow](../examples/game-editor/README.md#record-a-local-play-session)
+adds the scene name, per-actor tracks, accepted orders and per-step checks
+to the same data. Use the local replay for gameplay regression and
+[preflight](game-readiness.md) for complete save checks.
+
+Use `ActionReplay::input(actor)` to inspect a channel. Its
+`InputRecording::frame_at(tick)` returns the completed input frame, indexed
+from one, in the order of `names()`. It builds a run index on first access
+without moving the playback cursor. `ActionReplay::change_ticks()` merges
+the first affected steps of input changes and gameplay orders across actors.
+During playback, `Session::branch_recording()` continues recording from
+the last verified step. The branch keeps the played prefix and drops the
+unused suffix. Branching after a remap uses the destination action order.
+
+### Per-bus signal processing
+
+The Rust host can apply `content::mix::BusEffects` to any bus with `Mixer::configure_effects`. A sidechain detector reads a pre-effect bus, so routing has no order-dependent feedback. Set a threshold and ratio above one for stereo compression and choose attack and release in milliseconds. A zero cutoff bypasses filtering. `Mixer::meter` returns the latest block's channel peaks, RMS levels and greatest gain reduction. Pausing clears metering without advancing playback. Rewind also clears delay and filter history.
+
+~~~rust
+use xrack_game::content::mix::{Mixer, BusEffects};
+let mut mix = Mixer::new(48_000, 2, 32)?;
+mix.configure_effects(0, BusEffects {
+    detector: Some(1),
+    threshold: 0.12,
+    ratio: 5.0,
+    attack_ms: 12.0,
+    release_ms: 320.0,
+    low_pass_hz: 12_000.0,
+})?;
+~~~
+
+### Animated tile maps and sprites
+
+[TileSet](../crates/xrack-game/src/atlas/mod.rs) resolves a terrain snapshot
+into a row-major frame plan. The palette is grass, soil, rock, road, water
+and bridge. A rule's four bits are north (1), east (2), south (4) and
+west (8). Only matching materials set a bit. A road with both horizontal
+neighbors and no vertical neighbors uses mask 10. Mask 0 is an isolated tile.
+An unassigned mask uses that material's fallback. Changing a rule changes art
+without changing the surface used by navigation.
+
+~~~rust
+use xrack_game::atlas::{Grid, Strip, TileSet};
+use xrack_game::terrain::Surface;
+
+let grid = Grid { columns: 4, rows: 2, ..Default::default() };
+let mut set = TileSet::new("terrain.png.xrtex".into(), grid)?;
+let road = &mut set.tiles[Surface::Road.palette_index()];
+road.connections.insert(10, Strip { first: 6, frames: 2, ticks: 5 });
+let mut plan = set.resolve(&terrain)?;
+let initial = plan.frames();
+~~~
+
+Read the frame list at tick zero and call `TilePlan::sample` with the absolute
+simulation tick, including after a seek or checkpoint restore. Use
+`TilePlan::sample_changed` to receive a sorted patch of changed cell indices
+and frame values. Cells sharing a strip use one clock calculation. Rebuild the
+plan when the grid or its rules change. `AtlasPreset::encode` and
+`AtlasPreset::decode` exchange a tileset or sprite preset with Studio. The [Studio guide](../examples/game-editor/README.md#set-up-an-atlas-and-animated-actors)
+covers the same steps with the visual picker.
+
+`Flipbook` stores the current strip, loop mode, elapsed ticks, anchor, layer
+and mirror flag on the actor. With `ActivityPlugin` installed, a reduced
+simulation step advances by the actor's elapsed ticks. A completed one-shot
+stays on its last frame and sends one `SpriteFinished` event.
+[Actor scripts](../examples/game-editor/samples/flipbook.xr) can call the
+reflected methods and subscribe to the corresponding signal.
+
+A [TileLayer](../crates/xrack-game/src/atlas/layer.rs) keeps an independent
+image, grid, opacity and a shared `TileStageLayer` record. `from_stage` imports
+the existing stage representation and `stage()` exposes it for the native
+stage encoder. The editor writes the complete layer settings into the scene.
+The stage layer text stores IDs, planes, frames and orientations. Preserve
+the image and editor settings separately when exchanging just this text.
+The three-way scene merge handles disjoint painted cells independently and
+treats a tile and its orientation as one conflict.
+
+For point commands, `WorldMap::ground_route(start, goal, radius)` accepts
+positions and radius in scene units. It checks the straight segment first
+and otherwise searches the terrain grid. The return value excludes the
+current point and ends at the requested destination. A blocked target
+returns `None`. Test narrow paths with the intended radius. The passability
+overlay represents the base surfaces alone.
+
+### Frame timing and markers
+
+Each named `SpriteClip` supports up to 64 sparse `FrameKey` entries. A
+key uses a zero-based logical index. Its optional cell can remap a frame to
+any cell in the sheet. Zero ticks inherit the strip duration. A marker
+fires on entering the frame, including the first running tick after a
+restart. The [hit window example](../examples/game-editor/samples/markers.xr)
+uses `Strike` and `Recover` to control an area and receives actual contact
+events on subsequent simulation steps. Leave at least one simulation step
+between the two markers for a visible hit window.
+
+| Callback or signal | Behavior |
+| --- | --- |
+| `set-clip-speed(percent: int)`, `clip-speed()` | Signed rate from −1600 to 1600. Zero holds, 100 runs at authored speed. Set a negative rate before restarting to play backwards. |
+| `seek-clip-frame(index: int)`, `clip-frame()` | Seek silently or read the logical index. `sprite-frame()` returns the actual sheet cell. |
+| `clip-duration()`, `clip-complete()` | Duration in ticks at 100%, including the return span in ping-pong mode, and the completion flag for a one-shot. |
+| `animation-marker(name: string, count: int)` | Multiple visits to a key in one step are coalesced and ordered by the first visit. The native `SpriteMarker` also includes the clip and logical index. |
+
+The preview and player advance the same integer clock. The fractional
+remainder, completion latch and pending first marker survive a checkpoint.
+An exported atlas preset retains speed and frame keys and resets progress.
+
+### Stereo playback and spatial sources
+
+Use `Mixer::enqueue_stereo` for an interleaved `StereoTrack` at the mixer's
+sample rate. A positional `Voice` carries mono samples, a world position,
+a radius and an obstruction value. Both routes use the same bus processors,
+sample clock and stereo output. A spatial move on a stereo track fails
+without changing playback. The [Studio mixer](../crates/xrack-game-editor/README.md#audio-mixer)
+can compare those routes using the same WAV. A preset stores bus configuration.
+The host chooses when to start or stop voices.
+
+For [2D and 3D scene sources](../crates/xrack-game/src/audio/source.rs),
+load a `Simulation` with its `Assets`. If starting sessions directly, call
+`GameProfile::bind_sounds` before `start` or `restore`. A sound key such as
+`bell.wav.xrsound` follows the same manifest, streaming and cook path as an
+image. The [actor fixture](../examples/game-editor/samples/sound.xr) shows
+`play-sound()`, `pause-sound(paused)`, `stop-sound()`, `sound-frame()` and the
+`sound-finished()` signal. Starting rewinds the clip. Stopping and pausing
+never report natural completion.
+
+The session advances its 48 kHz cursors before actor callbacks. Restoring a
+checkpoint restores the playback position and resets the output queue,
+delay taps and filter histories. Select `AudioMode::Capture` to read
+`Session::audio_frames()` after each tick. `AudioMode::Silent` is the default
+for headless use and preserves the same finish events. `AudioMode::Device`
+mixes at most 64 audible voices and queues up to 100 ms for the native device.
+
+An actor calling `play-sound()` from an animation marker starts a source
+at that step boundary. The trace shows the source playing at sample zero.
+The next mixed block contains its first audio samples. At the Studio rate
+of 50 Hz, one block contains 960 stereo frames. Use
+[`StereoWaveWriter`](../crates/xrack-game/src/audio/wave.rs) with the
+expected frame count to stream a PCM WAV directly to a writer. Each call
+to `append` accepts a slice of stereo pairs. `finish` checks that every
+frame was written. See [synchronized capture](game-readiness.md#export-a-replay-with-synchronized-audio)
+to collect the same samples alongside images and collider events.
+Muted and out-of-range voices retain their clocks. The output shares the
+device with other XRack effects. `Session::audio_stats()` reports queue depth,
+dropped frames and underruns when a stream is open.

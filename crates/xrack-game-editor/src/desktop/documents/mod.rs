@@ -53,7 +53,7 @@ impl Editor {
                 && self.levels.catalog.names().len() == 1)
     }
     fn move_to(&mut self, ui: &mut Studio, target: Target) -> io::Result<()> {
-        let profile = self.inspector.profile().clone();
+        let profile = self.inspector.profile().without_project();
         let mut next = match &target {
             Target::New(root, template) => {
                 profile.create_project(root, template)?;
@@ -91,6 +91,8 @@ impl Editor {
             .and_then(|()| next.nav.recent.visit(&current));
         ui.set_history_warning(recent.is_err());
         next.plugins = std::mem::take(&mut self.plugins);
+        self.gameplay.stop();
+        next.gameplay = std::mem::take(&mut self.gameplay);
         next.preview = matches!(current, Target::Project(_));
         *self = next;
         self.plugin_event(super::PluginEvent::Opened);
@@ -98,6 +100,7 @@ impl Editor {
         {
             self.inspector.bind(ui);
             ui.bind_model_tree(self.tree_model.clone());
+            ui.bind_model_stamps(self.stamps.model());
             ui.bind_model_projections(self.projection_model.clone());
         }
         ui.set_layout_state(String::new());

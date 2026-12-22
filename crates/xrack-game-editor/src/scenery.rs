@@ -218,3 +218,29 @@ pub fn pick_ground(map: &WorldMap, [x, z]: [f64; 2], side: bool) -> io::Result<[
         .ok_or_else(|| io::Error::other("Tap the terrain"))?;
     Ok([a * sx, b * sz])
 }
+
+/// Resolve a camera ray against the same terrain used to draw the level.
+pub fn pick_view_ground(
+    map: &WorldMap,
+    rig: xrack_game::view::OrbitRig,
+    screen: [f64; 2],
+) -> io::Result<[f64; 2]> {
+    let Some(terrain) = map.scene.terrain.as_ref() else {
+        return rig
+            .intersect_plane(screen, 0.)
+            .ok_or_else(|| io::Error::other("Click the ground"));
+    };
+    let (origin, ray) = rig.ray(screen);
+    let [sx, sz] = ground_scale(map);
+    let at = |depth: f64| {
+        [
+            (origin[0] + ray[0] * depth) / sx,
+            origin[1] + ray[1] * depth,
+            (origin[2] + ray[2] * depth) / sz,
+        ]
+    };
+    let [x, _, z] = terrain
+        .intersect_segment(at(0.01), at(1000.))
+        .ok_or_else(|| io::Error::other("Click the terrain"))?;
+    Ok([x * sx, z * sz])
+}

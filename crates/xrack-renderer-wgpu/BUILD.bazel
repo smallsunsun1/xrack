@@ -92,6 +92,7 @@ filegroup(
         "src/scene3d/world/hiz.wgsl",
         "src/scene3d/world/link.wgsl",
         "src/scene3d/world/light_grid.wgsl",
+        "src/scene3d/world/shadow_bounds.wgsl",
         "src/scene3d/world/resident.wgsl",
         "src/scene3d/world/resolve.wgsl",
         "src/scene3d/world/surface.wgsl",

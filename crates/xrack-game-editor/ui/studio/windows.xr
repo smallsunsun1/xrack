@@ -1,4 +1,4 @@
-import { Entry, ContentItem, BenchData, BoneMarker, SampleBar } from "records.xr";
+import { Entry, ContentItem, BenchData, BoneMarker, SampleBar, WorkerBar } from "records.xr";
 import { Tool } from "controls.xr";
 import { ContentCard } from "inspector.xr";
 import { Workbench } from "workbench.xr";
@@ -219,6 +219,13 @@ export component CpuSample inherits Rectangle {
 export component PerformanceWindow inherits Window {
     title <- @tr("xrack-profiler");width:912px;height:674px;background:#101620;
     in property <[SampleBar]> bars;
+    in property <[WorkerBar]> timeline;
+    in property <int> threads;
+    in property <int> memory-bytes;
+    in property <int> event-count;
+    in property <string> columns;
+    in property <string> queues;
+    private property <int> page;
     in property <string> cpu;
     in property <string> gpu;
     in property <string> present;
@@ -242,7 +249,7 @@ export component PerformanceWindow inherits Window {
             run=>{root.issue.emit("profile-fps",i==0?30:i==1?60:120);}}
         freeze-profile := Tool {x:562px;y:16px;width:97px;title <- root.frozen?@tr("resume"):@tr("freeze");active <- root.frozen;run=>{root.issue.emit("profile-freeze",0);}}
         clear-profile := Tool {x:666px;y:16px;width:82px;title <- @tr("clear");run=>{root.issue.emit("profile-clear",0);}}
-        export-profile := Tool {x:757px;y:16px;width:134px;title <- @tr("export-csv");accent:true;run=>{root.issue.emit("profile-export",0);}}
+        export-profile := Tool {x:757px;y:16px;width:134px;title <- @tr("profile-export-all");accent:true;run=>{root.issue.emit("profile-export",0);}}
         Rectangle {x:20px;y:67px;width:872px;height:240px;background:#1b2634;border-radius:9px;
             Text {x:16px;y:15px;font-size:13px;font-weight:660;color:#91cfff;text <- @tr("game-cpu");}
             Text {x:111px;y:15px;width:745px;font-size:13px;color:#c8deed;text <- root.cpu;}
@@ -265,12 +272,29 @@ export component PerformanceWindow inherits Window {
             Text {x:111px;y:40px;width:740px;color:#c5eae0;font-size:13px;text <- root.present;}
             Text {x:16px;y:70px;width:832px;color:#98aec8;font-size:12px;text <- root.view-label;}
         }
-        for i in 2 : Rectangle {x <- 20px+i*443px;y:431px;width:429px;height:188px;background:#1c2633;border-radius:9px;
-            Text {x:15px;y:13px;color:#a8c4e4;font-size:13px;font-weight:660;text <- i==0?@tr("system-cost-mean-s-peak-s-calls"):@tr("selected-frame-system-time-and-rows-processed");}
-            Text {x:15px;y:42px;width:399px;height:141px;color:#d5e3f2;font-family:"monospace";font-size:13px;text <- i==0?root.total:root.detail;}
+        for i in 2 : Rectangle {visible <- root.page!=1;x <- 20px+i*443px;y:431px;width:429px;height:188px;background:#1c2633;border-radius:9px;
+            Text {x:15px;y:13px;color:#a8c4e4;font-size:13px;font-weight:660;
+                text <- root.page==2?(i==0?@tr("profile-ecs-columns"):@tr("profile-ecs-events")):(i==0?@tr("system-cost-mean-s-peak-s-calls"):@tr("selected-frame-system-time-and-rows-processed"));}
+            Text {x:15px;y:42px;width:399px;height:141px;color:#d5e3f2;font-family:"monospace";font-size:13px;
+                text <- root.page==2?(i==0?root.columns:root.queues):(i==0?root.total:root.detail);}
         }
-        Text {x:23px;y:629px;width:865px;height:41px;wrap:char-wrap;color <- root.error!=""?#ff9a85:#8aa6c0;font-size:12px;
-            text <- root.error!=""?root.error:root.path!=""?root.path:@tr("profiler-help");}
+        Rectangle {visible <- root.page==1;x:20px;y:431px;width:872px;height:188px;background:#1c2633;border-radius:9px;
+            Text {x:15px;y:10px;color:#a8c4e4;font-size:13px;font-weight:660;text <- @tr("profile-worker-times",count:root.threads);}
+            for i in 6 : Rectangle {x:16px;y <- 35px+i*24px;width:840px;height:22px;background:#111a25;border-radius:3px;}
+            for job in root.timeline : Rectangle {
+                x <- 16px+job.left*840px;y <- 36px+job.lane*24px;
+                width <- Math.max(1px,job.span*840px);height:20px;border-radius:2px;clip:true;
+                background <- job.stage==3?#3a99a4:job.stage==2?#466fa7:job.stage==4?#7a569a:#376078;
+                Text {visible <- job.span>0.05;x:4px;height:20px;width <- Math.max(1px,job.span*840px - 8px);
+                    color:#f4faff;vertical-alignment:center;overflow:elide;max-lines:1;font-size:11px;text <- job.name;}
+            }
+        }
+        for i in 3 : Tool {x <- 20px+i*116px;y:628px;width:110px;active <- root.page==i;
+            title <- i==0?@tr("profile-system-costs"):i==1?@tr("profile-worker-view"):@tr("profile-ecs-buffers");
+            run=>{root.page=i;}}
+        Text {x:377px;y:628px;width:515px;height:42px;wrap:word-wrap;color <- root.error!=""?#ff9a85:#8aa6c0;font-size:12px;
+            text <- root.error!=""?root.error:root.path!=""?root.path:root.page==1?@tr("profile-worker-scope"):
+                root.page==2?@tr("profile-ecs-total",bytes:root.memory-bytes,events:root.event-count):@tr("profiler-help");}
     }
 }
 

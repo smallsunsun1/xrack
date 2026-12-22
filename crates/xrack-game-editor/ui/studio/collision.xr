@@ -1,0 +1,233 @@
+import { SensorPreview, SensorFields, VolumeForm } from "volumes.xr";
+import { Tool } from "controls.xr";
+
+export struct LayerBit {
+    index:int, member:bool, watched:bool
+}
+
+export struct CollisionForm {
+    spatial:bool, volume:VolumeForm, actor:int, label:string, multiple:bool, tab:int, attached:bool, enabled:bool,
+    solid:bool, zone:bool, probe:bool, filtering:bool,
+    kind:int, span:int, depth:int, angle:int, dx:int, dz:int, radius:int,
+    bodies:bool, areas:bool, monitorable:bool,
+    ignore-parent:bool, ignore-count:int, ignore-id:int, ignore-name:string, ignored:bool,
+    bits:[LayerBit], grid:int, outline:string, range:string, trace:string, beam:string,
+    grid-lines:string, handle-x:float, handle-z:float, others:string, hit:int, joints:string
+}
+
+component Caption inherits Text {
+    in property <string> label;
+    in property <color> ink:#a5bbd0;
+    in property <length> size:13px;
+    height:22px;font-size <- root.size;color <- root.ink;font-weight:550;
+    text <- root.label;max-lines:1;overflow:elide;vertical-alignment:center;
+}
+
+component Dimension inherits Rectangle {
+    in property <string> label;
+    in property <int> number;
+    in property <int> low:-32768;
+    in property <int> high:32767;
+    signal edit(n:int);
+    width:166px;height:60px;background:#00000000;
+    Caption {width:100%;label <- root.label;}
+    collision-value := SpinBox {y:25px;width:100%;height:34px;minimum <- root.low;maximum <- root.high;
+        value <- root.number;accessible-name <- root.label;
+        edited(n)=>{root.edit.emit(n);}}
+}
+
+component GroupBits inherits Rectangle {
+    in property <string> label;
+    in property <[LayerBit]> cells;
+    in property <bool> membership;
+    signal flip(n:int);
+    width:554px;height:120px;background:#00000000;
+    Caption {y:4px;width:300px;ink:#dbe8f6;size:14px;label <- root.label;}
+    collision-all := Tool {x:384px;y:0px;width:79px;height:29px;quiet:true;
+        title <- @tr("all");run=>{root.flip.emit(-1);}}
+    collision-clear := Tool {x:468px;y:0px;width:80px;height:29px;quiet:true;
+        title <- @tr("collision-none");run=>{root.flip.emit(-2);}}
+    for cell in root.cells : Tool {
+        x <- cell.index%16*34px; y <- (cell.index<16 ? 38px:74px);
+        width:31px;height:31px;title <- ""+(cell.index+1);label-size:12px;
+        active <- root.membership && cell.member;play-action <- !root.membership && cell.watched;
+        description <- root.membership ? @tr("collision-bit",n:cell.index+1):@tr("collision-watch",n:cell.index+1);
+        run=>{root.flip.emit(cell.index);}
+    }
+}
+
+component GeometryPath inherits Path {
+    in property <string> curves;
+    in property <color> line-color;
+    in property <color> tint:#00000000;
+    in property <length> weight:1.75px;
+    width:456px;height:342px;viewbox-width:456;viewbox-height:342;
+    commands <- root.curves;visible <- root.curves!="";fill <- root.tint;stroke <- root.line-color;stroke-width <- root.weight;
+}
+
+export component CollisionPanel inherits Rectangle {
+    in property <CollisionForm> form;
+    in property <bool> failed;
+    in property <string> notice;
+    signal edit(verb:string,k:int,value:string);
+    private property <string> target-query;
+    function find-target() {
+        let query=root.target-query;
+        if query!="" {
+            root.target-query="";
+            root.edit.emit("ignore-find",0,query);
+        }
+    }
+    function send(verb:string,k:int){root.target-query="";root.edit.emit(verb,k,"");}
+    private property <bool> solid <- root.form.tab==0;
+    private property <bool> zone <- root.form.tab==1;
+    private property <bool> probe <- root.form.tab==2;
+    private property <length> exclusion-width <- root.form.spatial?358px:550px;
+    private property <bool> layers <- root.form.tab==3;
+    private property <length> cursor-x;
+    private property <length> cursor-z;
+    private property <color> highlight <- root.zone?#46deb6:root.probe?#ffc97a:#79baff;
+    width:1100px;height:572px;border-radius:12px;background:#101a27;border-width:1px;border-color:#38516b;
+    Rectangle {x:1px;y:1px;width:1098px;height:60px;background:#1b2939;border-radius:11px;}
+    Caption {x:22px;y:14px;width:218px;height:32px;size:19px;ink:#f0f7ff;label <- root.form.spatial ? @tr("volume-title"):@tr("collision-title");}
+    collision-prev := Tool {visible <- root.form.multiple;x:248px;y:13px;width:36px;title:"‹";description <- @tr("collision-previous");run=>{root.send("actor",-1);}}
+    Caption {x:299px;y:18px;width:270px;size:15px;ink:#adcdea;label <- @tr("collision-actor",id:root.form.actor,name:root.form.label);}
+    collision-next := Tool {visible <- root.form.multiple;x:583px;y:13px;width:36px;title:"›";description <- @tr("binding-next-actor");run=>{root.send("actor",1);}}
+    collision-dimension := Tool {x:634px;y:13px;width:58px;title <- root.form.spatial?"2D":"3D";
+        description <- root.form.spatial ? @tr("collision-title"):@tr("volume-title");run=>{root.send("switch",0);}}
+    collision-undo := Tool {x:704px;y:13px;width:88px;title <- @tr("undo");run=>{root.send("undo",0);}}
+    collision-redo := Tool {x:799px;y:13px;width:88px;title <- @tr("redo");run=>{root.send("redo",0);}}
+    collision-back := Tool {x:914px;y:13px;width:166px;title <- @tr("binding-back");run=>{root.send("back",0);}}
+
+    if root.form.spatial : SensorPreview {x:18px;y:76px;volume <- root.form.volume;edit(verb,n)=>{root.send(verb,n);}}
+    if !root.form.spatial : Rectangle {x:18px;y:76px;width:456px;height:428px;background:#0a1420;border-radius:8px;clip:true;
+        Caption {x:14px;y:9px;width:160px;ink:#c4daee;label <- @tr("collision-preview");}
+        Text {x:177px;y:9px;width:263px;height:22px;font-size:13px;color:#a5bbd0;vertical-alignment:center;horizontal-alignment:right;
+            text <- root.form.hit>0 ? @tr("collision-hit",id:root.form.hit):@tr("collision-grid",step:root.form.grid);}
+        Rectangle {y:40px;width:456px;height:342px;background:#0d1b29;clip:true;
+            GeometryPath {curves <- root.form.grid-lines;line-color:#1b3245;weight:1px;}
+            Rectangle {x:227.5px;width:1px;height:100%;background:#375267;}
+            Rectangle {y:170.5px;width:100%;height:1px;background:#375267;}
+            GeometryPath {curves <- root.form.others;tint:#6685a223;line-color:#49647f;weight:1.25px;}
+            GeometryPath {curves <- root.form.joints;line-color:#f8b967;weight:2px;}
+            GeometryPath {curves <- root.form.range;line-color:#4ae4b7;tint:#48e1b329;opacity <- root.zone?1:0.63;}
+            GeometryPath {curves <- root.form.outline;line-color:#86c3ff;tint:#78b8ff38;opacity <- root.solid?1:0.78;}
+            GeometryPath {curves <- root.form.beam;line-color:#ffc16d;tint:#ffc16d25;weight:1px;}
+            GeometryPath {curves <- root.form.trace;line-color:#ffcb86;weight:2px;}
+            Rectangle {x:224px;y:167px;width:8px;height:8px;border-radius:4px;background:#edf5ff;}
+            Caption {x:426px;y:176px;width:26px;label:"+X";}
+            Caption {x:237px;y:315px;width:26px;label:"+Z";}
+            Rectangle {
+                visible <- !root.layers && root.form.attached;
+                x <- (collision-drag.contains-press?root.cursor-x:root.form.handle-x*1px) - 6px;
+                y <- (collision-drag.contains-press?root.cursor-z:root.form.handle-z*1px) - 6px;
+                width:12px;height:12px;border-radius:6px;border-width:2px;border-color:#f6fbff;background <- root.highlight;
+            }
+            collision-drag := TouchArea {
+                width:100%;height:100%;enabled <- root.form.attached && !root.layers;
+                accessible-name <- root.probe ? @tr("collision-aim") : @tr("collision-drive");
+                pointer-event(e)=>{
+                    if e.kind==PointerEventKind.down || (e.kind==PointerEventKind.move && self.contains-press) {
+                        root.cursor-x=e.x;root.cursor-z=e.y;
+                    }
+                    if e.kind==PointerEventKind.up && e.inside && e.button==PointerButton.primary {
+                        root.edit.emit("place",Math.round((e.x - 228px)/42px*root.form.grid),""+Math.round((e.y - 171px)/42px*root.form.grid));
+                    }
+                }
+            }
+        }
+        Caption {x:14px;y:394px;width:92px;ink:#8cc8ff;label <- @tr("collision-solid");}
+        Caption {x:111px;y:394px;width:83px;ink:#69e7c4;label <- @tr("collision-area");}
+        Caption {x:203px;y:394px;width:88px;ink:#ffd492;label <- @tr("collision-ray");}
+        collision-zoom-out := Tool {x:295px;y:389px;width:37px;height:32px;title:"−";description <- @tr("collision-out");run=>{root.send("zoom",1);}}
+        collision-fit := Tool {x:338px;y:389px;width:63px;height:32px;title <- @tr("collision-fit");run=>{root.send("zoom",0);}}
+        collision-zoom-in := Tool {x:407px;y:389px;width:37px;height:32px;title:"+";description <- @tr("collision-in");run=>{root.send("zoom",-1);}}
+    }
+    Rectangle {x:490px;y:76px;width:592px;height:428px;background:#172536;border-radius:8px;
+        collision-solid := Tool {x:15px;y:12px;width:121px;height:37px;active <- root.solid;
+            title <- @tr("collision-solid");run=>{root.send("tab",0);}}
+        collision-area := Tool {x:143px;y:12px;width:121px;height:37px;active <- root.zone;
+            title <- @tr("collision-area");run=>{root.send("tab",1);}}
+        collision-ray := Tool {x:271px;y:12px;width:121px;height:37px;active <- root.probe;
+            title <- @tr("collision-ray");run=>{root.send("tab",2);}}
+        collision-layers := Tool {x:399px;y:12px;width:178px;height:37px;active <- root.layers;
+            title <- @tr("collision-layers");run=>{root.send("tab",3);}}
+        Rectangle {x:16px;y:61px;width:560px;height:1px;background:#2b4258;}
+        collision-kind := Text {x:21px;y:81px;width:250px;height:23px;font-size:16px;font-weight:640;color:#d3e7fb;
+            text <- root.form.spatial?root.form.volume.name:root.solid?"Collider2D":root.zone?"Area2D":root.probe?"RayCast2D":"CollisionLayers";}
+        collision-enable := Tool {visible <- root.form.attached && !root.layers && !(root.form.spatial && root.solid);x:275px;y:75px;width:146px;
+            title <- root.zone?(root.form.enabled?@tr("collision-listening"):@tr("collision-idle")):
+                root.form.enabled?@tr("enabled"):@tr("disabled");
+            play-action <- root.form.enabled;run=>{root.send("enabled",0);}}
+        collision-attach := Tool {x:429px;y:75px;width:146px;accent <- !root.form.attached;danger <- root.form.attached;
+            title <- root.form.attached?@tr("remove"):@tr("add");run=>{root.send("attach",0);}}
+        if !root.form.attached : Rectangle {x:20px;y:140px;width:550px;height:239px;border-radius:8px;background:#112030;
+            Text {x:28px;y:38px;width:484px;height:159px;font-size:16px;wrap:word-wrap;color:#bdd1e3;vertical-alignment:center;
+                text <- root.form.spatial?@tr("volume-new"):root.solid?@tr("collision-new-solid"):root.zone?@tr("collision-new-area"):root.probe?@tr("collision-new-ray"):@tr("collision-new-layers");}
+        }
+        if root.form.spatial && root.form.attached && !root.layers : SensorFields {x:20px;y:131px;
+            data <- root.form.volume;tab <- root.form.tab;edit(verb,n)=>{root.send(verb,n);}}
+        if root.form.attached && !root.layers && !root.form.spatial : Rectangle {x:20px;y:131px;width:550px;height:280px;background:#00000000;
+            if !root.probe : Rectangle {width:550px;height:121px;background:#00000000;
+                collision-circle := Tool {x:0px;width:166px;title <- @tr("collision-circle");active <- root.form.kind==0;run=>{root.send("kind",0);}}
+                collision-box := Tool {x:192px;width:166px;title <- @tr("collision-box");active <- root.form.kind==1;run=>{root.send("kind",1);}}
+                collision-capsule := Tool {x:384px;width:166px;title <- @tr("collision-capsule");active <- root.form.kind==2;run=>{root.send("kind",2);}}
+                Dimension {y:53px;label <- root.form.kind==0?@tr("collision-diameter"):@tr("collision-width");
+                    low:1;high:60000;number <- root.form.span;edit(n)=>{root.send("width",n);}}
+                Dimension {x:192px;y:53px;visible <- root.form.kind!=0;label <- @tr("collision-depth");
+                    low:1;high:60000;number <- root.form.depth;edit(n)=>{root.send("depth",n);}}
+                Dimension {x:384px;y:53px;visible <- root.form.kind!=0;label <- @tr("collision-angle");
+                    low:-180;high:180;number <- root.form.angle;edit(n)=>{root.send("yaw",n);}}
+            }
+            if root.probe : Text {width:536px;height:54px;vertical-alignment:center;wrap:word-wrap;
+                text <- @tr("collision-reach");font-size:14px;color:#bbcee4;}
+            Dimension {x:0px;y:132px;label <- root.probe?@tr("collision-aim-x"):@tr("collision-offset-x");
+                number <- root.form.dx;edit(n)=>{root.send("x",n);}}
+            Dimension {x:192px;y:132px;label <- root.probe?@tr("collision-aim-z"):@tr("collision-offset-z");
+                number <- root.form.dz;edit(n)=>{root.send("z",n);}}
+            Dimension {x:384px;y:132px;visible <- root.probe;label <- @tr("collision-radius");
+                low:0;high:10000;number <- root.form.radius;edit(n)=>{root.send("radius",n);}}
+            collision-center := Tool {visible <- !root.probe;x:384px;y:157px;width:166px;title <- @tr("collision-center");run=>{root.send("center",0);}}
+            collision-bodies := Tool {visible <- !root.solid;y:223px;width:166px;play-action <- root.form.bodies;
+                title <- @tr("collision-bodies");run=>{root.send("bodies",0);}}
+            collision-areas := Tool {visible <- !root.solid;x:192px;y:223px;width:166px;play-action <- root.form.areas;
+                title <- @tr("collision-areas");run=>{root.send("areas",0);}}
+            collision-monitorable := Tool {visible <- root.zone;x:384px;y:223px;width:166px;play-action <- root.form.monitorable;
+                title <- @tr("collision-monitorable");run=>{root.send("monitorable",0);}}
+            Caption {visible <- root.solid;y:229px;width:545px;label <- @tr("collision-solid-note");}
+        }
+        ray-parent := Tool {visible <- root.probe && root.form.attached;x:404px;y:355px;width:166px;
+            play-action <- root.form.ignore-parent;title <- @tr("ray-parent");run=>{root.send("ignore-parent",0);}}
+        if root.form.attached && root.probe : Rectangle {
+            x <- root.form.spatial?212px:20px;y <- root.form.spatial?269px:188px;
+            width <- root.exclusion-width;height:64px;background:#00000000;
+            Caption {width <- root.exclusion-width - 115px;label <- @tr("ray-list",n:root.form.ignore-count);}
+            ray-clear := Tool {x <- root.exclusion-width - 107px;width:107px;height:23px;quiet:true;
+                available <- root.form.ignore-count>0;title <- @tr("ray-clear");run=>{root.send("ignore-reset",0);}}
+            ray-previous := Tool {y:28px;width:32px;title:"‹";description <- @tr("ray-previous");
+                available <- root.form.ignore-id>0;run=>{root.send("ignore-select",-1);}}
+            ray-find := LineEdit {x:38px;y:28px;height:34px;width <- root.exclusion-width - 220px;
+                enabled <- root.form.ignore-id>0;text <-> root.target-query;
+                accessible-name <- @tr("ray-find-by");
+                placeholder-text <- root.form.ignore-id>0 ? @tr("collision-actor",id:root.form.ignore-id,name:root.form.ignore-name) : @tr("ray-no-target");
+                Tooltip {text <- @tr("ray-find-by");delay:350;timeout:2000;}
+                accepted=>{root.find-target();}}
+            ray-next := Tool {x <- root.exclusion-width - 176px;y:28px;width:32px;title:"›";description <- @tr("ray-next");
+                available <- root.form.ignore-id>0;run=>{root.send("ignore-select",1);}}
+            ray-exception := Tool {x <- root.exclusion-width - 137px;y:28px;width:137px;active <- root.form.ignored;
+                title <- root.target-query!="" ? @tr("ray-find") : root.form.ignored ? @tr("ray-include") : @tr("ray-exclude");
+                available <- root.form.ignore-id>0;run=>{
+                    if root.target-query!="" {root.find-target();} else {root.send("ignore-object",root.form.ignore-id);}
+                }}
+        }
+        if root.form.attached && root.layers : Rectangle {x:22px;y:131px;width:551px;height:288px;background:#00000000;
+            GroupBits {label <- @tr("collision-occupies");cells <- root.form.bits;membership:true;flip(n)=>{root.send("layer",n);}}
+            GroupBits {y:137px;label <- @tr("collision-scans");cells <- root.form.bits;membership:false;flip(n)=>{root.send("mask",n);}}
+        }
+    }
+    Rectangle {x:18px;y:518px;width:1064px;height:37px;border-radius:6px;background <- root.failed?#3b202a:#142231;
+        Caption {x:13px;y:7px;width:1039px;ink <- root.failed?#ffabb1:#a9c4df;
+            label <- root.failed?root.notice:root.layers?@tr("collision-filter-help"):!root.form.attached?@tr("collision-add-help"):
+                root.form.spatial?@tr("volume-hint"):root.probe?@tr("collision-aim"):@tr("collision-drive");}
+    }
+}

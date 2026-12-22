@@ -1,6 +1,7 @@
 //! Only the desktop launcher can authorize an executable. No path to
 //! executable code is read from a scene, preference or project manifest.
-use super::{EditorPlugin, WorldMap, invalid};
+use super::{EditorPlugin, Registry, WorldMap, invalid};
+use crate::plugin_api::Scalar;
 use crate::plugin_api::{Change, MAX_BYTES, Reply, Request, Selection, Transform, VERSION};
 use std::{
     collections::BTreeSet,
@@ -91,7 +92,42 @@ fn pose(t: Transform) -> SceneTransform {
         scale_z,
     }
 }
-fn apply(map: &mut WorldMap, selection: &[u32], reply: Reply) -> io::Result<()> {
+fn eligible(name: &str, path: &str, p: &xrack_ecs::Property) -> bool {
+    name != xrack_game::scene::TRANSFORM && super::super::balance::editable(name, path, p)
+}
+
+fn inspect(map: &WorldMap, id: u32, reg: &Registry, budget: &mut u64) -> io::Result<Vec<Scalar>> {
+    let mut fields = Vec::new();
+    if let Some(data) = map.scene.components(id) {
+        for (name, stored) in data {
+            if reg.version(name).is_none() {
+                continue;
+            }
+            let record = reg
+                .inspect_fields(name, Some(stored), None)
+                .map_err(io::Error::other)?;
+            for (path, p, value) in record.iter().filter(|(path, p, _)| eligible(name, path, p)) {
+                // Bound intermediate allocations as well as the final JSON message.
+                let cost = (name.len() + path.len() + value.len() + p.ty.len() + 64) as u64;
+                *budget = budget
+                    .checked_sub(cost)
+                    .ok_or_else(|| invalid("Plugin selection exceeds the field budget"))?;
+                fields.push(Scalar {
+                    component: name.clone(),
+                    path: path.to_owned(),
+                    ty: p.ty.into(),
+                    value: value.to_owned(),
+                    min: p.min.map(str::to_owned),
+                    max: p.max.map(str::to_owned),
+                    step: p.step,
+                });
+            }
+        }
+    }
+    Ok(fields)
+}
+
+fn apply(map: &mut WorldMap, selection: &[u32], reply: Reply, reg: &Registry) -> io::Result<()> {
     if reply.version != VERSION || reply.changes.len() > 256 {
         return Err(invalid("Unsupported plugin response"));
     }
@@ -103,8 +139,120 @@ fn apply(map: &mut WorldMap, selection: &[u32], reply: Reply) -> io::Result<()> 
             && ids.iter().collect::<BTreeSet<_>>().len() == ids.len()
     };
     let mut draft = map.clone();
+    let mut edits = BTreeSet::new();
+    let mut structural = BTreeSet::new();
     for change in reply.changes {
         match change {
+            Change::Attach {
+                id,
+                component,
+                initial,
+            } if allowed.contains(&id) => {
+                if !component_allowed(&component)
+                    || !structural.insert((id, component.clone()))
+                    || initial.len() > 256
+                {
+                    return Err(invalid("Duplicate or protected component change"));
+                }
+                let mut data = draft.scene.components(id).cloned().unwrap_or_default();
+                if data.contains_key(&component) {
+                    return Err(invalid("Component already attached"));
+                }
+                let prior = data.keys().cloned().collect::<BTreeSet<_>>();
+                reg.attach_data(&mut data, &component)
+                    .map_err(io::Error::other)?;
+                for name in data.keys().filter(|s| !prior.contains(*s)) {
+                    if !component_allowed(name) {
+                        return Err(invalid("Protected component dependency"));
+                    }
+                }
+                for (path, value) in initial {
+                    if value.len() > 128 || !edits.insert((id, component.clone(), path.clone())) {
+                        return Err(invalid("Duplicate or oversized initial field"));
+                    }
+                    let current = reg
+                        .inspect_fields(&component, data.get(&component), None)
+                        .map_err(io::Error::other)?;
+                    if !current
+                        .iter()
+                        .any(|(key, p, _)| key == path && eligible(&component, key, p))
+                    {
+                        return Err(invalid("Protected initial field"));
+                    }
+                    let next = reg
+                        .inspect_fields(
+                            &component,
+                            data.get(&component),
+                            Some(xrack_ecs::FieldEdit::Set(&path, &value)),
+                        )
+                        .map_err(io::Error::other)?;
+                    data.insert(component.clone(), next.stored);
+                }
+                draft.set_components(id, data)?;
+            }
+            Change::Detach {
+                id,
+                component,
+                version,
+            } if allowed.contains(&id) => {
+                if !component_allowed(&component)
+                    || reg.version(&component) != Some(version)
+                    || !structural.insert((id, component.clone()))
+                    || edits.iter().any(|(e, c, _)| *e == id && c == &component)
+                {
+                    return Err(invalid("Stale or protected component removal"));
+                }
+                let mut data = draft.scene.components(id).cloned().unwrap_or_default();
+                if !reg
+                    .detach_data(&mut data, &component)
+                    .map_err(io::Error::other)?
+                {
+                    return Err(invalid("Component already absent"));
+                }
+                draft.set_components(id, data)?;
+            }
+            Change::SetField {
+                id,
+                component,
+                path,
+                expected,
+                value,
+            } if allowed.contains(&id) => {
+                if !edits.insert((id, component.clone(), path.clone())) || value.len() > 128 {
+                    return Err(invalid("Duplicate or oversized plugin edit"));
+                }
+                let mut data = draft
+                    .scene
+                    .components(id)
+                    .cloned()
+                    .ok_or_else(|| invalid("Missing selected component"))?;
+                let stored = data
+                    .get(&component)
+                    .ok_or_else(|| invalid("Missing selected component"))?;
+                let current = reg
+                    .inspect_fields(&component, Some(stored), None)
+                    .map_err(io::Error::other)?;
+                if !current
+                    .iter()
+                    .any(|(k, p, v)| k == path && eligible(&component, k, p) && v == expected)
+                {
+                    return Err(invalid("Stale or protected plugin field"));
+                }
+                let next = reg
+                    .inspect_fields(
+                        &component,
+                        Some(stored),
+                        Some(xrack_ecs::FieldEdit::Set(&path, &value)),
+                    )
+                    .map_err(io::Error::other)?;
+                data.insert(component.clone(), next.stored);
+                draft.set_components(id, data)?;
+            }
+            Change::Reparent { id, parent }
+                if allowed.contains(&id) && parent.is_none_or(|p| allowed.contains(&p)) =>
+            {
+                draft.reparent(id, parent)?;
+            }
             Change::Rename { id, label } if allowed.contains(&id) => draft.set_label(id, &label)?,
             Change::Translate { ids, delta } if valid(&ids) => {
                 draft.translate_3d(&ids, delta)?;
@@ -120,9 +268,24 @@ fn apply(map: &mut WorldMap, selection: &[u32], reply: Reply) -> io::Result<()> 
             _ => return Err(invalid("Plugin operation outside the selected objects")),
         }
     }
+    if !edits.is_empty() || !structural.is_empty() {
+        for (id, name, _) in &edits {
+            super::super::nodes::validate(&draft, *id, name)?;
+        }
+        draft.validate_components(reg)?;
+        draft.validate_references(reg)?;
+        if !structural.is_empty() {
+            super::super::play::validate_bodies(&draft, reg)?;
+        }
+    }
     draft.validate()?;
     *map = draft;
     Ok(())
+}
+fn component_allowed(name: &str) -> bool {
+    name != xrack_game::scene::TRANSFORM
+        && name != crate::logic::NAME
+        && !name.starts_with("studio.")
 }
 impl EditorPlugin for ProcessPlugin {
     fn title(&self) -> &str {
@@ -132,10 +295,33 @@ impl EditorPlugin for ProcessPlugin {
         format!("{} · {} selected", self.name, ids.len())
     }
     fn apply(&self, map: &mut WorldMap, ids: &[u32]) -> io::Result<()> {
-        if ids.is_empty() || ids.len() > 256 {
+        let profile = crate::GameProfile::new()?;
+        self.execute(map, ids, &profile)
+    }
+    fn run_registered(
+        &self,
+        key: &str,
+        args: &std::collections::BTreeMap<String, i32>,
+        map: &mut WorldMap,
+        ids: &[u32],
+        reg: &Registry,
+    ) -> io::Result<()> {
+        if key != "apply" || !args.is_empty() {
+            return Err(invalid("Unknown plugin command or arguments"));
+        }
+        self.execute(map, ids, reg)
+    }
+}
+impl ProcessPlugin {
+    fn execute(&self, map: &mut WorldMap, ids: &[u32], reg: &Registry) -> io::Result<()> {
+        if ids.is_empty()
+            || ids.len() > 256
+            || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
+        {
             return Err(invalid("Select between 1 and 256 objects"));
         }
         let mut selection = Vec::new();
+        let mut budget = MAX_BYTES;
         for &id in ids {
             let object = map
                 .objects
@@ -145,6 +331,15 @@ impl EditorPlugin for ProcessPlugin {
             let p = map.world_pose(id)?.origin();
             selection.push(Selection {
                 id,
+                components: map
+                    .scene
+                    .components(id)
+                    .into_iter()
+                    .flat_map(|c| c.keys())
+                    .filter(|name| component_allowed(name))
+                    .filter_map(|name| Some((name.clone(), reg.version(name)?)))
+                    .collect(),
+                fields: inspect(map, id, reg, &mut budget)?,
                 kind: object.kind.clone(),
                 label: map.label(id).unwrap_or_default().into(),
                 parent: map.scene.parent_id(id),
@@ -160,7 +355,7 @@ impl EditorPlugin for ProcessPlugin {
             version: VERSION,
             selection,
         })?;
-        apply(map, ids, reply)
+        apply(map, ids, reply, reg)
     }
 }
 
@@ -169,6 +364,9 @@ mod tests {
     use super::*;
     #[test]
     fn plugin_transform_is_scoped_and_transactional() -> io::Result<()> {
+        let profile = crate::GameProfile::new()?;
+        let apply =
+            |map: &mut WorldMap, ids: &[u32], reply: Reply| apply(map, ids, reply, &profile);
         let mut map = WorldMap::new_scene()?;
         let id = map.place_3d("post", None, SceneTransform::default())?;
         let t = Transform {
@@ -197,6 +395,176 @@ mod tests {
         }
         apply(&mut map, &[id], reply(vec![set(), scale(vec![id])]))?;
         assert_eq!(map.world_pose(id)?.origin().x, 2.);
+        let other = map.place_3d(
+            "anchor",
+            None,
+            SceneTransform {
+                x: 5.,
+                ..Default::default()
+            },
+        )?;
+        let parent = || Change::Reparent {
+            id,
+            parent: Some(other),
+        };
+        assert!(apply(&mut map, &[id], reply(vec![parent()])).is_err());
+        let clean = map.clone();
+        assert!(
+            apply(
+                &mut map,
+                &[id, other],
+                reply(vec![
+                    parent(),
+                    Change::Reparent {
+                        id: other,
+                        parent: Some(id)
+                    }
+                ])
+            )
+            .is_err()
+        );
+        assert_eq!(map, clean);
+        apply(&mut map, &[id, other], reply(vec![parent()]))?;
+        assert_eq!(map.scene.parent_id(id), Some(other));
+        assert_eq!(map.world_pose(id)?.origin().x, 2.);
         Ok(())
     }
+}
+
+#[test]
+fn malformed_field_replies_roll_back_the_entire_operation() -> io::Result<()> {
+    use xrack_ecs::Inspection;
+    use xrack_game::combat::Attributes;
+    let profile = crate::GameProfile::new()?;
+    let mut draft = WorldMap::new([4; 2], [16; 2])?;
+    let id = draft.place("spawn", [12, 12])?;
+    draft.set_components(
+        id,
+        [(
+            "Attributes".into(),
+            Inspection::collect(&Attributes::default()).stored,
+        )]
+        .into(),
+    )?;
+    let original = draft.clone();
+    let edit = |field: &str, expected: &str, value: &str| Change::SetField {
+        id,
+        component: "Attributes".into(),
+        path: field.into(),
+        expected: expected.into(),
+        value: value.into(),
+    };
+    for change in [
+        edit("mana", "100", "73"),
+        edit("health", "10", "200"),
+        edit("unknown", "0", "1"),
+        edit("health", "100", "100001"),
+    ] {
+        let reply = Reply {
+            version: VERSION,
+            changes: vec![edit("mana", "100", "75"), change],
+        };
+        assert!(apply(&mut draft, &[id], reply, &profile).is_err());
+        assert_eq!(draft, original);
+    }
+    let mut budget = MAX_BYTES;
+    let view = inspect(&original, id, &profile, &mut budget)?;
+    assert!(
+        view.iter()
+            .any(|f| f.path == "health" && f.value == "100" && f.max.as_deref() == Some("100000"))
+    );
+    Ok(())
+}
+
+#[test]
+fn process_sdk_attaches_dependencies_and_rejects_partial_component_removal() -> io::Result<()> {
+    use crate::plugin_api::{Change, Reply, Request, Selection, VERSION, serve_io};
+    let reg = crate::GameProfile::new()?;
+    let mut map = WorldMap::new([10, 10], [8, 8])?;
+    let id = map.place("spawn", [16, 16])?;
+    let input = Request {
+        version: VERSION,
+        selection: vec![Selection {
+            id,
+            label: "Hero".into(),
+            kind: "spawn".into(),
+            parent: None,
+            position: [0.; 3],
+            local: None,
+            components: Default::default(),
+            fields: vec![],
+        }],
+    };
+    let mut bytes = Vec::new();
+    serve_io(
+        serde_json::to_vec(&input)?.as_slice(),
+        &mut bytes,
+        |selected| {
+            Ok(vec![selected[0].attach(
+                "RigidBody2D",
+                [("mass".into(), "3".into())].into(),
+            )?])
+        },
+    )?;
+    apply(&mut map, &[id], serde_json::from_slice(&bytes)?, &reg)?;
+    let components = map.scene.components(id).unwrap();
+    assert!(components.contains_key("Collider2D"));
+    assert_eq!(
+        crate::play::read::<xrack_game::physics::RigidBody2D>(&map, id, "RigidBody2D")
+            .unwrap()
+            .mass,
+        3.
+    );
+    let before = map.to_scene()?;
+    let detach = |component: &str| Change::Detach {
+        id,
+        component: component.into(),
+        version: reg.version(component).unwrap(),
+    };
+    let reply = |changes| Reply {
+        version: VERSION,
+        changes,
+    };
+    assert!(
+        apply(
+            &mut map,
+            &[id],
+            reply(vec![
+                Change::Rename {
+                    id,
+                    label: "Partial".into()
+                },
+                detach("Collider2D")
+            ]),
+            &reg
+        )
+        .is_err()
+    );
+    assert_eq!(map.to_scene()?, before);
+    assert!(
+        apply(
+            &mut map,
+            &[id],
+            reply(vec![Change::Attach {
+                id,
+                component: "XRack".into(),
+                initial: Default::default()
+            }]),
+            &reg
+        )
+        .is_err()
+    );
+    assert_eq!(map.to_scene()?, before);
+    apply(
+        &mut map,
+        &[id],
+        reply(vec![detach("RigidBody2D"), detach("Collider2D")]),
+        &reg,
+    )?;
+    assert!(
+        !map.scene
+            .components(id)
+            .is_some_and(|d| d.contains_key("RigidBody2D"))
+    );
+    Ok(())
 }

@@ -21,9 +21,21 @@ mod apple;
 #[cfg(not(target_arch = "wasm32"))]
 mod fresh_cache;
 mod host;
+#[cfg(any(
+    not(all(target_arch = "wasm32", target_os = "unknown")),
+    feature = "web-formats"
+))]
 mod icns;
+#[cfg(any(
+    not(all(target_arch = "wasm32", target_os = "unknown")),
+    feature = "web-formats"
+))]
 mod jpeg2000;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
+#[cfg(any(
+    not(all(target_arch = "wasm32", target_os = "unknown")),
+    feature = "web-formats"
+))]
 mod pdf;
 use host::Cancellation;
 pub use host::{CanvasImageRegistration, CanvasImageRequest, register_canvas_image_provider};
@@ -641,6 +653,15 @@ impl NativeImageFormat {
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 fn load_image(mut bytes: Vec<u8>, requested: [u32; 2]) -> Loaded {
     if bytes.starts_with(b"%PDF-") {
+        #[cfg(all(
+            all(target_arch = "wasm32", target_os = "unknown"),
+            not(feature = "web-formats")
+        ))]
+        return Err("this image format requires the web-formats feature".into());
+        #[cfg(any(
+            not(all(target_arch = "wasm32", target_os = "unknown")),
+            feature = "web-formats"
+        ))]
         return pdf::load(bytes, requested);
     }
     if bytes.starts_with(b"\x1f\x8b") {
@@ -657,6 +678,15 @@ fn load_image(mut bytes: Vec<u8>, requested: [u32; 2]) -> Loaded {
         return load_svg(svg, requested);
     }
     if bytes.starts_with(b"icns") {
+        #[cfg(all(
+            all(target_arch = "wasm32", target_os = "unknown"),
+            not(feature = "web-formats")
+        ))]
+        return Err("this image format requires the web-formats feature".into());
+        #[cfg(any(
+            not(all(target_arch = "wasm32", target_os = "unknown")),
+            feature = "web-formats"
+        ))]
         match icns::read_icon(&bytes)? {
             Some(icns::IconImage::Compressed(payload)) => {
                 let len = payload.len();
@@ -678,8 +708,19 @@ fn load_image(mut bytes: Vec<u8>, requested: [u32; 2]) -> Loaded {
         if let Ok(decoded) = apple::decode(NativeImageFormat::Jpeg2000, &bytes) {
             return normalize_image(DynamicImage::ImageRgba8(decoded), requested);
         }
-        let decoded = jpeg2000::decode(bytes)?;
-        return normalize_image(DynamicImage::ImageRgba8(decoded), requested);
+        #[cfg(all(
+            all(target_arch = "wasm32", target_os = "unknown"),
+            not(feature = "web-formats")
+        ))]
+        return Err("JPEG 2000 requires the web-formats feature".into());
+        #[cfg(any(
+            not(all(target_arch = "wasm32", target_os = "unknown")),
+            feature = "web-formats"
+        ))]
+        {
+            let decoded = jpeg2000::decode(bytes)?;
+            return normalize_image(DynamicImage::ImageRgba8(decoded), requested);
+        }
     }
     if let Some(format) = format {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -951,12 +992,39 @@ fn write_image(
     mut output: impl Write + Seek,
 ) -> Result<(), String> {
     if format == CanvasImageFormat::Icns {
+        #[cfg(all(
+            all(target_arch = "wasm32", target_os = "unknown"),
+            not(feature = "web-formats")
+        ))]
+        return Err("this image format requires the web-formats feature".into());
+        #[cfg(any(
+            not(all(target_arch = "wasm32", target_os = "unknown")),
+            feature = "web-formats"
+        ))]
         return icns::encode(size, rgba, output);
     }
     if format == CanvasImageFormat::Jpeg2000 {
+        #[cfg(all(
+            all(target_arch = "wasm32", target_os = "unknown"),
+            not(feature = "web-formats")
+        ))]
+        return Err("this image format requires the web-formats feature".into());
+        #[cfg(any(
+            not(all(target_arch = "wasm32", target_os = "unknown")),
+            feature = "web-formats"
+        ))]
         return jpeg2000::encode(openjp2::J2KFormat::JP2, size, rgba, output);
     }
     if format == CanvasImageFormat::Jpeg2000Codestream {
+        #[cfg(all(
+            all(target_arch = "wasm32", target_os = "unknown"),
+            not(feature = "web-formats")
+        ))]
+        return Err("this image format requires the web-formats feature".into());
+        #[cfg(any(
+            not(all(target_arch = "wasm32", target_os = "unknown")),
+            feature = "web-formats"
+        ))]
         return jpeg2000::encode(openjp2::J2KFormat::J2K, size, rgba, output);
     }
     if let CanvasImageFormat::Native(format) = format {

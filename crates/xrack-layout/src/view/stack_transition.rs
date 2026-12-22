@@ -1,10 +1,6 @@
 use crate::{Interaction, LayoutNode, Point, Rect};
-use std::{
-    collections::BTreeMap,
-    ops::Range,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, ops::Range, rc::Rc, time::Duration};
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node, Orientation, PageIdentity, group_index};
 

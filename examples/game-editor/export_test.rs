@@ -466,6 +466,44 @@ fn preflight_checks_every_scene_then_publishes_without_overwrite() -> io::Result
         Ok(report)
     };
     let before = fs::read(root.join("project/arena.xrscene"))?;
+    fs::write(
+        root.join("portable.json"),
+        r#"{"target":"content","ticks":9,"require_clean":true}"#,
+    )?;
+    let preset = check(&["--preset", "portable.json"], true)?;
+    assert_eq!(preset["target"], "content");
+    assert_eq!(preset["ticks_per_level"], 3);
+    let inputs = preset["inputs"].as_array().unwrap();
+    assert!(!inputs.is_empty());
+    assert_eq!(
+        preset["input_bytes"],
+        inputs
+            .iter()
+            .map(|entry| entry["bytes"].as_u64().unwrap())
+            .sum::<u64>()
+    );
+    fs::write(root.join("limit.json"), r#"{"max_input_bytes":0}"#)?;
+    check(
+        &["--preset", "limit.json", "--export", "over-budget"],
+        false,
+    )?;
+    assert!(!root.join("over-budget").exists());
+    fs::write(root.join("project/.xrack-recovery"), b"unsaved")?;
+    check(
+        &["--preset", "portable.json", "--export", "with-draft"],
+        false,
+    )?;
+    assert!(!root.join("with-draft").exists());
+    fs::remove_file(root.join("project/.xrack-recovery"))?;
+    let input = root
+        .join("project")
+        .join(inputs[0]["file"].as_str().unwrap());
+    let backup = root.join("backup");
+    fs::rename(&input, &backup)?;
+    let broken = check(&["--preset", "portable.json"], false)?;
+    assert!(broken["inputs"][0]["error"].is_string());
+    assert_eq!(broken["inputs"][0]["assets"], inputs[0]["assets"]);
+    fs::rename(&backup, &input)?;
     check(&["--target", "mobile-project", "--export", "touch"], true)?;
     assert!(root.join("touch/BUILD.bazel").is_file());
     assert!(root.join("touch/main.rs").is_file());
@@ -572,5 +610,65 @@ fn preflight_checks_every_scene_then_publishes_without_overwrite() -> io::Result
         2
     );
     assert!(!root.join("bad").exists());
+    Ok(())
+}
+
+#[test]
+fn balance_sheet_rejects_stale_or_invalid_edits_before_creating_a_project() -> io::Result<()> {
+    let d = tempfile::tempdir()?;
+    let editor = PathBuf::from(std::env::var_os("XRACK_TEST_EDITOR").unwrap()).canonicalize()?;
+    let run = |args: &[&str]| {
+        Command::new(&editor)
+            .current_dir(d.path())
+            .env("HOME", d.path())
+            .args(args)
+            .output()
+    };
+    assert!(
+        run(&["--new", "demo", "--template", "arena"])?
+            .status
+            .success()
+    );
+    let read = |name: &str| -> io::Result<serde_json::Value> {
+        let out = run(&["balance", "--project", name, "--component", "Attributes"])?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(serde_json::from_slice(&out.stdout)?)
+    };
+    let source = read("demo")?;
+    let mut sheet = source.clone();
+    let rows = sheet["rows"].as_array_mut().unwrap();
+    let i = rows.iter().position(|r| r["field"] == "health").unwrap();
+    let apply = |sheet: &serde_json::Value| {
+        fs::write(d.path().join("sheet.json"), serde_json::to_vec(sheet)?)?;
+        run(&[
+            "balance",
+            "--project",
+            "demo",
+            "--apply",
+            "sheet.json",
+            "--export",
+            "result",
+        ])
+    };
+    sheet["rows"][i]["value"] = "0".into();
+    assert!(!apply(&sheet)?.status.success());
+    assert!(!d.path().join("result").exists());
+    sheet["rows"][i]["value"] = "543".into();
+    let mut stale = sheet.clone();
+    stale["rows"][i]["original"] = "17".into();
+    assert!(!apply(&stale)?.status.success());
+    let result = apply(&sheet)?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(read("result")?["rows"][i]["value"], "543");
+    assert_eq!(read("demo")?, source);
+    assert!(!apply(&sheet)?.status.success());
     Ok(())
 }

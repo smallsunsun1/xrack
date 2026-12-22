@@ -4,10 +4,27 @@ mod mesh;
 
 pub const POPULATION: usize = 100_000;
 pub const LIGHTS: usize = 128;
+
+/// Enhanced lighting keeps the exact per-pixel fallback for uncertain rays.
+/// Zero selects the no-cache reference for memory and image comparisons.
+pub fn parse_shadow_bins(value: &str) -> Result<u8, String> {
+    value
+        .parse::<u8>()
+        .ok()
+        .filter(|&n| n == 0 || (4..=16).contains(&n))
+        .ok_or_else(|| "Use 0 for direct traversal or 4 through 16 for shadow bounds".to_owned())
+}
+pub fn shadow_bins(explicit: Option<u8>, enhanced: bool, alternate: bool) -> Option<u8> {
+    explicit
+        .or_else(|| (enhanced && !alternate).then_some(12))
+        .filter(|&n| n != 0)
+}
+
 pub struct City {
     pub groups: Vec<Group>,
 }
 pub struct Group {
+    pub kind: Kind,
     pub name: &'static str,
     pub gpu: GpuWorld,
     pub triangles: Vec<usize>,
@@ -304,6 +321,7 @@ impl Kind {
         let frame = self.seed();
         gpu.submit(frame.clone())?;
         Ok(Group {
+            kind: self,
             name,
             gpu,
             triangles,
@@ -378,4 +396,54 @@ impl City {
 /// Offline proxy fixtures reuse the exact high-detail source mesh.
 pub fn tower_vertices() -> Vec<Vertex> {
     mesh::tower(0).finish(0, &mut vec![])
+}
+
+/// Keep the deterministic offscreen fixture and the driving window on
+/// identical material settings. Probe visibility remains opt-in.
+#[derive(Clone, Copy)]
+pub struct Effects {
+    pub wind: bool,
+    pub transmission: bool,
+    pub sheen: bool,
+    pub indirect: bool,
+    pub soft_shadows: bool,
+}
+impl Effects {
+    pub const ALL: Self = Self {
+        wind: true,
+        transmission: true,
+        sheen: true,
+        indirect: true,
+        soft_shadows: true,
+    };
+    pub fn apply(self, gpu: &GpuWorld, kind: Option<Kind>, t: f32) -> Result<(), String> {
+        let mut settings = SurfaceResponse::default();
+        if self.indirect {
+            settings.indirect_response = 0.95;
+            gpu.set_indirect_history(0.65)?;
+        }
+        if matches!(kind, Some(Kind::Near | Kind::Crowd)) && self.sheen {
+            settings.sheen = 0.35;
+        }
+        if self.soft_shadows {
+            settings.light_radius = match kind {
+                Some(Kind::Car) => 0.15,
+                Some(Kind::Near | Kind::Crowd) => 0.2,
+                _ => 0.,
+            };
+        }
+        if matches!(kind, Some(Kind::Tree | Kind::Bed(_))) {
+            if self.wind {
+                let tree = matches!(kind, Some(Kind::Tree));
+                settings.wind_xz = if tree { [0.12, 0.06] } else { [0.06, 0.03] };
+                settings.bend_height = if tree { 6. } else { 0.4 };
+                settings.wind_hz = 0.45;
+                gpu.set_time(t)?;
+            }
+            if self.transmission {
+                settings.transmission = 0.42;
+            }
+        }
+        gpu.set_surface_response(settings)
+    }
 }

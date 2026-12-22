@@ -3,7 +3,7 @@ use super::*;
 use crate::ComponentLifetime;
 
 pub fn spawn(lifetime: &ComponentLifetime, request: PoolRequest) -> Option<PoolUpdate> {
-    let ctx = lifetime.spawn.get_or_init(Default::default);
+    let ctx = lifetime.spawn.get();
     let change = ctx.pool.try_borrow_mut().ok()?.apply(request);
     // Observers can inspect the pool immediately, after releasing its borrow.
     if change.ok {
@@ -12,7 +12,7 @@ pub fn spawn(lifetime: &ComponentLifetime, request: PoolRequest) -> Option<PoolU
     Some(change)
 }
 pub fn inspect(lifetime: &ComponentLifetime, request: PoolRequest) -> Option<PoolRead> {
-    let ctx = lifetime.spawn.get_or_init(Default::default);
+    let ctx = lifetime.spawn.get();
     ctx.changed.track();
     Some(ctx.pool.try_borrow().ok()?.inspect(request))
 }
@@ -21,7 +21,7 @@ pub fn bodies(
     request: BodyRequest,
     world: &PhysicsWorld3D,
 ) -> Option<BodyUpdate> {
-    let ctx = lifetime.spawn.get_or_init(Default::default);
+    let ctx = lifetime.spawn.get();
     Some(ctx.bodies.try_borrow_mut().ok()?.apply(world, request))
 }
 pub fn sensors(
@@ -29,7 +29,7 @@ pub fn sensors(
     request: SensorRequest,
     world: &PhysicsWorld3D,
 ) -> Option<SensorUpdate> {
-    let ctx = lifetime.spawn.get_or_init(Default::default);
+    let ctx = lifetime.spawn.get();
     Some(ctx.sensors.try_borrow_mut().ok()?.apply(world, request))
 }
 pub fn apply(

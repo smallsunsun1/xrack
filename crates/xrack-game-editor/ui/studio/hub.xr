@@ -83,7 +83,7 @@ export component ProjectHub inherits Rectangle {
             ScrollView {x:195px;width:450px;height:120px;content-height:114px;content-width <- Model.count(root.project-examples)*150px;
                 for example in root.project-examples : TemplateCard {
                     x <- example.slot*150px;style-index <- 1+example.slot;
-                    caption <- example.label=="patrol" ? @tr("patrol-route") : example.label=="arena" ? @tr("skill-demo") : example.label;
+                    caption <- example.label=="field-kit" ? @tr("field-kit-template") : example.label=="patrol" ? @tr("patrol-route") : example.label=="arena" ? @tr("skill-demo") : example.label;
                     create=>{root.create.emit("example-"+example.label,example.chosen);}
                 }
             }

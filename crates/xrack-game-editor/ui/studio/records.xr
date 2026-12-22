@@ -54,7 +54,7 @@ export struct RecentPlace {
     key:int, label:string, location:string, project:bool, pinned:bool, recovery:bool, available:bool,
 }
 
-export struct ContentItem { key:int, kind:int, name:string, animated:bool, show-usage:bool, refs:int, levels:int, favorite:bool, marked:bool, mesh:meshasset3d, ox:float, oy:float, oz:float, scale:float }
+export struct ContentItem { caption:string, duration-ms:int, thumbnail:image, pixel-w:int, pixel-h:int, key:int, kind:int, name:string, animated:bool, show-usage:bool, refs:int, levels:int, favorite:bool, marked:bool, mesh:meshasset3d, ox:float, oy:float, oz:float, scale:float }
 
 export struct AxisInput { object:int, slot:int, key:string, value:string }
 
@@ -115,6 +115,7 @@ export struct XrCard {
 export struct DockCell {x:float,y:float,w:float,h:float,shown:bool}
 
 export struct SampleBar {slot:int,frame:int,sim:float,extract:float,late:bool,selected:bool}
+export struct WorkerBar {lane:int,left:float,span:float,name:string,stage:int}
 
 export struct Projection {
     slot:int, tag:string, ex:float, ey:float, ez:float, cx:float, cy:float, cz:float,
@@ -124,4 +125,8 @@ export struct Projection {
 
 export struct WorkspaceProfile {
     key:int, label:string, chosen:bool, quad:bool, docked:bool, floating:bool, wide:bool, shelf:bool,
+}
+
+export struct ShapeView {
+    mesh:string, position:point3d, orientation:quaternion3d, extent:vector3d, tint:color, alpha:float
 }

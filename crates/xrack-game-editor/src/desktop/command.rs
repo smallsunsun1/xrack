@@ -230,16 +230,23 @@ impl Editor {
             }
             "restore-game" => {
                 let preview = self.session.as_ref().and_then(|s| s.preview_dir.clone());
-                let path = preview.as_ref().map_or_else(
-                    || self.file.path().with_extension("xrsave"),
-                    |d| d.path().join("preview.xrsave"),
-                );
+                let path = preview
+                    .as_ref()
+                    .map_or_else(|| self.progress_path(), |d| d.path().join("preview.xrsave"));
                 let mut restored =
                     self.inspector
                         .profile()
                         .load(self.doc.current(), &path, self.debug_plan())?;
                 restored.preview_dir = preview;
+                if let Some(c) = restored.campaign() {
+                    if c.progress.route.current != self.level_name() {
+                        return Err(invalid("Saved player progress belongs to another level"));
+                    }
+                } else {
+                    restored.enter_level(self.level_name(), None)?;
+                }
                 self.inspector.validate(&restored.scene)?;
+                self.keep_recording()?;
                 if self.selected.is_none_or(|k| restored.entity(k).is_none()) {
                     self.selected = restored.scene.objects.first().map(|p| p.id);
                 }
@@ -253,7 +260,31 @@ impl Editor {
             }
             _ => {}
         }
+        if matches!(
+            action,
+            "input-record" | "input-finish" | "input-replay" | "input-live" | "input-branch"
+        ) {
+            return self.replay_command(action, None);
+        }
+        if matches!(action, "stop" | "cancel") {
+            self.keep_recording()?;
+        }
         if let Some(session) = &mut self.session {
+            if session.is_replaying()
+                && matches!(action, "cast" | "canvas" | "choice-yes" | "choice-no")
+            {
+                return Err(invalid("Take control before issuing new commands"));
+            }
+            if (session.is_recording() || session.is_replaying())
+                && matches!(
+                    action,
+                    "ally" | "spawn" | "keep-spawn" | "retire" | "live" | "reload-logic"
+                )
+            {
+                return Err(invalid(
+                    "Finish the input recording or replay before changing actors",
+                ));
+            }
             match action {
                 "ally" => {
                     let key = session
@@ -318,6 +349,10 @@ impl Editor {
                     self.selected = Some(session.retire(key)?);
                     return Ok("Instance recycled");
                 }
+                "choice-yes" | "choice-no" => {
+                    session.choose_dialogue(a[0] as u32, a[1] as u32, action == "choice-yes")?;
+                    return Ok("Dialogue choice accepted");
+                }
                 "cast" => {
                     session.cast()?;
                     return Ok("Ability queued for next tick");
@@ -342,6 +377,15 @@ impl Editor {
                         session.save(self.doc.current(), &d.path().join("preview.xrsave"))?;
                         return Ok("Cell preview progress saved temporarily");
                     }
+                    if let Some(dir) = &self.levels.saves {
+                        let slot = dir.join(format!(
+                            "{}.xrsave",
+                            self.levels.catalog.names()[self.levels.index]
+                        ));
+                        session.save(self.doc.current(), &slot)?;
+                        crate::player::mark_scene(&slot)?;
+                        return Ok("Player progress saved");
+                    }
                     session.save(
                         self.doc.current(),
                         &self.file.path().with_extension("xrsave"),
@@ -352,7 +396,7 @@ impl Editor {
                     session.live = !session.live;
                     self.properties = true;
                     if session.live {
-                        session.runtime.app.pause(true);
+                        session.pause(true);
                     }
                     return Ok(if session.live {
                         "Debugging live world, Draft stays unchanged"
@@ -384,7 +428,10 @@ impl Editor {
                     return Ok("Play stopped, Draft unchanged");
                 }
                 "canvas" => {
-                    session.direct(self.doc.current(), self.preview.then_some(self.camera), b)?;
+                    let view = self
+                        .preview
+                        .then(|| session.follow_view([720., 480.]).unwrap_or(self.camera));
+                    session.direct(self.doc.current(), view, b)?;
                     return Ok("Move target set");
                 }
                 "restart" => {
@@ -395,18 +442,27 @@ impl Editor {
                             self.inspector.registry(),
                             &d.path().join("preview.xrscene"),
                         )?;
-                        let mut next = self.inspector.profile().start(&map, plan)?;
+                        let mut next =
+                            self.inspector
+                                .profile()
+                                .start_level(self.level_name(), &map, plan)?;
                         next.preview_dir = Some(d);
                         self.session = Some(next);
                         self.panels.mode = 0;
                         return Ok("Cell preview restarted");
                     }
-                    self.session = Some(self.inspector.profile().start(self.doc.current(), plan)?);
+                    let next = self.inspector.profile().start_level(
+                        self.level_name(),
+                        self.doc.current(),
+                        plan,
+                    )?;
+                    self.keep_recording()?;
+                    self.session = Some(next);
                     self.panels.mode = 0;
                     return Ok("Restarted play");
                 }
                 "pause" => {
-                    session.runtime.app.pause(!session.runtime.app.paused());
+                    session.pause(!session.runtime.app.paused());
                     if !session.runtime.app.paused() {
                         session.live = false;
                     }
@@ -418,13 +474,21 @@ impl Editor {
                 }
                 "tick" | "step" => {
                     if action == "step" {
-                        session.runtime.app.pause(true);
+                        session.pause(true);
                     } else if session.runtime.app.paused() {
                         return Ok("Paused");
                     }
+                    session.audio_mode(if action == "tick" {
+                        self.tick_audio
+                    } else {
+                        super::play::AudioMode::Silent
+                    });
                     if let Err(e) = session.step() {
-                        session.runtime.app.pause(true);
+                        session.pause(true);
                         return Err(io::Error::other(e));
+                    }
+                    if action == "tick" {
+                        self.gameplay.fixed(session);
                     }
                     if let Some((id, node)) =
                         self.motion_monitor.collect(session, self.levels.index)
@@ -441,7 +505,7 @@ impl Editor {
                     return Ok("");
                 }
                 "model" | "flat" | "select" | "properties" | "next" | "prev" | "component"
-                | "field-page" | "colliders" => {}
+                | "field-page" | "colliders" | "ground-colliders" => {}
                 _ => return Err(invalid("Stop play to edit draft")),
             }
         }
@@ -473,25 +537,35 @@ impl Editor {
             "refresh-assets" => {
                 let models = project::models(&self.sources)?;
                 let images = project::images(&self.sources)?;
+                let sounds = project::sounds(&self.sources)?;
                 for (_, map) in self.documents() {
+                    crate::board::validate(map, &images)?;
+                    crate::play::validate_audio(map, &sounds)?;
                     workbench::motion::validate(map, &models)?;
                 }
                 self.assets = models;
                 self.images = images;
+                self.inspector.sounds(&sounds)?;
+                self.sounds = sounds;
+                self.audition = None;
                 self.forest = Default::default();
                 self.edited_models = Default::default();
                 self.surfaces = Default::default();
                 return Ok("Model and materials reimported, Draft unchanged");
             }
             "play" => {
+                self.audition = None;
                 self.multiple = false;
                 self.selected_set.clear();
                 self.validate_playtest()?;
-                self.session = Some(
-                    self.inspector
-                        .profile()
-                        .start(self.doc.current(), self.debug_plan())?,
-                );
+                if crate::board::flat(self.doc.current()) {
+                    self.preview = false;
+                }
+                self.session = Some(self.inspector.profile().start_level(
+                    self.level_name(),
+                    self.doc.current(),
+                    self.debug_plan(),
+                )?);
                 if let Some(s) = &mut self.session {
                     s.runtime
                         .set_profiling(self.panels.mode == 3 || self.panels.detached);
@@ -505,6 +579,10 @@ impl Editor {
             "colliders" => {
                 self.colliders = !self.colliders;
                 self.preview = true;
+            }
+            "ground-colliders" => {
+                self.colliders = !self.colliders;
+                self.preview = false;
             }
             "zoom" => {
                 self.camera.zoom(if a[0] > 0. { 0.8 } else { 1.25 });
@@ -604,7 +682,7 @@ impl Editor {
                 self.preview = action == "model";
             }
             "cancel" => {}
-            "content-search" => return Ok("Choose an asset to place in the viewport"),
+            "content-search" => return Ok(""),
             "content-users" => {
                 self.locate_users(key as usize)?;
                 return Ok("Objects using this asset selected");

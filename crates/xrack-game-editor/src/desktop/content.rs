@@ -2,6 +2,11 @@
 use super::{Editor, Studio, WorldMap, dimensions, invalid, project};
 use std::io;
 
+// Leave the existing contiguous model, placement and local prefab slots
+// untouched. Every drop and reference also checks its logical image key.
+const FIRST_IMAGE: usize = 1 << 20;
+const FIRST_SOUND: usize = 1 << 21;
+
 type Counts = std::collections::BTreeMap<String, (usize, usize)>;
 #[derive(Default)]
 pub(super) struct UsageIndex {
@@ -9,6 +14,38 @@ pub(super) struct UsageIndex {
     counts: std::rc::Rc<Counts>,
 }
 impl Editor {
+    pub(super) fn image_slot(&self, key: usize) -> Option<&String> {
+        if key >= FIRST_SOUND {
+            return None;
+        }
+        self.images.keys().nth(key.checked_sub(FIRST_IMAGE)?)
+    }
+    pub(super) fn sound_slot(&self, key: usize) -> Option<&String> {
+        self.sounds.keys().nth(key.checked_sub(FIRST_SOUND)?)
+    }
+    pub(super) fn content_slot(&self, name: &str) -> Option<usize> {
+        self.palette
+            .iter()
+            .position(|k| k == name)
+            .or_else(|| {
+                self.images
+                    .keys()
+                    .position(|k| k == name)
+                    .map(|i| i + FIRST_IMAGE)
+            })
+            .or_else(|| {
+                self.sounds
+                    .keys()
+                    .position(|k| k == name)
+                    .map(|i| i + FIRST_SOUND)
+            })
+    }
+    fn content_name(&self, key: usize) -> Option<&String> {
+        self.palette
+            .get(key)
+            .or_else(|| self.image_slot(key))
+            .or_else(|| self.sound_slot(key))
+    }
     fn catalog_counts(&self) -> io::Result<std::rc::Rc<Counts>> {
         let revisions = std::iter::once(self.doc.cursor())
             .chain(self.levels.parked.values().map(|p| p.doc.cursor()))
@@ -115,6 +152,7 @@ impl Editor {
                 favorite,
                 marked: kind == 1 && self.marked_assets.contains(name),
                 name: name.clone(),
+                caption: name.clone(),
                 animated: kind == 1
                     && usage.is_none()
                     && !mesh.animation_clip_selectors().snapshot().is_empty(),
@@ -126,7 +164,47 @@ impl Editor {
                 oz: -bounds.center().z * k,
                 scale: k,
                 mesh,
+                ..Default::default()
             });
+        }
+        if !ui.get_batch_mode() && matches!(filter, 0 | 4 | 5) {
+            for (i, (name, texture)) in self.images.iter().enumerate() {
+                let favorite = self.is_starred(5, name);
+                if (filter == 4 && !favorite) || !name.to_lowercase().contains(&query) {
+                    continue;
+                }
+                let Ok(image) = self.board.sheet(&self.images, name, Default::default()) else {
+                    continue;
+                };
+                cards.push(crate::studio_ui::ContentItem {
+                    key: (FIRST_IMAGE + i) as i64,
+                    kind: 5,
+                    favorite,
+                    name: name.clone(),
+                    caption: name.strip_suffix(".xrtex").unwrap_or(name).to_owned(),
+                    thumbnail: image.pixels,
+                    pixel_w: texture.width(),
+                    pixel_h: texture.height(),
+                    ..Default::default()
+                });
+            }
+        }
+        if !ui.get_batch_mode() && matches!(filter, 0 | 4 | 6) {
+            for (i, (name, clip)) in self.sounds.iter().enumerate() {
+                let favorite = self.is_starred(6, name);
+                if (filter == 4 && !favorite) || !name.to_lowercase().contains(&query) {
+                    continue;
+                }
+                cards.push(crate::studio_ui::ContentItem {
+                    key: (FIRST_SOUND + i) as i64,
+                    kind: 6,
+                    favorite,
+                    name: name.clone(),
+                    caption: name.strip_suffix(".xrsound").unwrap_or(name).to_owned(),
+                    duration_ms: i64::from(clip.frames().div_ceil(48)),
+                    ..Default::default()
+                });
+            }
         }
         ui.set_batch_count(self.marked_assets.len() as i64);
         let current = ui.get_content_key();
@@ -139,9 +217,19 @@ impl Editor {
         ui.set_content_title(
             selected.map_or_else(|| "No matches".into(), |item| item.name.clone()),
         );
+        ui.set_content_caption(selected.map_or_else(String::new, |item| item.caption.clone()));
         let mesh = selected
             .filter(|item| item.kind == 1)
             .and_then(|item| self.assets.get(&item.name));
+        let png = selected.filter(|item| item.kind == 5);
+        ui.set_content_is_image(png.is_some());
+        let sound = selected
+            .filter(|item| item.kind == 6)
+            .and_then(|item| self.sounds.get(&item.name));
+        ui.set_content_is_sound(sound.is_some());
+        ui.set_content_wave(self.sound_wave.borrow_mut().trace(sound));
+        ui.set_content_duration(sound.map_or(0, |clip| i64::from(clip.frames().div_ceil(48))));
+        ui.set_content_image(png.map(|c| c.thumbnail.clone()).unwrap_or_default());
         ui.set_content_is_mesh(mesh.is_some());
         ui.set_use_count(
             selected.map_or(0, |row| self.users_of(map, row.key as usize).len() as i64),
@@ -287,7 +375,27 @@ impl Editor {
         }
     }
     pub(super) fn users_of(&self, map: &WorldMap, key: usize) -> Vec<u32> {
-        if let Some(name) = self.palette.get(key) {
+        if let Some(name) = self.image_slot(key).or_else(|| self.sound_slot(key)) {
+            map.objects
+                .iter()
+                .filter_map(|p| {
+                    let data = map.scene.components(p.id)?;
+                    let found = data.iter().any(|(component, fields)| {
+                        fields.values().any(|v| v == name)
+                            && self
+                                .inspector
+                                .registry()
+                                .inspect_fields(component, Some(fields), None)
+                                .is_ok_and(|row| {
+                                    row.iter().any(|(_, prop, k)| {
+                                        prop.kind == xrack_ecs::FieldKind::Asset && k == name
+                                    })
+                                })
+                    });
+                    found.then_some(p.id)
+                })
+                .collect()
+        } else if let Some(name) = self.palette.get(key) {
             let mesh = self.assets.contains_key(name);
             map.objects
                 .iter()
@@ -332,7 +440,7 @@ impl Editor {
         let mut rows = Vec::new();
         let mut layers = 0;
         for (i, scene) in self.levels.catalog.names().iter().enumerate() {
-            if i != self.levels.index && key >= self.palette.len() {
+            if i != self.levels.index && (self.palette.len()..FIRST_IMAGE).contains(&key) {
                 continue;
             }
             let Some(map) = self.level_map(i) else {
@@ -345,6 +453,33 @@ impl Editor {
                     .values()
                     .filter(|v| *v == name)
                     .count();
+            }
+            if map
+                .scene
+                .tileset
+                .as_ref()
+                .is_some_and(|s| Some(&s.image) == self.image_slot(key))
+            {
+                rows.push(crate::studio_ui::Usage {
+                    slot: rows.len() as i64,
+                    level: i as i64,
+                    scene: scene.clone(),
+                    current: i == self.levels.index,
+                    object: 0,
+                    label: String::new(),
+                });
+            }
+            for layer in &map.scene.tile_layers {
+                if Some(&layer.image) == self.image_slot(key) {
+                    rows.push(crate::studio_ui::Usage {
+                        slot: rows.len() as i64,
+                        level: i as i64,
+                        scene: scene.clone(),
+                        current: i == self.levels.index,
+                        object: 0,
+                        label: layer.id().into(),
+                    });
+                }
             }
             let ids: std::collections::BTreeSet<_> = self.users_of(map, key).into_iter().collect();
             for p in map.objects.iter().filter(|p| ids.contains(&p.id)) {
@@ -359,7 +494,7 @@ impl Editor {
             }
         }
         let mut inputs = Vec::new();
-        if let Some(source) = self.palette.get(key).and_then(|k| self.sources.source(k)) {
+        if let Some(source) = self.content_name(key).and_then(|k| self.sources.source(k)) {
             for path in &source.inputs {
                 inputs.push(super::Entry {
                     slot: inputs.len() as i64,
@@ -382,7 +517,11 @@ impl Editor {
         Ok("Click a referencing object, Focus in source scene")
     }
 
-    pub(super) fn jump_reference(&mut self, ui: &Studio, row: usize) -> io::Result<&'static str> {
+    pub(super) fn jump_reference(
+        &mut self,
+        ui: &mut Studio,
+        row: usize,
+    ) -> io::Result<&'static str> {
         if self.session.is_some() || self.peer.is_some() || !ui.get_viewing_references() {
             return Err(invalid("Reference viewer closed"));
         }
@@ -394,7 +533,7 @@ impl Editor {
         let map = self
             .level_map(level)
             .ok_or_else(|| invalid("Scene not found"))?;
-        let name = self.palette.get(key).or_else(|| {
+        let name = self.content_name(key).or_else(|| {
             let i = key.checked_sub(self.palette.len())?;
             (level == self.levels.index)
                 .then(|| map.scene.prefabs().get(i).map(|p| &p.name))
@@ -402,10 +541,47 @@ impl Editor {
         });
         if self.levels.catalog.names().get(level) != Some(&item.scene)
             || name != Some(&ui.get_content_title())
-            || !self.users_of(map, key).contains(&id)
+            || if id == 0 && !item.label.is_empty() {
+                !map.scene
+                    .tile_layers
+                    .iter()
+                    .any(|l| l.id() == item.label && Some(&l.image) == name)
+            } else if id == 0 {
+                map.scene
+                    .tileset
+                    .as_ref()
+                    .is_none_or(|set| Some(&set.image) != name)
+            } else {
+                !self.users_of(map, key).contains(&id)
+            }
         {
             return Err(invalid("Reference changed. Reopen the reference viewer"));
         }
+        if id == 0 {
+            self.switch_level(level)?;
+            self.preview = false;
+            self.panels.mode = 0;
+            self.work.isolate = false;
+            self.brush = None;
+            self.placing = false;
+            ui.set_art_target(item.label.clone());
+            ui.set_art_level(level as i64);
+            ui.set_art_frame(0);
+            ui.set_art_bits(0);
+            ui.set_art_erase(false);
+            ui.set_tile_passability(false);
+            if !item.label.is_empty() {
+                ui.set_tile_edit(true);
+            }
+            return Ok("");
+        }
+        let sprite = self.image_slot(key).is_some_and(|k| {
+            map.scene
+                .components(id)
+                .and_then(|c| c.get("Flipbook"))
+                .and_then(|f| f.get("image"))
+                == Some(k)
+        });
         let p = map
             .objects
             .iter()
@@ -427,7 +603,13 @@ impl Editor {
         self.camera_drag = None;
         self.road_start = None;
         self.tool = 0;
-        self.preview = true;
+        if self.sound_slot(key).is_some() {
+            self.inspector.select_component("SoundSource")?;
+            self.properties = true;
+            self.preview = !crate::board::flat(self.doc.current());
+        } else {
+            self.preview = !sprite;
+        }
         self.camera.focus(at);
         self.deck.center(at);
         Ok("Reference focused")
@@ -524,12 +706,15 @@ impl Editor {
             .ok_or_else(|| invalid("Dependency file changed"))?;
         let mut entries = vec![];
         for model in self.sources.affected(path) {
-            let Some(key) = self.palette.iter().position(|n| n == model) else {
+            let Some(key) = self.content_slot(model) else {
                 continue;
             };
             let count = (0..self.levels.catalog.names().len())
                 .filter_map(|index| self.level_map(index))
-                .map(|map| self.users_of(map, key).len())
+                .map(|map| {
+                    self.users_of(map, key).len()
+                        + usize::from(map.scene.tileset.as_ref().is_some_and(|s| s.image == model))
+                })
                 .sum::<usize>();
             entries.push(crate::studio_ui::Dependent {
                 slot: entries.len() as i64,
@@ -550,8 +735,8 @@ impl Editor {
             || self.peer.is_some()
             || !ui.get_viewing_references()
             || !ui.get_drawer()
-            || self.palette.get(target.key as usize) != Some(&target.name)
-            || !self.assets.contains_key(&target.name)
+            || self.content_name(target.key as usize) != Some(&target.name)
+            || !(self.assets.contains_key(&target.name) || self.images.contains_key(&target.name))
         {
             return Err(invalid("Asset selection changed"));
         }
@@ -568,7 +753,11 @@ impl Editor {
             return Err(invalid("Dependencies changed"));
         }
         ui.set_content_search(String::new());
-        ui.set_content_filter(1);
+        ui.set_content_filter(if self.images.contains_key(&target.name) {
+            5
+        } else {
+            1
+        });
         ui.set_content_key(target.key);
         self.draw_content(ui, self.doc.current());
         self.show_references(ui)

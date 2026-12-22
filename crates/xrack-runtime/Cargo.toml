@@ -7,6 +7,9 @@ rust-version.workspace = true
 repository.workspace = true
 description = "Runtime types, properties, models, and controls for generated XRack UI"
 
+[features]
+web-3d = []
+
 [dependencies]
 xrack-core.workspace = true
 xrack-syntax.workspace = true

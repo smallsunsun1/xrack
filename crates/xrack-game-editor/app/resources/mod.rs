@@ -1,5 +1,7 @@
 //! Independently generated window components share the reflected document.
+pub(super) mod audio;
 mod graph;
+use audio::publish as mixer;
 mod timeline;
 use particles_ui::{FxBurst, FxLayer};
 use std::{cell::RefCell, io, path::Path, rc::Rc};
@@ -21,11 +23,25 @@ struct State {
     preview: usize,
     graph: graph::Cursor,
     timeline: timeline::Cursor,
+    audio: audio::Inputs,
     model: Option<MeshAsset3D>,
 }
 impl State {
     fn command(&mut self, verb: &str) -> io::Result<()> {
         match verb {
+            "refresh" if self.doc.kind == Kind::Audio => {}
+            "mix-duck" if self.doc.kind == Kind::Audio => {
+                let mut preset = xrack_game::audio::AudioMix::from_fields(self.doc.fields())
+                    .map_err(io::Error::other)?;
+                let music = &mut preset.buses[0];
+                music.detector = 2;
+                music.threshold = 10;
+                music.ratio = 6;
+                music.attack = 12;
+                music.release = 240;
+                self.doc.replace(Inspection::collect(&preset).stored)?;
+                self.preview = 0;
+            }
             "clip" => {
                 self.preview = (self.preview + 1) % 5;
                 self.timeline = Default::default();
@@ -201,6 +217,10 @@ macro_rules! editor {
                         )
                     })
                     .collect();
+                if state.doc.kind == Kind::Audio {
+                    let prefix = format!("buses[{}].", state.preview);
+                    visible.retain(|(name, _, _)| name.starts_with(&prefix));
+                }
                 if state.doc.kind == Kind::Particles {
                     let count = ParticleEffect::from_fields(state.doc.fields())
                         .map_err(io::Error::other)?
@@ -272,6 +292,7 @@ macro_rules! editor {
         }
     };
 }
+editor!(mount_mixer, mixer_ui, MixerDesk, mixer, audio::connect);
 editor!(
     mount_material,
     material_ui,
@@ -335,6 +356,7 @@ pub(super) fn open(
         preview: 0,
         graph: Default::default(),
         timeline: Default::default(),
+        audio: Default::default(),
     };
     macro_rules! open_window {
         ($mount:ident) => {{
@@ -343,6 +365,7 @@ pub(super) fn open(
         }};
     }
     match state.doc.kind {
+        Kind::Audio => open_window!(mount_mixer),
         Kind::Material => open_window!(mount_material),
         Kind::Animation => open_window!(mount_animation),
         Kind::Particles => open_window!(mount_particles),
@@ -371,6 +394,7 @@ mod tests {
                     preview: 0,
                     graph: Default::default(),
                     timeline: Default::default(),
+                    audio: Default::default(),
                     model: Some(model.clone()),
                 };
                 let (mut ui, _scope) = $mount(state)?;
@@ -539,6 +563,7 @@ mod tests {
                     preview: 0,
                     graph: Default::default(),
                     timeline: Default::default(),
+                    audio: Default::default(),
                 };
                 let (mut ui, _scope) = $mount(state)?;
                 ui.emit_edit($path.into(), $value.into());
@@ -552,6 +577,7 @@ mod tests {
         }
         check!("rock.xrmaterial", mount_material, "graph.nodes[0].x", "125");
         check!("actor.xranim", mount_animation, "idle", "Stand");
+        check!("stage.xrmix", mount_mixer, "buses[1].gain", "85");
         check!("fire.xreffect", mount_particles, "layers[0].rate", "77");
         Ok(())
     }

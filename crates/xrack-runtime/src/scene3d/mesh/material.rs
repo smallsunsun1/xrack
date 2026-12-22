@@ -112,8 +112,16 @@ enum MeshPixels {
         base: Arc<Vec<u8>>,
         authored_levels: Option<u32>,
     },
-    Compressed(Box<CompressedPixels>),
-    Basis(Box<MeshBasisTexture>),
+    Compressed(Encoded<CompressedPixels>),
+    Basis(Encoded<MeshBasisTexture>),
+}
+
+// Attach the decoder when the asset is constructed. Reading ordinary UI
+// pixels then has no direct call edge to the KTX or Basis transcoders.
+#[derive(Debug)]
+struct Encoded<T> {
+    data: Box<T>,
+    read: fn(&T, [u32; 2]) -> &[u8],
 }
 
 #[derive(Debug)]
@@ -195,17 +203,26 @@ impl MeshImage {
     fn with_blocks(size: [u32; 2], blocks: MeshTextureBlocks) -> Self {
         Self {
             size,
-            pixels: MeshPixels::Compressed(Box::new(CompressedPixels {
-                blocks,
-                rgba: OnceLock::new(),
-            })),
+            pixels: MeshPixels::Compressed(Encoded {
+                data: Box::new(CompressedPixels {
+                    blocks,
+                    rgba: OnceLock::new(),
+                }),
+                read: |image, size| {
+                    image.rgba.get_or_init(|| {
+                        image
+                            .blocks
+                            .rgba_levels(image.blocks.levels().take(1), rgba_len(size))
+                    })
+                },
+            }),
             mips: Default::default(),
         }
     }
 
     pub fn blocks(&self) -> Option<&MeshTextureBlocks> {
         match &self.pixels {
-            MeshPixels::Compressed(image) => Some(&image.blocks),
+            MeshPixels::Compressed(image) => Some(&image.data.blocks),
             _ => None,
         }
     }
@@ -227,14 +244,17 @@ impl MeshImage {
         let texture = MeshBasisTexture::parse(bytes)?;
         Ok(Self {
             size: texture.size(),
-            pixels: MeshPixels::Basis(Box::new(texture)),
+            pixels: MeshPixels::Basis(Encoded {
+                data: Box::new(texture),
+                read: |image, _| image.base_rgba(),
+            }),
             mips: Default::default(),
         })
     }
 
     pub fn basis(&self) -> Option<&MeshBasisTexture> {
         match &self.pixels {
-            MeshPixels::Basis(texture) => Some(texture),
+            MeshPixels::Basis(texture) => Some(&texture.data),
             _ => None,
         }
     }
@@ -244,8 +264,8 @@ impl MeshImage {
             MeshPixels::Rgba {
                 authored_levels, ..
             } => *authored_levels,
-            MeshPixels::Compressed(image) => Some(image.blocks.level_count()),
-            MeshPixels::Basis(image) => Some(image.level_count()),
+            MeshPixels::Compressed(image) => Some(image.data.blocks.level_count()),
+            MeshPixels::Basis(image) => Some(image.data.level_count()),
         }
     }
 
@@ -309,12 +329,8 @@ impl MeshImage {
     pub fn rgba(&self) -> &[u8] {
         match &self.pixels {
             MeshPixels::Rgba { base, .. } => base,
-            MeshPixels::Compressed(image) => image.rgba.get_or_init(|| {
-                image
-                    .blocks
-                    .rgba_levels(image.blocks.levels().take(1), rgba_len(self.size))
-            }),
-            MeshPixels::Basis(image) => image.base_rgba(),
+            MeshPixels::Compressed(image) => (image.read)(&image.data, self.size),
+            MeshPixels::Basis(image) => (image.read)(&image.data, self.size),
         }
     }
 

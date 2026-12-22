@@ -124,6 +124,10 @@ pub struct Scene {
     pub(crate) components: BTreeMap<u32, ComponentData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<Terrain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tileset: Option<crate::atlas::TileSet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tile_layers: Vec<crate::atlas::TileLayer>,
     #[cfg(not(target_arch = "wasm32"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenery: Option<crate::partition::scenery::Index>,
@@ -300,6 +304,8 @@ impl Prefab {
         self.parts.is_empty()
     }
 }
+/// The per-field bound also applies to authored XRack source.
+pub const MAX_COMPONENT_FIELD_BYTES: usize = 32 * 1024;
 pub(crate) fn check_data(data: &ComponentData) -> io::Result<()> {
     if let Some(pose) = data.get(crate::scene::TRANSFORM) {
         crate::scene::SceneTransform::read(pose)?;
@@ -309,9 +315,9 @@ pub(crate) fn check_data(data: &ComponentData) -> io::Result<()> {
             name.trim().is_empty()
                 || name.len() > 128
                 || fields.len() > 512
-                || fields
-                    .iter()
-                    .any(|(k, v)| k.trim().is_empty() || k.len() > 128 || v.len() > 8192)
+                || fields.iter().any(|(k, v)| {
+                    k.trim().is_empty() || k.len() > 128 || v.len() > MAX_COMPONENT_FIELD_BYTES
+                })
         })
     {
         return Err(invalid("invalid scene component data"));
@@ -350,6 +356,14 @@ impl Scene {
         self.components
             .values()
             .any(|d| d.contains_key(crate::scene::TRANSFORM))
+    }
+    /// All authored component sets, including inactive prefab definitions.
+    pub fn component_sets(&self) -> impl Iterator<Item = &ComponentData> {
+        self.components.values().chain(
+            self.prefabs
+                .iter()
+                .flat_map(|p| p.parts.iter().map(|part| &part.components)),
+        )
     }
     pub fn components(&self, id: u32) -> Option<&ComponentData> {
         self.components.get(&id)
@@ -422,6 +436,20 @@ impl Scene {
             })
         {
             return Err(invalid("invalid GPU model budget"));
+        }
+        if let Some(set) = &self.tileset {
+            set.validate()?;
+            if self.terrain.is_none() {
+                return Err(invalid("Tile artwork requires a terrain grid"));
+            }
+        }
+        if !self.tile_layers.is_empty() {
+            let size = self
+                .terrain
+                .as_ref()
+                .ok_or_else(|| invalid("Tile layers require terrain"))?
+                .size();
+            crate::atlas::validate_layers(&self.tile_layers, size)?;
         }
         self.validate_layers(map)?;
         for (&id, calls) in &self.material_calls {
@@ -634,6 +662,19 @@ impl WorldMap {
         registry: &xrack_ecs::Registry,
         mut exists: impl FnMut(&str) -> bool,
     ) -> io::Result<()> {
+        for layer in &self.scene.tile_layers {
+            if !exists(&layer.image) {
+                return Err(invalid(&format!(
+                    "Missing tile layer image {}",
+                    layer.image
+                )));
+            }
+        }
+        if let Some(set) = &self.scene.tileset
+            && !exists(&set.image)
+        {
+            return Err(invalid(&format!("missing tileset image {}", set.image)));
+        }
         for name in self.scene.gpu_models.keys() {
             if !exists(name) {
                 return Err(invalid(&format!("missing GPU model {name}")));

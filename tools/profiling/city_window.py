@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from statistics import median
 
-from window_presentations import Row, percentile, read
+from window_presentations import STAGES, Row, encoding_details, percentile, read
 
 
 def intervals(times: list[int]) -> dict[str, float | int | None]:
@@ -80,8 +80,56 @@ def completion_clock(path: Path) -> dict[int, int]:
     }
 
 
+def frame_context(frame: int, sample: Row, render: Row | None) -> dict[str, object]:
+    """Join a fixed-step callback to its native frame without guessing a missing CPU clock."""
+    data: dict[str, object] = {"frame": frame}
+    for key in (
+        "tick",
+        "steps",
+        "district",
+        "center",
+        "applied",
+        "terrain_tiles",
+        "prior_actor_bytes",
+        "prior_static_bytes",
+    ):
+        if key in sample:
+            data[key] = sample[key]
+    for key in ("simulation_us", "extract_us", "admit_us", "switch_us", "callback_us"):
+        if key in sample:
+            data[key[:-3] + "_ms"] = sample[key] / 1000
+    data["render_recorded"] = render is not None
+    if render is not None:
+        for key in (
+            "gate_us",
+            "input_defer_us",
+            "input_overshoot_us",
+            "acquire_us",
+            "drawable_us",
+            "drawable_wait_us",
+            "prepare_us",
+            "draw_us",
+        ):
+            if key in render:
+                data[key[:-3] + "_ms"] = render[key] / 1000
+        if all(f"{s}_ns" in render for s in STAGES):
+            timing = encoding_details(render)
+            data["longest"] = timing["longest"]
+            stages: dict[str, dict[str, float | None]] = {}
+            for stage in STAGES:
+                wall = render[stage + "_ns"]
+                thread = render.get(stage + "_cpu_ns")
+                stages[stage] = {
+                    "wall_ms": wall / 1e6,
+                    "thread_ms": None if thread is None else thread / 1e6,
+                    "gap_ms": None if thread is None else max(0, wall - thread) / 1e6,
+                }
+            data["encoding"] = stages
+    return data
+
+
 def route_clock(
-    path: Path, kept: list[int], samples: list[Row]
+    path: Path, kept: list[int], samples: list[Row], render: list[Row] | None = None
 ) -> dict[str, object] | None:
     """Use the raw Metal clock across the entire tour, beyond the CSV ring."""
     log = path / "run.log"
@@ -89,6 +137,7 @@ def route_clock(
         return None
     text = log.read_text()
     ids = [i + 1 for i in kept]
+    retained = {row["frame"]: row for row in render or []}
 
     def stamps(pattern: str) -> dict[int, int]:
         rows: dict[int, int] = {}
@@ -124,9 +173,17 @@ def route_clock(
         # for input latency only and would add rounding noise between frames.
         cadence = intervals(times)
         result["cadence"] = cadence
-        result["worst_frame"] = ids[
-            1 + max(range(len(times) - 1), key=lambda i: times[i + 1] - times[i])
-        ]
+        worst = 1 + max(range(len(times) - 1), key=lambda i: times[i + 1] - times[i])
+        result["worst_frame"] = ids[worst]
+        context = []
+        for index in range(worst - 1, min(len(ids), worst + 2)):
+            key = ids[index]
+            row = frame_context(key, samples[key - 1], retained.get(key))
+            row["interval_ms"] = (
+                None if index == 0 else (times[index] - times[index - 1]) / 1000
+            )
+            context.append(row)
+        result["worst_window"] = context
         result["repeated_timestamps"] = len(times) - len(set(times))
         if samples[0].get("input_hz") and all(key in offsets for key in ids):
             latencies = [
@@ -216,6 +273,32 @@ def input_latency(
         "input_to_display_p95_ms": percentile(presented, 0.95)
         if len(presented) == len(frames)
         else None,
+    }
+
+
+def input_wakes(frames: list[Row]) -> dict[str, object] | None:
+    """Summarize intentional delays only, excluding ordinary GPU slot waits."""
+    if not any(
+        "input_defer_us" in row or "input_overshoot_us" in row for row in frames
+    ):
+        return None
+    waits: list[int] = []
+    late: list[int] = []
+    for row in frames:
+        requested = row.get("input_defer_us")
+        overshoot = row.get("input_overshoot_us")
+        if requested is None or overshoot is None or min(requested, overshoot) < 0:
+            raise ValueError("Incomplete or negative input timing")
+        if requested > 0:
+            waits.append(requested)
+            late.append(overshoot)
+    return {
+        "frames": len(frames),
+        "deferred": len(waits),
+        "requested_p50_ms": percentile(waits, 0.5),
+        "overshoot_p95_ms": percentile(late, 0.95),
+        "overshoot_max_ms": percentile(late, 1.0),
+        "over_jitter_budget": sum(t > 1500 for t in late),
     }
 
 
@@ -325,10 +408,11 @@ def drive(
     return {
         "drive_frames": len(samples),
         "closing_frame": closing,
-        "route_clock": route_clock(path, kept, samples),
+        "route_clock": route_clock(path, kept, samples, frames),
         "terrain_tiles": tiles,
         "presentation_samples": len(times),
         "camera": input_latency(path, frames, samples),
+        "input_wakes": input_wakes(frames),
         "duration_s": samples[-1]["at_us"] / 1e6,
         "resident_slots": residents,
         "tick": samples[-1]["tick"],

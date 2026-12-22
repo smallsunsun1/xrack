@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>XRack · Web playground</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f4f5f7; color: #18202b; font: 16px/1.5 system-ui,sans-serif; }
+  main { margin: 10vh auto; width: min(92%, 760px); }
+  header, footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 26px; letter-spacing: -.04em; margin: 0; }
+  output { font-size: 14px; color: #38527a; }
+  section { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit,minmax(min(300px,100%),1fr)); margin: 32px 0; }
+  article { background: white; border: 1px solid #dce0e6; border-radius: 16px; overflow: hidden; }
+  h2 { font-size: 15px; margin: 16px 20px; }
+  canvas { display: block; width: 100%; height: 180px; outline-offset: -3px; }
+  #scene { margin: -12px 0 24px; }
+  #scene header { padding-right: 20px; }
+  #scene label { font-size: 14px; display: flex; align-items: center; gap: 10px; }
+  input { accent-color: #536dfe; max-width: 28vw; }
+  #ring { height: 216px; }
+  footer { color: #556278; font-size: 14px; flex-wrap: wrap; }
+  a { color: #334ece; }
+</style>
+<main>
+  <header><h1>XRack in the browser</h1><output id="backend">Loading…</output></header>
+  <section>
+    <article><h2>Compiled .xr</h2><canvas id="counter" aria-label="Counter"></canvas></article>
+    <article><h2>Rust UI</h2><canvas id="native" aria-label="Name and clicks"></canvas></article>
+  </section>
+  <article id="scene" hidden>
+    <header>
+      <h2>SceneView3D</h2>
+      <label>Rotate <input id="angle" type="range" min="-1.57" max="1.57" step="0.01" value="0.45"></label>
+    </header>
+    <canvas id="ring" aria-label="3D ring"></canvas>
+  </article>
+  <footer><span>Click a button or type into the name field.</span>
+    <nav><a href="?backend=auto">Auto</a> · <a href="?backend=webgpu">WebGPU</a><span id="gl"> · <a href="?backend=webgl2">WebGL 2</a></span></nav>
+  </footer>
+</main>
+<script type="module">
+  import init, * as sdk from "./xrack_web_example.js";
+  const backend = new URLSearchParams(location.search).get("backend") || "auto";
+  const status = document.querySelector("output");
+  const apps = new Map();
+  async function mount(id) {
+    const app = await sdk.start(document.getElementById(id), id === "native", backend);
+    apps.set(id, app);
+    return app;
+  }
+  function unmount(id) {
+    apps.get(id)?.free();
+    apps.delete(id);
+  }
+  try {
+    await init();
+    document.querySelector("#gl").hidden = !sdk.supports_webgl();
+    await mount("counter");
+    const app = await mount("native");
+    if (app.backend() === "webgpu" && sdk.ring) {
+      document.querySelector("#scene").hidden = false;
+      const view = await sdk.ring(document.querySelector("#ring"));
+      apps.set("ring", view);
+      document.querySelector("#angle").addEventListener("input", e => {
+        apps.get("ring")?.rotate(e.target.valueAsNumber);
+      });
+    }
+    window.demo = {apps, mount, unmount};
+    status.textContent = app.backend() === "webgpu" ? "WebGPU" : "WebGL 2";
+  } catch (error) {
+    status.textContent = String(error);
+    console.error(error);
+  }
+</script>
+</html>

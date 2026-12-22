@@ -1,6 +1,6 @@
 //! Fixed physics steps driven by elapsed time and optional render pose interpolation.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use rapier3d::prelude::Pose;
 

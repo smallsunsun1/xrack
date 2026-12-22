@@ -1,7 +1,12 @@
 //! Sampled world-space navigation shared by editors and fixed-step systems.
 //! The runtime Grid owns path costs, corner cutting and closest-goal behavior.
 use xrack_runtime::world::grid::Grid;
+mod controller;
+mod ground;
 mod mesh;
+pub use ground::{GroundAgent, GroundHit, GroundMotion, GroundTarget};
+mod tiles;
+pub use controller::{SlideCollision, StepMotion, TopDownController};
 pub use mesh::*;
 
 pub type Point = [f64; 2];

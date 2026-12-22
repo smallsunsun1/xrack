@@ -134,7 +134,40 @@ fn visible_light(p:vec3f,ray:vec3f,owner:u32,cached:bool)->f32{
     }
     return 1.;
 }
+// Return a definite visibility value only if the complete light disk
+// agrees for this receiver. Everything else uses the ordinary ray walk.
+fn bounded_visibility(p:vec3f,ray:vec3f,owner:u32,i:u32)->f32{
+    // The compute pass covers the nested grids together, including beams
+    // crossing the fine boundary. An invalid record still requests the DDA.
+    let cell_size=frame.grids[0].w;
+    var direction= -ray;
+    let d=abs(direction);
+    let major=max(d.x,max(d.y,d.z));
+    let distance=major/cell_size;
+    if !(distance>=0.004 && distance<=24.) {return -1.;}
+    var face=4u;
+    if d.x==major{
+        face=0u;
+        direction=direction.yzx;
+    }else if d.y==major {
+        face=2u;
+        direction=direction.zxy;
+    }
+    face+=select(0u,1u,direction.z>0.);
+    let tile=vec2u(clamp((direction.xy/major+1.)*(f32(SHADOW_BINS)*0.5),vec2f(0.),vec2f(f32(max(1u,SHADOW_BINS))-1.)));
+    let beam=lighting.cells[8192u+((i*6u+face)*SHADOW_BINS+tile.y)*SHADOW_BINS+tile.x];
+    if beam.w==0u {return -1.;}
+    let lower=bitcast<f32>(select(beam.y,beam.z,owner==beam.x));
+    if distance<lower-0.003 {return 1.;}
+    if owner!=beam.x && distance>bitcast<f32>(beam.w){return 0.;}
+    return -1.;
+}
+
 fn light_visibility(p:vec3f,ray:vec3f,owner:u32,cached:bool,cell:u32,i:u32)->f32{
+    if SHADOW_BINS>0u && (frame.work.w&8u)!=0u && frame.counts.w==0u {
+        let result=bounded_visibility(p,ray,owner,i);
+        if result>=0. {return result;}
+    }
     // Outside the high-detail cache use one center ray. The uncached
     // reference always integrates all four samples at every distance.
     if frame.response.z==0. || (!cached && (frame.work.w&32u)!=0u) {
@@ -175,9 +208,10 @@ fn shade(input:Pixel,base:vec3f,n:vec3f,mr:vec2f,ao:f32,reflection:vec3f,coat:ve
     // Iterate in source order so culling does not change accumulation.
     var bits=vec4u(0u);
     if (frame.work.w&8u)!=0u {
+        let dims=light_dims(lighting.scale.w);
         let coord=(x-lighting.origin.xyz)*lighting.scale.xyz;
-        if all(coord>=vec3f(-0.001)) && all(coord<=vec3f(LIGHT_DIMS)+0.001) && !blocked_receiver(x,input.owner) {
-            bits=lighting.cells[light_index(vec3u(clamp(coord,vec3f(0.),vec3f(LIGHT_DIMS-1u))))];
+        if all(coord>=vec3f(-0.001)) && all(coord<=vec3f(dims)+0.001) && !blocked_receiver(x,input.owner) {
+            bits=lighting.cells[light_index(vec3u(clamp(coord,vec3f(0.),vec3f(dims-1u))),dims)];
         }
     }else{
         bits=vec4u(0xffffffffu);

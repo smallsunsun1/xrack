@@ -1,10 +1,8 @@
 use crate::{
     FrameCache, Interaction, LayoutNode, LayoutObservers, PreparedFrame, Size, WindowEffects,
 };
-use std::{
-    rc::{Rc, Weak},
-    time::Instant,
-};
+use std::rc::{Rc, Weak};
+use web_time::Instant;
 use xrack_runtime::{Component, LayoutDirection, Node, TimerQueue, WindowGeometry};
 
 /// Per-window lifecycle shared by native, embedded, preview and headless hosts.

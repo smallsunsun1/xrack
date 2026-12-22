@@ -65,6 +65,54 @@ impl AssetDatabase {
             .filter(move |(_, s)| s.inputs.contains(path))
             .map(|(k, _)| k)
     }
+    /// Reverse dependencies include shared sidecars as well as the primary
+    /// file. BTree keys make the result stable across imports and releases.
+    pub fn dependents(&self) -> BTreeMap<&Path, Vec<&str>> {
+        let mut graph = BTreeMap::<&Path, Vec<&str>>::new();
+        for (name, source) in self.iter() {
+            for path in &source.inputs {
+                graph.entry(path.as_path()).or_default().push(name);
+            }
+        }
+        graph
+    }
+    /// Apply a complete set of exact path substitutions to a relative
+    /// manifest. A shared asset is invalidated at most once per batch.
+    /// Keys stay stable, including when the physical filename changes.
+    pub fn relocated(&self, changes: &BTreeMap<PathBuf, PathBuf>) -> io::Result<Self> {
+        self.check()?;
+        let graph = self.dependents();
+        if changes
+            .iter()
+            .any(|(old, new)| !graph.contains_key(old.as_path()) || !safe(new) || old == new)
+        {
+            return Err(io::Error::other("Unknown input or invalid relocation"));
+        }
+        let mut destinations = BTreeSet::new();
+        for &file in graph.keys() {
+            let path = changes.get(file).map_or(file, PathBuf::as_path);
+            if !destinations.insert(path.to_string_lossy().to_lowercase()) {
+                return Err(io::Error::other("Conflicting destination paths"));
+            }
+        }
+        let mut result = self.clone();
+        for source in result.0.values_mut() {
+            if !source.inputs.iter().any(|p| changes.contains_key(p)) {
+                continue;
+            }
+            source.revision = source.revision.checked_add(1).ok_or_else(invalid)?;
+            if let Some(new) = changes.get(&source.file) {
+                source.file = new.clone();
+            }
+            source.inputs = source
+                .inputs
+                .iter()
+                .map(|p| changes.get(p).unwrap_or(p).clone())
+                .collect();
+        }
+        result.check()?;
+        Ok(result)
+    }
     pub fn invalidate(&mut self, path: &Path) -> io::Result<usize> {
         let keys = self.affected(path).map(String::from).collect::<Vec<_>>();
         if keys.iter().any(|k| self.0[k].revision == u64::MAX) {

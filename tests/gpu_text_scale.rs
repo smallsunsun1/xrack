@@ -503,3 +503,33 @@ fn platform_text_scale_grows_menu_rows_and_the_painted_label() {
         .unwrap();
     assert_same_pixels(&enlarged, &interpreted);
 }
+
+#[test]
+fn exact_capture_preserves_the_logical_frame_in_both_backends() -> Result<(), String> {
+    use xrack_renderer_wgpu::preview::PreviewScene;
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .map_err(|e| e.to_string())?;
+    let live = interpret_example("examples/list/list.xr")
+        .create("RefreshDemo")
+        .unwrap();
+    let mut interpreted = PreviewScene::new(Box::new(live));
+    let mut compiled = PreviewScene::new(Box::new(list_ui::RefreshDemo::new()));
+    for scale in [1u8, 4, 2] {
+        let a = compiled.snapshot_at_scale(&mut gpu, scale)?;
+        let b = interpreted.snapshot_at_scale(&mut gpu, scale)?;
+        assert_eq!(
+            [a.width, a.height],
+            [390, 540].map(|n| n * u32::from(scale))
+        );
+        assert_eq!(compiled.logical_size(), [390, 540]);
+        assert_eq!(interpreted.logical_size(), [390, 540]);
+        assert_same_pixels(&a, &b);
+        let mut bytes = Vec::new();
+        a.write_png(&mut bytes)?;
+        assert!(bytes == compiled.render_scaled(&mut gpu, f32::from(scale))?);
+    }
+    Ok(())
+}

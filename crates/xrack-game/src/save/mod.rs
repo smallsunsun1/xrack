@@ -16,6 +16,7 @@ use std::{
 use xrack_ecs::{ComponentData, Reflect, Registry, Resource, World};
 use xrack_runtime::scene3d::{Transform3D, Vector3D};
 
+mod character;
 mod resources;
 pub use resources::{ModuleResources, ResourceMigration, ResourceSchema};
 
@@ -32,6 +33,12 @@ struct State {
     components: ComponentData,
     pose: Option<[u64; 12]>,
     velocity: Option<[u64; 6]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observations: Option<Box<crate::physics::checkpoint::Observations>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    character: Option<Box<character::CharacterRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform: Option<Box<crate::platform::PlatformRecord>>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +51,8 @@ pub struct SceneSave {
     layout: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "ComponentData::is_empty")]
     resources: ComponentData,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progress: Option<Box<crate::campaign::Progress>>,
     rows: Vec<State>,
 }
 pub struct RestoredScene {
@@ -61,6 +70,45 @@ fn numbers<const N: usize>(bits: [u64; N]) -> io::Result<[f64; N]> {
     Ok(values)
 }
 impl SceneSave {
+    /// A named scene and its cross-scene player state share a commit boundary.
+    pub fn progress(&self) -> Option<&crate::campaign::Progress> {
+        self.progress.as_deref()
+    }
+    pub fn set_progress(&mut self, progress: Option<crate::campaign::Progress>) {
+        self.progress = progress.map(Box::new);
+    }
+    /// Rebind non-reflected physics observations when the owner keeps its
+    /// scene identity and world transform during a live edit. Only retain a
+    /// controller cursor when its authoring settings still match.
+    pub fn transfer_motion(
+        (source, source_layer, old): (&World, &ObjectLayer, xrack_ecs::Entity),
+        (w, layer, actor): (&mut World, &ObjectLayer, xrack_ecs::Entity),
+    ) -> io::Result<()> {
+        use crate::{
+            physics::{CharacterMotor, checkpoint::Observations},
+            platform::PlatformController2D,
+        };
+        use xrack_ecs::Inspection;
+        if let Some(mut state) = Observations::capture(source, source_layer, old) {
+            state.transfer(source, source_layer, w, layer, actor)?;
+        }
+        if let Some((before, after)) = source
+            .get::<CharacterMotor>(old)
+            .zip(w.get::<CharacterMotor>(actor))
+            && Inspection::collect(before).stored == Inspection::collect(after).stored
+            && let Some(record) = character::CharacterRecord::capture(source, old)
+        {
+            record.restore(w, layer, actor)?;
+        }
+        if let Some((before, after)) = source
+            .get::<PlatformController2D>(old)
+            .zip(w.get_mut::<PlatformController2D>(actor))
+            && Inspection::collect(before).stored == Inspection::collect(after).stored
+        {
+            after.state.clone_from(&before.state);
+        }
+        Ok(())
+    }
     /// The source document identifies the authored level. Runtime changes
     /// belong to rows, so a save cannot silently replace an edited level.
     pub fn capture(
@@ -110,6 +158,11 @@ impl SceneSave {
                 components,
                 pose,
                 velocity,
+                observations: crate::physics::checkpoint::Observations::capture(
+                    world, layer, entity,
+                ),
+                character: character::CharacterRecord::capture(world, entity),
+                platform: crate::platform::PlatformRecord::capture(world, entity),
             });
         }
         let source = map.scene_value()?;
@@ -120,6 +173,7 @@ impl SceneSave {
             source,
             layout: None,
             resources: ComponentData::new(),
+            progress: None,
             rows,
         };
         save.validate(map)?;
@@ -208,6 +262,15 @@ impl SceneSave {
             let id = layer
                 .entity(row.id)
                 .ok_or_else(|| invalid("missing restored entity"))?;
+            if let Some(state) = &row.observations {
+                state.restore(&mut world, &layer, id)?;
+            }
+            if let Some(state) = &row.character {
+                state.restore(&mut world, &layer, id)?;
+            }
+            if let Some(state) = &row.platform {
+                state.restore(&mut world, id)?;
+            }
             if let Some(bits) = row.pose {
                 let pose = LocalTransform(Transform3D::from_coefficients(numbers(bits)?));
                 world

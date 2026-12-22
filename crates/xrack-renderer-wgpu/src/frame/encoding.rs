@@ -1,7 +1,8 @@
 //! Exclusive CPU-side record times, distinct from GPU timestamps.
 //! The scope lives on the recording thread. In particular background
 //! compilation never contributes to its thread clock.
-use std::{cell::Cell, time::Instant};
+use std::cell::Cell;
+use web_time::Instant;
 pub(crate) const STAGES: usize = 7;
 #[derive(Clone, Copy)]
 #[repr(usize)]

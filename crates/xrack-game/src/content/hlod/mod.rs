@@ -32,6 +32,12 @@ pub struct BakeReport {
     pub medium_rows: usize,
     pub far_rows: usize,
     pub reused_levels: usize,
+    /// Encoded level payloads, counting each resident cell once per tier.
+    pub medium_bytes: u64,
+    pub far_bytes: u64,
+    pub peak_cell: Option<Cell>,
+    pub peak_cell_bytes: u64,
+    pub published: bool,
 }
 impl AutoHlod {
     fn representatives(&self, rows: &[Object], limit: usize) -> io::Result<Vec<Object>> {
@@ -175,6 +181,16 @@ impl Hlod {
     /// Reuse unchanged cell recipes across revisions. Validate all proxy
     /// ownership and budgets before replacing the revision-bound index.
     pub fn bake_auto(snapshot: &Snapshot, options: &AutoHlod) -> io::Result<(Self, BakeReport)> {
+        Self::prepare_auto(snapshot, options, None, true)
+    }
+    /// A preview may warm immutable artifacts but cannot replace a live
+    /// HLOD index. Enforce the encoded budget before publication.
+    pub fn prepare_auto(
+        snapshot: &Snapshot,
+        options: &AutoHlod,
+        max_bytes: Option<u64>,
+        publish: bool,
+    ) -> io::Result<(Self, BakeReport)> {
         if options.groupable.is_empty()
             || options.groupable.contains(&0)
             || options.groupable.len() > 4096
@@ -238,8 +254,19 @@ impl Hlod {
                     count: proxies.len(),
                 })
             };
-            let medium = level(options.medium_rows)?;
-            let far = level(options.far_rows)?;
+            let medium = level(options.medium_rows).map_err(|e| {
+                io::Error::new(e.kind(), format!("Cell {:?} medium tier: {e}", entry.cell))
+            })?;
+            let far = level(options.far_rows).map_err(|e| {
+                io::Error::new(e.kind(), format!("Cell {:?} far tier: {e}", entry.cell))
+            })?;
+            report.medium_bytes += medium.blob.bytes;
+            report.far_bytes += far.blob.bytes;
+            let bytes = medium.blob.bytes + far.blob.bytes;
+            if bytes > report.peak_cell_bytes {
+                report.peak_cell_bytes = bytes;
+                report.peak_cell = Some(entry.cell);
+            }
             report.cells += 1;
             report.source_rows += rows.len();
             report.medium_rows += medium.count;
@@ -249,7 +276,19 @@ impl Hlod {
                 levels: [medium, far],
             });
         }
-        result.publish(snapshot)?;
+        let bytes = report.medium_bytes + report.far_bytes;
+        if let Some(limit) = max_bytes
+            && bytes > limit
+        {
+            return Err(io::Error::other(format!(
+                "HLOD tiers need {bytes} bytes, limit {limit}, largest cell {:?}",
+                report.peak_cell
+            )));
+        }
+        if publish {
+            result.publish(snapshot)?;
+            report.published = true;
+        }
         Ok((result, report))
     }
 

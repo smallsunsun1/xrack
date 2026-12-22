@@ -17,6 +17,7 @@ xrack-assets.workspace = true
 xrack-compiler = { path = "../xrack-compiler" }
 xrack-ecs.workspace = true
 xrack-game.workspace = true
+xrack-media = { path = "../xrack-media", features = ["ffmpeg"] }
 xrack-interpreter.workspace = true
 xrack-painter = { workspace = true, optional = true }
 xrack-parser.workspace = true

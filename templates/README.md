@@ -22,7 +22,7 @@ An existing destination, including an empty directory, is left untouched.
 | Desktop counter | `rust` (alias `desktop`), `native`, `python` | `ui/counter.xr` for Rust with DSL or Python, `src/main.rs` for pure Rust |
 | Game with a Cargo host | `switchyard` | `ui/switchyard.xr` and `switchyard.xrtest` |
 | Preview game | `lane-shift` (alias `game-2d`), `orbit-yard` (alias `game-3d`), and other preview entries | The named `.xr` and its `.xrtest` |
-| Studio scene | `empty`, `patrol`, `arena` | The project directory with `scenes.json` and `assets.json` |
+| Studio scene | `empty`, `patrol`, `arena`, [`field-kit`](field-kit/README.md) | The project directory with `scenes.json` and `assets.json` |
 | In-tree mobile package | `mobile` | [Build and test instructions](mobile/README.md) |
 
 For a separate mobile workspace with custom app IDs, permissions or media, use

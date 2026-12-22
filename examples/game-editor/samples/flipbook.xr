@@ -1,0 +1,23 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback read-int(owner: string, path: string) -> int;
+    callback sprite-frame() -> int;
+    callback play-sprite(first: int, frames: int);
+    callback turn-by(degrees: int) -> int;
+
+    public function tick(frame: int, hp: int) {
+        if hp > 0 && root.sprite-frame() > 0 {
+            let scale = Math.clamp(root.read-int("Appearance", "scale"), 25, 300);
+            let angle = frame > 5 ? root.turn-by(5) : root.turn-by(root.sprite-frame());
+            root.pose.emit(angle, scale);
+        }
+    }
+
+    signal sprite-finished(frame: int);
+    on root.sprite-finished(frame) => {
+        root.play-sprite(0, Math.min(2, frame + 1));
+    }
+}

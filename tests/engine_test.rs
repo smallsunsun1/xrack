@@ -3501,3 +3501,346 @@ fn gpu_cloth_deforms_the_draw_and_pick_stream_once_and_releases_its_budget() -> 
     assert!(shot(&mut renderer)?.rgba == start.rgba);
     Ok(())
 }
+
+#[test]
+fn packed_voxel_rows_match_single_actor_dispatch_for_an_odd_tail() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_actor(false);
+    let reference = scene_fixture("voxel_rows/reference", 63, false, [255; 4])?;
+    let packed = scene_fixture("voxel_rows/packed", 64, false, [255; 4])?;
+    let frame = Frame {
+        actors: (0..13)
+            .map(|i| Actor {
+                position: [(i % 4) as f32 - 1.5, (i / 4) as f32 - 1., 1.25],
+                radius: 2.,
+                scale: 0.35,
+                ..Default::default()
+            })
+            .collect(),
+        ambient: [0.4; 3],
+        lights: vec![PointLight {
+            position: [0., 2., 2.],
+            power: [4.; 3],
+            radius: 9.,
+        }],
+        indirect_gain: 0.8,
+        ..Default::default()
+    };
+    for gpu in [&reference, &packed] {
+        gpu.submit(frame.clone())?;
+    }
+    let mut shot = |gpu: &GpuWorld| {
+        app.set_extensions(vec![gpu.name().into()]);
+        renderer.snapshot(&app.render_shared(), 192, 160, 1., &Interaction::default())
+    };
+    let expected = shot(&reference)?;
+    let actual = shot(&packed)?;
+    assert!(actual.rgba == expected.rgba);
+    assert_eq!(reference.statistics().packed_voxel_updates, 0);
+    assert_eq!(packed.statistics().packed_voxel_updates, 1);
+    assert_eq!(
+        packed.statistics().occupied_voxels,
+        reference.statistics().occupied_voxels
+    );
+    assert!(packed.statistics().last_error.is_none());
+    Ok(())
+}
+
+#[test]
+fn angular_bounds_match_uncached_pixel_rays_across_motion_and_light_changes() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut city = city_load::City::new("regression/angular")?;
+    let mut app = city_ui::CityProbe::new();
+    app.set_extensions(city.names());
+    app.set_cast(false);
+    let draw = |renderer: &mut Renderer, app: &mut city_ui::CityProbe| {
+        renderer.snapshot(&app.render_shared(), 640, 360, 1., &Interaction::default())
+    };
+    for (i, g) in city.groups.iter().enumerate() {
+        let before = g.gpu.reservation();
+        assert!(g.gpu.set_shadow_bins(3).is_err());
+        assert!(g.gpu.set_shadow_bins(17).is_err());
+        let side = [4, 7, 12, 16, 6, 9][i];
+        g.gpu.set_shadow_bins(side)?;
+        assert!(g.gpu.set_light_group(None).is_err());
+        assert!(g.gpu.set_probe_shadows(true).is_err());
+        assert_eq!(
+            g.gpu.reservation().buffer_bytes - before.buffer_bytes,
+            16 * 128 * 6 * u64::from(side).pow(2)
+        );
+    }
+    for (n, t, r) in [
+        (8, 0.1, 0.),
+        (9, 0.2, 0.),
+        (45, 1.3, 0.2),
+        (128, 1.8, 0.15),
+        (128, 3.45, 0.8),
+        (128, 8.4, 0.),
+    ] {
+        let (x, pan) = city.update_lit(t, n)?;
+        app.set_track(x);
+        app.set_pan(pan);
+        for g in &city.groups {
+            g.gpu.set_light_grid(false)?;
+            g.gpu.set_surface_response(SurfaceResponse {
+                light_radius: r,
+                ..Default::default()
+            })?;
+        }
+        let raw = draw(&mut renderer, &mut app)?.rgba;
+        for g in &city.groups {
+            g.gpu.set_light_grid(true)?;
+        }
+        let bounded = draw(&mut renderer, &mut app)?.rgba;
+        assert_eq!(raw.len(), bounded.len());
+        let count = raw.iter().zip(&bounded).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            count, 0,
+            "different channel values at t={t}, {n} lights and radius {r}"
+        );
+        for g in &city.groups {
+            assert!(g.gpu.statistics().last_error.is_none());
+            assert_eq!(g.gpu.statistics().shadow_grid_updates, 0);
+            assert!(g.gpu.set_shadow_bins(0).is_err());
+            if n > 8 {
+                assert!(g.gpu.statistics().shadow_bound_updates > 0);
+            }
+        }
+    }
+    let first = &city.groups[0].gpu;
+    let initial = first.statistics().shadow_bound_updates;
+    let mut lights = city_load::lights(8.4);
+    lights[0].power[2] += 1.;
+    first.set_lights(&lights)?;
+    draw(&mut renderer, &mut app)?;
+    assert_eq!(first.statistics().shadow_bound_updates, initial);
+    lights[0].position[0] += 0.5;
+    first.set_lights(&lights)?;
+    draw(&mut renderer, &mut app)?;
+    assert_eq!(first.statistics().shadow_bound_updates, initial + 1);
+    first.set_surface_response(SurfaceResponse {
+        light_radius: 0.29,
+        ..Default::default()
+    })?;
+    draw(&mut renderer, &mut app)?;
+    assert_eq!(first.statistics().shadow_bound_updates, initial + 2);
+    Ok(())
+}
+
+#[test]
+fn shadow_indices_keep_wind_skinning_and_material_seams_pixel_exact() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut normal = city_load::City::new("regression/shadow-color")?;
+    let mut indexed = city_load::City::new("regression/shadow-depth")?;
+    let mut a = city_ui::CityProbe::new();
+    let mut b = city_ui::CityProbe::new();
+    a.set_extensions(normal.names());
+    b.set_extensions(indexed.names());
+    for ui in [&mut a, &mut b] {
+        ui.set_cast(true);
+        ui.set_atlas(512);
+    }
+    for g in &normal.groups {
+        g.gpu.set_shadow_vertex_reuse(false)?;
+    }
+    for t in [0.2, 1.3, 2.7] {
+        for (city, ui) in [(&mut normal, &mut a), (&mut indexed, &mut b)] {
+            let (x, pan) = city.update(t)?;
+            ui.set_track(x);
+            ui.set_pan(pan);
+            for g in &city.groups {
+                city_load::Effects::ALL.apply(&g.gpu, Some(g.kind), t)?;
+            }
+        }
+        let draw = |renderer: &mut Renderer, ui: &mut city_ui::CityProbe| {
+            renderer.snapshot(&ui.render_shared(), 768, 432, 1., &Interaction::default())
+        };
+        assert!(
+            draw(&mut renderer, &mut a)?.rgba == draw(&mut renderer, &mut b)?.rgba,
+            "shadow indexing changed pixels at {t}"
+        );
+    }
+    let mut sizes = vec![];
+    for (a, b) in normal.groups.iter().zip(&indexed.groups) {
+        let x = a.gpu.statistics();
+        let y = b.gpu.statistics();
+        assert!(y.last_error.is_none(), "{:?}", y.last_error);
+        assert!(b.gpu.set_shadow_vertex_reuse(false).is_err());
+        assert_eq!(x.shadow_index_bytes, 0);
+        assert_eq!(x.indexed_vertices, y.indexed_vertices);
+        assert_eq!(x.native_shadow_casters, y.native_shadow_casters);
+        let reserve = b.gpu.reservation().buffer_bytes - a.gpu.reservation().buffer_bytes;
+        assert!(reserve >= y.shadow_index_bytes);
+        if y.shadow_index_bytes > 0 {
+            let n = b.triangles.iter().sum::<usize>() as u64 * 3;
+            let width = if n <= 65536 { 2 } else { 4 };
+            assert_eq!(y.shadow_index_bytes, (n * width).next_multiple_of(4));
+            sizes.push(width);
+        }
+    }
+    assert!(!sizes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn shared_angular_sweeps_preserve_each_actor_owner_and_reject_incompatible_inputs() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut city = city_load::City::new("regression/linked-beams")?;
+    let mut app = city_ui::CityProbe::new();
+    app.set_extensions(city.names());
+    app.set_cast(false);
+    for g in &city.groups {
+        g.gpu.set_shadow_bins(10)?;
+    }
+    let draw = |r: &mut Renderer, ui: &mut city_ui::CityProbe| {
+        r.snapshot(&ui.render_shared(), 512, 288, 1., &Interaction::default())
+    };
+    for case in 0..5 {
+        let time = 0.42 + case as f32 * 0.79;
+        let (x, pan) = city.update_lit(time, 32)?;
+        app.set_track(x);
+        app.set_pan(pan);
+        let lights = city_load::lights(time);
+        for (i, g) in city.groups.iter().enumerate() {
+            let mut lamps = lights[..32].to_vec();
+            lamps[0].power[0] += i as f32;
+            let mut radius = 0.2;
+            match case {
+                1 if i >= 3 => radius = 0.,
+                2 if i == 1 => lamps[0].position[0] += 1.,
+                2 if i == 2 => lamps[0].radius += 1.,
+                3 => lamps.truncate(32 - i),
+                _ => {}
+            }
+            g.gpu.set_light_reuse(!(case == 2 && i == 3))?;
+            g.gpu
+                .focus_lighting((case == 4 && i == 0).then_some([92., 0., 30.]))?;
+            g.gpu.set_lights(&lamps)?;
+            g.gpu.set_surface_response(SurfaceResponse {
+                light_radius: radius,
+                ..Default::default()
+            })?;
+            g.gpu.set_light_grid(false)?;
+        }
+        let reference = draw(&mut renderer, &mut app)?.rgba;
+        let before = city
+            .groups
+            .iter()
+            .map(|g| g.gpu.statistics())
+            .collect::<Vec<_>>();
+        for g in &city.groups {
+            g.gpu.set_light_grid(true)?;
+        }
+        let result = draw(&mut renderer, &mut app)?.rgba;
+        assert_eq!(
+            result
+                .iter()
+                .zip(&reference)
+                .filter(|(a, b)| a != b)
+                .count(),
+            0,
+            "pixel difference for linked case {case}"
+        );
+        let mut reused = 0;
+        for (i, (g, previous)) in city.groups.iter().zip(&before).enumerate() {
+            let current = g.gpu.statistics();
+            assert!(current.last_error.is_none(), "{:?}", current.last_error);
+            assert_eq!(
+                current.shadow_bound_updates,
+                previous.shadow_bound_updates + 1
+            );
+            let shared = current.shared_shadow_bounds - previous.shared_shadow_bounds;
+            assert!(shared <= 1);
+            if case == 2 && (1..=3).contains(&i) {
+                assert_eq!(shared, 0);
+            }
+            reused += shared;
+        }
+        match case {
+            0 | 1 => assert_eq!(reused, 4, "linked case {case}"),
+            2 => assert_eq!(reused, 2),
+            3 => assert_eq!(reused, 0),
+            4 => assert_eq!(reused, 3),
+            _ => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cached_motion_matches_reprojection_and_invalidates_across_entities() -> TestResult {
+    let mut app = GameApp::new(DT)?;
+    let mut render = xrack::engine::RenderWorld::default();
+    register(&mut render, "engine/resampled", 3)?;
+    let a = app.world.spawn((
+        LocalTransform::at(0., 0., 0.),
+        model(),
+        RenderStyle::default(),
+    ));
+    let b = app.world.spawn((
+        LocalTransform::at(4., 0., 0.),
+        model(),
+        RenderStyle::default(),
+    ));
+    let limits = MemoryLimits::default();
+    app.propagate();
+    render.extract(&app.world, app.time(), 0., limits)?;
+    app.world
+        .get_mut::<LocalTransform>(a)
+        .unwrap()
+        .set_position(1., 2., 3.);
+    app.world.get_mut::<LocalTransform>(b).unwrap().0 = Transform3D::from_trs(
+        Point3D::new(5., 0., 0.),
+        xrack::runtime::Quaternion3D::from_euler(Vector3D::new(0., 90., 0.)),
+        Vector3D::new(1., 1., 1.),
+    );
+    app.step()?;
+    render.extract(&app.world, app.time(), 0.1, limits)?;
+    let mut reference = xrack::engine::RenderWorld::default();
+    register(&mut reference, "engine/reference", 3)?;
+    for alpha in [0.25, 0.4, 0.55, 0.9] {
+        let stats = render.extract(&app.world, app.time(), alpha, limits)?;
+        assert_eq!(stats.translated, 1);
+        assert_eq!(stats.inspected, 2);
+        reference.invalidate();
+        reference.extract(&app.world, app.time(), alpha, limits)?;
+        for entity in [a, b] {
+            assert_eq!(
+                render.projected_actor(entity).unwrap().position,
+                reference.projected_actor(entity).unwrap().position
+            );
+            assert_eq!(
+                render.projected_actor(entity).unwrap().orientation,
+                reference.projected_actor(entity).unwrap().orientation
+            );
+        }
+        assert_eq!(app.world.get::<LocalTransform>(a).unwrap().0.origin().x, 1.);
+    }
+    app.world.get_mut::<RenderStyle>(a).unwrap().tint = [1., 0.3, 0.5];
+    let refreshed = render.extract(&app.world, app.time(), 0.94, limits)?;
+    assert_eq!(refreshed.translated, 0);
+    assert_eq!(render.projected_actor(a).unwrap().tint, [1., 0.3, 0.5]);
+    app.world.despawn(a);
+    let fresh = app.world.spawn((LocalTransform::at(-20., 0., 0.), model()));
+    app.propagate();
+    let reset = render.extract(&app.world, app.time(), 0.99, limits)?;
+    assert!(reset.reconciled && render.projected_actor(a).is_none());
+    assert_eq!(
+        render.projected_actor(fresh).unwrap().position,
+        [-20., 0., 0.]
+    );
+    Ok(())
+}

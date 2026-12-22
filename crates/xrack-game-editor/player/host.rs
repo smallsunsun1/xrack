@@ -1,12 +1,17 @@
 //! Shared touch player. The platform owns the event loop and keeps the
 //! returned lifecycle callback alive until the window closes.
+use player_ui::{ActorStamp, ArtLayer, AtlasSheet, PlayerView};
+use xrack_game::campaign::{Destination, SceneStack};
+use xrack_game_editor::board::{self, Board, Pose};
+use xrack_game_editor::interface::{GameSurface, HudAction};
+xrack_game_editor::board_projection!(AtlasSheet, ActorStamp, ArtLayer, PlayerView);
 use player_ui::{FxBurst, FxLayer, Piece, PointLamp, StudioPlayer, TerrainBatch};
 use std::{
     cell::RefCell,
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use xrack_assets::cook::CookIndex;
 use xrack_game::{
@@ -70,11 +75,15 @@ fn append_effect(out: &mut Vec<FxLayer>, effect: &ParticleEffect, origin: [f64; 
 }
 
 struct Play {
+    grids: xrack_game_editor::motion::blend::Grids,
+    rigs: xrack_game_editor::motion::compose::RigCache,
     project: PlayerProject,
     saves: PathBuf,
     index: usize,
-    pending: Option<usize>,
+    surface: GameSurface,
     game: PlayerSession,
+    board: Board,
+    stamps: SceneRows<ActorStamp, u32>,
     pieces: SceneRows<Piece, u32>,
     scenery: SceneRows<Piece, u32>,
     attach_cells: bool,
@@ -86,15 +95,61 @@ struct Play {
 impl Play {
     // Prepare static geometry before replacing the active level. Mesh and
     // instance handles are retained for the lifetime of this presentation.
-    fn stage(ui: &mut StudioPlayer, game: &PlayerSession) -> io::Result<()> {
+    fn stage(ui: &mut StudioPlayer, game: &PlayerSession) -> io::Result<Board> {
+        use xrack_game::activity::{MovementAxis, PadButton};
         let map = &game.simulation.session.scene;
-        let terrain = scenery::terrain_mesh(map)?;
+        let mut board = Board::default();
+        let flat = board::flat(map);
+        let floor = if flat {
+            board.stage(map, &game.assets().images)?
+        } else {
+            None
+        };
+        let terrain = if flat {
+            Default::default()
+        } else {
+            scenery::terrain_mesh(map)?
+        };
         let [tx, tz] = scenery::ground_scale(map);
-        let forest = scenery::foliage(map, game.assets())?
-            .into_iter()
-            .map(|(model, table)| TerrainBatch { model, table })
-            .collect();
+        let forest = if flat {
+            Vec::new()
+        } else {
+            scenery::foliage(map, game.assets())?
+        }
+        .into_iter()
+        .map(|(model, table)| TerrainBatch { model, table })
+        .collect();
+        let layers = if flat {
+            board
+                .layers(map, &game.assets().images)?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let (lower, upper) = project_layers(layers);
         let (width, depth, unit) = dimensions(map);
+        let session = &game.simulation.session;
+        let controls = session.local_controls();
+        let input = controls.map(|v| v.0);
+        let jump = controls.and_then(|v| v.1);
+        ui.set_has_stick(input.is_some_and(|i| {
+            i.bindings()
+                .iter()
+                .any(|b| b.direction != MovementAxis::None)
+        }));
+        ui.set_stick_zone(input.map_or(0.18, |i| f64::from(i.dead_zone()) * 0.01));
+        let touch = input.and_then(|i| {
+            i.bindings()
+                .iter()
+                .find(|b| b.name == jump.unwrap_or("interact"))
+                .or_else(|| {
+                    i.bindings()
+                        .iter()
+                        .find(|b| b.button == PadButton::South && b.direction == MovementAxis::None)
+                })
+        });
+        ui.set_touch_action(touch.map(|b| b.name.clone()).unwrap_or_default());
+        ui.set_jump_control(jump.is_some());
         ui.set_ground_width(width / unit);
         ui.set_ground_depth(depth / unit);
         ui.set_has_terrain(terrain.is_loaded());
@@ -102,11 +157,43 @@ impl Play {
         ui.set_terrain_x(tx);
         ui.set_terrain_z(tz);
         ui.set_forest(forest);
-        Ok(())
+        ui.set_flat_map(flat);
+        ui.set_map_overview(false);
+        if let Some(t) = map.scene.terrain.as_ref().filter(|_| flat) {
+            let [cols, rows] = t.size();
+            ui.set_tile_columns(cols as i64);
+            ui.set_tile_rows(rows as i64);
+        }
+        ui.set_under_art(lower);
+        ui.set_over_art(upper);
+        ui.set_floor_sheet(project_sheet(floor.unwrap_or_default()));
+        ui.bind_model_floor_cells(board.tiles());
+        if flat
+            && board::platform_fallback(map)
+            && let Some(t) = &map.scene.terrain
+        {
+            let (sheet, cells) = board.platforms(t);
+            ui.set_platform_sheet(sheet);
+            ui.bind_model_platform_cells(cells);
+        } else {
+            ui.set_platform_sheet(Default::default());
+            ui.set_platform_cells(vec![]);
+        }
+        ui.set_tile_colors(if flat && map.scene.tileset.is_none() {
+            map.scene
+                .terrain
+                .as_ref()
+                .map(|t| board.colors(t).0)
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        });
+        Ok(board)
     }
     fn draw(&mut self, ui: &mut StudioPlayer) -> io::Result<()> {
+        self.show_hud(ui)?;
         let focus = self.game.focus_position();
-        if self.game.update_cells(focus)? || self.attach_cells {
+        if self.game.update_local_cells()? || self.attach_cells {
             self.publish_cells()?;
             self.attach_cells = false;
         }
@@ -115,10 +202,26 @@ impl Play {
         ui.set_center_z(if partitioned { focus[2] } else { 0. });
         let sim = &self.game.simulation;
         let session = &sim.session;
+        self.rigs.retain_live(session);
+        let camera = session.follow_view([1., 1.]);
+        ui.set_follow_actor(camera.is_some());
+        if let Some(rig) = camera {
+            let [x, y, z] = rig.eye();
+            ui.set_follow_eye(xrack_runtime::Point3D::new(x, y, z));
+            let [x, y, z] = rig.center();
+            ui.set_follow_aim(xrack_runtime::Point3D::new(x, y, z));
+            ui.set_follow_fov(rig.field_of_view());
+        }
         let world = &session.runtime.app.world;
         let time = session.runtime.app.time();
-        let seconds = time.tick as f64 * time.delta.as_secs_f64();
+        let seconds = session.display_time();
         ui.set_level(self.project.catalog().names()[self.index].clone());
+        let (speaker, beat, prompt, yes, no) = session.current_dialogue().unwrap_or_default();
+        ui.set_dialogue_id(speaker.into());
+        ui.set_dialogue_beat(beat.into());
+        ui.set_dialogue_text(prompt.into());
+        ui.set_dialogue_yes(yes.into());
+        ui.set_dialogue_no(no.into());
         ui.set_multiple(self.project.catalog().names().len() > 1);
         ui.set_has_skill(self.game.has_skill());
         let hero = session.hero();
@@ -128,6 +231,41 @@ impl Play {
         ui.set_max_hp(stats.map_or(0, |v| v.health.into()));
         ui.set_mana(life.map_or(0, |v| v.mana.into()));
         ui.set_max_mana(stats.map_or(0, |v| v.mana.into()));
+        if ui.get_flat_map() {
+            let [x, z, zoom] = board::focus(session);
+            ui.set_board_focus_x(x);
+            ui.set_board_focus_z(z);
+            ui.set_board_zoom(zoom);
+            self.board.update(time.tick);
+            let poses = session.scene.objects.iter().filter_map(|p| {
+                let pos = session.display_pose(p.id)?.origin();
+                let entity = session.entity(p.id)?;
+                let tint = if Some(entity) == hero {
+                    0xffd16dff
+                } else if p.kind == "camp" {
+                    0x9f5237ff
+                } else {
+                    0x80c3d3ff
+                };
+                Some(Pose {
+                    id: p.id,
+                    position: [pos.x, pos.z],
+                    tint: Color(tint),
+                    selected: false,
+                })
+            });
+            let actors = self.board.actors(
+                &session.scene,
+                &self.game.assets().images,
+                Some(session),
+                poses,
+            );
+            let ids = actors.iter().map(|a| a.actor.id).collect();
+            self.stamps
+                .update(ids, actors.into_iter().map(project_stamp).collect())
+                .map_err(io::Error::other)?;
+            return Ok(());
+        }
         let mut effects = Vec::new();
         let mut lamps = Vec::new();
         let mut ids = Vec::with_capacity(session.scene.objects.len());
@@ -136,7 +274,7 @@ impl Play {
             let Some(entity) = session.entity(p.id) else {
                 continue;
             };
-            let Some(matrix) = session.world_pose(p.id) else {
+            let Some(matrix) = session.display_pose(p.id) else {
                 continue;
             };
             let origin = matrix.origin();
@@ -210,11 +348,44 @@ impl Play {
             } else {
                 0x80c3d3ff
             }));
-            let clip = data.and_then(|v| v.animation.clone()).unwrap_or_default();
+            let motion = xrack_game_editor::motion::compose::playback(
+                &mut self.grids,
+                session,
+                p.id,
+                &asset,
+            );
+            let clip = motion.as_ref().map(|m| m.clip()).unwrap_or_default();
+            let (overrides, lift) = if let Some(performance) = &motion {
+                self.rigs.solve(
+                    session,
+                    p.id,
+                    &asset,
+                    performance,
+                    xrack_game_editor::motion::constraints::Space {
+                        map: &session.scene,
+                        origin: [x, y, z],
+                        rotation: xrack_runtime::Quaternion3D::from_euler(
+                            xrack_runtime::Vector3D::new(pitch, yaw, roll),
+                        ),
+                        scale: sy,
+                    },
+                )?
+            } else {
+                Default::default()
+            };
             ids.push(p.id);
             pieces.push(Piece {
+                overrides: overrides
+                    .into_iter()
+                    .map(|b| player_ui::BoneRotation {
+                        node: b.node,
+                        rotation: b.rotation,
+                        weight: b.weight,
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
                 x,
-                y: if imported { y } else { y + 0.5 * sy },
+                y: if imported { y + lift } else { y + 0.5 * sy },
                 z,
                 sx,
                 sy,
@@ -227,16 +398,16 @@ impl Play {
                 imported,
                 asset,
                 surface: data.map(|v| v.material.clone()).unwrap_or_default(),
-                layers: data
+                layers: motion
                     .into_iter()
-                    .flat_map(|pose| &pose.layers)
+                    .flat_map(|pose| pose.layers)
                     .map(|layer| player_ui::PlayerLayer {
-                        clip: layer.clip.clone(),
+                        clip: layer.clip,
                         time: layer.time,
                         looping: layer.looping,
                         weight: layer.weight,
                         mode: layer.mode.name().into(),
-                        root_node: layer.root.clone(),
+                        root_node: layer.root,
                     })
                     .collect::<Vec<_>>()
                     .into(),
@@ -315,16 +486,96 @@ impl Play {
             }
         }
     }
-    fn switch(&mut self, ui: &mut StudioPlayer, next: usize) -> io::Result<()> {
-        if self.project.load_status(next) == xrack_game_editor::player::LoadStatus::Pending {
-            self.pending = Some(next);
-            ui.set_notice("Loading level…".into());
-            return Ok(());
+    fn show_hud(&mut self, ui: &mut StudioPlayer) -> io::Result<()> {
+        let enabled = self.surface.publish(
+            self.project.interface(),
+            ui.dynamic_container("game-hud-slot"),
+            &self.game.simulation.session,
+            &self.project.catalog().names()[self.index],
+            [ui.get_hud_w().0, ui.get_hud_h().0],
+            &ui.get_ui_language(),
+        )?;
+        ui.set_project_hud(enabled);
+        let views = self
+            .game
+            .simulation
+            .session
+            .player_views(view_size(ui))
+            .into_iter()
+            .map(project_view)
+            .collect::<Vec<_>>();
+        if ui.get_player_views() != views {
+            ui.set_player_views(views);
         }
-        self.pending = None;
-        self.game.save()?;
-        let staged = self.project.start(next, &self.saves)?;
-        Self::stage(ui, &staged)?;
+        ui.set_loading_level(self.surface.transitioning());
+        ui.set_transition_alpha(self.surface.transition.opacity());
+        Ok(())
+    }
+    fn request(&mut self, ui: &mut StudioPlayer, path: Destination) -> io::Result<()> {
+        let index = self.surface.navigate(
+            &mut self.game.simulation.session,
+            self.project.catalog(),
+            self.index,
+            path,
+        )?;
+        if let Err(e) = self.project.preload(index) {
+            self.surface.transition.cancel();
+            return Err(e);
+        }
+        self.game.reset_frame_clock();
+        self.advance_scene(ui, Duration::ZERO)
+    }
+    fn advance_scene(&mut self, ui: &mut StudioPlayer, delta: Duration) -> io::Result<()> {
+        let ready = self.surface.transition.target().is_none_or(|(next, _)| {
+            self.project.load_status(*next) != xrack_game_editor::player::LoadStatus::Pending
+        });
+        if let Some((index, route)) = self.surface.transition.advance(delta, ready) {
+            if let Err(error) = self.switch(ui, index, Some(route)) {
+                self.surface.transition.cancel();
+                self.game.reset_frame_clock();
+                self.surface.notice = error.to_string();
+                self.show_hud(ui)?;
+                return Err(error);
+            }
+            self.surface.transition.commit()?;
+            self.preload();
+            self.draw(ui)?;
+        } else {
+            self.show_hud(ui)?;
+        }
+        Ok(())
+    }
+    fn switch(
+        &mut self,
+        ui: &mut StudioPlayer,
+        next: usize,
+        route: Option<SceneStack>,
+    ) -> io::Result<()> {
+        let mut staged = self.project.start(next, &self.saves)?;
+        if let Some(path) = route {
+            staged
+                .simulation
+                .session
+                .bring_players(&self.game.simulation.session, path)?;
+            self.game.save()?;
+        }
+        if self.paused {
+            staged.set_suspended(true);
+        }
+        let board = Self::stage(ui, &staged)?;
+        if next != self.index
+            && staged.simulation.session.campaign().is_some()
+            && let Err(error) = staged.save()
+        {
+            Self::stage(ui, &self.game)?;
+            return Err(error);
+        }
+        self.board = board;
+        self.rigs.clear();
+        self.grids = Default::default();
+        ui.set_saved(false);
+        self.stamps = Default::default();
+        ui.bind_model_stamps(self.stamps.model());
         self.scenery = SceneRows::default();
         self.attach_cells = true;
         ui.bind_model_scenery(self.scenery.model());
@@ -333,9 +584,30 @@ impl Play {
         self.game = staged;
         self.index = next;
         ui.set_notice(String::new());
-        self.draw(ui)?;
-        self.preload();
         Ok(())
+    }
+    fn hud_event(&mut self, ui: &mut StudioPlayer, event: HudAction) -> io::Result<()> {
+        if !self.active || self.surface.transitioning() {
+            return Ok(());
+        }
+        self.surface.notice.clear();
+        match event {
+            HudAction::Navigate(path) => return self.request(ui, path),
+            HudAction::Pause(on) => {
+                ui.set_paused(on);
+                self.foreground(self.active, on)?;
+            }
+            HudAction::Save => self.command(ui, "save", 0., 0.)?,
+            HudAction::Load => {
+                // Loading must never persist over the requested save.
+                if !self.game.has_save()? {
+                    return Err(io::Error::other("No saved progress for this level"));
+                }
+                self.switch(ui, self.index, None)?;
+            }
+            event => self.game.simulation.session.hud_input(event)?,
+        }
+        self.draw(ui)
     }
     fn foreground(&mut self, active: bool, paused: bool) -> io::Result<()> {
         let before = self.active && !self.paused;
@@ -351,18 +623,53 @@ impl Play {
         }
     }
     fn command(&mut self, ui: &mut StudioPlayer, verb: &str, x: f64, z: f64) -> io::Result<()> {
+        if self.surface.transitioning() {
+            if verb == "frame" && self.active {
+                let elapsed = Duration::try_from_secs_f64(x.clamp(0., 0.25)).unwrap_or_default();
+                self.advance_scene(ui, elapsed)?;
+            }
+            return Ok(());
+        }
         if verb != "frame" {
+            ui.set_saved(false);
             ui.set_notice(String::new());
         }
         match verb {
             "pause" | "resume" => self.foreground(self.active, verb == "pause")?,
             "frame" if self.active && !self.paused => {
-                if let Some(next) = self.pending {
-                    return self.switch(ui, next);
-                }
-                if self.game.frame(self.start.elapsed())? > 0 {
+                self.game
+                    .simulation
+                    .session
+                    .audio_mode(xrack_game_editor::play::AudioMode::Device);
+                self.game.frame(self.start.elapsed())?;
+                if self.game.take_redraw() {
                     self.draw(ui)?;
+                } else if self.project.interface().settings().is_some() {
+                    self.show_hud(ui)?;
                 }
+            }
+            "choice-yes" | "choice-no" if self.active && !self.paused => {
+                self.game.simulation.session.choose_dialogue(
+                    x as u32,
+                    z as u32,
+                    verb == "choice-yes",
+                )?;
+                self.draw(ui)?;
+            }
+            "aim" if self.active && !self.paused => {
+                let aspect = ui.get_aspect();
+                let view = self
+                    .game
+                    .simulation
+                    .session
+                    .follow_view([aspect, 1.])
+                    .ok_or_else(|| io::Error::other("Missing follow camera"))?;
+                let target = scenery::pick_view_ground(
+                    &self.game.simulation.session.scene,
+                    view,
+                    [x * aspect, z],
+                )?;
+                self.game.move_to(target)?;
             }
             "move" => {
                 let target = scenery::pick_ground(
@@ -375,11 +682,14 @@ impl Play {
             "cast" if self.active && !self.paused => self.game.simulation.session.cast()?,
             "save" => {
                 self.game.save()?;
-                ui.set_notice("Saved".into());
+                ui.set_saved(true);
             }
             "next" if self.active && !self.paused => {
                 let next = self.project.catalog().next(self.index, 1);
-                self.switch(ui, next)?;
+                self.request(
+                    ui,
+                    Destination::Replace(self.project.catalog().names()[next].clone()),
+                )?;
             }
             _ => {}
         }
@@ -404,12 +714,18 @@ pub fn mount<'a, F: FnMut(&Path, u64) -> io::Result<&'a [u8]>>(
     let index = project.last_level(&saves)?;
     let game = project.start(index, &saves)?;
     let mut ui = StudioPlayer::new();
-    Play::stage(&mut ui, &game)?;
+    let board = Play::stage(&mut ui, &game)?;
     let scenery = SceneRows::default();
     ui.bind_model_scenery(scenery.model());
     let pieces = SceneRows::default();
     ui.bind_model_pieces(pieces.model());
+    let stamps = SceneRows::default();
+    ui.bind_model_stamps(stamps.model());
     let mut play = Play {
+        grids: Default::default(),
+        rigs: Default::default(),
+        stamps,
+        board,
         pieces,
         scenery,
         attach_cells: true,
@@ -417,7 +733,7 @@ pub fn mount<'a, F: FnMut(&Path, u64) -> io::Result<&'a [u8]>>(
         project,
         saves,
         index,
-        pending: None,
+        surface: GameSurface::default(),
         game,
         start: Instant::now(),
         active: true,
@@ -426,8 +742,111 @@ pub fn mount<'a, F: FnMut(&Path, u64) -> io::Result<&'a [u8]>>(
     play.draw(&mut ui)?;
     play.preload();
     let play = Rc::new(RefCell::new(play));
+    let owner = Rc::downgrade(&play);
+    let window = ui.as_weak();
+    play.borrow_mut().surface.bind(move |event| {
+        let (Some(play), Some(mut ui)) = (owner.upgrade(), window.upgrade()) else {
+            return;
+        };
+        let Ok(mut host) = play.try_borrow_mut() else {
+            return;
+        };
+        if let Err(e) = host.hud_event(&mut ui, event) {
+            ui.set_notice(e.to_string());
+            host.surface.notice = e.to_string();
+            if let Err(e) = host.show_hud(&mut ui) {
+                ui.set_notice(e.to_string());
+            }
+        }
+    });
+    play.borrow_mut().show_hud(&mut ui)?;
     let state = play.clone();
     let mut scope = SceneScope::new();
+    let resized = play.clone();
+    scope.keep(
+        ui.presentation_changed()
+            .connect_component(ui.as_weak(), move |ui, _| {
+                if let Ok(mut owner) = resized.try_borrow_mut()
+                    && let Err(error) = owner.show_hud(ui)
+                {
+                    ui.set_notice(error.to_string());
+                }
+            }),
+    );
+    let owner = play.clone();
+    scope.keep(ui.seat_aim().connect_component(
+        ui.as_weak(),
+        move |ui, (actor, u, v, projected)| {
+            let mut host = owner.borrow_mut();
+            if host.active
+                && !host.paused
+                && !host.surface.transitioning()
+                && let Err(e) = host.game.simulation.session.direct_view(
+                    *actor as u32,
+                    view_size(ui),
+                    [*u, *v],
+                    *projected,
+                )
+            {
+                ui.set_notice(e.to_string());
+            }
+        },
+    ));
+    let touch = play.clone();
+    scope.keep(ui.input_action().connect(move |(name, down)| {
+        if touch.borrow().surface.transitioning() {
+            return;
+        }
+        touch
+            .borrow_mut()
+            .game
+            .simulation
+            .session
+            .input_action(name, *down);
+    }));
+    let stick = play.clone();
+    scope.keep(ui.input_stick().connect(move |(x, z)| {
+        if stick.borrow().surface.transitioning() {
+            return;
+        }
+        stick
+            .borrow_mut()
+            .game
+            .simulation
+            .session
+            .input_stick([*x, *z]);
+    }));
+    let keyboard = play.clone();
+    ui.on_input_key(move |key, down| {
+        let mut host = keyboard.borrow_mut();
+        !host.surface.transitioning() && host.game.simulation.session.input_key(&key, down)
+    });
+    let controller = play.clone();
+    scope.keep(
+        ui.input_pad()
+            .connect(move |(device, connected, left, right, buttons)| {
+                if *connected && controller.borrow().surface.transitioning() {
+                    return;
+                }
+                controller
+                    .borrow_mut()
+                    .game
+                    .simulation
+                    .session
+                    .input_gamepad(xrack_runtime::GamepadEvent {
+                        device: *device,
+                        connected: *connected,
+                        left_stick: *left,
+                        right_stick: *right,
+                        buttons: *buttons,
+                        ..Default::default()
+                    });
+            }),
+    );
+    let focus = play.clone();
+    scope.keep(ui.release_inputs().connect(move |_| {
+        focus.borrow_mut().game.simulation.session.release_inputs();
+    }));
     scope.keep(
         ui.command()
             .connect_component(ui.as_weak(), move |ui, (verb, x, z)| {
@@ -452,4 +871,7 @@ pub fn mount<'a, F: FnMut(&Path, u64) -> io::Result<&'a [u8]>>(
             eprintln!("Could not suspend the player: {e}");
         }
     }))
+}
+fn view_size(ui: &StudioPlayer) -> [u32; 2] {
+    [ui.get_hud_w().0, ui.get_canvas_height().0].map(|v| v.round().max(1.) as u32)
 }

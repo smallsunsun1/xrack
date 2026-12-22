@@ -32,7 +32,7 @@ pub(crate) struct ViewportGpuTimer {
 /// Independent of command inspection, so profiling can observe bundle hits.
 struct FrameTrace {
     serial: u64,
-    start: std::time::Instant,
+    start: web_time::Instant,
     scene_us: u128,
 }
 
@@ -175,7 +175,7 @@ impl ViewportGpuTimer {
         {
             self.trace = Some(FrameTrace {
                 serial,
-                start: std::time::Instant::now(),
+                start: web_time::Instant::now(),
                 scene_us: 0,
             });
         }

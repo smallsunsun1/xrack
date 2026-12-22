@@ -250,10 +250,13 @@ impl<'a> Generator<'a> {
             ItemKind::FocusScope | ItemKind::CustomItem
         ) {
             let mut phases = TokenStream::new();
+            let mut handled = std::collections::BTreeSet::new();
             for handler in element.children_of(OperationKind::Handler) {
-                let Some(phase) = key_phase(handler.attr("name")?) else {
+                let event = handler.attr("name")?;
+                let Some(phase) = key_phase(event) else {
                     continue;
                 };
+                handled.insert(event);
                 let params = handler.parameters()?;
                 let [parameter] = params.as_slice() else {
                     return Err("key handler requires an event parameter".into());
@@ -278,8 +281,11 @@ impl<'a> Generator<'a> {
                 });
             }
             if !phases.is_empty() {
+                if handled.len() < xrack_runtime::KeyPhase::ALL.len() {
+                    phases.extend(quote!(_ => ::xrack_runtime::EventResult::Reject,));
+                }
                 out.extend(quote! {
-                    [#(#path),*] => match phase { #phases _ => ::xrack_runtime::EventResult::Reject },
+                    [#(#path),*] => match phase { #phases },
                 });
             }
         }

@@ -87,6 +87,13 @@ struct Options {
     /// Reuse four GPU visibility masks per receiver cell for local soft shadows.
     #[arg(long, requires = "travel", conflicts_with = "cook")]
     cached_soft_shadows: bool,
+    /// Conservative per-light bins. Uncertain directions keep all four pixel samples.
+    /// Default for enhanced quality is 12. Set 0 to disable the cache.
+    #[arg(long,requires="travel",conflicts_with_all=["cook","cached_soft_shadows"],value_parser=city_load::parse_shadow_bins)]
+    shadow_bins: Option<u8>,
+    /// Use the color index in directional shadow passes for comparison.
+    #[arg(long)]
+    color_shadow_indices: bool,
     /// Select enhanced passes independently for quality and cost comparisons.
     #[arg(long, requires="travel", conflicts_with_all=["cook","enhanced"],value_enum,value_delimiter=',')]
     effects: Vec<Effect>,
@@ -96,6 +103,9 @@ struct Options {
     /// Wait for a GPU slot before preparing the next frame.
     #[arg(long, requires = "travel", conflicts_with = "cook")]
     late_prepare: bool,
+    /// Schedule the next input sample using recent GPU retirement and CPU costs on Metal.
+    #[arg(long)]
+    late_input: bool,
     /// Optional window frame-rate cap. Zero follows display cadence.
     #[arg(long,requires="travel",conflicts_with="cook",default_value_t=0,value_parser=clap::value_parser!(u16).range(0..=1000))]
     limit_hz: u16,
@@ -140,7 +150,9 @@ struct Options {
     cuts: u32,
 }
 fn main() -> Result<(), String> {
-    let opt = Options::parse();
+    let mut opt = Options::parse();
+    opt.shadow_bins =
+        city_load::shadow_bins(opt.shadow_bins, opt.enhanced, opt.cached_soft_shadows);
     if opt.cook {
         let t = Instant::now();
         let world = if opt.geometry {
@@ -300,7 +312,15 @@ impl Session {
             return Err("expected a complete city package".into());
         }
         let mut render = RenderWorld::default();
-        district::register(&mut render, "moving-city", opt.travel, opt.stress)?;
+        if opt.cached_soft_shadows && !opt.enhanced && !opt.effects.contains(&Effect::SoftShadows) {
+            return Err("Enable soft shadows before selecting the shadow cache".into());
+        }
+        let shadows = district::ShadowSettings {
+            bins: opt.shadow_bins,
+            cached: opt.cached_soft_shadows,
+            color_indices: opt.color_shadow_indices,
+        };
+        district::register(&mut render, "moving-city", opt.travel, opt.stress, shadows)?;
         let (runtime, travel) = if opt.travel {
             let (rt, drive) = route::Travel::open(
                 &snapshot,
@@ -329,25 +349,11 @@ impl Session {
             runtime.render.batches().count(),
             runtime.render.reservation()
         );
-        if opt.cached_soft_shadows {
-            if !opt.enhanced && !opt.effects.contains(&Effect::SoftShadows) {
-                return Err("Enable soft shadows before selecting the shadow cache".into());
-            }
-            for (asset, _, gpu) in runtime.render.batches() {
-                if matches!(asset, 1 | 2 | 7) {
-                    gpu.set_surface_response(xrack::renderer::gpu_world::SurfaceResponse {
-                        light_radius: if asset == 7 { 0.15 } else { 0.2 },
-                        ..Default::default()
-                    })?;
-                    gpu.set_probe_shadows(true)?;
-                }
-            }
-        }
         let columns = concat!(
             "at_us,district,elapsed_us,switch_us,admit_us,late_us,tick,steps,dropped_us,",
             "simulation_us,extract_us,visible_slots,inspected,updated,bodies,grounded,",
             "draws,visible,poses,casters,buffer_bytes,callback_us,",
-            "position_mm,center,applied,waiting_frames,prepare_us,prior_actor_bytes,prior_actor_writes,reconciled,prior_static_bytes,simulation_start_us,camera_input_us,camera_sample_us,input_hz,terrain_tiles"
+            "position_mm,center,applied,waiting_frames,prepare_us,prior_actor_bytes,prior_actor_writes,reconciled,prior_static_bytes,simulation_start_us,camera_input_us,camera_sample_us,input_hz,terrain_tiles,translated"
         );
         let report = Recording::start(&pool, opt.report.as_deref(), columns)?;
         Ok(Self {
@@ -535,32 +541,19 @@ impl Session {
         }
         for (asset, _, gpu) in self.runtime.render.batches() {
             if self.opt.enhanced || !self.opt.effects.is_empty() {
-                use xrack::renderer::gpu_world::SurfaceResponse;
                 let enabled = |effect| self.opt.enhanced || self.opt.effects.contains(&effect);
-                let mut settings = SurfaceResponse::default();
-                if enabled(Effect::Indirect) {
-                    settings.indirect_response = 0.95;
-                    gpu.set_indirect_history(0.65)?;
-                }
-                if matches!(asset, 1 | 2) && enabled(Effect::Sheen) {
-                    settings.sheen = 0.35;
-                }
-                if matches!(asset, 1 | 2 | 7) && enabled(Effect::SoftShadows) {
-                    settings.light_radius = if asset == 7 { 0.15 } else { 0.2 };
-                }
-                if matches!(asset, 4..=6) {
-                    if enabled(Effect::Wind) {
-                        let tree = asset == 4;
-                        settings.wind_xz = if tree { [0.12, 0.06] } else { [0.06, 0.03] };
-                        settings.bend_height = if tree { 6. } else { 0.4 };
-                        settings.wind_hz = 0.45;
-                        gpu.set_time(t)?;
-                    }
-                    if enabled(Effect::Transmission) {
-                        settings.transmission = 0.42;
-                    }
-                }
-                gpu.set_surface_response(settings)?;
+                let effects = city_load::Effects {
+                    wind: enabled(Effect::Wind),
+                    transmission: enabled(Effect::Transmission),
+                    sheen: enabled(Effect::Sheen),
+                    indirect: enabled(Effect::Indirect),
+                    soft_shadows: enabled(Effect::SoftShadows),
+                };
+                let kind = (asset as usize)
+                    .checked_sub(1)
+                    .and_then(|i| district::GROUPS.get(i))
+                    .copied();
+                effects.apply(gpu, kind, t)?;
             }
             if self.travel.is_some() {
                 gpu.focus_lighting(Some([0., 11.5, -25. - distance as f32]))?;
@@ -618,7 +611,7 @@ impl Session {
         self.report.push(format!(
             concat!(
                 "{},{},{},{},{},{},{},{},{},{},{},{},",
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}"
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}"
             ),
             elapsed.as_micros(),
             self.current,
@@ -655,7 +648,8 @@ impl Session {
             input.unwrap_or_default().as_micros(),
             sample.as_micros(),
             self.opt.input_hz.unwrap_or_default(),
-            tiles
+            tiles,
+            frame.render.translated
         ))?;
         self.previous_static = static_bytes;
         self.previous_bytes = bytes;
@@ -672,14 +666,15 @@ impl Session {
             let mut terrain_triangles = 0;
             for (key, _, s) in stats {
                 println!(
-                    "asset={key} device={} draws={} visible={} poses={} triangles={} shadows={} grid_updates={}",
+                    "asset={key} device={} draws={} visible={} poses={} triangles={} shadows={} grid_updates={} bound_updates={}",
                     s.device,
                     s.draws,
                     s.visible,
                     s.sampled_poses,
                     s.color_triangles,
                     s.native_shadow_casters,
-                    s.light_grid_updates
+                    s.light_grid_updates,
+                    s.shadow_bound_updates
                 );
                 // Terrain is a ring of individual tiles. A resident tile
                 // behind the camera can have zero visible triangles.
@@ -689,6 +684,9 @@ impl Session {
                 }
                 if s.draws < 2
                     || s.light_grid_updates == 0
+                    || (!tile
+                        && self.opt.shadow_bins.is_some()
+                        && (s.shadow_bound_updates == 0 || s.shadow_grid_updates != 0))
                     || (!tile && (s.visible == 0 || s.light_peers != 6 || s.color_triangles == 0))
                 {
                     return Err(format!("missing city GPU activity on {key}"));
@@ -755,6 +753,7 @@ fn run(opt: Options) -> Result<(), String> {
     let window = GameWindowOptions {
         max_frames_in_flight: opt.in_flight,
         prepare_ahead: !opt.late_prepare,
+        late_input: opt.late_input,
         frame_rate_limit: opt.limit_hz,
     };
     let mut profile = FrameProfileOptions {
@@ -861,7 +860,7 @@ mod tests {
         );
         assert!(district::bake(dir.path(), 2).is_err());
         let mut render = RenderWorld::default();
-        district::register(&mut render, "city-test", false, false)?;
+        district::register(&mut render, "city-test", false, false, Default::default())?;
         let first = district::load(&snapshot, 0, render.schema())?;
         let driver = first.drivers.dynamic[0];
         let start = first
@@ -976,7 +975,7 @@ mod tests {
             game::{FixedTime, partition::PersistentId},
         };
         let mut render = RenderWorld::default();
-        district::register(&mut render, "route-test", false, false)?;
+        district::register(&mut render, "route-test", false, false, Default::default())?;
         let schema = render.schema();
         let item = |id, prefab| StaticPlacement {
             source: Authored {

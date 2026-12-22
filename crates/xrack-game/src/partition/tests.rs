@@ -4,7 +4,7 @@ use crate::{
     replication::{NetId, StateFrame},
 };
 use xrack_ecs::Reflect;
-#[derive(Component, Clone, Default, Reflect)]
+#[derive(Component, Clone, Debug, Default, Reflect)]
 struct Status {
     n: u32,
 }
@@ -261,5 +261,60 @@ fn cell_handoff_waits_for_authoritative_data() -> io::Result<()> {
     move_to_next(&mut w);
     assert_eq!(p.collect_ready(&mut w, |_, _| true)?.0, 1);
     assert_eq!(p.position(A).unwrap().cell, [1, 0]);
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn async_journal_coalesces_snapshots_and_never_overwrites_a_newer_tick()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("xrack-journal-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let file = dir.join("world.json");
+    let mut reg = Registry::default();
+    reg.register::<Status>("status")?;
+    let mut world = World::new();
+    let mut partition = catalog()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()?;
+    // Occupy the I/O lane until both save requests have been submitted.
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let parked = runtime.spawn_blocking(move || rx.recv());
+    let queue = JournalQueue::new(&file, &partition, runtime.handle())?;
+    frame(&mut partition, &mut world, &reg, &[only(0)])?;
+    let first = queue.submit(&mut partition, &mut world, &reg)?;
+    let actor = entity(&partition, A);
+    world.insert(actor, Status { n: 43 }).unwrap();
+    frame(&mut partition, &mut world, &reg, &[only(1)])?;
+    let second = queue.submit(&mut partition, &mut world, &reg)?;
+    tx.send(())?;
+    runtime.block_on(async {
+        parked
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+        assert_eq!(
+            first.finish().await?,
+            SaveResult::Superseded { tick: 1, by: 2 }
+        );
+        assert!(matches!(second.finish().await?,SaveResult::Published{tick:2,bytes}if bytes>0));
+        let mut stale = catalog()?;
+        assert!(queue.submit(&mut stale, &mut World::new(), &reg).is_err());
+        let mut restored = queue.restore(catalog()?, reg.clone()).await?;
+        let mut loaded = World::new();
+        frame(&mut restored, &mut loaded, &reg, &[only(0)])?;
+        assert_eq!(loaded.get::<Status>(entity(&restored, A)).unwrap().n, 43);
+        let reopened = JournalQueue::new(&file, &stale, runtime.handle())?;
+        assert!(
+            reopened
+                .submit(&mut stale, &mut World::new(), &reg)?
+                .finish()
+                .await
+                .is_err()
+        );
+        Ok::<(), io::Error>(())
+    })?;
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

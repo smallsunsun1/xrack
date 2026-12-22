@@ -44,5 +44,19 @@ fn source_starters_leave_the_current_scene_open() -> Result<(), Box<dyn std::err
     assert!(!app.get_failed(), "{}", app.get_notice());
     assert!(app.get_scene_label().starts_with("arena"));
     assert!(app.get_starter_entry().is_empty());
+    let kit = root.path().join("field-kit.xrgame");
+    app.invoke_request_file("example-field-kit".into(), kit.display().to_string());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert!(kit.join("ui/hud.xr").is_file() && kit.join("play.json").is_file());
+    app.invoke_action("play".into());
+    assert!(app.get_project_hud(), "{}", app.get_notice());
+    app.invoke_action("stop".into());
+    app.invoke_request_file(
+        "empty".into(),
+        root.path().join("other.xrgame").display().to_string(),
+    );
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.invoke_action("play".into());
+    assert!(!app.get_project_hud());
     Ok(())
 }

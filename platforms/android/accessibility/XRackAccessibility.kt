@@ -131,6 +131,10 @@ internal class XRackAccessibilityBridge(
 
     fun publish(inputFocus: Int, data: IntArray, ranges: FloatArray, strings: Array<String?>) {
         if (!active) return
+        // A game may redraw every frame without changing any accessible
+        // content. Repeated window invalidations keep accessibility services
+        // busy indefinitely. Selection, order, focus and bounds all matter.
+        if (snapshot.matches(inputFocus, data, ranges, strings)) return
         val next = Snapshot(inputFocus, data, ranges, strings)
         if (accessibilityFocus != HOST && accessibilityFocus !in next.rows) {
             send(accessibilityFocus, Event.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
@@ -476,11 +480,21 @@ internal class XRackAccessibilityBridge(
         fun canTraverseText() = actions and SET_SELECTION != 0 && !value.isNullOrEmpty()
     }
 
-    private class Snapshot(val focus: Int = HOST) {
+    private class Snapshot(
+        val focus: Int = HOST,
+        private val data: IntArray = intArrayOf(),
+        private val ranges: FloatArray = floatArrayOf(),
+        private val strings: Array<String?> = emptyArray(),
+    ) {
         val rows = HashMap<Int, Row>()
         private val children = HashMap<Int, MutableList<Int>>()
 
-        constructor(focus: Int, data: IntArray, ranges: FloatArray, strings: Array<String?>) : this(focus) {
+        // JNI publishes fresh immutable arrays. FloatArray.contentEquals
+        // treats the NaN sentinels for missing ranges as equal.
+        fun matches(nextFocus: Int, nodes: IntArray, values: FloatArray, text: Array<String?>): Boolean =
+            focus == nextFocus && data.contentEquals(nodes) && ranges.contentEquals(values) && strings.contentEquals(text)
+
+        init {
             for (index in 0 until data.size / Row.STRIDE) {
                 val id = data[index * Row.STRIDE]
                 val row = Row(index, data, ranges, strings)

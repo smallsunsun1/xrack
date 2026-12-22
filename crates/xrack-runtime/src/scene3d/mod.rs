@@ -4,6 +4,13 @@
 //! placement, pose, and per-object queries. Physics and render statistics live
 //! alongside scene preparation in this module.
 
+/// Spatial frame projection is optional in the browser. Native clients always
+/// retain it. Both layout and the renderer use the same compile-time decision.
+pub const ENABLED: bool = cfg!(any(
+    not(all(target_arch = "wasm32", target_os = "unknown")),
+    feature = "web-3d"
+));
+
 mod assets;
 pub use assets::SceneAssets;
 pub(crate) mod bounds;

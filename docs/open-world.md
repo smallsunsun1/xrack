@@ -160,11 +160,21 @@ A persistent entity with `Blackboard.interval = 0` uses the current partition's 
 
 ## Checkpoints and replication
 
-Use `capture_resource::<T>` for global resources immediately before `checkpoint` or `write`. The [world journal](../crates/xrack-game/src/partition/archive.rs) carries the origin, tick, pins, tombstones, changed actor records, affine bases, body velocities and captured resources. `write` stages the journal and refuses a destination from another world. The 64 MiB limit applies to this journal. Use a unique content revision string for each distinct baseline.
+Use `capture_resource::<T>` for global resources immediately before `checkpoint` or `write`. The [world journal](../crates/xrack-game/src/partition/archive/mod.rs) carries the origin, tick, pins, tombstones, changed actor records, affine bases, body velocities and captured resources. `write` stages the journal and refuses a destination from another world. The 64 MiB limit applies to this journal. Use a unique content revision string for each distinct baseline.
 
 Load the same sealed baseline, restore into a fresh catalog and call `restore_resource::<T>` on a fresh ECS world. Resume the host with the saved tick and the same fixed delta. Reinstall plugins and rebuild host-local physics and controller bindings before publishing. [Recovery tests](../crates/xrack-game/src/partition/tests.rs) cover invalid component schemas, migration, dormant timers and exactly-once rewards. Single-map projects can keep using `SceneSave`.
 
 Create one [InterestSet](../crates/xrack-game/src/partition/interest.rs) per peer and timeline. Its eligibility closure is authoritative. Excluded or retired roots leave the projection immediately. Within range it keeps bounded rows and refreshes older payloads first. Use `StateFrame::write_to` with the last acknowledged baseline or `None` on reconnect. The update budget limits row count. Measure encoded bytes separately. Transport, authentication and acknowledgements remain host responsibilities.
+
+### Asynchronous world checkpoints
+
+Use a single [JournalQueue](../crates/xrack-game/src/partition/archive/queue.rs) per save slot and pass it the application's Tokio handle. At a fixed-step boundary, call `submit` with the partition, world and registry. The owner thread captures mutable state. A blocking worker encodes and writes it atomically. One newer snapshot can wait behind an active write. Additional requests replace the pending snapshot, whose completion reports `Superseded`. Await the latest `PendingSave::finish` before closing the runtime. A different baseline or an older tick cannot replace a newer committed save through the queue. Restoration produces an independent partition for validation before swapping gameplay state.
+
+### Player prediction
+
+[PredictiveClient](../crates/xrack-game/src/network/room/prediction.rs) wraps either `RoomClient` or `FailoverClient`. Provide a deterministic transition function for one tick. An absent command means an idle tick. Set the input lead within the server's announced horizon. Poll the connection regularly, use `state()` for immediate local feedback and `authoritative()` for confirmed actions. A full queue returns `WouldBlock` without applying the command locally.
+
+Rejected input is removed before replaying later local commands. `watch` and `sample_peer` store interpolation history only for selected, relevant remote actors. Migration and connection replacement discard pending input, the old baseline and peer samples before taking a new server-owned identity. Avoid sending rewards, achievements, sound effects and RPCs from the prediction callback. Commit those effects from authoritative state.
 
 ## Optional gameplay plugins
 
@@ -188,3 +198,7 @@ bazel run --config=fast-ui //crates/xrack-game:world_bench -- --cells 12500 --ti
 Each cell has eight authored actors. The two sources follow a repeatable route. The first tick is reported separately. The measured loop includes cell planning, synthetic 4 KiB resource blocks, ECS work and network delta encoding and application. It excludes startup, the final archive check, UI rendering and GPU presentation. `cache_bytes` measures resource payloads only. Compare matching routes and machines. Use `--trace /absolute/new-file.csv` to keep completed tick records and `--p99-us N` to enforce a measured threshold on a reference machine. For native frame timings follow the [frame profiling guide](testing.md).
 
 For content production see the [editor workflows](../examples/game-editor/README.md#roads-packages-and-collaboration).
+
+### Preview HLOD storage before publication
+
+Run `bake-hlod --world WORLD --assets 2,3 --medium-rows 192 --far-rows 48 --preview` with a Studio executable. The preview validates every proxy and can populate immutable cache artifacts. It leaves the active index unchanged. Check `medium_bytes`, `far_bytes`, `peak_cell` and `peak_cell_bytes` in the JSON report. Remove `--preview` and pass `--max-bytes N` to publish only if the summed tier payloads fit the encoded budget. The sum counts each cell and tier separately and excludes the original full-detail data and decoded GPU resources.

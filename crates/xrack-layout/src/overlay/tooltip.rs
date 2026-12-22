@@ -1,8 +1,6 @@
 use crate::{LayoutContext, LayoutNode, Point, Rect, Size, TextMeasurer, linear};
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, time::Duration};
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{Color, Length, Node, RowKey, is_window_overlay};
 

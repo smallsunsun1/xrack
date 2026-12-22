@@ -1,6 +1,31 @@
 //! Editor orbit rig. Rendering, HUD anchors, picking and
 //! world-space drags share the same basis in logical viewport pixels.
 pub mod cinematic;
+
+/// Fixed-step scene target for a 2D viewport. A value of 100 fills the
+/// viewport. Camera2D clamps the resulting centre to the level bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, xrack_ecs::Reflect, xrack_ecs::Component)]
+pub struct CameraTarget2D {
+    pub enabled: bool,
+    pub priority: i16,
+    #[inspect(label = "Zoom %", min = 100, max = 800, step = 10)]
+    pub zoom: u16,
+    #[inspect(label="Horizontal offset cm",min=-10000,max=10000)]
+    pub offset_x: i32,
+    #[inspect(label="Vertical offset cm",min=-10000,max=10000)]
+    pub offset_z: i32,
+}
+impl Default for CameraTarget2D {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            priority: 0,
+            zoom: 100,
+            offset_x: 0,
+            offset_z: 0,
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitRig {
     center: [f64; 3],
@@ -103,6 +128,32 @@ impl OrbitRig {
             height,
             ..Default::default()
         })
+    }
+    /// Use the camera boom in the same projection as the editor's
+    /// perspective viewport. The orbit pivot is at the projection distance.
+    pub fn from_boom(view: [f64; 2], sample: crate::physics::CameraSample) -> Option<Self> {
+        let eye = sample.eye;
+        let focus = sample.focus;
+        let (x, y, z) = (eye.x - focus.x, eye.y - focus.y, eye.z - focus.z);
+        let horizontal = x.hypot(z);
+        let length = horizontal.hypot(y);
+        if horizontal < 1e-6 || !length.is_finite() {
+            return None;
+        }
+        let mut rig = Self::new(view, 40.)?;
+        let pose = CameraPose {
+            center: [
+                eye.x - 40. * x / length,
+                eye.y - 40. * y / length,
+                eye.z - 40. * z / length,
+            ],
+            yaw: x.atan2(z),
+            pitch: y.atan2(horizontal),
+            height: 40.,
+            perspective: true,
+            free: true,
+        };
+        rig.restore(pose).then_some(rig)
     }
     pub fn center(&self) -> [f64; 3] {
         self.center
@@ -587,5 +638,25 @@ fn directed_handles_invert_perspective_motion() {
         assert!((distance - 1.75).abs() < 1e-6, "{distance}");
         let [x, y] = camera.direction_handle(pos, dir);
         assert!((x.hypot(y) - 36.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn boom_projection_and_ground_rays_agree_in_portrait_and_landscape() {
+    use xrack_runtime::Point3D;
+    let sample = crate::physics::CameraSample {
+        eye: Point3D::new(3., 4., 6.),
+        focus: Point3D::new(1., 0., 1.),
+        distance: 6.,
+        blocked: false,
+    };
+    for view in [[720., 480.], [390., 844.], [0.75, 1.]] {
+        let camera = OrbitRig::from_boom(view, sample).unwrap();
+        for (x, y) in camera.eye().into_iter().zip([3., 4., 6.]) {
+            assert!((x - y).abs() < 1.0e-8);
+        }
+        let target = [0.8, 0., 1.2];
+        let at = camera.intersect_plane(camera.project(target), 0.).unwrap();
+        assert!((at[0] - 0.8).abs() < 1.0e-8 && (at[1] - 1.2).abs() < 1.0e-8);
     }
 }

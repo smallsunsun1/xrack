@@ -121,6 +121,10 @@ pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<Tok
                 }
 
                 // Resolve the view against the latest instance on every call.
+                pub fn dynamic_container(&self, id: &str) -> ::core::option::Option<::std::rc::Rc<::xrack_runtime::DynamicChildren>> {
+                    self.0.current().dynamic_container(id)
+                }
+
                 // A reload can remove a named stack or change its page list.
                 pub fn stack_snapshot(&self, id: &str) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::StackSnapshot>> {
                     self.0.current().stack_snapshot(id).ok()

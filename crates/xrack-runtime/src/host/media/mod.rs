@@ -14,8 +14,9 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 /// One tightly packed, straight-alpha video image shared by scene snapshots.
 #[derive(Clone)]

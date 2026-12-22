@@ -1,0 +1,121 @@
+translations "i18n/catalog.toml";
+import { AssetRow, AssetButton, ResourcePanel } from "common.xr";
+
+export struct Strip {
+    slot:int, gain:int, muted:bool, peak:float, rms:float, reduction:float,
+}
+component MixStrip inherits Rectangle {
+    in property <Strip> item;
+    in property <int> selected;
+    signal choose(slot:int);
+    signal edit(key:string,value:string);
+        width:128px;height:375px;border-radius:8px;
+        background <- root.selected==root.item.slot ? #203748 : #182433;
+        border-width:1px;border-color <- root.selected==root.item.slot ? #72ded2 : #2b3b4d;
+        AssetButton {x:9px;y:11px;width:110px;accent <- root.selected==root.item.slot;
+            caption <- root.item.slot==0?@tr("mix-music"):root.item.slot==1?@tr("mix-dialogue"):root.item.slot==2?@tr("mix-fx"):@tr("mix-ambient");
+            press=>{root.choose.emit(root.item.slot);}}
+        Rectangle {x:19px;y:65px;width:38px;height:174px;background:#0d1722;border-radius:3px;
+            Rectangle {width:100%;height <- 174px*Math.min(1,root.item.peak);y <- 174px*(1 - Math.min(1,root.item.peak));
+                background <- root.item.peak>1 ? #ff967a:#57cead;}}
+        Rectangle {x:67px;y:65px;width:38px;height:174px;background:#0d1722;border-radius:3px;
+            Rectangle {width:100%;height <- 174px*Math.min(1,root.item.rms);y <- 174px*(1 - Math.min(1,root.item.rms));background:#71baff;}}
+        Text {x:8px;y:247px;width:112px;horizontal-alignment:center;color:#9cb9cb;font-size:12px;
+            text <- @tr("mix-cut", percent:Math.round(100*root.item.reduction));}
+        AssetButton {x:9px;y:279px;width:32px;caption:"−";press=>{root.edit.emit("buses["+root.item.slot+"].gain",""+Math.max(0,root.item.gain - 5));}}
+        Text {x:42px;y:288px;width:44px;horizontal-alignment:center;color:#e2f4ff;font-size:13px;text <- root.item.gain+"%";}
+        AssetButton {x:87px;y:279px;width:32px;caption:"+";press=>{root.edit.emit("buses["+root.item.slot+"].gain",""+Math.min(200,root.item.gain+5));}}
+        AssetButton {x:9px;y:325px;width:110px;accent <- root.item.muted;caption <- root.item.muted?@tr("mix-unmute"):@tr("mix-mute");
+            press=>{root.edit.emit("buses["+root.item.slot+"].muted",root.item.muted?"false":"true");}}
+    }
+
+export component MixerDesk inherits Window {
+    title <- @tr("mix-title");
+    width:1000px;height:784px;background:#0f1722;
+    in property <string> file;
+    in property <string> failure;
+    in property <bool> dirty;
+    in property <[AssetRow]> rows;
+    in property <[Strip]> strips;
+    in property <int> selected;
+    in property <string> summary;
+    in-out property <bool> playing:true;
+    private property <bool> closing;
+    signal command(op:string);
+    signal edit(key:string,value:string);
+    signal choose(slot:int);
+    signal bounce(path:string);
+    signal monitor(action:string,value:int,path:string);
+    in property <string> track;
+    in property <bool> busy;
+    in property <bool> listening;
+    in property <bool> spatial;
+    in property <bool> solo;
+    in property <bool> repeat-audio;
+    in property <int> active-inputs;
+    in property <int> duration-ms;
+    in property <int> cursor-ms;
+    in property <string> trace;
+    in-out property <float> pan;
+    in-out property <float> distance;
+    in-out property <float> blocked;
+    function adjust(op:string){root.monitor.emit(op,0,"");}
+    wave-picker := FileDialog {mode:open-file;title <- @tr("mix-add");name-filters:[@tr("mix-wav")];
+        accepted(paths)=>{root.monitor.emit("source",0,self.selected-file);}}
+    mix-clock := Timer {running <- root.busy || root.listening;interval:32;repeat:true;
+        triggered=>{root.adjust("poll");}}
+    callback confirm-discard() -> bool;
+    confirm-discard => {discard-prompt.open();false}
+    close-requested()=>{root.closing || !root.dirty ? true : root.confirm-discard()}
+    discard-prompt := MessageDialog {
+        title <- @tr("discard-title");text <- @tr("discard-text");level:warning;buttons:ok-cancel;
+        accepted => {root.closing=true;root.close();}
+    }
+    output := FileDialog {mode:save-file;title <- @tr("mix-bounce");file-name:"Reference.wav";
+        name-filters:[@tr("mix-wav")];accepted(paths)=>{root.bounce.emit(self.selected-file);}}
+    ResourcePanel {extra-height:104px;heading <- @tr("mix-title");file <- root.file;failure <- root.failure;dirty <- root.dirty;rows <- root.rows;
+        command(op)=>{root.command.emit(op);}
+        edit(key,value)=>{root.edit.emit(key,value);}
+    }
+    Shortcut {sequence:"Primary+S";activated=>{root.command.emit("save");}}
+    Shortcut {sequence:"Primary+Z";activated=>{root.command.emit("undo");}}
+    for strip in root.strips : MixStrip {
+        x <- 20px+strip.slot*137px;y:126px;
+        item <- strip;selected <- root.selected;
+        choose(index)=>{root.choose.emit(index);}
+        edit(key,value)=>{root.edit.emit(key,value);}
+    }
+    Text {x:135px;y:93px;width:420px;height:24px;max-lines:1;overflow:elide;color:#94b7d1;font-size:13px;
+        text <- root.busy ? @tr("mix-loading") : root.active-inputs==0 ? @tr("mix-guide") : @tr("mix-summary",count:root.active-inputs,ms:root.duration-ms);}
+    Rectangle {x:20px;y:510px;width:538px;height:45px;border-radius:6px;background:#101f30;clip:true;
+        Path {x:4px;y:3px;width:530px;height:39px;viewbox-width:530;viewbox-height:40;
+            stroke:#6bc8cf;fill:#00000000;stroke-width:2px;commands <- root.trace;}
+        Rectangle {visible <- root.listening;x <- 4px+530px*root.cursor-ms/Math.max(1,root.duration-ms);
+            width:2px;height:45px;background:#f9df93;}
+    }
+    mix-load := AssetButton {x:20px;y:564px;width:102px;available <- !root.busy;caption <- @tr("mix-add");press=>{wave-picker.open();}}
+    Text {x:133px;y:571px;width:210px;height:21px;max-lines:1;overflow:elide;font-size:13px;color:#b6d0df;
+        text <- root.track!="" ? root.track : @tr("mix-attach");}
+    mix-clear := AssetButton {x:353px;y:564px;width:87px;available <- root.track!="" && !root.busy;caption <- @tr("mix-clear");press=>{root.adjust("clear");}}
+    mix-solo := AssetButton {x:448px;y:564px;width:110px;accent <- root.solo;caption <- @tr("mix-solo");press=>{root.adjust("solo");}}
+    mix-position := AssetButton {x:20px;y:610px;width:102px;accent <- root.spatial;available <- root.track!="";caption <- root.spatial?@tr("mix-position"):@tr("mix-stereo");press=>{root.adjust("spatial");}}
+    Text {visible <- !root.spatial;x:132px;y:607px;width:426px;height:40px;wrap:word-wrap;vertical-alignment:center;color:#94afc6;font-size:12px;
+        text <- root.track=="" ? @tr("mix-input-hint") : @tr("mix-stereo-hint");}
+    Rectangle {visible <- root.spatial;x:130px;y:601px;width:430px;height:52px;background:#00000000;
+        Text {x:5px;y:3px;color:#a7bfd7;font-size:12px;text <- @tr("mix-pan",value:Math.round(root.pan));}
+        Text {x:151px;y:3px;color:#a7bfd7;font-size:12px;text <- @tr("mix-distance",value:Math.round(root.distance));}
+        Text {x:291px;y:3px;color:#a7bfd7;font-size:12px;text <- @tr("mix-blocked",value:Math.round(root.blocked));}
+        mix-pan := Slider {x:0px;y:23px;width:134px;height:26px;minimum:-100;maximum:100;step:1;value <-> root.pan;
+            released(v)=>{root.monitor.emit("pan",Math.round(v),"");}}
+        mix-distance := Slider {x:143px;y:23px;width:134px;height:26px;minimum:1;maximum:40;step:1;value <-> root.distance;
+            released(v)=>{root.monitor.emit("distance",Math.round(v),"");}}
+        mix-blocked := Slider {x:287px;y:23px;width:134px;height:26px;minimum:0;maximum:100;step:1;value <-> root.blocked;
+            released(v)=>{root.monitor.emit("blocked",Math.round(v),"");}}
+    }
+    asset-play := AssetButton {x:20px;y:665px;width:106px;accent <- root.playing;caption <- root.playing ? @tr("mix-wet"):@tr("mix-dry");
+        press=>{root.playing=!root.playing;root.command.emit("refresh");}}
+    mix-dialogue := AssetButton {x:133px;y:665px;width:123px;caption <- @tr("mix-duck");press=>{root.command.emit("mix-duck");}}
+    mix-listen := AssetButton {x:263px;y:665px;width:95px;accent <- root.listening;available <- !root.busy;caption <- root.listening?@tr("mix-stop"):@tr("mix-listen");press=>{root.adjust("listen");}}
+    mix-repeat := AssetButton {x:365px;y:665px;width:70px;accent <- root.repeat-audio;caption <- @tr("mix-repeat");press=>{root.adjust("loop");}}
+    export-wave := AssetButton {x:442px;y:665px;width:116px;available <- !root.busy;caption <- @tr("mix-bounce");press=>{output.open();}}
+}

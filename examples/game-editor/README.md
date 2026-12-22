@@ -7,6 +7,10 @@ and macOS packaging. The launcher in this directory supplies native Patrol and
 Arena factories and registers the Rotor example. For a complete Ironwood
 game, see the [multi-level Studio workflow](../ironwood/WORKFLOW.md).
 
+Start with [painting a 2D level](#paint-a-map-in-2d), [gameplay data](#edit-gameplay-data)
+or [editing a dialogue](#edit-dialogue-and-branching-choices). The same scene runs in
+the desktop player and the generated [mobile player](../../docs/game-readiness.md#studio-mobile-player).
+
 ## Language and toolbar
 
 Select **English** or **Chinese** in the upper-right corner of XRack Studio. The same
@@ -85,7 +89,7 @@ A linked actor stores its project-relative file name in the existing shared
 component key and a full source snapshot in the scene. The reserved path is
 `scripts/<name>.xr` where the stem has 1–64 ASCII letters, digits, hyphens
 or underscores. Symlinks and parent traversal are rejected. The blueprint
-subset and 8 KiB size limit still apply. Existing named shared components
+subset and 32 KiB size limit still apply. Existing named shared components
 remain scene-local. Detach a project template or a named group before
 linking a different source. Snapshots travel over the existing protocol,
 so neither the remote host nor the runtime needs access to a script folder.
@@ -469,7 +473,16 @@ In **Workbench → Assets**, select a model and choose **Analyze shared inputs**
 
 Automatic watching decodes only affected keys. A failed attempt is skipped until a new file change. The next attempt compares against the last successfully published input set, including changes from failed attempts.
 
-**Content browser → Import folder** scans subdirectories for OBJ, GLB and glTF files, skipping hidden entries, symlinks and previously registered paths. Explicit file selection also supports registered importers. Host converters run on the UI thread. Directory scanning and native model decoding use the Tokio asset pool. Only one batch runs at a time. Cancellation discards the pending result and the worker stops between files. A model failure leaves the library unchanged. Save the project after a successful import to include dependencies.
+**Content browser → Import folder** scans subdirectories for OBJ, GLB, glTF,
+PNG and WAV. To limit the scan, select **Models**, **Images** or **Sounds**
+first. Hidden entries, symlinks and previously registered primary inputs are
+skipped. Select individual files for host-provided converters. These run on
+the UI thread. Directory scanning and decoding run on the shared Tokio pool.
+
+A batch publishes together. Canceling discards the pending result and the
+worker stops between files. A bad dependency, unreadable image or invalid
+sound leaves the library unchanged. **Save all** copies sources into the
+project. Keep the original files until saving succeeds.
 
 Use **Favorites** to pin a resource to the favorites filter. **References** lists source files, dependency usage counts and the objects using a resource in every open project scene, including unsaved drafts. Select a row to switch to its scene and focus the object. Prefab identities are scene-local. **Locate usage** selects all users in the current scene.
 
@@ -480,6 +493,115 @@ Choose **World → Terrain** in the level toolbar. The first click on a flat map
 Use the right panel to set the radius in terrain cells, the vertical change in centimeters or the optional half-turn symmetry. A drag previews a freehand path. Release inside the level to apply it. Overlapping segments in a single stroke affect a vertex only once. Release outside to cancel. One stroke corresponds to one undo step. The ring shows the approximate footprint at the camera center scale. Placement and brush endpoints intersect the actual height triangles, including their internal diagonal. Stop Play or leave a shared session to edit terrain.
 
 The tools above the viewport share the same path. **Ramp** interpolates between the two endpoint heights by distance along the path. **Steps** quantizes the terrain using the height step. **Noise** uses the displayed seed. Raise **Hardness** to widen the area receiving full strength before the edge falloff.
+
+### Paint a map in 2D
+
+Open a complete local level in **2D Layout** and choose **Tiles**. Cycle the material button to grass, soil, rock, road, water or bridge. Drag **Paint** for a continuous stroke, **Box** for a filled rectangle, or use **Fill** for the four-connected region containing the first cell. Dragging outside the map cancels the operation. The navigation toggle shows water and rock in red, walkable ground in green. It describes base ground admission. A physics obstacle can still block a walkable cell.
+
+A first edit uses the map's cell counts. On an existing height field, the brush uses the authored resolution and preserves elevation and overlay masks. Each gesture enters history once, including the automatic removal of decorative plants from newly paved or flooded tiles. Switch to **3D Edit** to inspect elevation and material overlays. This workflow edits native terrain. Use the [Tiled importer](../../docs/editor.md#import-tiled-maps) to bring in a separate Tiled asset.
+
+### Set up an atlas and animated actors
+
+1. Choose **2D Layout → Tiles → Atlas → Import PNG**. The PNG enters the project manifest. The art panel can also open an existing asset from **Content browser → Images**. Drop the image on a character to edit its sprite, or on empty ground to edit tile artwork. A drop opens a draft. **Apply** commits it as one undoable change.
+2. Enter columns, rows, symmetric outer margin and gap in image pixels. The remaining pixels must divide evenly. Click a frame or enter a zero-based index. For [the existing runner sheet](../beacon-relay/runner-atlas.png), use 3 columns and 2 rows. Each frame is 16 × 20 pixels.
+3. On **Tiles**, choose a surface and set its default frame. The first assignment initializes the six surfaces from consecutive frames, wrapping if needed. Choose **Connect** and select any combination of north, east, south and west. Each override matches exactly the neighbors with the same surface. No directions means an isolated tile. An unmatched combination uses the default. **Remove** clears one saved rule. **Unlink sheet** removes the scene's artwork and keeps the grid.
+4. For an animated water or road tile, set **Frames** and **Ticks / frame**. Ticks run at 50 Hz. Five ticks per frame gives ten frames per second. **Play in 2D** makes the flat view the runtime presentation. Switch to **Play in 3D** to retain the tile editor and use a spatial viewport in the player.
+5. Choose a scene object in the Outliner, then **Actor sprite**. Select the runner PNG, set the grid to 3 × 2, the first frame to 0 and the length to 6. Select loop, once or ping pong. **Mirror** flips horizontally. Select **Follow** to create a `CameraTarget2D`. Choose a zoom from 100% to 800%. At 100% the camera covers the viewport and clamps to the map edges. In Play, **Full map** switches to an overview. The portable player calls this button **Map**.
+6. Choose **Apply**, close the panel and **Save all**. Use **Play** to run against a private game world. The image and animation phase survive a checkpoint. When several cameras are enabled, the highest priority wins. The lowest placement ID breaks ties. Adjust priority, offsets, sprite width, vertical anchor and draw layer through the component inspector.
+
+Use **Save preset** on the Tiles or Actor sprite tab to create a new
+`.xratlas` from the applied settings. In another level, import the same PNG
+key and choose **Load preset** on the matching tab. This copies a tileset or
+a sprite into that level as a single undoable edit. A sprite preset omits
+the elapsed playback time, pause state and camera. Preset files hold
+logical image keys. They never supply a file to import automatically.
+
+### Name and preview sprite actions
+
+Select an actor with an applied sprite and open **Atlas → Actor sprite →
+Clips**. A clip owns a unique name, a start frame, a length, the number
+of simulation ticks per frame and a playback mode. Up to 32 clips share
+the actor's image and grid. Names are case sensitive and can use up to 64
+UTF-8 bytes. Changing the grid revalidates every clip on the sheet.
+
+After applying a clip, click **Edit frames**. Select a thumbnail or step
+with the arrows. The first thumbnail is frame 1 and the first atlas cell
+is cell 0. Change the cell, hold length and optional event marker. The
+playback speed applies to the actor. Use a negative percentage to reverse
+the clip. **Preview clip** plays a detached copy with the draft values.
+Pause to inspect the current image. **Apply changes** commits the edit
+before switching frames. **Reset frame** clears the override. Undo and
+redo restore the whole edit together.
+
+Try a three-frame `Swing`. Put `Strike` on the second frame for four
+ticks and `Recover` on the last frame. Attach `Appearance`, `Area2D` and
+[markers.xr](samples/markers.xr). The [frame marker ports](../../docs/game-development.md#frame-timing-and-markers)
+let the script monitor contacts only during that part of the swing. The
+preview never dispatches a contact or sound to your live level.
+
+Choose **New clip** and define `Idle` and `Cast`. For example, use frames
+0–2 on a loop for `Idle`, then 3–5 in one-shot mode for `Cast`. Choose
+**On start** to set initial playback. Removing the initial clip restores
+the base strip. The sprite preset contains both the base strip and the
+named clips. Reapplying a sprite preset starts at tick zero.
+
+Use [the clips example](samples/clips.xr) as an actor script. Its first
+tick requests `Cast`. The completion signal returns to `Idle`. The loop
+signal coalesces crossed cycles into one count during a reduced update.
+With **Follow pose** enabled, the existing `Animator` also selects a
+matching clip when the actor switches between idle, travel, cast, hurt
+and fallen poses. The option adds an Animator with default names if
+needed. A missing optional pose leaves the currently playing clip alone.
+The initially selected clip wins until the first pose transition.
+Use a matching Idle clip and leave **On start** off for automatic startup.
+
+### Paint independent art layers
+
+1. Open **2D Layout → Tiles → Layers**. The bottom row selects the ground or an art layer. Choose **New layer** to start another one. A layer ID must be unique and contain no spaces.
+2. Choose a PNG and grid. Click the tile, choose **Above actors** for roofs or **Below actors** for footprints. Set the opacity and draw order. **Apply** saves the setup and selects the brush. Layers can use different images.
+3. Paint, draw a box or flood fill. Use **Rotate 90°**, **Flip** and **Erase** in the lower toolbar. The eight orientations use the same transforms as [TileMap2D](../../docs/controls.md). Flood fill stops at a different frame or orientation. Each gesture can be undone.
+4. Reopen the layer, switch its visibility or lock it, and apply. Hidden and locked layers cannot be painted. Earlier entries in the same plane draw first. **References** can jump from an image to its layers, including those in other levels.
+
+Each map supports up to eight art layers. Layers share the terrain dimensions.
+Each cell is empty or a frame from 0 through 4095 within the chosen grid.
+A collision-free decorative canopy can cover an actor. Use the ground
+palette for traversal changes.
+
+### Attach a sound to a scene object
+
+Open **Content browser → Sounds → Import WAV**. Select a clip to inspect the
+waveform, duration and references. **Listen** auditions it. Select an actor
+and choose **Attach**, or drag the clip onto a sprite or object. The inspector
+opens the actor's `SoundSource`. Replacing a clip resets the cursor and
+keeps its bus, gain, spatial settings and playback flags.
+
+Set **Playing** for an automatic start. Enable **Looping** for ambience.
+Turn off **Spatial** for stereo music. Positional sound uses the inherited
+world pose, gain, range in centimeters and authored obstruction percentage.
+An enabled `SoundListener` with higher priority wins. Ties use the lowest
+placement ID. With no listener, the camera target, spawn or world origin
+provides the listening position. A listener's local X axis points right.
+Use [the mixer](../../crates/xrack-game-editor/README.md#audio-mixer) to
+configure the four buses.
+
+Studio accepts local WAV effects of up to 10 seconds and 16 MiB each. The
+decoded bank limit is 128 MiB. Use **Save all** to persist references and
+sources, then verify the [installed scene soundtrack](../../docs/game-readiness.md#render-scene-audio).
+Decoder and native output errors are separate. Hosts can inspect
+`Session::audio_error` without interrupting simulation.
+
+### Movement and rendering
+
+Tile connections do not change collision. Single-actor move orders use the base surfaces,
+the actor's collider radius when present, and swept segment checks. An unreachable order
+preserves the previous destination. A group order uses the existing squad navigator.
+Scripted velocity, rigid bodies and patrols each retain their own movement rules.
+
+The editor and portable host both use [board.xr](../../crates/xrack-game-editor/ui/studio/board.xr).
+It contains native `TileMap2D`, `Sprite2D` and `Camera2D` controls. A scene has one
+base tileset. A sprite may use a different PNG. The texture key is a logical reference
+such as `runner-atlas.png.xrtex`. **References** lists the levels and actors using the
+selected image. Reimport refuses an incompatible slice before replacing the live artwork.
 
 ### Grade a road
 
@@ -519,7 +641,7 @@ For a sublevel, select another scene, give the new layer a name and enter intege
 
 **Refresh objects** refreshes just the selected sublevel and its upstream sources. Stable destination IDs preserve external references. Relative moves applied after import survive subsequent refreshes. Choose **Reset offsets** to reset the position overrides. Older maps establish a position baseline on their first refresh. Refresh replaces other member edits with authored values. **Detach sublevel** or deleting the layer keeps the actors. Terrain, world settings, foliage, prefab definitions and cinematics stay in their own scenes.
 
-In an online scene use **Areas** to reserve the selected object's 128-unit cell for 60 seconds, renew it or release it. Each editor can hold one cell. The server enforces ownership on point creation, deletion, renaming, component and hierarchy edits, layer memberships and movement into or out of a reserved cell. Disconnect and timeout release the reservation. A refused reservation leaves the other editor's ownership unchanged. This is an object-editing lock, separate from asset reservations.
+In an online scene use **Areas** to reserve the 128-unit cells of the selection for 60 seconds. Each editor can hold up to 64 cells. Renew or release the complete set. The panel distinguishes a pending request, expiry, permission errors and a conflicting selection. The server enforces ownership on point creation, deletion, renaming, component and hierarchy edits, layer memberships and movement into or out of a reserved cell. Disconnect and timeout release the reservation. A refused reservation leaves the other editor's ownership unchanged. This is an object-editing lock, separate from asset reservations.
 
 ### Partitioned Play and static actors
 
@@ -593,7 +715,12 @@ During a debug session select **Pin sample** to retain one immutable execution s
 4. Use **Source .xr** to edit the same component, then **Check and apply**. The compiler checks each edit before it enters scene history. Repair a rejected text draft or use **Revert**. Apply before changing objects, saving the scene or playing. **Save as .xr** writes a new file from the text buffer and refuses to overwrite an existing path. Edit it in the XRack LSP and use **Import to object** to apply the file as one edit. One-time imports remain embedded when the project moves. Use a file link for continuous editing.
 5. To try movement, select a root with no collider or other motion controller, insert **Move** after tick, then use **Play** and **Return to scene**. The two inputs are velocities on X and Z. Stop to return to the authored position.
 
-The editable subset is a standalone, stateless XRack Object with the signal declarations and public tick signature in the sample. It supports immutable local bindings, integer, float and Boolean literals, references, unary and binary expressions, braced conditions with an optional else block, reflected field reads, registered host methods, event slots and host signal emissions. Limits are 8 KiB of source per object, 40 nodes including the entry, eight levels of statements and 64 distinct sources per scene. Imports, resource lookups, loops and general function bodies are outside this view. Use the regular XRack toolchain for other documents.
+The editable subset is a standalone, stateless XRack Object with the signal declarations and public tick signature in the sample. It supports immutable and mutable local bindings, assignments, integer, float and Boolean literals, references, unary, binary and conditional expressions, nested result calls, conditions with optional `else if` chains and an optional `else` block, reflected field reads, registered host methods, event slots and host signal emissions. Limits are 32 KiB of source per object, 128 nodes including the entry, eight levels of statements and 256 distinct sources per scene. Expression complexity is checked separately. Imports, resource lookups, loops and general function bodies are outside this view. Use the regular XRack toolchain for other documents.
+
+The graph preserves the spelling and comments in an `else if` chain.
+Replacing a condition edits only that expression. Adding another statement
+to the same false arm introduces braces to keep the new statement inside
+that arm. [The sound actor](samples/sound.xr) is a runnable example.
 
 A condition without an `else` branch exposes both outputs. Connecting the
 first action to the false output adds the missing block. Edits to the
@@ -609,6 +736,28 @@ The editor projects parser spans and token offsets onto cards. It stores only th
 | `drive(vx: int, vz: int)` | Request planar velocity for the next step, clamped to ±8 units per second on each axis. This simple controller yields to a manual destination or squad goal. |
 
 For pose, tilt and drive, the last emission of each signal in the tick wins. With no emission, appearance falls back to the current component value and requested velocity returns to zero.
+
+### Expressions inside script nodes
+
+The [Flipbook example](samples/flipbook.xr) uses the same source in the visual graph,
+interpreter and generated Rust. Attach `Appearance` and `Flipbook` to the actor.
+`root.sprite-frame()` reads the current frame. `root.play-sprite(first, frames)`
+starts a valid contiguous run at the actor's existing speed and mode.
+`root.pause-sprite(paused)` freezes or resumes the current phase.
+A one-shot emits `sprite-finished(frame)` once after the final frame's duration.
+
+An input expression can contain math functions, a conditional, a reflected read
+or a declared call returning a value. For example,
+`Math.clamp(root.read-int("Appearance", "scale"), 25, 300)` reads a field
+inside a computation. A skipped conditional arm or short-circuited operand
+does not invoke the callback. Fields still require literal component and
+field paths. Extracted pure functions cannot call a host or read actor state.
+
+### Mutable locals and persistent timers
+
+Select **let mut** to create a writable local, then select its statement and click **Set**. The new assignment initially retains the current value. Select its input to enter the desired expression. An assignment changes the value seen by subsequent reads, including reads after an if block. The declaration pin identifies the variable, and the execution wires determine when its value changes. [countdown.xr](samples/countdown.xr) runs in the interpreter and AOT tests.
+
+Local values live for a single invocation. For a persistent timer, attach **ActorTimer** from the component catalog. Set remaining ticks and optionally a repeat interval. At 50 Hz, 100 ticks equal two seconds. Under **Methods** use `start-timer(ticks, repeat)`, `pause-timer(paused)`, `timer-left()` and `stop-timer()`. Subscribe to `timer-elapsed(count, total)` to react without polling. Sleeping actors can deliver multiple expirations in one callback. The saved component retains the remaining time and total count, even if other actors share the same source.
 
 ### Debugging a running blueprint
 
@@ -699,6 +848,10 @@ The [events example](samples/events.xr) calls `turn-by` every fixed step and sub
 | Blackboard | remember-flag | |
 | Inventory | item-count, equip-item | loot-received |
 | CharacterMotor | read-velocity, set-velocity | |
+| Flipbook | play-sprite, pause-sprite, sprite-frame, play-clip, active-clip, has-clip | sprite-frame-changed, sprite-finished, clip-finished, clip-looped |
+| InputActions | has-action, action-held, action-pressed, action-released, input-movement, input-look | action-changed |
+| ActorTimer | start-timer, pause-timer, stop-timer, timer-left | timer-elapsed |
+| SoundSource | play-sound, stop-sound, pause-sound, sound-frame | sound-finished |
 | QuestLog | | quest-advanced |
 | Feedback | | play-cue |
 
@@ -708,9 +861,12 @@ The [motor example](samples/motor.xr) reads and writes a reflected three-dimensi
 
 #### Registering a plugin interface
 
-After registering the component, expose methods and map ECS payloads to a target entity. Names are unique within a registry. Use XRack-compatible identifiers. Signatures support zero to two parameters and a single result or `()`. Use `i64`, `f64`, `bool` or `[f64; 3]`. Vectors use the existing `vector3d` DSL type. In a preview value box enter three finite coordinates separated by commas. In source use `Vector3D.new(2.0, 0.0, -1.0)`.
+After registering the component, expose methods and map ECS payloads to a target entity. Names are unique within a registry. Use XRack-compatible identifiers. Signatures support zero to two parameters and a single result or `()`. Use `i64`, `f64`, `bool`, `String` or `[f64; 3]`. Vectors use the existing `vector3d` DSL type. In a preview value box enter three finite coordinates separated by commas. In source use `Vector3D.new(2.0, 0.0, -1.0)`.
 
 ```rust
+registry.register_query::<Meter, (), i64>(
+    "Meter", "read-level", &[], |meter, ()| Ok(meter.level.into()),
+)?;
 registry.register_method::<Meter, (i64,), i64>(
     "Meter", "raise-by", &["amount"],
     |meter, (amount,)| {
@@ -842,13 +998,209 @@ The bar chart records the worst connected client lag over the last 96 steps. Reo
 
 During play, open **Diagnostics → Profiler**. The separate window retains up to 120 samples per stream. Click a bar to inspect a fixed step, use **Slow frames** to select the largest simulation plus extraction time and **Latest** to resume following. The 30, 60 and 120 buttons set the comparison budget only. **Freeze** leaves the game running.
 
-**Export CSV** creates a new `xrack-profile-*` directory beside the scene. Join `frames.csv` and `systems.csv` on the fixed-step frame number. `viewport.csv` uses renderer frame IDs. GPU timestamp results and presentation intervals arrive independently. The window excludes unavailable and truncated timings from percentiles and counts repeated presentation IDs once. Empty timing cells denote missing data. A headless run may have GPU times without any presentation data.
+**Export CSV** also writes `summary.json` with separate simulation, GPU and presentation data. It records percentiles, longest consecutive misses, the worst frame and its immediate neighbors. An unavailable clock is null. The export creates a new `xrack-profile-*` directory beside the scene. Join `frames.csv` and `systems.csv` on the fixed-step frame number. `viewport.csv` uses renderer frame IDs. GPU timestamp results and presentation intervals arrive independently. The window excludes unavailable and truncated timings from percentiles and counts repeated presentation IDs once. Empty timing cells denote missing data. A headless run may have GPU times without any presentation data.
 
 Play and single-step use the [shared native runtime](../../docs/open-world.md#unified-native-game-runtime). In 3D play mode, **ECS Diagnostics** shows simulation and extraction time, network traffic and the last viewport frame with GPU timing, draw count and mesh and texture cache sizes. The viewport is sampled every 30 simulation ticks. GPU time is asynchronous and may be unavailable. A paused session can retain its last valid viewport sample.
 
 Choose **ECS Diagnostics → Render submission graph**. Click a stage to inspect its direct inputs and outputs. The graph uses the renderer's dependency declarations. The labels count command buffers submitted on the current thread since startup. These counters include other viewports on that thread and do not measure time. Return to ECS for system timings.
 
 For an asset conflict, use [the optional three-way block merge](../../docs/live-sessions.md#resolve-independently-edited-blocks) with the original base and your draft.
+
+## Edit gameplay data
+
+Open Arena and select **Game data** beside **Workbench**. Choose **Attributes**
+to see health, mana, power, armor and regeneration side by side. Select a cell,
+enter a value, and choose **Apply**. Click a column heading to sort. The input
+keeps its canonical string, including full-width integers. Use `true` and
+`false` for toggles.
+
+**Fill** updates the selected field on all matching actors in this scene,
+including matches on other pages. Check the count on the button first.
+The table skips actors without that field. Invalid values leave the scene
+and redo history unchanged. Use **Undo** to reverse a complete fill. **Save all**
+persists the result. Use [the JSON sheet](../../docs/game-readiness.md#review-and-apply-balance-data)
+to review changes across multiple scenes.
+
+**Test cast** starts a separate simulation using the selected actor's skill
+and target. It runs until the first tick with a matching effect, a rejection,
+or 150 ticks. It displays the effect count, damage, absorbed damage, target
+health, declared mana cost and remaining cooldown. It leaves the edited
+scene and the player's saves unchanged.
+
+### Configure local controls
+
+1. Open Arena. Select a cell belonging to the player in **Game data**, then
+   choose **Input actions**. Use the arrows beside the actor name and ID
+   to select another actor, including one without any numeric fields.
+2. Choose **Test inputs**. Press W and D together or tilt the left stick.
+   The highlighted actions and direction display use an isolated copy of
+   the bindings. Escape ends the preview. No simulation or save is modified.
+3. Use **Attach input actions** to save the preset on the actor. Select a row
+   and click a key slot. Press a key to assign it, Backspace to clear it or
+   Escape to cancel. Choose a gamepad button from the list or press **Detect
+   button** and use one physical button. Conflicts are rejected by default.
+   Enable **Swap conflicting controls** to exchange two assignments.
+4. Enter a new action name and choose **Add**. The script uses the exact
+   action name. Update script references when renaming. The table, undo,
+   redo and **Save all** share the scene history.
+5. For a simple walking actor, choose **Enable top-down movement** and set
+   the speed and radius in centimeters. Close the table and play. WASD, the
+   arrow keys, the D-pad and the left stick can steer the actor. Releasing
+   input stops it. A ground click starts a route until the next manual input.
+
+For a physics character, attach `InputActions`, `Appearance`, `CharacterMotor`
+and [actions.xr](samples/actions.xr) on an independent actor without a
+top-down controller. The script reads the move vector and turns on an
+`interact` press. The [actor API](../../docs/game-development.md#named-actor-actions)
+describes action timing, device routing and save behavior.
+
+The portable player selects the first spawn with bindings, falling back
+to the first local input actor. It offers a virtual stick for directional
+movement. The touch button follows the character's named jump action,
+then `interact`, then a non-directional action on the south button.
+The controls hide while paused or during dialogue. Existing ground taps
+remain available outside them.
+
+### Edit collision shapes
+
+1. Select the actor and open **Game data → Collisions**. Use **2D** or
+   **3D** in the header to change dimension. The layer settings are shared.
+2. Select **Solid**, **Area** or **Probe**, then **Add**. A solid blocks
+   movement. An area receives enter, exit and crossing events. A probe
+   reports the nearest matching object. An actor can own all three.
+3. In 2D, drag in the local grid to move the shape or aim the probe. Each
+   completed drag is one undo step. In 3D, use the arrows to orbit and
+   **Edit local rotation** to adjust angles. The preview shows full
+   dimensions in centimetres and uses the same geometry as the viewport.
+4. In **Layers and masks**, add a filter and click layer numbers to toggle
+   membership and detection independently. The first bit is layer 1.
+5. Return to the viewport and enable **Collision**. Walk into the area.
+   The color changes while occupied. Check the probe's contact point
+   and surface normal. Disable the debug view before taking a clean shot.
+
+The probe tab has an **Ignore parent** toggle and an explicit exclusion
+list. Use the arrows to select another object, or enter its ID or unique
+name and choose **Find object**. Then click **Exclude** to ignore it.
+**Include again** reverses that choice. **Clear list** leaves
+the parent setting intact. Both 2D and 3D apply exclusions to thin rays
+and probes with a radius. Undo and redo apply to each edit. Try
+[scan.xr](samples/scan.xr) for the runtime equivalent.
+
+For a working gate, give an actor `Appearance`, `Area2D`, `Collider2D`
+and `RayCast2D`. Make its sensor larger than the door and attach
+[gate.xr](samples/gate.xr). For a 3D detector, use `Appearance`,
+`Area3D`, `RayCast3D` and [sensors.xr](samples/sensors.xr).
+See [collisions and sensors](../../docs/game-development.md#collisions-and-sensors)
+for units, signal names and the difference between movement and query masks.
+
+### Tune a 3D character
+
+On a root actor without another controller, open **Game data → Character
+movement** and select **3D**. Choose **Enable local controls** to add a
+capsule and action bindings. The chart measures a held jump and a short
+tap on a flat floor at 50 Hz. Slopes and actual obstacles in the scene
+can alter the result. Change **Jump**, **Retained speed** and gravity,
+then check the peak height and landing time. Use **Capsule** for steps,
+support, floor snap and collision reports. Use **Air and walls** to allow
+a second jump or configure wall sliding and pushes.
+
+Choose **Add motor only** to drive motion from Rust or an actor script.
+[character.xr](samples/character.xr) expects `CharacterMotor`,
+`Appearance` and `InputActions`. It distinguishes a key press from its
+release and reacts to an actual landing.
+
+### Build a platform level
+
+1. In **2D layout → Tiles**, select ground and choose **Platforms**.
+   The green button above the map cycles through Auto, Empty, Solid,
+   One-way, two slope directions and Ladder. Use the existing stroke,
+   rectangle and flood tools. Auto removes an override. These edits
+   leave the art layers and top-down passability unchanged.
+2. Paint a solid floor below a spawn, a one-way ledge within jumping
+   distance and a vertical ladder. Place the character centre clear of
+   solid tiles. A level without a tileset or art layers can display the
+   collision tiles directly while prototyping.
+3. Open **Game data → Character movement** on the spawn. Switch to **2D**
+   and enable local controls. Set the body size, jump and climbing speed.
+   Try the [platform actor script](samples/platform.xr) with `Appearance`.
+4. Select another actor, switch to 2D and choose **Add moving platform**.
+   Set its width and top offset, then add a patrol to move it. The actor
+   position is the horizontal centre of the upper edge. Riders can inherit
+   the platform velocity at takeoff.
+5. Play. Use left and right to move, up and down to climb and Space to
+   jump with the default bindings. Press down and jump together to drop
+   through a one-way ledge. A ground click tests a sequence of walks,
+   climbs, drops and jumps. Manual input cancels the remaining sequence.
+   Check the [platform search limits](../../docs/game-development.md#platform-movement)
+   when a target cannot be reached.
+
+### Record a local Play session
+
+1. Save your project with an actor that has input actions. Press **Play**.
+   The footer shows **Record from start**. This restarts the simulation.
+2. Move with the keyboard or gamepad. Point orders, casts and dialogue
+   choices accepted before a completed step are included. Pause and step
+   through the simulation as needed.
+3. Choose **Finish recording**, then **Save replay** to a new `.xrreplay`
+   file. The editor keeps the most recent recording in memory. Save it
+   before leaving the project or recording a replacement.
+4. Click **Replay** or **Open replay**. A replay starts the matching scene
+   from its initial state. Choose **Take control** to continue interactively
+   from the current step. Finishing the replay pauses the simulation.
+5. Drag the timeline under the viewport or enter a step number. **−1**
+   and **+1** move one step. **Prev input** and **Next input** jump between
+   input changes and accepted commands, including changes too close together
+   to draw separately. The strip shows the selected player's action names.
+   A plus marks a press and a minus marks a release.
+6. A seek checks the replay from the start in small batches, retaining
+   the current world until the new step is ready. **Cancel seek** or a
+   replay error leaves the previous world paused. Script breakpoints can
+   stop a seek before its target. **Record here** keeps the verified prefix
+   and records new control input. Finish and save the branch under a new name.
+
+~~~sh
+editor="$(bazel info bazel-bin)/examples/game-editor/editor"
+"$editor" --project "$PROJECT" --verify-replay "$REPLAY"
+"$editor" snapshot --project "$PROJECT" --view replay --replay "$REPLAY" --ticks 50 --output step-50.png
+~~~
+
+The verifier and snapshot commands select the recorded level by name.
+An explicit zero-based `--scene` index must match it. Use `--view play`
+for the player viewport or `--view replay` for Studio's controls as well.
+Use a step at or before the end of the recording. See
+[export a replay with synchronized audio](../../docs/game-readiness.md#export-a-replay-with-synchronized-audio)
+for numbered GPU frames and a matching WAV.
+
+Version 2 files contain action names and compressed input samples for the
+local actors. They omit raw key names, device identifiers and saved games.
+They support 50 Hz input, up to 36,000 steps and 36,000 accepted commands
+within an 8 MiB file. The recorder also bounds the aggregate number of runs
+across actors. Checks cover the controlled actors' local transforms,
+appearance, selected combat values, platform and capsule motion and sprite
+animation. They also cover masks, gate state, observed area members, probe
+results and animation markers on scene objects. A mismatch stops at the
+first differing step. Arbitrary plugin state, rendered pixels and audio
+require separate checks. Existing version 1 network and
+checkpoint recordings keep their full-state verification.
+
+### Edit dialogue and branching choices
+
+1. Select **Game data → Dialogue**. Arrow buttons change the speaker. A track
+   belongs to one actor's reflected `Sequence` component.
+2. Choose **＋ Choice**. Enter a prompt and two distinct labels, then **Apply**.
+   This inserts a choice and two editable outcome lines. Select each result,
+   enter the response and choose a duration in ticks. A duration of 100 is two seconds.
+3. Destination numbers start at one. The exit follows the final beat.
+   Both choice destinations must point forward to different steps. A zero
+   next step on a normal line falls through. A failed fact condition waits
+   when the alternative is zero. **＋ Award** changes a named fact.
+4. Use **Preview choices** to follow either outcome with private facts.
+   **End preview** returns to the saved beats in the draft. Unreachable
+   rows are marked. An edit that would collapse two choice destinations
+   is rejected. A reflected sequence supports up to 64 beats.
+5. Close the data panel, save and play. Blocking choices take precedence
+   over timed lines. The desktop and touch players select simultaneous prompts
+   by stable actor ID. Delayed input for an earlier beat cannot choose a second outcome.
 
 ## Create and play a project
 
@@ -1077,3 +1429,7 @@ See [streaming and simulation](../../docs/open-world.md) for engine APIs and the
 In the animation workbench, select a clip and joint, then open **Layers** in the viewport. Choose Additive, Blend or Override and adjust weight in ten-point steps. The preview isolates the selected loop over the actor's idle clip when available. The layer is stored on the actor's Animator through the reflected AnimationLayers component. The quick editor changes only the first continuous normal-speed loop for that joint and clip. Pose triggers, envelopes and timed layers remain available in the component inspector. Use Undo or Redo to review the edit.
 
 Grading a road or painting a road, bridge or water surface clears decorative instances from newly covered cells in the same undo transaction. Existing pavement and the remaining vegetation are preserved. Saving and publishing regenerates the affected foliage proxy data from the retained source instances.
+
+### Automate a hierarchy edit
+
+A process plugin can return `Change::Reparent { id, parent }` for selected scene objects. Include the new parent in the selection or use None to detach. Studio preserves the world transform of spatial objects and validates the complete draft before replacing it. A hierarchy cycle, missing actor or out-of-selection target rejects the entire reply. A failed later change cannot commit an earlier rename or transform.

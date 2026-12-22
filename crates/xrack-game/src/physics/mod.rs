@@ -12,9 +12,20 @@ use xrack_runtime::{
 };
 
 mod camera;
+mod character;
+pub(crate) mod checkpoint;
+mod probes;
 pub use camera::{CameraSample, FollowCamera};
+pub use character::{
+    CharacterEvent, CharacterHit, CharacterStatus, JumpKind, JumpTrace, MotorOptions,
+};
+pub use probes::{Area3D, AreaEvent3D, RayCast3D, RayChanged3D, RayHit3D, VolumeShape};
 mod fracture;
+mod layers;
+pub use layers::{AreaPhase, CollisionLayers, CollisionObject, RayFilter};
 mod motors;
+pub(crate) mod planar;
+pub use planar::*;
 mod seats;
 pub use fracture::*;
 pub use motors::{CharacterMotor, Grounding, Tires, Vehicle, Wheel, WheelState};
@@ -79,6 +90,7 @@ pub struct Contact {
 }
 
 struct Bound {
+    layers: CollisionLayers,
     custom: Option<Colliders>,
     id: i64,
     spec: Body,
@@ -88,6 +100,7 @@ struct Bound {
 /// One bridge per simulation. Dynamic bodies must be roots. Collider sizes
 /// are in world units. Put arbitrary visual scale on child entities.
 pub struct PhysicsBridge {
+    plane: planar::Plane,
     physics: PhysicsWorld3D,
     simultaneous: bool,
     step: std::time::Duration,
@@ -95,6 +108,7 @@ pub struct PhysicsBridge {
     bodies: BTreeMap<Entity, Bound>,
     joints: BTreeMap<Entity, (Joint, i64, i64, i64)>,
     touching: BTreeSet<(Entity, Entity)>,
+    sensors: BTreeMap<Entity, probes::Sensor>,
 }
 
 fn error(message: &str) -> GameError {
@@ -108,12 +122,14 @@ impl PhysicsBridge {
         let physics = PhysicsWorld3D::new(gravity, delta.as_secs_f64());
         Ok(Self {
             physics,
+            plane: Default::default(),
             simultaneous: false,
             step: delta,
             characters: BTreeMap::new(),
             bodies: BTreeMap::new(),
             joints: BTreeMap::new(),
             touching: BTreeSet::new(),
+            sensors: BTreeMap::new(),
         })
     }
     /// Resolve large groups of character motors against a common pose
@@ -123,10 +139,16 @@ impl PhysicsBridge {
     }
 
     pub fn body_count(&self) -> usize {
-        self.bodies.len() + self.characters.len()
+        self.bodies.len() + self.characters.len() + self.plane.counts().0
     }
     pub fn joint_count(&self) -> usize {
-        self.joints.len()
+        self.joints.len() + self.plane.counts().1
+    }
+    pub fn planar_counts(&self) -> (usize, usize) {
+        self.plane.counts()
+    }
+    pub fn joint_2d(&self, entity: Entity) -> Option<ConstraintSample2D> {
+        self.plane.sample(entity)
     }
     fn create(
         &self,
@@ -213,6 +235,17 @@ impl PhysicsBridge {
             } else {
                 self.bodies[&id].id
             };
+            let layers = CollisionLayers::of(w, id);
+            if (replace || old.is_none_or(|b| b.layers != layers))
+                && !self
+                    .physics
+                    .set_collision_layers(handle, layers.layer, layers.mask)
+            {
+                if replace {
+                    self.physics.remove(handle);
+                }
+                return Err(error("invalid body collision layers"));
+            }
             match spec.mode {
                 BodyMode::Dynamic { .. }
                     if replace || old.is_some_and(|v| v.pose != pose || v.velocity != velocity) =>
@@ -241,6 +274,7 @@ impl PhysicsBridge {
             if let Some(old) = self.bodies.insert(
                 id,
                 Bound {
+                    layers,
                     id: handle,
                     custom: w.get::<Colliders>(id).cloned(),
                     spec,
@@ -287,17 +321,20 @@ impl PhysicsBridge {
 }
 impl GameHost for PhysicsBridge {
     fn shutdown(&mut self) {
+        self.plane = Default::default();
         self.physics.clear();
         self.characters.clear();
         self.bodies.clear();
         self.joints.clear();
         self.touching.clear();
+        self.sensors.clear();
     }
     fn physics(&mut self, w: &mut World, time: FixedTime) -> Result<(), GameError> {
         if time.delta != self.step {
             return Err(GameError::InvalidStep);
         }
         self.reconcile(w)?;
+        self.plane.step(w, time.delta)?;
         self.motors(w)?;
         let executor: Option<xrack_runtime::CharacterExecutor> = if self.simultaneous {
             Some(xrack_ecs::run_batch)
@@ -308,7 +345,7 @@ impl GameHost for PhysicsBridge {
             return Err(error("physics step failed"));
         }
         let handles: BTreeMap<_, _> = self.bodies.iter().map(|(&id, b)| (b.id, id)).collect();
-        self.sync_characters(w, &handles);
+        self.sync_characters(w, &handles)?;
         let mut contacts = BTreeSet::new();
         for (&id, b) in &mut self.bodies {
             for handle in self.physics.contact_bodies(b.id) {
@@ -337,6 +374,7 @@ impl GameHost for PhysicsBridge {
             }
         }
         self.seats(w)?;
+        self.observe(w, time)?;
         for &(a, b) in self.touching.difference(&contacts) {
             w.send(Contact {
                 a,

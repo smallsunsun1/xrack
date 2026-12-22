@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 pub const PAGE: usize = 12;
 pub const MAX_EDITS: usize = 32;
 pub const MAX_SIGNALS: usize = 16;
-pub const MAX_TEXT: usize = 1024;
+pub const MAX_TEXT: usize = xrack_ecs::Scalar::MAX_TEXT;
 pub const MAX_PATH: usize = 256;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -158,25 +158,90 @@ pub struct Signature {
     pub result: Option<Kind>,
 }
 
+/// Use JSON quoting for commas, escaped quotes and significant spaces.
+pub(crate) fn text_argument(s: &str) -> Option<String> {
+    let value = if s.starts_with('"') {
+        serde_json::from_str::<String>(s).ok()?
+    } else {
+        s.into()
+    };
+    xrack_ecs::Scalar::valid_text(&value).then_some(value)
+}
 impl Signature {
-    /// The remote inspector has one comma-separated input for the whole call.
-    /// A vector occupies three coordinates but one wire argument.
+    /// A vector occupies three coordinates but one wire argument. Quoted
+    /// text follows JSON string syntax and is parsed before splitting.
     pub fn parse_arguments(&self, text: &str) -> Option<Vec<Value>> {
-        if text.trim().is_empty() {
-            return self.args.is_empty().then(Vec::new);
+        let mut rest = text.trim();
+        let mut values = Vec::with_capacity(self.args.len());
+        for (index, (_, kind)) in self.args.iter().enumerate() {
+            if index > 0 {
+                rest = rest.strip_prefix(',')?.trim_start();
+            }
+            if rest.is_empty() {
+                return None;
+            }
+            if *kind == Kind::Text && rest.starts_with('"') {
+                let mut reader = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+                let value = reader.next()?.ok()?;
+                if !xrack_ecs::Scalar::valid_text(&value) {
+                    return None;
+                }
+                rest = rest[reader.byte_offset()..].trim_start();
+                values.push(Value::Text(value));
+            } else {
+                let mut end = 0;
+                for column in 0..if *kind == Kind::Vector3D { 3 } else { 1 } {
+                    if column > 0 {
+                        if rest.as_bytes().get(end) != Some(&b',') {
+                            return None;
+                        }
+                        end += 1;
+                    }
+                    end += rest[end..].find(',').unwrap_or(rest.len() - end);
+                }
+                let part = rest[..end].trim();
+                if part.is_empty() {
+                    return None;
+                }
+                values.push(if *kind == Kind::Text {
+                    Value::Text(text_argument(part)?)
+                } else {
+                    Value::parse(*kind, part)?
+                });
+                rest = rest[end..].trim_start();
+            }
         }
-        let mut fields = text.split(',').map(str::trim);
-        let mut values = Vec::new();
-        for (_, kind) in &self.args {
-            values.push(match kind {
-                Kind::Vector3D => Value::coordinates(&mut fields)?,
-                _ => Value::parse(*kind, fields.next()?)?,
-            });
-        }
-        fields.next().is_none().then_some(values)
+        rest.is_empty().then_some(values)
     }
 }
 
+#[test]
+fn quoted_text_uses_one_wire_slot_and_obeys_host_limits() {
+    let sig = Signature {
+        name: "cue".into(),
+        signal: false,
+        args: vec![("tag".into(), Kind::Text), ("point".into(), Kind::Vector3D)],
+        result: None,
+    };
+    assert_eq!(
+        sig.parse_arguments(r#""Left, up", 2, 4, 1"#),
+        Some(vec![
+            Value::Text("Left, up".into()),
+            Value::Vector3D([2., 4., 1.])
+        ])
+    );
+    assert_eq!(
+        sig.parse_arguments("Idle,0,1,-2").unwrap()[0],
+        Value::Text("Idle".into())
+    );
+    for bad in ["Idle,1,2", "Idle,1,2,3,", "\"bad,1,2,3", "a\0,1,2,3"] {
+        assert!(sig.parse_arguments(bad).is_none());
+    }
+    assert!(
+        sig.parse_arguments(&format!("{},1,2,3", "a".repeat(MAX_TEXT + 1)))
+            .is_none()
+    );
+}
 #[test]
 fn remote_arguments_follow_the_typed_signature() {
     let mut sig = Signature {

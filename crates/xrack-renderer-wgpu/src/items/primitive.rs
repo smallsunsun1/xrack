@@ -508,6 +508,13 @@ impl Renderer {
         context: PaintContext<'_>,
         source: &str,
     ) -> Result<(), String> {
+        if cfg!(all(
+            target_arch = "wasm32",
+            target_os = "unknown",
+            not(feature = "web-shaders")
+        )) {
+            return Err("Custom WGSL effects require the web-shaders feature".into());
+        }
         let limit = xrack_runtime::SHADER_EFFECT_TEXTURE_LIMIT;
         if node.strings("texture-inputs").len() > limit {
             return Err(format!(
@@ -1081,6 +1088,9 @@ impl Renderer {
         (layout, paint_frame): (&LayoutNode, crate::PaintFrame<'_>),
         output_mode: SceneOutput<'_>,
     ) -> Result<Option<crate::scene3d::retained_view::ViewOutput>, String> {
+        if !crate::SCENE_3D_ENABLED {
+            return Err("3D texture sources require the web-3d feature".into());
+        }
         use crate::scene3d::retained_view::{Sampling, ViewInputs, ViewOutput, ViewTexture};
         let _scene = crate::encoding::span(crate::encoding::Phase::Scene);
 

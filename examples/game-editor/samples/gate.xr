@@ -1,0 +1,43 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback set-solid-enabled(enabled: bool);
+    callback set-pose(yaw: int, scale: int);
+    callback orient(pitch: int, roll: int);
+    callback body-count() -> int;
+    callback overlaps-body(id: int) -> bool;
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 {
+            root.set-solid-enabled(true);
+        }
+    }
+
+    signal body-entered(id: int);
+    on root.body-entered(id) => {
+        if root.overlaps-body(id) {
+            root.set-solid-enabled(false);
+            root.set-pose(90, 75);
+        }
+    }
+
+    signal body-exited(id: int);
+    on root.body-exited(id) => {
+        if root.body-count() == 0 {
+            root.set-solid-enabled(true);
+            root.set-pose(0, 100);
+        }
+    }
+
+    signal body-crossed(id: int);
+    on root.body-crossed(id) => {
+        root.orient(0, 15);
+    }
+
+    signal ray-changed(previous: int, current: int);
+    on root.ray-changed(previous, current) => {
+        root.orient(current > 0 ? 15 : 0, 0);
+    }
+}

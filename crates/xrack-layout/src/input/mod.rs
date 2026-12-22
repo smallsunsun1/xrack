@@ -97,7 +97,8 @@ use hit_testing::{hit, hit_subtree};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ButtonGroupMembership, Component, ControlAction, DialogRole, DrawerEdge, FocusHandle,

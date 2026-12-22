@@ -21,6 +21,9 @@ const BUDGET: usize = 32 << 20;
 pub struct CellUsage {
     pub total: usize,
     pub wanted: usize,
+    pub observers: usize,
+    pub missing_near: usize,
+    pub prefetched: usize,
     pub active: usize,
     pub resident_bytes: usize,
     pub loading_bytes: usize,
@@ -40,7 +43,11 @@ pub(super) struct Pages {
     charges: BTreeMap<Cell, usize>,
     stream: TerrainStream<Batch>,
     wanted: Vec<TerrainCell>,
-    center: Option<Cell>,
+    centers: Vec<Cell>,
+    forecast: Vec<Cell>,
+    near: usize,
+    visible: usize,
+    view_changed: bool,
 }
 fn cell(at: [f64; 3]) -> io::Result<Cell> {
     Ok(WorldPosition::new([0, 0], at)?.cell)
@@ -78,7 +85,11 @@ impl Pages {
             charges,
             stream: TerrainStream::with_workers(BUDGET, 2),
             wanted: Vec::new(),
-            center: None,
+            centers: Vec::new(),
+            forecast: Vec::new(),
+            near: 0,
+            visible: 0,
+            view_changed: false,
         }))
     }
     fn read(file: &Mutex<SceneArchive>, db: &AssetDatabase, at: Cell) -> io::Result<Batch> {
@@ -151,48 +162,90 @@ impl Pages {
             })
             .collect()
     }
-    fn plan(&mut self, at: [f64; 3]) -> io::Result<()> {
-        let center = cell(at)?;
-        if self.center == Some(center) {
+    fn plan(&mut self, observers: &[[f64; 3]], ahead: &[[f64; 3]]) -> io::Result<()> {
+        if observers.is_empty() || observers.len() > 32 || ahead.len() > 32 {
+            return Err(invalid(
+                "Supply 1 to 32 cell observers and at most 32 forecast positions",
+            ));
+        }
+        let canonical = |v: &[[f64; 3]]| -> io::Result<Vec<Cell>> {
+            let mut cells = v
+                .iter()
+                .copied()
+                .map(cell)
+                .collect::<io::Result<Vec<_>>>()?;
+            cells.sort_unstable();
+            cells.dedup();
+            Ok(cells)
+        };
+        let centers = canonical(observers)?;
+        let forecast = canonical(ahead)?;
+        if self.centers == centers && self.forecast == forecast {
             return Ok(());
         }
-        let plan = CellPlan::build(
-            &[StreamingSource {
-                center,
-                full: 1,
-                reduced: 2,
-                background: 2,
-                retain: 2,
-            }],
-            std::iter::empty(),
-        )?;
+        let ring = |centers: &[Cell], radius: u8| {
+            CellPlan::build(
+                &centers
+                    .iter()
+                    .map(|&center| StreamingSource {
+                        center,
+                        full: 1,
+                        reduced: radius,
+                        background: radius,
+                        retain: radius,
+                    })
+                    .collect::<Vec<_>>(),
+                std::iter::empty(),
+            )
+        };
+        let front = ring(&centers, 2)?;
+        let predicted = ring(&forecast, 1)?;
         let mut remaining = BUDGET;
         let mut wanted = Vec::new();
-        for &[x, z] in plan.cells() {
-            if let Some(&bytes) = self.charges.get(&[x, z]) {
+        let mut near = 0;
+        for &[x, z] in front.cells() {
+            let coord = [x, z];
+            let required = front.tier(coord) == Some(xrack_game::partition::SimulationTier::Full);
+            if let Some(&bytes) = self.charges.get(&coord) {
                 if bytes <= remaining {
                     wanted.push(TerrainCell { x, z, lod: 0 });
                     remaining -= bytes;
-                } else if x.abs_diff(center[0]) <= 1 && z.abs_diff(center[1]) <= 1 {
+                    near += usize::from(required);
+                } else if required {
                     return Err(invalid("Visible cells exceed the player working set"));
                 }
             }
         }
-        self.center = Some(center);
+        let visible = wanted.len();
+        // Predicted content is lowest priority and stays outside the draw
+        // list until the real observer reaches the corresponding region.
+        for &[x, z] in predicted.cells() {
+            if front.tier([x, z]).is_none()
+                && let Some(&bytes) = self.charges.get(&[x, z])
+                && bytes <= remaining
+            {
+                wanted.push(TerrainCell { x, z, lod: 0 });
+                remaining -= bytes;
+            }
+        }
+        self.view_changed |= self.wanted[..self.visible] != wanted[..visible];
+        self.visible = visible;
         self.wanted = wanted;
+        self.near = near;
+        self.centers = centers;
+        self.forecast = forecast;
         Ok(())
     }
-    pub(super) fn prime(&mut self, at: [f64; 3]) -> io::Result<()> {
-        self.plan(at)?;
-        let center = cell(at)?;
-        let visible: Vec<_> = self
-            .wanted
+    fn showing(&self, tile: TerrainCell) -> bool {
+        self.centers
             .iter()
-            .copied()
-            .filter(|c| c.x.abs_diff(center[0]) <= 1 && c.z.abs_diff(center[1]) <= 1)
-            .collect();
+            .any(|p| tile.x.abs_diff(p[0]) <= 2 && tile.z.abs_diff(p[1]) <= 2)
+    }
+    pub(super) fn prime(&mut self, at: &[[f64; 3]]) -> io::Result<()> {
+        self.plan(at, &[])?;
+        let visible = &self.wanted[..self.near];
         self.stream
-            .update(&visible, visible.len(), |tile| {
+            .update(visible, visible.len(), |tile| {
                 let batch =
                     Self::read(&self.file, &self.db, key(tile)).map_err(|e| e.to_string())?;
                 Ok((batch, self.charges[&key(tile)]))
@@ -200,12 +253,13 @@ impl Pages {
             .map_err(io::Error::other)?;
         Ok(())
     }
-    fn advance(&mut self, at: [f64; 3]) -> io::Result<bool> {
-        self.plan(at)?;
+    fn advance(&mut self, observers: &[[f64; 3]], ahead: &[[f64; 3]]) -> io::Result<bool> {
+        self.plan(observers, ahead)?;
         let db = self.db.clone();
         let file = self.file.clone();
         let charges = &self.charges;
-        self.stream
+        let changed = self
+            .stream
             .update_async(
                 &self.wanted,
                 2,
@@ -217,7 +271,8 @@ impl Pages {
                     Self::read(&file, &db, key(tile)).map_err(|e| e.to_string())
                 },
             )
-            .map_err(io::Error::other)
+            .map_err(io::Error::other)?;
+        Ok(std::mem::take(&mut self.view_changed) || changed)
     }
     pub(super) fn verify(&self, mut ids: BTreeSet<u32>) -> io::Result<()> {
         for &at in self.charges.keys() {
@@ -231,8 +286,32 @@ impl Pages {
     }
 }
 impl PlayerSession {
+    pub(super) fn local_centers(&self) -> Vec<[f64; 3]> {
+        let s = &self.simulation.session;
+        let mut centers = Vec::new();
+        if let Some(c) = s.campaign() {
+            for player in &c.config.players {
+                if let Some(p) = c.actor(&player.id).and_then(|id| s.position(id)) {
+                    centers.push(p);
+                }
+            }
+        }
+        if centers.is_empty() {
+            centers.push(self.focus_position());
+        }
+        centers
+    }
     pub fn focus_position(&self) -> [f64; 3] {
         let session = &self.simulation.session;
+        if let Some(c) = session.campaign()
+            && let Some(anchor) = c
+                .config
+                .players
+                .iter()
+                .find_map(|p| c.actor(&p.id).and_then(|id| session.position(id)))
+        {
+            return anchor;
+        }
         session
             .scene
             .objects
@@ -242,8 +321,46 @@ impl PlayerSession {
             .unwrap_or_default()
     }
     pub fn update_cells(&mut self, observer: [f64; 3]) -> io::Result<bool> {
+        self.update_cell_views(&[observer], &[])
+    }
+    pub fn update_local_cells(&mut self) -> io::Result<bool> {
+        if self.pages.is_none() {
+            return Ok(false);
+        }
+        let centers = self.local_centers();
+        let s = &self.simulation.session;
+        let mut ahead = Vec::new();
+        if let Some(c) = s.campaign() {
+            let t = s.runtime.app.time();
+            for seat in &c.config.players {
+                if let Some(e) = c.actor(&seat.id).and_then(|id| s.entity(id))
+                    && let Some(m) = s
+                        .runtime
+                        .app
+                        .world
+                        .get::<xrack_game::transform::GlobalTransform>(e)
+                    && m.interpolates(t.tick)
+                {
+                    let a = m.sample(t.tick, 0.).origin();
+                    let b = m.current.origin();
+                    let look = 0.5 / t.delta.as_secs_f64();
+                    ahead.push([
+                        b.x + ((b.x - a.x) * look).clamp(-256., 256.),
+                        b.y,
+                        b.z + ((b.z - a.z) * look).clamp(-256., 256.),
+                    ]);
+                }
+            }
+        }
+        self.update_cell_views(&centers, &ahead)
+    }
+    pub fn update_cell_views(
+        &mut self,
+        observers: &[[f64; 3]],
+        ahead: &[[f64; 3]],
+    ) -> io::Result<bool> {
         match &mut self.pages {
-            Some(p) => p.advance(observer),
+            Some(p) => p.advance(observers, ahead),
             None => Ok(false),
         }
     }
@@ -255,16 +372,33 @@ impl PlayerSession {
         CellUsage {
             total: p.charges.len(),
             wanted: p.wanted.len(),
-            active: p.stream.cells().count(),
+            active: p
+                .stream
+                .cells()
+                .filter(|(tile, _)| p.showing(*tile))
+                .count(),
+            observers: p.centers.len(),
+            prefetched: p
+                .stream
+                .cells()
+                .filter(|(tile, _)| !p.showing(*tile))
+                .count(),
+            missing_near: p.wanted[..p.near]
+                .iter()
+                .filter(|&&tile| p.stream.token(tile).is_none())
+                .count(),
             resident_bytes: u.resident_bytes,
             loading_bytes: u.loading_bytes,
             evictions: u.evictions,
         }
     }
     pub fn static_visuals(&self) -> impl Iterator<Item = &StaticVisual> {
-        self.pages
-            .iter()
-            .flat_map(|p| p.stream.cells().flat_map(|(_, b)| b.iter()))
+        self.pages.iter().flat_map(|p| {
+            p.stream
+                .cells()
+                .filter(|(tile, _)| p.showing(*tile))
+                .flat_map(|(_, b)| b.iter())
+        })
     }
     pub fn verify_cells(&self) -> io::Result<()> {
         if let Some(p) = &self.pages {

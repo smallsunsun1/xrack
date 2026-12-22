@@ -1,8 +1,10 @@
 //! Release checks run on a disposable installation, never on the live
 //! editor session. Publish only the directory that was actually verified.
+mod inputs;
 mod mobile;
 use super::{Editor, GameProfile, invalid, project, workbench};
 use crate::ProjectDocument;
+pub use inputs::ReleasePreset;
 use serde::Serialize;
 use std::{fs, io, path::Path};
 use xrack_game::{GameSession, save::SceneSave};
@@ -25,6 +27,7 @@ struct Check {
 }
 #[derive(Serialize)]
 struct ReplayCheck {
+    scripts: crate::logic::host::ScriptPreparation,
     level: String,
     checkpoint_bytes: usize,
     restored_tick: u64,
@@ -40,6 +43,9 @@ pub struct PreflightReport {
     project_type: &'static str,
     ticks_per_level: u32,
     incremental: bool,
+    preset: ReleasePreset,
+    input_bytes: u64,
+    inputs: Vec<inputs::Input>,
     cooked_files: usize,
     installed_files: usize,
     levels: Vec<String>,
@@ -88,9 +94,9 @@ pub fn preflight_project(
 
 #[derive(serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct TrialBatch {
+pub struct TrialBatch<E = crate::ipc::Input> {
     pub steps: u32,
-    pub events: Vec<crate::ipc::Input>,
+    pub events: Vec<E>,
 }
 
 impl TrialBatch {
@@ -98,14 +104,20 @@ impl TrialBatch {
     pub const MAX_BYTES: usize = 1 << 20;
     pub const MAX_BATCHES: usize = 14400;
 
-    fn validate(batches: &[Self], ticks: u32) -> io::Result<()> {
-        if !(1..=Self::MAX_TICKS).contains(&ticks)
-            || !(1..=Self::MAX_BATCHES).contains(&batches.len())
+    pub fn read(path: Option<&Path>, ticks: u32) -> io::Result<Vec<Self>> {
+        Self::read_checked(path, ticks, crate::ipc::Input::valid)
+    }
+}
+
+impl<E> TrialBatch<E> {
+    fn validate(batches: &[Self], ticks: u32, valid: fn(&E) -> bool) -> io::Result<()> {
+        if !(1..=TrialBatch::MAX_TICKS).contains(&ticks)
+            || !(1..=TrialBatch::MAX_BATCHES).contains(&batches.len())
             || batches.iter().any(|b| {
                 (b.steps == 0 && b.events.is_empty())
                     || b.steps > crate::ipc::MAX_STEPS
                     || b.events.len() > crate::ipc::MAX_EVENTS
-                    || !b.events.iter().all(crate::ipc::Input::valid)
+                    || !b.events.iter().all(valid)
             })
             || batches.iter().map(|b| b.steps).sum::<u32>() != ticks
         {
@@ -116,9 +128,16 @@ impl TrialBatch {
         Ok(())
     }
 
-    pub fn read(path: Option<&Path>, ticks: u32) -> io::Result<Vec<Self>> {
+    pub(super) fn read_checked(
+        path: Option<&Path>,
+        ticks: u32,
+        valid: fn(&E) -> bool,
+    ) -> io::Result<Vec<Self>>
+    where
+        E: serde::de::DeserializeOwned,
+    {
         use std::io::Read;
-        if !(1..=Self::MAX_TICKS).contains(&ticks) {
+        if !(1..=TrialBatch::MAX_TICKS).contains(&ticks) {
             return Err(invalid("Trial requires 1 to 7200 ticks"));
         }
         let Some(path) = path else {
@@ -132,19 +151,21 @@ impl TrialBatch {
         };
         let mut bytes = Vec::new();
         fs::File::open(path)?
-            .take(Self::MAX_BYTES as u64 + 1)
+            .take(TrialBatch::MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
-        if bytes.len() > Self::MAX_BYTES {
+        if bytes.len() > TrialBatch::MAX_BYTES {
             return Err(invalid("Trial input exceeds 1 MiB"));
         }
         let batches: Vec<Self> = serde_json::from_slice(&bytes)?;
-        Self::validate(&batches, ticks)?;
+        Self::validate(&batches, ticks, valid)?;
         Ok(batches)
     }
+}
 
+impl TrialBatch {
     pub fn write_new(path: &Path, batches: &[Self], ticks: u32) -> io::Result<()> {
         use std::io::Write;
-        Self::validate(batches, ticks)?;
+        Self::validate(batches, ticks, crate::ipc::Input::valid)?;
         let data = serde_json::to_vec(batches)?;
         if data.len() > Self::MAX_BYTES {
             return Err(invalid("Trial input exceeds 1 MiB"));
@@ -169,12 +190,34 @@ pub fn preflight_with_frames(
     root: &Path,
     profile: GameProfile,
     request: Preflight<'_>,
-    mut validate: impl FnMut(&ProjectDocument, &Path, u32) -> io::Result<()>,
+    validate: impl FnMut(&ProjectDocument, &Path, u32) -> io::Result<()>,
     renderer: Option<&mut dyn FnMut(super::Studio) -> io::Result<()>>,
     trial: Option<(TrialCheck, Option<&Path>)>,
 ) -> PreflightReport {
+    preflight_with_preset(
+        root,
+        profile,
+        request,
+        validate,
+        renderer,
+        trial,
+        ReleasePreset::default(),
+    )
+}
+pub fn preflight_with_preset(
+    root: &Path,
+    profile: GameProfile,
+    request: Preflight<'_>,
+    mut validate: impl FnMut(&ProjectDocument, &Path, u32) -> io::Result<()>,
+    renderer: Option<&mut dyn FnMut(super::Studio) -> io::Result<()>>,
+    trial: Option<(TrialCheck, Option<&Path>)>,
+    preset: ReleasePreset,
+) -> PreflightReport {
     let mut report = PreflightReport {
         schema: 1,
+        preset,
+        inputs: Vec::new(),
+        input_bytes: 0,
         target: request.target.into(),
         platform: std::env::consts::OS,
         architecture: std::env::consts::ARCH,
@@ -282,6 +325,9 @@ impl PreflightReport {
                 },
             )?;
         }
+        if connected && (self.preset.require_clean || self.preset.max_input_bytes.is_some()) {
+            return Err(invalid("Asset and draft checks require a Studio workspace"));
+        }
         if connected {
             self.levels = self.check("catalog", None, ProjectDocument::levels(&root))?;
             let host = self.check(
@@ -371,7 +417,23 @@ impl PreflightReport {
                 .declarations()
                 .map(|(key, v)| (key.into(), v))
                 .collect();
+            let ui = self.check(
+                "project_ui",
+                None,
+                crate::interface::ProjectInterface::load(&root, &catalog, &resolved),
+            )?;
+            let inputs = self.inspect_inputs(&root, &ui);
+            self.check("asset_inputs", None, inputs)?;
             if root.join(".xrack-recovery").try_exists()? {
+                if self.preset.require_clean {
+                    self.check::<()>(
+                        "recovery",
+                        None,
+                        Err(invalid(
+                            "Resolve the pending recovery draft before publishing",
+                        )),
+                    )?;
+                }
                 self.warnings
                     .push("A recovery draft exists. Only saved files were checked.");
             }
@@ -539,9 +601,10 @@ fn verify_scene(
 ) -> io::Result<ReplayCheck> {
     editor.validate_plugins(map)?;
     editor.inspector.validate(map)?;
+    crate::play::validate_audio(map, &editor.sounds)?;
     workbench::motion::validate(map, &editor.assets)?;
     let profile = editor.inspector.profile();
-    let mut game = profile.start(map, Default::default())?;
+    let mut game = profile.start_level(name, map, Default::default())?;
     if game
         .drive_to(ticks.into(), ticks)
         .map_err(io::Error::other)?
@@ -577,6 +640,7 @@ fn verify_scene(
         }
     }
     Ok(ReplayCheck {
+        scripts: game.actors.preparation,
         level: name.to_owned(),
         checkpoint_bytes: bytes.len(),
         restored_tick: ticks.into(),

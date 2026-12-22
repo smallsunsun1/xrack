@@ -45,12 +45,24 @@ fn voxelize(@builtin(global_invocation_id) gid:vec3u){
     var id=gid.y;
     if (frame.cache.w&0xf00u)!=0u {id=flags[gid.y];}
     else if (flags[id]&0x80000000u)==0u{return;}
+    cover_actor(id,gid.x);
+}
+
+// The direct path for dense, low-triangle proxy batches spreads eight
+// actors across the same workgroup. Partial repairs keep the original
+// indirect dispatch and compact row list.
+@compute @workgroup_size(8,8)
+fn voxelize_rows(@builtin(global_invocation_id) gid:vec3u){
+    if gid.y>=frame.counts.x || (flags[gid.y]&0x80000000u)==0u{return;}
+    cover_actor(gid.y,gid.x);
+}
+fn cover_actor(id:u32,triangle:u32){
     let actor=actors[id];
     // Camera-independent geometry prevents lighting changes at view LOD boundaries.
     let root=u32(actor.material.w)-1u;
     let range=ranges[min(root+(frame.work.w>>8u),ranges[root].end-1u)];
-    if gid.x>=range.count/3u{return;}
-    let base=range.first+gid.x*3u;
+    if triangle>=range.count/3u{return;}
+    let base=range.first+triangle*3u;
     let p=posed_point(actor,id,base);
     let q=posed_point(actor,id,base+1u);
     let r=posed_point(actor,id,base+2u);

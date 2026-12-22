@@ -1,10 +1,6 @@
 use crate::{Image, ImageAsset, ImageFormat, LoadedAnimation, Node, Property};
-use std::{
-    collections::BTreeMap,
-    fmt,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, fmt, rc::Rc, time::Duration};
+use web_time::Instant;
 
 /// A composited frame and its exclusive end on the source's timeline.
 #[derive(Debug, PartialEq, Eq)]

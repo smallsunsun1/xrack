@@ -121,15 +121,34 @@ impl WeakLoadedImage {
 struct LoadedImageSource {
     id: u64,
     format: ImageFormat,
-    bytes: Vec<u8>,
+    data: ImageStorage,
     size: [u32; 2],
-    canvas_pixels: Option<TextureData2D>,
     sampling_window: Option<[u32; 4]>,
+}
+
+enum ImageStorage {
+    Bytes(Vec<u8>, Option<TextureData2D>),
+    Texture(TextureData2D),
 }
 
 impl LoadedImage {
     pub fn new(format: ImageFormat, bytes: Vec<u8>, size: [u32; 2]) -> Self {
-        Self::from_parts(format, bytes, size, None, None)
+        Self::from_parts(format, ImageStorage::Bytes(bytes, None), size, None)
+    }
+
+    /// View immutable texture pixels directly, retaining their allocation for
+    /// image, sprite, tile map and canvas consumers.
+    pub fn from_texture(pixels: TextureData2D) -> Option<Self> {
+        if !pixels.is_valid() {
+            return None;
+        }
+        let size = [pixels.width() as u32, pixels.height() as u32];
+        Some(Self::from_parts(
+            ImageFormat::Rgba8,
+            ImageStorage::Texture(pixels),
+            size,
+            None,
+        ))
     }
 
     /// Create an image from tightly packed, straight-alpha RGBA8 pixels.
@@ -155,7 +174,14 @@ impl LoadedImage {
         let [width, height] = size;
         (TextureData2D::accepts_size(size)
             && rgba.len() as u64 == u64::from(width) * u64::from(height) * 4)
-            .then(|| Self::from_parts(ImageFormat::Rgba8, rgba, size, None, window))
+            .then(|| {
+                Self::from_parts(
+                    ImageFormat::Rgba8,
+                    ImageStorage::Bytes(rgba, None),
+                    size,
+                    window,
+                )
+            })
     }
 
     #[doc(hidden)]
@@ -166,7 +192,7 @@ impl LoadedImage {
     #[doc(hidden)]
     pub fn from_canvas_raster(format: ImageFormat, bytes: Vec<u8>, pixels: TextureData2D) -> Self {
         let size = [pixels.width() as u32, pixels.height() as u32];
-        Self::from_parts(format, bytes, size, Some(pixels), None)
+        Self::from_parts(format, ImageStorage::Bytes(bytes, Some(pixels)), size, None)
     }
 
     #[expect(
@@ -175,9 +201,8 @@ impl LoadedImage {
     )]
     fn from_parts(
         format: ImageFormat,
-        bytes: Vec<u8>,
+        data: ImageStorage,
         size: [u32; 2],
-        canvas_pixels: Option<TextureData2D>,
         sampling_window: Option<[u32; 4]>,
     ) -> Self {
         static NEXT_IMAGE: AtomicU64 = AtomicU64::new(1);
@@ -188,9 +213,8 @@ impl LoadedImage {
             source: Arc::new(LoadedImageSource {
                 id,
                 format,
-                bytes,
+                data,
                 size,
-                canvas_pixels,
                 sampling_window,
             }),
             edges: None,
@@ -258,7 +282,10 @@ impl LoadedImage {
 
     #[doc(hidden)]
     pub fn canvas_pixels(&self) -> Option<&TextureData2D> {
-        self.source.canvas_pixels.as_ref()
+        match &self.source.data {
+            ImageStorage::Bytes(_, canvas) => canvas.as_ref(),
+            ImageStorage::Texture(pixels) => Some(pixels),
+        }
     }
 
     pub(crate) fn with_nine_slice(mut self, edges: NineSlice) -> Result<Self, InvalidNineSlice> {
@@ -270,7 +297,10 @@ impl LoadedImage {
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.source.bytes
+        match &self.source.data {
+            ImageStorage::Bytes(bytes, _) => bytes,
+            ImageStorage::Texture(pixels) => pixels.rgba(),
+        }
     }
 }
 
@@ -283,7 +313,7 @@ impl PartialEq for LoadedImage {
                 || (self.source.size == other.source.size
                     && self.source.format == other.source.format
                     && self.sampling_window() == other.sampling_window()
-                    && self.source.bytes == other.source.bytes))
+                    && self.bytes() == other.bytes()))
     }
 }
 
@@ -449,4 +479,20 @@ impl ImageAsset {
             edges,
         })
     }
+}
+
+#[test]
+fn texture_views_share_storage_and_compare_by_content() {
+    let t = TextureData2D::from_rgba8(2, 1, vec![2; 8]);
+    let view = LoadedImage::from_texture(t.clone()).unwrap();
+    assert!(std::ptr::eq(view.bytes(), t.rgba()));
+    assert_eq!(view.canvas_pixels(), Some(&t));
+    assert_eq!(view, LoadedImage::from_rgba8([2, 1], vec![2; 8]).unwrap());
+    assert_ne!(
+        view,
+        LoadedImage::from_texture(TextureData2D::from_rgba8(2, 1, vec![3; 8])).unwrap()
+    );
+    drop(t);
+    assert_eq!(view.bytes(), &[2; 8]);
+    assert!(LoadedImage::from_texture(Default::default()).is_none());
 }

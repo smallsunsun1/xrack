@@ -76,6 +76,8 @@ pub struct RenderSlot {
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Extraction {
+    /// Pose rows sampled from a validated translation interval on this frame.
+    pub translated: usize,
     pub visible: usize,
     pub inserted: usize,
     pub removed: usize,
@@ -163,7 +165,7 @@ impl RenderSchema {
                 project(self.mask, |k| self.rules.get(&k), w, id, time, alpha)?
             {
                 rows.entry(key).or_default().push(row);
-                if interpolate {
+                if interpolate.is_some() {
                     moving.insert(id);
                 }
             }
@@ -254,6 +256,16 @@ fn actor_from_pose(
         phase: clip.phase,
     })
 }
+#[derive(Clone, Copy)]
+enum Movement {
+    Translation([[f64; 3]; 2]),
+    Transform,
+}
+#[derive(Default)]
+struct MotionCache {
+    key: Option<(Revision, FixedTime, u64)>,
+    rows: Vec<(RenderSlot, Movement)>,
+}
 fn project<'a>(
     mask: Option<u64>,
     lookup: impl FnOnce(u32) -> Option<&'a ProjectionRules>,
@@ -261,7 +273,7 @@ fn project<'a>(
     id: Entity,
     time: FixedTime,
     alpha: f64,
-) -> Result<Option<(u32, Row, bool)>, String> {
+) -> Result<Option<(u32, Row, Option<Movement>)>, String> {
     let Some(model) = w.get::<Model>(id) else {
         return Ok(None);
     };
@@ -297,7 +309,20 @@ fn project<'a>(
             pickable: style.pickable,
             layers: style.layers,
         },
-        global.is_some_and(|g| g.interpolates(time.tick) && alpha < 1.),
+        global
+            .filter(|g| g.interpolates(time.tick) && alpha < 1.)
+            .map(|g| {
+                let offset = model.transform.origin();
+                if offset.x == 0.
+                    && offset.y == 0.
+                    && offset.z == 0.
+                    && let Some(interval) = g.translation_interval(time.tick)
+                {
+                    Movement::Translation(interval)
+                } else {
+                    Movement::Transform
+                }
+            }),
     )))
 }
 #[derive(Default)]
@@ -307,6 +332,7 @@ pub struct RenderWorld {
     cursor: Option<Revision>,
     layer_mask: Option<u64>,
     interpolating: BTreeSet<Entity>,
+    motion: MotionCache,
     last_sample: Option<(u64, f64)>,
     generation: u64,
     memory: WorldReservation,
@@ -428,6 +454,19 @@ impl RenderWorld {
     pub fn reservation(&self) -> WorldReservation {
         self.memory
     }
+    /// Inspect the last CPU-side instance sent to this render slot. The
+    /// game world still contains the exact last committed physics pose.
+    pub fn projected_actor(&self, id: Entity) -> Option<&Actor> {
+        let slot = self.slot(id)?;
+        let row = self
+            .assets
+            .get(&slot.asset)?
+            .batches
+            .get(slot.batch)?
+            .rows
+            .get(slot.row)?;
+        (row.id == id).then_some(&row.actor)
+    }
     pub fn batches(&self) -> impl Iterator<Item = (u32, usize, &GpuWorld)> {
         self.assets.iter().flat_map(|(&key, asset)| {
             asset
@@ -453,6 +492,7 @@ impl RenderWorld {
         self.cursor = None;
         self.generation = self.generation.wrapping_add(1);
         self.interpolating.clear();
+        self.motion = MotionCache::default();
         self.memory = WorldReservation::default();
     }
     /// Reconcile all rows on the next frame, for example after out-of-band
@@ -500,47 +540,103 @@ impl RenderWorld {
             return self.reconcile(w, time, alpha, budget);
         }
         let seconds = sample_seconds(time, alpha);
-        let mut dirty = BTreeSet::new();
-        if self.last_sample != Some((time.tick, alpha)) {
-            dirty.extend(self.interpolating.iter().copied());
-        }
-        macro_rules! track {
-            ($t:ty) => {
-                if w.component_changed::<$t>(cursor) {
-                    dirty.extend(w.changed::<$t>(cursor).map(|(id, _)| id));
-                }
-            };
-        }
-        track!(GlobalTransform);
-        track!(Model);
-        track!(RenderStyle);
-        track!(AnimationState);
         let mut edits = Vec::new();
-        for &id in &dirty {
-            let row = project(
-                self.layer_mask,
-                |k| self.assets.get(&k).map(|a| &a.rules),
-                w,
-                id,
-                time,
-                alpha,
-            )?;
-            match (row, self.slot(id)) {
-                (None, None) => {}
-                (Some((key, r, moving)), Some(slot)) if key == slot.asset => {
-                    let batch = &self.assets[&key].batches[slot.batch];
-                    batch.gpu.validate_instance(&r.actor, &r.binding, seconds)?;
-                    edits.push((slot, r, moving));
+        let mut translated = 0;
+        let inspected;
+        // Stable game ticks often span several display frames. Retain slot
+        // order, but never reuse it across page moves, style edits, component
+        // mutations, world replacement or a different fixed timestep.
+        let cached = alpha < 1.
+            && self.last_sample != Some((time.tick, alpha))
+            && self.motion.key == Some((w.revision(), time, self.generation))
+            && self.motion.rows.len() == self.interpolating.len();
+        if cached {
+            inspected = self.motion.rows.len();
+            edits.reserve(inspected);
+            for &(slot, kind) in &self.motion.rows {
+                let batch = &self.assets[&slot.asset].batches[slot.batch];
+                let mut row = batch.rows[slot.row];
+                match kind {
+                    Movement::Translation([a, b]) => {
+                        row.actor.position = std::array::from_fn(|i| {
+                            if alpha == 0. {
+                                a[i] as f32
+                            } else {
+                                (a[i] + (b[i] - a[i]) * alpha) as f32
+                            }
+                        });
+                        translated += 1;
+                    }
+                    Movement::Transform => {
+                        let Some((key, next, _)) = project(
+                            self.layer_mask,
+                            |k| self.assets.get(&k).map(|a| &a.rules),
+                            w,
+                            row.id,
+                            time,
+                            alpha,
+                        )?
+                        else {
+                            return self.reconcile(w, time, alpha, budget);
+                        };
+                        if key != slot.asset {
+                            return self.reconcile(w, time, alpha, budget);
+                        }
+                        row = next;
+                    }
                 }
-                _ => return self.reconcile(w, time, alpha, budget),
+                batch
+                    .gpu
+                    .validate_instance(&row.actor, &row.binding, seconds)?;
+                edits.push((slot, row, Some(kind)));
             }
+        } else {
+            let mut dirty = BTreeSet::new();
+            if self.last_sample != Some((time.tick, alpha)) {
+                dirty.extend(self.interpolating.iter().copied());
+            }
+            macro_rules! track {
+                ($t:ty) => {
+                    if w.component_changed::<$t>(cursor) {
+                        dirty.extend(w.changed::<$t>(cursor).map(|(id, _)| id));
+                    }
+                };
+            }
+            track!(GlobalTransform);
+            track!(Model);
+            track!(RenderStyle);
+            track!(AnimationState);
+            inspected = dirty.len();
+            edits.reserve(inspected);
+            for &id in &dirty {
+                let row = project(
+                    self.layer_mask,
+                    |k| self.assets.get(&k).map(|a| &a.rules),
+                    w,
+                    id,
+                    time,
+                    alpha,
+                )?;
+                match (row, self.slot(id)) {
+                    (None, None) => {}
+                    (Some((key, r, moving)), Some(slot)) if key == slot.asset => {
+                        let batch = &self.assets[&key].batches[slot.batch];
+                        batch.gpu.validate_instance(&r.actor, &r.binding, seconds)?;
+                        edits.push((slot, r, moving));
+                    }
+                    _ => return self.reconcile(w, time, alpha, budget),
+                }
+            }
+            edits.sort_unstable_by_key(|(slot, _, _)| (slot.asset, slot.batch, slot.row));
+            self.motion.rows.clear();
+            self.motion.key = None;
         }
         let mut stats = Extraction {
-            inspected: dirty.len(),
+            inspected,
+            translated,
             visible: self.locations.len(),
             ..Default::default()
         };
-        edits.sort_unstable_by_key(|(slot, _, _)| (slot.asset, slot.batch, slot.row));
         let mut changes = Vec::new();
         for group in edits.chunk_by(|(a, _, _), (b, _, _)| a.asset == b.asset && a.batch == b.batch)
         {
@@ -558,10 +654,13 @@ impl RenderWorld {
             }
             batch.gpu.update_actors(&changes)?;
             for &(slot, row, moving) in group {
-                if moving {
-                    self.interpolating.insert(row.id);
-                } else {
-                    self.interpolating.remove(&row.id);
+                if !cached {
+                    if let Some(track) = moving {
+                        self.interpolating.insert(row.id);
+                        self.motion.rows.push((slot, track));
+                    } else {
+                        self.interpolating.remove(&row.id);
+                    }
                 }
                 let prior = batch.rows[slot.row];
                 if prior != row {
@@ -579,6 +678,7 @@ impl RenderWorld {
         }
         self.cursor = Some(w.revision());
         self.last_sample = Some((time.tick, alpha));
+        self.motion.key = Some((w.revision(), time, self.generation));
         Ok(stats)
     }
     fn reconcile(
@@ -736,6 +836,8 @@ impl RenderWorld {
         stats.removed = self.locations.len() + stats.inserted - stats.visible;
         stats.released = previous + stats.allocated - stats.batches;
         self.locations = locations;
+        self.motion.key = None;
+        self.motion.rows.clear();
         self.interpolating = moving;
         self.cursor = Some(w.revision());
         self.last_sample = Some((time.tick, alpha));

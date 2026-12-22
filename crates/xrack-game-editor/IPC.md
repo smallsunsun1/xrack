@@ -156,7 +156,16 @@ Use `#[inspect(read_only)]` or `#[inspect(skip)]` for sensitive fields.
    replace the player only after loading succeeds. On `Update::Live`,
    refresh the game's presentation and return the inspector. Registered
    methods must confine side effects to the detached receiver. Method and
-   signal signatures use XRack ECS types (`i64`, `f64`, `bool` and finite `[f64; 3]`).
+   signal signatures use XRack ECS types (`i64`, `f64`, `bool`, `String`
+   and finite `[f64; 3]`). A registered query reads the current receiver
+   without changing its revision or consuming an undo entry. All calls
+   use the same ownership and stale-selection checks.
+
+The existing `text` tag carries method and signal strings. Use JSON string
+quoting in the remote inspector for embedded commas or significant spaces,
+for example `"Walk, North", true`. Text is limited to 1,024 UTF-8 bytes and
+cannot contain a zero byte. An invalid argument or result rejects the call
+before publication. Invalid signal payloads contribute to the dropped count.
 
 See the [Ironwood host](../../examples/ironwood/game_host.rs) and its
 [explicit registrations](../../examples/ironwood/battle.rs). The generic

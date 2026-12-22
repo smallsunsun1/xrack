@@ -40,7 +40,7 @@ pub(in crate::scene3d) struct KinematicTarget {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::scene3d) struct CharacterControl {
+pub struct CharacterControl {
     pub radius: f64,
     pub segment_height: f64,
     pub movement: Vector3D,
@@ -179,7 +179,7 @@ impl CharacterControl {
         Character::capsule(self.radius, self.segment_height)
     }
 
-    fn prepare(&self, placement: Pose) -> Option<CharacterInput> {
+    pub(super) fn prepare(&self, placement: Pose) -> Option<CharacterInput> {
         let movement =
             placement.rotation * vector([self.movement.x, self.movement.y, self.movement.z])?;
         let gravity = match self.gravity {

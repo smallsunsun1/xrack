@@ -8,6 +8,8 @@ export component Tool inherits Button {
     in property <bool> accent: false;
     in property <bool> danger: false;
     in property <bool> play-action: false;
+    in property <bool> available: true;
+    enabled <- root.available;
     signal run();
     width: 98px; height: 34px; border-radius: 6px; border-width <- root.quiet && !root.active ? 0px:1px;
     border-color <- self.pressed ? #72b9dc : root.play-action ? #49c69b : root.accent ? #629df1 : root.active ? #446b9c : highlight.hovered ? #4a627e:#303f53; padding: 0px;
@@ -23,7 +25,7 @@ export component Tool inherits Button {
             Text {
                 horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; horizontal-alignment: center;
                 max-lines: 1; overflow <- elide; text <- root.title;
-                color <- root.play-action ? #aeffdc : root.danger ? #ff9691 : root.accent ? #ffffff : root.active ? #acd7ff : #d0dbea;
+                color <- !root.available ? #768697 : root.play-action ? #aeffdc : root.danger ? #ff9691 : root.accent ? #ffffff : root.active ? #acd7ff : #d0dbea;
                 font-weight: 580; font-size <- root.glyph == "" ? root.label-size : 12px;
             }
         }

@@ -1,0 +1,39 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback aim-ray-3d(target: vector3d);
+    callback ray-id-3d() -> int;
+    callback overlaps-body-3d(id: int) -> bool;
+    callback body-count-3d() -> int;
+    callback turn-by(degrees: int) -> int;
+    callback resize(percent: int);
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 {
+            root.aim-ray-3d(Vector3D.new(6.0, 0.0, 0.0));
+        }
+    }
+
+    signal ray-changed-3d(previous: int, current: int);
+    on root.ray-changed-3d(previous, current) => {
+        if current > 0 && current == root.ray-id-3d() {
+            let heading = root.turn-by(15);
+        }
+    }
+
+    signal body-entered-3d(id: int);
+    on root.body-entered-3d(id) => {
+        if root.overlaps-body-3d(id) {
+            root.resize(125);
+        }
+    }
+
+    signal body-exited-3d(id: int);
+    on root.body-exited-3d(id) => {
+        if root.body-count-3d() == 0 {
+            root.resize(100);
+        }
+    }
+}

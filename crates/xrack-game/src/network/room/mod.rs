@@ -2,10 +2,12 @@
 //! baseline followed by ordered deltas. A broken stream is never resumed.
 mod failover;
 mod handoff;
+mod prediction;
 use super::*;
 use crate::transport::{Channel, Event, Listener, invalid};
 pub use failover::{FailoverClient, RoomRegion, RoomRoutes, RoomUpdate};
 pub use handoff::{Coordinator, Replica, ReplicaStatus};
+pub use prediction::{PredictionStats, PredictiveClient};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{net::SocketAddr, sync::Arc};
 const HELLO: u8 = 1;
@@ -525,7 +527,7 @@ impl<S: DeserializeOwned> RoomClient<S> {
                     self.hello = Some((peer, stream, tick, horizon));
                 }
                 (FULL, Some((_, stream, tick, _))) if self.state.is_none() => {
-                    let state = StateFrame::read_from(packet.bytes.as_slice())?;
+                    let state = StateFrame::from_bytes(&packet.bytes)?;
                     if state.stream() != stream || state.tick() <= tick {
                         return Err(invalid("invalid server baseline"));
                     }
@@ -536,7 +538,7 @@ impl<S: DeserializeOwned> RoomClient<S> {
                     self.state
                         .as_mut()
                         .ok_or_else(|| invalid("missing baseline"))?
-                        .apply_delta(packet.bytes.as_slice())?;
+                        .apply_delta_bytes(&packet.bytes)?;
                     frames += 1;
                 }
                 (REFUSED, Some(_)) => {

@@ -82,7 +82,7 @@ pub(crate) struct ShadowBatch {
     buffers: [Buffer; 5],
     actor_count: u32,
     cull: Rc<Culling>,
-    indices: Option<Buffer>,
+    indices: Option<(Buffer, wgpu::IndexFormat)>,
     pipelines: Rc<RefCell<Vec<((wgpu::TextureFormat, bool), wgpu::RenderPipeline)>>>,
 }
 impl ShadowBatch {
@@ -221,8 +221,8 @@ impl ShadowBatch {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         let pass = pass.untracked_mut();
-        if let Some(indices) = &self.indices {
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        if let Some((indices, format)) = &self.indices {
+            pass.set_index_buffer(indices.slice(..), *format);
         }
         DrawTable::CASTERS.draw(
             pass,
@@ -293,7 +293,11 @@ impl Resources {
             ],
             count,
             actor_count: f.actors.len() as u32,
-            indices: self.indices.as_ref().map(|i| i.buffer.clone()),
+            indices: self
+                .shadow_indices
+                .as_ref()
+                .or(self.indices.as_ref())
+                .map(|i| (i.buffer.clone(), i.format)),
             cull: self.shadow.as_ref().map_or_else(
                 || Rc::new(Culling::new(self, catalog.virtual_shadows)),
                 |s| s.cull.clone(),

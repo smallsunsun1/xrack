@@ -1,5 +1,5 @@
 {
-  "checksum": "b2871b2b0516c4a3f481f37786d779adc0e9efdd837a913fbbfc16485b29b156",
+  "checksum": "3b68c72e6d2eea7015dd1d76c2a37745fc4bef587896fca7a2fe42c454af0a51",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -248,6 +248,20 @@
       "aarch64-pc-windows-msvc",
       "aarch64-unknown-linux-gnu",
       "wasm32-unknown-unknown",
+      "wasm32-wasip1",
+      "x86_64-apple-darwin",
+      "x86_64-linux-android",
+      "x86_64-pc-windows-msvc",
+      "x86_64-unknown-linux-gnu",
+      "x86_64-unknown-nixos-gnu"
+    ],
+    "cfg(not(all(target_arch = \"wasm32\", target_os = \"unknown\")))": [
+      "aarch64-apple-darwin",
+      "aarch64-apple-ios",
+      "aarch64-apple-ios-sim",
+      "aarch64-linux-android",
+      "aarch64-pc-windows-msvc",
+      "aarch64-unknown-linux-gnu",
       "wasm32-wasip1",
       "x86_64-apple-darwin",
       "x86_64-linux-android",
@@ -27206,18 +27220,64 @@
             "dx12",
             "metal",
             "naga-ir",
-            "serde",
             "std",
-            "trace",
             "vulkan",
             "wgsl"
           ],
           "selects": {
+            "aarch64-apple-darwin": [
+              "serde",
+              "trace"
+            ],
+            "aarch64-apple-ios": [
+              "serde",
+              "trace"
+            ],
+            "aarch64-apple-ios-sim": [
+              "serde",
+              "trace"
+            ],
+            "aarch64-linux-android": [
+              "serde",
+              "trace"
+            ],
+            "aarch64-pc-windows-msvc": [
+              "serde",
+              "trace"
+            ],
+            "aarch64-unknown-linux-gnu": [
+              "serde",
+              "trace"
+            ],
             "wasm32-unknown-unknown": [
               "web",
               "webgl",
               "webgpu",
               "wgpu-core"
+            ],
+            "wasm32-wasip1": [
+              "serde",
+              "trace"
+            ],
+            "x86_64-apple-darwin": [
+              "serde",
+              "trace"
+            ],
+            "x86_64-linux-android": [
+              "serde",
+              "trace"
+            ],
+            "x86_64-pc-windows-msvc": [
+              "serde",
+              "trace"
+            ],
+            "x86_64-unknown-linux-gnu": [
+              "serde",
+              "trace"
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              "serde",
+              "trace"
             ]
           }
         },
@@ -30994,9 +31054,33 @@
       "build_script_attrs": {},
       "common_attrs": {
         "crate_features": [
+          "default",
           "ecs",
-          "game"
+          "game",
+          "web-3d",
+          "web-formats",
+          "web-shaders",
+          "webgl"
         ],
+        "deps": {
+          "common": [],
+          "selects": {
+            "cfg(all(target_arch = \"wasm32\", target_os = \"unknown\"))": [
+              {
+                "id": "wasm-bindgen 0.2.130",
+                "target": "wasm_bindgen"
+              },
+              {
+                "id": "web-sys 0.3.107",
+                "target": "web_sys"
+              },
+              {
+                "id": "wgpu 30.0.0",
+                "target": "wgpu"
+              }
+            ]
+          }
+        },
         "edition": "2024",
         "extra_deps": [
           ":build_script_build"
@@ -31464,6 +31548,10 @@
           {
             "id": "unicode-segmentation 1.13.3",
             "target": "unicode_segmentation"
+          },
+          {
+            "id": "web-time 1.1.0",
+            "target": "web_time"
           }
         ],
         "edition": "2024"
@@ -31551,12 +31639,29 @@
     "xrack-media 0.15.0": {
       "common_attrs": {
         "crate_features": [
-          "default"
+          "default",
+          "ffmpeg"
         ],
         "deps": [
           {
             "id": "libloading 0.8.9",
             "target": "libloading"
+          },
+          {
+            "id": "lzma-rust2 0.25.0",
+            "target": "lzma_rust2"
+          },
+          {
+            "id": "sha2 0.11.1",
+            "target": "sha2"
+          },
+          {
+            "id": "tempfile 3.27.0",
+            "target": "tempfile"
+          },
+          {
+            "id": "tokio 1.54.1",
+            "target": "tokio"
           }
         ],
         "edition": "2024"
@@ -32275,6 +32380,13 @@
     },
     "xrack-renderer-wgpu 0.15.0": {
       "common_attrs": {
+        "crate_features": [
+          "default",
+          "trace-cli",
+          "web-3d",
+          "web-formats",
+          "web-shaders"
+        ],
         "deps": {
           "common": [
             {
@@ -32292,10 +32404,6 @@
             {
               "id": "icns 0.5.0",
               "target": "icns"
-            },
-            {
-              "id": "image 0.25.9",
-              "target": "image"
             },
             {
               "id": "imgref 1.12.3",
@@ -32374,16 +32482,16 @@
               "target": "web_time"
             },
             {
-              "id": "wgpu 30.0.0",
-              "target": "wgpu"
-            },
-            {
               "id": "wgpu-core 30.0.1",
               "target": "wgpu_core"
             }
           ],
           "selects": {
             "cfg(all(target_arch = \"wasm32\", target_os = \"unknown\"))": [
+              {
+                "id": "image 0.25.9",
+                "target": "image"
+              },
               {
                 "id": "js-sys 0.3.107",
                 "target": "js_sys"
@@ -32399,6 +32507,10 @@
               {
                 "id": "web-sys 0.3.107",
                 "target": "web_sys"
+              },
+              {
+                "id": "wgpu 30.0.0",
+                "target": "wgpu"
               }
             ],
             "cfg(any(target_os = \"macos\", target_os = \"ios\"))": [
@@ -32413,6 +32525,16 @@
               {
                 "id": "objc2-image-io 0.3.2",
                 "target": "objc2_image_io"
+              }
+            ],
+            "cfg(not(all(target_arch = \"wasm32\", target_os = \"unknown\")))": [
+              {
+                "id": "image 0.25.9",
+                "target": "image"
+              },
+              {
+                "id": "wgpu 30.0.0",
+                "target": "wgpu"
               }
             ],
             "cfg(not(target_arch = \"wasm32\"))": [
@@ -32555,6 +32677,9 @@
     },
     "xrack-runtime 0.15.0": {
       "common_attrs": {
+        "crate_features": [
+          "web-3d"
+        ],
         "deps": {
           "common": [
             {

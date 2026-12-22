@@ -1,0 +1,30 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback play-clip(name: string, restart: bool);
+    callback has-clip(name: string) -> bool;
+    callback active-clip() -> string;
+    callback turn-by(degrees: int) -> int;
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 && hp > 0 && root.has-clip("Cast") {
+            root.play-clip("Cast", true);
+        }
+    }
+
+    signal clip-finished(name: string, frame: int);
+    on root.clip-finished(name, frame) => {
+        if name == "Cast" && root.active-clip() == name && root.has-clip("Idle") {
+            root.play-clip("Idle", true);
+        }
+    }
+
+    signal clip-looped(name: string, cycles: int);
+    on root.clip-looped(name, cycles) => {
+        if name == "Idle" {
+            let angle = root.turn-by(15 * cycles);
+        }
+    }
+}

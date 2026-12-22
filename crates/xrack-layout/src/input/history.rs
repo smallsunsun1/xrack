@@ -2,10 +2,8 @@ use crate::{
     EditAction, Target,
     edit::{AppliedEdit, SelectionState},
 };
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, time::Duration};
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{Node, RowKey};
 

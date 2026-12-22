@@ -311,12 +311,90 @@ fn views(count: usize) {
     }
 }
 
-fn main() {
+// A fixed-step scene with a body at each grid point, plus one trigger
+// and one ray per hundred props. Sample a stationary frame and sparse
+// motion separately. A moved sensor pair must change its observed set.
+fn sensors(count: usize) -> Result<(), xrack_game::GameError> {
+    use xrack_game::{
+        GameApp,
+        physics::{Area2D, AreaPlugin, Collider2D, RayCast2D},
+        transform::LocalTransform,
+    };
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    let mut moving = Vec::new();
+    let mut zones = Vec::new();
+    for i in 0..count {
+        let (x, z) = ((i % 100) as f64 * 4., (i / 100) as f64 * 5.);
+        let actor = app
+            .world
+            .spawn((LocalTransform::at(x, 0., z), Collider2D::default()));
+        if i % 100 == 0 {
+            moving.push(actor);
+            zones.push(app.world.spawn((
+                LocalTransform::at(x - 1., 0., z),
+                Area2D::default(),
+                RayCast2D::default(),
+            )));
+        }
+    }
+    app.propagate();
+    app.add_plugin(AreaPlugin)?;
+    app.step()?;
+    let observed = |app: &GameApp| {
+        zones
+            .iter()
+            .map(|&z| {
+                let area = app.world.get::<Area2D>(z).map_or(0, |a| a.members().len());
+                let ray = usize::from(
+                    app.world
+                        .get::<RayCast2D>(z)
+                        .is_some_and(|r| r.result.is_some()),
+                );
+                area + ray
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(observed(&app), 2 * zones.len());
+    let batch = (2000 / count).max(1);
+    let idle = sample(
+        || {
+            assert!(app.step().is_ok());
+        },
+        batch,
+    );
+    let mut far = false;
+    let mut step = |app: &mut GameApp| {
+        far = !far;
+        for &e in &moving {
+            if let Some(t) = app.world.get_mut::<LocalTransform>(e) {
+                t.set_position(if far { 2. } else { 0. }, 0., t.0.origin().z);
+            }
+        }
+        assert!(app.step().is_ok());
+    };
+    step(&mut app);
+    assert_eq!(observed(&app), 0);
+    let sparse = sample(|| step(&mut app), batch);
+    assert_eq!(observed(&app), 0);
+    step(&mut app);
+    assert_eq!(observed(&app), 2 * zones.len());
+    for (label, (p50, p95)) in [
+        ("physics2d.static", idle),
+        ("physics2d.move_one_percent", sparse),
+    ] {
+        println!("{count},{label},{p50:.3},{p95:.3}");
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), xrack_game::GameError> {
     println!("entities,operation,p50_us,p95_us");
     for n in [100, 1_000, 10_000] {
         bench(n)
     }
     for n in [1_000, 10_000, 100_000] {
         views(n);
+        sensors(n)?;
     }
+    Ok(())
 }

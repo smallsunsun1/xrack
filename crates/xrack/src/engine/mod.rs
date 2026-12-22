@@ -209,6 +209,9 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
             return Err(GameError::Host("runtime has been shut down".into()));
         }
         let start = Instant::now();
+        if self.profiling {
+            self.app.schedule.begin_timing_window();
+        }
         let available = self
             .limits
             .cpu_bytes
@@ -269,12 +272,10 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
         let traffic = Traffic::snapshot();
         let network = traffic.since(self.traffic);
         self.traffic = traffic;
-        let systems = if self.profiling && step.steps > 0 {
-            self.app.schedule.timings().to_vec()
-        } else {
-            Vec::new()
-        };
+        let systems = self.app.schedule.take_timing_window();
         Ok(FrameSample {
+            started: start,
+            ecs: self.profiling.then(|| self.app.world.storage_usage()),
             frame: self.frames,
             time,
             step,

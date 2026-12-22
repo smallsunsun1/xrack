@@ -6,8 +6,9 @@ use std::{
     ops::Range,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 /// Identity of a focus target in one component instance.
 #[derive(Clone, Default)]

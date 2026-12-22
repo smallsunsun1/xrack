@@ -1,0 +1,121 @@
+translations "i18n/catalog.toml";
+
+component HudButton inherits Button {
+    in property <string> label;
+    in property <bool> accent;
+    in property <bool> available:true;
+    signal trigger();
+    enabled <- root.available;
+    padding:0px;border-radius:7px;border-width:1px;
+    border-color <- !root.available?#293d4e:root.accent?#66daba:hover.hovered?#6cb3c9:#3c596b;
+    background <- !root.available?#10202b:self.pressed?#143134:root.accent?(hover.hovered?#277963:#15624f):hover.hovered?#25475b:#152c3b;
+    text <- root.label;accessible-name <- root.label;
+    clicked=>{root.trigger.emit();}
+    ButtonContent {
+        hover := HoverHandler {width:100%;height:100%;}
+        Text {width:100%;height:100%;text <- root.label;max-lines:1;overflow:elide;
+            horizontal-alignment:center;vertical-alignment:center;font-size:13px;font-weight:600;
+            color <- !root.available?#758999:root.accent?#c3ffe8:#e1f0f4;}
+    }
+}
+
+// A project owns this surface. The host owns the simulation and saved progress.
+export component GameHud inherits Rectangle {
+    in property <length> view-width:720px;
+    in property <length> view-height:480px;
+    width <- root.view-width;height <- root.view-height;background:#00000000;
+    in property <string> level;
+    in property <int> gold;
+    in property <int> health;
+    in property <int> mana;
+    in property <bool> paused;
+    in property <bool> loading;
+    in property <bool> can-back;
+    in property <[int]> item-ids;
+    in property <[int]> equipped;
+    in property <string> dialogue;
+    in property <string> accept-text;
+    in property <string> decline-text;
+    in property <string> notice;
+    private property <bool> bag;
+    signal navigate(level:string, push:bool);
+    signal back();
+    signal pause(active:bool);
+    signal save();
+    signal load();
+    signal buy(item:int);
+    signal equip(item:int, active:bool);
+    signal choose(yes:bool);
+    signal cast();
+    private property <bool> menu <- root.level=="scene";
+    private property <int> blade <- root.blade-index();
+    private property <bool> owns <- root.blade>=0;
+    pure function blade-index()->int {
+        let count=Model.count(root.item-ids);
+        for i in count {
+            if Model.at(root.item-ids,i,0)==42 {return i;}
+        }
+        -1
+    }
+    private property <bool> wearing <- Model.at(root.equipped,root.blade,0)==1;
+
+    if !root.menu : Rectangle {
+        x:10px;y:10px;width <- Math.min(386px,root.view-width - 20px);height:44px;
+        background:#0d1a27ef;border-width:1px;border-color:#365568;border-radius:10px;
+        Text {x:13px;width <- Math.max(40px,root.view-width - 210px);height:44px;max-lines:1;overflow:elide;
+            vertical-alignment:center;color:#f9d69a;font-weight:600;font-size:14px;
+            text <- @tr("purse",n:root.gold);}
+        bag-button := HudButton {x <- Math.min(201px,root.view-width - 203px);y:5px;width:94px;height:34px;
+            label <- @tr("gear");trigger=>{root.bag=!root.bag;}}
+        pause-button := HudButton {x <- Math.min(300px,root.view-width - 104px);y:5px;width:80px;height:34px;
+            label <- root.paused?@tr("resume"):@tr("pause");trigger=>{root.pause.emit(!root.paused);}}
+    }
+    if root.menu : Rectangle {
+        width:100%;height:100%;background:#081725ed;
+        TouchArea {width:100%;height:100%;}
+        Text {width:100%;height:53px;y <- root.view-height/2 - 89px;color:#e7fbf9;
+            horizontal-alignment:center;vertical-alignment:center;font-size:26px;font-weight:700;text <- @tr("title");}
+        begin := HudButton {accent:true;x <- root.view-width/2 - 92px;y <- root.view-height/2 - 12px;width:184px;height:46px;
+            label <- @tr("begin");trigger=>{root.navigate.emit("board",true);}}
+    }
+    if !root.menu && !root.bag && root.dialogue=="" : Rectangle {
+        x <- Math.max(10px,root.view-width - 245px);y:64px;width:235px;height:40px;background:#00000000;
+        travel := HudButton {visible <- root.level!="platform";width:115px;height:36px;label <- root.level=="board"?@tr("arena"):@tr("platform");
+            trigger=>{root.navigate.emit(root.level=="board"?"arena":"platform",true);}}
+        return-level := HudButton {x:121px;width:109px;height:36px;label <- @tr("back");available <- root.can-back;
+            trigger=>{root.back.emit();}}
+    }
+    if root.bag : Rectangle {
+        width:100%;height:100%;background:#00000055;
+        bag-shade := TouchArea {width:100%;height:100%;clicked=>{root.bag=false;}}
+        Rectangle {width:288px;height:202px;x <- (root.view-width - 288px)/2;y <- (root.view-height - 202px)/2;
+            background:#132638;border-radius:13px;border-width:1px;border-color:#37637b;
+            TouchArea {width:100%;height:100%;}
+            Text {x:18px;y:15px;width:245px;height:26px;color:#ddf4ff;font-size:18px;font-weight:650;text <- @tr("gear");}
+            Text {x:18px;y:49px;width:250px;height:25px;color:#f9d69a;font-size:14px;text <- @tr("purse",n:root.gold);}
+            item := HudButton {accent:true;x:16px;y:83px;width:256px;height:39px;
+                available <- root.owns || root.gold>=10;
+                label <- root.owns?(root.wearing?@tr("unequip"):@tr("equip")):@tr("buy");
+                trigger=>{if root.owns {root.equip.emit(42,!root.wearing);} else {root.buy.emit(42);}}}
+            save-campaign := HudButton {x:16px;y:139px;width:80px;height:39px;label <- @tr("save");trigger=>{root.save.emit();}}
+            load-campaign := HudButton {x:104px;y:139px;width:80px;height:39px;label <- @tr("load");trigger=>{root.load.emit();}}
+            hide-bag := HudButton {x:192px;y:139px;width:80px;height:39px;label <- @tr("close");trigger=>{root.bag=false;}}
+        }
+    }
+    if root.dialogue!="" && !root.bag : Rectangle {
+        x <- (root.view-width - 290px)/2;y <- (root.view-height - 132px)/2;width:290px;height:132px;background:#10202df7;border-radius:10px;
+        Text {x:14px;y:10px;width:262px;height:66px;color:#e4f6ff;wrap:word-wrap;text <- root.dialogue;}
+        accept-choice := HudButton {visible <- root.accept-text!="";x:12px;y:82px;width:127px;height:38px;label <- root.accept-text;trigger=>{root.choose.emit(true);}}
+        decline-choice := HudButton {visible <- root.decline-text!="";x:150px;y:82px;width:127px;height:38px;label <- root.decline-text;trigger=>{root.choose.emit(false);}}
+    }
+    if root.level=="arena" && !root.bag : Rectangle {
+        x:15px;y:67px;width:160px;height:59px;background:#122335df;border-radius:7px;
+        Text {x:9px;y:6px;color:#d6eff9;font-size:13px;text <- @tr("stats",hp:root.health,mp:root.mana);}
+        cast-button := HudButton {accent:true;x:6px;y:24px;width:148px;height:31px;label <- @tr("cast");trigger=>{root.cast.emit();}}
+    }
+    Text {visible <- root.notice!="";x:16px;y <- root.view-height - 38px;width <- root.view-width - 32px;height:27px;
+        color:#e6f5ff;horizontal-alignment:center;text <- root.notice;}
+    if root.loading : Rectangle {width:100%;height:100%;background:#081421f1;
+        TouchArea {width:100%;height:100%;}
+        Text {width:100%;height:100%;vertical-alignment:center;horizontal-alignment:center;color:#b5f6db;text <- @tr("loading");}}
+}

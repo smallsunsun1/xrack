@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "hud": "ui/hud.xr",
+  "players": [
+    {
+      "id": "captain",
+      "actors": {
+        "board": 1,
+        "arena": 1,
+        "platform": 1
+      },
+      "keyboard": true,
+      "gamepad": true,
+      "touch": true,
+      "carry": [
+        "Inventory"
+      ]
+    }
+  ],
+  "globals": {
+    "gold": 35,
+    "gate": 0,
+    "mission": 0
+  },
+  "shop": [
+    {
+      "item": 42,
+      "currency": "gold",
+      "price": 10,
+      "power": 4,
+      "slot": 1
+    }
+  ],
+  "fade_ms": 96
+}

@@ -116,8 +116,10 @@ pub(super) struct Catalog {
     pub cluster_occlusion: ClusterOcclusion,
     pub prediction: Float3,
     pub indexed: bool,
+    pub depth_indexed: bool,
     pub light_grid: bool,
     pub cache_shadows: bool,
+    pub shadow_bins: u8,
     pub response: SurfaceResponse,
     pub rigid: bool,
     pub reuse_lighting: bool,
@@ -135,14 +137,21 @@ pub(super) struct Catalog {
     pub shadow_lod: u8,
 }
 impl Catalog {
-    pub fn shadow_planes(&self) -> u64 {
+    pub fn shadow_storage(&self, probe_bytes: u64) -> u64 {
+        if self.shadow_bins > 0 {
+            // One vec4u per face bin, for every supported local light.
+            return 16 * 6 * 128 * u64::from(self.shadow_bins).pow(2);
+        }
         if !self.cache_shadows {
             0
         } else if self.response.light_radius > 0. {
-            4
+            4 * probe_bytes
         } else {
-            1
+            probe_bytes
         }
+    }
+    pub fn shadow_acceleration(&self) -> bool {
+        self.cache_shadows || self.shadow_bins > 0
     }
     pub fn use_light_grid(&self, lights: &[PointLight]) -> bool {
         self.light_grid
@@ -226,9 +235,11 @@ impl Catalog {
             cluster_occlusion: ClusterOcclusion::Disabled,
             prediction: [0.; 3],
             indexed: true,
+            depth_indexed: true,
             light_grid: true,
             rigid,
             cache_shadows: false,
+            shadow_bins: 0,
             response: Default::default(),
             reuse_lighting: true,
             single_sided: false,
@@ -251,6 +262,21 @@ impl Catalog {
             .chain(self.scene.meshes.iter().flat_map(|m| {
                 std::iter::once(&m.vertices).chain(m.lods.iter().map(|l| &l.vertices))
             }))
+    }
+    pub fn use_depth_indices(&self) -> bool {
+        self.indexed
+            && self.depth_indexed
+            && self.native_shadows
+            && !self.scene.meshlets
+            && self.stream.is_none()
+            && self.cloth.is_none()
+    }
+    pub fn depth_index_bytes(&self) -> u64 {
+        if !self.use_depth_indices() {
+            return 0;
+        }
+        let stride = if self.vertices <= 65536 { 2 } else { 4 };
+        (self.vertices as u64 * stride).next_multiple_of(4)
     }
     pub fn count(&self) -> u32 {
         self.scene

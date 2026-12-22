@@ -4,8 +4,15 @@ use super::{
     play, route_screen, spatial, workbench, world,
 };
 
+use crate::studio_ui::{ActorStamp, ArtLayer, AtlasSheet, PlayerView};
+crate::board_projection!(AtlasSheet, ActorStamp, ArtLayer, PlayerView);
+
 impl Editor {
     pub(super) fn draw(&mut self, ui: &mut Studio, simulation_only: bool) {
+        if let Err(error) = self.show_project_hud(ui) {
+            ui.set_failed(true);
+            ui.set_notice(error.to_string());
+        }
         self.sync_viewport(ui);
         ui.set_cell_scope(self.file.cell_session().map_or_else(String::new, |s| {
             s.cells()
@@ -78,7 +85,12 @@ impl Editor {
         self.plugin_panel(ui);
         self.show_packages(ui);
         let film_time = self.film_time();
-        let mut camera = self.camera_drag.unwrap_or(self.camera);
+        let mut camera = self
+            .session
+            .as_ref()
+            .filter(|_| self.preview)
+            .and_then(|s| s.follow_view([720., 480.]))
+            .unwrap_or_else(|| self.camera_drag.unwrap_or(self.camera));
         if let Some(s) = self.session.as_ref()
             && let Some(frame) = film_time
             && let Some(pose) = s
@@ -271,6 +283,63 @@ impl Editor {
                     })
                     .collect(),
             );
+            if self.preview
+                || self.session.is_some()
+                || self.peer.is_some()
+                || ui.get_mirror_layout()
+            {
+                ui.set_tile_edit(false);
+            }
+            self.sync_art_selection(ui);
+            if !self.preview {
+                super::landscape::draw_tiles(ui, map, &mut self.board);
+                let result = self
+                    .board
+                    .stage(map, &self.images)
+                    .and_then(|sheet| Ok((sheet, self.board.layers(map, &self.images)?)));
+                match result {
+                    Ok((sheet, layers)) => {
+                        if let Some(layers) = layers {
+                            let (lower, upper) = project_layers(layers);
+                            ui.set_under_art(lower);
+                            ui.set_over_art(upper);
+                        }
+                        ui.bind_model_floor_cells(self.board.tiles());
+                        ui.set_has_sheet(sheet.is_some());
+                        ui.set_has_art(
+                            sheet.is_some()
+                                || !map.scene.tile_layers.is_empty()
+                                || crate::board::has_platforms(map)
+                                || crate::board::platform_fallback(map)
+                                || crate::board::has_sprites(map),
+                        );
+                        ui.set_floor_sheet(project_sheet(sheet.unwrap_or_default()));
+                    }
+                    Err(e) => {
+                        ui.set_has_art(false);
+                        ui.set_failed(true);
+                        ui.set_notice(e.to_string());
+                    }
+                }
+            } else {
+                ui.set_has_art(false);
+            }
+            if !ui.get_has_art() {
+                ui.set_has_sheet(false);
+                #[cfg(not(feature = "studio_live"))]
+                if let Err(e) = self.stamps.update(vec![], vec![]) {
+                    ui.set_failed(true);
+                    ui.set_notice(e);
+                }
+                #[cfg(feature = "studio_live")]
+                if !ui.get_stamps().is_empty() {
+                    ui.set_stamps(vec![]);
+                }
+                ui.set_floor_sheet(Default::default());
+                if !ui.model_floor_cells().is_empty() {
+                    ui.set_floor_cells(vec![]);
+                }
+            }
             ui.set_span_x(w / scale);
             ui.set_span_z(h / scale);
             ui.set_properties(self.properties);
@@ -296,7 +365,18 @@ impl Editor {
             self.foot_locks.clear();
             self.mix_grids = Default::default();
         }
+        let (speaker, beat, prompt, yes, no) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.current_dialogue())
+            .unwrap_or_default();
+        ui.set_dialogue_id(speaker.into());
+        ui.set_dialogue_beat(beat.into());
+        ui.set_dialogue_text(prompt.into());
+        ui.set_dialogue_yes(yes.into());
+        ui.set_dialogue_no(no.into());
         ui.set_playing(self.session.is_some());
+        self.present_replay(ui, simulation_only);
         ui.set_can_keep_spawn(
             self.peer.is_none()
                 && self.session.as_ref().is_some_and(|s| {
@@ -329,9 +409,16 @@ impl Editor {
                     .show(ui, map, self.selected, &targets, self.session.as_ref());
             }
         } else {
+            let selected = self
+                .selected
+                .and_then(|id| map.objects.iter().find(|p| p.id == id));
+            ui.set_inspector_parent(if self.session.is_none() {
+                selected.map_or(-1, |p| i64::from(map.scene.parent_id(p.id).unwrap_or(0)))
+            } else {
+                -1
+            });
             ui.set_inspector(
-                self.selected
-                    .and_then(|id| map.objects.iter().find(|o| o.id == id))
+                selected
                     .map(|p| {
                         if let Some([x, y, z]) =
                             self.session.as_ref().and_then(|s| s.position(p.id))
@@ -341,18 +428,9 @@ impl Editor {
                                 p.id, p.kind
                             );
                         }
-                        format!(
-                            "#{}   {}\nX {}    Z {}\nParent  {}",
-                            p.id,
-                            p.kind,
-                            p.at[0],
-                            p.at[1],
-                            map.scene
-                                .parent_id(p.id)
-                                .map_or("Root".into(), |v| format!("#{v}"))
-                        )
+                        format!("#{}   {}\nX {}    Z {}", p.id, p.kind, p.at[0], p.at[1])
                     })
-                    .unwrap_or_else(|| "No object selected".into()),
+                    .unwrap_or_default(),
             );
         }
         if !simulation_only || self.session.is_none() {
@@ -369,7 +447,7 @@ impl Editor {
             {
                 use std::fmt::Write;
                 let [x, y, z] = play::position(map, obj);
-                let project = |x, z| route_screen(self.preview, self.camera, [x, y, z]);
+                let project = |x, z| route_screen(self.preview, camera, [x, y, z]);
                 let [sx, sy] = project(x, z);
                 let _ = write!(path, "M{sx:.2} {sy:.2}");
                 for (i, p) in patrol.points.iter().enumerate() {
@@ -548,11 +626,23 @@ impl Editor {
         ui.set_texture_count(self.images.len() as i64);
         let mut effects = Vec::new();
         let mut lamps = vec![];
-        let effect_time = self.session.as_ref().map_or(0.85, |s| {
-            let clock = s.runtime.app.time();
-            clock.tick as f64 * clock.delta.as_secs_f64()
+        let effect_time = self
+            .session
+            .as_ref()
+            .map_or(0.85, play::Session::display_time);
+        let cameras = self.session.as_ref().map_or_else(Vec::new, |s| {
+            s.player_views([720, 480])
+                .into_iter()
+                .map(project_view)
+                .collect()
         });
+        if ui.get_player_views() != cameras {
+            ui.set_player_views(cameras);
+        }
         ui.set_effect_time(film_time.map_or(effect_time, |f| f / 30.));
+        if let Some(s) = &self.session {
+            self.foot_locks.retain_live(s);
+        }
         let mut markers: Vec<Marker> = {
             // Streamed rows have their own lightweight map. Budgets belong
             // to the enclosing level, even while a cell is mounted.
@@ -587,7 +677,7 @@ impl Editor {
                     let Some(matrix) = self
                         .session
                         .as_ref()
-                        .and_then(|s| s.world_pose(p.id))
+                        .and_then(|s| s.display_pose(p.id))
                         .or_else(|| frame.as_ref()?.objects.get(&p.id).map(|v| v.world))
                     else {
                         return true;
@@ -634,11 +724,11 @@ impl Editor {
                                     .app
                                     .world
                                     .get::<xrack_game::transform::GlobalTransform>(e)?
-                                    .current
+                                    .sample(s.runtime.app.time().tick, s.display_alpha())
                                     .origin();
                                 Some([at.x, at.y, at.z])
                             } else {
-                                s.position(p.id).map(|position| {
+                                s.display_position(p.id).map(|position| {
                                     if let Some((id, [x, z])) = self.predicted
                                         && id == p.id
                                     {
@@ -723,9 +813,10 @@ impl Editor {
                     );
                     let pitch = spatial.map_or(f64::from(appearance.pitch), |v| v.pitch);
                     let roll = spatial.map_or(f64::from(appearance.roll), |v| v.roll);
-                    let seconds = self.session.as_ref().map_or(0., |s| {
-                        s.runtime.app.time().tick as f64 * s.runtime.app.time().delta.as_secs_f64()
-                    });
+                    let seconds = self
+                        .session
+                        .as_ref()
+                        .map_or(0., play::Session::display_time);
                     let yaw = (spatial.map_or(f64::from(appearance.yaw), |v| v.yaw)
                         + seconds * f64::from(appearance.spin))
                         % 360.;
@@ -773,67 +864,17 @@ impl Editor {
                         f64::from(v.health) / f64::from(a.health.max(1))
                     });
                     let section = track.and_then(|(track, at)| track.animation(at));
-                    let allow_layers = section.is_none();
-                    let mix = actor.filter(|_| allow_layers).and_then(|(w, e)| {
-                        let clock = self.session.as_ref()?.runtime.app.time();
-                        workbench::blend::playback(
-                            &mut self.mix_grids,
-                            p.id,
-                            &model,
-                            w,
-                            e,
-                            clock,
-                            seconds,
-                        )
-                    });
-                    let sample = section.or_else(|| {
-                        actor.and_then(|(w, e)| {
-                            let player = w.get::<xrack_game::animation::Player>(e)?;
-                            let config = w.get::<xrack_game::animation::Animator>(e)?;
-                            Some(player.sample_graph(
-                                config,
-                                w.get::<xrack_game::graph::MotionGraph>(e),
-                                std::time::Duration::from_millis(20),
-                            ))
+                    let motion = if let Some(clip) = section {
+                        Some(crate::motion::compose::Playback {
+                            sample: clip,
+                            mix: None,
+                            layers: vec![],
                         })
-                    });
-                    let overlays = actor
-                        .filter(|_| allow_layers)
-                        .and_then(|(world, e)| {
-                            let layers = world.get::<xrack_game::animation::AnimationLayers>(e)?;
-                            let player = world.get::<xrack_game::animation::Player>(e)?;
-                            Some(layers.sample(player, self.session.as_ref()?.runtime.app.time()))
+                    } else {
+                        self.session.as_ref().and_then(|s| {
+                            crate::motion::compose::playback(&mut self.mix_grids, s, p.id, &model)
                         })
-                        .unwrap_or_default();
-                    let mut pose_layers = mix
-                        .as_ref()
-                        .map(|m| m.layers.snapshot_untracked())
-                        .unwrap_or_default();
-                    if pose_layers.is_empty()
-                        && let Some(m) = mix.as_ref().filter(|m| m.vertical_weight > 0.)
-                    {
-                        pose_layers.push(crate::studio_ui::SpaceLayer {
-                            clip: m.vertical.clone(),
-                            time: m.vertical_time,
-                            looping: true,
-                            weight: m.vertical_weight,
-                            mode: "blend".into(),
-                            root_node: String::new(),
-                        });
-                    }
-                    for layer in overlays
-                        .into_iter()
-                        .take(16usize.saturating_sub(pose_layers.len()))
-                    {
-                        pose_layers.push(crate::studio_ui::SpaceLayer {
-                            clip: layer.clip,
-                            time: layer.time,
-                            looping: layer.looping,
-                            weight: layer.weight,
-                            mode: layer.mode.name().into(),
-                            root_node: layer.root,
-                        });
-                    }
+                    };
                     let tint = if vitals.is_some_and(|v| v.hurt > 4) {
                         0xff483dff
                     } else {
@@ -869,11 +910,10 @@ impl Editor {
                         0.,
                         -bounds.center().z * factor * axis_scale.z,
                     ));
-                    let (overrides, body_lift) = actor
-                        .and_then(|(world, e)| {
-                            let controls = world
-                                .get::<xrack_game::motion::ControlRig>(e)
-                                .filter(|r| r.live)?;
+                    let (overrides, body_lift) = motion
+                        .as_ref()
+                        .and_then(|playback| {
+                            let session = self.session.as_ref()?;
                             let space = workbench::motion::controls::Space {
                                 map,
                                 origin: [
@@ -884,45 +924,13 @@ impl Editor {
                                 rotation,
                                 scale: factor,
                             };
-                            // Do not pin feet to terrain in mid-air or inside a
-                            // vehicle. Hand targets and upper-body controls stay live.
-                            let free = world.has::<xrack_game::physics::Rider>(e)
-                                || world
-                                    .get::<xrack_game::physics::Grounding>(e)
-                                    .is_some_and(|g| !g.grounded);
-                            let mut partial;
-                            let controls = if free {
-                                self.foot_locks.remove(&p.id);
-                                partial = controls.clone();
-                                partial.contacts.retain(|c| !c.ground);
-                                partial.balance_cm = 0;
-                                &partial
-                            } else {
-                                controls
-                            };
-                            let contact = world
-                                .get::<xrack_game::motion::MotionMatching>(e)
-                                .filter(|lib| !free && !lib.feet.is_empty())
-                                .map(|lib| {
-                                    (
-                                        self.foot_locks.entry(p.id).or_default(),
-                                        lib,
-                                        self.session
-                                            .as_ref()
-                                            .map_or(0, |s| s.runtime.app.time().tick),
-                                    )
-                                });
-                            workbench::motion::controls::live(
-                                controls,
-                                &model,
-                                sample.as_ref()?,
-                                mix.as_ref(),
-                                &pose_layers,
-                                space,
-                                contact,
-                            )
-                            .ok()
+                            self.foot_locks
+                                .solve(session, p.id, &model, playback, space)
+                                .ok()
                         })
+                        .unwrap_or_default();
+                    let (sample, mix, pose_layers) = motion
+                        .map(|p| (Some(p.sample), p.mix, p.layers))
                         .unwrap_or_default();
                     Marker {
                         actor_key: p.id.into(),
@@ -941,7 +949,15 @@ impl Editor {
                         overrides: if overrides.is_empty() {
                             self.empty_joints.clone()
                         } else {
-                            overrides.into()
+                            overrides
+                                .into_iter()
+                                .map(|o| crate::studio_ui::JointEdit {
+                                    node: o.node,
+                                    rotation: o.rotation,
+                                    weight: o.weight,
+                                })
+                                .collect::<Vec<_>>()
+                                .into()
                         },
                         screen_x: px,
                         screen_y: py,
@@ -981,11 +997,17 @@ impl Editor {
                             |m| m.side_weight,
                         ),
                         mix: {
-                            let mut value = mix.unwrap_or_else(|| self.empty_mix.clone());
+                            let mut value = mix
+                                .map(workbench::blend::project)
+                                .unwrap_or_else(|| self.empty_mix.clone());
                             value.layers = if pose_layers.is_empty() {
                                 self.empty_mix.layers.clone()
                             } else {
-                                pose_layers.into()
+                                pose_layers
+                                    .into_iter()
+                                    .map(workbench::blend::layer)
+                                    .collect::<Vec<_>>()
+                                    .into()
                             };
                             value
                         },
@@ -1060,6 +1082,66 @@ impl Editor {
             } else {
                 Default::default()
             };
+        }
+        if self.preview && self.colliders {
+            match super::tuning::collision::volumes::overlay(map, self.session.as_ref()) {
+                Ok(shapes) => ui.set_sensor_shapes(shapes),
+                Err(e) => {
+                    ui.set_sensor_shapes(vec![]);
+                    ui.set_failed(true);
+                    ui.set_notice(e.to_string());
+                }
+            }
+        } else if !simulation_only {
+            ui.set_sensor_shapes(vec![]);
+        }
+        if !self.preview && self.colliders {
+            match super::tuning::collision::preview::overlay(
+                map,
+                self.inspector.registry(),
+                self.session.as_ref(),
+            ) {
+                Ok(lines) => ui.set_collision_lines(lines),
+                Err(err) => {
+                    ui.set_collision_lines(Default::default());
+                    ui.set_failed(true);
+                    ui.set_notice(err.to_string());
+                }
+            }
+        } else if !simulation_only {
+            ui.set_collision_lines(Default::default());
+        }
+        if !self.preview && ui.get_has_art() {
+            let [x, z, zoom] = self.session.as_ref().map_or([0.; 3], crate::board::focus);
+            ui.set_board_focus_x(x);
+            ui.set_board_focus_z(z);
+            ui.set_board_zoom(zoom);
+            self.board.update(time.tick);
+            let poses = markers.iter().map(|m| crate::board::Pose {
+                id: m.actor_key as u32,
+                position: [m.x, m.z],
+                tint: m.tint,
+                selected: m.chosen && self.session.is_none(),
+            });
+            let actors = self
+                .board
+                .actors(map, &self.images, self.session.as_ref(), poses);
+            #[cfg(not(feature = "studio_live"))]
+            {
+                let ids = actors
+                    .iter()
+                    .map(|s| (self.levels.index, s.actor.id))
+                    .collect();
+                if let Err(e) = self
+                    .stamps
+                    .update(ids, actors.into_iter().map(project_stamp).collect())
+                {
+                    ui.set_failed(true);
+                    ui.set_notice(e);
+                }
+            }
+            #[cfg(feature = "studio_live")]
+            ui.set_stamps(actors.into_iter().map(project_stamp).collect());
         }
         ui.set_points(markers);
         if !effects.is_empty() || !ui.get_effects().is_empty() {

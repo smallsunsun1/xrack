@@ -107,6 +107,7 @@ fn kind(ty: ScalarType) -> Kind {
         ScalarType::Int => Kind::Int,
         ScalarType::Float => Kind::Float,
         ScalarType::Bool => Kind::Bool,
+        ScalarType::Text => Kind::Text,
         ScalarType::Vector3D => Kind::Vector3D,
     }
 }
@@ -115,6 +116,7 @@ fn value(s: Scalar) -> Value {
         Scalar::Int(v) => Value::Int(v),
         Scalar::Float(v) => Value::Float(v),
         Scalar::Bool(v) => Value::Bool(v),
+        Scalar::Text(s) => Value::Text(s),
         Scalar::Vector3D(v) => Value::Vector3D(v),
     }
 }
@@ -533,6 +535,7 @@ impl Server {
             offset
         };
         let inspector = self.describe(&preview, target, offset, self.serial + 1)?;
+        bounded(&(&inspector, &result))?;
         self.publish_live(w, vec![(inspector.target.clone(), receiver)])?;
         self.serial += 1;
         self.active = Some(inspector.clone());
@@ -549,7 +552,8 @@ impl Server {
         if !self.group.is_empty() {
             return Err(invalid("Invoke requires a single selection"));
         }
-        let offset = self.check(w, &target, revision)?.offset;
+        let current = self.check(w, &target, revision)?;
+        let offset = current.offset;
         let Source::Live(id) = self.source(&target)? else {
             return Err(invalid("Methods require a live object"));
         };
@@ -566,6 +570,7 @@ impl Server {
                 Value::Int(i) => Ok(Scalar::Int(*i)),
                 Value::Float(f) if f.is_finite() => Ok(Scalar::Float(*f)),
                 Value::Bool(b) => Ok(Scalar::Bool(*b)),
+                Value::Text(s) if Scalar::valid_text(s) => Ok(Scalar::Text(s.clone())),
                 Value::Vector3D(v) if Scalar::Vector3D(*v).valid() => Ok(Scalar::Vector3D(*v)),
                 _ => Err(invalid("Invalid method argument")),
             })
@@ -575,6 +580,13 @@ impl Server {
             .invoke(&mut receiver, &args)
             .map_err(io::Error::other)?
             .map(value);
+        if c.is_query() {
+            bounded(&(current, &result))?;
+            return Ok(Update::Live {
+                inspector: current.clone(),
+                result,
+            });
+        }
         self.commit(w, target, offset, receiver, result)
     }
 }
@@ -714,6 +726,96 @@ mod tests {
         );
         assert_eq!(sensor.samples, [0, 8]);
         assert!(s.patch(&mut w, a.target, a.revision, &batch).is_err());
+    }
+    #[test]
+    fn remote_queries_do_not_consume_revisions_or_enter_undo_history() {
+        let mut r = registry();
+        r.register_query::<Sensor, (), String>("Sensor", "label", &[], |s, ()| Ok(s.name.clone()))
+            .unwrap();
+        let mut w = World::new();
+        w.spawn((Sensor {
+            name: "Ready".into(),
+            ..Default::default()
+        },));
+        let mut server = Server::new(r, true);
+        server.sync(&w, |_| Some("Unit".into()));
+        let old = server.inspect(&w, first(&server), 0).unwrap();
+        let revision = w.revision();
+        let Update::Live { inspector, result } = server
+            .invoke(&mut w, old.target.clone(), old.revision, "label", &[])
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(result, Some(Value::Text("Ready".into())));
+        assert_eq!(inspector, old);
+        assert_eq!(w.revision(), revision);
+        assert!(server.journal.is_none());
+        assert!(
+            server
+                .invoke(&mut w, old.target, old.revision, "add", &[Value::Int(1)])
+                .is_ok()
+        );
+    }
+    #[test]
+    fn text_ports_cross_the_wire_and_reject_unbounded_replies_before_commit() {
+        let mut r = registry();
+        r.register_method::<Sensor, (String,), String>(
+            "Sensor",
+            "rename",
+            &["name"],
+            |s, (name,)| {
+                s.name = name.clone();
+                Ok(if name == "overflow" {
+                    "X".repeat(MAX_TEXT + 1)
+                } else {
+                    name
+                })
+            },
+        )
+        .unwrap();
+        struct Label(Entity, String);
+        r.register_event::<Sensor, Label, (String,)>("Sensor", "renamed", &["name"], |e| {
+            Some((e.0, (e.1.clone(),)))
+        })
+        .unwrap();
+        let mut w = World::new();
+        let id = w.spawn((Sensor::default(),));
+        let mut bridge = Server::new(r, true);
+        bridge.sync(&w, |_| Some("Unit".into()));
+        let a = bridge.inspect(&w, first(&bridge), 0).unwrap();
+        assert!(
+            bridge
+                .invoke(
+                    &mut w,
+                    a.target.clone(),
+                    a.revision,
+                    "rename",
+                    &[Value::Text("overflow".into())]
+                )
+                .is_err()
+        );
+        assert!(w.get::<Sensor>(id).unwrap().name.is_empty());
+        let title = Value::Text("Ready, go".into());
+        let Update::Live { result, .. } = bridge
+            .invoke(
+                &mut w,
+                a.target.clone(),
+                a.revision,
+                "rename",
+                std::slice::from_ref(&title),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(result, Some(title.clone()));
+        w.send(Label(id, "Ready, go".into()));
+        w.send(Label(id, "A".repeat(MAX_TEXT + 1)));
+        bridge.observe(&w, 3);
+        let view = bridge.view(&w, 3, 1, String::new(), false);
+        assert_eq!(view.dropped, 1);
+        assert_eq!(view.signals[0].args, [title]);
     }
     #[test]
     fn filtered_events_calls_and_deltas_are_scoped_to_one_generation() {

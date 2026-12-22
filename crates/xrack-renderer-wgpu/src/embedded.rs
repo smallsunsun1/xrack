@@ -6,8 +6,9 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 use xrack_layout::{
     AutofillField, AutofillForm, EditAction, FontScale, Interaction, Point, PreparedFrame, Rect,
     Size, Target,
@@ -722,8 +723,13 @@ impl EmbeddedView {
     }
 
     pub fn wheel(&mut self, position: Point, event: WheelEvent) {
+        self.try_wheel(position, event);
+    }
+
+    /// Let an embedding document scroll when the XRack view did not consume the wheel.
+    pub fn try_wheel(&mut self, position: Point, event: WheelEvent) -> bool {
         self.scene
-            .wheel_event_with_renderer(&mut self.renderer, position, event);
+            .wheel_input(position, event, Some(&mut self.renderer))
     }
 
     pub fn keyboard(&mut self, event: &KeyEvent, pressed: bool) -> bool {
@@ -796,6 +802,14 @@ impl EmbeddedView {
             self.discard_native_preedit();
             self.editor = None;
         }
+    }
+
+    /// Resolve deferred pointer carets while the browser still permits focusing
+    /// an editable DOM element from the current user gesture.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn sync_text_focus(&mut self) -> bool {
+        self.scene.refresh_native_editor(&mut self.renderer);
+        self.scene.native_editor().is_some()
     }
 
     pub fn editor(&mut self) -> Option<EmbeddedEditor> {

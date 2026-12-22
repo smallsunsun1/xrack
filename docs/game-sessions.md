@@ -1,0 +1,127 @@
+# A game project from Studio to the player
+
+A Studio project has one scene catalog, a database of logical assets and an optional [play.json](../templates/field-kit/play.json). The latter selects a project HUD, local players and which state travels with them. Use the existing XRack language and signal connections for game logic. The Rust host owns simulation, storage and external I/O.
+
+## Start with the Field kit
+
+Use **Field kit** in Studio's project hub or generate the same editable sample from the CLI.
+
+```sh
+bazel build --config=fast-ui //examples/game-editor:editor
+editor="$(bazel info bazel-bin)/examples/game-editor/editor"
+work="$(mktemp -d)"
+project="$work/Field.xrgame"
+"$editor" new "$project" --template field-kit
+"$editor" --project "$project"
+```
+
+Press Play, enter the board, buy a blade for 10 of the 35 starting coins and equip it. Save and travel to the arena. The placement belongs to the new scene. The equipment and 25 remaining coins belong to the same player. Try the platform scene, go back and load a checkpoint. See the [controls and assets](../templates/field-kit/README.md) and [integration tests](../examples/game-editor/gameplay_test/campaign.rs).
+
+## Author the interface
+
+Place source, imports, translations, fonts and images under `ui/`. Set `"hud": "ui/hud.xr"` in `play.json`. Export an embeddable `GameHud` component. The host mounts it in the game's existing viewport. The root window, keyboard focus, GPU renderer and event loop remain host owned.
+
+```xr
+export component GameHud inherits Rectangle {
+    in property <length> view-width: 720px;
+    in property <length> view-height: 480px;
+    in property <bool> paused;
+    signal pause(active: bool);
+
+    width <- root.view-width;
+    height <- root.view-height;
+    background: #00000000;
+    toggle := Button {
+        x: 12px; y: 12px; width: 100px; height: 36px;
+        text <- root.paused ? "Resume" : "Pause";
+        clicked => { root.pause.emit(!root.paused); }
+    }
+}
+```
+
+The [complete example](../examples/game-editor/samples/ui/hud.xr) uses Fluent translations. Preview the component with the XRack language extension. Play in Studio to receive live values. Projects ship their own source and resources. The AOT Studio and mobile shells mount a runtime-compiled HUD through `DynamicContainer`, so editing the project does not require rebuilding the player. The same fixture also runs in an independently compiled AOT test.
+
+All recognized properties and signals are optional. The [interface contract](../crates/xrack-game-editor/src/interface/surface.rs) checks their types at load. Add private properties and functions for project-local presentation state.
+
+| Inputs on GameHud | Type | Meaning |
+| --- | --- | --- |
+| `view-width`, `view-height` | length | Logical dimensions, including after device rotation |
+| `level`, `notice` | string | Catalog scene name and latest command error |
+| `loading`, `paused`, `can-back`, `has-skill` | bool | Travel, clock and available actions |
+| `gold`, `health`, `max-health`, `mana`, `tick`, `players` | int | Live simulation values |
+| `item-ids`, `item-counts`, `equipped` | [int] | Parallel inventory columns, equipped is 0 or 1 |
+| `fact-keys`, `setting-keys` | [string] | Keys for story facts and user settings |
+| `fact-values`, `setting-values` | [int] | Values at matching indices |
+| `dialogue`, `accept-text`, `decline-text` | string | Active dialogue and choices |
+
+| Project signal | Effect |
+| --- | --- |
+| `navigate(level: string, push: bool)`, `back()` | Push or replace a named scene, or return to the previous one |
+| `pause(active: bool)`, `save()`, `load()` | Control the session and the current level's slot |
+| `buy(item: int)`, `equip(item: int, active: bool)` | Validate an offer or update the designated equipment slot |
+| `choose(yes: bool)`, `cast()` | Resolve the current choice or cast the local actor's skill |
+| `input(name: string, down: bool)` | Submit a named input action |
+| `setting(key: string, value: int)` | Update a persistent integer setting |
+| `bind-key(player: string, name: string, key: string)` | Rebind a named action of the selected local player |
+
+Studio watches linked sources. A bad HUD edit leaves the last working component mounted. A valid replacement receives current world state and starts fresh local widget state. Stop Play before changing gameplay settings. Source metadata and debugger history stay outside the game save.
+
+## Carry state and assign devices
+
+Give each seat a stable string `id` and an `actors` map from scene names to local placement IDs. A menu may omit every placement. The inventory owner in one scene can have a different ID in the next. Use `globals` to name facts that should survive transitions, including currency, dialogue flags and objective counters. The other facts remain local.
+
+A player may declare `carry` for registered, portable component data. Use `GameProfile::allow_carry` to opt a reflected component into this policy. Scene-local entity references cannot travel in portable data. Enable `carry_vitals` only when the actor has combat attributes in every participating scene. Restoration clamps health and mana to the destination limits.
+
+Set `keyboard` or `touch` on at most one player per device type. Multiple gamepad seats are allowed. An unassigned controller claims a free compatible seat. Disconnecting releases that seat. Explicit hosts can use `join_player` and `leave_player`. Physical device handles never go to disk. Key bindings follow the seat when another scene offers the same action.
+
+Choose `shared`, `auto`, `horizontal` or `vertical` in `views`. A split viewport has its own camera and pointer projection. Stable seat order determines tile order. Four seats share one simulation and one set of assets. In the portable player, all camera neighborhoods participate in the cell budget before forecast cells. Prefetched geometry is invisible until an observer reaches it.
+
+The scene stack validates the destination before committing. Studio prepares a world from its loaded documents. The portable player starts a background preload while fading out. The old session stays active on a failed handoff. Set `fade_ms` to zero for a direct transition. Pausing preserves the current sub-frame pose. Stepping advances the committed tick.
+
+Use a stable `save_id` for an installed desktop game that can move between directories. Without it, saves are scoped to the installation path. Installed players keep progress outside their read-only content tree. Studio's local Play saves remain beside the source scene.
+
+## Inspect and reproduce
+
+```sh
+"$editor" debug-actor --project "$project" --scene 2 --actor 1 --ticks 90 \
+    --output "$work/actor.jsonl"
+"$editor" snapshot --project "$project" --scene 2 --ticks 30 \
+    --scale 2 --output "$work/board.png"
+"$editor" preflight --project "$project" --target desktop --ticks 120 \
+    --render --export "$work/desktop"
+```
+
+Use `--stop-line N` to stop at an executable actor source line. Add up to three `--watch Component.field` values. Use `--when-changed Component.field` with a watched numeric or boolean field to filter hits. To reconstruct input, pass `--replay FILE` and select a tick range within that recording. JSON Lines output includes event arguments, source locations, callers, locals, reflected reads and writes and the actual signal outputs.
+
+The interpreter program cache uses exact source identity, bounded entry count and a source-byte limit. Host bindings and debugger hooks are session-specific. The preflight replay report records how many distinct actor programs were prepared or reused. Program compile time excludes binding, game system execution and GPU work.
+
+In the Studio profiler, select a frame and open Timeline or ECS storage. Worker bars use the actual execution times. Export writes `timeline.json` for a trace viewer, `systems.folded` with nanosecond weights, component and event CSV files and separate CPU, GPU and display measurements. ECS storage includes sparse indexes and inline data. Heap allocations owned by component fields, allocator overhead and GPU allocations have separate lifetimes and are excluded from that total.
+
+## Move inputs and share asset packs
+
+```sh
+"$editor" asset-paths --project "$project"
+printf '%s\n' '[{"from":"assets/prism.gltf","to":"models/prism.gltf"}]' >"$work/moves.json"
+"$editor" asset-paths --project "$project" --plan "$work/moves.json"
+"$editor" asset-paths --project "$project" --plan "$work/moves.json" --apply
+"$editor" pack-assets --project "$project" --keys beacon.obj,prism.gltf --output "$work/pack"
+"$editor" new "$work/Other.xrgame" --template empty
+"$editor" import-assets --project "$work/Other.xrgame" --pack "$work/pack" --namespace kit --apply
+```
+
+Moves accept directories as well as individual project-relative files. Only declared inputs move. Add `"relink": true` when the files already moved. Re-import must resolve every sidecar, so move relative dependencies together. The manifest is replaced after validation. An existing destination, conflicting key or invalid dependency aborts the publication. File moves use hard links on a single file system. A failure to retire an old filename after publication appears under `retained`.
+
+Packs carry data and a dependency manifest. Import without `--apply` to inspect the change. A namespace adds a prefix to logical keys, leaving the texture and sound suffixes intact. The pack contains no editor history, plugin commands or destination-project changes.
+
+## Reuse a native desktop player
+
+Generate a kit with an AOT distribution built on each supported desktop. Include any required adjacent shared libraries with repeated `--library` arguments. Keep those kits in a trusted artifact store. The receiving workstation can validate its Studio content and assemble a Windows, Linux or macOS directory from the corresponding kit.
+
+```sh
+"$editor" player-kit --output "$work/mac-runtime"
+"$editor" assemble-player --project "$project" --kit "$work/mac-runtime" \
+    --target macos --arch aarch64 --ticks 120 --output "$work/field-player"
+"$work/field-player/xrack-player" --check 120
+```
+
+Assembly validates the kit metadata, declared files, engine release and native module requirements. The report identifies the content-checking host. The destination binary stays unexecuted during assembly. Launch and test it on the matching system. The content fingerprint detects changes but does not authenticate a distributor. Code signing, installation and store submission remain platform-specific. For Android and iOS use the [mobile project workflow](game-readiness.md#studio-mobile-player).

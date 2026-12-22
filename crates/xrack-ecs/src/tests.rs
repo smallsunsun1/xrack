@@ -1419,8 +1419,95 @@ fn reflected_methods_work_on_detached_values_and_events_filter_generations() {
     w.send(Changed(id, 9));
     let event = registry.callable("changed").unwrap();
     let mut seen = vec![];
-    event.events(&w, |key, args| seen.push((key, args[0])));
+    event.events(&w, |key, args| seen.push((key, args[0].clone())));
     assert_eq!(seen, [(id, Scalar::Int(8)), (id, Scalar::Int(9))]);
     w.advance_events();
     event.events(&w, |_, _| panic!("must not replay"));
+}
+
+#[test]
+fn registered_text_inputs_and_results_are_bounded_and_transactional() {
+    #[derive(Component, Reflect, Default, Clone)]
+    struct Caption {
+        text: String,
+    }
+    let mut r = Registry::default();
+    r.register::<Caption>("Caption").unwrap();
+    r.register_method::<Caption, (String, bool), String>(
+        "Caption",
+        "caption",
+        &["label", "double"],
+        |c, (label, double)| {
+            c.text = label;
+            Ok(if double {
+                c.text.repeat(2)
+            } else {
+                c.text.clone()
+            })
+        },
+    )
+    .unwrap();
+    let mut w = World::new();
+    let id = w.spawn((Caption::default(),));
+    let method = r.callable("caption").unwrap();
+    assert_eq!(method.parameters()[0].ty, ScalarType::Text);
+    let mut receiver = method.receiver(&w, id).unwrap();
+    let args = [Scalar::Text("Take, 2".into()), Scalar::Bool(false)];
+    assert_eq!(
+        method.invoke(&mut receiver, &args).unwrap(),
+        Some(args[0].clone())
+    );
+    for bad in [
+        "x".repeat(Scalar::MAX_TEXT + 1),
+        "A\0B".into(),
+        "é".repeat(Scalar::MAX_TEXT / 2),
+    ] {
+        assert!(
+            method
+                .invoke(&mut receiver, &[Scalar::Text(bad), Scalar::Bool(true)])
+                .is_err()
+        );
+        assert_eq!(receiver.read("text").as_deref(), Some("Take, 2"));
+    }
+    assert!(w.get::<Caption>(id).unwrap().text.is_empty());
+    let mut cmds = Commands::default();
+    receiver.stage(&mut cmds);
+    cmds.apply(&mut w);
+    assert_eq!(w.get::<Caption>(id).unwrap().text, "Take, 2");
+}
+
+#[test]
+fn read_only_queries_neither_republish_nor_lose_prior_staged_writes() {
+    #[derive(Component, Clone, Default, Reflect)]
+    struct Gauge {
+        count: i32,
+    }
+    let mut r = Registry::default();
+    r.register::<Gauge>("Gauge").unwrap();
+    r.register_query::<Gauge, (), i64>("Gauge", "current", &[], |g, ()| Ok(i64::from(g.count)))
+        .unwrap();
+    let query = r.callable("current").unwrap();
+    assert!(query.is_query());
+    let mut w = World::new();
+    let id = w.spawn((Gauge { count: 3 },));
+    let before = w.revision();
+    let mut staged = Commands::default();
+    let mut receiver = query.receiver(&w, id).unwrap();
+    assert_eq!(
+        query.invoke(&mut receiver, &[]).unwrap(),
+        Some(Scalar::Int(3))
+    );
+    receiver.stage(&mut staged);
+    staged.apply(&mut w);
+    assert_eq!(before, w.revision());
+    let mut receiver = query.receiver(&w, id).unwrap();
+    receiver.write("count", "9").unwrap();
+    assert_eq!(
+        query.invoke(&mut receiver, &[]).unwrap(),
+        Some(Scalar::Int(9))
+    );
+    assert_eq!(w.get::<Gauge>(id).unwrap().count, 3);
+    receiver.stage(&mut staged);
+    staged.apply(&mut w);
+    assert_eq!(w.get::<Gauge>(id).unwrap().count, 9);
 }

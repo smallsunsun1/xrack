@@ -4,10 +4,8 @@ use super::super::{
     Interaction, LayoutNode, Node, OffscreenFrame, PaintFrame, Renderer, StackTransitions,
     indicator_phase, validate_extent,
 };
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, time::Duration};
+use web_time::Instant;
 
 struct Pending<T> {
     tag: T,

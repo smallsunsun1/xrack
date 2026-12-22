@@ -7,6 +7,7 @@ use std::{
 };
 
 pub(crate) trait Stream: Any + Send + Sync {
+    fn usage(&self) -> crate::EventUsage;
     fn advance(&mut self);
 }
 
@@ -16,6 +17,19 @@ struct Queue<T> {
     first: u64,
 }
 impl<T: Send + Sync + 'static> Stream for Queue<T> {
+    fn usage(&self) -> crate::EventUsage {
+        crate::EventUsage {
+            name: std::any::type_name::<T>(),
+            previous: self.previous.len(),
+            current: self.current.len(),
+            sent: self.next(),
+            reserved_bytes: self
+                .current
+                .capacity()
+                .saturating_add(self.previous.capacity())
+                .saturating_mul(std::mem::size_of::<T>()),
+        }
+    }
     fn advance(&mut self) {
         self.first += self.previous.len() as u64;
         self.previous.clear();

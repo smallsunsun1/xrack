@@ -5,6 +5,7 @@ pub mod desktop;
 mod game_project;
 pub mod ipc;
 pub use game_project::{GameProject, ProjectDocument, cook_game, install_game};
+pub mod interface;
 pub mod logic;
 #[cfg(feature = "desktop")]
 pub use desktop::*;
@@ -31,6 +32,7 @@ pub fn dimensions(map: &WorldMap) -> (f64, f64, f64) {
 }
 
 pub mod assets;
+pub mod board;
 pub mod scenery;
 mod simulation;
 pub use play::{GameModule, GameProfile};

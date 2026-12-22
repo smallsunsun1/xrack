@@ -4,6 +4,7 @@
 
 ## Choosing a setup
 
+- For a browser canvas, follow the [WebAssembly example](../examples/web/README.md). It covers pure Rust views and ahead-of-time .xr compilation.
 - Use [native Rust views](#write-a-native-view-entirely-in-rust) for a typed widget tree authored in Rust.
 - For a declarative application, pair [the runtime and build helper](#use-xrack-in-a-cargo-project). Keep the helper, runtime, test crate and any explicit compiler override on the same release. The snippets below target the next release. Use the [source build](development.md#build-and-run) until the packages are available.
 - Compile `.xr` files from their original paths so relative imports and assets resolve. Use the bundled [animation sequence](controls.md#animationsequence-and-springcurve) and [range gesture](models.md#rangegesturehandler) modules through their `xrack/ui/` imports.

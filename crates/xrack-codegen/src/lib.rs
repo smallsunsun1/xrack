@@ -40,6 +40,8 @@ mod text_input;
 mod types;
 pub mod units;
 mod view_models;
+mod web;
+pub use web::generate_web_bindings;
 mod widgets;
 pub use widgets::widget_extensions;
 

@@ -9,8 +9,9 @@ pub use gamepad::GamepadInput;
 use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 pub use xrack_layout::DirectPointerContact as PointerContact;
 use xrack_layout::{
     ActivationKey, ButtonClick, ChoiceKey, ControlInput, DragUpdate, EditAction, EditSource,
@@ -2762,14 +2763,14 @@ impl PreviewScene {
         self.wheel_input(point, event, Some(renderer));
     }
 
-    fn wheel_input(
+    pub(crate) fn wheel_input(
         &mut self,
         point: Point,
         event: WheelEvent,
         mut renderer: Option<&mut Renderer>,
-    ) {
+    ) -> bool {
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
-            return;
+            return false;
         };
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
@@ -2788,7 +2789,7 @@ impl PreviewScene {
             || self.input.choice_scroll(scene, layout, rows)
         {
             self.input.reset_wheel_adjustment();
-            return;
+            return true;
         }
         let handled = self
             .input
@@ -2796,7 +2797,7 @@ impl PreviewScene {
             .map(|route| route.dispatch(&mut self.component, scene));
         if handled == Some(EventResult::Accept) {
             self.input.reset_wheel_adjustment();
-            return;
+            return true;
         }
         if handled.is_some()
             && (self.component.scene_dirty() || !self.focus.is_empty() || !self.scroll.is_empty())
@@ -2805,7 +2806,7 @@ impl PreviewScene {
             self.refresh_input_frame(renderer);
         }
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
-            return;
+            return false;
         };
         let changed = match self
             .input
@@ -2823,7 +2824,7 @@ impl PreviewScene {
             None => false,
         };
         if changed {
-            return;
+            return true;
         }
         if !event.modifiers.shift
             && delta.y.abs() > delta.x.abs()
@@ -2840,9 +2841,9 @@ impl PreviewScene {
             {
                 TumblerScroll::Select(ControlInput { path, action }) => {
                     self.component.control_at(scene, &path, action);
-                    return;
+                    return true;
                 }
-                TumblerScroll::Pending => return,
+                TumblerScroll::Pending => return true,
                 TumblerScroll::Unhandled => {}
             }
         }
@@ -2852,13 +2853,14 @@ impl PreviewScene {
                     .text
                     .scroll_editor_area(&mut self.input, scene, layout, delta)
             });
-            self.input.scroll_wheel_in_scene(
+            return self.input.scroll_wheel_in_scene(
                 scene,
                 layout,
                 remaining,
                 event.modifiers.shift && delta.x == 0.0,
-            );
+            ) || remaining != delta;
         }
+        false
     }
 
     pub fn escape(&mut self) {
@@ -3369,6 +3371,39 @@ impl PreviewScene {
         self.draw_prepared_scaled(renderer, scale)?;
         self.renderer_needs_redraw = false;
         Ok(&self.png)
+    }
+
+    /// Capture an offline frame at an exact integer scale without advancing
+    /// animation or changing the logical layout. A live preview can lower
+    /// its resolution to meet a transfer budget. File exports must either
+    /// preserve the requested dimensions or report a device limit.
+    pub fn snapshot_at_scale(
+        &mut self,
+        renderer: &mut Renderer,
+        scale: u8,
+    ) -> Result<crate::Snapshot, String> {
+        if scale == 0 {
+            return Err("Snapshot scale must be positive".into());
+        }
+        self.prepare_snapshot(renderer, false);
+        let [width, height] = self.logical_size();
+        let [Some(w), Some(h)] = [width, height].map(|v| v.checked_mul(u32::from(scale))) else {
+            return Err("Snapshot dimensions overflow".into());
+        };
+        let limits = renderer.device.limits();
+        crate::validate_extent(w, h, f32::from(scale), limits.max_texture_dimension_2d).map_err(
+            |_| format!("Cannot export a {w} x {h} GPU snapshot at the requested scale"),
+        )?;
+        let align = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let stride = (u64::from(w) * 4).div_ceil(align) * align;
+        if stride * u64::from(h) > limits.max_buffer_size {
+            return Err(format!(
+                "GPU readback buffer is too small for a {w} x {h} snapshot"
+            ));
+        }
+        let image = self.snapshot_embedded(renderer, [w, h], f32::from(scale))?;
+        self.renderer_needs_redraw = false;
+        Ok(image)
     }
 
     pub fn render_animated(&mut self, renderer: &mut Renderer) -> Result<&[u8], String> {
@@ -4369,7 +4404,9 @@ impl PreviewScene {
 
     fn prepare_snapshot(&mut self, renderer: &mut Renderer, animated: bool) {
         let _canvas = self.canvas_callback_scope(renderer);
-        xrack_runtime::poll_mesh_loaders();
+        if crate::SCENE_3D_ENABLED {
+            xrack_runtime::poll_mesh_loaders();
+        }
         self.loader_redraw = false;
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();

@@ -11,17 +11,30 @@ description = "Declarative native UI for Rust with XRack"
 xrack-ecs = { workspace = true, optional = true }
 xrack-game = { workspace = true, optional = true }
 xrack-runtime.workspace = true
-xrack-platform-winit.workspace = true
 xrack-layout.workspace = true
 xrack-renderer-wgpu.workspace = true
 xrack-assets.workspace = true
-xrack-pdf.workspace = true
 xrack-interpreter = { workspace = true, optional = true, features = ["bundled"] }
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+xrack-platform-winit.workspace = true
+xrack-pdf.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement"] }
+wgpu = { workspace = true, features = ["webgpu"] }
+xrack-pdf = { workspace = true, optional = true }
 
 [build-dependencies]
 xrack-syntax.workspace = true
 
 [features]
+default = ["web-3d", "webgl", "web-formats", "web-shaders"]
+web-3d = ["xrack-renderer-wgpu/web-3d"]
+webgl = ["wgpu/webgl"]
+web-shaders = ["xrack-renderer-wgpu/web-shaders"]
+web-formats = ["dep:xrack-pdf", "xrack-renderer-wgpu/web-formats"]
 ecs = ["dep:xrack-ecs"]
 game = ["ecs", "dep:xrack-game"]
 media = ["xrack-platform-winit/media"]

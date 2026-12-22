@@ -1,5 +1,6 @@
 use crate::{Interaction, LayoutNode, Point, PointerSequence, Target, pointer_click_follows};
-use std::{collections::BTreeMap, time::Instant};
+use std::collections::BTreeMap;
+use web_time::Instant;
 use xrack_runtime::{
     Component, Node, PointerButton, PointerEvent, PointerEventKind, PointerHandle, RowKey,
 };

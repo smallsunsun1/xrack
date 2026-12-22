@@ -1391,6 +1391,8 @@ Both solvers expose `valid` for the chain, `applied` for active correction and `
 
 `Tiles2D.contact-cell(tiles, columns, tile-width, tile-height, center, half-size, face, blocking)` Query is just a block that is attached to the specified face of the box, returns the line priority index, returns `-1` without contact. For example, check the floor below the foot with `Vector2D.new(0px, 1px)` and the box can also be searched when it is static. Angular dots alone do not touch.
 
+For authored game levels, [PlatformController2D](game-development.md#platform-movement) uses the same motor inside a fixed-step game world. [Studio](../examples/game-editor/README.md#build-a-platform-level) can paint one-way surfaces, slopes and ladder runs and configure a moving platform. The actor component and its input bindings live in the scene. The following control API applies to mounted UI elements.
+
 The [Rust character motor](cargo.md#reuse-game-and-graphics-logic-from-rust) also drives `TileCharacter2D`. Read `config: MotorConfig` to inspect its movement settings. Call `predict(input: TrialInput) -> TrialResult` for a bounded trial of 1–240 ticks on the current map. A zero `arrival` means the goal was not reached. A trial leaves the displayed character and its signals untouched. A real step publishes the new state before emitting jump or landing events.
 
 Import from `xrack/ui/game2d.xr` `TileCharacter2D` the same `tiles`, `map-columns`, `tile-width` and `tile-height` binding to roles and `TileMap2D`. `position` is the center of the box in the local coordinates of the map. Configure the collision box with `body-width`, `body-height` and directly add sub-element to the drawing role. `blocking` Default is `[1]`.

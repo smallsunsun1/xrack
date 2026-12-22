@@ -3,6 +3,51 @@ use super::invalid;
 use std::{collections::BTreeMap, fs, io, path::Path};
 use xrack_assets::AssetDatabase;
 use xrack_runtime::MeshAsset3D;
+pub type Sounds = BTreeMap<String, xrack_game::audio::SoundClip>;
+pub fn sound_key(key: &str) -> bool {
+    key.ends_with(".xrsound")
+}
+pub fn model_key(key: &str) -> bool {
+    !image_key(key) && !sound_key(key)
+}
+pub fn sound(path: &Path) -> io::Result<xrack_game::audio::SoundClip> {
+    let decoded = xrack_media::decode_effect(path).map_err(io::Error::other)?;
+    xrack_game::audio::SoundClip::from_stereo(decoded)
+}
+/// Reject oversized decoded libraries before publishing them. Instances
+/// and sessions retain the same immutable decoded buffers.
+pub(crate) fn check_sound_memory(bytes: usize) -> io::Result<()> {
+    if bytes > 128 * 1024 * 1024 {
+        return Err(invalid("Decoded sound library exceeds 128 MiB"));
+    }
+    Ok(())
+}
+pub(crate) fn sound_bytes(bank: &Sounds) -> usize {
+    bank.values()
+        .fold(0usize, |n, clip| n.saturating_add(clip.bytes()))
+}
+pub fn validate_bank(bank: &Sounds) -> io::Result<()> {
+    check_sound_memory(sound_bytes(bank))
+}
+pub fn sounds(db: &AssetDatabase) -> io::Result<Sounds> {
+    let mut result = Sounds::new();
+    let mut seen = BTreeMap::new();
+    let mut used = 0usize;
+    for (key, s) in db.iter().filter(|(key, _)| sound_key(key)) {
+        if s.inputs.len() != 1 || !s.inputs.contains(&s.file) {
+            return Err(invalid("Sound file missing from manifest"));
+        }
+        let clip = match seen.entry(&s.file) {
+            std::collections::btree_map::Entry::Occupied(v) => v.into_mut(),
+            std::collections::btree_map::Entry::Vacant(v) => v.insert(sound(&s.file)?),
+        };
+        used = used.saturating_add(clip.bytes());
+        check_sound_memory(used)?;
+        result.insert(key.to_owned(), clip.clone());
+    }
+    Ok(result)
+}
+
 pub type Images = BTreeMap<String, xrack_runtime::TextureData2D>;
 pub fn image_key(key: &str) -> bool {
     key.ends_with(".xrtex")
@@ -40,7 +85,7 @@ pub fn images(db: &AssetDatabase) -> io::Result<Images> {
 }
 pub fn models(db: &AssetDatabase) -> io::Result<BTreeMap<String, MeshAsset3D>> {
     db.iter()
-        .filter(|(key, _)| !image_key(key))
+        .filter(|(key, _)| model_key(key))
         .map(|(key, s)| {
             let loaded =
                 xrack_scene_import::load_declared_mesh(&s.file, Default::default(), &s.inputs)
@@ -55,6 +100,7 @@ pub struct Assets {
     pub identity: u64,
     pub meshes: BTreeMap<String, MeshAsset3D>,
     pub images: Images,
+    pub sounds: Sounds,
     pub marks: crate::logic::SceneMarks,
 }
 impl Assets {
@@ -119,6 +165,7 @@ impl Assets {
             identity: stamp.finish(),
             meshes: models(db)?,
             images: images(db)?,
+            sounds: sounds(db)?,
             marks,
         })
     }

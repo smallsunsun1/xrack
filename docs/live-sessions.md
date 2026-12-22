@@ -252,3 +252,47 @@ On a rejected stale edit, preserve the original base and local draft. Supply `--
 Add `--latency-ms 8 --jitter-ms 4` to a `room_bench --handoff-to` trial. Two loopback relays delay TCP blocks independently in each direction. TLS remains end to end and the benchmark still checks the confirmed position and account after every transfer. For destinations on different IP addresses, pass a shared certificate name with `--server-name`. The delays model stream delivery and scheduling, without simulating packet loss or network congestion.
 
 Studio reserves the distinct cells of the selected objects together. `Collaborator::reserve_cells` replaces up to 64 cells in one 60-second lease. The server checks every cell and keeps the old lease if any part of a request conflicts. An empty selection releases it. Inspect `reserved_cells()` after synchronization to see the authoritative ownership.
+
+The cell lease response is separate from document conflict resolution. `cell_lease_status()` reports Pending until the ordered acknowledgements arrive. A denial reports Occupied, Outside or ReadOnly. Inspect `reserved_cells()` for the retained set after denial. A release reports Idle and a server timeout reports Expired. The Layers panel displays the result and the number of cells still held. Use a matching client and server for these acknowledgements.
+
+## Pace a room independently of its clients
+
+The default loopback benchmark waits for each replica before stepping again.
+Use `--paced-hz` to drive the authority on a wall clock. Clients run in
+separate Tokio tasks in groups of up to 32. The delay proxy queues bounded
+TCP blocks with individual delivery deadlines and preserves byte order.
+
+~~~sh
+bazel run --config=fast-ui //crates/xrack-game:room_bench -- \
+  --paced-hz 60 --clients 256 --ticks 600 --latency-ms 35 --jitter-ms 18 \
+  --csv "$work/paced.csv"
+~~~
+
+The harness sends one movement per client per input tick. By default it
+rounds the maximum one-way delay up to whole steps and adds five steps of
+lead. Override this with `--lead-ticks` in the server window of 1 to 120.
+The authority runs an additional `lead_ticks - 1` drain steps. A rejected
+input, early disconnect, backlog overflow or mismatched final state fails
+the run. A complete run compares every client with every authoritative
+actor. Only complete ordered updates can reuse the validated hierarchy.
+New IDs, removed actors, duplicates and reparenting go through the full
+structural checks before a delta can update a replica.
+
+| CSV column | Interpretation |
+| --- | --- |
+| `start_late_us` | Delay relative to the target wall-clock tick |
+| `server_us` | Time in the authoritative simulation and broadcast step |
+| `slowest_lag_ticks` | Difference between server tick and the oldest observed replica |
+| `all_confirmed_us` | Time from step start until the harness observed every client at or past that tick |
+| `payload_bytes` | Sum of encoded state payloads sent to all peers |
+| `queued_bytes` | Outstanding application write queues |
+
+The summary's `missed` counter records steps finishing after the next
+deadline. The confirmation interval includes client decode and polling.
+Loopback results do not characterize a public network.
+
+The dedicated `--connect` trial also accepts `--latency-ms` and
+`--jitter-ms`. It keeps the server's own tick rate, admits more clients
+midway and checks rejoining. A local delay proxy forwards TLS unchanged.
+Certificate verification continues to use the supplied server name or the
+original address.

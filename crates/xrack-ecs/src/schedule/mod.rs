@@ -160,6 +160,9 @@ impl Default for Location {
 
 #[derive(Clone, Copy, Debug)]
 pub struct SystemTiming {
+    /// Actual worker start, never the point at which the task was queued.
+    pub started: Option<Instant>,
+    pub worker: Option<std::thread::ThreadId>,
     pub name: &'static str,
     pub stage: Stage,
     pub set: Option<&'static str>,
@@ -330,6 +333,7 @@ pub struct Schedule {
     runtime: Option<Handle>,
     profiling: bool,
     timings: Vec<SystemTiming>,
+    capture: Option<Vec<SystemTiming>>,
     execution: Execution,
 }
 
@@ -355,11 +359,20 @@ impl Schedule {
         self.profiling = enabled;
         if !enabled {
             self.timings.clear();
+            self.capture = None;
         }
     }
     /// One sample per system for its latest stage execution. Disabled by default.
     pub fn timings(&self) -> &[SystemTiming] {
         &self.timings
+    }
+    /// Include all fixed steps in one presentation interval. The ordinary
+    /// timings() slice continues to expose only the latest stage execution.
+    pub fn begin_timing_window(&mut self) {
+        self.capture = self.profiling.then(Vec::new);
+    }
+    pub fn take_timing_window(&mut self) -> Vec<SystemTiming> {
+        self.capture.take().unwrap_or_default()
     }
     /// Direct system and expanded set edges in the validated plan.
     pub fn dependencies(&self, name: &str) -> Option<&[&'static str]> {

@@ -77,6 +77,8 @@ struct Scheduling {
     drawable_us: Option<u64>,
     prefetched: bool,
     drawable_wait_us: u64,
+    input_defer_us: u64,
+    input_overshoot_us: u64,
     prepare_ahead: bool,
     deferred: bool,
 }
@@ -169,6 +171,11 @@ impl WindowProfiler {
         if let Some(since) = self.gate_start.take() {
             self.overlap.gate_us = frame_profile::micros(now.saturating_duration_since(since));
         }
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn input_timing(&mut self, (defer, overshoot): (Duration, Duration)) {
+        self.overlap.input_defer_us = frame_profile::micros(defer);
+        self.overlap.input_overshoot_us = frame_profile::micros(overshoot);
     }
     #[cfg(target_os = "macos")]
     pub(crate) fn drawable_wait(&mut self, elapsed: std::time::Duration) {
@@ -287,7 +294,7 @@ impl Drop for WindowProfiler {
             let mut renders = BufWriter::new(File::create(path.with_extension("render.csv"))?);
             writeln!(
                 renders,
-                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us,shaded_candidates,shaded_hits,animated_hits,bundled_draws,shared_depth_draws,shared_shadow_ranges,merged_ranges,depth_pyramids,redraw_at_us,gate_us,drawable_us,prefetched,scale_samples,scale_feedback_ns,scale_presentations,scale_switches,motion_reconstruction_frames,pipeline_requests,pipeline_creations,pipeline_ns,creation_ns,ui_group_hits,ui_group_builds,forward_lights,{},prepare_ahead,deferred,drawable_wait_us",
+                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us,shaded_candidates,shaded_hits,animated_hits,bundled_draws,shared_depth_draws,shared_shadow_ranges,merged_ranges,depth_pyramids,redraw_at_us,gate_us,drawable_us,prefetched,scale_samples,scale_feedback_ns,scale_presentations,scale_switches,motion_reconstruction_frames,pipeline_requests,pipeline_creations,pipeline_ns,creation_ns,ui_group_hits,ui_group_builds,forward_lights,{},prepare_ahead,deferred,drawable_wait_us,input_defer_us,input_overshoot_us",
                 xrack_renderer_wgpu::EncodingSample::COLUMNS
             )?;
             for r in &self.rendered {
@@ -329,7 +336,7 @@ impl Drop for WindowProfiler {
                 let metrics = r.pipelines;
                 writeln!(
                     renders,
-                    ",{},{},{},{},{},{},{},{},{},{},{}",
+                    ",{},{},{},{},{},{},{},{},{},{},{},{},{}",
                     metrics.requests,
                     metrics.creations,
                     metrics.request_ns,
@@ -340,7 +347,9 @@ impl Drop for WindowProfiler {
                     r.encoding,
                     u8::from(s.prepare_ahead),
                     u8::from(s.deferred),
-                    s.drawable_wait_us
+                    s.drawable_wait_us,
+                    s.input_defer_us,
+                    s.input_overshoot_us
                 )?;
             }
             renders.flush()?;

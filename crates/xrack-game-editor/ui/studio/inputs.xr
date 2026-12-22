@@ -1,0 +1,152 @@
+import { Tool } from "controls.xr";
+
+export struct ActionRow {
+    slot:int, name:string, primary:string, alternate:string, pad:int, direction:int, held:bool
+}
+export struct ActionForm {
+    actor:int, label:string, multiple:bool, attached:bool, testing:bool, index:int, dead-zone:int,
+    rows:[ActionRow], move-x:float, move-z:float, direct:bool, speed:int, radius:int
+}
+
+component BindingLabel inherits Text {
+    in property <string> label;
+    in property <color> ink:#9eb4ca;
+    in property <length> type-size:13px;
+    text <- root.label;color <- root.ink;font-size <- root.type-size;
+    height:24px;font-weight:550;vertical-alignment:center;max-lines:1;overflow:elide;
+}
+
+component BindingRow inherits Rectangle {
+    in property <ActionRow> spec;
+    in property <bool> editable;
+    in property <bool> chosen;
+    in property <string> button-name;
+    signal pick();
+    width:645px;height:44px;border-radius:5px;
+    background <- root.spec.held ? #195248 : root.chosen ? #22446a : root.spec.slot%2==0 ? #18283a : #142130;
+    Rectangle {x:7px;y:10px;width:4px;height:24px;border-radius:2px;background <- root.spec.held?#60edbd:root.chosen?#8bc1ff:#30465e;}
+    BindingLabel {x:21px;y:10px;width:167px;type-size:14px;ink:#e2edfb;label <- root.spec.name;}
+    BindingLabel {x:202px;y:10px;width:122px;ink:#c8dbf1;label <- root.spec.primary==""?"—":root.spec.primary;}
+    BindingLabel {x:333px;y:10px;width:125px;ink:#c8dbf1;label <- root.spec.alternate==""?"—":root.spec.alternate;}
+    BindingLabel {x:476px;y:10px;width:165px;ink:#9bdcc7;label <- root.spec.pad==0?"—":root.button-name;}
+    action-row-select := TouchArea {width:100%;height:100%;accessible-name <- root.spec.name;enabled <- root.editable;
+        clicked=>{root.pick.emit();}}
+}
+
+export component InputPanel inherits Rectangle {
+    in property <ActionForm> form;
+    in property <bool> failed;
+    in property <string> notice;
+    in-out property <string> name;
+    in-out property <int> listening;
+    in-out property <bool> swap;
+    signal edit(verb:string,k:int,value:string);
+    signal capture(slot:int);
+    private property <ActionRow> empty;
+    private property <ActionRow> current <- Model.at(root.form.rows,root.form.index,root.empty);
+    private property <bool> editable <- root.form.attached && !root.form.testing;
+    private property <bool> selected <- root.editable && root.current.name!="";
+    private property <[string]> buttons <- [
+        @tr("binding-unset"),@tr("binding-south"),@tr("binding-east"),@tr("binding-west"),@tr("binding-north"),
+        @tr("binding-lb"),@tr("binding-rb"),@tr("binding-ls"),@tr("binding-rs"),@tr("binding-menu"),@tr("binding-options"),
+        @tr("binding-dpad-up"),@tr("binding-dpad-down"),@tr("binding-dpad-left"),@tr("binding-dpad-right"),@tr("binding-lt"),@tr("binding-rt")
+    ];
+    private property <[string]> axes <- [@tr("binding-unset"),@tr("binding-left"),@tr("binding-right"),@tr("binding-up"),@tr("binding-down")];
+    function send(verb:string,k:int){root.listening=0;root.edit.emit(verb,k,"");}
+    width:1100px;height:572px;border-radius:12px;background:#101a27;border-width:1px;border-color:#38516b;
+    Rectangle {x:1px;y:1px;width:1098px;height:60px;background:#1b2939;border-radius:11px;}
+    Text {x:20px;y:17px;width:216px;height:28px;font-size:19px;font-weight:660;color:#edf6ff;text <- @tr("binding-title");}
+    action-previous-actor := Tool {visible <- root.form.multiple && !root.form.testing;x:212px;y:13px;width:36px;title:"‹";description <- @tr("binding-prev-actor");run=>{root.send("actor",-1);}}
+    Text {x:258px;y:20px;width:224px;height:23px;max-lines:1;overflow:elide;font-size:15px;color:#9abdda;text <- "#"+root.form.actor+"   "+root.form.label;}
+    action-next-actor := Tool {visible <- root.form.multiple && !root.form.testing;x:488px;y:13px;width:36px;title:"›";description <- @tr("binding-next-actor");run=>{root.send("actor",1);}}
+    action-undo := Tool {x:550px;y:13px;width:80px;title <- @tr("undo");visible <- !root.form.testing;run=>{root.send("undo",0);}}
+    action-redo := Tool {x:636px;y:13px;width:80px;title <- @tr("redo");visible <- !root.form.testing;run=>{root.send("redo",0);}}
+    action-test := Tool {x:738px;y:13px;width:160px;play-action:true;title <- root.form.testing ? @tr("binding-stop") : @tr("binding-try");run=>{root.send("watch",0);}}
+    action-back := Tool {x:914px;y:13px;width:164px;title <- @tr("binding-back");run=>{root.send("back",0);}}
+
+    Rectangle {x:17px;y:76px;width:663px;height:423px;border-radius:8px;background:#101925;clip:true;
+        Rectangle {width:100%;height:43px;background:#233348;}
+        BindingLabel {x:22px;y:9px;width:160px;label <- @tr("binding-action");}
+        BindingLabel {x:202px;y:9px;width:120px;label <- @tr("binding-primary");}
+        BindingLabel {x:333px;y:9px;width:120px;label <- @tr("binding-alternate");}
+        BindingLabel {x:476px;y:9px;width:158px;label <- @tr("binding-gamepad");}
+        ScrollView {x:0px;y:45px;width:663px;height <- root.editable ? 281px : 378px;content-width:645px;content-height <- Model.count(root.form.rows)*47px;
+            for row in root.form.rows : BindingRow {
+                y <- row.slot*47px;spec <- row;editable <- root.editable;
+                chosen <- row.slot==root.form.index && !root.form.testing;
+                button-name <- Model.at(root.buttons,row.pad,"");
+                pick=>{root.send("pick",row.slot);}
+            }
+        }
+        Text {visible <- Model.count(root.form.rows)==0;x:24px;y:174px;width:610px;height:42px;text <- @tr("binding-empty");horizontal-alignment:center;color:#b1c9e1;font-size:15px;}
+        Rectangle {visible <- root.editable;y:337px;width:663px;height:86px;border-radius:8px;background:#162536;
+            action-direct := Tool {x:16px;y:26px;width:205px;height:37px;active <- root.form.direct;
+                title <- root.form.direct ? @tr("binding-drive") : @tr("binding-script");run=>{root.send("direct",0);}}
+            Text {visible <- !root.form.direct;x:243px;y:10px;width:396px;height:66px;color:#adbed1;font-size:13px;wrap:word-wrap;vertical-alignment:center;text <- @tr("binding-drive-help");}
+            Rectangle {visible <- root.form.direct;x:241px;width:404px;height:86px;background:#00000000;
+                BindingLabel {x:0px;y:9px;width:188px;label <- @tr("binding-speed");}
+                BindingLabel {x:206px;y:9px;width:193px;label <- @tr("binding-radius");}
+                action-speed := SpinBox {y:36px;width:185px;height:34px;minimum:1;maximum:10000;value <- root.form.speed;
+                    accessible-name <- @tr("binding-speed");edited(n)=>{root.send("speed",n);}}
+                action-radius := SpinBox {x:206px;y:36px;width:190px;height:34px;minimum:0;maximum:1000;value <- root.form.radius;
+                    accessible-name <- @tr("binding-radius");edited(n)=>{root.send("radius",n);}}
+            }
+        }
+    }
+    Rectangle {x:694px;y:76px;width:389px;height:423px;border-radius:8px;background:#162536;
+        Rectangle {visible <- root.editable; width:100%;height:100%;background:#00000000;
+            BindingLabel {x:16px;y:11px;width:354px;label <- @tr("binding-action");}
+            action-name := LineEdit {x:15px;y:40px;width:180px;height:35px;text <-> root.name;accessible-name <- @tr("binding-action");}
+            action-rename := Tool {x:201px;y:40px;width:83px;title <- @tr("binding-rename");visible <- root.selected;run=>{root.send("rename",0);}}
+            action-add := Tool {x:290px;y:40px;width:84px;title <- @tr("binding-add");accent:true;run=>{root.send("add",0);}}
+            BindingLabel {x:16px;y:86px;width:166px;label <- @tr("binding-primary");}
+            BindingLabel {x:201px;y:86px;width:166px;label <- @tr("binding-alternate");}
+            action-primary := Tool {x:15px;y:116px;width:172px;visible <- root.selected;active <- root.listening==1;
+                title <- root.listening==1 ? @tr("binding-press") : root.current.primary=="" ? @tr("binding-unset") : root.current.primary;
+                run=>{root.capture.emit(1);}}
+            action-alternate := Tool {x:201px;y:116px;width:173px;visible <- root.selected;active <- root.listening==2;
+                title <- root.listening==2 ? @tr("binding-press") : root.current.alternate=="" ? @tr("binding-unset") : root.current.alternate;
+                run=>{root.capture.emit(2);}}
+            BindingLabel {x:16px;y:163px;width:202px;label <- @tr("binding-gamepad");}
+            action-pad := ComboBox {x:15px;y:192px;width:205px;height:35px;enabled <- root.selected;model <- root.buttons;
+                current-index <- root.current.pad;accessible-name <- @tr("binding-gamepad");
+                selected(value)=>{root.send("pad-choice",self.current-index);}}
+            action-listen := Tool {x:228px;y:192px;width:146px;visible <- root.selected;active <- root.listening==3;
+                title <- root.listening==3 ? @tr("binding-press") : @tr("binding-listen");
+                run=>{root.capture.emit(3);}}
+            BindingLabel {x:16px;y:239px;width:200px;label <- @tr("binding-direction");}
+            BindingLabel {x:228px;y:239px;width:148px;label <- @tr("binding-dead-zone");}
+            action-direction := ComboBox {x:15px;y:267px;width:205px;height:35px;enabled <- root.selected;
+                model <- root.axes;current-index <- root.current.direction;accessible-name <- @tr("binding-direction");
+                selected(value)=>{root.send("direction",self.current-index);}}
+            action-dead-zone := SpinBox {x:228px;y:267px;width:146px;height:35px;minimum:0;maximum:95;
+                value <- root.form.dead-zone;accessible-name <- @tr("binding-dead-zone");
+                edited(n)=>{root.send("dead-zone",n);}}
+            action-swap := Tool {x:15px;y:322px;width:359px;height:35px;active <- root.swap;
+                title <- root.swap ? @tr("binding-swap") : @tr("binding-reject");run=>{root.swap=!root.swap;}}
+            action-remove := Tool {x:15px;y:370px;width:359px;visible <- root.selected;danger:true;title <- @tr("binding-remove");run=>{root.send("remove",0);}}
+        }
+        Rectangle {visible <- !root.form.attached && !root.form.testing;width:100%;height:100%;background:#00000000;
+            Text {x:28px;y:76px;width:333px;height:32px;font-size:18px;font-weight:630;color:#e4edfc;text <- @tr("binding-preset");}
+            Text {x:28px;y:128px;width:333px;height:136px;wrap:word-wrap;font-size:15px;color:#b1c8df;text <- @tr("binding-intro");}
+            action-attach := Tool {x:28px;y:276px;width:333px;height:40px;accent:true;title <- @tr("binding-attach");run=>{root.send("attach",0);}}
+        }
+        Rectangle {visible <- root.form.testing;width:100%;height:100%;background:#00000000;
+            BindingLabel {x:20px;y:18px;width:347px;label <- @tr("binding-motion");}
+            Rectangle {x:61px;y:60px;width:266px;height:266px;border-radius:133px;background:#0c1928;border-width:1px;border-color:#3e5c75;
+                Rectangle {x:132px;y:0px;width:1px;height:266px;background:#31475b;}
+                Rectangle {y:132px;height:1px;width:266px;background:#31475b;}
+                Rectangle {width <- 2.66px*root.form.dead-zone;height <- 2.66px*root.form.dead-zone;
+                    x <- 133px - 1.33px*root.form.dead-zone;y <- 133px - 1.33px*root.form.dead-zone;border-radius <- 1.33px*root.form.dead-zone;border-width:1px;border-color:#8d7554;background:#745d382f;}
+                Rectangle {width:16px;height:16px;border-radius:8px;background:#5ee3b6;
+                    x <- 125px+root.form.move-x*124px;y <- 125px+root.form.move-z*124px;}
+            }
+            Text {x:23px;y:351px;width:343px;height:33px;horizontal-alignment:center;color:#8ae7cf;font-size:17px;
+                text <- @tr("binding-vector",x:Math.round(root.form.move-x*100),z:Math.round(root.form.move-z*100));}
+        }
+    }
+    Rectangle {x:17px;y:512px;width:1066px;height:45px;border-radius:6px;background:#1d2b3d;
+        Text {x:14px;y:3px;width:1042px;height:39px;font-size:13px;color <- root.failed?#ffb48f:#a8c7e1;vertical-alignment:center;wrap:word-wrap;
+            text <- root.failed ? root.notice : root.listening>0 ? @tr("binding-capture") : root.form.testing ? @tr("binding-monitor") : @tr("binding-help");}
+    }
+}

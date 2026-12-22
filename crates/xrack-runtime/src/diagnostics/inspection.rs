@@ -18,8 +18,8 @@ use std::{
     collections::VecDeque,
     rc::{Rc, Weak},
     sync::{Arc, Mutex, mpsc::Sender},
-    time::Instant,
 };
+use web_time::Instant;
 
 #[doc(hidden)]
 pub struct InspectionInput {

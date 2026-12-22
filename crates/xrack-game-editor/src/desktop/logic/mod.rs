@@ -624,12 +624,21 @@ impl Editor {
                             field.statement(action == "xr-write", &doc.local()?)?;
                         doc.add_field(anchor, port, &access, &statement)?
                     }
-                    "xr-let" | "xr-if" | "xr-pose" | "xr-tilt" | "xr-drive" => {
+                    "xr-assign" => {
+                        select = selected + 1;
+                        doc.assignment_after(selected)?
+                    }
+                    "xr-mut" | "xr-let" | "xr-if" | "xr-pose" | "xr-tilt" | "xr-drive" => {
                         let (anchor, port) = canvas.order.unwrap_or((selected, 0));
                         let at = doc.insertion(anchor, port)?.0;
                         select = doc.nodes.iter().take_while(|n| n.range.start < at).count();
                         let event = doc.event(anchor).is_some();
                         let statement = match action {
+                            "xr-mut" => format!(
+                                "let mut {} = {};",
+                                doc.local()?,
+                                if event { "0" } else { "frame" }
+                            ),
                             "xr-let" if event => format!("let {} = 0;", doc.local()?),
                             "xr-if" if event => "if true {\n} else {\n}".into(),
                             "xr-pose" if event => "root.pose.emit(0, 100);".into(),

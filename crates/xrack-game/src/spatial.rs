@@ -58,6 +58,12 @@ impl<K: Copy + Ord + Hash> SpatialGrid<K> {
     /// Inclusive center bounds. Pad by object extents to keep partial objects.
     pub fn query(&self, min: [f64; 2], max: [f64; 2], out: &mut Vec<K>) {
         out.clear();
+        self.visit(min, max, |key| out.push(key));
+        out.sort_unstable();
+    }
+    /// Unordered, allocation-free traversal for reductions with an explicit
+    /// tie break (e.g. closest hit). Use query for ordered event delivery.
+    pub fn visit(&self, min: [f64; 2], max: [f64; 2], mut visit: impl FnMut(K)) {
         if (0..2).any(|i| !min[i].is_finite() || !max[i].is_finite() || min[i] > max[i]) {
             return;
         }
@@ -67,21 +73,24 @@ impl<K: Copy + Ord + Hash> SpatialGrid<K> {
             |p: [f64; 2]| p[0] >= min[0] && p[0] <= max[0] && p[1] >= min[1] && p[1] <= max[1];
         let span = |n: usize| u64::from(a[n].abs_diff(b[n])) + 1;
         if span(0).saturating_mul(span(1)) > self.points.len() as u64 {
-            out.extend(
-                self.points
-                    .iter()
-                    .filter_map(|(&k, &p)| inside(p).then_some(k)),
-            );
+            for (&k, &p) in &self.points {
+                if inside(p) {
+                    visit(k);
+                }
+            }
         } else {
             for x in a[0]..=b[0] {
                 for z in a[1]..=b[1] {
                     if let Some(bucket) = self.cells.get(&[x, z]) {
-                        out.extend(bucket.iter().copied().filter(|k| inside(self.points[k])));
+                        for &k in bucket {
+                            if inside(self.points[&k]) {
+                                visit(k);
+                            }
+                        }
                     }
                 }
             }
         }
-        out.sort_unstable();
     }
     pub fn nearby(&self, center: [f64; 2], radius: f64, out: &mut Vec<K>) {
         self.query(center.map(|v| v - radius), center.map(|v| v + radius), out);

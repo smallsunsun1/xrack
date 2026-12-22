@@ -1,10 +1,7 @@
 use crate::TextEdit;
-use std::{
-    fmt,
-    ops::Range,
-    time::{Duration, Instant},
-};
+use std::{fmt, ops::Range, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
+use web_time::Instant;
 use xrack_runtime::Node;
 
 const BULLET: &str = "•";

@@ -5,12 +5,44 @@
 
 @implementation StudioPlayerUITest
 
+- (void)checkFieldKit:(XCUIApplication *)app elements:(XCUIElementQuery *)all {
+  [all[@"Enter the board"] tap];
+  XCTAssertTrue([all[@"Equipment"] waitForExistenceWithTimeout:15], @"%@", app.debugDescription);
+  [all[@"Equipment"] tap];
+  XCTAssertTrue([all[@"Buy a blade · 10 coins"] waitForExistenceWithTimeout:8]);
+  [all[@"Buy a blade · 10 coins"] tap];
+  XCTAssertTrue([all[@"Equip blade"] waitForExistenceWithTimeout:8]);
+  [all[@"Equip blade"] tap];
+  XCTAssertTrue([all[@"Unequip blade"] waitForExistenceWithTimeout:8]);
+  [all[@"Save"] tap];
+  [all[@"Close"] tap];
+  [all[@"Pause"] tap];
+  XCTAssertTrue([all[@"Resume"] waitForExistenceWithTimeout:8]);
+  [XCUIDevice sharedDevice].orientation = UIDeviceOrientationLandscapeLeft;
+  XCTAssertTrue([all[@"Resume"] waitForExistenceWithTimeout:10]);
+  [all[@"Resume"] tap];
+  XCTAssertTrue([all[@"Pause"] waitForExistenceWithTimeout:8]);
+  [app terminate];
+  [XCUIDevice sharedDevice].orientation = UIDeviceOrientationPortrait;
+  [app launch];
+  XCTAssertTrue([all[@"Equipment"] waitForExistenceWithTimeout:25], @"%@", app.debugDescription);
+  [all[@"Equipment"] tap];
+  XCTAssertTrue([all[@"Unequip blade"] waitForExistenceWithTimeout:8]);
+}
+
 - (void)testPlayerPausesRotatesAndRestarts {
   self.continueAfterFailure = NO;
   XCUIApplication *app = [[XCUIApplication alloc] init];
+  // Assertions below use English accessibility labels. Set the test
+  // process locale without modifying the user's simulator preferences.
+  app.launchArguments = @[ @"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US" ];
   [app launch];
   XCUIElementQuery *all = [app descendantsMatchingType:XCUIElementTypeAny];
-  XCTAssertTrue([all[@"Pause"] waitForExistenceWithTimeout:35]);
+  if ([all[@"Enter the board"] waitForExistenceWithTimeout:12]) {
+    [self checkFieldKit:app elements:all];
+    return;
+  }
+  XCTAssertTrue([all[@"Pause"] waitForExistenceWithTimeout:35], @"%@", app.debugDescription);
   // XRack exposes the visible scene stem as the first static text. Do not
   // assume a specific catalog name or introduce a translated label prefix.
   XCUIElement *level = app.staticTexts.firstMatch;
@@ -26,7 +58,7 @@
   XCTAssertTrue([all[@"Resume"] waitForExistenceWithTimeout:10]);
   [all[@"Resume"] tap];
   XCTAssertTrue([all[@"Pause"] waitForExistenceWithTimeout:8]);
-  if (all[@"Next"].enabled) {
+  if (all[@"Next"].exists && all[@"Next"].enabled) {
     [all[@"Next"] tap];
     NSPredicate *changed = [NSPredicate predicateWithFormat:@"label != %@", initial];
     [self expectationForPredicate:changed evaluatedWithObject:level handler:nil];

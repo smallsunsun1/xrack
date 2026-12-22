@@ -21,6 +21,9 @@ struct Options {
     /// Defer CPU frame preparation until a drawable slot is available.
     #[arg(long)]
     late_prepare: bool,
+    /// Schedule the next input sample using recent GPU retirement and CPU costs on Metal.
+    #[arg(long)]
+    late_input: bool,
     /// Optional frame rate cap. Zero follows the display.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u16).range(0..=1000))]
     fps: u16,
@@ -94,6 +97,7 @@ fn main() -> Result<(), String> {
         max_frames_in_flight: options.queue_depth,
         frame_rate_limit: options.fps,
         prepare_ahead: !options.late_prepare,
+        late_input: options.late_input,
     };
     if let Some(seconds) = options.window_bench {
         let (mut ui, _scope) = if let Some(n) = options.battle_size {

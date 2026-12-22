@@ -213,6 +213,10 @@ impl<C: Component> Application<C> {
             let now = Instant::now();
             if let Some(profile) = &mut self.frame_profiler {
                 profile.start_game_frame(now, resumed.is_some());
+                #[cfg(target_os = "macos")]
+                if resumed.is_none() {
+                    profile.input_timing(pacer.gate.input_timing());
+                }
             }
             if resumed.is_none() {
                 pacer.sampled(now);

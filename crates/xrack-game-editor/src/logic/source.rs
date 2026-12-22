@@ -13,9 +13,15 @@ use xrack_parser::{
 
 pub const FILE: &str = "actor.xr";
 pub const EXAMPLE: &str = include_str!("actor.xr");
-pub const LIMIT: usize = 8192;
+pub const LIMIT: usize = xrack_game::authoring::MAX_COMPONENT_FIELD_BYTES;
+const MAX_NODES: usize = 128;
 
+#[derive(Default)]
 pub struct Input {
+    // Nested calls stay in their source expression so short-circuit and
+    // conditional evaluation remain under the XRack execution backend.
+    pub(super) reads: Vec<Access>,
+    pub(super) calls: Vec<String>,
     pub text: Range<usize>,
     pub links: Vec<(usize, usize)>,
 }
@@ -27,9 +33,14 @@ pub struct Node {
     pub inputs: Vec<Input>,
     pub outputs: Vec<String>,
     binding: Option<Range<usize>>,
+    pub mutable: bool,
+    pub assignment: Option<String>,
     pub range: Range<usize>,
     // Closing brace of the function, true block, or false block.
     pub ends: Vec<usize>,
+    // An unbraced else-if owns exactly one statement. Preserve it on read
+    // and on expression edits. Structural edits may need a real block.
+    inline_else: Option<usize>,
     pub parent: Option<(usize, usize)>,
     pub depth: usize,
     pub column: usize,
@@ -147,7 +158,7 @@ fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
                 .result
                 .as_ref()
                 .ok_or_else(|| invalid("Pure function lacks a return expression"))?;
-            references(expr, &Names::new(), &mut vec![])?;
+            references(expr, &Names::new(), None, &mut Input::default())?;
         } else if port.event {
             let Some(Member::Handler(h)) = members.next() else {
                 return Err(invalid("Event declaration requires on root Handler"));
@@ -172,32 +183,72 @@ fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
     Ok((handlers, ports))
 }
 type Names = BTreeMap<String, (usize, usize)>;
-fn references(expr: &Expr, scope: &Names, out: &mut Vec<(usize, usize)>) -> io::Result<()> {
+fn scalar_builtin(call: &ast::Call) -> bool {
+    // The XRack type checker owns overload resolution and signatures.
+    call.callee == "Vector3D.new" || call.callee.starts_with("Math.")
+}
+fn references(
+    expr: &Expr,
+    scope: &Names,
+    ports: Option<&Ports>,
+    input: &mut Input,
+) -> io::Result<()> {
+    let visit = |arg: &Expr, out: &mut Input| references(arg, scope, ports, out);
     match &expr.kind {
         ExprKind::Literal {
             ty: Type::Int | Type::Bool | Type::Float,
             ..
         } => {}
+        ExprKind::Literal {
+            ty: Type::String,
+            value,
+        } if xrack_ecs::Scalar::valid_text(value) => {}
         ExprKind::Reference(name) => {
+            let name = name.split_once('.').map_or(name.as_str(), |v| v.0);
             if let Some(&source) = scope.get(name)
-                && !out.contains(&source)
+                && !input.links.contains(&source)
             {
-                out.push(source);
+                input.links.push(source);
             }
         }
-        ExprKind::Call(call) if call.callee == "Vector3D.new" && call.arguments.len() == 3 => {
+        ExprKind::Call(call) => {
+            if !scalar_builtin(call) {
+                let ports =
+                    ports.ok_or_else(|| invalid("Pure expressions cannot call host functions"))?;
+                if let Some(port) = call.callee.strip_prefix("root.").and_then(|n| ports.get(n)) {
+                    if port.event
+                        || port.result.is_none()
+                        || call.arguments.len() != port.parameters.len()
+                    {
+                        return Err(invalid(
+                            "Expressions require a declared function with a result and matching arguments",
+                        ));
+                    }
+                    input.calls.push(port.name.clone());
+                } else {
+                    // Access::parse also checks literal component/field names
+                    // and rejects arbitrary calls, computed paths and writes.
+                    input.reads.push(Access::parse(call, false)?);
+                    return Ok(());
+                }
+            }
             for arg in &call.arguments {
-                references(arg, scope, out)?;
+                visit(arg, input)?;
             }
         }
-        ExprKind::Unary { value, .. } => references(value, scope, out)?,
+        ExprKind::Unary { value, .. } => visit(value, input)?,
         ExprKind::Binary { left, right, .. } => {
-            references(left, scope, out)?;
-            references(right, scope, out)?;
+            visit(left, input)?;
+            visit(right, input)?;
+        }
+        ExprKind::Conditional { condition, yes, no } => {
+            visit(condition, input)?;
+            visit(yes, input)?;
+            visit(no, input)?;
         }
         _ => {
             return Err(invalid(
-                "Use numbers, booleans, vectors, variables or unary and binary expressions.",
+                "Use scalar expressions, vector constructors, field reads or declared functions.",
             ));
         }
     }
@@ -243,8 +294,8 @@ impl Ranges<'_> {
         Ok(r)
     }
     fn input(&mut self, expr: &Expr, scope: &Names, end: &str) -> io::Result<Input> {
-        let mut links = Vec::new();
-        references(expr, scope, &mut links)?;
+        let mut input = Input::default();
+        references(expr, scope, Some(self.ports), &mut input)?;
         let start = self.next()?;
         let mut prev = start.clone();
         let mut depth = usize::from(&self.source[start.clone()] == "(");
@@ -252,10 +303,8 @@ impl Ranges<'_> {
             let t = self.next()?;
             let text = &self.source[t.clone()];
             if text == end && (end != "," || depth == 0) {
-                return Ok(Input {
-                    text: start.start..prev.end,
-                    links,
-                });
+                input.text = start.start..prev.end;
+                return Ok(input);
             }
             match text {
                 "(" => depth += 1,
@@ -318,17 +367,20 @@ impl Ranges<'_> {
         mut parent: (usize, usize),
         depth: usize,
         mut row: usize,
+        inline: bool,
     ) -> io::Result<(usize, usize)> {
         let first = self.nodes[parent.0].column + 1;
         for (column, stmt) in (first..).zip(statements) {
-            if self.nodes.len() >= 40 || depth > 9 {
-                return Err(invalid("Graph limit 40 nodes, 8 nested levels"));
+            if self.nodes.len() >= MAX_NODES || depth > 9 {
+                return Err(invalid("Graph limit 128 nodes, 8 nested levels"));
             }
             let key = self.nodes.len();
             let start = self.next()?.start;
             let mut inputs = Vec::new();
             let mut outputs = Vec::new();
             let mut binding = None;
+            let mut mutable = false;
+            let mut assignment = None;
             let mut access = None;
             let mut port = None;
             let (span, label) = match stmt {
@@ -336,13 +388,14 @@ impl Ranges<'_> {
                     local,
                     value,
                     span,
-                    mutable: false,
+                    mutable: writable,
                     ..
                 } => {
+                    mutable = *writable;
                     binding = Some(self.until(local)?);
                     self.until("=")?;
                     let label = if let ExprKind::Call(call) = &value.kind
-                        && call.callee != "Vector3D.new"
+                        && !scalar_builtin(call)
                     {
                         if !self.method_declared(call) {
                             let read = Access::parse(call, false)?;
@@ -359,11 +412,29 @@ impl Ranges<'_> {
                         }
                     } else {
                         inputs.push(self.input(value, &scope, ";")?);
-                        format!("let  {local}")
+                        if mutable {
+                            format!("let mut  {local}")
+                        } else {
+                            format!("let  {local}")
+                        }
                     };
                     scope.insert(local.clone(), (key, 0));
                     outputs.push(local.clone());
                     (*span, label)
+                }
+                Statement::Assignment(write) => {
+                    // Preserve the declaration's wire across branches. The
+                    // interpreter and AOT resolve its value at each read.
+                    let &(decl, _) = scope
+                        .get(&write.target)
+                        .ok_or_else(|| invalid("Assign to a local declared with let mut"))?;
+                    if !self.nodes[decl].mutable {
+                        return Err(invalid("Cannot assign to an immutable local or argument"));
+                    }
+                    self.exact(&write.op)?;
+                    inputs.push(self.input(&write.value, &scope, ";")?);
+                    assignment = Some(write.target.clone());
+                    (write.span, format!("{}  {}", write.target, write.op))
                 }
                 Statement::If {
                     condition, span, ..
@@ -412,7 +483,7 @@ impl Ranges<'_> {
                 }
                 _ => {
                     return Err(invalid(
-                        "This view edits immutable locals, branches and registered host calls",
+                        "This view edits local bindings, assignments, branches and registered host calls",
                     ));
                 }
             };
@@ -424,8 +495,11 @@ impl Ranges<'_> {
                 inputs,
                 outputs,
                 binding,
+                mutable,
+                assignment,
                 range: start..start,
                 ends: vec![],
+                inline_else: None,
                 parent: Some(parent),
                 depth,
                 column,
@@ -437,7 +511,8 @@ impl Ranges<'_> {
                 ..
             } = stmt
             {
-                let (yes, next) = self.block(then_body, scope.clone(), (key, 1), depth + 1, row)?;
+                let (yes, next) =
+                    self.block(then_body, scope.clone(), (key, 1), depth + 1, row, false)?;
                 // Leave the original source untouched for a guard without
                 // an else block. Its false output points just past the
                 // statement, unlike a written block's closing brace.
@@ -446,9 +521,19 @@ impl Ranges<'_> {
                 });
                 if has_else {
                     self.exact("else")?;
-                    self.exact("{")?;
+                    let chained = self.tokens.first().is_some_and(|t| {
+                        self.source.get(t.offset..t.offset + t.byte_len) == Some("if")
+                    });
+                    if chained {
+                        if !matches!(else_body.as_slice(), [Statement::If { .. }]) {
+                            return Err(invalid("Invalid else-if range"));
+                        }
+                        self.nodes[key].inline_else = Some(self.nodes.len());
+                    } else {
+                        self.exact("{")?;
+                    }
                     let (no, next) =
-                        self.block(else_body, scope.clone(), (key, 2), depth + 1, next)?;
+                        self.block(else_body, scope.clone(), (key, 2), depth + 1, next, chained)?;
                     self.nodes[key].ends = vec![yes, no];
                     row = next;
                 } else {
@@ -461,7 +546,11 @@ impl Ranges<'_> {
             }
             parent = (key, 0);
         }
-        Ok((self.exact("}")?.start, row + 1))
+        if inline {
+            Ok((self.last_end, row))
+        } else {
+            Ok((self.exact("}")?.start, row + 1))
+        }
     }
 }
 
@@ -470,11 +559,11 @@ impl Projection {
         if text.len() > LIMIT
             || text.matches(['{', '(']).count() > 128
             || text
-                .matches(['!', '-', '+', '*', '/', '%', '&', '|', '<', '>'])
+                .matches(['!', '-', '+', '*', '/', '%', '&', '|', '<', '>', '?'])
                 .count()
                 > 160
         {
-            return Err(invalid("Source exceeds 8 KiB or expression too complex"));
+            return Err(invalid("Source exceeds 32 KiB or expression too complex"));
         }
         let doc = xrack_parser::parse(text).map_err(error)?;
         let (handlers, ports) = contract(&doc)?;
@@ -490,8 +579,8 @@ impl Projection {
         let mut row = 0;
         for method in handlers {
             let key = view.nodes.len();
-            if key >= 40 {
-                return Err(invalid("Graph limit 40 nodes"));
+            if key >= MAX_NODES {
+                return Err(invalid("Graph limit 128 nodes"));
             }
             let event = method.signal_source.is_some();
             let start = if event {
@@ -525,8 +614,11 @@ impl Projection {
                 inputs: vec![],
                 outputs: method.parameters.clone(),
                 binding: None,
+                mutable: false,
+                assignment: None,
                 range: start..start,
                 ends: vec![],
+                inline_else: None,
                 parent: None,
                 depth: 1,
                 column: 0,
@@ -538,7 +630,7 @@ impl Projection {
                 .enumerate()
                 .map(|(i, name)| (name.clone(), (key, i)))
                 .collect();
-            let (end, next) = view.block(&method.statements, scope, (key, 0), 2, row)?;
+            let (end, next) = view.block(&method.statements, scope, (key, 0), 2, row, false)?;
             view.nodes[key].ends.push(end);
             view.nodes[key].range.end = end + 1;
             row = next;
@@ -567,7 +659,11 @@ impl Projection {
             .collect();
         let mut requests = Vec::new();
         for node in &view.nodes {
-            if let Some(access) = &node.access {
+            for access in node
+                .access
+                .iter()
+                .chain(node.inputs.iter().flat_map(|i| &i.reads))
+            {
                 if !declarations.contains(&access.channel()) {
                     return Err(io::Error::other(format!(
                         "L{} · Missing declaration {}",
@@ -594,8 +690,19 @@ impl Projection {
         doc.anchors = super::marks::anchors(&doc);
         Ok(doc)
     }
+    pub fn assignment_after(&self, key: usize) -> io::Result<String> {
+        let node = self.node(key)?;
+        let name = node
+            .binding
+            .as_ref()
+            .filter(|_| node.mutable)
+            .map(|r| &self.text[r.clone()])
+            .or(node.assignment.as_deref())
+            .ok_or_else(|| invalid("Select a mutable local or an assignment"))?;
+        self.add(key, 0, &format!("{name} = {name};"))
+    }
     pub fn local(&self) -> io::Result<String> {
-        (1..=41)
+        (1..=MAX_NODES + 1)
             .map(|i| format!("value{i}"))
             .find(|name| !self.nodes.iter().any(|n| n.outputs.contains(name)))
             .ok_or_else(|| invalid("Too many variables"))
@@ -620,23 +727,99 @@ impl Projection {
     }
 }
 
+/// An editor splice replaces exactly one expression. Use the same XRack
+/// lexer as the compiler so delimiter-looking text inside a quoted value
+/// cannot change expression boundaries. Parsing here never resolves assets.
+pub(super) fn check_expression(value: &str) -> io::Result<()> {
+    let bad = || invalid("Enter a single XRack expression");
+    if value.is_empty()
+        || value.len() > LIMIT
+        || value.contains(['\n', '\r'])
+        || value.matches(['{', '(']).count() > 128
+        || value
+            .matches(['!', '-', '+', '*', '/', '%', '&', '|', '<', '>', '?'])
+            .count()
+            > 160
+    {
+        return Err(bad());
+    }
+    const START: &str = "component Candidate inherits Object { function probe() { let data = ";
+    let text = format!("{START}{value}; }} }}");
+    let from = START.len();
+    let until = from + value.len();
+    let tokens = xrack_parser::format_tokens(&text).map_err(|_| bad())?;
+    let mut cursor = from;
+    let mut depth = 0usize;
+    for token in tokens
+        .into_iter()
+        .filter(|t| t.offset >= from && t.offset < until)
+    {
+        let end = token.offset + token.byte_len;
+        if end > until || !text[cursor..token.offset].trim().is_empty() {
+            return Err(bad());
+        }
+        match &text[token.offset..end] {
+            "(" => depth += 1,
+            ")" => depth = depth.checked_sub(1).ok_or_else(bad)?,
+            "," if depth == 0 => return Err(bad()),
+            "{" | "}" | ";" => return Err(bad()),
+            _ => {}
+        }
+        cursor = end;
+    }
+    if cursor != until || depth != 0 {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+#[test]
+fn expression_edits_distinguish_text_punctuation_from_argument_boundaries() -> io::Result<()> {
+    let text = EXAMPLE
+        .replace(
+            "public function tick",
+            "callback play-clip(name:string,restart:bool);\n    public function tick",
+        )
+        .replace(
+            "let angle = frame * 2 % 360;",
+            "root.play-clip(\"Run\", true);\n        let angle = frame * 2 % 360;",
+        );
+    let graph = Projection::parse(&text)?;
+    let label = r#""Run, left (fast); // stage""#;
+    let changed = graph.replace(1, &[(0, label)])?;
+    assert_eq!(changed, text.replace("\"Run\"", label));
+    let next = Projection::parse(&changed)?;
+    assert_eq!(&changed[next.nodes[1].inputs[1].text.clone()], "true");
+    for invalid in [
+        r#""Run", false"#,
+        r#""Run"); root.drive.emit(2,2); root.play-clip("Idle""#,
+        r#""Run" /*extra*/"#,
+        "x)",
+        "(y",
+        "",
+        "true; let other = 2",
+    ] {
+        assert!(graph.replace(1, &[(0, invalid)]).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
 impl Projection {
     pub fn replace(&self, key: usize, changes: &[(usize, &str)]) -> io::Result<String> {
         let mut text = self.text.clone();
         let node = self.node(key)?;
-        for &(index, value) in changes.iter().rev() {
+        let mut edits = changes.to_vec();
+        edits.sort_unstable_by_key(|e| e.0);
+        if edits.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(invalid("Each input can be replaced only once"));
+        }
+        for &(index, value) in edits.iter().rev() {
             let slot = node
                 .inputs
                 .get(index)
                 .ok_or_else(|| invalid("No such input"))?;
             let value = value.trim();
-            if value.is_empty()
-                || value.contains([';', '{', '}', ',', '\n', '\r'])
-                || value.contains("//")
-                || value.contains("/*")
-            {
-                return Err(invalid("Enter a single XRack Expression"));
-            }
+            check_expression(value)?;
             text.replace_range(slot.text.clone(), value);
         }
         Ok(text)
@@ -653,7 +836,34 @@ impl Projection {
         }
         Ok((at, indent))
     }
+    // Materialization has no AST changes. Recompute source offsets before
+    // the splice so a move across two chains cannot consume either brace.
+    fn braced(&self, key: usize, pin: usize) -> io::Result<Option<Self>> {
+        let n = self.node(key)?;
+        let child = match pin {
+            2 => n.inline_else,
+            0 if n.parent.is_some_and(|(parent, pin)| {
+                pin == 2 && self.nodes[parent].inline_else == Some(key)
+            }) =>
+            {
+                Some(key)
+            }
+            _ => None,
+        };
+        let Some(child) = child else {
+            return Ok(None);
+        };
+        let child = self.node(child)?;
+        let mut text = self.text.clone();
+        let indent = "    ".repeat(child.depth - 1);
+        text.insert_str(child.range.end, &format!("\n{indent}}}"));
+        text.insert_str(child.range.start, &format!("{{\n{indent}    "));
+        Self::parse(&text).map(Some)
+    }
     pub fn add(&self, key: usize, pin: usize, body: &str) -> io::Result<String> {
+        if let Some(doc) = self.braced(key, pin)? {
+            return doc.add(key, pin, body);
+        }
         let (at, depth) = self.insertion(key, pin)?;
         let indent = "    ".repeat(depth);
         let code = body.replace('\n', &format!("\n{indent}"));
@@ -686,6 +896,9 @@ impl Projection {
     /// local definition needs a fresh name in its enclosing scope. Never
     /// replace matching identifiers in the initializer or in comments.
     pub fn duplicate(&self, key: usize) -> io::Result<(String, usize)> {
+        if let Some(doc) = self.braced(key, 0)? {
+            return doc.duplicate(key);
+        }
         let n = self.node(key)?;
         if n.parent.is_none() {
             return Err(invalid("Cannot duplicate entry nodes"));
@@ -707,6 +920,9 @@ impl Projection {
         Ok((text, copy))
     }
     pub fn guard(&self, key: usize) -> io::Result<String> {
+        if let Some(doc) = self.braced(key, 0)? {
+            return doc.guard(key);
+        }
         let n = self.node(key)?;
         if n.parent.is_none() {
             return Err(invalid("Entry nodes cannot move inside conditions"));
@@ -721,6 +937,14 @@ impl Projection {
         Ok(text)
     }
     pub fn remove(&self, key: usize, destination: Option<(usize, usize)>) -> io::Result<String> {
+        if let Some(doc) = self.braced(key, 0)? {
+            return doc.remove(key, destination);
+        }
+        if let Some((k, p)) = destination
+            && let Some(doc) = self.braced(k, p)?
+        {
+            return doc.remove(key, destination);
+        }
         let n = self.node(key)?;
         if key == 0 || n.parent.is_none() && destination.is_some() {
             return Err(invalid("Cannot move or remove entry tick Function"));
@@ -795,6 +1019,39 @@ mod tests {
         assert_eq!(parsed.nodes[4].parent, Some((2, 2)));
         assert_eq!(moved.matches("drive.emit").count(), 1);
         assert!(parsed.remove(2, Some((3, 2))).is_err());
+        Ok(())
+    }
+    #[test]
+    fn chained_guards_preserve_source_and_splice_inside_the_correct_arm() -> io::Result<()> {
+        let text = EXAMPLE.replace("} else {", "} else /* short branch */ if hp < 75 {\n            root.tilt.emit(4,0);\n        } else if frame > 4 {");
+        let graph = Projection::parse(&text)?;
+        assert_eq!(graph.text, text);
+        assert_eq!(graph.nodes.len(), 8);
+        assert_eq!(graph.nodes[4].parent, Some((2, 2)));
+        assert_eq!(graph.nodes[6].parent, Some((4, 2)));
+        assert_eq!(&text[graph.nodes[6].inputs[0].text.clone()], "frame > 4");
+        let edit = graph.replace(4, &[(0, "hp <= 60")])?;
+        assert_eq!(edit, text.replace("hp < 75", "hp <= 60"));
+        let top = graph.add(2, 2, "root.drive.emit(4,1);")?;
+        assert!(top.contains("else /* short branch */ {"));
+        assert!(top.contains("else if frame > 4"));
+        let checked = Projection::parse(&top)?;
+        assert_eq!(checked.nodes[8].parent, Some((4, 0)));
+        assert_eq!(graph.add(4, 0, "root.drive.emit(4,1);")?, top);
+        let middle = Projection::parse(&graph.add(4, 2, "root.tilt.emit(2,1);")?)?;
+        assert_eq!(middle.nodes[8].parent, Some((6, 0)));
+        let last = Projection::parse(&graph.add(6, 2, "root.tilt.emit(2,1);")?)?;
+        assert_eq!(last.nodes[8].parent, Some((6, 2)));
+        let (twice, copy) = graph.duplicate(4)?;
+        let twice = Projection::parse(&twice)?;
+        assert_eq!(twice.nodes[copy].parent, Some((4, 0)));
+        let removed = Projection::parse(&graph.remove(4, None)?)?;
+        assert_eq!(removed.nodes.len(), 4);
+        let moved = Projection::parse(&graph.remove(3, Some((4, 2)))?)?;
+        assert_eq!(moved.nodes.last().and_then(|n| n.parent), Some((5, 0)));
+        assert!(graph.remove(4, Some((6, 2))).is_err());
+        let guarded = Projection::parse(&graph.guard(4)?)?;
+        assert_eq!(guarded.nodes[4].parent, Some((2, 2)));
         Ok(())
     }
 }

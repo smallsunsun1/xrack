@@ -213,7 +213,22 @@ impl<T: DeserializeOwned> Packet<T> {
         }
         let mut data = vec![0; len];
         reader.read_exact(&mut data)?;
-        let packet: Self = serde_json::from_slice(&data)?;
+        Self::decode(&data)
+    }
+    fn framed(bytes: &[u8]) -> io::Result<Self> {
+        let (header, data) = bytes
+            .split_first_chunk::<4>()
+            .ok_or_else(|| invalid("missing replication length"))?;
+        if data.is_empty()
+            || data.len() > MAX_FRAME_BYTES
+            || u32::from_le_bytes(*header) as usize != data.len()
+        {
+            return Err(invalid("invalid replication length"));
+        }
+        Self::decode(data)
+    }
+    fn decode(data: &[u8]) -> io::Result<Self> {
+        let packet: Self = serde_json::from_slice(data)?;
         if packet.version != VERSION
             || packet.put.len() > MAX_ENTITIES
             || packet.remove.len() > MAX_ENTITIES
@@ -225,7 +240,14 @@ impl<T: DeserializeOwned> Packet<T> {
 }
 impl<T: DeserializeOwned> StateFrame<T> {
     pub fn read_from(reader: impl Read) -> io::Result<Self> {
-        let packet = Packet::read(reader)?;
+        Self::full(Packet::read(reader)?)
+    }
+    /// Decode one complete length-prefixed message from an existing transport
+    /// buffer. A trailing second packet is an error. Use read_from for streams.
+    pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
+        Self::full(Packet::framed(bytes)?)
+    }
+    fn full(packet: Packet<T>) -> io::Result<Self> {
         if packet.base.is_some() || !packet.remove.is_empty() {
             return Err(invalid("full state required"));
         }
@@ -240,7 +262,13 @@ impl<T: DeserializeOwned> StateFrame<T> {
     /// Validate the entire delta, including the final hierarchy, before
     /// changing any live state. A gap requires a new full snapshot.
     pub fn apply_delta(&mut self, reader: impl Read) -> io::Result<()> {
-        let packet = Packet::read(reader)?;
+        self.delta(Packet::read(reader)?)
+    }
+    /// Apply one framed delta without copying its serialized body.
+    pub fn apply_delta_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.delta(Packet::framed(bytes)?)
+    }
+    fn delta(&mut self, packet: Packet<T>) -> io::Result<()> {
         if packet.stream != self.stream
             || packet.base != Some(self.tick)
             || packet.tick <= self.tick
@@ -250,6 +278,39 @@ impl<T: DeserializeOwned> StateFrame<T> {
         self.commit(packet)
     }
     fn commit(&mut self, packet: Packet<T>) -> io::Result<()> {
+        // Motion-only updates keep the already validated entity graph. Verify
+        // every key and parent *before* the first write, including uniqueness.
+        // Dense and sparse inputs both retain the original hierarchy checks
+        // on insertion, removal, reparenting or noncanonical ordering.
+        if packet.remove.is_empty() && packet.put.len() <= self.rows.len() {
+            let dense = packet.put.len() == self.rows.len();
+            let same = if dense {
+                self.rows
+                    .values()
+                    .zip(&packet.put)
+                    .all(|(a, b)| a.id == b.id && a.parent == b.parent)
+            } else {
+                packet.put.windows(2).all(|p| p[0].id < p[1].id)
+                    && packet.put.iter().all(|row| {
+                        self.rows
+                            .get(&row.id)
+                            .is_some_and(|old| old.parent == row.parent)
+                    })
+            };
+            if same {
+                if dense {
+                    for (slot, updated) in self.rows.values_mut().zip(packet.put) {
+                        slot.value = updated.value;
+                    }
+                } else {
+                    for row in packet.put {
+                        self.rows.insert(row.id, row);
+                    }
+                }
+                self.tick = packet.tick;
+                return Ok(());
+            }
+        }
         let mut parents = self.parents();
         let mut edits = BTreeSet::new();
         for &id in &packet.remove {
@@ -466,4 +527,45 @@ mod tests {
         assert!(StateFrame::capture(&w, 5, 14, |_| Some(0)).is_err());
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dense_and_sparse_motion_validate_before_changing_existing_rows() -> io::Result<()> {
+    let mut state = StateFrame::roots(1, 1, (1..=8).map(|n| (NetId(n), n)).collect())?;
+    let mut full = vec![];
+    state.write_to(&mut full, None)?;
+    assert_eq!(StateFrame::<u64>::from_bytes(&full)?, state);
+    full.push(0);
+    assert!(StateFrame::<u64>::from_bytes(&full).is_err());
+    for tick in 2..5 {
+        let mut next = state.clone();
+        next.tick = tick;
+        for r in next.rows.values_mut() {
+            if tick == 2 || (tick == 3 && r.id.0 % 2 == 0) {
+                r.value *= 2;
+            }
+        }
+        let mut bytes = vec![];
+        next.write_to(&mut bytes, Some(&state))?;
+        let before = state.clone();
+        assert!(state.apply_delta_bytes(&bytes[..bytes.len() - 1]).is_err());
+        assert_eq!(state, before);
+        let mut packet = Packet::<u64>::framed(&bytes)?;
+        if packet.put.len() >= 2 {
+            let last = packet.put.len() - 1;
+            packet.put[last].id = packet.put[0].id;
+            assert!(state.commit(packet).is_err());
+            assert_eq!(state, before);
+            let mut packet = Packet::<u64>::framed(&bytes)?;
+            packet.put[last].parent = Some(NetId(200));
+            assert!(state.commit(packet).is_err());
+            assert_eq!(state, before);
+        }
+        state.apply_delta_bytes(&bytes)?;
+        assert_eq!(state, next);
+        assert!(state.apply_delta_bytes(&bytes).is_err());
+        assert_eq!(state, next);
+    }
+    Ok(())
 }

@@ -1,0 +1,42 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback set-monitoring(enabled: bool);
+    callback set-clip-speed(percent: int);
+    callback play-clip(name: string, restart: bool);
+    callback turn-by(degrees: int) -> int;
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 {
+            root.set-monitoring(false);
+            root.set-clip-speed(125);
+            root.play-clip("Swing", true);
+        }
+    }
+
+    signal animation-marker(name: string, count: int);
+    on root.animation-marker(name, count) => {
+        if name == "Strike" {
+            root.set-monitoring(true);
+            let start = root.turn-by(15 * count);
+        } else if name == "Recover" {
+            root.set-monitoring(false);
+        }
+    }
+
+    signal body-entered(id: int);
+    on root.body-entered(id) => {
+        if id > 0 {
+            let contact = root.turn-by(60);
+        }
+    }
+
+    signal clip-finished(name: string, frame: int);
+    on root.clip-finished(name, frame) => {
+        if name == "Swing" {
+            root.set-monitoring(false);
+        }
+    }
+}

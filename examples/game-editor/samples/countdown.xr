@@ -1,0 +1,15 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    public function tick(frame: int, hp: int) {
+        let mut angle: int = frame % 360;
+        if hp < 50 {
+            angle += 45;
+        } else {
+            angle = 0;
+        }
+        root.pose.emit(angle, 100);
+    }
+}

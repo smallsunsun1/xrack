@@ -2,6 +2,7 @@ use super::{Component, ComponentInfo, Entity};
 use std::any::Any;
 
 pub(crate) trait Erased: Any + Send + Sync {
+    fn usage(&self) -> crate::ComponentUsage;
     fn recycle(&mut self);
     fn erase(&mut self, id: Entity, revision: u64);
     fn info(&self, id: Entity) -> Option<ComponentInfo>;
@@ -100,6 +101,19 @@ impl<T> Column<T> {
 }
 
 impl<T: Component> Erased for Column<T> {
+    fn usage(&self) -> crate::ComponentUsage {
+        use std::mem::size_of;
+        crate::ComponentUsage {
+            name: std::any::type_name::<T>(),
+            rows: self.data.len(),
+            live_bytes: self.data.len() * size_of::<T>(),
+            reserved_bytes: self.data.capacity().saturating_mul(size_of::<T>()),
+            index_bytes: self.sparse.capacity() * size_of::<usize>()
+                + self.ids.capacity() * size_of::<Entity>()
+                + (self.added.capacity() + self.changed.capacity()) * size_of::<u64>(),
+            last_write: self.last_write,
+        }
+    }
     fn recycle(&mut self) {
         self.data.clear();
         self.ids.clear();

@@ -1,4 +1,4 @@
-import { SceneLamp, DistantBatch, GroundTile, Grove, Usage, SpaceLayer, Marker, FxLayer, Projection } from "records.xr";
+import { ShapeView, SceneLamp, DistantBatch, GroundTile, Grove, Usage, SpaceLayer, Marker, FxLayer, Projection } from "records.xr";
 import { Tool, IconTool } from "controls.xr";
 
 export component LevelSurface inherits Rectangle {
@@ -32,6 +32,7 @@ export component LevelSurface inherits Rectangle {
     in property <meshasset3d> terrain;
     in property <bool> player;
     in property <bool> colliders;
+    in property <[ShapeView]> sensor-shapes;
     in property <bool> clean-view;
     in property <int> sample-revision;
     lens := SceneView3D { width:100%; height:100%; visible <- root.enabled-view;
@@ -90,12 +91,16 @@ export component LevelSurface inherits Rectangle {
             scale <- m.class-id == 1 ? Vector3D.new(1.4*m.size-factor*m.axis-scale.x,1.9*m.size-factor*m.axis-scale.y,1.4*m.size-factor*m.axis-scale.z)
                 : Vector3D.new(2.8*m.size-factor*m.axis-scale.x,0.60*m.size-factor*m.axis-scale.y,2.2*m.size-factor*m.axis-scale.z);
         }
+        for shape in root.sensor-shapes : Model3D {
+            visible <- !root.clean-view && root.colliders && !root.player;
+            mesh <- shape.mesh;position <- shape.position;orientation <- shape.orientation;scale <- shape.extent;color <- shape.tint;opacity <- shape.alpha;casts-shadow:false;pickable:false;
+        }
         for m in root.points : Model3D {
             visible <- !root.clean-view && root.colliders && !root.player && m.collider-size > 0;
             mesh <- m.round-body ? "primitive:sphere" : "primitive:box";
             position <- Point3D.new(m.x, m.collider-y, m.z);
-            scale <- Vector3D.new(m.collider-size,m.collider-size,m.collider-size);
-            color <- m.chosen ? #ffb64288 : #39ddff77;
+            scale <- m.round-body ? Vector3D.new(m.collider-size/2,m.collider-size/2,m.collider-size/2) : Vector3D.new(m.collider-size,m.collider-size,m.collider-size);
+            color <- m.chosen ? #ffb642 : #39ddff;opacity:0.4;casts-shadow:false;pickable:false;
         }
     }
 }
@@ -105,6 +110,7 @@ export component OrthoPanel inherits Rectangle {
     in property <bool> current;
     in property <bool> enabled-view;
     in property <bool> colliders;
+    in property <[ShapeView]> sensor-shapes;
     in property <bool> clean-view;
     in property <[Marker]> points;
     in property <[Grove]> forest;
@@ -131,6 +137,7 @@ export component OrthoPanel inherits Rectangle {
         points <- root.points;forest <- root.forest;span-x <- root.span-x;span-z <- root.span-z;
         ground-x <- root.ground-x;ground-z <- root.ground-z;
         has-terrain <- root.has-terrain;terrain <- root.terrain;terrain-tiles <- root.terrain-tiles;distant-batches <- root.distant-batches;
+        sensor-shapes <- root.sensor-shapes;
         colliders <- root.colliders;clean-view <- root.clean-view;
     }
     Rectangle {visible <- !root.clean-view; width:100%;height:100%;background:#00000000;
@@ -186,7 +193,7 @@ export component UsageCard inherits Rectangle {
     Rectangle { x:0px; y:8px; width:3px; height:35px; background <- root.item.current ? #64d6b0 : #639dea; }
     Text { x:14px; y:6px; width:315px; font-size:12px; color <- root.item.current ? #86e1bf : #8fbbfa;
         text <- root.item.scene + (root.item.current ? ("    " + @tr("scene")) : ""); }
-    Text { x:14px; y:25px; width:315px; font-size:14px; color:#ecf3ff; text <- "#"+root.item.object+"   "+root.item.label; }
+    Text { x:14px; y:25px; width:315px; font-size:14px; color:#ecf3ff; text <- root.item.object==0 ? (root.item.label==""?@tr("atlas-title"):@tr("art-layer-ref",name:root.item.label)) : "#"+root.item.object+"   "+root.item.label; }
     Text { x:335px;y:14px;font-size:17px;color:#93bcef;text:"→"; }
     sense := HoverHandler {width:100%;height:100%;
         follow-object := TouchArea {width:100%;height:100%; accessible-name <- (@tr("locate") + " ")+root.item.scene+" "+root.item.label;clicked=>{root.choose.emit();}}

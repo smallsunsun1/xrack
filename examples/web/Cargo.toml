@@ -1,0 +1,34 @@
+[package]
+name = "xrack-web-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["scene", "webgl", "formats", "shaders"]
+shaders = ["xrack/web-shaders"]
+scene = ["xrack/web-3d"]
+webgl = ["xrack/webgl"]
+formats = ["xrack/web-formats"]
+
+[dependencies]
+xrack = { path = "../../crates/xrack", default-features = false }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement"] }
+epaint_default_fonts = "=0.31.1"
+console_error_panic_hook = "0.1.7"
+
+[build-dependencies]
+xrack-build = { path = "../../crates/xrack-build", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

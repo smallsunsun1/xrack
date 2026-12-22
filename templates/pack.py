@@ -65,7 +65,7 @@ def pack(catalog: Path, inputs: set[str]) -> dict[str, Any]:
                 indices[content] = len(payload)
                 payload.append(
                     list(content)
-                    if name.endswith((".png", ".glb"))
+                    if name.endswith((".png", ".glb", ".wav"))
                     else content.decode("utf-8")
                 )
             files[name] = indices[content]

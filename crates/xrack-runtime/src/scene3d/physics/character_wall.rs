@@ -33,9 +33,9 @@ pub(super) struct WallMotion {
     pub normal: Option<Vector>,
     pub sliding: bool,
     pub jump_count: i64,
-    push: Vector,
-    lock_seconds: f64,
-    launch: bool,
+    pub(super) push: Vector,
+    pub(super) lock_seconds: f64,
+    pub(super) launch: bool,
 }
 
 impl WallMotion {

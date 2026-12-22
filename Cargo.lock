@@ -6146,6 +6146,9 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xrack"
 version = "0.15.0"
 dependencies = [
+ "wasm-bindgen",
+ "web-sys",
+ "wgpu",
  "xrack-assets",
  "xrack-ecs",
  "xrack-game",
@@ -6263,6 +6266,7 @@ dependencies = [
  "xrack-ecs",
  "xrack-game",
  "xrack-interpreter",
+ "xrack-media",
  "xrack-painter",
  "xrack-parser",
  "xrack-renderer-wgpu",
@@ -6304,6 +6308,7 @@ dependencies = [
  "nalgebra",
  "unicode-bidi",
  "unicode-segmentation",
+ "web-time",
  "xrack-assets",
  "xrack-runtime",
 ]

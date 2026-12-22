@@ -328,7 +328,8 @@ rust_library(
 VOICE_SRCS = [
     "src/audio_device.rs",
     "src/lib.rs",
-    "src/sound.rs",
+    "src/sound/mod.rs",
+    "src/sound/stream.rs",
     "src/voice/mod.rs",
     "src/voice/jitter.rs",
     "src/voice/recording.rs",
@@ -347,6 +348,29 @@ VOICE_DEPS = [
     "@crates//:tempfile",
     "@crates//:tokio",
 ]
+
+# Desktop authors can monitor WAV effects with the same miniaudio mixer
+# as mobile builds, without pulling the optional video codecs into Studio.
+rust_library(
+    name = "sound_only",
+    crate_name = "xrack_media",
+    srcs = VOICE_SRCS,
+    crate_features = ["bazel_bindings"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    link_deps = [":voice_device"],
+    deps = VOICE_DEPS,
+)
+
+# Share the mobile backend, including interruption generation and audio focus.
+alias(
+    name = "xrack_sound",
+    actual = select({
+        ":mobile_target": ":xrack_media",
+        "//conditions:default": ":sound_only",
+    }),
+    visibility = ["//crates/xrack-game-editor:__pkg__"],
+)
 
 rust_library(
     name = "xrack_media",

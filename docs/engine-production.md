@@ -46,7 +46,7 @@ Continuously update `game.stage.sources`, call `step` or `render_frame`, and che
 | 3. GI, reflection, and distance field | The same set of WGSL calculates the signed distance for the illuminated box body. It uses bounded step queries to calculate diffuse reflection and specular reflection, and reuses the geometric buffer on the GPU. | Up to 128 boxes. Auxiliary paths can have a separately bounded mesh, unsigned distance field, and lighting cache. The regular 3D viewport can also enable [Scene-based optical rendering](ray-tracing.md), using a separate triangle acceleration structure. |
 | 4. Temporal reconstruction | [resolve::View](../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/resolve/mod.rs) handles cross-resolution depth guidance reconstruction, jitter, motion reconstruction, anti-occlusion rejection, response masks, and neighborhood clipping. `LodBudget::adjust_resolution` allows for adjustment of the source size using a separate controller. | The native dedicated GPU channel requires the host to provide surface data and motion vectors. There is no default temporal processing that can replace the ordinary SceneView3D. |
 | 5. Animation | [PoseDatabase, IK and retargeting](../crates/xrack-game/src/motion/solver.rs) provides weighted exact nearest neighbor, contact constraints, two-bone IK, FABRIK, and local rotation-based transformation. | The Studio supports [Action library and mixed space](../examples/game-editor/README.md#locomotion-blend-space), multi-objective IK, and [Role redirection](../examples/game-editor/README.md#character-retargeting). However, it is still necessary to prepare action characteristics and skeleton mappings. These are subject to limitations regarding the character's hierarchy, channels, and quantity. |
-| 6. AI and Navigation | [NavMesh](../crates/xrack-game/src/navigation/mesh.rs) excludes steep slopes from triangles. It matches edges with millimeter-precision and height, and supports dynamic blocking, one-way cross-layer linking, visual cone and occlusion callback, as well as prediction of ground group orientation. | The triangular topology is reconstructed after changes in partitions, obstacles, or links. The original `route` retains the portal midpoint, while `route_smoothed` reuses the funnel algorithm from XRack, preserving the height and one-way cross-partition channels. Portal radius filtering cannot replace full collision detection. Voxel baking and large-group dispatch are still required. |
+| 6. AI and Navigation | [NavMesh](../crates/xrack-game/src/navigation/mesh/mod.rs) excludes steep slopes from triangles. It matches edges with millimeter-precision and height, and supports dynamic blocking, one-way cross-layer linking, visual cone and occlusion callback, as well as prediction of ground group orientation. | The triangular topology is reconstructed after changes in partitions, obstacles, or links. The original `route` retains the portal midpoint, while `route_smoothed` reuses the funnel algorithm from XRack, preserving the height and one-way cross-partition channels. Portal radius filtering cannot replace full collision detection. Voxel baking and large-group dispatch are still required. |
 | 7. Physics | [Tires](../crates/xrack-game/src/physics/motors.rs) supports separate inner and outer steering angles, speed-sensitive steering and front and rear brake forces. `damage_bond` breaks joints between prefabricated fragments based on accumulated impulse. `Fabric::collide_sphere` handles cloth collisions with spheres. | The host supplies impulse data. Runtime geometry cutting, cloth self-collision and full vehicle body deformation remain unsupported. |
 | 8. GPU effects | [ParticleProgram](../crates/xrack-renderer-wgpu/src/scene3d/world/forces.rs) can combine 16 ordered wind fields, attractions, vortices, air resistance, and speed limits. It updates the existing particle simulation without the need to reconstruct the positions. | Bounded operation sequence, no universal event graph, arbitrary communication between emitters, and debugging with nodes with breakpoints. |
 | 9. Real-time network | [Outbox, Inbox](../crates/xrack-game/src/network/snapshots.rs) supports supplementary bounded UDP motion snapshots. It supports priority ordering, weighted waiting time, expiration-based packet discard, visible object filtering, interpolation, and limited prediction capabilities. | It is necessary to synchronize entities and timelines through reliable channels, and filter out ticks before the new baseline. Raw UDP is suitable for local testing or trusted links. For public networks, protected datagram transmission, congestion control, and wide-area stress testing are required. |
@@ -158,7 +158,30 @@ python3 tools/profiling/city_window.py "$work/run"
 
 The example enables Metal profiling. Omit `--gpu --activity` outside macOS. Use `--in-flight 1` for a single slot or omit `--late-prepare` to allow speculative preparation with two slots. The corresponding native option is `GameWindowOptions.prepare_ahead`. It defaults to true. Set it to false to defer preparation until a slot is available. The independent `--limit-hz` cap controls animation requests.
 
+For an uncapped two-slot Metal window, try `--late-input`. This opt-in policy uses recent GPU completion times and CPU preparation costs to schedule the next input sample. It takes precedence over speculative preparation. The event loop can continue processing events while it waits. A drained queue, missing completion or a pause resets the prediction. The single-slot, capped and non-Metal paths retain their normal behavior. Rust hosts can enable the same policy with `GameWindowOptions { late_input: true, ..Default::default() }`. Ironwood accepts `--queue-depth 2 --fps 0 --late-input`.
+
+To measure the tradeoff, repeat the same route with `--late-prepare`, then with `--late-prepare --late-input`. Compare input-to-GPU latency, completion intervals and missed deadlines together. A shorter wait for one frame can cost throughput when the workload changes.
+
+When the event loop wakes more than 1.5 ms late, the predictor temporarily
+advances the next wake request. It reduces this allowance by 75 microseconds
+per sample as the timer recovers. An early GPU retirement can end a wait
+immediately. The render CSV reports the requested delay in `input_defer_us`
+and the time past that deadline in `input_overshoot_us`. A zero request
+means no deliberate deferral at microsecond precision. These times can
+overlap `gate_us`. The `input_wakes` summary in `city_window.py` computes
+percentiles only over deferred samples in the retained render records.
+
 The synthetic camera input clock samples the most recent eligible event before drawing. `FrameProfileOptions.origin` lets the simulation and window use a common monotonic origin. The analyzer reports separate CPU submission, GPU marker and display latencies. Only an actual drawable presentation counts as a display sample. Use `--require-display` to fail validation with missing display timestamps. A 3840 × 2160 scene texture can be presented in a smaller window. Check both raster and surface sizes. For long runs the render ring retains 4,096 frames while the simulation log covers the entire drive.
+
+Read `route_clock.gpu.worst_window` and `route_clock.display.worst_window`
+for the longest interval and its immediate neighbors on each complete clock.
+Each row uses the simulation tick that produced that native frame. A recent
+frame also includes the acquisition, gate and encoding measurements. Within
+each encoding stage, `wall_ms` is elapsed time and `thread_ms` is time spent
+executing on the thread. A gap can include blocking or time scheduled away.
+The trace alone cannot identify the cause. Missing thread clocks stay null.
+A frame outside the render ring has `render_recorded` set to false and keeps
+its simulation diagnostics.
 
 #### Continuous road measurements
 

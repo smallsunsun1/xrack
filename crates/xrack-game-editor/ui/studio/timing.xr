@@ -1,0 +1,117 @@
+import { Tool } from "controls.xr";
+import { AtlasForm } from "atlas.xr";
+
+export struct FrameThumb {
+    slot:int, index:int, cell:int, ticks:int, marked:bool, custom:bool
+}
+export struct TimingForm {
+    opened:bool, index:int, cell:int, ticks:int, speed:int, duration:int,
+    rows:[FrameThumb], running:bool, previewing:bool, custom:bool
+}
+export struct SpriteSample {
+    available:bool, index:int, cell:int, marker:string
+}
+
+component SampleCell inherits Rectangle {
+    in property <AtlasForm> atlas;
+    in property <int> cell;
+    in property <length> side;
+    width <- root.side;height <- root.side;background:#00000000;
+    Sprite2D {
+        width:100%;height:100%;image-fit:contain;image-rendering <- pixelated;
+        source <- root.atlas.pixels;
+        frame-columns <- Math.max(1,root.atlas.cols);frame-rows <- Math.max(1,root.atlas.rows);
+        frame-index <- root.cell;
+        source-clip-x <- root.atlas.margin;source-clip-y <- root.atlas.margin;
+        source-clip-width <- root.atlas.w - 2*root.atlas.margin;
+        source-clip-height <- root.atlas.h - 2*root.atlas.margin;
+        frame-spacing-x <- root.atlas.gap;frame-spacing-y <- root.atlas.gap;
+        transform-origin-x <- root.side/2;transform-scale-x <- root.atlas.mirror ? -1:1;
+    }
+}
+component TimingText inherits Text {
+    in property <string> label;
+    in property <color> ink:#9fb8d2;
+    in property <length> size:13px;
+    text <- root.label;color <- root.ink;font-size <- root.size;
+    font-weight:550;height:23px;vertical-alignment:center;max-lines:1;overflow:elide;
+}
+
+component FrameButton inherits Rectangle {
+    in property <FrameThumb> item;
+    in property <AtlasForm> atlas;
+    in property <int> cursor;
+    in property <int> selected;
+    signal pick();
+    width:73px;height:96px;border-radius:6px;border-width:1px;
+    border-color <- root.cursor==root.item.index ? #93cdff:#2b4159;
+    background <- root.selected==root.item.index ? #21446b:#142334;
+    SampleCell {x:7px;y:4px;side:59px;atlas <- root.atlas;cell <- root.item.cell;}
+    Rectangle {visible <- root.item.marked;x:58px;y:7px;width:8px;height:8px;background:#64e6bb;border-radius:4px;}
+    Text {x:3px;y:68px;width:67px;height:21px;font-size:12px;horizontal-alignment:center;
+        color <- root.item.custom?#84dfce:#b4cce3;text <- @tr("timing-chip",i:root.item.index+1,n:root.item.ticks);}
+    timing-select := TouchArea {width:100%;height:100%;accessible-name <- @tr("timing-chip",i:root.item.index+1,n:root.item.ticks);
+        clicked=>{root.pick.emit();}}
+}
+
+export component FrameTimeline inherits Rectangle {
+    in property <TimingForm> form;
+    in property <AtlasForm> atlas;
+    in property <SpriteSample> sample;
+    in-out property <string> marker;
+    in property <bool> failed;
+    in property <string> notice;
+    in property <bool> opened;
+    signal edit(verb:string,n:int);
+    signal advance();
+    width:720px;height:480px;background:#101a27;visible <- root.opened;
+    TouchArea {width:100%;height:100%;accepted-buttons:[primary,secondary,middle];}
+    timing-clock := GameClock {steps-per-second:50;running <- root.opened && root.form.running;
+        step(delta,elapsed,tick)=>{root.advance.emit();}}
+    Rectangle {width:100%;height:51px;background:#1c2a3b;}
+    timing-title := Text {x:15px;y:9px;width:167px;height:33px;vertical-alignment:center;color:#edf5ff;font-size:17px;font-weight:640;text <- @tr("timing-title");}
+    TimingText {x:185px;y:13px;width:225px;ink:#86c6fe;size:15px;label <- root.atlas.original;}
+    timing-undo := Tool {x:420px;y:9px;width:80px;title <- @tr("undo");run=>{root.edit.emit("undo",0);}}
+    timing-redo := Tool {x:506px;y:9px;width:80px;title <- @tr("redo");run=>{root.edit.emit("redo",0);}}
+    timing-back := Tool {x:600px;y:9px;width:105px;title <- @tr("timing-back");run=>{root.edit.emit("back",0);}}
+
+    Rectangle {x:14px;y:62px;width:251px;height:255px;background:#0a1420;border-radius:8px;clip:true;
+        SampleCell {x:42px;y:22px;side:166px;cell <- root.form.previewing ? root.sample.cell : root.form.cell;atlas <- root.atlas;}
+        TimingText {x:12px;y:6px;width:230px;label <- @tr("timing-index",n:(root.form.previewing?root.sample.index:root.form.index)+1,total:root.atlas.frames);}
+        TimingText {x:12px;y:172px;width:224px;ink:#69e6c1;label <- root.sample.marker;}
+        timing-prev := Tool {x:11px;y:207px;width:43px;title:"‹";description <- @tr("previous-3");run=>{root.edit.emit("next",-1);}}
+        timing-play := Tool {x:60px;y:207px;width:130px;play-action:true;
+            title <- root.form.running?@tr("pause"):root.form.previewing?@tr("timing-restart"):@tr("timing-preview");run=>{root.edit.emit("play",0);}}
+        timing-next := Tool {x:196px;y:207px;width:44px;title:"›";description <- @tr("next-2");run=>{root.edit.emit("next",1);}}
+    }
+
+    Rectangle {x:276px;y:62px;width:430px;height:255px;background:#172639;border-radius:8px;
+        TimingText {x:15px;y:12px;width:188px;label <- @tr("timing-cell");}
+        TimingText {x:222px;y:12px;width:193px;label <- @tr("timing-hold");}
+        timing-cell := SpinBox {x:14px;y:38px;width:192px;height:33px;minimum:0;maximum <- Math.max(0,root.atlas.cols*root.atlas.rows - 1);
+            value <- root.form.cell;accessible-name <- @tr("timing-cell");edited(n)=>{root.edit.emit("cell",n);}}
+        timing-ticks := SpinBox {x:221px;y:38px;width:193px;height:33px;minimum:1;maximum:65535;value <- root.form.ticks;
+            accessible-name <- @tr("timing-hold");edited(n)=>{root.edit.emit("ticks",n);}}
+        TimingText {x:15px;y:82px;width:190px;label <- @tr("timing-speed");}
+        TimingText {x:222px;y:82px;width:191px;label <- @tr("timing-marker");}
+        timing-speed := SpinBox {x:14px;y:108px;width:192px;height:33px;minimum:-1600;maximum:1600;value <- root.form.speed;
+            accessible-name <- @tr("timing-speed");edited(n)=>{root.edit.emit("speed",n);}}
+        timing-marker := LineEdit {x:221px;y:108px;width:193px;height:33px;text <-> root.marker;
+            placeholder-text <- @tr("timing-optional");accessible-name <- @tr("timing-marker");
+            accepted=>{root.edit.emit("apply",0);}}
+        TimingText {x:15px;y:155px;width:398px;label <- @tr("timing-duration",n:root.form.duration);}
+        timing-clear := Tool {visible <- root.form.custom;x:14px;y:207px;width:181px;title <- @tr("timing-clear");run=>{root.edit.emit("clear",0);}}
+        timing-apply := Tool {x:219px;y:207px;width:195px;accent:true;title <- @tr("timing-apply");run=>{root.edit.emit("apply",0);}}
+    }
+    timing-page-prev := Tool {x:14px;y:333px;width:29px;height:83px;title:"‹";description <- @tr("timing-page-prev");
+        visible <- root.atlas.frames>8;run=>{root.edit.emit("page",-1);}}
+    timing-page-next := Tool {x:678px;y:333px;width:28px;height:83px;title:"›";description <- @tr("timing-page-next");
+        visible <- root.atlas.frames>8;run=>{root.edit.emit("page",1);}}
+    for item in root.form.rows : FrameButton {
+        x <- 48px+item.slot*78px;y:328px;item <- item;atlas <- root.atlas;selected <- root.form.index;
+        cursor <- root.form.previewing?root.sample.index:root.form.index;
+        pick=>{root.edit.emit("pick",item.index);}
+    }
+    Text {x:14px;y:431px;width:692px;height:42px;wrap:word-wrap;font-size:13px;
+        color <- root.failed?#ffb5af:#9bb8d1;text <- root.failed?root.notice:@tr("timing-hint");}
+}

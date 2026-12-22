@@ -1,5 +1,5 @@
 use crate::{ControlInput, LayoutNode, Point, Rect, Target, scroll_gesture::SCROLL_FRAME_INTERVAL};
-use std::time::Instant;
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{ControlAction, LayoutDirection, Node, Orientation, TabMove, group_item};
 

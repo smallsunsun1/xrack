@@ -529,3 +529,28 @@ py_test(
     main = "profiling/gpu_bench_test.py",
     python_version = "3.11",
 )
+
+py_test(
+    name = "game_acceptance_test",
+    size = "small",
+    srcs = [
+        "profiling/game_acceptance.py",
+        "profiling/game_acceptance_test.py",
+    ],
+    imports = ["profiling"],
+    main = "profiling/game_acceptance_test.py",
+    python_version = "3.11",
+)
+
+py_test(
+    name = "city_window_test",
+    size = "small",
+    srcs = [
+        "profiling/city_window.py",
+        "profiling/city_window_test.py",
+        "profiling/window_presentations.py",
+    ],
+    imports = ["profiling"],
+    main = "profiling/city_window_test.py",
+    python_version = "3.11",
+)

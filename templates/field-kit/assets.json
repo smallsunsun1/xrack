@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "assets": {
+    "beacon.obj": {
+      "file": "assets/beacon.obj",
+      "inputs": [
+        "assets/beacon.mtl",
+        "assets/beacon.obj"
+      ],
+      "revision": 1
+    },
+    "prism.gltf": {
+      "file": "assets/prism.gltf",
+      "inputs": [
+        "assets/prism.gltf"
+      ],
+      "revision": 1
+    },
+    "terrain-atlas.png.xrtex": {
+      "file": "assets/terrain-atlas.png",
+      "inputs": [
+        "assets/terrain-atlas.png"
+      ],
+      "revision": 1
+    },
+    "rover-atlas.png.xrtex": {
+      "file": "assets/rover-atlas.png",
+      "inputs": [
+        "assets/rover-atlas.png"
+      ],
+      "revision": 1
+    },
+    "runner-atlas.png.xrtex": {
+      "file": "assets/runner-atlas.png",
+      "inputs": [
+        "assets/runner-atlas.png"
+      ],
+      "revision": 1
+    },
+    "signal.wav.xrsound": {
+      "file": "assets/signal.wav",
+      "inputs": [
+        "assets/signal.wav"
+      ],
+      "revision": 1
+    }
+  }
+}

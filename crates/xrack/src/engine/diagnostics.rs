@@ -47,6 +47,8 @@ pub struct GraphicsSample {
 }
 #[derive(Debug, Clone)]
 pub struct FrameSample {
+    pub started: Instant,
+    pub ecs: Option<crate::ecs::WorldUsage>,
     pub frame: u64,
     pub time: FixedTime,
     pub step: Advance,

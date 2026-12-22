@@ -1,0 +1,109 @@
+import { Entry } from "records.xr";
+import { Tool } from "controls.xr";
+
+export struct DataCell {
+    slot:int, actor:int, path:string, text:string, selected:bool, toggle:bool
+}
+export struct DataTable {
+    types:[Entry], component-name:string, total:int, matches:int, page:int, pages:int,
+    columns:[Entry], offset:int, fields:int, actors:[Entry], cells:[DataCell],
+    actor:int, field:string, value:string, kind:string, low:string, high:string,
+    batch:int, can-cast:bool, reading:bool, damage:int, absorbed:int, casts:int,
+    cost:int, remaining:int, duration:int, health:int, target:int
+}
+
+component DataSlot inherits Rectangle {
+    in property <DataCell> cell;
+    signal choose();
+    width:116px;height:39px;border-radius:4px;
+    background <- root.cell.selected ? #234d73 : hover.hovered ? #24374a : root.cell.slot%10<5 ? #1a2838 : #152130;
+    border-width <- root.cell.selected ? 1px:0px;border-color:#6db0fe;
+    Text {x:9px;width:98px;height:39px;vertical-alignment:center;horizontal-alignment:right;
+        font-size:14px;font-weight:560;color <- root.cell.selected?#ddf5ff:root.cell.toggle?#76dabd:#c4daed;
+        max-lines:1;overflow:elide;text <- root.cell.text;}
+    hover := HoverHandler {width:100%;height:100%;}
+    data-select := TouchArea {width:100%;height:100%;accessible-name <- root.cell.path+" "+root.cell.text;
+        Tooltip {text <- root.cell.path+"  ·  "+root.cell.text;delay:325;}
+        clicked=>{root.choose.emit();}}
+}
+
+export component TuningTable inherits Rectangle {
+    in property <DataTable> table;
+    in property <string> scene;
+    in property <bool> failed;
+    in property <string> notice;
+    in-out property <string> search;
+    in-out property <string> input;
+    signal edit(verb:string,key:int,value:string);
+    function send(verb:string,key:int){root.edit.emit(verb,key,"");}
+    width:1100px;height:572px;border-radius:12px;background:#101a27;border-width:1px;border-color:#38516b;
+    Rectangle {x:1px;y:1px;width:1098px;height:60px;background:#1b2939;border-radius:11px;}
+    Text {x:20px;y:17px;width:221px;height:28px;color:#edf6ff;font-size:19px;font-weight:660;text <- @tr("data-title");}
+    Text {x:230px;y:21px;width:299px;max-lines:1;overflow:elide;color:#8fb9d8;font-size:14px;text <- root.scene+"   /   "+root.table.component-name;}
+    data-query := LineEdit {x:535px;y:13px;width:237px;height:34px;text <-> root.search;placeholder-text <- @tr("data-search");accessible-name <- @tr("data-search");
+        edited=>{root.edit.emit("filter",0,root.search);}}
+    data-undo := Tool {x:787px;y:13px;width:86px;title <- @tr("undo");run=>{root.send("undo",0);}}
+    data-redo := Tool {x:879px;y:13px;width:86px;title <- @tr("redo");run=>{root.send("redo",0);}}
+    data-close := Tool {x:983px;y:13px;width:97px;title <- @tr("close");run=>{root.send("close",0);}}
+    Rectangle {x:15px;y:74px;width:182px;height:434px;background:#14202d;border-radius:7px;
+        Text {x:12px;y:11px;width:160px;height:20px;font-size:13px;font-weight:630;color:#d0deee;text <- @tr("data-component");}
+        ScrollView {x:6px;y:40px;width:174px;height:251px;content-height <- Model.count(root.table.types)*37px;content-width:160px;
+            for kind in root.table.types : Tool {
+                y <- kind.slot*37px;width:159px;height:33px;label-size:12px;title <- kind.label;active <- kind.chosen;quiet:true;
+                run=>{root.send("type",kind.key);}
+            }
+        }
+        data-character := Tool {x:10px;y:302px;width:161px;height:36px;active:true;title <- @tr("character-both");
+            run=>{root.send("character",root.table.actor);}}
+        data-collision := Tool {x:10px;y:345px;width:161px;height:36px;active:true;title <- @tr("volume-both");
+            run=>{root.send("collision",root.table.actor);}}
+        data-inputs := Tool {x:10px;y:388px;width:161px;height:36px;active:true;title <- @tr("binding-title");
+            run=>{root.send("inputs",root.table.actor);}}
+    }
+    Rectangle {x:212px;y:74px;width:869px;height:381px;background:#0e1721;border-radius:7px;clip:true;
+        Rectangle {width:100%;height:40px;background:#223247;}
+        data-ids := Tool {x:4px;y:3px;width:147px;height:34px;quiet:true;title <- @tr("data-actor");run=>{root.send("sort",-1);}}
+        for c in root.table.columns: Tool {
+            x <- 154px+c.slot*119px; y:3px; width:116px; height:34px;
+            title <- c.label;description <- c.label;active <- c.chosen;quiet:true;label-size:12px;
+            run=>{root.send("sort",c.key);}
+        }
+        data-prev-col := Tool {x:764px;y:4px;width:40px;height:32px;title:"‹";quiet:true;description <- @tr("data-prev-field");run=>{root.send("columns",-1);}}
+        data-next-col := Tool {x:812px;y:4px;width:40px;height:32px;title:"›";quiet:true;description <- @tr("data-next-field");run=>{root.send("columns",1);}}
+        for row in root.table.actors: Tool {
+            x:3px;y <- 44px+row.slot*42px;width:145px;height:39px;title <- row.label;active <- row.chosen;quiet:true;description <- @tr("data-locate");
+            run=>{root.send("locate",row.key);}
+        }
+        for cell in root.table.cells: DataSlot {
+            x <- 154px+(cell.slot%5)*119px;y <- 44px+Math.floor(cell.slot/5)*42px;
+            cell <- cell;choose=>{root.send("pick",cell.slot);}
+        }
+        for row in root.table.actors: Tool {
+            x:763px;y <- 46px+row.slot*42px; width:94px; height:34px;quiet:true;
+            title <- @tr("data-edit");run=>{root.send("row",row.key);}
+        }
+        Text {visible <- root.table.matches==0;x:36px;y:168px;width:795px;height:61px;horizontal-alignment:center;wrap:word-wrap;
+            color:#92aac4;font-size:15px;text <- root.table.total==0 ? @tr("data-empty") : @tr("data-none");}
+    }
+    Text {x:218px;y:471px;width:480px;height:22px;text <- @tr("data-count",n:root.table.matches,first:root.table.fields==0 ? 0:root.table.offset+1,last:root.table.offset+Model.count(root.table.columns),total:root.table.fields);font-size:13px;color:#8aa7c2;}
+    data-prev := Tool {x:714px;y:463px;width:103px;title <- @tr("previous-3");quiet:true;run=>{root.send("page",-1);}}
+    Text {x:824px;y:471px;width:116px;height:22px;text <- ""+(root.table.page+1)+" / "+Math.max(1,root.table.pages);horizontal-alignment:center;color:#c8d7e9;font-size:14px;}
+    data-next := Tool {x:947px;y:463px;width:112px;title <- @tr("next-2");quiet:true;run=>{root.send("page",1);}}
+    Rectangle {x:15px;y:516px;width:1066px;height:44px;border-radius:6px;background:#1e2c3f;
+        Text {x:10px;y:1px;width:320px;height:22px;max-lines:1;overflow:elide;font-size:13px;color:#d4e8fb;font-weight:630;
+            text <- root.table.actor==0 ? @tr("data-choose") : "#"+root.table.actor+"   "+root.table.field;}
+        Text {x:10px;y:23px;width:320px;height:19px;max-lines:1;overflow:elide;font-size:11px;color:#9eb4cd;
+            text <- root.table.actor==0 ? "" : root.table.kind+"    "+root.table.low+" … "+root.table.high;}
+        data-value := LineEdit {visible <- root.table.actor>0;x:344px;y:5px;width:158px;height:34px;text <-> root.input;
+            accessible-name <- root.table.field;accepted=>{root.edit.emit("set",0,root.input);}}
+        data-set := Tool {visible <- root.table.actor>0;x:511px;y:5px;width:103px;accent:true;title <- @tr("apply");run=>{root.edit.emit("set",0,root.input);}}
+        data-fill := Tool {visible <- root.table.batch>1;x:622px;y:5px;width:154px;title <- @tr("data-fill",n:root.table.batch);description <- @tr("data-fill-hint");run=>{root.edit.emit("fill",0,root.input);}}
+        data-skill := Tool {visible <- root.table.can-cast;x:790px;y:5px;width:134px;play-action:true;title <- @tr("data-cast");run=>{root.send("cast",0);}}
+        data-story := Tool {x:934px;y:5px;width:121px;title <- @tr("data-story");run=>{root.send("story",root.table.actor);}}
+    }
+    Rectangle {visible <- root.failed || root.table.reading;x:206px;y:457px;width:880px;height:51px;background:#142333;border-radius:7px;
+        Text {x:12px;y:6px;width:789px;height:40px;wrap:word-wrap;font-size:13px;vertical-alignment:center;color <- root.failed?#ffb088:#97e4bd;
+            text <- root.failed ? root.notice : @tr("data-sim",frames:root.table.duration,casts:root.table.casts,damage:root.table.damage,shield:root.table.absorbed,target:root.table.target,hp:root.table.health,mana:root.table.cost,ready:root.table.remaining);}
+        data-dismiss := Tool {x:817px;y:9px;width:47px;title:"×";description <- @tr("close");run=>{root.send("dismiss",0);}}
+    }
+}

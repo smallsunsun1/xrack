@@ -44,6 +44,205 @@ pub enum Brush<'a> {
     },
 }
 
+/// Editing a semantic tile also changes ground navigation and foliage admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileBrush {
+    Stroke,
+    Rectangle,
+    Flood,
+}
+
+/// Optional side-view collision layer. Automatic tiles inherit passability
+/// from the semantic surface. Explicit tiles never modify terrain artwork,
+/// elevation, foliage, 3D physics or top-down navigation.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum PlatformTile {
+    #[default]
+    Auto,
+    Empty,
+    Solid,
+    OneWay,
+    RiseRight,
+    RiseLeft,
+    Ladder,
+}
+impl PlatformTile {
+    pub const ALL: [Self; 7] = [
+        Self::Auto,
+        Self::Empty,
+        Self::Solid,
+        Self::OneWay,
+        Self::RiseRight,
+        Self::RiseLeft,
+        Self::Ladder,
+    ];
+    pub fn resolve(self, surface: Surface) -> Self {
+        match self {
+            Self::Auto if surface.passable() => Self::Empty,
+            Self::Auto => Self::Solid,
+            other => other,
+        }
+    }
+}
+impl Surface {
+    pub fn passable(self) -> bool {
+        !matches!(self, Self::Rock | Self::Water)
+    }
+}
+
+impl TileBrush {
+    /// Rasterize in terrain coordinates once. Revisited stroke cells appear
+    /// once. Flood uses the caller's equality for semantic or artwork cells.
+    pub(crate) fn indices(
+        self,
+        [w, h]: [usize; 2],
+        path: &[[usize; 2]],
+        same: impl Fn(usize, usize) -> bool,
+    ) -> io::Result<Vec<usize>> {
+        if !(1..=256).contains(&path.len()) || path.iter().any(|&[x, y]| x >= w || y >= h) {
+            return Err(invalid("Tile gesture outside terrain"));
+        }
+        let first = path[0];
+        let last = path[path.len() - 1];
+        let start = first[0] + first[1] * w;
+        let mut cells = vec![];
+        match self {
+            Self::Stroke => {
+                let mut seen = vec![false; w * h];
+                seen[start] = true;
+                cells.push(start);
+                for segment in path.windows(2) {
+                    let [a, b] = [segment[0], segment[1]];
+                    let n = a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1]));
+                    for k in 1..=n {
+                        let at = |i: usize| {
+                            (((n - k) as u64 * a[i] as u64 + k as u64 * b[i] as u64 + n as u64 / 2)
+                                / n as u64) as usize
+                        };
+                        let cell = at(0) + w * at(1);
+                        if !seen[cell] {
+                            seen[cell] = true;
+                            cells.push(cell);
+                        }
+                    }
+                }
+            }
+            Self::Rectangle => {
+                for y in first[1].min(last[1])..=first[1].max(last[1]) {
+                    cells
+                        .extend((first[0].min(last[0])..=first[0].max(last[0])).map(|x| x + y * w));
+                }
+            }
+            Self::Flood => {
+                let mut seen = vec![false; w * h];
+                let mut stack = vec![start];
+                seen[start] = true;
+                while let Some(i) = stack.pop() {
+                    cells.push(i);
+                    let mut visit = |j: usize| {
+                        if !seen[j] {
+                            seen[j] = true;
+                            if same(j, start) {
+                                stack.push(j);
+                            }
+                        }
+                    };
+                    if i % w != 0 {
+                        visit(i - 1);
+                    }
+                    if i % w + 1 < w {
+                        visit(i + 1);
+                    }
+                    if i >= w {
+                        visit(i - w);
+                    }
+                    if i + w < w * h {
+                        visit(i + w);
+                    }
+                }
+            }
+        }
+        Ok(cells)
+    }
+}
+
+impl Terrain {
+    pub fn platform_tiles(&self) -> impl ExactSizeIterator<Item = PlatformTile> + '_ {
+        self.0
+            .surfaces
+            .iter()
+            .enumerate()
+            .map(|(i, _)| self.0.platform.get(i).copied().unwrap_or_default())
+    }
+    pub fn platform_cells(&self) -> impl ExactSizeIterator<Item = PlatformTile> + '_ {
+        self.platform_tiles()
+            .zip(&self.0.surfaces)
+            .map(|(t, &s)| t.resolve(s))
+    }
+    pub fn has_platform_tiles(&self) -> bool {
+        !self.0.platform.is_empty()
+    }
+    pub fn paint_platform(
+        &mut self,
+        path: &[[usize; 2]],
+        tile: PlatformTile,
+        brush: TileBrush,
+    ) -> io::Result<usize> {
+        let indices = brush.indices(self.size(), path, |i, j| {
+            let at = |n: usize| {
+                self.0
+                    .platform
+                    .get(n)
+                    .copied()
+                    .unwrap_or_default()
+                    .resolve(self.0.surfaces[n])
+            };
+            at(i) == at(j)
+        })?;
+        if self.0.platform.is_empty() {
+            if tile == PlatformTile::Auto {
+                return Ok(0);
+            }
+            self.0
+                .platform
+                .resize(self.0.surfaces.len(), PlatformTile::Auto);
+        }
+        let mut count = 0;
+        for index in indices {
+            if self.0.platform[index] != tile {
+                self.0.platform[index] = tile;
+                count += 1;
+            }
+        }
+        if tile == PlatformTile::Auto && self.0.platform.iter().all(|v| *v == PlatformTile::Auto) {
+            self.0.platform.clear();
+        }
+        Ok(count)
+    }
+    /// Replace base cells only, keeping elevation and non-destructive
+    /// appearance layers intact. Validate the whole gesture before writing.
+    pub fn paint_tiles(
+        &mut self,
+        path: &[[usize; 2]],
+        material: Surface,
+        brush: TileBrush,
+    ) -> io::Result<usize> {
+        let indices = brush.indices(self.size(), path, |i, j| {
+            self.0.surfaces[i] == self.0.surfaces[j]
+        })?;
+        let mut changed = 0;
+        for i in indices {
+            if self.0.surfaces[i] != material {
+                self.0.surfaces[i] = material;
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Samples {
@@ -51,6 +250,8 @@ struct Samples {
     spacing: u16,
     heights: Vec<i16>,
     surfaces: Vec<Surface>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    platform: Vec<PlatformTile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paint: Vec<PaintLayer>,
 }
@@ -87,10 +288,11 @@ fn cells([w, h]: [usize; 2], spacing: u16) -> io::Result<usize> {
 pub struct Terrain(Samples);
 impl TryFrom<Samples> for Terrain {
     type Error = io::Error;
-    fn try_from(samples: Samples) -> io::Result<Self> {
+    fn try_from(mut samples: Samples) -> io::Result<Self> {
         let [w, h] = samples.size;
         if cells(samples.size, samples.spacing)? != samples.surfaces.len()
             || (w + 1) * (h + 1) != samples.heights.len()
+            || (!samples.platform.is_empty() && samples.platform.len() != samples.surfaces.len())
             || samples.paint.len() > 8
             || samples
                 .paint
@@ -98,6 +300,9 @@ impl TryFrom<Samples> for Terrain {
                 .any(|layer| layer.mask.len() != samples.surfaces.len())
         {
             return Err(invalid("incorrect terrain sample count"));
+        }
+        if samples.platform.iter().all(|v| *v == PlatformTile::Auto) {
+            samples.platform.clear();
         }
         Ok(Self(samples))
     }
@@ -192,6 +397,21 @@ impl Terrain {
             &remote.0.surfaces,
             choose,
         )?;
+        if self.has_platform_tiles() || local.has_platform_tiles() || remote.has_platform_tiles() {
+            let mut tiles = local.platform_tiles().collect::<Vec<_>>();
+            merge(
+                "Platform collision",
+                w,
+                &self.platform_tiles().collect::<Vec<_>>(),
+                &mut tiles,
+                &remote.platform_tiles().collect::<Vec<_>>(),
+                choose,
+            )?;
+            if tiles.iter().all(|v| *v == PlatformTile::Auto) {
+                tiles.clear();
+            }
+            local.0.platform = tiles;
+        }
         for (i, (a, (b, c))) in self
             .0
             .paint
@@ -238,6 +458,7 @@ impl Terrain {
             spacing: spacing_cm,
             heights: Vec::with_capacity((w + 1) * (h + 1)),
             surfaces: Vec::with_capacity(count),
+            platform: Vec::new(),
             paint: Vec::new(),
         });
         for row in 0..=h {
@@ -655,49 +876,84 @@ impl Terrain {
         radius: f64,
         blocked: impl Fn(Surface) -> bool,
     ) -> bool {
-        if !radius.is_finite() || radius < 0. || !a.into_iter().chain(b).all(f64::is_finite) {
+        self.clear_grid(a, b, radius, [self.spacing(); 2], blocked)
+    }
+    pub(crate) fn clear_grid(
+        &self,
+        a: Point,
+        b: Point,
+        radius: f64,
+        pitch: Point,
+        blocked: impl Fn(Surface) -> bool,
+    ) -> bool {
+        if !radius.is_finite()
+            || radius < 0.
+            || !a.into_iter().chain(b).all(f64::is_finite)
+            || !pitch.into_iter().all(|n| n.is_finite() && n > 0.)
+        {
             return false;
         }
-        let [lx, lz] = self.cell([a[0].min(b[0]) - radius, a[1].min(b[1]) - radius]);
-        let [hx, hz] = self.cell([a[0].max(b[0]) + radius, a[1].max(b[1]) + radius]);
-        let half = self.spacing() * 0.5;
-        for z in lz..=hz {
-            for x in lx..=hx {
-                if !blocked(self.surfaces()[z * self.size()[0] + x]) {
-                    continue;
-                }
-                let c = self.world(x as f64 + 0.5, z as f64 + 0.5);
-                let hit = |bounds: Point| {
-                    let (mut lo, mut hi) = (0f64, 1f64);
-                    for i in 0..2 {
-                        let d = b[i] - a[i];
-                        let p = c[i] - a[i];
-                        if d.abs() < 1e-12 {
-                            if p.abs() > bounds[i] {
-                                return false;
-                            }
-                        } else {
-                            let u = (p - bounds[i]) / d;
-                            let v = (p + bounds[i]) / d;
-                            lo = lo.max(u.min(v));
-                            hi = hi.min(u.max(v));
-                        }
-                    }
-                    lo <= hi
-                };
-                if hit([half + radius, half]) || hit([half, half + radius]) {
-                    return false;
-                }
-                for dx in [-half, half] {
-                    for dz in [-half, half] {
-                        if distance([c[0] + dx, c[1] + dz], a, b) <= radius {
+        let [half_x, half_z] = pitch.map(|p| p * 0.5);
+        for (_, c, surface) in self.sweep_cells(a, b, radius, pitch) {
+            if !blocked(surface) {
+                continue;
+            }
+            let hit = |bounds: Point| {
+                let (mut lo, mut hi) = (0f64, 1f64);
+                for i in 0..2 {
+                    let d = b[i] - a[i];
+                    let p = c[i] - a[i];
+                    if d.abs() < 1e-12 {
+                        if p.abs() > bounds[i] {
                             return false;
                         }
+                    } else {
+                        let u = (p - bounds[i]) / d;
+                        let v = (p + bounds[i]) / d;
+                        lo = lo.max(u.min(v));
+                        hi = hi.min(u.max(v));
+                    }
+                }
+                lo <= hi
+            };
+            if hit([half_x + radius, half_z]) || hit([half_x, half_z + radius]) {
+                return false;
+            }
+            for dx in [-half_x, half_x] {
+                for dz in [-half_z, half_z] {
+                    if distance([c[0] + dx, c[1] + dz], a, b) <= radius {
+                        return false;
                     }
                 }
             }
         }
         true
+    }
+
+    pub(crate) fn sweep_cells(
+        &self,
+        a: Point,
+        b: Point,
+        radius: f64,
+        pitch: Point,
+    ) -> impl Iterator<Item = ([usize; 2], Point, Surface)> + '_ {
+        let size = self.size();
+        let cell = |p: Point| -> [usize; 2] {
+            std::array::from_fn(|i| {
+                ((p[i] / pitch[i] + size[i] as f64 * 0.5) as usize).min(size[i] - 1)
+            })
+        };
+        let [lx, lz] = cell([a[0].min(b[0]) - radius, a[1].min(b[1]) - radius]);
+        let [hx, hz] = cell([a[0].max(b[0]) + radius, a[1].max(b[1]) + radius]);
+        (lz..=hz).flat_map(move |z| {
+            (lx..=hx).map(move |x| {
+                let center = [
+                    (x as f64 + 0.5 - size[0] as f64 * 0.5) * pitch[0],
+                    (z as f64 + 0.5 - size[1] as f64 * 0.5) * pitch[1],
+                ];
+                ([x, z], center, self.surfaces()[z * size[0] + x])
+            })
+        })
     }
 
     /// Build an immutable vertex-coloured mesh once when publishing a level.
@@ -1169,5 +1425,34 @@ fn road_grade_uses_arc_length_and_rejects_steep_or_outside_strokes_atomically() 
     assert_eq!(terrain.surface([1., -4.]), Surface::Road);
     assert_eq!(terrain.surface([0., 0.]), Surface::Grass);
     assert_eq!(terrain.elevation([0., 0.]), 3.5);
+    Ok(())
+}
+
+#[test]
+fn tile_gestures_preserve_masks_and_validate_before_writing() -> io::Result<()> {
+    let mut t = Terrain::sample([7, 4], 40, |_| 21, |_| Surface::Grass)?;
+    t.new_layer(Surface::Earth)?;
+    let original = t.clone();
+    assert!(
+        t.paint_tiles(&[[0, 0], [6, 2], [7, 3]], Surface::Rock, TileBrush::Stroke)
+            .is_err()
+    );
+    assert_eq!(t, original);
+    assert_eq!(
+        t.paint_tiles(&[[3, 0], [3, 3]], Surface::Water, TileBrush::Stroke)?,
+        4
+    );
+    assert_eq!(
+        t.paint_tiles(&[[0, 0]], Surface::Rock, TileBrush::Flood)?,
+        12
+    );
+    assert_eq!(
+        t.paint_tiles(&[[3, 2], [2, 1]], Surface::Bridge, TileBrush::Rectangle)?,
+        4
+    );
+    assert!(t.surfaces()[10].passable() && !t.surfaces()[3].passable());
+    assert_eq!(t.surfaces()[6], Surface::Grass);
+    assert_eq!(t.layers(), original.layers());
+    assert_eq!(t.heights(), original.heights());
     Ok(())
 }

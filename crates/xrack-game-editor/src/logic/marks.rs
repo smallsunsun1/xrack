@@ -89,6 +89,8 @@ pub fn anchors(doc: &Projection) -> Vec<String> {
             format!("call/{port}")
         } else if let Some(local) = n.outputs.first() {
             format!("let/{local}")
+        } else if let Some(local) = &n.assignment {
+            format!("assign/{local}")
         } else if n.branch() {
             "if".into()
         } else {

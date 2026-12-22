@@ -3,11 +3,8 @@ use crate::{
     text::fill_selected_text,
     theme::{Palette, PaletteRole as Role, contrasting_text},
 };
-use std::{
-    borrow::Cow,
-    ops::Range,
-    time::{Duration, Instant},
-};
+use std::{borrow::Cow, ops::Range, time::Duration};
+use web_time::Instant;
 use xrack_layout::{
     ComboGeometry, Interaction, LayoutNode, PasswordMask, Point, Rect, SearchGeometry,
     SpinGeometry, Target, TextAlignment, TextAreaLayout, TextAreaMotion, TextEdit, TextMeasurer,

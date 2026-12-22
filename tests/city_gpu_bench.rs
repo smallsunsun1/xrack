@@ -65,11 +65,21 @@ struct Options {
     /// Disable GPU spatial light selection for parity tests.
     #[arg(long)]
     all_lights: bool,
+    /// Use the driving window's complete material and local shadow settings.
+    #[arg(long)]
+    enhanced: bool,
     #[arg(long)]
     shadow_proxy: bool,
     /// Share per-probe point shadow checks on vegetation and building surfaces.
     #[arg(long)]
     probe_shadows: bool,
+    /// Conservative point-light visibility bins per face. Preserve the full ray walk on uncertain cells.
+    /// Default for enhanced quality is 12. Set 0 to disable the cache.
+    #[arg(long,conflicts_with_all=["probe_shadows","all_lights"],value_parser=city_load::parse_shadow_bins)]
+    shadow_bins: Option<u8>,
+    /// Use the color index in directional shadow passes for comparison.
+    #[arg(long)]
+    color_shadow_indices: bool,
     /// Choose lower authored LODs for supporting scenery, keeping all 12 foreground rigs.
     #[arg(long, default_value_t = 1.)]
     lod_scale: f32,
@@ -107,7 +117,12 @@ fn ns(d: Duration) -> u64 {
     d.as_nanos() as u64
 }
 fn main() -> Result {
-    let opt = Options::parse();
+    let mut opt = Options::parse();
+    opt.shadow_bins = city_load::shadow_bins(
+        opt.shadow_bins,
+        opt.enhanced,
+        opt.probe_shadows || opt.all_lights,
+    );
     if opt.late_input && opt.in_flight != 2 {
         return Err("--late-input requires --in-flight 2".into());
     }
@@ -125,6 +140,11 @@ fn main() -> Result {
     ))?;
     renderer.set_viewport_statistics_enabled(!opt.no_timing);
     let mut city = City::new("city")?;
+    eprintln!(
+        "enhanced={} shadow_bins={}",
+        opt.enhanced,
+        opt.shadow_bins.unwrap_or(0)
+    );
     if opt.all_lights {
         for group in &city.groups {
             group.gpu.set_light_grid(false)?;
@@ -154,6 +174,10 @@ fn main() -> Result {
     }
     for g in &city.groups {
         g.gpu.set_lod_scale(opt.lod_scale)?;
+        g.gpu.set_shadow_vertex_reuse(!opt.color_shadow_indices)?;
+        if let Some(side) = opt.shadow_bins {
+            g.gpu.set_shadow_bins(side)?;
+        }
     }
     if opt.gameplay_agents == 0
         && (opt.stair_sweeps || opt.supported_stairs || opt.terrain || opt.parallel_characters)
@@ -244,6 +268,11 @@ fn main() -> Result {
             (0, None)
         };
         let (track, pan) = city.update_lit(t, opt.lights as usize)?;
+        if opt.enhanced {
+            for g in &city.groups {
+                city_load::Effects::ALL.apply(&g.gpu, Some(g.kind), t)?;
+            }
+        }
         app.set_track(track);
         app.set_pan(pan + motion);
         let scene = app.render_shared();
@@ -336,7 +365,8 @@ fn main() -> Result {
                             "animate" | "animate_rig" | "assemble" | "classify" | "compact" => 3,
                             "voxelize" | "voxelize_view" | "restore_owners" | "merge_occupants"
                             | "select_occupants" | "clear_bricks" => 4,
-                            "cache_light_shadows"
+                            "build_shadow_bounds"
+                            | "cache_light_shadows"
                             | "inject"
                             | "accumulate"
                             | "propagate"
@@ -387,6 +417,7 @@ fn main() -> Result {
             || s.draws != u64::from(opt.frames + opt.warmup)
             || (g.name == "pedestrians" && s.sampled_poses != 12)
             || (!opt.all_lights && lights > 8 && s.light_grid_updates != s.draws)
+            || (opt.shadow_bins.is_some() && lights > 8 && s.shadow_bound_updates != s.draws)
             || (opt.probe_shadows
                 && s.rigid
                 && !opt.all_lights
@@ -398,12 +429,16 @@ fn main() -> Result {
             return Err(format!("incomplete batch {s:?}").into());
         }
         println!(
-            "geometry={} visible_per_lod={:?} color_triangles={} light_grid_updates={} shadow_grid_updates={}",
+            "geometry={} visible_per_lod={:?} color_triangles={} light_grid_updates={} shadow_grid_updates={} shadow_bound_updates={} shadow_vertices={} shadow_index_bytes={} shared_shadow_bounds={}",
             g.name,
             &s.visible_per_range[..g.triangles.len()],
             s.color_triangles,
             s.light_grid_updates,
-            s.shadow_grid_updates
+            s.shadow_grid_updates,
+            s.shadow_bound_updates,
+            s.shadow_vertices,
+            s.shadow_index_bytes,
+            s.shared_shadow_bounds
         );
         if s.visible_per_range.iter().sum::<u32>() != s.visible || s.color_triangles == 0 {
             return Err("missing geometry feedback".into());

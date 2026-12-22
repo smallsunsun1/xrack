@@ -3,7 +3,7 @@
 use crate::{
     combat::Vitals,
     map::Placement,
-    physics::{Body, Shape},
+    physics::{Body, Collider2D, Shape},
     transform::{GlobalTransform, LocalTransform},
 };
 use std::collections::BTreeSet;
@@ -98,10 +98,10 @@ impl SquadNavigation {
     }
     fn refresh(&mut self, w: &World, members: &[Entity]) -> Result<bool, &'static str> {
         let ids: BTreeSet<_> = members.iter().copied().collect();
-        let next: Vec<_> = w
+        let mut next: Vec<_> = w
             .ordered::<Body>()
             .filter_map(|(e, body)| {
-                if ids.contains(&e) || !w.has::<Placement>(e) {
+                if ids.contains(&e) || !w.has::<Placement>(e) || w.has::<Collider2D>(e) {
                     return None;
                 }
                 let p = w.get::<GlobalTransform>(e)?.current.origin();
@@ -116,6 +116,27 @@ impl SquadNavigation {
                 })
             })
             .collect();
+        // A declared footprint overrides the 3D proxy, just like Space2D.
+        for (e, c) in w.ordered::<Collider2D>() {
+            if !c.enabled || ids.contains(&e) || !w.has::<Placement>(e) {
+                continue;
+            }
+            let Some(shape) = w
+                .get::<GlobalTransform>(e)
+                .and_then(|g| c.footprint.at(g.current))
+            else {
+                continue;
+            };
+            let [x, z] = shape.center();
+            let [a, b] = shape.half_extents();
+            let [u, v] = shape.axis().map(f64::abs);
+            let r = shape.radius();
+            next.push(NavigationMeshObstacle3D {
+                center: point([x, z]),
+                size: Vector3D::new(2. * (a * u + b * v + r), 1.6, 2. * (a * v + b * u + r)),
+                enabled: true,
+            });
+        }
         if next == self.obstacles {
             return Ok(false);
         }

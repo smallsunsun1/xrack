@@ -44,6 +44,10 @@ impl Projection {
         let node = self.node(key)?;
         if node.port.is_some()
             || node.access.is_some()
+            || node
+                .inputs
+                .iter()
+                .any(|i| !i.reads.is_empty() || !i.calls.is_empty())
             || node.parent.is_none()
             || node.outputs.len() != 1
             || node.inputs.len() != 1
@@ -140,16 +144,13 @@ impl Projection {
         let mut next = self.text.clone();
         if let Some(value) = body {
             let value = value.trim();
-            if value.is_empty()
-                || value.contains(['{', '}', ';', '\n', '\r'])
-                || value.contains("//")
-                || value.contains("/*")
-            {
-                return Err(invalid("Enter a complete scalar expression"));
-            }
+            super::source::check_expression(value)?;
             next.replace_range(definition.body.clone(), &format!("\n        {value}\n    "));
         } else {
-            if self.nodes.iter().any(|n| n.port.as_deref() == Some(name)) {
+            if self.nodes.iter().any(|n| {
+                n.port.as_deref() == Some(name)
+                    || n.inputs.iter().any(|i| i.calls.iter().any(|c| c == name))
+            }) {
                 return Err(invalid(
                     "Nodes still call this function, Handle call sites first",
                 ));

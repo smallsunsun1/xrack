@@ -7,8 +7,9 @@ use std::{
     ops::Deref,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 type BuildStep = Box<dyn FnOnce() -> Result<(), String>>;
 

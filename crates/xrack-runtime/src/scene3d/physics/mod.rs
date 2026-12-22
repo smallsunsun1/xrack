@@ -22,6 +22,7 @@ use crate::{ChangeSignal, Point3D, Vector3D};
 
 mod authored;
 mod authored_controls;
+pub use authored_controls::CharacterControl as PhysicsCharacterInput3D;
 mod body_settings;
 mod buoyancy;
 mod transitions;
@@ -35,7 +36,9 @@ pub(in crate::scene3d) use transitions::TransitionListener;
 use transitions::{Transition, TransitionEvents};
 mod character;
 pub use character::{CharacterExecutor, CharacterJob};
+mod character_state;
 mod character_wall;
+pub use character_state::{CharacterState3D, QueuedJump3D};
 mod clock;
 mod contact_events;
 mod contacts;
@@ -70,7 +73,8 @@ pub use kinematic::PhysicsBodyDrive3D;
 pub(in crate::scene3d) use mass::AuthoredMass;
 use materials::WorldHooks;
 pub use query::{
-    MAX_PHYSICS_SIGHT_SAMPLES, PhysicsHit3D, PhysicsQueryFilter3D, PhysicsSightSample3D,
+    MAX_PHYSICS_SIGHT_SAMPLES, PhysicsHit3D, PhysicsOverlaps3D, PhysicsQueryFilter3D,
+    PhysicsSightSample3D, PhysicsTranslations3D,
 };
 pub use shapes::{PhysicsCollider3D, PhysicsShape3D};
 
@@ -369,6 +373,29 @@ impl PhysicsWorld3D {
         )
     }
 
+    /// Relocate a nonblocking trigger. Queries see the committed pose
+    /// immediately. Ordinary rigid bodies cannot be moved through this API.
+    pub fn set_trigger_pose(&self, trigger: i64, center: Point3D, rotation: Vector3D) -> bool {
+        let Some(pose) = scene_pose(center, rotation) else {
+            return false;
+        };
+        self.update_selectively(|simulation| {
+            if !simulation.triggers.states.contains_key(&trigger) {
+                return None;
+            }
+            let handle = *simulation.bodies.get(&trigger)?;
+            let rigid = simulation.world.bodies.get_mut(handle)?;
+            if *rigid.position() == pose {
+                return Some(((), false));
+            }
+            rigid.set_position(pose, false);
+            simulation.snap_pose_history(trigger, pose);
+            simulation.invalidate_query_bvh();
+            Some(((), true))
+        })
+        .is_some()
+    }
+
     pub fn trigger_count(&self, trigger: i64) -> i64 {
         self.read_trigger(trigger, |trigger| {
             i64::try_from(trigger.reporting_count).unwrap_or(i64::MAX)
@@ -432,6 +459,16 @@ impl PhysicsWorld3D {
         let Some(groups) = body_settings::collision_filter(group, ignore_groups) else {
             return false;
         };
+        self.set_groups(body, groups)
+    }
+
+    /// A body can occupy several layers. For a solid pair, each mask must
+    /// include at least one layer occupied by the other body.
+    pub fn set_collision_layers(&self, body: i64, memberships: u32, mask: u32) -> bool {
+        self.set_groups(body, body_settings::layers(memberships, mask))
+    }
+
+    fn set_groups(&self, body: i64, groups: InteractionGroups) -> bool {
         self.update(|simulation| {
             simulation.apply_collision_filter(body, groups)?;
             Some(())

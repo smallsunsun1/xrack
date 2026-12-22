@@ -2,6 +2,17 @@
 //! and latch button edges until the next simulation step consumes them.
 use crate::{Vector3D, world::*};
 
+/// Logical key identity shared by FocusScope and fixed-step input maps.
+pub fn normalize_key(key: &str) -> String {
+    if key == " " {
+        "Space".into()
+    } else if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() {
+        key.to_ascii_lowercase()
+    } else {
+        key.to_owned()
+    }
+}
+
 fn strength(axis: Vector3D) -> f64 {
     axis.x.hypot(axis.y).hypot(axis.z)
 }
@@ -27,7 +38,7 @@ pub fn buttons(data: PadBindings, buttons: i64, muted: i64) -> i64 {
         })
         .fold(0, |mask, b| mask | b.action)
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Mixer {
     devices: Vec<GameInputDevice>,
     output: MixerOutput,
@@ -111,6 +122,10 @@ impl Mixer {
         }
         self.refresh(id, 0, 0);
         true
+    }
+    /// Inspect the next fixed-step sample without consuming button edges.
+    pub fn pending(&self) -> &GameInputFrame {
+        &self.output.frame
     }
     pub fn consume(&mut self) -> GameInputFrame {
         let result = self.output.frame.clone();

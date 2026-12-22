@@ -10,8 +10,8 @@ use std::{
     collections::BTreeMap,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
 };
+use web_time::Instant;
 use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{
     ChangeSignal, Component, MountedItemId, Node, Property, RoutedEvent, RowKey, SceneFeature,
@@ -407,6 +407,10 @@ pub struct FrameCache {
     recyclable: Option<Rc<LayoutNode>>,
     mounted_paths: Rc<OnceCell<MountedPaths>>,
     retired_positions: Option<RetiredPositions>,
+    #[cfg(any(
+        not(all(target_arch = "wasm32", target_os = "unknown")),
+        feature = "web-3d"
+    ))]
     spatial_physics: Option<xrack_runtime::scene3d::SpatialPhysicsFrame>,
     area_2d: Option<Area2DFrame>,
 }
@@ -480,6 +484,10 @@ impl FrameCache {
         recycle: bool,
         resolve: impl FnOnce(Rc<Node>, Option<LayoutNode>) -> (Rc<Node>, LayoutNode),
     ) -> PreparedFrame {
+        #[cfg(any(
+            not(all(target_arch = "wasm32", target_os = "unknown")),
+            feature = "web-3d"
+        ))]
         let scene = if self.spatial_physics.is_some()
             || scene.contains_scene_feature(SceneFeature::SpatialPhysics)
         {

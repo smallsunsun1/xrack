@@ -6,10 +6,33 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from city_window import check_deadlines, input_latency, intervals, route_clock
+from city_window import (
+    check_deadlines,
+    input_latency,
+    input_wakes,
+    intervals,
+    route_clock,
+)
 
 
 class WindowClock(unittest.TestCase):
+    def test_only_intentional_waits_contribute_to_wake_percentiles(self) -> None:
+        self.assertIsNone(input_wakes([{"gate_us": 15000}]))
+        with self.assertRaises(ValueError):
+            input_wakes([{"input_defer_us": 1}])
+        sample = input_wakes(
+            [
+                {"input_defer_us": 0, "input_overshoot_us": 0, "gate_us": 15000},
+                {"input_defer_us": 1300, "input_overshoot_us": 2200},
+                {"input_defer_us": 2000, "input_overshoot_us": 10},
+            ]
+        )
+        assert sample
+        self.assertEqual(sample["deferred"], 2)
+        self.assertEqual(sample["over_jitter_budget"], 1)
+        self.assertEqual(sample["overshoot_p95_ms"], 2.2)
+        self.assertEqual(sample["requested_p50_ms"], 1.3)
+
     def test_partial_markers_and_unavailable_display_are_not_zero(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
@@ -98,6 +121,48 @@ class WindowClock(unittest.TestCase):
         self.assertEqual(intervals([0, 16666, 33333])["over_60hz"], 1)
         with self.assertRaises(ValueError):
             intervals([100, 90, 120])
+
+    def test_slowest_interval_joins_thread_time_and_respects_the_ring(self) -> None:
+        from window_presentations import STAGES
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "run.log").write_text(
+                "".join(
+                    f"xrack_metal event=gpu_marker frame={key} start_us=8 end_us={t}\n"
+                    for key, t in enumerate([100, 150, 500, 560, 631], 1)
+                )
+            )
+            samples = [
+                {"tick": i, "callback_us": 3000, "switch_us": 0} for i in range(5)
+            ]
+            record = {
+                "frame": 3,
+                "ui_group_hits": 0,
+                "ui_group_builds": 1,
+                **{s + "_ns": 0 for s in STAGES},
+                **{s + "_cpu_ns": 0 for s in STAGES},
+                "scene_submit_ns": 34690000,
+                "scene_submit_cpu_ns": 3740000,
+            }
+            last = {k: v for k, v in record.items() if "cpu" not in k}
+            last["frame"] = 4
+            summary = route_clock(root, [1, 2, 3, 4], samples, [record, last])
+            assert summary and isinstance(summary["gpu"], dict)
+            prior, stall, after = summary["gpu"]["worst_window"]
+            self.assertEqual(summary["gpu"]["worst_frame"], 3)
+            self.assertFalse(prior["render_recorded"])
+            self.assertIsNone(prior["interval_ms"])
+            self.assertEqual(
+                (stall["tick"], stall["interval_ms"], stall["longest"]),
+                (2, 0.35, "scene_submit"),
+            )
+            self.assertEqual(
+                stall["encoding"]["scene_submit"],
+                {"wall_ms": 34.69, "thread_ms": 3.74, "gap_ms": 30.95},
+            )
+            self.assertIsNone(after["encoding"]["scene_submit"]["thread_ms"])
+            self.assertIsNone(after["encoding"]["scene_submit"]["gap_ms"])
 
 
 if __name__ == "__main__":

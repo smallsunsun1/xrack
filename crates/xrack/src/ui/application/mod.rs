@@ -510,6 +510,9 @@ impl Frame<'_> {
 
 impl App {
     fn prepare_spatial(&self, node: &mut Node) {
+        if !xrack_runtime::scene3d::ENABLED {
+            return;
+        }
         self.assets_changed.track();
         let environment = |key: &str| self.assets.environments.get(key).cloned();
         let texture = |key: &str| self.assets.textures.get(key).cloned();
@@ -548,6 +551,7 @@ impl App {
         self.assets_changed.notify();
         self
     }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn run(self) -> Result<(), String> {
         crate::run(self)
     }

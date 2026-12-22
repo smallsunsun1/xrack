@@ -1,5 +1,6 @@
 use crate::{Interaction, LayoutNode, Point, Target};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, KeyModifiers, Length, Node, PointerButton, PointerEvent, PointerEventKind,

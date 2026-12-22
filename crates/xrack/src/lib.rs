@@ -4,7 +4,14 @@ pub use xrack_assets as assets;
 #[cfg(feature = "interpreter")]
 pub use xrack_interpreter as interpreter;
 pub use xrack_layout as layout;
+#[cfg(any(
+    not(all(target_arch = "wasm32", target_os = "unknown")),
+    feature = "web-formats"
+))]
 pub use xrack_pdf as pdf;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub mod web;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use xrack_platform_winit as platform;
 #[cfg(target_os = "android")]
 pub use xrack_platform_winit::{AndroidDirectory, AndroidDocument};
@@ -22,11 +29,13 @@ pub use xrack_platform_winit::{
     SelectedContact, ShareInbox, SpeechOptions, SpeechOutcome, SystemBarContent, ThermalState,
     VideoSelection,
 };
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use xrack_platform_winit::{
     ApplicationStateStore, ApplicationStateWriter, Desktop, DesktopTray, DesktopWindow,
     FrameProfileOptions, LocalTask, PresentationProfile, SpawnLocalError, StateWriteConflict,
     StateWriteOutcome, TaskCancelled, spawn_local,
 };
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use xrack_platform_winit::{
     EmbeddedAccessibility, EmbeddedPointer, EmbeddedView, offscreen_view,
 };
@@ -34,24 +43,29 @@ pub use xrack_platform_winit::{
 pub use xrack_platform_winit::{
     IosDirectory, IosPhotoSelection, IosPhotoThumbnail, IosReceivedShare, IosShareInbox,
 };
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use xrack_platform_winit::{WebView, WebViewOptions, WebViewStatus};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg(not(feature = "interpreter"))]
 pub use xrack_platform_winit::{
     run, run_desktop, run_desktop_with_frame_profile, run_with_frame_profile,
 };
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg(feature = "interpreter")]
 pub fn run<C: xrack_runtime::Component + 'static>(component: C) -> Result<(), String> {
     xrack_interpreter::install_external_loader();
     xrack_platform_winit::run(component)
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg(feature = "interpreter")]
 pub fn run_desktop(setup: impl FnOnce(&Desktop) -> Result<(), String>) -> Result<(), String> {
     xrack_interpreter::install_external_loader();
     xrack_platform_winit::run_desktop(setup)
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg(feature = "interpreter")]
 pub fn run_with_frame_profile<C: xrack_runtime::Component + 'static>(
     component: C,
@@ -61,6 +75,7 @@ pub fn run_with_frame_profile<C: xrack_runtime::Component + 'static>(
     xrack_platform_winit::run_with_frame_profile(component, options)
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg(feature = "interpreter")]
 pub fn run_desktop_with_frame_profile(
     options: FrameProfileOptions,
@@ -89,8 +104,10 @@ pub mod __live {
 }
 
 /// Enable media sessions on the current thread for a custom host.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg(all(feature = "media", not(any(target_os = "android", target_os = "ios"))))]
 pub use xrack_platform_winit::install_media;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg(feature = "media")]
 pub use xrack_platform_winit::voice;
 

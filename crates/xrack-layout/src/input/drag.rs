@@ -1,11 +1,8 @@
 use crate::item::drag::{DragRole, role};
 use crate::{LayoutNode, Point, Target};
 use crate::{scroll_gesture::SCROLL_FRAME_INTERVAL, table_drag_selection::edge_delta};
-use std::{
-    collections::BTreeSet,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, DragAction, DragEvent, Length, ListRowRenderer, Node, Orientation, RowKey, Value,

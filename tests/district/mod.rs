@@ -31,7 +31,7 @@ use motion::Drivers;
 pub use motion::Simulation;
 pub const DISTRICTS: u32 = 10;
 pub const STEP: Duration = Duration::from_millis(50);
-const GROUPS: [Kind; 7] = [
+pub(crate) const GROUPS: [Kind; 7] = [
     Kind::Near,
     Kind::Crowd,
     Kind::Tower,
@@ -45,24 +45,47 @@ fn origin(index: u32) -> Cell {
     [i64::from(index) * 14 - 63, 0]
 }
 
+/// Configure each new shard before RenderWorld inspects its reservation.
+/// Streamed replacements must be provisioned exactly like the first frame.
+#[derive(Default, Clone, Copy)]
+pub struct ShadowSettings {
+    pub bins: Option<u8>,
+    pub cached: bool,
+    pub color_indices: bool,
+}
 pub fn register(
     render: &mut RenderWorld,
     prefix: &str,
     travel: bool,
     stress: bool,
+    shadows: ShadowSettings,
 ) -> Result<(), String> {
     for (i, kind) in GROUPS.into_iter().enumerate() {
         let key = i as u32 + 1;
         let label = prefix.to_owned();
         render.register(key, move |index| {
             let name = format!("{label}/{index}");
-            if stress && key == 2 {
+            let gpu = if stress && key == 2 {
                 kind.register_capacity(&name, 1012 + route::EXTRA as u32)
             } else if travel && (3..=6).contains(&key) {
                 kind.register_capacity(&name, route::COUNTS[i - 2] * route::LIVE)
             } else {
                 kind.register(&name)
+            }?;
+            if shadows.color_indices {
+                gpu.set_shadow_vertex_reuse(false)?;
             }
+            if let Some(side) = shadows.bins {
+                gpu.set_shadow_bins(side)?;
+            }
+            if shadows.cached && matches!(key, 1 | 2 | 7) {
+                gpu.set_surface_response(xrack::renderer::gpu_world::SurfaceResponse {
+                    light_radius: if key == 7 { 0.15 } else { 0.2 },
+                    ..Default::default()
+                })?;
+                gpu.set_probe_shadows(true)?;
+            }
+            Ok(gpu)
         })?;
         render.set_lighting(
             key,

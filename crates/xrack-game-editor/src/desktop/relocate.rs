@@ -1,0 +1,239 @@
+//! Transactional asset input moves. The project stays readable with its
+//! previous manifest throughout staging. Publication swaps one manifest;
+//! old files are retired only after the new dependency graph can be opened.
+use super::{invalid, project};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, Write},
+    path::{Component, Path, PathBuf},
+};
+use xrack_assets::AssetDatabase;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetMove {
+    /// A primary file, sidecar or directory containing declared inputs.
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// The files have already been moved outside the editor.
+    #[serde(default)]
+    pub relink: bool,
+}
+#[derive(Serialize)]
+pub struct AssetImpact {
+    pub file: PathBuf,
+    pub destination: PathBuf,
+    pub keys: Vec<String>,
+    pub existing: bool,
+    pub relink: bool,
+}
+#[derive(Serialize)]
+pub struct AssetChanges {
+    pub inputs: Vec<AssetImpact>,
+    pub affected: Vec<String>,
+    pub applied: bool,
+    /// Nonfatal removals that could not be completed after publication.
+    pub retained: Vec<PathBuf>,
+}
+fn portable(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| {
+        !s.is_empty()
+            && !s.contains([':', '\\', '\0'])
+            && s.split('/').all(|v| !v.is_empty() && v != "." && v != "..")
+    }) && p
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+}
+fn check_source(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let file = root.join(relative);
+    if !file.symlink_metadata()?.is_file()
+        || file.canonicalize()? != file
+        || !file.starts_with(root)
+    {
+        return Err(invalid(
+            "Asset inputs must be regular files inside this project",
+        ));
+    }
+    Ok(file)
+}
+fn destination(root: &Path, relative: &Path, create: bool) -> io::Result<PathBuf> {
+    let parent = relative
+        .parent()
+        .ok_or_else(|| invalid("Invalid asset path"))?;
+    let mut dir = root.to_owned();
+    for component in parent.components() {
+        dir.push(component);
+        match dir.symlink_metadata() {
+            Ok(m) if m.is_dir() => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if create {
+                    fs::create_dir(&dir)?;
+                }
+            }
+            _ => return Err(invalid("Destination traverses a link or file")),
+        }
+    }
+    let file = root.join(relative);
+    match file.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(file),
+        _ => Err(io::Error::other(format!(
+            "Destination already exists: {}",
+            relative.display()
+        ))),
+    }
+}
+
+pub fn relocate_assets(
+    root: &Path,
+    operations: &[AssetMove],
+    apply: bool,
+) -> io::Result<AssetChanges> {
+    let root = root.canonicalize()?;
+    let manifest = check_source(&root, Path::new("assets.json"))?;
+    if manifest.metadata()?.len() > 16 << 20 || operations.len() > 4096 {
+        return Err(invalid("Asset plan too large"));
+    }
+    let original = fs::read(&manifest)?;
+    let db = AssetDatabase::from_manifest(&original)?;
+    let graph = db.dependents();
+    let mut changed = BTreeMap::new();
+    let mut repair = BTreeSet::new();
+    for action in operations {
+        if !portable(&action.from) || !portable(&action.to) || action.from == action.to {
+            return Err(invalid("Use distinct project-relative paths"));
+        }
+        let count = changed.len();
+        for &file in graph.keys() {
+            let Ok(suffix) = file.strip_prefix(&action.from) else {
+                continue;
+            };
+            let path = if suffix.as_os_str().is_empty() {
+                action.to.clone()
+            } else {
+                action.to.join(suffix)
+            };
+            if file == Path::new("assets.json") || changed.insert(file.to_owned(), path).is_some() {
+                return Err(invalid("Overlapping or protected source paths"));
+            }
+            if action.relink {
+                repair.insert(file.to_owned());
+            }
+        }
+        if count == changed.len() {
+            return Err(io::Error::other(format!(
+                "No declared inputs under {}",
+                action.from.display()
+            )));
+        }
+    }
+    let updated = db.relocated(&changed)?;
+    let mut keys = BTreeSet::new();
+    let mut inputs = Vec::new();
+    for (file, owners) in graph {
+        if !operations.is_empty() && !changed.contains_key(file) {
+            continue;
+        }
+        let to = changed
+            .get(file)
+            .cloned()
+            .unwrap_or_else(|| file.to_owned());
+        let relink = repair.contains(file);
+        let existing = check_source(&root, file).is_ok();
+        if !operations.is_empty() {
+            if relink {
+                check_source(&root, &to)?;
+            } else {
+                check_source(&root, file)?;
+                destination(&root, &to, false)?;
+            }
+            keys.extend(owners.iter().copied().map(String::from));
+        }
+        inputs.push(AssetImpact {
+            file: file.into(),
+            destination: to,
+            existing,
+            relink,
+            keys: owners.into_iter().map(str::to_owned).collect(),
+        });
+    }
+    let mut report = AssetChanges {
+        inputs,
+        affected: keys.into_iter().collect(),
+        applied: false,
+        retained: vec![],
+    };
+    if operations.is_empty() {
+        return Ok(report);
+    }
+    // Re-import the proposed paths, including sibling files referenced by
+    // OBJ/glTF. An invalid relative URI fails before touching project files.
+    let stage = tempfile::tempdir()?;
+    let mut verified = BTreeSet::new();
+    let inverse = changed
+        .iter()
+        .map(|(k, v)| (v, k))
+        .collect::<BTreeMap<_, _>>();
+    for (_, entry) in updated.iter() {
+        for name in &entry.inputs {
+            if !verified.insert(name) {
+                continue;
+            }
+            let source = inverse
+                .get(name)
+                .copied()
+                .filter(|p| !repair.contains(*p))
+                .unwrap_or(name);
+            let src = check_source(&root, source)?;
+            let dest = destination(stage.path(), name, true)?;
+            if fs::hard_link(&src, &dest).is_err() {
+                fs::copy(src, dest)?;
+            }
+        }
+    }
+    let trial = updated.resolve(stage.path())?;
+    project::models(&trial)?;
+    project::images(&trial)?;
+    project::sounds(&trial)?;
+    if !apply {
+        return Ok(report);
+    }
+    let new = updated.manifest()?;
+    let mut pending = tempfile::NamedTempFile::new_in(&root)?;
+    pending.write_all(&new)?;
+    pending.as_file().sync_all()?;
+    let mut staged = Vec::new();
+    let publish = (|| -> io::Result<()> {
+        for row in report.inputs.iter().filter(|i| !i.relink) {
+            let src = check_source(&root, &row.file)?;
+            let dest = destination(&root, &row.destination, true)?;
+            // A link never overwrites a concurrent file. Cross-device moves
+            // are rejected so that rollback never needs a half-written copy.
+            fs::hard_link(&src, &dest)?;
+            staged.push(dest);
+        }
+        let resolved = updated.resolve(&root)?;
+        project::models(&resolved)?;
+        project::images(&resolved)?;
+        project::sounds(&resolved)?;
+        if fs::read(&manifest)? != original {
+            return Err(invalid("Asset manifest changed during relocation"));
+        }
+        pending.persist(&manifest).map_err(|e| e.error)?;
+        Ok(())
+    })();
+    if let Err(error) = publish {
+        for file in staged.iter().rev() {
+            let _ = fs::remove_file(file);
+        }
+        return Err(error);
+    }
+    report.applied = true;
+    for row in report.inputs.iter().filter(|i| !i.relink) {
+        if fs::remove_file(root.join(&row.file)).is_err() {
+            report.retained.push(row.file.clone());
+        }
+    }
+    Ok(report)
+}

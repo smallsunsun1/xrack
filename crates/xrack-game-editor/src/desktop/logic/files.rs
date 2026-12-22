@@ -145,7 +145,11 @@ impl Editor {
     pub(crate) fn script_controls(&self, ui: &mut Studio) {
         let enabled = self.links.root.is_some() && self.peer.is_none();
         ui.set_xr_project(enabled);
-        ui.set_xr_watch_files(enabled && linked(self.doc.current()).next().is_some());
+        ui.set_xr_watch_files(
+            enabled
+                && self.levels.saves.is_none()
+                && (self.levels.interface.has_hud() || linked(self.doc.current()).next().is_some()),
+        );
         let actor = self
             .selected
             .and_then(|id| play::read::<ActorSource>(self.doc.current(), id, NAME))

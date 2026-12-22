@@ -1,5 +1,6 @@
 use crate::{ActivationKey, Point, Target, pointer_events::PRESS_AND_HOLD_SLOP};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 
 #[derive(Clone, Copy, Debug)]

@@ -75,12 +75,23 @@ fn grid_point(x:vec3f,level:u32)->vec3f{
     return (x-grid.xyz)/grid.w;
 }
 
-const LIGHT_DIMS=vec3u(32u,8u,32u);
-fn light_cell(p:vec3f,origin:vec3f,scale:vec3f)->vec3u{
-    return vec3u(clamp((p-origin)*scale,vec3f(0.),vec3f(LIGHT_DIMS-1u)));
+// Reuse the fixed 8192-cell budget for long roads and thin indoor floors.
+fn grid_layout(extent:vec3f)->f32{
+    if extent.z>=2.*extent.x && extent.z>=6.*extent.y{return 1.;}
+    if extent.x>=2.*extent.z && extent.x>=6.*extent.y{return 2.;}
+    if min(extent.x,extent.z)>=5.*extent.y{return 3.;}
+    return 0.;
 }
-fn light_index(p:vec3u)->u32{
-    return p.x+LIGHT_DIMS.x*(p.y+LIGHT_DIMS.y*p.z);
+fn light_dims(id:f32)->vec3u{
+    let low=select(vec3u(32u,8u,32u),vec3u(32u,2u,128u),id==1.);
+    let high=select(vec3u(128u,2u,32u),vec3u(64u,2u,64u),id==3.);
+    return select(low,high,id>=2.);
+}
+fn light_cell(p:vec3f,origin:vec3f,scale:vec3f,dims:vec3u)->vec3u{
+    return vec3u(clamp((p-origin)*scale,vec3f(0.),vec3f(dims-1u)));
+}
+fn light_index(p:vec3u,dims:vec3u)->u32{
+    return p.x+dims.x*(p.y+dims.y*p.z);
 }
 
 // A stable orthogonal cross on the emitter disk, shared by direct and cached paths.

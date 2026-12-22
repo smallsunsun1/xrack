@@ -32,6 +32,17 @@ pub trait EditorPlugin {
     fn parameters(&self, _command: &str) -> &'static [PluginParameter] {
         &[]
     }
+    /// Borrow the active game registry, including components supplied by native modules.
+    fn run_registered(
+        &self,
+        key: &str,
+        args: &BTreeMap<String, i32>,
+        map: &mut WorldMap,
+        ids: &[u32],
+        _registry: &Registry,
+    ) -> io::Result<()> {
+        self.run_with(key, args, map, ids)
+    }
     fn run_with(
         &self,
         key: &str,
@@ -809,7 +820,13 @@ impl Editor {
         let ids = self.selection();
         let original = self.doc.current();
         let mut draft = original.clone();
-        plugin.run_with(command.key, &args, &mut draft, &ids)?;
+        plugin.run_registered(
+            command.key,
+            &args,
+            &mut draft,
+            &ids,
+            self.inspector.registry(),
+        )?;
         self.check_tool(&draft)?;
         let report = describe_delta(original, &draft);
         Ok(Staged {
@@ -827,6 +844,8 @@ impl Editor {
         draft.validate()?;
         draft.instantiate_world(self.inspector.registry())?;
         self.inspector.validate(draft)?;
+        crate::board::validate(draft, &self.images)?;
+        crate::play::validate_audio(draft, &self.sounds)?;
         super::workbench::motion::validate(draft, &self.assets)?;
         super::terrain_mesh(draft)?;
         super::logic::host::Actors::load(draft, self.inspector.registry())?;

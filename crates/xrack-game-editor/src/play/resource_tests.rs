@@ -1,5 +1,6 @@
 use super::*;
 use xrack_ecs::{Fields, World};
+use xrack_game::atlas::Strip;
 use xrack_game::{Plugin, save::ModuleResources};
 
 #[derive(Default, Resource, Reflect)]
@@ -111,5 +112,1029 @@ fn module_resources_upgrade_and_reject_partial_restore() -> io::Result<()> {
     let mut clone = schema.clone();
     assert!(clone.register::<Economy>().is_err());
     assert_eq!(clone.declarations().count(), 2);
+    Ok(())
+}
+
+#[test]
+fn timers_are_per_actor_and_resume_on_the_right_tick() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let source = logic::ActorSource {
+        source: r#"export component ActorLogic inherits Object {
+            signal pose(yaw:int, scale:int);
+            signal tilt(pitch:int, roll:int);
+            signal drive(vx:int,vz:int);
+            callback turn-by(degrees:int)->int;
+            public function tick(frame:int,hp:int){}
+            signal timer-elapsed(count:int,total:int);
+            on root.timer-elapsed(count,total)=>{let next=root.turn-by(count);}
+        }"#
+        .into(),
+        ..Default::default()
+    };
+    let mut ids = vec![];
+    for n in 2..4 {
+        let id = map.place("spawn", [n * 400, 500])?;
+        let mut timer = ActorTimer::default();
+        timer.start(n, true)?;
+        map.set_components(
+            id,
+            [
+                ("ActorTimer".to_owned(), Inspection::collect(&timer).stored),
+                (
+                    "Appearance".to_owned(),
+                    Inspection::collect(&Appearance::default()).stored,
+                ),
+                ("XRack".to_owned(), Inspection::collect(&source).stored),
+            ]
+            .into(),
+        )?;
+        ids.push(id);
+    }
+    let mut session = profile.start(&map, Default::default())?;
+    session.step()?;
+    let save = session.checkpoint(&map)?;
+    let mut replay = profile.restore(&map, &save, Default::default())?;
+    for expected in [[1, 0], [1, 1], [2, 1]] {
+        for run in [&mut session, &mut replay] {
+            run.step()?;
+            for (&id, n) in ids.iter().zip(expected) {
+                let entity = run.entity(id).unwrap();
+                assert_eq!(
+                    run.runtime.app.world.get::<Appearance>(entity).unwrap().yaw,
+                    n
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sprite_completed_signal_survives_fork_and_runs_only_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::atlas::{Grid, Playback};
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    let id = map.place("spawn", [150, 142])?;
+    let source = logic::ActorSource {
+        source: r#"export component ActorLogic inherits Object {
+            signal pose(yaw:int,scale:int);
+            signal tilt(pitch:int,roll:int);
+            signal drive(vx:int,vz:int);
+            callback turn-by(degrees:int)->int;
+            callback sprite-frame()->int;
+            public function tick(frame:int,hp:int){}
+            signal sprite-finished(frame:int);
+            on root.sprite-finished(frame)=>{let angle=root.turn-by(root.sprite-frame()+frame);}
+        }"#
+        .into(),
+        ..Default::default()
+    };
+    let sprite = Flipbook {
+        grid: Grid {
+            columns: 4,
+            ..Default::default()
+        },
+        clip: Strip {
+            first: 1,
+            frames: 3,
+            ticks: 2,
+        },
+        mode: Playback::Once,
+        ..Default::default()
+    };
+    map.set_components(
+        id,
+        [
+            ("Flipbook".into(), Inspection::collect(&sprite).stored),
+            (
+                "Appearance".into(),
+                Inspection::collect(&Appearance::default()).stored,
+            ),
+            ("XRack".into(), Inspection::collect(&source).stored),
+        ]
+        .into(),
+    )?;
+    let mut game = profile.start(&map, Default::default())?;
+    for _ in 0..3 {
+        game.step()?;
+    }
+    let mut restored = game.fork(&map)?;
+    for (frame, yaw) in [(3, 0), (3, 0), (3, 6), (3, 6), (3, 6)] {
+        for current in [&mut game, &mut restored] {
+            current.step()?;
+            let actor = current.entity(id).unwrap();
+            assert_eq!(
+                current
+                    .runtime
+                    .app
+                    .world
+                    .get::<Flipbook>(actor)
+                    .unwrap()
+                    .frame(),
+                frame
+            );
+            assert_eq!(
+                current
+                    .runtime
+                    .app
+                    .world
+                    .get::<Appearance>(actor)
+                    .unwrap()
+                    .yaw,
+                yaw
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn single_actor_follows_a_bridge_restores_mid_route_and_rejects_blocked_orders()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::terrain::{Surface, Terrain, TileBrush};
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    let id = map.place("spawn", [8 * 16, 8 * 16])?;
+    let mut t = Terrain::sample([18, 12], 200, |_| 0, |_| Surface::Grass)?;
+    t.paint_tiles(&[[9, 0], [9, 11]], Surface::Water, TileBrush::Rectangle)?;
+    map.scene.terrain = Some(t);
+    let target = [10., -5.];
+    let mut closed = profile.start(&map, Default::default())?;
+    assert!(closed.direct_ground(&map, target, None).is_err());
+    map.scene.terrain.as_mut().unwrap().paint_tiles(
+        &[[9, 9]],
+        Surface::Bridge,
+        TileBrush::Stroke,
+    )?;
+    let mut game = profile.start(&map, Default::default())?;
+    game.direct_ground(&map, target, None)?;
+    for _ in 0..52 {
+        game.step()?;
+    }
+    assert!(game.direct_ground(&map, [1., -2.], None).is_err());
+    let mut replay = game.fork(&map)?;
+    let mut crossed = false;
+    let terrain = map.scene.terrain.as_ref().unwrap();
+    for _ in 0..360 {
+        game.step()?;
+        replay.step()?;
+        let [x, y, z] = game.position(id).unwrap();
+        assert_eq!(replay.position(id), Some([x, y, z]));
+        let tile = terrain.surface([x, z]);
+        assert!(tile.passable(), "walked through {tile:?} at {x}, {z}");
+        crossed |= tile == Surface::Bridge;
+    }
+    assert!(crossed);
+    let [x, _, z] = game.position(id).unwrap();
+    assert!((x - target[0]).hypot(z - target[1]) < 1e-6);
+    Ok(())
+}
+
+#[test]
+fn silent_and_audible_sessions_share_sound_end_and_restore_phase()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::audio::{AudioMix, SoundClip, SoundSource};
+    let mut profile = GameProfile::new()?;
+    let mut map = WorldMap::new([24, 16], [16; 2])?;
+    let actor = map.place("spawn", [192, 128])?;
+    let source = logic::ActorSource {
+        source: r#"export component ActorLogic inherits Object {
+            signal pose(yaw:int,scale:int);
+            signal tilt(pitch:int,roll:int);
+            signal drive(vx:int,vz:int);
+            callback turn-by(degrees:int)->int;
+            callback sound-frame()->int;
+            public function tick(frame:int,hp:int){}
+            signal sound-finished();
+            on root.sound-finished()=>{let angle=root.turn-by(root.sound-frame()%360);}
+        }"#
+        .into(),
+        ..Default::default()
+    };
+    let key = "music.wav.xrsound";
+    let mut buses = AudioMix::default();
+    buses.buses[2].gain = 50;
+    let clip = SoundClip::from_stereo([0.5, -0.25].repeat(2300).into())?;
+    let mut data = map.scene.components(actor).cloned().unwrap_or_default();
+    data.insert("AudioMix".into(), Inspection::collect(&buses).stored);
+    data.insert(
+        "Appearance".into(),
+        Inspection::collect(&Appearance::default()).stored,
+    );
+    data.insert("XRack".into(), Inspection::collect(&source).stored);
+    let settings = SoundSource {
+        clip: AssetRef::new(key)?,
+        spatial: false,
+        ..Default::default()
+    };
+    data.insert("SoundSource".into(), Inspection::collect(&settings).stored);
+    map.set_components(actor, data)?;
+    assert!(validate_audio(&map, &Default::default()).is_err());
+    let bank = [(key.into(), clip)].into();
+    profile.bind_sounds(&bank)?;
+    let mut session = profile.start(&map, Default::default())?;
+    session.audio_mode(AudioMode::Capture);
+    session.step()?;
+    assert_eq!(session.audio_frames(), &[[0.25, -0.125]; 960]);
+    let save = session.checkpoint(&map)?;
+    let mut silent = profile.restore(&map, &save, Default::default())?;
+    let mut fork = session.fork(&map)?;
+    fork.audio_mode(AudioMode::Capture);
+    for (yaw, audible) in [(0, 960), (140, 380), (140, 0)] {
+        for game in [&mut session, &mut silent, &mut fork] {
+            game.step()?;
+            let entity = game.entity(actor).unwrap();
+            assert_eq!(
+                game.runtime
+                    .app
+                    .world
+                    .get::<Appearance>(entity)
+                    .unwrap()
+                    .yaw,
+                yaw
+            );
+        }
+        assert_eq!(session.audio_frames(), fork.audio_frames());
+        assert!(silent.audio_frames().is_empty());
+        assert_eq!(
+            session
+                .audio_frames()
+                .iter()
+                .filter(|v| **v != [0.; 2])
+                .count(),
+            audible
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn text_ports_compare_and_select_without_allowing_unbounded_concatenation() -> io::Result<()> {
+    let profile = GameProfile::new()?;
+    let source = r#"export component ActorLogic inherits Object {
+        signal pose(yaw:int, scale:int);
+        signal tilt(pitch:int, roll:int);
+        signal drive(vx:int, vz:int);
+        callback active-clip()->string;
+        callback play-clip(name:string,restart:bool);
+        public function tick(frame:int,hp:int){
+            let current=root.active-clip();
+            let clip=hp>5 ? current : "Hurt";
+            if clip != current && frame + 1 > 0 {root.play-clip(clip,true);}
+        }
+    }"#;
+    let doc = logic::source::Projection::parse(source)?;
+    logic::host::check(&doc, &profile)?;
+    let expanded = source.replace("hp>5 ? current : \"Hurt\"", "current + current");
+    let doc = logic::source::Projection::parse(&expanded)?;
+    assert!(logic::host::check(&doc, &profile).is_err());
+    assert!(logic::source::Projection::parse(&source.replace("Hurt", &"a".repeat(1025))).is_err());
+    Ok(())
+}
+
+#[test]
+fn local_actions_reach_the_script_on_the_next_step_and_stay_out_of_saves()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::activity::InputActions;
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    let id = map.place("spawn", [150, 142])?;
+    let script = logic::ActorSource {
+        source: r#"export component ActorLogic inherits Object {
+            signal pose(yaw:int, scale:int);
+            signal tilt(pitch:int, roll:int);
+            signal drive(vx:int,vz:int);
+            callback turn-by(degrees:int)->int;
+            callback action-held(name:string)->bool;
+            callback action-pressed(name:string)->bool;
+            callback action-released(name:string)->bool;
+            public function tick(frame:int,hp:int){
+                if root.action-held("right") { let a=root.turn-by(1); }
+                if root.action-pressed("right") { let b=root.turn-by(2); }
+                if root.action-released("right") { let c=root.turn-by(4); }
+            }
+            signal action-changed(name:string,down:bool);
+            on root.action-changed(name,down)=>{
+                if name == "right" { let d=root.turn-by(down ? 8 : 16); }
+            }
+        }"#
+        .into(),
+        ..Default::default()
+    };
+    map.set_components(
+        id,
+        [
+            (
+                "InputActions".to_owned(),
+                Inspection::collect(&InputActions::default()).stored,
+            ),
+            (
+                "Appearance".to_owned(),
+                Inspection::collect(&Appearance::default()).stored,
+            ),
+            ("XRack".to_owned(), Inspection::collect(&script).stored),
+        ]
+        .into(),
+    )?;
+    let map = WorldMap::from_scene(&map.to_scene()?)?;
+    let mut s = profile.start(&map, Default::default())?;
+    let yaw = |s: &Session| {
+        s.runtime
+            .app
+            .world
+            .get::<Appearance>(s.entity(id).unwrap())
+            .unwrap()
+            .yaw
+    };
+    assert!(!s.input_key("z", true));
+    assert!(s.input_key("D", true));
+    assert_eq!(yaw(&s), 0);
+    s.step()?;
+    assert_eq!(yaw(&s), 11);
+    s.step()?;
+    assert_eq!(yaw(&s), 12);
+    let saved = s.checkpoint(&map)?;
+    let mut loaded = profile.restore(&map, &saved, Default::default())?;
+    assert!(loaded.runtime.app.paused());
+    assert!(!loaded.input_key("d", true));
+    loaded.pause(false);
+    loaded.step()?;
+    assert_eq!(yaw(&loaded), 12);
+    assert!(loaded.input_action("right", true));
+    loaded.step()?;
+    assert_eq!(yaw(&loaded), 23);
+    s.pause(true);
+    assert!(!s.input_key("d", true));
+    s.pause(false);
+    s.step()?;
+    assert_eq!(yaw(&s), 32);
+    s.step()?;
+    assert_eq!(yaw(&s), 32);
+    Ok(())
+}
+
+#[test]
+fn top_down_motion_steals_orders_and_respects_terrain_and_pause()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::{
+        activity::InputActions,
+        terrain::{Surface, Terrain, TileBrush},
+    };
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    let id = map.place("spawn", [8 * 16, 8 * 16])?;
+    let mut field = Terrain::sample([18, 12], 200, |_| 0, |_| Surface::Grass)?;
+    field.paint_tiles(&[[9, 0], [9, 11]], Surface::Water, TileBrush::Rectangle)?;
+    map.scene.terrain = Some(field);
+    map.set_components(
+        id,
+        [
+            (
+                "InputActions".to_owned(),
+                Inspection::collect(&InputActions::default()).stored,
+            ),
+            (
+                "TopDownController".to_owned(),
+                Inspection::collect(&TopDownController::default()).stored,
+            ),
+        ]
+        .into(),
+    )?;
+    let mut s = profile.start(&map, Default::default())?;
+    let x = |s: &Session| s.position(id).unwrap()[0];
+    let initial = x(&s);
+    s.direct_ground(&map, [-14., -4.], None)?;
+    s.step()?;
+    assert!((x(&s) - initial + 0.1).abs() < 1e-6);
+    assert!(s.input_key("d", true));
+    s.step()?;
+    assert!((x(&s) - initial).abs() < 1e-6);
+    s.input_key("d", false);
+    s.step()?;
+    assert!((x(&s) - initial).abs() < 1e-6);
+    s.input_key("d", true);
+    for _ in 0..120 {
+        s.step()?;
+    }
+    assert!((x(&s) + 0.24).abs() < 1e-5, "{}", x(&s));
+    assert!(s.direct_ground(&map, [1., -4.], None).is_err());
+    s.input_key("d", false);
+    s.input_key("a", true);
+    s.pause(true);
+    s.pause(false);
+    let rest = x(&s);
+    s.step()?;
+    assert_eq!(x(&s), rest);
+    s.direct_ground(&map, [-5., -4.], None)?;
+    for _ in 0..60 {
+        s.step()?;
+    }
+    assert!((x(&s) + 5.).abs() < 1e-6);
+    Ok(())
+}
+
+#[test]
+fn action_replay_reproduces_mixed_input_on_disk_and_stops_at_the_first_changed_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use xrack_ecs::Inspection;
+    use xrack_game::activity::InputActions;
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    let id = map.place("spawn", [16 * 16, 8 * 16])?;
+    let data = xrack_ecs::ComponentData::from([
+        (
+            "InputActions".to_owned(),
+            Inspection::collect(&InputActions::default()).stored,
+        ),
+        (
+            "TopDownController".to_owned(),
+            Inspection::collect(&TopDownController::default()).stored,
+        ),
+    ]);
+    map.set_components(id, data)?;
+    let mut s = profile.start(&map, Default::default())?;
+    s.record_actions("board")?;
+    assert!(s.finish_recording().is_err());
+    s.input_key("d", true);
+    for _ in 0..10 {
+        s.step()?;
+    }
+    s.input_key("d", false);
+    s.direct_ground(&map, [-3., -4.], None)?;
+    for _ in 0..10 {
+        s.step()?;
+    }
+    assert!(s.input_stick([-0.17, 0.3]));
+    for _ in 0..5 {
+        s.step()?;
+    }
+    s.input_stick([0., 0.]);
+    s.step()?;
+    let tape = s.finish_recording()?;
+    assert_eq!((tape.ticks(), tape.commands()), (26, 1));
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("input.xrreplay");
+    tape.write(&path)?;
+    assert!(tape.write(&path).is_err());
+    let saved = std::fs::read(&path)?;
+    assert!(!String::from_utf8_lossy(&saved).contains("ArrowRight"));
+    let stored = Arc::new(ActionReplay::read(&path)?);
+    let mut second = profile.start(&map, Default::default())?;
+    assert!(second.replay_actions("arena", stored.clone()).is_err());
+    second.replay_actions("board", stored.clone())?;
+    assert!(!second.input_key("w", true));
+    second.audio_mode(AudioMode::Capture);
+    for _ in 0..26 {
+        second.step()?;
+        assert_eq!(second.audio_frames().len(), 960);
+    }
+    assert!(!second.is_replaying() && second.runtime.app.paused());
+    second.pause(true);
+    assert!(second.audio_frames().is_empty());
+    assert_eq!(second.position(id), s.position(id));
+    assert_eq!(
+        second.checkpoint(&map)?.encode()?,
+        s.checkpoint(&map)?.encode()?
+    );
+    let mut different = map.clone();
+    let mut fields = map.scene.components(id).unwrap().clone();
+    fields
+        .get_mut("TopDownController")
+        .unwrap()
+        .insert("speed".into(), "100".into());
+    different.set_components(id, fields)?;
+    let mut divergent = profile.start(&different, Default::default())?;
+    divergent.replay_actions("board", stored)?;
+    let failure = divergent.step().unwrap_err();
+    assert!(failure.to_string().contains("frame 1"), "{failure}");
+    assert!(divergent.runtime.app.paused());
+    assert!(!divergent.is_replaying());
+    Ok(())
+}
+
+#[test]
+fn a_live_gate_stalls_an_order_replans_without_tunneling_and_reports_slide_normals()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::{
+        activity::InputActions,
+        physics::{Collider2D, Footprint, Shape2D},
+    };
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    let actor = map.place("spawn", [14 * 16, 12 * 16])?;
+    let wall = map.place("gate", [18 * 16, 12 * 16])?;
+    let script = logic::ActorSource {
+        source: r#"export component ActorLogic inherits Object {
+            signal pose(yaw:int,scale:int);
+            signal tilt(pitch:int,roll:int);
+            signal drive(vx:int,vz:int);
+            callback slide-count()->int;
+            callback turn-by(degrees:int)->int;
+            public function tick(frame:int,hp:int){
+                if root.slide-count() > 0 { let a=root.turn-by(1); }
+            }
+            signal slide-collision(id:int,normal:vector3d);
+            on root.slide-collision(id,normal)=>{
+                if id > 0 { let b=root.turn-by(10); }
+            }
+        }"#
+        .into(),
+        ..Default::default()
+    };
+    map.set_components(
+        actor,
+        [
+            (
+                "InputActions".into(),
+                Inspection::collect(&InputActions::default()).stored,
+            ),
+            (
+                "Appearance".into(),
+                Inspection::collect(&Appearance::default()).stored,
+            ),
+            (
+                "TopDownController".into(),
+                Inspection::collect(&TopDownController::default()).stored,
+            ),
+            ("XRack".into(), Inspection::collect(&script).stored),
+        ]
+        .into(),
+    )?;
+    let solid = Collider2D {
+        enabled: false,
+        footprint: Footprint {
+            shape: Shape2D::Rectangle,
+            width: 20,
+            depth: 2400,
+            ..Default::default()
+        },
+    };
+    map.set_components(
+        wall,
+        [("Collider2D".into(), Inspection::collect(&solid).stored)].into(),
+    )?;
+    let profile = GameProfile::new()?;
+    let mut session = profile.start(&map, Default::default())?;
+    let close = |s: &mut Session, enabled| {
+        let gate = s.entity(wall).unwrap();
+        s.runtime
+            .app
+            .world
+            .get_mut::<Collider2D>(gate)
+            .unwrap()
+            .enabled = enabled;
+    };
+    session.direct_ground(&map, [4., 0.], Some(actor))?;
+    session.step()?;
+    let before = session.position(actor).unwrap();
+    close(&mut session, true);
+    for _ in 0..15 {
+        session.step()?;
+    }
+    assert_eq!(session.position(actor), Some(before));
+    assert!(session.direct_ground(&map, [0., 0.], Some(actor)).is_err());
+    let mut second = session.fork(&map)?;
+    for s in [&mut session, &mut second] {
+        close(s, false);
+        for _ in 0..90 {
+            s.step()?;
+        }
+        assert!((s.position(actor).unwrap()[0] - 4.).abs() < 1e-7);
+    }
+    close(&mut session, true);
+    assert!(session.input_key("a", true));
+    for _ in 0..37 {
+        session.step()?;
+    }
+    let e = session.entity(actor).unwrap();
+    assert!((session.position(actor).unwrap()[0] - 0.34).abs() < 1e-6);
+    assert_eq!(
+        session.runtime.app.world.get::<Appearance>(e).unwrap().yaw,
+        11
+    );
+    let motion = session
+        .runtime
+        .app
+        .world
+        .get::<TopDownController>(e)
+        .unwrap()
+        .motion;
+    assert_eq!(motion.first_hit.unwrap().contact.normal, [1., 0.]);
+    session.input_key("a", false);
+    close(&mut session, false);
+    session.step()?;
+    assert!((session.position(actor).unwrap()[0] - 0.34).abs() < 1e-6);
+    assert_eq!(
+        session
+            .runtime
+            .app
+            .world
+            .get::<TopDownController>(e)
+            .unwrap()
+            .motion
+            .collisions,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn an_obstacle_appearing_across_a_planned_segment_triggers_a_detour()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::{
+        activity::InputActions,
+        physics::{Collider2D, Footprint, Shape2D},
+    };
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    let actor = map.place("spawn", [13 * 16, 12 * 16])?;
+    let wall = map.place("prop", [18 * 16, 12 * 16])?;
+    map.set_components(
+        actor,
+        [
+            (
+                "InputActions".into(),
+                Inspection::collect(&InputActions::default()).stored,
+            ),
+            (
+                "TopDownController".into(),
+                Inspection::collect(&TopDownController::default()).stored,
+            ),
+        ]
+        .into(),
+    )?;
+    let solid = Collider2D {
+        enabled: false,
+        footprint: Footprint {
+            shape: Shape2D::Rectangle,
+            width: 20,
+            depth: 400,
+            ..Default::default()
+        },
+    };
+    map.set_components(
+        wall,
+        [("Collider2D".into(), Inspection::collect(&solid).stored)].into(),
+    )?;
+    let mut session = GameProfile::new()?.start(&map, Default::default())?;
+    session.direct_ground(&map, [5., 0.], None)?;
+    session.step()?;
+    let gate = session.entity(wall).unwrap();
+    session
+        .runtime
+        .app
+        .world
+        .get_mut::<Collider2D>(gate)
+        .unwrap()
+        .enabled = true;
+    let mut max_z = 0f64;
+    for _ in 0..160 {
+        session.step()?;
+        let [x, _, z] = session.position(actor).unwrap();
+        assert!(x.abs() >= 0.34 || z.abs() >= 2.);
+        max_z = max_z.max(z.abs());
+    }
+    assert!(max_z > 2.24);
+    assert!((session.position(actor).unwrap()[0] - 5.).abs() < 1e-7);
+    Ok(())
+}
+
+fn character_map(options: xrack_game::physics::MotorOptions) -> io::Result<(WorldMap, u32)> {
+    use xrack_ecs::Inspection;
+    use xrack_game::activity::{CharacterController3D, InputActions};
+    let mut map = WorldMap::new([36, 24], [16; 2])?;
+    let actor = map.place("spawn", [13 * 16, 12 * 16])?;
+    map.set_components(
+        actor,
+        [
+            (
+                "InputActions".into(),
+                Inspection::collect(&InputActions::default()).stored,
+            ),
+            (
+                "CharacterMotor".into(),
+                Inspection::collect(&CharacterMotor {
+                    options,
+                    ..Default::default()
+                })
+                .stored,
+            ),
+            (
+                "CharacterController3D".into(),
+                Inspection::collect(&CharacterController3D::default()).stored,
+            ),
+        ]
+        .into(),
+    )?;
+    Ok((map, actor))
+}
+
+#[test]
+fn the_character_driver_preserves_short_air_jumps_and_grounded_contacts_across_restore()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::physics::{CharacterEvent, JumpKind, MotorOptions};
+    let profile = GameProfile::new()?;
+    let (map, actor) = character_map(MotorOptions {
+        air_jumps: 1,
+        air_jump_speed: 3.,
+        ..Default::default()
+    })?;
+    let mut session = profile.start(&map, Default::default())?;
+    let state = |s: &Session| {
+        s.runtime
+            .app
+            .world
+            .get::<CharacterMotor>(s.entity(actor).unwrap())
+            .unwrap()
+            .status
+            .unwrap()
+    };
+    let jumped = |s: &Session, expected| {
+        s.runtime
+            .app
+            .world
+            .current_events::<CharacterEvent>()
+            .iter()
+            .any(|e| matches!(e,CharacterEvent::Jumped{kind,..} if *kind==expected))
+    };
+    for _ in 0..10 {
+        session.step()?;
+    }
+    assert!(state(&session).state.grounded);
+    let y = session.position(actor).unwrap()[1];
+    assert!(session.input_key(" ", true));
+    session.step()?;
+    assert!(jumped(&session, JumpKind::Ground));
+    let mut high = session.fork(&map)?;
+    assert!(session.input_key(" ", false));
+    for _ in 0..5 {
+        session.step()?;
+        high.step()?;
+    }
+    assert!(session.position(actor).unwrap()[1] < high.position(actor).unwrap()[1] - 0.1);
+    assert!(session.input_key(" ", true));
+    session.step()?;
+    assert!(jumped(&session, JumpKind::Air));
+    session.input_key(" ", false);
+    session.step()?;
+    assert_eq!(state(&session).state.air_used, 1);
+    let mut copy = session.fork(&map)?;
+    assert_eq!(state(&copy), state(&session));
+    let mut landed = 0;
+    for tick in 0..70 {
+        session.step()?;
+        copy.step()?;
+        assert_eq!(state(&copy), state(&session), "tick {tick}");
+        assert_eq!(copy.position(actor), session.position(actor));
+        landed += session
+            .runtime
+            .app
+            .world
+            .current_events::<CharacterEvent>()
+            .iter()
+            .filter(|e| matches!(e, CharacterEvent::Landed { .. }))
+            .count();
+    }
+    assert_eq!(landed, 1);
+    assert_eq!(state(&session).state.air_used, 0);
+    assert!((session.position(actor).unwrap()[1] - y).abs() < 0.01);
+    assert_eq!(
+        copy.checkpoint(&map)?.encode()?,
+        session.checkpoint(&map)?.encode()?
+    );
+    Ok(())
+}
+
+#[test]
+fn a_character_order_drives_rapier_instead_of_teleporting_and_a_stick_takes_over()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::physics::{CharacterHit, MotorOptions};
+    let (mut map, actor) = character_map(MotorOptions {
+        report_hits: true,
+        ..Default::default()
+    })?;
+    let wall = map.place("wall", [18 * 16, 12 * 16])?;
+    let mut collider = Inspection::collect(&Collider {
+        shape: Geometry::Box,
+        radius: 100,
+        bounce: 0,
+    })
+    .stored;
+    collider.insert("$version".into(), "2".into());
+    map.set_components(wall, [("Collider".into(), collider)].into())?;
+    let mut s = GameProfile::new()?.start(&map, Default::default())?;
+    s.direct_ground(&map, [4., 0.], Some(actor))?;
+    let mut contacts = 0;
+    for _ in 0..85 {
+        s.step()?;
+        contacts += s
+            .runtime
+            .app
+            .world
+            .current_events::<CharacterHit>()
+            .iter()
+            .filter(|e| e.id == wall && e.normal[0] < -0.9)
+            .count();
+    }
+    let id = s.entity(actor).unwrap();
+    let motor = s.runtime.app.world.get::<CharacterMotor>(id).unwrap();
+    assert!(s.position(actor).unwrap()[0] < -1.31);
+    assert!(contacts > 0);
+    assert!(motor.status.unwrap().state.hit_wall);
+    assert!(motor.velocity[0] > 4.9 && motor.status.unwrap().velocity[0].abs() < 0.01);
+    let old = s.position(actor).unwrap()[0];
+    assert!(s.input_stick([-1., 0.]));
+    let mut observations = vec![];
+    for _ in 0..3 {
+        s.step()?;
+        let m = s.runtime.app.world.get::<CharacterMotor>(id).unwrap();
+        observations.push((
+            s.position(actor).unwrap()[0],
+            m.velocity[0],
+            m.status.unwrap().velocity[0],
+        ));
+    }
+    assert!(
+        s.position(actor).unwrap()[0] < old - 0.25,
+        "{old}, {observations:?}"
+    );
+    assert!(!s.runtime.app.world.has::<Destination>(id));
+    Ok(())
+}
+
+#[test]
+fn a_buffered_jump_and_invalid_tuning_are_handled_at_the_project_boundary()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::physics::MotorOptions;
+    let profile = GameProfile::new()?;
+    let (bad, _) = character_map(MotorOptions {
+        max_slope: Some(99.),
+        ..Default::default()
+    })?;
+    assert!(profile.start(&bad, Default::default()).is_err());
+    let (map, actor) = character_map(MotorOptions {
+        buffer_ms: 500,
+        ..Default::default()
+    })?;
+    let mut s = profile.start(&map, Default::default())?;
+    let id = s.entity(actor).unwrap();
+    s.runtime
+        .app
+        .world
+        .get_mut::<LocalTransform>(id)
+        .unwrap()
+        .set_position(0., 1.25, 0.);
+    s.input_key(" ", true);
+    s.input_key(" ", false);
+    s.step()?;
+    let pending = s
+        .runtime
+        .app
+        .world
+        .get::<CharacterMotor>(id)
+        .unwrap()
+        .status
+        .unwrap()
+        .state
+        .buffered_jump;
+    assert!(pending.unwrap().released);
+    let mut copy = s.fork(&map)?;
+    let mut max = 0f64;
+    for _ in 0..40 {
+        copy.step()?;
+        s.step()?;
+        assert_eq!(s.position(actor), copy.position(actor));
+        max = max.max(s.position(actor).unwrap()[1]);
+    }
+    let motor = s.runtime.app.world.get::<CharacterMotor>(id).unwrap();
+    assert_eq!(motor.status.unwrap().state.jumps, 1);
+    assert!(max < 1.5);
+    Ok(())
+}
+
+#[test]
+fn editing_visuals_in_midair_keeps_controller_history_and_rebinds_support()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    let (map, id) = character_map(Default::default())?;
+    let mut s = GameProfile::new()?.start(&map, Default::default())?;
+    for _ in 0..10 {
+        s.step()?;
+    }
+    s.input_key(" ", true);
+    s.step()?;
+    s.input_key(" ", false);
+    for _ in 0..4 {
+        s.step()?;
+    }
+    let mut edited = map.clone();
+    let mut components = map.scene.components(id).unwrap().clone();
+    components.insert(
+        "Appearance".into(),
+        Inspection::collect(&Appearance {
+            yaw: 30,
+            ..Default::default()
+        })
+        .stored,
+    );
+    edited.set_components(id, components)?;
+    let mut next = s.migrate(&map, &edited, Default::default(), Default::default())?;
+    let state = |session: &Session| {
+        session
+            .runtime
+            .app
+            .world
+            .get::<CharacterMotor>(session.entity(id).unwrap())
+            .unwrap()
+            .status
+            .unwrap()
+    };
+    assert_eq!(state(&next), state(&s));
+    for _ in 0..55 {
+        s.step()?;
+        next.step()?;
+        assert_eq!(next.position(id), s.position(id));
+        assert_eq!(state(&next), state(&s));
+    }
+    let actor = next.entity(id).unwrap();
+    let support = next
+        .runtime
+        .app
+        .world
+        .get::<xrack_game::physics::Grounding>(actor)
+        .unwrap()
+        .support
+        .unwrap();
+    assert!(
+        next.runtime
+            .app
+            .world
+            .has::<xrack_game::physics::GroundSurface>(support)
+    );
+    assert!(!s.runtime.app.world.contains(support));
+    assert_eq!(
+        next.runtime.app.world.get::<Appearance>(actor).unwrap().yaw,
+        30
+    );
+    Ok(())
+}
+
+#[test]
+fn changing_the_scene_during_a_contact_rebinds_members_and_delivers_a_pending_exit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::physics::{Area2D, AreaEvent2D, AreaPhase, Collider2D};
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [10; 2])?;
+    let observer = map.place("zone", [180, 120])?;
+    let body = map.place("actor", [185, 120])?;
+    map.set_components(
+        observer,
+        [(
+            "Area2D".into(),
+            Inspection::collect(&Area2D::default()).stored,
+        )]
+        .into(),
+    )?;
+    map.set_components(
+        body,
+        [(
+            "Collider2D".into(),
+            Inspection::collect(&Collider2D::default()).stored,
+        )]
+        .into(),
+    )?;
+    let mut s = profile.start(&map, Default::default())?;
+    s.step()?;
+    let mut changed = map.clone();
+    changed.remove(body);
+    let mut next = s.migrate(&map, &changed, Default::default(), Default::default())?;
+    let mut loaded = next.fork(&changed)?;
+    for session in [&mut next, &mut loaded] {
+        session.step()?;
+        let events = session.runtime.app.world.current_events::<AreaEvent2D>();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].target.id, body);
+        assert_eq!(events[0].phase, AreaPhase::Exited);
+        assert!(!session.runtime.app.world.contains(events[0].target.entity));
+        session.step()?;
+        assert!(
+            session
+                .runtime
+                .app
+                .world
+                .current_events::<AreaEvent2D>()
+                .is_empty()
+        );
+    }
     Ok(())
 }

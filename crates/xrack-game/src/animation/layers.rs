@@ -84,6 +84,14 @@ impl AnimationLayers {
         Ok(())
     }
     pub fn sample(&self, player: &Player, clock: FixedTime) -> Vec<LayerSample> {
+        self.sample_at(player, clock, 1.)
+    }
+    pub fn sample_at(&self, player: &Player, clock: FixedTime, alpha: f64) -> Vec<LayerSample> {
+        let lag = if alpha.is_finite() {
+            1. - alpha.clamp(0., 1.)
+        } else {
+            0.
+        };
         self.tracks
             .iter()
             .take(16)
@@ -93,17 +101,20 @@ impl AnimationLayers {
                     Some(_) => return None,
                     None => clock.tick,
                 };
-                let local = frame.checked_sub(u64::from(t.start))?;
-                if t.duration != 0 && local >= u64::from(t.duration) {
+                let elapsed = frame.checked_sub(u64::from(t.start))?;
+                if frame > 0 && elapsed == 0 && lag > 0. {
+                    return None;
+                }
+                let local = (elapsed as f64 - lag).max(0.);
+                if t.duration != 0 && local >= f64::from(t.duration) {
                     return None;
                 }
                 let mut gain = f64::from(t.weight.min(100)) * 0.01;
                 if t.fade_in != 0 {
-                    gain *= (local as f64 / f64::from(t.fade_in)).min(1.);
+                    gain *= (local / f64::from(t.fade_in)).min(1.);
                 }
                 if t.fade_out != 0 && t.duration != 0 {
-                    gain *=
-                        ((u64::from(t.duration) - local) as f64 / f64::from(t.fade_out)).min(1.);
+                    gain *= ((f64::from(t.duration) - local) / f64::from(t.fade_out)).min(1.);
                 }
                 if gain <= 0. || t.clip.is_empty() {
                     return None;
@@ -111,10 +122,7 @@ impl AnimationLayers {
                 Some(LayerSample {
                     clip: t.clip.clone(),
                     root: t.root.clone(),
-                    time: local as f64
-                        * clock.delta.as_secs_f64()
-                        * f64::from(t.speed_percent)
-                        * 0.01,
+                    time: local * clock.delta.as_secs_f64() * f64::from(t.speed_percent) * 0.01,
                     weight: gain,
                     mode: t.mode,
                     looping: t.looping,

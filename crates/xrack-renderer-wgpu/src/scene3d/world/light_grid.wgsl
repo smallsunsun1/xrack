@@ -31,10 +31,12 @@ fn build_light_grid(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation
         workgroupBarrier();
     }
     let extent=max(highs[0]-lows[0],vec3f(0.001));
-    let scale=vec3f(LIGHT_DIMS)/extent;
+    let layout_key=grid_layout(extent);
+    let dims=light_dims(layout_key);
+    let scale=vec3f(dims)/extent;
     if group.x==0u && lane==0u{
         output_grid.origin=vec4f(lows[0],0.);
-        output_grid.scale=vec4f(scale,0.);
+        output_grid.scale=vec4f(scale,layout_key);
     }
     let l=output_grid.lamps[group.x].center;
     // Probe receivers can be half a cell away from the shaded sample.
@@ -44,15 +46,15 @@ fn build_light_grid(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation
     // since the grid can be anisotropic. Include receiver and FP padding.
     let center=(l.xyz-lows[0])*scale;
     let radius=l.w+length(guard);
-    let lower=light_cell(l.xyz-l.w-guard,lows[0],scale);
-    let upper=light_cell(l.xyz+l.w+guard,lows[0],scale);
+    let lower=light_cell(l.xyz-l.w-guard,lows[0],scale,dims);
+    let upper=light_cell(l.xyz+l.w+guard,lows[0],scale,dims);
     let span=upper-lower+1u;
     for(var i=lane;i<span.x*span.y*span.z;i+=64u){
         let p=lower+vec3u(i%span.x,(i/span.x)%span.y,i/(span.x*span.y));
         let closest=clamp(center,vec3f(p),vec3f(p)+1.);
         let to=(closest-center)/scale;
         if dot(to,to)<=radius*radius {
-            atomicOr(&output_grid.words[light_index(p)*4u+group.x/32u],1u<<(group.x%32u));
+            atomicOr(&output_grid.words[light_index(p,dims)*4u+group.x/32u],1u<<(group.x%32u));
         }
     }
 }
@@ -66,8 +68,9 @@ fn cache_light_shadows(@builtin(global_invocation_id) gid:vec3u){
     let x=frame.volume.xyz+vec3f(gid)*frame.volume.w;
     let owner=occupancy[i];
     let samples=select(1u,4u,frame.response.z>0.);
-    let cell=light_cell(x,output_grid.origin.xyz,output_grid.scale.xyz);
-    let offset=light_index(cell)*4u;
+    let dims=light_dims(output_grid.scale.w);
+    let cell=light_cell(x,output_grid.origin.xyz,output_grid.scale.xyz,dims);
+    let offset=light_index(cell,dims)*4u;
     for(var k=0u;k<4u;k++){
         var masks=vec4u(0u);
         var candidates=atomicLoad(&output_grid.words[offset+k]);

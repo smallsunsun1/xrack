@@ -64,6 +64,7 @@ pub use scene3d::item_textures::{
 };
 pub use scene3d::ray::configure_ray_tracing;
 pub use scene3d::world as gpu_world;
+use xrack_runtime::scene3d::ENABLED as SCENE_3D_ENABLED;
 mod theme;
 #[cfg(target_os = "android")]
 #[doc(hidden)]
@@ -573,6 +574,9 @@ impl RenderDevice {
                 .min(supported_limits.max_inter_stage_shader_variables),
             ..required_limits
         };
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let trace = wgpu::Trace::Off;
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let trace = match std::env::var_os("XRACK_GPU_TRACE_DIR") {
             Some(root) => {
                 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1850,7 +1854,8 @@ impl Renderer {
         };
         let _ui = encoding::span(encoding::Phase::Ui);
         let mut live_paints = Vec::new();
-        let fullscreen_viewport = self.cached_layer_compositing
+        let fullscreen_viewport = SCENE_3D_ENABLED
+            && self.cached_layer_compositing
             && self.display_batching
             && self.inline_target.is_some()
             && frame.damage.is_none()
@@ -2054,9 +2059,11 @@ impl Renderer {
             stroke.set_line_width(3.0);
             self.canvas.stroke_path(&outline, &stroke);
         }
-        self.needs_redraw |=
-            self.scene3d
-                .preload_resources(scene, layout, &self.device, &self.queue);
+        if SCENE_3D_ENABLED {
+            self.needs_redraw |=
+                self.scene3d
+                    .preload_resources(scene, layout, &self.device, &self.queue);
+        }
         if let Some(damage) = frame.damage
             && !damage.solid_fills.is_empty()
         {
@@ -3248,6 +3255,9 @@ impl Renderer {
                 scale,
             })?;
         } else if matches!(item_paint, ItemPaint::SceneView3D) {
+            if !SCENE_3D_ENABLED {
+                return Err("SceneView3D requires the web-3d feature".into());
+            }
             self.paint_scene3d(node, layout, path, frame)?;
         } else if matches!(item_paint, ItemPaint::CustomRender) {
             self.paint_custom(node, layout, path, scale)?;

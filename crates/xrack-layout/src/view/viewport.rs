@@ -2,12 +2,8 @@ use crate::{
     Interaction, LayoutNode, Point, Rect, ScrollBarGeometry, ScrollLayout, StyledTextLayout,
     scroll_gesture::PanDevice, view_cells::ViewCells,
 };
-use std::{
-    cell::OnceCell,
-    collections::BTreeMap,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::OnceCell, collections::BTreeMap, rc::Rc, time::Duration};
+use web_time::Instant;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, GeometryTarget, Length, Node, Orientation, ScrollAction, ScrollAlignment,

@@ -98,7 +98,8 @@ _ROOM_BENCH_DEPS = [
 
 rust_binary(
     name = "room_bench",
-    srcs = ["room_bench.rs"],
+    srcs = glob(["room_bench/*.rs"]),
+    crate_root = "room_bench/mod.rs",
     edition = "2024",
     tags = ["manual"],
     deps = _ROOM_BENCH_DEPS,
@@ -107,7 +108,8 @@ rust_binary(
 rust_test(
     name = "room_load_test",
     size = "small",
-    srcs = ["room_bench.rs"],
+    srcs = glob(["room_bench/*.rs"]),
+    crate_root = "room_bench/mod.rs",
     edition = "2024",
     tags = ["manual", "local"],
     deps = _ROOM_BENCH_DEPS,

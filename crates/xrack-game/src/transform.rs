@@ -52,6 +52,18 @@ impl GlobalTransform {
     pub fn interpolates(&self, tick: u64) -> bool {
         self.changed_at == tick && self.previous != self.current
     }
+    /// Return a pure-translation interval without decomposing the two bases.
+    /// A rotated, scaled or sheared parent is fine if its basis stays fixed.
+    pub fn translation_interval(&self, tick: u64) -> Option<[[f64; 3]; 2]> {
+        if self.changed_at != tick
+            || self.previous.basis_x() != self.current.basis_x()
+            || self.previous.basis_y() != self.current.basis_y()
+            || self.previous.basis_z() != self.current.basis_z()
+        {
+            return None;
+        }
+        Some([self.previous.origin(), self.current.origin()].map(|p| [p.x, p.y, p.z]))
+    }
     pub fn sample(&self, tick: u64, alpha: f64) -> Transform3D {
         if self.changed_at != tick || !alpha.is_finite() || alpha >= 1. {
             return self.current;
@@ -62,6 +74,13 @@ impl GlobalTransform {
         let a = self.previous;
         let b = self.current;
         let mix = |x: f64, y: f64| x + (y - x) * alpha;
+        if let Some([from, to]) = self.translation_interval(tick) {
+            let mut matrix = b.coefficients();
+            for k in 0..3 {
+                matrix[9 + k] = mix(from[k], to[k]);
+            }
+            return Transform3D::from_coefficients(matrix);
+        }
         if let (Some((ra, sa)), Some((rb, sb))) = (decompose(a), decompose(b)) {
             let p = a.origin();
             let q = b.origin();
@@ -100,6 +119,7 @@ pub fn decompose(m: Transform3D) -> Option<(Quaternion3D, Vector3D)> {
 #[derive(Default)]
 pub struct TransformGraph {
     cursor: Revision,
+    initialized: bool,
     stack: Vec<(Entity, Transform3D)>,
 }
 fn transform_roots(w: &World) -> Vec<Entity> {
@@ -110,6 +130,9 @@ fn transform_roots(w: &World) -> Vec<Entity> {
     }
 }
 impl TransformGraph {
+    pub(crate) fn initialized(&self) -> bool {
+        self.initialized
+    }
     pub fn sync(&mut self, w: &mut World, tick: u64) {
         let full = w.structure_changed(self.cursor);
         if !full && !w.component_changed::<LocalTransform>(self.cursor) {
@@ -176,6 +199,7 @@ impl TransformGraph {
             }
         }
         self.cursor = w.revision();
+        self.initialized = true;
     }
 }
 fn ancestor(w: &World, parent: Option<Entity>) -> Transform3D {
@@ -190,7 +214,7 @@ pub enum ReparentError {
     MissingTransform,
     SingularParent,
 }
-fn pose(w: &World, id: Entity) -> Transform3D {
+pub(crate) fn pose(w: &World, id: Entity) -> Transform3D {
     std::iter::successors(Some(id), |p| w.parent(*p)).fold(Transform3D::IDENTITY, |m, p| {
         w.get::<LocalTransform>(p).map_or(m, |t| m.then(t.0))
     })

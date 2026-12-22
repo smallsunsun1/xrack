@@ -118,6 +118,36 @@ pub fn verify_replay_with_profile(
     if data.len() as u64 > MAX_TAPE {
         return Err(invalid("Replay file too large"));
     }
+    #[derive(Deserialize)]
+    struct Header {
+        format: u8,
+    }
+    if serde_json::from_slice::<Header>(&data)?.format == 2 {
+        let tape = crate::play::ActionReplay::decode(&data)?;
+        let mut editor = open(root, profile)?;
+        let index = editor
+            .levels
+            .catalog
+            .names()
+            .iter()
+            .position(|n| n == tape.scene())
+            .ok_or_else(|| invalid("Recorded scene is missing from the project"))?;
+        editor.switch_level(index)?;
+        let scene = editor.doc.current();
+        let mut session = editor
+            .inspector
+            .profile()
+            .start(scene, Default::default())?;
+        let ticks = tape.ticks();
+        session.replay_actions(
+            &editor.levels.catalog.names()[index],
+            std::sync::Arc::new(tape),
+        )?;
+        for _ in 0..ticks {
+            xrack_game::GameSession::step_checked(&mut session).map_err(io::Error::other)?;
+        }
+        return Ok(session.runtime.app.time().tick);
+    }
     let tape: ReplayTape = serde_json::from_slice(&data)?;
     SceneSave::decode(&tape.base.encode()?)?;
     let (session, _) = tape.replay(&open(root, profile)?, true)?;

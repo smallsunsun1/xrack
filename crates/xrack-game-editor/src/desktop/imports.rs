@@ -17,14 +17,45 @@ type Imported = (
     AssetDatabase,
     BTreeMap<String, MeshAsset3D>,
     project::Images,
+    project::Sounds,
 );
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Models,
-    Directory,
+    Directory(Folder),
     Textures,
+    Sounds,
     Reimport,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Folder {
+    All,
+    Models,
+    Images,
+    Sounds,
+}
+impl Folder {
+    pub fn for_panel(ui: &Studio) -> Self {
+        if !ui.get_drawer() {
+            return Self::Models;
+        }
+        match ui.get_content_filter() {
+            1 => Self::Models,
+            5 => Self::Images,
+            6 => Self::Sounds,
+            _ => Self::All,
+        }
+    }
+    fn accept(self, ext: &str) -> bool {
+        (matches!(self, Self::Models | Self::All)
+            && ["gltf", "obj", "glb"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind)))
+            || (matches!(self, Self::Images | Self::All) && ext.eq_ignore_ascii_case("png"))
+            || (matches!(self, Self::Sounds | Self::All) && ext.eq_ignore_ascii_case("wav"))
+    }
+}
+
 #[derive(Default)]
 struct Progress {
     total: AtomicUsize,
@@ -43,7 +74,7 @@ fn check(token: &SceneToken) -> io::Result<()> {
         Err(io::ErrorKind::Interrupted.into())
     }
 }
-fn scan(root: &Path, token: &SceneToken) -> io::Result<Vec<PathBuf>> {
+fn scan(root: &Path, token: &SceneToken, filter: Folder) -> io::Result<Vec<PathBuf>> {
     let mut dirs = vec![root.to_owned()];
     let mut paths = Vec::new();
     while let Some(dir) = dirs.pop() {
@@ -62,11 +93,7 @@ fn scan(root: &Path, token: &SceneToken) -> io::Result<Vec<PathBuf>> {
                 && path
                     .extension()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|ext| {
-                        ["obj", "glb", "gltf"]
-                            .iter()
-                            .any(|v| v.eq_ignore_ascii_case(ext))
-                    })
+                    .is_some_and(|ext| filter.accept(ext))
             {
                 paths.push(path);
             }
@@ -78,7 +105,7 @@ fn scan(root: &Path, token: &SceneToken) -> io::Result<Vec<PathBuf>> {
 
 impl Editor {
     pub(super) fn start_import(&mut self, paths: Vec<PathBuf>, kind: Kind) -> io::Result<()> {
-        let folder = kind == Kind::Directory;
+        let used = crate::assets::sound_bytes(&self.sounds);
         if self.session.is_some() || self.peer.is_some() || paths.is_empty() {
             return Err(invalid("Import assets in local edit mode"));
         }
@@ -128,33 +155,68 @@ impl Editor {
                         );
                         stats.done.store(i + 1, Ordering::Relaxed);
                     }
-                    return Ok((sources, models, Default::default()));
+                    return Ok((sources, models, Default::default(), Default::default()));
                 }
-                let mut files = if folder {
-                    scan(&paths[0].canonicalize()?, &owner)?
-                } else {
-                    paths
+                let (models, png, wav) = match kind {
+                    Kind::Directory(filter) => {
+                        let known: BTreeSet<_> = existing.iter().map(|(_, s)| &s.file).collect();
+                        let files = scan(&paths[0].canonicalize()?, &owner, filter)?;
+                        let mut lists = (vec![], vec![], vec![]);
+                        for path in files {
+                            if known.contains(&path) {
+                                continue;
+                            }
+                            let extension = path.extension().unwrap_or_default();
+                            if extension.eq_ignore_ascii_case("png") {
+                                lists.1.push(path);
+                            } else if extension.eq_ignore_ascii_case("wav") {
+                                lists.2.push(path);
+                            } else {
+                                lists.0.push(path);
+                            }
+                        }
+                        lists
+                    }
+                    Kind::Textures => (vec![], paths, vec![]),
+                    Kind::Sounds => (vec![], vec![], paths),
+                    _ => (paths, vec![], vec![]),
                 };
-                if folder {
-                    let known: BTreeSet<_> = existing.iter().map(|(_, s)| s.file.clone()).collect();
-                    files.retain(|path| !known.contains(path));
+                let total = models.len() + png.len() + wav.len();
+                if total == 0 {
+                    return Err(invalid("No new assets to import"));
                 }
-                if files.is_empty() {
-                    return Err(invalid("No new models to import"));
-                }
-                stats.total.store(files.len(), Ordering::Relaxed);
+                stats.total.store(total, Ordering::Relaxed);
                 let progress = |done| {
                     check(&owner)?;
                     stats.done.store(done, Ordering::Relaxed);
                     Ok(())
                 };
-                if kind == Kind::Textures {
-                    let (db, images) = project::import_images(&files, &existing, progress)?;
-                    Ok((db, Default::default(), images))
-                } else {
-                    let (db, models) = project::decode(&files, &existing, progress)?;
-                    Ok((db, models, Default::default()))
+                let (mut db, assets) = project::decode(&models, &existing, progress)?;
+                let (textures, images) = project::import_single(
+                    &png,
+                    &existing,
+                    |i| progress(i + models.len()),
+                    ".xrtex",
+                    project::image,
+                )?;
+                let mut memory = used;
+                let (waves, sounds) = project::import_single(
+                    &wav,
+                    &existing,
+                    |i| progress(i + models.len() + png.len()),
+                    ".xrsound",
+                    |path| {
+                        let clip = project::sound(path)?;
+                        memory = memory.saturating_add(clip.bytes());
+                        crate::assets::check_sound_memory(memory)?;
+                        Ok(clip)
+                    },
+                )?;
+                for (key, source) in textures.iter().chain(waves.iter()) {
+                    db.register(key, source.file.clone(), source.inputs.clone())?;
                 }
+                progress(total)?;
+                Ok((db, assets, images, sounds))
             };
             decode().map_err(|e| e.to_string())
         })
@@ -188,7 +250,7 @@ impl Editor {
         };
         let impact = pending.impact.take();
         self.pending_import = None;
-        let (db, assets, images) = batch.as_ref();
+        let (db, assets, images, sounds) = batch.as_ref();
         let mut sources = self.sources.clone();
         if let Some(review) = impact {
             if !review.current(&self.sources) {
@@ -224,6 +286,12 @@ impl Editor {
             }
             sources.register(key, s.file.clone(), s.inputs.clone())?;
         }
+        let mut bank = self.sounds.clone();
+        bank.extend(sounds.clone());
+        crate::assets::validate_bank(&bank)?;
+        self.inspector.sounds(&bank)?;
+        self.sounds = bank;
+
         for (name, mesh) in assets {
             if !self.palette.contains(name) {
                 self.palette.push(name.clone());
@@ -231,6 +299,29 @@ impl Editor {
             self.assets.insert(name.clone(), mesh.clone());
         }
         self.images.extend(images.clone());
+        if let Some(slot) = images
+            .keys()
+            .chain(sounds.keys())
+            .next()
+            .and_then(|k| self.content_slot(k))
+            && ui.get_drawer()
+        {
+            ui.set_batch_mode(false);
+            ui.set_content_key(slot as i64);
+            ui.set_content_filter(match (images.is_empty(), sounds.is_empty()) {
+                (false, false) => 0,
+                (false, true) => 5,
+                _ => 6,
+            });
+            ui.set_content_search(String::new());
+        }
+        if ui.get_atlas_open()
+            && let Some(key) = images.keys().next()
+        {
+            let mut f = ui.get_atlas_form();
+            self.atlas_image(&mut f, key)?;
+            ui.set_atlas_form(f);
+        }
         self.inspector.images(self.images.keys().cloned());
         self.sources = sources;
         self.levels.imported = true;

@@ -19,6 +19,8 @@ pub(super) struct Link {
     refresh_masks: bool,
     shifted: u8,
     shadow_grid: Option<Compute>,
+    // Pipeline variants never retain another participant's GPU resources.
+    bounds: BTreeMap<usize, Compute>,
     history: Option<Rc<()>>,
 }
 impl Link {
@@ -41,6 +43,7 @@ impl Link {
             refresh_masks: true,
             shifted: 0,
             shadow_grid: None,
+            bounds: Default::default(),
             history: None,
         }
     }
@@ -70,6 +73,7 @@ struct Member {
     local: Buffer,
     actors: Buffer,
     resolved: Buffer,
+    lights: Buffer,
 }
 // Local IDs differ between recipients. When no mesh emits, every occupied
 // cell still injects identical black radiance. A shared solve also requires
@@ -126,6 +130,7 @@ pub(crate) fn finish_lighting(enc: &mut wgpu::CommandEncoder, participants: Vec<
             local: gpu.voxels.clone(),
             actors: gpu.actors.clone(),
             resolved: link.combined.clone(),
+            lights: gpu.lights.clone(),
         });
     }
     for members in groups.values_mut() {
@@ -144,6 +149,7 @@ pub(crate) fn finish_lighting(enc: &mut wgpu::CommandEncoder, participants: Vec<
         if changed {
             merge(enc, members);
         }
+        build_bounds(enc, members, changed);
         let history_id = equivalent(members, changed).then(|| Rc::new(()));
         let mut shared = None;
         for m in members.iter() {
@@ -187,23 +193,24 @@ pub(crate) fn finish_lighting(enc: &mut wgpu::CommandEncoder, participants: Vec<
                 && catalog.cache_shadows
                 && catalog.use_light_grid(&frame.lights)
             {
-                let mask = link.shadow_grid.get_or_insert_with(|| {
+                let shadow = link.shadow_grid.get_or_insert_with(|| {
+                    let module = shader(
+                        &gpu.device,
+                        "Probe light visibility",
+                        concat!(
+                            include_str!("../visibility.wgsl"),
+                            "\n",
+                            include_str!("../light_grid.wgsl")
+                        ),
+                    );
                     Compute::new(
                         &gpu.device,
-                        &shader(
-                            &gpu.device,
-                            "Probe light visibility",
-                            concat!(
-                                include_str!("../visibility.wgsl"),
-                                "\n",
-                                include_str!("../light_grid.wgsl")
-                            ),
-                        ),
+                        &module,
                         "cache_light_shadows",
                         &[&[(0, &gpu.uniforms), (1, &gpu.lights), (11, &link.combined)]],
                     )
                 });
-                mask.dispatch(enc, 0, batch.volume.size.map(|v| v.div_ceil(4)));
+                shadow.dispatch(enc, 0, batch.volume.size.map(|v| v.div_ceil(4)));
                 stats.shadow_grid_updates += 1;
             }
             link.history = history_id.clone();
@@ -268,29 +275,13 @@ fn merge(enc: &mut wgpu::CommandEncoder, members: &[Member]) {
     };
     let groups = (size / 4).div_ceil(64) as u32;
     let run = |enc: &mut wgpu::CommandEncoder, compute: &Compute, inputs: &[&Buffer]| {
-        let bindings: Vec<_> = inputs
-            .iter()
-            .enumerate()
-            .map(|(index, b)| wgpu::BindGroupEntry {
-                binding: index as u32,
-                resource: b.as_entire_binding(),
-            })
-            .collect();
-        let set = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(compute.label),
-            layout: &compute.pipeline.get_bind_group_layout(0),
-            entries: &bindings,
-        });
-        let mut pass = crate::viewport_gpu_timing::compute_pass(
+        dispatch(
             enc,
-            &wgpu::ComputePassDescriptor {
-                label: Some(compute.label),
-                timestamp_writes: None,
-            },
+            &gpu.device,
+            compute,
+            inputs,
+            [groups.min(256), groups.div_ceil(256), 1],
         );
-        pass.set_pipeline(&compute.pipeline);
-        pass.set_bind_group(0, &set, &[]);
-        pass.dispatch_workgroups(groups.min(256), groups.div_ceil(256), 1);
     };
     enc.clear_buffer(&first.resolved, 0, None);
     for m in members {
@@ -302,4 +293,156 @@ fn merge(enc: &mut wgpu::CommandEncoder, members: &[Member]) {
     for m in members {
         run(enc, &link.restore, &[&m.local, &m.resolved]);
     }
+}
+
+// Bounds have one output buffer and one local occupancy buffer per
+// participant. Specialize only the bindings. The scan stays in one WGSL
+// function shared by the single-world and linked paths.
+fn bounds_program(bins: u8, count: usize) -> String {
+    let mut code = format!("const SHADOW_BINS:u32={bins}u;\n");
+    let mut owners = String::from("fn owners(index:u32,primary:u32)->vec4u{return vec4u(primary");
+    let mut publish = String::from("fn publish(slot:u32,beam:Beam){\n");
+    for lane in 0..count {
+        let binding = 1 + lane * 2;
+        code.push_str(&format!(
+            "@group(0) @binding({binding}) var<storage,read_write> bounds{lane}:ShadowBounds;\n\
+             @group(0) @binding({}) var<storage,read> occluders{lane}:array<u32>;\n",
+            binding + 1
+        ));
+        if lane > 0 {
+            owners.push_str(&format!(",occluders{lane}[index]"));
+        }
+        publish.push_str(&format!(
+            "bounds{lane}.cells[slot]=record_of(beam,{lane}u);\n"
+        ));
+    }
+    // Unused lanes mirror the first one so they cannot extend traversal.
+    for _ in count..4 {
+        owners.push_str(",primary");
+    }
+    code.push_str(&owners);
+    code.push_str(");}\n");
+    code.push_str(&publish);
+    code.push_str("}\n");
+    code.push_str(include_str!("../shadow_bounds.wgsl"));
+    code
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ShadowKey {
+    bins: u8,
+    disk: u32,
+    lights: Vec<[u32; 4]>,
+    exclusive: Option<u64>,
+}
+
+fn build_bounds(enc: &mut wgpu::CommandEncoder, members: &[Member], changed: bool) {
+    // One merge establishes a common occupancy mask for this viewport only.
+    // Color and indirect history do not affect the extent of a shadow ray.
+    let mut batches = BTreeMap::<ShadowKey, Vec<&Member>>::new();
+    let mut limit = 4;
+    for member in members {
+        let state = member.state.borrow();
+        let Some(gpu) = &state.gpu else {
+            continue;
+        };
+        let Some(link) = &gpu.linked else {
+            continue;
+        };
+        let catalog = &state.catalog;
+        let frame = &state.frame;
+        if catalog.shadow_bins == 0
+            || link.params.is_none()
+            || !(changed || (link.relight && link.refresh_masks))
+            || !catalog.use_light_grid(&frame.lights)
+        {
+            continue;
+        }
+        let key = ShadowKey {
+            bins: catalog.shadow_bins,
+            disk: catalog.response.light_radius.to_bits(),
+            lights: frame
+                .lights
+                .iter()
+                .map(|l| {
+                    let [x, y, z] = l.position;
+                    [x, y, z, l.radius].map(f32::to_bits)
+                })
+                .collect(),
+            exclusive: (!catalog.reuse_lighting).then_some(link.version.0),
+        };
+        limit = limit
+            .min((gpu.device.limits().max_storage_buffers_per_shader_stage / 2).max(1) as usize);
+        batches.entry(key).or_default().push(member);
+    }
+    for (key, batch) in batches {
+        for chunk in batch.chunks(limit) {
+            let first = chunk[0];
+            let mut state = first.state.borrow_mut();
+            let Some(gpu) = &mut state.gpu else {
+                continue;
+            };
+            let d = &gpu.device;
+            let Some(link) = &mut gpu.linked else {
+                continue;
+            };
+            let pipeline = link.bounds.entry(chunk.len()).or_insert_with(|| {
+                let code = bounds_program(key.bins, chunk.len());
+                let module = shader(d, "Linked point light shadow bounds", &code);
+                Compute::new(d, &module, "build_shadow_bounds", &[])
+            });
+            let mut buffers = vec![&gpu.uniforms];
+            for member in chunk {
+                buffers.extend([&member.lights, &member.resolved]);
+            }
+            let bins = u32::from(key.bins);
+            dispatch(
+                enc,
+                d,
+                pipeline,
+                &buffers,
+                [(6 * bins * bins).div_ceil(64), key.lights.len() as u32, 1],
+            );
+            drop(state);
+            for (lane, member) in chunk.iter().enumerate() {
+                let mut s = member.state.borrow_mut();
+                s.stats.shadow_bound_updates += 1;
+                if lane != 0 {
+                    s.stats.shared_shadow_bounds += 1;
+                }
+            }
+        }
+    }
+}
+
+fn dispatch(
+    enc: &mut wgpu::CommandEncoder,
+    device: &Device,
+    compute: &Compute,
+    inputs: &[&Buffer],
+    groups: [u32; 3],
+) {
+    let bindings: Vec<_> = inputs
+        .iter()
+        .enumerate()
+        .map(|(index, b)| wgpu::BindGroupEntry {
+            binding: index as u32,
+            resource: b.as_entire_binding(),
+        })
+        .collect();
+    let set = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(compute.label),
+        layout: &compute.pipeline.get_bind_group_layout(0),
+        entries: &bindings,
+    });
+    let mut pass = crate::viewport_gpu_timing::compute_pass(
+        enc,
+        &wgpu::ComputePassDescriptor {
+            label: Some(compute.label),
+            timestamp_writes: None,
+        },
+    );
+    pass.set_pipeline(&compute.pipeline);
+    pass.set_bind_group(0, &set, &[]);
+    pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
 }

@@ -74,6 +74,7 @@ fn restart_uses_trusted_modules_and_never_replays_background_time() -> io::Resul
     let project = open()?;
     let mut session = project.start(level, saves.path())?;
     assert_eq!(session.simulation.tick(), 2);
+    assert!(!session.simulation.session.runtime.app.paused());
     assert_eq!(
         session
             .simulation
@@ -325,6 +326,30 @@ fn spatial_cells_follow_the_observer_without_losing_gameplay_or_saves() -> io::R
         assert!(game.simulation.session.entity(bound).is_some());
     }
     assert!(game.update_cells([f64::NAN, 0., 0.]).is_err());
+    let view_a = [0.; 3];
+    let view_b = [128. * 20., 0., 0.];
+    let future = [-128. * 12., 0., 0.];
+    let limit = std::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        game.update_cell_views(&[view_a, view_b, view_b], &[future])?;
+        let usage = game.cell_usage();
+        assert_eq!(usage.observers, 2);
+        if usage.active == 10 && usage.prefetched == 3 {
+            assert_eq!(usage.missing_near, 0);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < limit,
+            "Multi-view prefetch timed out: {usage:?}"
+        );
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert!(!game.static_visuals().any(|row| row.pose.x < -1000.));
+    assert!(game.update_cell_views(&[future], &[])?);
+    assert_eq!(game.cell_usage().missing_near, 0);
+    assert!(game.static_visuals().all(|row| row.pose.x < -1000.));
+    assert!(game.update_cell_views(&[], &[]).is_err());
+    assert_eq!(game.cell_usage().observers, 1);
     game.advance(4)?;
     game.suspend()?;
     let restored = project.start(0, saves.path())?;

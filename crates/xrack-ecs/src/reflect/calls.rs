@@ -9,13 +9,15 @@ pub enum ScalarType {
     Float,
     Bool,
     Vector3D,
+    Text,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Scalar {
     Int(i64),
     Float(f64),
     Bool(bool),
     Vector3D([f64; 3]),
+    Text(String),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
@@ -37,10 +39,10 @@ impl CallResult for () {
         Ok(None)
     }
 }
-trait Atom: Sized + Copy {
+trait Atom: Sized {
     const KIND: ScalarType;
     fn scalar(self) -> Scalar;
-    fn get(value: Scalar) -> Result<Self, EditError>;
+    fn get(value: &Scalar) -> Result<Self, EditError>;
 }
 macro_rules! atom {
     ($rust:ty,$variant:ident) => {
@@ -49,9 +51,9 @@ macro_rules! atom {
             fn scalar(self) -> Scalar {
                 Scalar::$variant(self)
             }
-            fn get(value: Scalar) -> Result<Self, EditError> {
+            fn get(value: &Scalar) -> Result<Self, EditError> {
                 match value {
-                    Scalar::$variant(v) if value.valid() => Ok(v),
+                    Scalar::$variant(v) if value.valid() => Ok(v.clone()),
                     _ => Err(EditError::InvalidValue),
                 }
             }
@@ -73,11 +75,19 @@ atom!(i64, Int);
 atom!(f64, Float);
 atom!(bool, Bool);
 atom!([f64; 3], Vector3D);
+atom!(String, Text);
 impl Scalar {
-    pub fn valid(self) -> bool {
+    /// Short identifiers and messages can cross an actor port. Resource
+    /// references, script source and arbitrary field access remain separate.
+    pub const MAX_TEXT: usize = 1024;
+    pub fn valid_text(value: &str) -> bool {
+        value.len() <= Self::MAX_TEXT && !value.contains('\0')
+    }
+    pub fn valid(&self) -> bool {
         match self {
             Self::Float(v) => v.is_finite(),
-            Self::Vector3D(v) => v.into_iter().all(f64::is_finite),
+            Self::Vector3D(v) => v.iter().all(|v| v.is_finite()),
+            Self::Text(s) => Self::valid_text(s),
             _ => true,
         }
     }
@@ -101,7 +111,7 @@ impl<A: Atom> ArgumentList for (A,) {
         let [one] = args else {
             return Err(EditError::InvalidValue);
         };
-        Ok((A::get(*one)?,))
+        Ok((A::get(one)?,))
     }
     fn encode(self) -> Vec<Scalar> {
         vec![self.0.scalar()]
@@ -113,7 +123,7 @@ impl<A: Atom, B: Atom> ArgumentList for (A, B) {
         let [one, two] = args else {
             return Err(EditError::InvalidValue);
         };
-        Ok((A::get(*one)?, B::get(*two)?))
+        Ok((A::get(one)?, B::get(two)?))
     }
     fn encode(self) -> Vec<Scalar> {
         vec![self.0.scalar(), self.1.scalar()]
@@ -195,6 +205,7 @@ impl Receiver {
 type Invoke = dyn Fn(&dyn Any, &[Scalar]) -> Result<(Box<dyn Draft>, Option<Scalar>), EditError>
     + Send
     + Sync;
+type Query = dyn Fn(&dyn Any, &[Scalar]) -> Result<Option<Scalar>, EditError> + Send + Sync;
 type Route = dyn Fn(&World, &mut dyn FnMut(Entity, Vec<Scalar>)) + Send + Sync;
 pub(super) type Make = fn(&str, &World, Entity) -> Result<Receiver, EditError>;
 pub(super) fn receiver<T: Component + Reflect + Clone>(
@@ -217,6 +228,11 @@ enum Action {
         live: Make,
         preview: Preview,
         invoke: Arc<Invoke>,
+    },
+    Query {
+        live: Make,
+        preview: Preview,
+        query: Arc<Query>,
     },
     Event(Arc<Route>),
 }
@@ -245,14 +261,19 @@ impl Callable {
     pub fn is_event(&self) -> bool {
         matches!(self.action, Action::Event(_))
     }
+    /// A query reads the same staged receiver as a method but never
+    /// schedules a write or enters the remote undo history.
+    pub fn is_query(&self) -> bool {
+        matches!(self.action, Action::Query { .. })
+    }
     pub fn receiver(&self, world: &World, id: Entity) -> Result<Receiver, EditError> {
-        let Action::Method { live, .. } = &self.action else {
+        let (Action::Method { live, .. } | Action::Query { live, .. }) = &self.action else {
             return Err(EditError::InvalidValue);
         };
         live(&self.owner, world, id)
     }
     pub fn preview(&self, registry: &Registry, fields: &Fields) -> Result<Receiver, EditError> {
-        let Action::Method { preview, .. } = &self.action else {
+        let (Action::Method { preview, .. } | Action::Query { preview, .. }) = &self.action else {
             return Err(EditError::InvalidValue);
         };
         let entry = registry
@@ -274,6 +295,9 @@ impl Callable {
     ) -> Result<Option<Scalar>, EditError> {
         if receiver.owner != self.owner {
             return Err(EditError::UnknownComponent);
+        }
+        if let Action::Query { query, .. } = &self.action {
+            return query(receiver.draft.value(), args);
         }
         let Action::Method { invoke, .. } = &self.action else {
             return Err(EditError::InvalidValue);
@@ -337,6 +361,37 @@ impl Registry {
             },
         );
         Ok(())
+    }
+    /// Register a read-only operation. It observes previous edits in the
+    /// same receiver without cloning or revalidating the whole component.
+    /// Queries must not cause external effects or publish interior mutations.
+    pub fn register_query<T, A: ArgumentList, R: CallResult>(
+        &mut self,
+        owner: &str,
+        name: &str,
+        params: &[&str],
+        method: impl Fn(&T, A) -> Result<R, EditError> + Send + Sync + 'static,
+    ) -> Result<(), EditError>
+    where
+        T: Component + Reflect + Clone + Default,
+    {
+        let query = move |value: &dyn Any, args: &[Scalar]| {
+            let item = value
+                .downcast_ref::<T>()
+                .ok_or(EditError::UnknownComponent)?;
+            method(item, A::decode(args)?)?.encode()
+        };
+        self.expose::<T, A>(
+            owner,
+            name,
+            params,
+            R::TYPE,
+            Action::Query {
+                live: receiver::<T>,
+                preview: |fields| Ok(Box::new(CopyOf(T::from_fields(fields)?))),
+                query: Arc::new(query),
+            },
+        )
     }
     /// Methods operate on a detached copy. They must only modify that value
     /// and avoid external side effects, including in preview.

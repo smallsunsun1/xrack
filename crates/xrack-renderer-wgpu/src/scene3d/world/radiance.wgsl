@@ -54,8 +54,9 @@ fn probe_energy(p:vec3u)->vec4f{
     // checks the exact radius. Preserve source order at every density.
     var candidates=vec4u(0xffffffffu);
     if (frame.work.w&8u)!=0u {
-        let cell=light_cell(x,lights.origin.xyz,lights.scale.xyz);
-        candidates=lights.cells[light_index(cell)];
+        let dims=light_dims(lights.scale.w);
+        let cell=light_cell(x,lights.origin.xyz,lights.scale.xyz,dims);
+        candidates=lights.cells[light_index(cell,dims)];
     }
     for(var first=0u;first<frame.counts.z;first+=32u) {
         var mask=candidates.x;

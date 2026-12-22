@@ -973,7 +973,7 @@ impl SceneTouches {
                 layout,
                 (point, None),
                 event,
-                std::time::Instant::now(),
+                web_time::Instant::now(),
             ) else {
                 return active.is_some();
             };

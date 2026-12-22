@@ -244,6 +244,9 @@ pub struct Statistics {
     pub actor_uploads: u64,
     pub indexed_vertices: u32,
     pub index_bytes: u64,
+    /// Additional position and skin matches across material and normal seams.
+    pub shadow_vertices: u32,
+    pub shadow_index_bytes: u64,
     pub sampled_poses: u32,
     pub shared_poses: u32,
     pub actor_bytes: u64,
@@ -285,6 +288,8 @@ pub struct Statistics {
     pub view_geometry_uploads: u64,
     pub live_particles: u32,
     pub voxel_updates: u64,
+    /// Full-grid repairs with eight small proxy instances per workgroup.
+    pub packed_voxel_updates: u64,
     /// Other batches contributing to this viewport's resolved light field.
     pub light_peers: usize,
     pub voxel_lod: u8,
@@ -292,6 +297,10 @@ pub struct Statistics {
     pub light_grid_updates: u64,
     pub rigid: bool,
     pub shadow_grid_updates: u64,
+    /// Conservative angular shadow ranges generated for this batch.
+    pub shadow_bound_updates: u64,
+    /// Updates computed alongside a peer's shadow bounds in the same dispatch.
+    pub shared_shadow_bounds: u64,
     pub shared_light_frames: u64,
     pub native_shadow_casters: u32,
     /// Completed recording of fine shadow views, sampled at the next prepare.
@@ -511,6 +520,7 @@ impl WorldReservation {
             } else {
                 0
             }
+            + cat.depth_index_bytes()
             + cat.ranges.len() as u64 * 32
             + poses
             + clusters
@@ -533,7 +543,7 @@ impl WorldReservation {
             } else {
                 0
             }
-            + grids * 16 * cat.shadow_planes()
+            + cat.shadow_storage(grids * 16)
             + gpu::LIGHT_GRID_BYTES
             + 24 * 1024
             + if cat.scene.voxelize { 70 * 1024 } else { 0 };
@@ -782,8 +792,8 @@ impl GpuWorld {
             .state
             .try_borrow_mut()
             .map_err(|_| "recursive lighting edit")?;
-        if name.is_none() && s.catalog.cache_shadows {
-            return Err("disable probe shadows before unlinking".into());
+        if name.is_none() && s.catalog.shadow_acceleration() {
+            return Err("disable shadow acceleration before unlinking".into());
         }
         if s.catalog.light_group.as_deref() == name {
             return Ok(());
@@ -860,7 +870,7 @@ impl GpuWorld {
             || prior.bend_height != value.bend_height
             || prior.wind_hz != value.wind_hz;
         state.changes.integrate |= prior.indirect_response != value.indirect_response
-            || (state.catalog.cache_shadows && prior.light_radius != value.light_radius);
+            || (state.catalog.shadow_acceleration() && prior.light_radius != value.light_radius);
         drop(state);
         self.registration.invalidate();
         Ok(())
@@ -872,10 +882,39 @@ impl GpuWorld {
             .state
             .try_borrow_mut()
             .map_err(|_| "recursive shadow grid edit")?;
-        if s.gpu.is_some() || (enabled && s.catalog.light_group.is_none()) {
-            return Err("configure probe shadows on a linked world before allocation".into());
+        if s.gpu.is_some()
+            || (enabled && (s.catalog.light_group.is_none() || s.catalog.shadow_bins > 0))
+        {
+            return Err(
+                "configure probe shadows on a linked world without shadow bins before allocation"
+                    .into(),
+            );
         }
         s.catalog.cache_shadows = enabled;
+        Ok(())
+    }
+    /// Precompute conservative visibility bounds per cube face of each
+    /// point light. Ambiguous receivers still test every emitter sample.
+    /// Select 4..=16 bins per axis, or zero to disable, before allocation.
+    /// Requires a linked voxel world. Incompatible with probe approximations.
+    pub fn set_shadow_bins(&self, side: u8) -> Result<(), String> {
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "recursive shadow bounds edit")?;
+        if state.gpu.is_some()
+            || (side != 0
+                && (!(4..=16).contains(&side)
+                    || state.catalog.light_group.is_none()
+                    || state.catalog.scene.light_levels > 2
+                    || state.catalog.cache_shadows))
+        {
+            return Err(
+                "select 4 to 16 shadow bins on a linked one- or two-level volume before allocation"
+                    .into(),
+            );
+        }
+        state.catalog.shadow_bins = side;
         Ok(())
     }
     /// Select the conservative GPU light grid or the all-lights reference.
@@ -894,7 +933,7 @@ impl GpuWorld {
         }
         Ok(())
     }
-    /// Permit an equivalent peer to supply this batch's irradiance history.
+    /// Permit compatible peers to share irradiance and shadow-bound work.
     pub fn set_light_reuse(&self, enabled: bool) -> Result<(), String> {
         let mut s = self
             .state
@@ -921,6 +960,20 @@ impl GpuWorld {
         }
         Ok(())
     }
+    /// Permit a depth-only index for opaque native shadow passes. Configure
+    /// before the first draw. The color index remains material-sensitive.
+    pub fn set_shadow_vertex_reuse(&self, enabled: bool) -> Result<(), String> {
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| "recursive shadow indexing edit")?;
+        if state.gpu.is_some() {
+            return Err("configure shadow indices before GPU allocation".into());
+        }
+        state.catalog.depth_indexed = enabled;
+        Ok(())
+    }
+
     /// The default indexed path reuses exact vertex and surface matches.
     /// Disable before the first draw for direct triangle comparisons.
     pub fn set_indexed(&self, enabled: bool) -> Result<(), String> {
@@ -1333,6 +1386,8 @@ impl GpuWorld {
         state.stats.atlas_slots = 0;
         state.stats.atlas_bytes = 0;
         state.stats.index_bytes = 0;
+        state.stats.shadow_index_bytes = 0;
+        state.stats.shadow_vertices = 0;
         state.stats.indexed_vertices = 0;
         state.stats.geometry_loading = false;
         state.stats.geometry_resident_pages = 0;

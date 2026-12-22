@@ -1,0 +1,28 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback play-sound();
+    callback stop-sound();
+    callback pause-sound(paused: bool);
+    callback sound-frame() -> int;
+    callback turn-by(degrees: int) -> int;
+
+    public function tick(frame: int, hp: int) {
+        if hp <= 0 {
+            root.stop-sound();
+        } else if frame == 1 {
+            root.play-sound();
+        } else if frame == 2 && root.sound-frame() > 0 {
+            root.pause-sound(true);
+        } else if frame == 3 {
+            root.pause-sound(false);
+        }
+    }
+
+    signal sound-finished();
+    on root.sound-finished() => {
+        let heading = root.turn-by(15);
+    }
+}

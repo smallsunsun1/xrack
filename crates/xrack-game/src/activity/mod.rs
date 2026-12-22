@@ -1,12 +1,22 @@
 //! Exclusive interactions and resumable story tracks. Leases use live
 //! generation-checked handles and are reacquired after loading a checkpoint.
+mod actions;
+mod character;
+pub use character::CharacterController3D;
 mod input;
+mod story;
+mod timer;
 use crate::{
     FixedTime, Plugin,
     partition::{PersistentId, SimStep},
 };
-pub use input::{ActionMap, ControlFrame, PlayerControls, RoutedFrame};
+pub use actions::{
+    ActionBinding, ActionChanged, InputActions, InputPlayback, InputRecorder, InputRecording,
+    MovementAxis, PadButton,
+};
+pub use input::{ActionMap, BindingConflict, ControlFrame, PlayerControls, RoutedFrame};
 use std::collections::BTreeMap;
+pub use timer::{ActorTimer, TimerElapsed};
 use xrack_ecs::{Component, Entity, Reflect, Resource, Schedule, World};
 #[derive(
     Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
@@ -187,6 +197,12 @@ pub enum Cue {
     #[default]
     Wait,
     Dialogue(String),
+    /// A blocking choice. next and otherwise hold the two destinations.
+    Choice {
+        prompt: String,
+        accept: String,
+        decline: String,
+    },
     Camera(String),
     Action(String),
     Award {
@@ -213,6 +229,7 @@ pub struct Sequence {
     pub paused: bool,
     pub skip: bool,
     pub cancelled: bool,
+    pub awaiting_choice: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Started {
@@ -222,7 +239,8 @@ pub struct Started {
 }
 impl Sequence {
     pub fn valid(&self) -> bool {
-        self.beats.len() <= 4096
+        (!self.awaiting_choice || self.remaining == 0 && self.choice().is_some())
+            && self.beats.len() <= 4096
             && self.cursor as usize <= self.beats.len()
             && (self.remaining == 0
                 || self
@@ -233,8 +251,54 @@ impl Sequence {
                 [b.otherwise, b.next]
                     .iter()
                     .all(|&n| n == 0 || (n as usize > i + 1 && n as usize <= self.beats.len() + 1))
+                    && match &b.cue {
+                        Cue::Choice {
+                            prompt,
+                            accept,
+                            decline,
+                        } => {
+                            b.duration == 0
+                                && b.condition.is_empty()
+                                && b.next != 0
+                                && b.otherwise != 0
+                                && b.next != b.otherwise
+                                && [prompt, accept, decline]
+                                    .iter()
+                                    .all(|s| !s.trim().is_empty())
+                                && prompt.chars().count() <= 160
+                                && accept.chars().count() <= 36
+                                && decline.chars().count() <= 36
+                        }
+                        _ => true,
+                    }
                     && !matches!(&b.cue,Cue::Award{key,..}if key.trim().is_empty())
             })
+    }
+    pub fn choice(&self) -> Option<(&str, &str, &str)> {
+        if !self.awaiting_choice || self.finished() {
+            return None;
+        }
+        let Cue::Choice {
+            prompt,
+            accept,
+            decline,
+        } = &self.beats.get(self.cursor as usize)?.cue
+        else {
+            return None;
+        };
+        Some((prompt, accept, decline))
+    }
+    /// The observed beat guards against double clicks and stale UI commands.
+    /// Effects at the destination execute on the next simulation step.
+    pub fn choose(&mut self, beat: u32, accept: bool) -> Result<(), &'static str> {
+        if !self.valid() || self.choice().is_none() || self.cursor != beat || self.paused {
+            return Err("Dialogue choice expired or paused");
+        }
+        let step = &self.beats[self.cursor as usize];
+        self.cursor = if accept { step.next } else { step.otherwise } - 1;
+        self.awaiting_choice = false;
+        self.skip = false;
+        Ok(())
     }
     pub fn finished(&self) -> bool {
         self.cancelled || self.cursor as usize >= self.beats.len()
@@ -242,7 +306,7 @@ impl Sequence {
     /// Called with elapsed simulation ticks. Skipping consumes cosmetic
     /// waits while honoring conditions and applying each award exactly once.
     pub fn advance(&mut self, mut ticks: u64, facts: &mut Facts, mut emit: impl FnMut(u32, &Cue)) {
-        if self.paused || self.finished() || !self.valid() {
+        if self.paused || self.awaiting_choice || self.finished() || !self.valid() {
             return;
         }
         let skip = std::mem::take(&mut self.skip);
@@ -254,6 +318,11 @@ impl Sequence {
                     }
                     self.cursor = b.otherwise - 1;
                     continue;
+                }
+                if matches!(b.cue, Cue::Choice { .. }) {
+                    self.awaiting_choice = true;
+                    emit(self.cursor, &b.cue);
+                    return;
                 }
                 if let Cue::Award { key, amount } = &b.cue {
                     facts.set(key, facts.value(key).saturating_add(*amount));
@@ -291,6 +360,17 @@ impl Plugin for ActivityPlugin {
             w.insert_resource(ControlDeck::default());
         }
         crate::objectives::install_quests(s);
+        s.system(
+            "activity.input",
+            &[],
+            xrack_ecs::System::write(|w, _| actions::sample(w)).in_stage(xrack_ecs::Stage::Input),
+        );
+        s.system(
+            "activity.character",
+            &[],
+            xrack_ecs::System::write(|w, _| character::drive(w))
+                .in_stage(xrack_ecs::Stage::PreUpdate),
+        );
         s.add("activity.advance", &[], |w, _| {
             if let Some(mut controls) = w.remove_resource::<ControlDeck>() {
                 controls.prune(w);
@@ -300,6 +380,8 @@ impl Plugin for ActivityPlugin {
             let Some(&time) = w.resource::<FixedTime>() else {
                 return;
             };
+            timer::advance_timers(w, time.tick);
+            crate::atlas::advance_sprites(w, time.tick);
             let mut order = w
                 .ordered::<Sequence>()
                 .map(|(e, _)| (w.get::<PersistentId>(e).copied(), e))
@@ -434,4 +516,60 @@ mod tests {
         assert!(!t.valid());
         Ok(())
     }
+}
+
+#[test]
+fn branching_dialogue_survives_save_and_requires_explicit_choice()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    let mut seq = Sequence {
+        beats: vec![
+            Beat {
+                cue: Cue::Choice {
+                    prompt: "Cross the ford?".into(),
+                    accept: "Cross".into(),
+                    decline: "Detour".into(),
+                },
+                next: 2,
+                otherwise: 3,
+                ..Default::default()
+            },
+            Beat {
+                cue: Cue::Award {
+                    key: "ford".into(),
+                    amount: 1,
+                },
+                next: 4,
+                ..Default::default()
+            },
+            Beat {
+                cue: Cue::Award {
+                    key: "detour".into(),
+                    amount: 1,
+                },
+                ..Default::default()
+            },
+        ],
+        skip: true,
+        ..Default::default()
+    };
+    assert!(seq.valid());
+    let mut facts = Facts::default();
+    let mut starts = 0;
+    seq.advance(100, &mut facts, |_, _| starts += 1);
+    assert_eq!(starts, 1);
+    assert_eq!(seq.choice().unwrap().0, "Cross the ford?");
+    for accept in [true, false] {
+        let mut copy = Sequence::from_fields(&Inspection::collect(&seq).stored)?;
+        let mut facts = Facts::default();
+        copy.advance(50, &mut facts, |_, _| panic!("Repeated dialogue"));
+        assert!(copy.choose(1, accept).is_err());
+        copy.choose(0, accept)?;
+        assert!(copy.choose(0, accept).is_err());
+        copy.advance(10, &mut facts, |_, _| {});
+        assert_eq!(facts.value("ford"), i64::from(accept));
+        assert_eq!(facts.value("detour"), i64::from(!accept));
+        assert!(copy.finished());
+    }
+    Ok(())
 }

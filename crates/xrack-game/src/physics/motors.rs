@@ -17,6 +17,12 @@ pub struct CharacterMotor {
     pub step_requires_support: bool,
     /// Positive speed queues one jump, consumed on the next step.
     pub jump: f64,
+    /// Shorten the latest jump once. Zero fully cuts the upward impulse.
+    pub release: Option<f64>,
+    pub climbing: bool,
+    pub options: MotorOptions,
+    #[ecs(skip)]
+    pub status: Option<CharacterStatus>,
 }
 impl CharacterMotor {
     fn can_step(
@@ -49,6 +55,10 @@ impl Default for CharacterMotor {
             step_height: None,
             step_requires_support: false,
             jump: 0.,
+            release: None,
+            climbing: false,
+            options: MotorOptions::default(),
+            status: None,
         }
     }
 }
@@ -60,6 +70,9 @@ pub struct Grounding {
 }
 pub(super) struct CharacterBinding {
     pub(super) handle: i64,
+    options: Option<MotorOptions>,
+    climbing: bool,
+    layers: Option<CollisionLayers>,
     position: Point3D,
     shape: [f64; 2],
     step_height: Option<f64>,
@@ -384,10 +397,8 @@ impl PhysicsBridge {
                 .ok_or_else(|| error("motor needs pose"))?
                 .0
                 .origin();
-            if m.step_height
-                .is_some_and(|h| h < 0. || !(h as f32).is_finite())
-            {
-                return Err(error("Invalid character step height"));
+            if !m.valid() {
+                return Err(error("Invalid character movement settings"));
             }
             let shape = [m.radius, m.segment];
             if let std::collections::btree_map::Entry::Vacant(entry) = self.characters.entry(e) {
@@ -397,6 +408,9 @@ impl PhysicsBridge {
                 }
                 entry.insert(CharacterBinding {
                     handle,
+                    options: None,
+                    climbing: false,
+                    layers: None,
                     position: at,
                     shape,
                     step_height: None,
@@ -405,6 +419,13 @@ impl PhysicsBridge {
             let Some(c) = self.characters.get_mut(&e) else {
                 return Err(error("character binding lost"));
             };
+            let layers = CollisionLayers::of(w, e);
+            if c.layers != Some(layers) {
+                if !p.set_collision_layers(c.handle, layers.layer, layers.mask) {
+                    return Err(error("invalid character collision layers"));
+                }
+                c.layers = Some(layers);
+            }
             let resized = c.shape != shape;
             if resized {
                 if !p.set_character_shape(c.handle, m.radius, m.segment) {
@@ -429,34 +450,81 @@ impl PhysicsBridge {
             } else {
                 m.step_height
             };
-            if resized || c.step_height != step_height {
+            let new = c.options.is_none();
+            if resized || c.options != Some(m.options) {
+                if !p.configure_character(c.handle, &m.input(step_height)) {
+                    return Err(error("Invalid character settings"));
+                }
+                c.options = Some(m.options);
+                c.step_height = step_height;
+            } else if c.step_height != step_height {
                 if !p.set_character_step_height(c.handle, step_height) {
                     return Err(error("Invalid character step height"));
                 }
                 c.step_height = step_height;
             }
+            if new && let Some(status) = m.status {
+                let handle = support().map_or(0, |b| b.id);
+                if !p.restore_character_state(c.handle, handle, &status.state) {
+                    return Err(error("Invalid stored character history"));
+                }
+                c.climbing = status.state.climbing;
+            }
+            if c.position != at {
+                if !p.teleport_character(c.handle, at) {
+                    return Err(error("Invalid character teleport"));
+                }
+                c.climbing = false;
+            }
+            if c.climbing != m.climbing {
+                if !p.set_character_climbing(c.handle, m.climbing) {
+                    return Err(error("Invalid climbing state"));
+                }
+                c.climbing = m.climbing;
+            }
+            c.position = if resized { p.position(c.handle) } else { at };
             let [x, y, z] = m.velocity;
-            if (c.position != at && !p.teleport_character(c.handle, at))
-                || !p.set_character_movement(c.handle, Vector3D::new(x, y, z))
-            {
+            if !p.set_character_movement(c.handle, Vector3D::new(x, y, z)) {
                 return Err(error("invalid character target"));
             }
+            // A well-formed request outside all jump windows is a normal
+            // miss. Never fault the whole simulation on a repeated tap.
             if m.jump > 0. {
-                if !p.request_character_jump(c.handle, m.jump, 0.12, 0.08) {
-                    return Err(error("invalid jump"));
-                }
+                p.request_character_jump(
+                    c.handle,
+                    m.jump,
+                    f64::from(m.options.buffer_ms) * 0.001,
+                    f64::from(m.options.grace_ms) * 0.001,
+                );
+            }
+            if let Some(factor) = m.release {
+                p.release_character_jump(c.handle, factor);
+            }
+            if m.jump > 0. || m.release.is_some() {
                 clear.push(e);
             }
         }
         for e in clear {
             if let Some(m) = w.get_mut::<CharacterMotor>(e) {
                 m.jump = 0.;
+                m.release = None;
             }
         }
         Ok(())
     }
-    pub(super) fn sync_characters(&mut self, w: &mut World, handles: &BTreeMap<i64, Entity>) {
+    pub(super) fn sync_characters(
+        &mut self,
+        w: &mut World,
+        handles: &BTreeMap<i64, Entity>,
+    ) -> Result<(), GameError> {
         let p = &self.physics;
+        let characters = self
+            .characters
+            .iter()
+            .map(|(&e, c)| (c.handle, e))
+            .collect::<BTreeMap<_, _>>();
+        let resolve = |id| handles.get(&id).or_else(|| characters.get(&id)).copied();
+        let id_of = |w: &World, e| w.get::<crate::map::Placement>(e).map_or(0, |p| p.id);
         for (&e, c) in &mut self.characters {
             let at = p.position(c.handle);
             if let Some(pose) = w.get::<LocalTransform>(e).copied()
@@ -473,16 +541,52 @@ impl PhysicsBridge {
                     )),
                 );
             }
-            c.position = at;
+            let status = p
+                .character_state(c.handle)
+                .ok_or_else(|| error("Lost character state"))?;
             let state = Grounding {
-                grounded: p.character_grounded(c.handle),
-                hit_wall: p.character_hit_wall(c.handle),
-                support: handles.get(&p.character_support(c.handle)).copied(),
+                grounded: status.grounded,
+                hit_wall: status.hit_wall,
+                support: resolve(p.character_support(c.handle)),
             };
+            let before = c.position;
+            c.position = at;
+            let current = CharacterStatus {
+                state: status,
+                support_id: state.support.map_or(0, |id| id_of(w, id)),
+                velocity: [at.x - before.x, at.y - before.y, at.z - before.z]
+                    .map(|v| v / self.step.as_secs_f64()),
+            };
+            let previous = w.get::<CharacterMotor>(e).and_then(|m| m.status);
+            if previous != Some(current) {
+                current.publish(w, e, previous);
+                if let Some(m) = w.get_mut::<CharacterMotor>(e) {
+                    m.status = Some(current);
+                }
+            }
+            if c.options.is_some_and(|options| options.report_hits) {
+                for hit in p.character_hits(c.handle) {
+                    let Some(body) = resolve(hit.body) else {
+                        continue;
+                    };
+                    let n = hit.normal;
+                    let a = hit.position;
+                    let impulse = hit.impulse;
+                    w.send(CharacterHit {
+                        actor: e,
+                        body,
+                        id: id_of(w, body),
+                        normal: [n.x, n.y, n.z],
+                        point: [a.x, a.y, a.z],
+                        impulse: [impulse.x, impulse.y, impulse.z],
+                    });
+                }
+            }
             if w.get::<Grounding>(e) != Some(&state) {
                 let _ = w.insert(e, state);
             }
         }
+        Ok(())
     }
 }
 

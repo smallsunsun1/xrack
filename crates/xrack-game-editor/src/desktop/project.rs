@@ -7,47 +7,52 @@ use std::{
 use xrack_assets::AssetDatabase;
 use xrack_runtime::MeshAsset3D;
 
-pub(super) use crate::assets::{Images, image, image_key, images, models};
-pub(super) fn import_images(
+pub(super) use crate::assets::{
+    Images, Sounds, image, image_key, images, model_key, models, sound, sound_key, sounds,
+};
+/// Images and sounds use the same single-file transaction and logical keys.
+pub(super) fn import_single<T>(
     files: &[PathBuf],
     existing: &AssetDatabase,
     mut progress: impl FnMut(usize) -> io::Result<()>,
-) -> io::Result<(AssetDatabase, Images)> {
+    suffix: &str,
+    mut load: impl FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(AssetDatabase, BTreeMap<String, T>)> {
     let mut db = AssetDatabase::default();
-    let mut textures = Images::new();
+    let mut decoded = BTreeMap::new();
     let mut seen: std::collections::BTreeSet<_> = existing
         .iter()
-        .filter(|(key, _)| image_key(key))
+        .filter(|(key, _)| key.ends_with(suffix))
         .map(|(_, s)| s.file.clone())
         .collect();
     for (i, file) in files.iter().enumerate() {
         progress(i)?;
         let path = file.canonicalize()?;
         if !seen.insert(path.clone()) {
-            return Err(invalid("Texture imported"));
+            return Err(invalid("Asset already imported"));
         }
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| invalid("Invalid texture name"))?;
+            .ok_or_else(|| invalid("Invalid asset name"))?;
         let key = (1..=65536)
             .map(|n| {
                 if n == 1 {
-                    format!("{name}.xrtex")
+                    format!("{name}{suffix}")
                 } else {
-                    format!("{n}-{name}.xrtex")
+                    format!("{n}-{name}{suffix}")
                 }
             })
-            .find(|key| existing.source(key).is_none() && !textures.contains_key(key))
-            .ok_or_else(|| invalid("Texture name conflict"))?;
+            .find(|key| existing.source(key).is_none() && !decoded.contains_key(key))
+            .ok_or_else(|| invalid("Asset name conflict"))?;
         if key.len() > 96 || xrack_ecs::AssetRef::new(&key).is_err() {
-            return Err(invalid("Texture name too long or invalid"));
+            return Err(invalid("Asset name too long or invalid"));
         }
-        let data = image(&path)?;
+        let data = load(&path)?;
         db.register(&key, path.clone(), [path].into_iter().collect())?;
-        textures.insert(key, data);
+        decoded.insert(key, data);
     }
-    Ok((db, textures))
+    Ok((db, decoded))
 }
 
 pub fn import(files: &[PathBuf]) -> io::Result<(AssetDatabase, BTreeMap<String, MeshAsset3D>)> {
@@ -94,17 +99,26 @@ pub(super) fn decode(
     Ok((db, models))
 }
 
+pub(super) fn read_manifest(dir: &Path) -> io::Result<AssetDatabase> {
+    use std::io::Read;
+    let dir = dir.canonicalize()?;
+    let manifest = dir.join("assets.json").canonicalize()?;
+    if !manifest.starts_with(&dir) || !manifest.is_file() {
+        return Err(invalid("Invalid asset manifest"));
+    }
+    let mut data = Vec::new();
+    fs::File::open(manifest)?
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut data)?;
+    if data.len() > 16 * 1024 * 1024 {
+        return Err(invalid("Invalid asset manifest"));
+    }
+    AssetDatabase::from_manifest(&data)
+}
 pub(super) fn read_assets(
     dir: &Path,
 ) -> io::Result<(AssetDatabase, BTreeMap<String, MeshAsset3D>)> {
-    let manifest = dir.join("assets.json").canonicalize()?;
-    if !manifest.starts_with(dir)
-        || !manifest.is_file()
-        || manifest.metadata()?.len() > 16 * 1024 * 1024
-    {
-        return Err(invalid("Invalid asset manifest"));
-    }
-    let db = AssetDatabase::from_manifest(&fs::read(manifest)?)?.resolve(dir)?;
+    let db = read_manifest(dir)?.resolve(dir)?;
     let assets = models(&db)?;
     Ok((db, assets))
 }
@@ -114,7 +128,7 @@ impl Editor {
     pub(super) fn export(&self, output: &Path) -> io::Result<()> {
         self.write_project(output, false)
     }
-    fn write_project(&self, output: &Path, stream: bool) -> io::Result<()> {
+    pub(super) fn write_project(&self, output: &Path, stream: bool) -> io::Result<()> {
         let mut db = AssetDatabase::default();
         let copies = plan(
             &self.sources,
@@ -128,13 +142,20 @@ impl Editor {
             copy_assets(output, copies)?;
             let resolved = db.resolve(output)?;
             let exported = models(&resolved)?;
-            images(&resolved)?;
+            let textures = images(&resolved)?;
+            let audio = sounds(&resolved)?;
             for (index, (_, map)) in self.documents().enumerate() {
                 let registry = self.inspector.registry();
                 self.validate_plugins(map)?;
                 self.inspector.validate(map)?;
+                crate::board::validate(map, &textures)?;
+                crate::play::validate_audio(map, &audio)?;
                 super::workbench::motion::validate(map, &exported)?;
-                self.inspector.profile().start(map, Default::default())?;
+                self.inspector.profile().start_level(
+                    &self.levels.catalog.names()[index],
+                    map,
+                    Default::default(),
+                )?;
                 let target = output.join(self.levels.catalog.file(index)?);
                 let bytes = if stream {
                     let packed = stream_map(map, registry, &target)?;
@@ -150,6 +171,7 @@ impl Editor {
             }
             self.levels.blueprints.export(output)?;
             self.levels.materials.export(output)?;
+            self.levels.interface.export(output)?;
             let mut catalog = self.levels.catalog.clone();
             catalog.set_modules(self.inspector.profile().modules())?;
             fs::write(output.join("scenes.json"), catalog.encode()?)?;
@@ -448,6 +470,7 @@ pub(super) fn save_imports(
         let resolved = db.resolve(root)?;
         models(&resolved)?;
         images(&resolved)?;
+        sounds(&resolved)?;
         let tmp = folder.join("pending.json");
         let mut file = fs::File::create_new(&tmp)?;
         file.write_all(&bytes)?;
@@ -502,6 +525,10 @@ pub(super) fn cook_content(
         db.register(&key, file.into(), Default::default())
     };
     add("assets.json")?;
+    for (key, bytes) in editor.levels.interface.documents() {
+        add(key)?;
+        documents.insert(key.into(), bytes.to_vec());
+    }
     if root
         .join(crate::desktop::materials::catalog::FILE)
         .try_exists()?
@@ -537,7 +564,11 @@ pub(super) fn cook_content(
         }
         editor.inspector.validate(map)?;
         super::workbench::motion::validate(map, &editor.assets)?;
-        editor.inspector.profile().start(map, Default::default())?;
+        editor.inspector.profile().start_level(
+            &editor.levels.catalog.names()[i],
+            map,
+            Default::default(),
+        )?;
         let name = editor.levels.catalog.file(i)?;
         add(&name)?;
         if mobile
@@ -601,7 +632,7 @@ pub(super) fn load_replacement(
     key: &str,
     file: &Path,
 ) -> io::Result<MeshAsset3D> {
-    if image_key(key) {
+    if !model_key(key) {
         return Err(invalid("Select a mesh"));
     }
     let canonical = file.canonicalize()?;

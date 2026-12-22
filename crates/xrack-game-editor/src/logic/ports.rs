@@ -13,6 +13,7 @@ pub fn kind(ty: &Type) -> Option<ScalarType> {
         Type::Bool => Some(ScalarType::Bool),
         Type::Float => Some(ScalarType::Float),
         Type::Vector3D => Some(ScalarType::Vector3D),
+        Type::String => Some(ScalarType::Text),
         _ => None,
     }
 }
@@ -22,6 +23,7 @@ pub fn spelling(k: ScalarType) -> &'static str {
         ScalarType::Float => "float",
         ScalarType::Vector3D => "vector3d",
         ScalarType::Bool => "bool",
+        ScalarType::Text => "string",
     }
 }
 pub fn default(k: ScalarType) -> &'static str {
@@ -30,11 +32,13 @@ pub fn default(k: ScalarType) -> &'static str {
         ScalarType::Float => "1.0",
         ScalarType::Vector3D => "Vector3D.new(0.0, 0.0, 0.0)",
         ScalarType::Bool => "true",
+        ScalarType::Text => "\"\"",
     }
 }
 pub fn from_host(s: Scalar) -> Value {
     match s {
         Scalar::Int(x) => Value::Int(x),
+        Scalar::Text(s) => Value::String(s),
         Scalar::Float(x) => Value::Float(x),
         Scalar::Bool(x) => Value::Bool(x),
         Scalar::Vector3D([x, y, z]) => Value::Vector3D(xrack_runtime::Vector3D::new(x, y, z)),
@@ -43,12 +47,13 @@ pub fn from_host(s: Scalar) -> Value {
 pub fn to_host(v: &Value) -> Result<Scalar, String> {
     match v {
         Value::Int(x) => Ok(Scalar::Int(*x)),
+        Value::String(s) if Scalar::valid_text(s) => Ok(Scalar::Text(s.clone())),
         Value::Float(x) if x.is_finite() => Ok(Scalar::Float(*x)),
         Value::Bool(x) => Ok(Scalar::Bool(*x)),
         Value::Vector3D(v) if [v.x, v.y, v.z].into_iter().all(f64::is_finite) => {
             Ok(Scalar::Vector3D([v.x, v.y, v.z]))
         }
-        _ => Err("Method requires an integer, finite float, vector3d or boolean".into()),
+        _ => Err("Expected an integer, finite float, vector3d, boolean or short string".into()),
     }
 }
 fn identifier(s: &str) -> bool {
@@ -166,6 +171,7 @@ impl Port {
                 let s = s.trim();
                 match ty {
                     ScalarType::Int => s.parse().ok().map(Value::Int),
+                    ScalarType::Text => crate::ipc::objects::text_argument(s).map(Value::String),
                     ScalarType::Float => s
                         .parse::<f64>()
                         .ok()

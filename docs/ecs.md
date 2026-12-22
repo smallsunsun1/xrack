@@ -253,6 +253,27 @@ fn main() -> Result<(), EditError> {
 
 An `EntityRef` is a Tiled object ID. Zero means unassigned. Resolve it with `ObjectLayer::resolve` in the owning world. Nonzero references to missing objects fail before instantiation. Use `WorldMap::capture_registered` and `apply_registered` for prefabs containing these references. Internal links follow the corresponding member of each copy, while external links keep their original IDs. Use `resolved_defaults` to show the inherited values for the current instance.
 
+### Typed methods, queries and signals
+
+Register each callable explicitly. `Registry::register_method` operates on
+a detached component copy. A failed argument, result or schema check leaves
+the last accepted receiver intact. Use `register_query` for read-only access
+to that same tentative state. A query takes `&T` and has no writeback. Neither
+form should perform external effects during preview. `register_event` maps
+current ECS events to the component on one exact entity generation.
+
+The [callable registry](../crates/xrack-ecs/src/reflect/calls.rs) accepts
+zero to two arguments and an optional result. Types are `i64`, finite `f64`,
+`bool`, finite `[f64; 3]` and `String`. `Scalar::Text` owns its string.
+Borrow a scalar or clone it when keeping an event argument. Method and
+signal text crossing the actor or IPC boundary supports at most 1,024
+UTF-8 bytes and excludes the zero byte. The actor graph subset supports
+short string literals, comparisons, conditional selection and registered
+calls. Its host checks the typed program for string concatenation before
+execution to avoid unbounded growth. Use [an actor](../examples/game-editor/samples/clips.xr)
+or [a Rust module](../examples/game-editor/README.md#registering-a-plugin-interface)
+to exercise the same signatures.
+
 ## Storage and ordering
 
 - Every entity has a world identity, a slot and a generation. Despawn, clear and match restart invalidate old handles. `try_spawn` rejects duplicate types before allocating. Tuple bundles support zero through eight components. Use `insert` to attach additional types.
@@ -519,3 +540,14 @@ bazel run //crates/xrack-game:bench
 ```
 
 The [CPU benchmark](../crates/xrack-game/bench.rs) checks matching transforms and animation fields before reporting timings. It samples 41 batches after three warmups at 100, 1,000 and 10,000 entities. The primary batch advances or projects 20,000 rows across repeated calls. The two additional disjoint-column workloads use 2–20 runs per batch and verify all output values for both serial and parallel schedules. The scheduled movement case checks the same poses as the direct ECS join. The static case repeatedly checks an unchanged revision. Two unrelated-work cases change velocity or create and retire an invisible entity before each sync. The sparse case moves one percent of the entities and synchronizes the graph. Timings exclude rendering, pathfinding, AI and I/O. The view workload checks a 1% visible region at 1,000, 10,000 and 100,000 instances. It reports the full scan, constructing the spatial index, and querying a prepared index separately. The movement case includes updating 1% of poses and querying the updated view. Include construction time on world replacement or when instance or global transform membership changes.
+
+The fixed-step ground workload creates a grid of 1,000, 10,000 or 100,000
+`Collider2D` bodies and one `Area2D` and `RayCast2D` per hundred bodies.
+Each sensor initially detects one body. The sparse run moves one body per
+sensor in and out of range. The benchmark checks both occupancy and ray
+hits before and after the timed batches. `physics2d.static` measures reuse
+with no changed spatial components. `physics2d.move_one_percent` includes
+transform writes, propagation, retained-index updates and event generation.
+These rows measure `GameApp::step` on the CPU without path planning, Rapier
+body integration, rendering or window presentation. They cannot establish
+a rendering frame rate.
