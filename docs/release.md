@@ -141,4 +141,11 @@ Windows Cargo jobs verify a pinned [DirectX Shader Compiler archive](https://git
 
 Both x64 and ARM64 Windows runners use [Microsoft WARP 1.0.23](https://www.nuget.org/packages/Microsoft.Direct3D.WARP/1.0.23) for that comparison. The workflow verifies the archive checksum and stages the native driver for the runner architecture in a temporary directory. Only the isolated test loads it. The system driver and published packages stay unchanged.
 
+The compiler jobs upload an archive and checksums for each host. Five
+separate Cargo consumer jobs download the matching archives from that same
+run. They check package sizes, run the interpreter, and build the standalone
+Rust, desktop and media examples on fresh runners. This keeps cold LLVM
+builds and Cargo verification within separate job time limits. All five
+consumer jobs must pass for the main workflow to succeed.
+
 Compiler jobs use `setup-bazel` to cache Bazelisk, downloaded dependencies, and build outputs. Caches are isolated by OS and architecture. Download cache keys track Bazel, `MODULE.bazel`, and `Cargo.lock`. Build cache keys also track Bazel build rules. Windows jobs use the repository's Actions variables for the two Microsoft license acknowledgments.

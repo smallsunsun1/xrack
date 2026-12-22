@@ -143,7 +143,7 @@ jobs:
     env:
       CARGO_BAZEL_ISOLATED: "false"
       PACKAGE_VSIX: ${{ inputs.package-vsix || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-    strategy:
+    strategy: &compiler_platforms
       fail-fast: false
       matrix:
         include:
@@ -158,12 +158,14 @@ jobs:
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - &checkout_release_source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ inputs.source-sha || github.sha }}
           persist-credentials: false
       # Reusable release jobs can build a commit from before the tools reorganization.
-      - name: Locate release scripts in the selected checkout
+      - &locate_release_scripts
+        name: Locate release scripts in the selected checkout
         shell: bash
         run: |
           scripts=tools
@@ -182,10 +184,12 @@ jobs:
           "BAZEL_SH=C:/msys64/usr/bin/bash.exe" >> $env:GITHUB_ENV
           "BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=$env:BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA" >> $env:GITHUB_ENV
           "BAZEL_WINDOWS_SDK_EULA=$env:BAZEL_WINDOWS_SDK_EULA" >> $env:GITHUB_ENV
-      - name: Select native Rust on Windows arm64
+      - &native_windows_rust
+        name: Select native Rust on Windows arm64
         if: matrix.os == 'windows-11-arm'
         run: rustup set default-host aarch64-pc-windows-msvc
-      - name: Check compiler packaging host
+      - &check_compiler_host
+        name: Check compiler packaging host
         shell: bash
         env:
           XRACK_TARGET: ${{ matrix.target }}
@@ -329,42 +333,10 @@ jobs:
         run: bazel test --lockfile_mode=error //tools:publish_crates_test
       - name: Package xrackc
         run: python ${{ env.RELEASE_SCRIPTS }}/package_xrackc.py
-      - name: Install Linux dependencies for the standalone Cargo consumers
+      - &linux_desktop_dependencies
+        name: Install Linux desktop SDK dependencies
         if: runner.os == 'Linux'
         run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh xz-utils
-      - name: Ensure XZ supports the ARM64 filter on macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          if ! xz --arm64 --lzma2=preset=0 --stdout </dev/null >/dev/null 2>&1; then
-            brew install xz
-            echo "$(brew --prefix xz)/bin" >> "$GITHUB_PATH"
-          fi
-      - name: Check compiler and MLIR crate sizes and test the standalone interpreter
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --interpreter
-      - name: Run the standalone Cargo consumer with the bundled compiler
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }}
-      - name: Verify the Rust UI, SDK widgets and optional ECS in a clean consumer
-        if: hashFiles('tools/release/version.py') != ''
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python tools/release/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --native
-      - name: Build and test the standalone desktop notes app
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --desktop-notes
-      - name: Build and test the standalone inspection workbench
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --inspection-workbench
-      - name: Run the standalone Cargo media consumer
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --media
       - name: Upload xrackc archive and checksum
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -429,6 +401,50 @@ jobs:
         run: |
           bazel build --config=ios-device-check --lockfile_mode=update //crates/xrack:xrack_with_game
           bazel build --config=android --lockfile_mode=update //crates/xrack:xrack_with_game
+
+  # A cold LLVM build and all the independent Cargo builds can exceed the
+  # hosted runner limit. Verify the uploaded archive on a clean machine.
+  consumer:
+    needs: compiler
+    if: github.event_name != 'schedule'
+    name: Cargo consumers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy: *compiler_platforms
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
+    steps:
+      - *checkout_release_source
+      - *locate_release_scripts
+      - *native_windows_rust
+      - *check_compiler_host
+      - *linux_desktop_dependencies
+      - name: Download the compiler and native libraries from this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: xrackc-${{ matrix.os }}
+          path: .tools/dist
+      - name: Ensure XZ supports the ARM64 filter on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if ! xz --arm64 --lzma2=preset=0 --stdout </dev/null >/dev/null 2>&1; then
+            brew install xz
+            echo "$(brew --prefix xz)/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Check compiler and MLIR crate sizes and test the standalone interpreter
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --interpreter
+      - name: Run the standalone Cargo consumer with the bundled compiler
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }}
+      - name: Verify the Rust UI, SDK widgets and optional ECS in a clean consumer
+        if: hashFiles('tools/release/version.py') != ''
+        run: python tools/release/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --native
+      - name: Build and test the standalone desktop notes app
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --desktop-notes
+      - name: Build and test the standalone inspection workbench
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --inspection-workbench
+      - name: Run the standalone Cargo media consumer
+        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --media
 
   nightly:
     if: github.event_name == 'schedule'
